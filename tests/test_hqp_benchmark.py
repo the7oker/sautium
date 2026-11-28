@@ -45,7 +45,7 @@ from streaming import service as streaming_service  # noqa: E402
 from streaming.proxy import MediaProxy  # noqa: E402
 
 import playback_clocks  # noqa: E402
-from test_hqp_backend import FakeHqp, _closed_port, _fresh_links, _item, _wait  # noqa: E402
+from test_hqp_backend import FakeHqp, _closed_port, _fresh_links, _item, _poked, _wait  # noqa: E402
 from test_hqp_load import PG, _make_db  # noqa: E402
 
 LISTS = Path(__file__).resolve().parent / "fixtures" / "hqp_lists"
@@ -954,11 +954,12 @@ class Run:
         self.fake, self.mgr, self.conn, self.endpoint_id = fake, mgr, conn, endpoint_id
 
     def hold_poller(self) -> None:
-        """From here to the test's end the poller reads HQPlayer only when
-        it is woken — the test's poke or `read`, the node's own — never by
-        its interval: a scene the test puts together in several steps (a
-        mark, the stubs HQPlayer answers its check through, the entry it
-        rests on) is read whole or not at all. Returns with the poller at
+        """From here on the poller of the backend active now reads HQPlayer
+        only when it is woken — the test's poke or `read`, the node's own —
+        never by its interval (a backend made later, once a run gave the
+        output back, reads by its own): a scene the test puts together in
+        several steps (a mark, the stubs HQPlayer answers its check through,
+        the entry it rests on) is read whole or not at all. Returns with the poller at
         its wait, its first pass made; the backend's shutdown wakes it."""
         self.mgr.active._wake.hold()
 
@@ -1087,7 +1088,7 @@ def run(dsn, signals, library, monkeypatch):
     # lives on by design.)
     left = [t for t in set(threading.enumerate()) - threads_before
             if t.name == "hqp-status-poller"]
-    left += [t for t in world.reactions.since(0) if t.name != "music-folder-look"]
+    left += [t for t in world.reactions.live() if t.name != "music-folder-look"]
     for t in left:
         t.join(10)
     assert not [t for t in left if t.is_alive()], sorted(t.name for t in left if t.is_alive())
@@ -2167,14 +2168,14 @@ def test_a_put_back_owed_gives_way_to_the_owners_newer_change(run, monkeypatch, 
     _output_back(run)
     assert run.q("SELECT finished_at IS NULL FROM hqp_benchmark_runs") == [(True,)]
     fake.come_back()                    # the run's last selection, its lowered volume
-    assert _wait(lambda: (mgr.active.poke(), asked.is_set())[1], 20)
+    assert _poked(lambda: mgr.active, lambda: asked.is_set(), 20)
     out = hb.change_dsp({"filter": "poly-sinc-gauss-long", "filter1x": "poly-sinc-gauss-long",
                          "shaper": "ASDM7EC-super"})    # the owner's
     assert out["ok"], out
     owners = fake.settings()
     go.set()                                         # the put-back may go now
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)])[1], 20)
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)]), 20)
     assert fake.settings() == owners
     assert "left as it was set since" in run.q("SELECT note FROM hqp_benchmark_runs")[0][0]
 
@@ -2281,8 +2282,8 @@ def test_a_put_back_a_person_superseded_leaves_one_notice_of_what_the_run_left(r
     assert hb.change_dsp({"mode": 1, "rate": 2, "shaper": "LNS15"})["ok"]     # theirs in PCM again...
     assert _wait(lambda: set(notice()) == {"mode"}, 10), notice()
     assert hb.change_dsp({"mode": 2})["ok"]                     # ...and SDM
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT left_at IS NULL FROM hqp_benchmark_runs WHERE id = %s", run_id) == [(True,)])[1])
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT left_at IS NULL FROM hqp_benchmark_runs WHERE id = %s", run_id) == [(True,)]))
     assert _run_left() is None
     assert not bench.left_pending(run.endpoint_id)              # the poller asks no more for it
     assert hb.change_dsp({"mode": 1})["ok"]                     # the run's mode and volume again,
@@ -2357,7 +2358,7 @@ def test_a_new_run_ends_the_notice_of_one_left_to_the_owner(run):
     run_id = _owed_pcm_run(run)
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]       # the owner's, first
     bench.recover(run.endpoint_id, hl.selected())
-    assert _wait(lambda: (mgr.active.poke(), _run_left())[1] is not None, 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left() is not None, 10)
     bench.start(fixed_volume_ok=True)                   # their volume is the range's bottom now
     assert _wait(lambda: not bench.running(), 60)
     st = bench.state()
@@ -2648,7 +2649,7 @@ def test_a_setting_changed_in_hqplayers_own_window_leaves_the_run_to_the_owner(r
     assert _wait(lambda: _closed_as_left(run, run_id))
     assert fake.settings() == (1, (1, 0, 1, 0), (2, 0, 0, 0), -3.0)
     left = {k: v for k, v in _LEFT_IN_PCM.items() if k != "volume"}
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == left, 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == left, 10)
 
 
 def test_a_setting_of_the_owners_in_the_mode_the_run_found_leaves_it_to_them(run):
@@ -2676,14 +2677,14 @@ def test_the_notice_names_what_is_left_from_the_measured_modes_lists(run):
     assert hb.change_dsp({"mode": 2})["ok"]                 # the owner's: SDM
     bench.recover(run.endpoint_id, hl.selected())
     assert _wait(lambda: _closed_as_left(run, run_id))
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == {
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == {
         "volume": {"what": "volume", "now": -60.0, "before": -3.0},
         "elsewhere": {"what": "elsewhere", "mode": "PCM",
                       "knobs": ["rate", "filter", "filter1x", "shaper"]}}, 10)
     with fake._lock:
         fake.mode = 1                                       # PCM again, in HQPlayer's window
     filters = {"now": "poly-sinc-gauss-long", "before": "sinc-L"}     # the run's last point's
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == {
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == {
         **_LEFT_IN_PCM, "filter": {"what": "filter", **filters},
         "filter1x": {"what": "filter1x", **filters}}, 10)
 
@@ -2713,8 +2714,10 @@ def test_lists_given_after_a_mode_switch_are_never_kept_as_the_mode_read_before_
                 fake.mode = 2               # answered in PCM; SDM by its next request
         return out
     monkeypatch.setattr(fake, "_dispatch", then_sdm)
+    n = len(fake.commands)
     run.read()                              # State in PCM, the lists in SDM
-    assert switched
+    asked = [c for c, _ in fake.commands[n:]]
+    assert switched and {"GetRates", "GetShapers"} <= set(asked[asked.index("State") + 1:])
     run.read()
     assert _run_left_items() == {
         "volume": {"what": "volume", "now": -60.0, "before": -3.0},
@@ -2738,7 +2741,7 @@ def test_a_notice_write_the_database_refuses_costs_the_notice_never_the_poll(run
     run_id = _owed_pcm_run(run)
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]
     bench.recover(run.endpoint_id, hl.selected())
-    assert _wait(lambda: (mgr.active.poke(), _run_left())[1] is not None, 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left() is not None, 10)
     write = bench.db_execute
     refused = threading.Event()
 
@@ -2751,16 +2754,16 @@ def test_a_notice_write_the_database_refuses_costs_the_notice_never_the_poll(run
     with fake._lock:                                        # the owner's: SDM, their volume...
         fake.mode, fake.volume = 2, -12.0
     # ... while PCM keeps the run's test values: the notice stands
-    assert _wait(lambda: (mgr.active.poke(), set(_run_left_items()))[1] == {"elsewhere"}, 10)
+    assert _poked(lambda: mgr.active, lambda: (set(_run_left_items())) == {"elsewhere"}, 10)
     with fake._lock:                                        # PCM's own selection theirs again...
         fake.mode, fake.sel[1] = 1, [2, 1, 1, 1]
-    assert _wait(lambda: (mgr.active.poke(), set(_run_left_items()))[1] == {"mode"}, 10)
+    assert _poked(lambda: mgr.active, lambda: (set(_run_left_items())) == {"mode"}, 10)
     with fake._lock:
         fake.mode = 2                                       # ... and SDM: nothing left
-    assert _wait(lambda: (mgr.active.poke(), refused.is_set())[1], 10)
+    assert _poked(lambda: mgr.active, lambda: refused.is_set(), 10)
     assert mgr.active._failures == 0
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT left_at IS NULL FROM hqp_benchmark_runs WHERE id = %s", run_id) == [(True,)])[1],
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT left_at IS NULL FROM hqp_benchmark_runs WHERE id = %s", run_id) == [(True,)]),
         10)
     assert _run_left() is None
 
@@ -2793,7 +2796,7 @@ def test_a_run_that_never_opened_its_row_leaves_the_notice_standing(run, monkeyp
     run_id = _owed_pcm_run(run)
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]
     bench.recover(run.endpoint_id, hl.selected())
-    assert _wait(lambda: (mgr.active.poke(), _run_left())[1] is not None, 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left() is not None, 10)
 
     def no_row(*args):
         raise bench._Abort("This HQPlayer is no longer registered")
@@ -2815,7 +2818,7 @@ def test_the_notice_of_a_run_left_stands_on_its_row(run, monkeypatch):
     run_id = _owed_pcm_run(run)
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]
     bench.recover(run.endpoint_id, hl.selected())
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == _LEFT_IN_PCM, 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == _LEFT_IN_PCM, 10)
     since = _run_left()["since"]
     monkeypatch.setattr(bench, "_left", {})                 # a restart
     assert (_run_left() or {}).get("since") == since
@@ -2959,8 +2962,8 @@ def test_a_notify_the_database_refuses_costs_the_notice_never_the_poll(run, monk
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]
     bench.recover(run.endpoint_id, hl.selected())
     assert _wait(lambda: _closed_as_left(run, run_id))
-    assert _wait(lambda: (mgr.active.poke(), refused.is_set())[1], 10)
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] != {}, 10)
+    assert _poked(lambda: mgr.active, lambda: refused.is_set(), 10)
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() != {}, 10)
     assert not missed.is_set(), "a NOTIFY the database refused cost the poll a miss"
 
 
@@ -2981,10 +2984,10 @@ def test_a_list_hqplayer_did_not_give_is_read_again(run, monkeypatch):
     assert hb.change_dsp({"filter": "sinc-L", "filter1x": "sinc-L"})["ok"]
     bench.recover(run.endpoint_id, hl.selected())
     assert _wait(lambda: _closed_as_left(run, run_id))
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items().get("rate"))[1]
+    assert _poked(lambda: mgr.active, lambda: (_run_left_items().get("rate"))
                  == {"what": "rate", "now": None, "before": None}, 10)
     failing.clear()                     # HQPlayer gives its rates from now on
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items().get("rate"))[1]
+    assert _poked(lambda: mgr.active, lambda: (_run_left_items().get("rate"))
                  == _LEFT_IN_PCM["rate"], 6)
 
 
@@ -3004,12 +3007,12 @@ def test_a_run_left_in_another_mode_names_what_the_measured_mode_holds(run):
     assert _wait(lambda: _closed_as_left(run, run_id))
     elsewhere = {"what": "elsewhere", "mode": "SDM (DSD)",
                  "knobs": ["rate", "filter", "filter1x", "shaper"]}
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == {
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == {
         "elsewhere": elsewhere}, 10), _run_left_items()
     assert fake.volume == -3.0
     with fake._lock:
         fake.volume = -12.0             # the owner sets the volume
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == {
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() == {
         "elsewhere": elsewhere}, 10), _run_left_items()
     assert run.q("SELECT left_at IS NOT NULL FROM hqp_benchmark_runs WHERE id = %s",
                  run_id) == [(True,)]
@@ -3041,7 +3044,7 @@ def test_a_close_while_the_left_run_is_first_read_is_read_again(run, monkeypatch
     closed.set()
     assert _closed_as_left(run, run_id)
     monkeypatch.setattr(bench, "_left_run", read)
-    assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] != {}, 5), _run_left()
+    assert _poked(lambda: mgr.active, lambda: _run_left_items() != {}, 5), _run_left()
 
 
 def test_a_put_back_that_went_is_never_recorded_as_left(run, monkeypatch):
@@ -3194,10 +3197,10 @@ def test_a_lost_run_met_by_the_poller_leaves_another_controller_playing(run, mon
     asked.clear()
     fake.come_back()
     owners, mark = _another_controller_plays(fake)
-    assert _wait(lambda: (mgr.active.poke(), asked.is_set())[1], 20)   # the poller's first answer
+    assert _poked(lambda: mgr.active, lambda: asked.is_set(), 20)   # the poller's first answer
     go.set()
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)])[1], 20)
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)]), 20)
     assert _changes(fake, mark) == []
     assert fake.settings() == owners and fake.state == int(PlaybackState.PLAYING)
 
@@ -3304,8 +3307,8 @@ def test_a_lost_run_back_on_the_queue_it_saved_is_put_back_whole_by_the_poller(r
         fake.playlist, fake.track = handed, 1
         fake.sel[2][0] = 0
     fake.come_back()
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)])[1], 30)
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)]), 30)
     assert fake.settings() == before
 
 
@@ -3356,13 +3359,13 @@ def test_a_run_cancelled_in_a_silent_build_is_no_run_lost(run, monkeypatch, requ
         owners = fake.settings()
     assert _wait(lambda: asked.is_set(), 20)
     go.set()
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)])[1], 20)
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)]), 20)
     assert fake.settings()[:3] == owners[:3] and fake.volume == -3.0
     assert run.q("SELECT note LIKE '%%changed in HQPlayer since%%' FROM hqp_benchmark_runs") \
         == [(True,)]
-    assert _wait(lambda: (mgr.active.poke(), run.q(
-        "SELECT left_at IS NULL FROM hqp_benchmark_runs") == [(True,)])[1], 10)
+    assert _poked(lambda: mgr.active, lambda: (run.q(
+        "SELECT left_at IS NULL FROM hqp_benchmark_runs") == [(True,)]), 10)
     assert _run_restored() is None
 
 
@@ -3946,7 +3949,7 @@ def test_a_put_back_on_a_busy_hqplayer_leaves_the_measured_mode_unchecked_until_
     assert _unchecked(run, run_id)
     with fake._lock:
         fake.playlist, fake.track = [], 0       # the other controller's entry gone
-    assert _wait(lambda: (mgr.active.poke(), not _unchecked(run, run_id))[1], 10)
+    assert _poked(lambda: mgr.active, lambda: not _unchecked(run, run_id), 10)
     assert fake.settings() == (2, (2, 1, 1, 1), (2, 0, 0, 0), -3.0), fake.settings()
     assert bench.unchecked_notice() is None
     assert _wait(lambda: not bench._checking, 5)
@@ -4066,7 +4069,7 @@ def test_a_marked_mode_is_judged_before_a_run_on_another_controllers_stopped_ent
         fake.volume = -3.0
         fake.playlist, fake.track = ["http://other-controller.invalid/track.flac"], 1
         fake.state = int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), run.mgr.active.drift)[1], 15)
+    assert _poked(lambda: run.mgr.active, lambda: run.mgr.active.drift, 15)
     assert _unchecked(run, run_id)
     seen = _set_modes(monkeypatch, fake)
     bench.start("sdm")
@@ -4413,7 +4416,7 @@ def test_the_pollers_check_cut_after_it_kept_a_point_says_the_point(run, monkeyp
     snaps = _wakes(monkeypatch)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), bool(dropped))[1], 10)
+    assert _poked(lambda: mgr.active, lambda: bool(dropped), 10)
     assert _wait(lambda: not bench._checking, 5)
     assert fake.mode == 1 and _point(run, run_id) and _unchecked(run, run_id), fake.settings()
     now = _held(_notices())
@@ -4460,7 +4463,7 @@ def test_a_mode_hqplayer_at_rest_will_not_switch_to_is_tried_once_then_before_th
     refused = _refuses_pcm(monkeypatch, fake)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), _refused_at_rest(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: _refused_at_rest(run, run_id), 10)
     assert len(refused) == 1 and bench.unchecked_notice() is not None
     with fake._lock:                    # a later rest, on another entry
         fake.track = 2
@@ -4506,7 +4509,7 @@ def test_a_mode_hqplayer_at_rest_does_not_show_after_its_setmode_is_tried_once(
     monkeypatch.setattr(fake, "_dispatch", stays_in_sdm)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), _refused_at_rest(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: _refused_at_rest(run, run_id), 10)
     with fake._lock:
         fake.track = 2
     _ticks(run)
@@ -4529,12 +4532,12 @@ def test_a_verdict_the_database_does_not_take_is_tried_once_per_rest(run, monkey
     monkeypatch.setattr(bench, "_measured_checked", outage)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), [v for v, _ in seen if v == "1"])[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: ([v for v, _ in seen if v == "1"]), 10)
     _ticks(run)
     assert [v for v, _ in seen].count("1") == 1, seen
     with fake._lock:                    # the next rest
         fake.track = 2
-    assert _wait(lambda: (run.mgr.active.poke(), [v for v, _ in seen].count("1") == 2)[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: [v for v, _ in seen].count("1") == 2, 10)
     _ticks(run)
     assert [v for v, _ in seen].count("1") == 2 and _unchecked(run, run_id), seen
 
@@ -4574,7 +4577,7 @@ def test_a_run_of_the_mode_hqplayer_is_in_measures_the_mode_it_reads_at_its_own_
     monkeypatch.setattr(bench._OnLink, "__call__", pauses_in_pcm)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), in_pcm.is_set())[1], 10)
+    assert _poked(lambda: mgr.active, lambda: in_pcm.is_set(), 10)
     try:
         bench.start()
     finally:
@@ -4653,7 +4656,7 @@ def test_hqplayer_switched_back_by_the_owner_ends_the_notice_without_a_setmode(
     assert bench.stayed_notice()["back_to"]["mode"] == "SDM (DSD)"
     with fake._lock:
         fake.mode = 2                           # the owner's own switch, in HQPlayer
-    assert _wait(lambda: (run.mgr.active.poke(), not _point(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: not _point(run, run_id), 10)
     assert bench.stayed_notice() is None
     assert seen == [], seen
 
@@ -4673,7 +4676,7 @@ def test_a_mark_hqplayer_at_rest_did_not_let_be_judged_is_left_as_it_is_at_the_o
     refused = _refuses_pcm(monkeypatch, fake)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), _refused_at_rest(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: _refused_at_rest(run, run_id), 10)
     said = next(n for n in _notices() if n["key"] == "hqplayer.run_unchecked")
     assert said["data"]["run"] == run_id and said["data"]["refused"] is True
     # the refusal is news: the toast that offers the owner's word — at the
@@ -4790,7 +4793,7 @@ def test_the_next_check_at_rest_goes_back_to_where_hqplayer_was_found_first(run,
     seen = _set_modes(monkeypatch, fake)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), not _unchecked(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: not _unchecked(run, run_id), 10)
     assert [v for v, _ in seen][:3] == ["2", "1", "2"], seen
     assert fake.settings() == (2, (2, 1, 1, 1), (2, 0, 0, 0), -3.0), fake.settings()
     assert not _point(run, run_id)
@@ -4871,7 +4874,7 @@ def test_a_return_point_is_never_cleared_under_a_round_trip_of_ours(run, monkeyp
     monkeypatch.setattr(fake, "_dispatch", refuses_sdm)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), _refused_at_rest(run, run_id))[1], 15)
+    assert _poked(lambda: mgr.active, lambda: _refused_at_rest(run, run_id), 15)
     assert fake.mode == 1 and _point(run, run_id), (fake.settings(), run.q(
         "SELECT note FROM hqp_benchmark_runs WHERE id = %s", run_id))
 
@@ -5022,7 +5025,7 @@ def test_hqplayer_left_in_the_measured_mode_is_said_anew(run, monkeypatch):
     monkeypatch.setattr(fake, "_dispatch", refuses_sdm)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), _refused_at_rest(run, run_id))[1], 15)
+    assert _poked(lambda: mgr.active, lambda: _refused_at_rest(run, run_id), 15)
     after = {n["key"]: n for n in _notices()}
     assert fake.mode == 1 and "hqplayer.run_stayed" in after, (fake.settings(), list(after))
     assert "hqplayer.run_unchecked" not in after
@@ -5075,7 +5078,7 @@ def test_a_return_at_rest_toasts_no_not_checked_yet_over_the_check(run, monkeypa
     snaps = _wakes(monkeypatch)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), not _unchecked(run, run_id))[1], 10)
+    assert _poked(lambda: mgr.active, lambda: not _unchecked(run, run_id), 10)
     assert fake.settings() == (2, (2, 1, 1, 1), (2, 0, 0, 0), -3.0), fake.settings()
     assert not _point(run, run_id)
     assert _toasted(held, snaps) == [], (held, snaps)
@@ -5156,7 +5159,7 @@ def test_a_check_cut_after_its_return_says_the_mark_standing(run, monkeypatch):
     snaps = _wakes(monkeypatch)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), bool(dropped))[1], 10)
+    assert _poked(lambda: mgr.active, lambda: bool(dropped), 10)
     assert _wait(lambda: any("hqplayer.run_unchecked" in s and "hqplayer.run_stayed" not in s
                              for s in snaps), 10), snaps
     assert _unchecked(run, run_id) and not _point(run, run_id)
@@ -5480,7 +5483,7 @@ def test_a_check_a_database_error_cuts_after_its_return_leaves_the_tabs_true(
     else:
         with fake._lock:
             fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-        assert _wait(lambda: (mgr.active.poke(), bool(taken))[1], 10)
+        assert _poked(lambda: mgr.active, lambda: bool(taken), 10)
         assert _wait(lambda: not bench._checking, 5)
     assert fake.mode == 2 and not _point(run, run_id) and _unchecked(run, run_id), (
         taken, fake.settings())
@@ -5559,7 +5562,7 @@ def test_a_check_a_runs_hold_cuts_after_its_return_wakes_no_one_over_the_runs_ve
     marked = _marks_at_wakes(monkeypatch, run, run_id)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), back.is_set())[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: back.is_set(), 10)
     try:
         bench.start("sdm")
         assert _wait(lambda: hl.selected().lent, 10)
@@ -5581,7 +5584,7 @@ def test_a_check_a_runs_hold_cuts_is_said_when_the_run_never_judges(run, monkeyp
     monkeypatch.setattr(bench._Link, "connect", lambda self: False)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (run.mgr.active.poke(), back.is_set())[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: back.is_set(), 10)
     monkeypatch.setattr(bench, "check_measured", lambda *a, **kw: None)
     snaps = _wakes(monkeypatch)
     try:
@@ -5822,7 +5825,7 @@ def test_a_state_read_before_our_round_trip_never_clears_the_point_after_it(run,
         monkeypatch.setattr(fake, "_dispatch", drops_on_sdm)
     with fake._lock:
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
-    assert _wait(lambda: (mgr.active.poke(), read.is_set() and not bench._checking)[1], 15)
+    assert _poked(lambda: mgr.active, lambda: read.is_set() and not bench._checking, 15)
     _ticks(run)
     assert fake.mode == 1 and _point(run, run_id), (fake.settings(), run.q(
         "SELECT note FROM hqp_benchmark_runs WHERE id = %s", run_id))
@@ -5899,7 +5902,7 @@ def test_a_check_whose_connection_breaks_is_tried_once_per_rest(run, monkeypatch
     with fake._lock:                    # the rest, before the mark: no check sees another
         fake.track, fake.state = 1, int(PlaybackState.STOPPED)
     run_id = _marked_while_busy(run)
-    assert _wait(lambda: (mgr.active.poke(), into_pcm)[1], 10)
+    assert _poked(lambda: mgr.active, lambda: into_pcm, 10)
     _ticks(run, 5)
     assert len(into_pcm) == 1 and _unchecked(run, run_id), into_pcm
 
@@ -5921,7 +5924,7 @@ def test_a_checks_try_is_spent_at_the_rest_it_read_itself(run, monkeypatch):
     assert _wait(lambda: len(fake.playlist) == 2, 10)
     assert fake.track == 0 and fake.state == int(PlaybackState.STOPPED)    # no check due yet
     run_id = _marked_while_busy(run)
-    assert _wait(lambda: (mgr.active.poke(), into_pcm)[1], 10)
+    assert _poked(lambda: mgr.active, lambda: into_pcm, 10)
     _ticks(run, 5)
     assert len(into_pcm) == 1 and _unchecked(run, run_id), into_pcm
 
@@ -5940,14 +5943,14 @@ def test_the_owners_switch_back_is_seen_beside_a_left_runs_notice(run, monkeypat
         bench._left.pop(run.endpoint_id, None)
         bench._bump()
     # The left run's notice known first, as the poller holds it
-    assert _wait(lambda: (run.mgr.active.poke(), bench._left.get(run.endpoint_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: bench._left.get(run.endpoint_id), 10)
     run_id = _left_in_pcm(run, refused=True)
     seen = _set_modes(monkeypatch, fake)
     _ticks(run)
     assert _point(run, run_id)
     with fake._lock:
         fake.mode = 2                           # the owner's own switch, in HQPlayer
-    assert _wait(lambda: (run.mgr.active.poke(), not _point(run, run_id))[1], 10)
+    assert _poked(lambda: run.mgr.active, lambda: not _point(run, run_id), 10)
     assert seen == [], seen
 
 

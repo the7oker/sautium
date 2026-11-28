@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+import playback_clocks
 from playback_clocks import MeterReads, VClock, VCondition
 
 
@@ -203,3 +204,29 @@ def test_the_meters_reader_rests_only_with_every_frame_sent_taken():
     finally:
         for s in (sock, theirs, srv):
             s.close()
+
+
+def test_no_clocked_module_keeps_a_clock_of_its_own():
+    """A test's clock stands in for a module's `time` name: a function
+    imported from `time` by name, or `time.time` handed on as a value,
+    would go on reading the wall beside it."""
+    import importlib
+    for name in playback_clocks.CLOCKED:
+        with open(importlib.import_module(name).__file__) as source:
+            assert playback_clocks.clock_escapes(source.read()) == [], name
+
+
+def test_what_is_set_for_later_comes_at_its_time_by_the_clock_however_the_time_passed():
+    """A jump runs what it passes before it returns, and brings what is
+    still to come that much nearer by the wall — a test may jump part of
+    the way and wait out the rest."""
+    clock, came = playback_clocks.JumpClock(), []
+    clock.later(5.0, lambda: came.append(clock.monotonic()))
+    clock.later(600.0, lambda: came.append("far"))
+    set_at = clock.monotonic()
+    clock.jump(4.8)
+    assert came == []
+    assert playback_clocks.pulse.wait(lambda: came, 5.0)        # 0.2 s on, not 5
+    assert 5.0 <= came[0] - set_at < 5.0 + 4.0
+    clock.jump(600.0)
+    assert came[1:] == ["far"]

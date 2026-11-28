@@ -306,8 +306,10 @@ class FakeRenderer:
             self._holds[action] = asyncio.Event()
         self._run(_held())
 
-        def release() -> None:
-            self._loop.call_soon_threadsafe(self._holds.pop(action).set)
+        def release() -> None:         # again is harmless
+            held = self._holds.pop(action, None)
+            if held is not None:
+                self._loop.call_soon_threadsafe(held.set)
         return release
 
     def stop_answering(self) -> None:

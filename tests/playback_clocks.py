@@ -160,7 +160,8 @@ class StepEvent:
         with self._cv:
             self._held += 1
             self._cv.notify_all()
-            if not self._cv.wait_for(lambda: self.idle and not self._flag, timeout):
+            if not self._cv.wait_for(self.at_rest, timeout):
+                self._held -= 1
                 raise AssertionError("the poller did not come to rest")
 
     def release(self) -> None:
@@ -168,10 +169,20 @@ class StepEvent:
             self._held -= 1
             self._cv.notify_all()
 
+    def at_rest(self) -> bool:
+        return self.idle and not self._flag
+
+    def rest(self, timeout: float = 30.0) -> None:
+        """The poller is at its wait, no pass of it under way or asked for
+        (the node pokes it itself: a start's end, the meter's sound)."""
+        with self._cv:
+            if not self._cv.wait_for(self.at_rest, timeout):
+                raise AssertionError("the poller did not come to rest")
+
     def read(self, timeout: float = 30.0) -> None:
         """One pass of the poller, whole."""
         with self._cv:
-            if not self._cv.wait_for(lambda: self.idle and not self._flag, timeout):
+            if not self._cv.wait_for(self.at_rest, timeout):
                 raise AssertionError("the poller did not come to rest")
             before = self.passes
             self._flag = True
@@ -181,7 +192,7 @@ class StepEvent:
 
 
 class Reactions:
-    """The threads started since `mark()`, so a test that gives reads can
+    """The threads started in the test, so a test that gives reads can
     wait for what a read set off (a re-mirror, a start after a build: each
     a thread of its own in the product) before it gives the next or says
     nothing came of it. `threading.Thread.start` is wrapped for the test
@@ -199,9 +210,7 @@ class Reactions:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._live: dict = {}
-        self._serial = 0
-        self._start = None
+        self._live: dict = {}       # thread -> whether the test itself made it
 
     def install(self, monkeypatch) -> None:
         reactions, start = self, threading.Thread.start
@@ -218,28 +227,34 @@ class Reactions:
                             reactions._live.pop(thread, None)
                         pulse.beat()
                 thread.run = ran
+                target = getattr(thread, "_target", None)
                 with reactions._lock:
-                    reactions._serial += 1
-                    reactions._live[thread] = reactions._serial
+                    reactions._live[thread] = getattr(target, "__module__", "").startswith("test_")
             return start(thread)
         monkeypatch.setattr(threading.Thread, "start", started)
 
-    def mark(self) -> int:
+    def live(self, but=()) -> list:
         with self._lock:
-            return self._serial
+            return [t for t in self._live if not any(part in t.name for part in but)]
 
-    def since(self, mark: int, but=()) -> list:
+    def ended(self, timeout: float = 10.0, *, but=()) -> None:
+        """Every thread started in the test has ended — or the test fails
+        naming the ones that have not: a read whose reaction never ends is
+        not one to step past. `but`: names the test keeps waiting by design.
+
+        A thread the test itself started is never waited for: it fails the
+        read at once. Waited for, a thread that holds something for a time
+        of its own (a mutation kept open for 8 s) had every read given only
+        after it let go — the test then read nothing of what it was about.
+        The test parks it (World.parked) or joins it first."""
         with self._lock:
-            return [t for t, n in self._live.items() if n > mark and not any(part in t.name for part in but)]
-
-    def ended(self, mark: int = 0, timeout: float = 10.0, *, but=()) -> None:
-        """Every thread started since `mark` (0: in this test) has ended —
-        or the test fails naming the ones that have not: a read whose
-        reaction never ends is not one to step past. `but`: names the test
-        keeps waiting by design."""
-        if not pulse.wait(lambda: not self.since(mark, but), timeout):
-            raise AssertionError("still running after a read: "
-                                 + ", ".join(sorted(t.name for t in self.since(mark, but))))
+            own = sorted(t.name for t, made_here in self._live.items()
+                         if made_here and not any(part in t.name for part in but))
+        if own:
+            raise AssertionError("a thread of the test's own runs beside the reads — park it "
+                                 "(world.parked) or join it first: " + ", ".join(own))
+        if not pulse.wait(lambda: not self.live(but), timeout):
+            raise AssertionError("still running after a read: " + ", ".join(sorted(t.name for t in self.live(but))))
 
 
 # -- the playback modules' clock, moved by the test --------------------------------------------
@@ -278,6 +293,12 @@ class JumpClock:
             self._ahead += seconds
             now = self.monotonic()
             due = sorted((e for e in self._due if e[0] <= now), key=lambda e: e[0])
+            # What is still to come is that much nearer by the wall too: a
+            # test that jumps part of the way and waits out the rest
+            for entry in self._due:
+                if entry not in due:
+                    entry[2].cancel()
+                    entry[2] = self._timer(entry, entry[0] - now)
         for entry in due:
             self._run(entry)
         for wake in list(self.woken):
@@ -292,12 +313,18 @@ class JumpClock:
         itself after a time (Roon's Stop five seconds after its Pause) is
         set this way."""
         entry = [self.monotonic() + seconds, fn, None]
-        entry[2] = threading.Timer(seconds, self._run, args=(entry,))
-        entry[2].daemon = True
         with self._lock:
+            entry[2] = self._timer(entry, seconds)
             self._due.append(entry)
-        entry[2].start()
         return lambda: self._take(entry)
+
+    def _timer(self, entry, seconds: float) -> threading.Timer:
+        """Called under the lock. A timer a jump replaced runs nothing: only
+        the entry's own does."""
+        timer = threading.Timer(seconds, lambda: entry[2] is timer and self._run(entry))
+        timer.daemon = True
+        timer.start()
+        return timer
 
     def _take(self, entry) -> bool:
         with self._lock:
@@ -311,10 +338,6 @@ class JumpClock:
         if self._take(entry):
             entry[1]()
 
-    @property
-    def ahead(self) -> float:
-        return self._ahead
-
     def install(self, monkeypatch, *modules) -> None:
         for module in modules:
             assert isinstance(getattr(module, "time", None), types.ModuleType) or isinstance(
@@ -322,13 +345,26 @@ class JumpClock:
             monkeypatch.setattr(module, "time", self)
 
 
-def time_names_imported(source: str) -> list:
-    """The names a module's source imports FROM `time` — the jump clock
-    stands in for the module's `time`, so a function imported by name
-    would keep the real clock."""
+# The modules whose `time` a test's clock stands in for. `manager` is not
+# among them: it reads no clock (its two waits are timers).
+CLOCKED = ("hqplayer_client", "playback.base", "playback.dlna_backend", "playback.hqp_backend",
+           "playback.hqp_diagnostics", "playback.hqp_link", "playback.hqp_meter", "playback.hqp_ab")
+
+
+def clock_escapes(source: str) -> list:
+    """Where a module's source would keep the real clock under a clock
+    that stands in for its `time`: a name imported FROM `time`, and
+    `time.time` / `time.monotonic` taken as a value instead of called (a
+    dataclass field's default_factory bound it at class definition)."""
     import ast
-    return [alias.name for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.ImportFrom) and node.module == "time" for alias in node.names]
+    tree = ast.parse(source)
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    found = [f"line {node.lineno}: from time import {alias.name}" for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.module == "time" for alias in node.names]
+    found += [f"line {node.lineno}: time.{node.attr} taken, not called" for node in ast.walk(tree)
+              if isinstance(node, ast.Attribute) and node.attr in ("time", "monotonic")
+              and isinstance(node.value, ast.Name) and node.value.id == "time" and id(node) not in called]
+    return found
 
 
 # -- one test's world ---------------------------------------------------------------------------
@@ -358,36 +394,48 @@ class World:
     def stepping(self):
         """The pollers read only when given a read (or woken by the node
         itself), from here to the block's end."""
-        held = self.pollers()
-        for wake in held:
-            wake.hold()
+        held = []
         try:
+            for wake in self.pollers():
+                wake.hold()
+                held.append(wake)
             yield self
         finally:
             for wake in held:
                 wake.release()
 
     def rest(self) -> None:
-        """What was read is made of: each poller is back at its wait and
-        what its pass set off has ended — for a test that waited the reads
-        out in real time (a silence, a client's timeout) and goes on only
-        once the node did what it does about them."""
+        """What was read is made of: what the passes set off has ended and
+        each poller is back at its wait, both at once — a thread's end may
+        poke the poller (a start's does), and that pass may start a thread.
+        For a test that waited reads out in real time (a silence, a
+        client's timeout) and goes on only once the node did what it does
+        about them; `reads` rests so before each jump and before it
+        returns."""
         with self.stepping():
+            self._rest()
+
+    def _rest(self) -> None:
+        while True:
             self.reactions.ended(but=self.parked)
+            for wake in self.pollers():
+                wake.rest()
+            if not self.reactions.live(self.parked) and all(wake.at_rest() for wake in self.pollers()):
+                return
 
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
         assert self.pollers(), "no poller runs: nothing reads HQPlayer"
         with self.stepping():
             for _ in range(n):
                 # What is under way ends first — a start's thread, a
-                # re-mirror: the clock moved under it would count seconds
-                # of its milliseconds
-                self.reactions.ended(but=self.parked)
+                # re-mirror, a pass the node asked for: the clock moved
+                # under it would count seconds of its milliseconds
+                self._rest()
                 if seconds:
                     self.clock.jump(seconds)
                 for wake in self.pollers():
                     wake.read()
-                self.reactions.ended(but=self.parked)
+                self._rest()
 
 
 def wire(monkeypatch) -> World:

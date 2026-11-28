@@ -279,15 +279,17 @@ def test_roon_starting_during_a_queue_edit_under_a_status_that_names_no_uri_is_n
     fake.raw_streams = "bare"
     roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
-    hold = threading.Event()
+    editing, hold, let_go = threading.Event(), threading.Event(), []
 
     def edit():
         with mgr.queue.mutation():
-            hold.wait(8)
-    t = threading.Thread(target=edit, daemon=True)
+            editing.set()
+            let_go.append(hold.wait(30))
+    t = threading.Thread(target=edit, daemon=True, name="queue-edit")
+    fake.world.parked.add("queue-edit")                 # it holds the mutation through the reads below
     try:
         t.start()
-        time.sleep(0.3)
+        assert editing.wait(5)
         n_lastfm = len(lastfm)
         at = mgr._latest_status.get("position")
         roon.play_track()
@@ -296,6 +298,7 @@ def test_roon_starting_during_a_queue_edit_under_a_status_that_names_no_uri_is_n
         during = dict(mgr._latest_status)
         hold.set()
         t.join()
+        assert let_go == [True], "the reads came after the mutation, not during it"
         _wait(lambda: mgr._latest_status.get("source") == "external", 10)
         st = mgr._latest_status
         rows = _rows(writes)
@@ -3273,7 +3276,8 @@ def test_b_the_nodes_own_pause_on_a_slow_renderer_is_said_plainly(tmp_path, prox
     _on_renderer(manager, r, [track(tmp_path, 1, seconds=60.0), track(tmp_path, 2, seconds=60.0)])
     _playing_at(manager, r, 3)
     carried_out, asked = r.hold("Pause"), len(r.called("Pause"))
-    pausing = threading.Thread(target=manager.backend().pause, name="test-pause")
+    paused = []
+    pausing = threading.Thread(target=lambda: paused.append(manager.backend().pause()), name="test-pause")
     pausing.start()
     wait_for(lambda: len(r.called("Pause")) > asked, timeout=5, what="the Pause on its way")
     reads = len(r.called("GetPositionInfo"))
@@ -3281,6 +3285,7 @@ def test_b_the_nodes_own_pause_on_a_slow_renderer_is_said_plainly(tmp_path, prox
     assert len(r.called("GetPositionInfo")) > reads and r.state == "PLAYING"
     carried_out()
     pausing.join(10)
+    assert paused == [True]
     wait_for(lambda: manager.latest_status.get("state") == "paused" and r.state == "PAUSED_PLAYBACK",
              timeout=5, what="our pause")
     r.stage.reads(2)

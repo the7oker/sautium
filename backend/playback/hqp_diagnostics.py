@@ -179,7 +179,10 @@ class Attempt:
     uris: Optional[list] = None          # what this intent handed, in playlist order
     items: Optional[list] = None         # their queue items (a replace: the queue still holds the old ones)
     id: int = field(default_factory=_new_id)
-    started: float = field(default_factory=time.time)
+    # Through the module's `time` at each attempt, as every other stamp here
+    # is read: bound once (default_factory=time.time), it kept the clock of
+    # the class's definition beside whatever stands in for the module's
+    started: float = field(default_factory=lambda: time.time())
     t0: Optional[float] = None           # its first transport command
     # When its entry was taken: its first transport command went onto the
     # connection, or HQPlayer's own advance was seen (started)
