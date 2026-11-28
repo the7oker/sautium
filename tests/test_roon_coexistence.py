@@ -43,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import playback_clocks  # noqa: E402
 from test_hqp_backend import (_QUESTIONS, _GatedStream, _album, _attach, _item, _link, _polls,  # noqa: E402,F401
                               _queue_stays_in_memory, _refusing, _routes_on, _stopped_at_spot, _streams_on_hqplayer,
-                              _read_on, _wait, fake, listens, output)
+                              _mid_start, _read_on, _wait, fake, listens, output)
 from test_dlna_backend import (PHONE_SINK, FakeRenderer, _gena_port, _on_renderer, _playing_at,  # noqa: E402,F401
                                _seconds, heard, manager, nodes, plays_until, proxy, quality, renderers, stored,
                                streamed, track, wait_for)
@@ -631,7 +631,7 @@ def test_l11_next_and_previous_at_the_spot_roons_takeover_left_take_hqplayer_bac
     try:
         n = _mark(fake, roon)
         assert getattr(b, press)()
-        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == slot, timeout=15)
+        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and not _mid_start(fake) and fake.track == slot, timeout=15)
         st = mgr._latest_status
         _observed("L11-" + press, node_commands=_node_commands(fake, n, roon), hqplayer=(fake.state, fake.track),
                   status={k_: st.get(k_) for k_ in ("state", "track_index", "source")})
@@ -876,7 +876,7 @@ def test_a_take_back_that_waits_for_its_stream_under_roon_goes_and_so_does_the_w
         waiting = b._parked
         st = dict(mgr._latest_status)
         prov.go.set()
-        _wait(lambda: fake.state == PLAYING and fake.track == target
+        _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == target
               and not any(u.endswith("/stream.raw") for u in fake.playlist), timeout=15)
         _observed("A-take-back-waits", how=how, waiting=getattr(waiting, "under_another", None),
                   status=(st.get("state"), st.get("track_index")), hqplayer=(fake.state, fake.track))
@@ -2260,7 +2260,7 @@ def test_l11_a_stop_while_a_take_back_waits_under_roon_keeps_its_spot_and_next_t
         assert (stopped["state"], stopped.get("resume")) == ("stopped", {"index": 3, "position": 0})
         assert b.next()
         prov.go.set()
-        _wait(lambda: fake.state == PLAYING and fake.track == 4
+        _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 4
               and not any(u.endswith("/stream.raw") for u in fake.playlist), timeout=15)
         st = mgr._latest_status
         _observed("L11-stop-then-next", stopped=stopped.get("resume"), hqplayer=(fake.state, fake.track),
@@ -2351,7 +2351,7 @@ def test_roons_one_entry_against_a_one_slot_streamed_queue_is_no_mirror_of_ours(
         fake.refuse_play.clear()
         n = _mark(fake, roon)
         assert b.play()
-        _wait(lambda: fake.state == PLAYING and not any(u.endswith("/stream.raw") for u in fake.playlist),
+        _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and not any(u.endswith("/stream.raw") for u in fake.playlist),
               timeout=15)
         sent = _node_commands(fake, n, roon)
         _observed("one-stream", roon_does=roon_does, sent=sent, playlist=fake.playlist)
@@ -2377,7 +2377,7 @@ def test_a_drifted_playlist_of_the_nodes_own_is_no_other_apps(fake, listens, mon
     other = FakeRoon(fake.port, fake.world.clock)
     try:
         assert b.select(2)
-        assert _wait(lambda: mgr._latest_status.get("track_index") == 2 and fake.state == PLAYING)
+        assert _wait(lambda: mgr._latest_status.get("track_index") == 2 and fake.state == PLAYING and not _mid_start(fake))
         other._send('<PlaylistRemove index="3"/>')            # an edit in HQPlayer's own window
         assert _wait(lambda: b._mirror == "drift", timeout=10)
         fake.end_now()
@@ -2527,7 +2527,7 @@ def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, m
         assert b._mirror == "drift"
         fake.refuse_play.clear()
         assert b.next()
-        _wait(lambda: fake.state == PLAYING and not any(u.endswith("/stream.raw") for u in fake.playlist),
+        _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and not any(u.endswith("/stream.raw") for u in fake.playlist),
               timeout=15)
         assert not any(u.endswith("/stream.raw") for u in fake.playlist) and fake.state == PLAYING
     finally:
@@ -2872,7 +2872,7 @@ def test_p1_a_persons_play_after_the_drift_takes_hqplayer_back(fake, listens, mo
         _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         assert b._mirror == "drift" and fake.state == PLAYING and fake.playlist[0].endswith("stream.raw")
         assert b.play()
-        assert _wait(lambda: fake.state == PLAYING and 1 <= fake.track <= len(fake.playlist)
+        assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and 1 <= fake.track <= len(fake.playlist)
                      and fake.playlist[fake.track - 1].startswith("file:///E:/Music/"), 15), \
             (fake.state, fake.track, fake.playlist)
     finally:
@@ -4601,8 +4601,12 @@ def test_p6_hqplayers_own_stop_after_one_playing_answer_from_a_playing_roon_is_h
         sent = len(roon.sent)
         seen = {a.id for a in diag.attempts()}
         fake.start_polls = 100                     # the take-back's start: PLAYING at 0 s while it builds
+        m = len(fake.commands)
         assert b.play()
-        assert _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == 2, timeout=15)
+        # ...its Play gone too: SelectTrack starts a stopped HQPlayer, and a stop
+        # set here before the start's Play would be started over by it
+        assert _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == 2
+                     and any(c == "Play" for c, _ in fake.commands[m:]), timeout=15)
         k = len(fake.commands)
         assert _read_on(fake, lambda: _statuses(fake, k) >= 1, limit=5), "the poller never read the start PLAYING"
         with fake._lock:                           # HQPlayer's own stop: no one sent one
@@ -6279,7 +6283,7 @@ def test_a_played_queue_takes_a_shared_hqplayer_only_once_its_first_stream_lande
         waiting, during = _from_node(fake, n, other), (fake.state, fake.track, list(fake.playlist))
         m = len(fake.received)
         prov.land("stream-1")
-        assert _wait(lambda: fake.state == PLAYING and fake.track == 1 and len(fake.playlist) == 1
+        assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 1 and len(fake.playlist) == 1
                      and "/preview/" in fake.playlist[0], timeout=15), (fake.state, fake.track, fake.playlist)
         assert _wait(lambda: mgr._latest_status.get("state") == "playing"
                      and mgr._latest_status.get("track_index") == 1), mgr._latest_status
@@ -6313,7 +6317,7 @@ def test_a_queue_played_from_a_streamed_slot_takes_a_shared_hqplayer_only_once_t
         _settled(fake)
         assert _from_node(fake, n, other) == [] and (fake.state, fake.track, list(fake.playlist)) == left
         prov.land("stream-2")
-        assert _wait(lambda: fake.state == PLAYING and any("/preview/" in u for u in fake.playlist),
+        assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and any("/preview/" in u for u in fake.playlist),
                      timeout=15), (fake.state, fake.playlist)
         assert _wait(lambda: mgr._latest_status.get("state") == "playing"
                      and mgr._latest_status.get("track_index") == 2), mgr._latest_status
@@ -6441,7 +6445,7 @@ def test_a_played_queue_whose_first_file_is_not_there_sends_a_shared_hqplayer_no
         if streams:
             assert [it.source["kind"] for it in mgr.queue.snapshot()] == ["file", "file"]
             prov.land("track-31")
-            assert _wait(lambda: fake.state == PLAYING and fake.track == 1 and len(fake.playlist) == 1
+            assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 1 and len(fake.playlist) == 1
                          and "/preview/" in fake.playlist[0], timeout=15), (fake.state, fake.track, fake.playlist)
     finally:
         prov.land("track-1", "track-31", "track-32")
@@ -6486,7 +6490,7 @@ def test_a_play_of_the_queue_held_whose_folder_went_unseen_sends_a_shared_hqplay
         assert [(it.source["kind"], it.media_file_id) for it in mgr.queue.snapshot()] == [("file", 1), ("file", 2)]
         if streams:
             prov.land("track-1")
-            assert _wait(lambda: fake.state == PLAYING and fake.track == 1 and len(fake.playlist) == 1
+            assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 1 and len(fake.playlist) == 1
                          and "/preview/" in fake.playlist[0], timeout=15), (fake.state, fake.track, fake.playlist)
     finally:
         prov.land("track-1", "track-2")
@@ -6579,7 +6583,7 @@ def test_a_file_gone_from_a_folder_that_answers_sends_a_shared_hqplayer_nothing(
         assert item.source["kind"] == "file" and item.opener()["kind"] == "pending"
         assert [it.opener()["kind"] for it in mgr.queue.snapshot() if it is not item] == ["file"]
         prov.land(track)
-        assert _wait(lambda: fake.state == PLAYING and any("/preview/" in u for u in fake.playlist),
+        assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and any("/preview/" in u for u in fake.playlist),
                      timeout=15), (fake.state, fake.track, fake.playlist)
     finally:
         prov.land("track-1", "track-2", "track-31", "track-32")
@@ -6643,7 +6647,7 @@ def test_a_play_on_a_shared_hqplayer_waits_for_the_stream_it_would_start(fake, l
         _settled(fake)
         waiting, during = _from_node(fake, n, other), (fake.state, fake.track, list(fake.playlist))
         prov.land("stream-1")
-        assert _wait(lambda: fake.state == PLAYING and fake.track == 1 and len(fake.playlist) == 1
+        assert _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 1 and len(fake.playlist) == 1
                      and "/preview/" in fake.playlist[0], timeout=15), (fake.state, fake.track, fake.playlist)
         names = [c for c, _ in _from_node(fake, n, other)]
         _observed("F20-press", waiting=waiting, sent=names)

@@ -902,6 +902,16 @@ def _wait(pred, timeout=10.0):
     return playback_clocks.pulse.wait(pred, timeout)
 
 
+def _mid_start(fake) -> bool:
+    """A start's commands are still coming: its SelectTrack went — and
+    started a stopped HQPlayer — and its Play has not (a Seek goes between
+    them). A test that waits for "playing" and then changes the fake waits
+    this out too: what it set would be started over by the Play."""
+    sent = [c for c, _ in fake.commands if c in ("SelectTrack", "Seek", "Play", "Stop", "Pause", "Next",
+                                                 "Previous", "PlaylistClear")]
+    return sent[-1:] == ["SelectTrack"] or sent[-2:] == ["SelectTrack", "Seek"]
+
+
 def _read_on(fake, pred, limit=10) -> bool:
     """`pred` holds — after as many status reads as it takes, `limit` at
     most, each given now: a second on the clock, one whole pass of the
@@ -2803,7 +2813,7 @@ def test_a_spot_hqplayer_plays_after_all_is_spent(traced, fake, monkeypatch, tmp
     att = _advancing(traced, fake, monkeypatch, tmp_path, build=0.5, log=False, refused=None, polls=6)
     assert _wait(lambda: att.verdict is not None, 10.0)
     assert att.verdict["code"] in ("not_played", "rate_refused")
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2, 20.0)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2, 20.0)
     assert _wait(lambda: traced._spot is None, 5.0), traced._spot
     fake.takes_seek = True
     with fake._lock:
@@ -7027,7 +7037,7 @@ def test_a_tap_while_an_add_is_owed_waits_for_its_answer_and_a_new_queue_is_refu
     assert not [c for c, _ in fake.commands[n:] if c in ("Stop", "PlaylistClear", "PlaylistAdd",
                                                           "SelectTrack", "Play")], fake.commands[n:]
     go.set()
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 3
                  and b._mirror == "step"), (fake.state, fake.track, b._mirror)
     assert sum("S/slow" in u for u in fake.playlist) == 1
 
@@ -7083,7 +7093,7 @@ def test_a_switch_back_to_a_stopped_hqplayer_while_an_add_is_owed_keeps_its_spot
         go.set()
         # ...its Seek with it: SelectTrack starts a stopped HQPlayer, the
         # Seek follows
-        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2
                      and ("Seek", {"position": "30"}) in fake.commands), (fake.state, fake.track)
     finally:
         b2.shutdown()
@@ -7493,7 +7503,7 @@ def test_a_stop_while_a_held_tap_waits_leaves_play_its_track(fake, monkeypatch):
         assert b.stop()
         prov.go.set()
         assert b.play()
-        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4, 15), \
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 4, 15), \
             (fake.state, fake.track)
     finally:
         fake.service.pop("PlaylistAdd", None)
@@ -8190,8 +8200,9 @@ def test_a_restart_during_a_build_is_hqplayer_back_with_its_mirror_lost(fake, ou
     fake.build("SetFilter", 60.0)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     fake.restart()                                   # the held answer's connection breaks
-    assert _wait(lambda: b.mirror_losses >= 1, timeout=12.0), "the restart never lost the mirror"
-    assert "came back with a different playlist" in caplog.text
+    # ...and said: the loss is counted first, its line logged after
+    assert _wait(lambda: b.mirror_losses >= 1 and "came back with a different playlist" in caplog.text,
+                 timeout=12.0), "the restart never lost the mirror"
     assert _link().build.state is None
     assert not any(x and x.get("unfinished") for x in buildings)
     assert _wait(lambda: len(fake.playlist) == 3 and b.healthy(), timeout=10)
@@ -12077,7 +12088,7 @@ def test_a_press_from_the_spot_spends_it(fake, output):
     _pressing_slowly(mgr, b, fake, add=0.0)
     b._set_spot(mgr.queue.item_at(2), 30)
     assert b.play()
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2, timeout=10)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2, timeout=10)
     _settled()
     assert b._spot is None
     with fake._lock:
@@ -12119,7 +12130,7 @@ def test_a_start_dropped_after_a_newer_start_played_puts_no_spot_back(fake, outp
     owed = b._local.start                            # the reorder's start, not sent yet
     b._local.start = None
     assert b.select(3)                               # a tap takes HQPlayer first
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 3)
     b._local.start = owed
     b.queue_start()                                  # superseded: not sent
     assert b._spot is None
@@ -14945,7 +14956,7 @@ def test_a_next_held_by_a_play_next_hqplayer_refused_whole_steps_on_the_queue_as
     _settled()
     assert out.get("added") == 0, out
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15754,7 +15765,7 @@ def test_a_tap_refused_under_the_lock_leaves_the_new_queues_start(fake, output, 
     _settled()
     assert said.get("ok") is False and "being loaded" in (said.get("refusal") or ""), said
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-11", "track-12", "track-13"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1].endswith("B/01.flac"), timeout=5), (
         fake.state, fake.track, _start_sent(fake, n))
 
@@ -15846,7 +15857,7 @@ def test_next_twice_held_by_a_play_next_hqplayer_refused_whole_steps_twice(fake,
     inserting.join(10)
     _settled()
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15866,7 +15877,7 @@ def test_next_then_play_held_by_a_play_next_hqplayer_refused_whole_plays_the_nex
     inserting.join(10)
     _settled()
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15899,7 +15910,7 @@ def test_a_next_held_by_a_removal_hqplayer_refused_counts_on_the_queue_as_it_sta
     fake.replies.pop("PlaylistRemove", None)
     assert isinstance(out.get("error"), OutputRefused), out
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15919,7 +15930,7 @@ def test_next_then_a_seek_held_by_a_play_next_hqplayer_refused_whole_starts_at_t
     inserting.join(10)
     _settled()
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
     sent = _start_sent(fake, n)
