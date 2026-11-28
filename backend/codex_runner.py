@@ -338,6 +338,12 @@ def _base_flags(model: str, effort: str, with_mcp: bool,
         # Every spawn is a fresh process; the CLI's update ping is a
         # network round trip the chat turn never benefits from.
         "-c", "check_for_update_on_startup=false",
+        # codex sends OpenAI its own analytics from every exec — the thread's
+        # and each turn's and tool call's events (chatgpt.com/backend-api/
+        # codex/analytics-events) and its metrics (ab.chatgpt.com/otlp): not
+        # what a person chose by picking Codex as the agent (B-174). Off, both
+        # stay home; the model request then says analytics_enabled=false.
+        "-c", "analytics.enabled=false",
         "-c", f"model_instructions_file={json.dumps(str(instructions))}",
     ]
     for feature in _DISABLED_FEATURES:
