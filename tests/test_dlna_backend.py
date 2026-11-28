@@ -2858,6 +2858,9 @@ def test_a_play_on_its_way_at_a_switch_away_is_answered_before_the_last_word(
     a, b = renderers(name="Kitchen"), renderers(name="Study")
     _on_renderer(manager, a, [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)])
     _playing_at(manager, a, 2)
+    # 1.5 s the real clock brings: the switch below waits for this answer on
+    # the test's own thread, and nothing says its wait began — no moment to
+    # move the clock at
     a.slow["Play"] = 1.5
     plays, answered = len(a.called("Play")), a.answered.count("Play")
     assert manager.backend().select(2)

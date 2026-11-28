@@ -638,11 +638,6 @@ class Stage:
         if not pulse.wait(lambda: not self.busy(), timeout):
             raise AssertionError("not at rest: " + "; ".join(self.busy()))
 
-    def polls(self) -> int:
-        """The position polls that run."""
-        with self._lock:
-            return sum("_poll_position" in job.what for job in self._jobs)
-
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
         """`n` times: the clock `seconds` on, and all of it made of — the
         renderer's own move at its track's end and the event of it, the
