@@ -5714,6 +5714,48 @@ def test_an_advance_and_a_takeover_inside_one_status_interval(fake, listens, mon
         b.shutdown()
 
 
+def test_a_takeover_read_past_the_advances_deadline_is_still_the_takeover(fake, listens, monkeypatch):
+    """The same end, with the read that finds Roon's start coming after the
+    advance's deadline — one poll's back-off late, here the clock moved past
+    the deadline with no read between. That read is the takeover's whatever
+    the clock says: before, the window was asked first in the pass and ended
+    the attempt, which was then judged "HQPlayer could not play it" on
+    Roon's entry (the neighbour above, red about one full run in fifteen).
+    HQPlayer refuses Roon's stream and rests on its playlist, as there."""
+    writes, lastfm = listens
+    _fast_verdicts(monkeypatch)
+    mgr, b = _node_plays_slot_2(fake, monkeypatch)
+    world = fake.world
+    try:
+        assert _wait(lambda: b._attempt is None, timeout=15), "the tap's attempt never closed"
+        seen = {a.id for a in diag.attempts()}
+        with world.stepping():
+            _near_its_end(fake, reads=30)
+            with fake._lock:
+                fake.position = fake.length - 3.0
+            world.reads(2)                                  # read in its last seconds
+            fake.advance_polls = 100
+            with fake._lock:
+                fake._end_of_track()
+            world.reads(1)                                  # stopped between the two entries: the advance watched
+            att = b._attempt
+            assert att is not None and att.advance is not None, "HQPlayer's own advance was not watched"
+            with fake._lock:
+                _roon_started_since_the_last_read(fake)
+                fake.state = int(PlaybackState.STOPPED)     # HQPlayer took its Play and stopped at once
+            world.clock.jump(att.advance["deadline"] - world.clock.time() + 0.5)
+            world.reads(1, seconds=0)                       # the one read that finds both
+            assert (att.end, att.verdict["code"]) == ("superseded", "interrupted")
+            world.reads(4)
+        st = mgr._latest_status
+        assert (st["state"], st["track_index"], st["resume"]) == ("stopped", 3, {"index": 3, "position": 0})
+        assert st.get("diagnosis") is None and st["output_event"]["kind"] == "took"
+        assert b._attempt is None and _advances(seen) == []
+        assert [p["tid"] for p in _rows(writes)] == ["track-2"] and tracker._play_session is None
+    finally:
+        b.shutdown()
+
+
 def test_roons_takeover_once_the_queues_last_slot_played_out_leaves_no_spot(fake, listens, monkeypatch):
     """The rest rule at the queue's end: the last slot played out and Roon
     took HQPlayer — no slot follows, so no spot, no event of a takeover, and

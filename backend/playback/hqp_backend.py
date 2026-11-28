@@ -3197,8 +3197,9 @@ class HqpBackend(PlayerBackend):
                                 # — a start of the node's, or HQPlayer's own
                                 # advance onto an entry of ours: judged on
                                 # what HQPlayer did with it before, never on
-                                # the other controller's playlist
-                                att.request_end("superseded")
+                                # the other controller's playlist, whose read
+                                # this is — its window run out by it or not
+                                att.supersede()
                                 reads = None
                         self._taken_over(playing)
                         if moving and not runs_on:
@@ -3933,7 +3934,7 @@ class HqpBackend(PlayerBackend):
                     or any(self.gave(u, layout) for u in named)):
                 return False
         item = att.target[0] if att.target is not None else None
-        if (item is not None and att.under_way() and self._queue.index_of(item) is not None
+        if (item is not None and att.under_way(past_window=True) and self._queue.index_of(item) is not None
                 and self._takeover_spot(item, 0, status, not busy, unless_set=True)):
             logger.info("another controller took HQPlayer while it moved on to slot %d — Play starts it there",
                         self._queue.index_of(item))
