@@ -127,11 +127,10 @@ def this_machine() -> dict:
     (node_backup.machine_facts), kept in the node's own folder: the
     launcher's local data folder (never the roaming config one, which a
     domain profile carries to another PC), a Docker node's /app/data."""
-    from claude_code import is_launcher_mode
-    if is_launcher_mode():
-        from desktop.config_manager import get_data_dir
-        return nb.machine_facts(get_data_dir())
-    return nb.machine_facts(Path(settings.data_dir))
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return nb.machine_facts(Path(settings.data_dir))
+    from desktop.config_manager import get_data_dir
+    return nb.machine_facts(get_data_dir())
 
 
 def node() -> Optional[dict]:

@@ -167,9 +167,6 @@ MACHINE_SETTINGS = frozenset({
     "support.agent_state.claude", "support.agent_state.codex",
     "update.offered_since", "guidance.update_seen",
 })
-# The host agent's answers (a Linux Docker node's machine): onto another
-# machine they are none, as on a node that never asked
-MACHINE_TABLES = ["host_requests"]
 # The person's choices and the node's history, which travel with the node
 # (with every key no class names: the node's own records, its accounts)
 PERSON_SETTINGS = frozenset({
@@ -193,6 +190,10 @@ MACHINE_FILE = "machine.json"
 _HERE_HOSTS_SQL = ("(lower(host) IN ('localhost', 'host.docker.internal', 'gateway.docker.internal', "
                    "'host.containers.internal', '::1', '[::1]', '0.0.0.0') "
                    "OR host LIKE '127.%%' OR lower(host) LIKE '::ffff:127.%%')")
+# What tells one HQPlayer from another at such a name: what it calls itself
+# and the hardware it runs on (hqp_library.note_info records it for an
+# HQPlayer on the node's own machine)
+_HQP_SAME = ("hqp_name", "product", "host_cpu", "host_cores", "host_gpu")
 READ_BLOCK = 1024 * 1024
 PG_PRIORITY_NICE = 10
 
@@ -788,10 +789,10 @@ def check_compatible(manifest: dict, *, migrations: Optional[List[str]] = None,
 def machine_facts(anchor: Optional[Path]) -> Optional[dict]:
     """This machine as a backup names it and a restore compares it: the id
     kept in `<anchor>/machine.json` (made at its first need), the platform
-    and the runtime. `anchor` is the folder that holds the identity folder —
-    the launcher's config folder, a Docker node's own data folder — so the id
-    outlives a dropped database and a recreated container, and leaves with no
-    identity file and no backup. None without an anchor."""
+    and the runtime. `anchor` is the node's own folder — the launcher's
+    local data folder, a Docker node's /app/data — so the id outlives a
+    dropped database and a recreated container, and leaves with no identity
+    file and no backup. None without an anchor."""
     if anchor is None:
         return None
     path = Path(anchor) / MACHINE_FILE
@@ -992,8 +993,10 @@ def has_own_data(conn) -> bool:
 
 def machine_state(conn) -> dict:
     """What a database holds of the machine it runs on: its MACHINE_SETTINGS
-    rows (key, value as JSON text, updated_at) and whether the birth preset
-    step ran on it. Read from the database a restore replaces."""
+    rows (key, value as JSON text, updated_at), whether the birth preset
+    step ran on it, the host agent's answers (`host_requests`, as text), and
+    the HQPlayers it met at a name every machine gives itself (host, port
+    and _HQP_SAME). Read from the database a restore replaces."""
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.user_settings') IS NOT NULL, "
                     "to_regclass('public._schema_migrations') IS NOT NULL")
@@ -1008,7 +1011,20 @@ def machine_state(conn) -> dict:
             cur.execute("SELECT EXISTS (SELECT 1 FROM _schema_migrations WHERE filename = %s)",
                         (BIRTH_PRESET_STEP,))
             marked = cur.fetchone()[0]
-    return {"settings": rows, "birth_marked": marked}
+        cur.execute("SELECT to_regclass('public.host_requests') IS NOT NULL, "
+                    "to_regclass('public.hqp_endpoints') IS NOT NULL")
+        has_requests, has_endpoints = cur.fetchone()
+        requests: list = []
+        if has_requests:
+            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at "
+                        "FROM host_requests")
+            requests = cur.fetchall()
+        hqp: list = []
+        if has_endpoints:
+            cur.execute(f"SELECT host, port, {', '.join(_HQP_SAME)} FROM hqp_endpoints "
+                        f"WHERE host IS NOT NULL AND host_cpu IS NOT NULL AND {_HERE_HOSTS_SQL}")
+            hqp = cur.fetchall()
+    return {"settings": rows, "birth_marked": marked, "host_requests": requests, "hqp_here": hqp}
 
 
 def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[dict]) -> dict:
@@ -1022,14 +1038,14 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         replaced database's own row (`held`, machine_state), or none, so
         this machine's defaults and profile answer; the birth preset step
         follows the replaced database (unmarked where it never ran, so this
-        machine's preset applies at the next start); the host agent's answers
-        (MACHINE_TABLES) are none; and the HQPlayer rows at a name every
-        machine gives itself (loopback, the Docker host: on this machine
-        they would name its own HQPlayer) lose their address — kept with
-        their library, measurements and comparisons, offered by no picker
-        and dialled by nothing, until this machine's own HQPlayer answers
-        under the row's name (hqp_library.resolve_endpoint: the same
-        machine's Desktop, met again).
+        machine's preset applies at the next start), and so do the host
+        agent's answers (`host_requests`); and the HQPlayer rows at a name
+        every machine gives itself (loopback, the Docker host: on this
+        machine they would name its own HQPlayer) lose their address — kept
+        with their library, measurements and comparisons, offered by no
+        picker and dialled by nothing — but for one the replaced database
+        met there under the same name, product and hardware: this
+        machine's own HQPlayer, which stays as it is.
 
     `here` is machine_facts of this machine. Returns what was done, its
     `notes` the person's lines."""
@@ -1071,11 +1087,22 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
                             "ON CONFLICT (filename) DO NOTHING", (BIRTH_PRESET_STEP,))
             else:
                 cur.execute("DELETE FROM _schema_migrations WHERE filename = %s", (BIRTH_PRESET_STEP,))
-            for table in MACHINE_TABLES:
-                cur.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
+            cur.execute("DELETE FROM host_requests")
+            for row in (held or {}).get("host_requests") or []:
+                cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, detail, release, report, "
+                            "answered_at) VALUES (%s::host_verb, %s, %s::host_outcome, %s, %s, %s, %s)", row)
+            mine = [list(r) for r in (held or {}).get("hqp_here") or []]
+            same = " AND ".join(f"e.{c} IS NOT DISTINCT FROM m.{c}" for c in _HQP_SAME)
             cur.execute(f"""UPDATE hqp_endpoints SET host = NULL, port = NULL
                              WHERE host IS NOT NULL AND {_HERE_HOSTS_SQL}
-                         RETURNING id, name""")
+                               AND id NOT IN (
+                                   SELECT e.id FROM hqp_endpoints e
+                                     JOIN jsonb_to_recordset(%s::jsonb) AS m(host text, port int,
+                                          hqp_name text, product text, host_cpu text,
+                                          host_cores smallint, host_gpu text)
+                                       ON e.host = m.host AND e.port = m.port AND {same})
+                         RETURNING id, name""",
+                        (json.dumps([dict(zip(("host", "port", *_HQP_SAME), r)) for r in mine]),))
             unaddressed = [{"id": r[0], "name": r[1]} for r in sorted(cur.fetchall())]
             notes.append(("This backup was made on another machine" if kind == "another" else
                           "This backup does not say which machine made it")

@@ -344,14 +344,9 @@ def resolve_endpoint(host: str, port: int) -> Tuple[Optional[Dict[str, Any]], Op
     HQPlayer there is still the one the row met (same name and product —
     another box that inherited the address is another library); else the
     row whose last complete sync saw this very library hash (the same
-    HQPlayer at a new address); else, for this machine's own HQPlayer, the
-    row with no address that carries its name and product — the same
-    machine's HQPlayer, whose row a restore took off an address every
-    machine names itself by (node_backup.fit_to_machine; a Desktop is named
-    after its machine, a generic name tells nothing); else nothing yet.
-    Returns (row | None, how: 'address' | 'library' | 'name' | None, facts)
-    — facts = what the HQPlayer reported plus the hash, for ensure_endpoint
-    to store. Reads only."""
+    HQPlayer at a new address); else nothing yet. Returns (row | None, how:
+    'address' | 'library' | None, facts) — facts = what the HQPlayer
+    reported plus the hash, for ensure_endpoint to store. Reads only."""
     info = get_info(host, port)
     facts = {"hqp_name": info["name"], "product": info["product"],
              "current_hash": library_hash(host, port), "info": info}
@@ -359,13 +354,6 @@ def resolve_endpoint(host: str, port: int) -> Tuple[Optional[Dict[str, Any]], Op
     if ep and (ep["hqp_name"] or info["name"]) == info["name"] \
           and (ep["product"] or info["product"]) == info["product"]:
         return ep, "address", facts
-    if (address_key(host, port)[0] == "here" and info["product"]
-            and re.sub(r"[^a-z0-9]", "", (info["name"] or "").lower()) not in _GENERIC_NAMES):
-        rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE host IS NULL "
-                        "AND hqp_name = %(n)s AND product = %(p)s ORDER BY id",
-                        {"n": info["name"], "p": info["product"]})
-        if rows:
-            return dict(rows[0]), "name", facts
     if not facts["current_hash"]:                   # no library: nothing to know it by
         return None, None, facts
     rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints "
@@ -508,7 +496,7 @@ def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
     another HQPlayer left behind. Stores what the HQPlayer reported.
     `resolved` is a resolve_endpoint answer the caller already holds."""
     ep, how, facts = resolved or resolve_endpoint(host, port)
-    if ep is None or how in ("library", "name"):
+    if ep is None or how == "library":
         # the address is this library's now: whoever held it before has moved on
         db_execute("UPDATE hqp_endpoints SET host = NULL, port = NULL "
                    "WHERE host = %(h)s AND port = %(p)s AND id IS DISTINCT FROM %(id)s",
@@ -529,9 +517,6 @@ def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
     else:
         if how == "library":
             logger.info("HQPlayer library %r moved: %s:%s -> %s:%s", ep["name"], ep["host"], ep["port"], host, port)
-        elif how == "name":
-            logger.info("HQPlayer %r of this machine met again at %s:%s: endpoint %s", ep["name"], host, port,
-                        ep["id"])
         # a row minted from an address alone (migration 030) takes the name
         # HQPlayer gives itself the first time it is heard; a row met by an
         # alias of its own address keeps the address it was registered at

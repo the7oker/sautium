@@ -252,7 +252,8 @@ def test_a_slice_nodes_backup_says_its_slices_are_asked_again(admin, tmp_path):
             "it asks the network for them again.") in fit["notes"]
 
 
-def test_onto_another_machine_its_own_settings_stay_and_the_persons_travel(admin, tmp_path, pool_at):
+def test_onto_another_machine_its_own_settings_stay_and_the_persons_travel(admin, tmp_path, pool_at,
+                                                                           monkeypatch):
     _dump_node(admin)
     path = _backup(tmp_path, MACHINE_A)
     # the new machine's node, born Nano, started once before the restore
@@ -275,7 +276,7 @@ def test_onto_another_machine_its_own_settings_stay_and_the_persons_travel(admin
     # address names the same box from here, and keeps it
     assert _one(TARGET, "SELECT id, name, host FROM hqp_endpoints ORDER BY id") == [
         (1, "Studio", None), (2, "Living room", "192.168.0.30"), (3, "Desk", "192.168.0.20")]
-    # the host agent's answers were the other machine's
+    # the host agent's answers were the other machine's; this one had none
     assert _one(TARGET, "SELECT count(*) FROM host_requests") == [(0,)]
     fit = result["fit"]
     assert fit["machine"] == "another"
@@ -287,6 +288,8 @@ def test_onto_another_machine_its_own_settings_stay_and_the_persons_travel(admin
     # holds no row at the machine's own names (HqpLink._may_dial's two ways in)
     pool_at(TARGET)
     hqp_library = pytest.importorskip("hqp_library")
+    import auth_hmac
+    monkeypatch.setattr(auth_hmac, "is_own_address", lambda h: h in ("host.docker.internal", "localhost"))
     assert hqp_library.endpoint_by_address("host.docker.internal", 4321) is None
     assert hqp_library.endpoint_by_address("192.168.0.30", 4321)["name"] == "Living room"
 
@@ -333,42 +336,42 @@ def test_a_backup_that_names_no_machine_is_restored_as_onto_another(admin, tmp_p
     assert any(n.startswith("This backup does not say which machine made it") for n in fit["notes"])
 
 
-def _answers_as(monkeypatch, hqp_library, name: str, product: str, here=("host.docker.internal",)):
-    import auth_hmac
-    monkeypatch.setattr(auth_hmac, "is_own_address", lambda h: h in here)
-    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: {"name": name, "product": product})
-    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: None)
-
-
-def test_the_same_machines_hqplayer_met_again_takes_its_row_back(admin, tmp_path, pool_at, monkeypatch):
+def test_this_machines_own_hqplayer_stays_and_anothers_of_its_name_does_not(admin, tmp_path):
     """A backup that names no machine, restored on the machine that made it:
-    its Desktop's row lost its address, and the first contact with that
-    Desktop — the pick the replaced database held — takes the row back, with
-    its measurements and comparisons; another machine's Desktop does not."""
+    its database met the Desktop at the Docker host's name, with the same
+    name, product and hardware — that row keeps its address, its pick and
+    its measurements. The same name on other hardware is another machine's."""
     _dump_node(admin)
+    hw = ("UPDATE hqp_endpoints SET host_cpu = %s, host_cores = 16, host_gpu = 'RTX' WHERE id = 1")
+    _exec(SOURCE, [(hw, ("Ryzen 9",))])
     path = _backup(tmp_path, None)
     _fresh(admin, TARGET)
-    _exec(TARGET, _setting_rows([("output.type", '"hqplayer"'), ("hqplayer.host", '"host.docker.internal"'),
-                                 ("hqplayer.port", "4321")]))
+    _exec(TARGET, [*_setting_rows([("output.type", '"hqplayer"'), ("hqplayer.host", '"host.docker.internal"'),
+                                   ("hqplayer.port", "4321")]),
+                   ("INSERT INTO hqp_endpoints (id, name, host, port, hqp_name, product, host_cpu, host_cores, "
+                    "host_gpu) VALUES (1, 'Studio', 'host.docker.internal', 4321, 'Studio', "
+                    "'Signalyst HQPlayer 5 Desktop', 'Ryzen 9', 16, 'RTX')", None)])
     fit = _restore(path, machine=MACHINE_A)["fit"]
+    assert _one(TARGET, "SELECT host FROM hqp_endpoints WHERE id = 1") == [("host.docker.internal",)]
     assert fit["settings_kept"] == ["hqplayer.host", "hqplayer.port", "output.type"]
-    # the pick is this machine's own: no line asks to pick again
-    assert not any("not dialled here" in n for n in fit["notes"])
-    pool_at(TARGET)
-    hqp_library = pytest.importorskip("hqp_library")
-    _answers_as(monkeypatch, hqp_library, "pi5", "Signalyst HQPlayer 5 Desktop")
-    assert hqp_library.resolve_endpoint("host.docker.internal", 4321)[:2] == (None, None)
-    _answers_as(monkeypatch, hqp_library, "Studio", "Signalyst HQPlayer 5 Desktop")
-    ep, how, _facts = hqp_library.resolve_endpoint("host.docker.internal", 4321)
-    assert (ep["id"], how) == (1, "name")
-    monkeypatch.setattr(hqp_library, "note_info", lambda *a, **k: None)
-    assert hqp_library.ensure_endpoint("host.docker.internal", 4321)["id"] == 1
-    assert _one(TARGET, "SELECT host, port FROM hqp_endpoints WHERE id = 1") == [("host.docker.internal", 4321)]
-    # a generic name tells nothing: never matched by it
-    _exec(TARGET, [("UPDATE hqp_endpoints SET host = NULL, port = NULL, hqp_name = 'HQPlayerDesktop' "
-                    "WHERE id = 1", None)])
-    _answers_as(monkeypatch, hqp_library, "HQPlayerDesktop", "Signalyst HQPlayer 5 Desktop")
-    assert hqp_library.resolve_endpoint("host.docker.internal", 4321)[:2] == (None, None)
+    assert fit["hqp_unaddressed"] == [] and not any("not dialled here" in n for n in fit["notes"])
+
+    _fresh(admin, TARGET)
+    _exec(TARGET, [("INSERT INTO hqp_endpoints (id, name, host, port, hqp_name, product, host_cpu, host_cores, "
+                    "host_gpu) VALUES (1, 'Studio', 'host.docker.internal', 4321, 'Studio', "
+                    "'Signalyst HQPlayer 5 Desktop', 'Cortex-A76', 4, NULL)", None)])
+    fit = _restore(path, machine=MACHINE_B)["fit"]
+    assert _one(TARGET, "SELECT host FROM hqp_endpoints WHERE id = 1") == [(None,)]
+    assert [u["name"] for u in fit["hqp_unaddressed"]] == ["Studio"]
+
+
+def test_the_host_agents_answers_are_the_machines(admin, tmp_path):
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fresh(admin, TARGET)
+    _exec(TARGET, [("INSERT INTO host_requests (verb, asked_at, release) VALUES ('check', now(), 'v0.3.2')", None)])
+    _restore(path, machine=MACHINE_B)
+    assert _one(TARGET, "SELECT verb::text, release FROM host_requests") == [("check", "v0.3.2")]
 
 
 def test_a_fit_that_fails_leaves_the_nodes_database_as_it_was(admin, tmp_path, monkeypatch):
@@ -399,9 +402,10 @@ def test_the_launchers_machine_is_kept_in_its_local_data_folder(tmp_path, monkey
     """Under the launcher the backend's CLI and the launcher's restore read
     one file: the local data folder's, never the roaming config folder's."""
     backup = pytest.importorskip("backup")
-    import claude_code
     from desktop import config_manager
-    monkeypatch.setattr(claude_code, "is_launcher_mode", lambda: True)
+    real_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda p: False if str(p) in ("/.dockerenv", "/run/.containerenv")
+                        else real_exists(p))
     monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path)
     assert backup.this_machine()["id"] == nb.machine_facts(tmp_path)["id"]
     restore_py = (REPO / "desktop" / "restore.py").read_text(encoding="utf-8")
