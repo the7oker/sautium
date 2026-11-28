@@ -1,0 +1,204 @@
+"""The clock the comparison's tests run on (playback_clocks.VClock): it
+stands still while anyone works, moves only to what is due, and a
+participant that never comes to rest is a failure that names it."""
+
+import random
+import socket
+import threading
+import time
+
+import pytest
+
+from playback_clocks import MeterReads, VClock, VCondition
+
+
+def _worker(clock, name, body):
+    work = clock.work(name)
+
+    def run():
+        work.runs()
+        try:
+            body()
+        finally:
+            work.ended()
+    threading.Thread(target=run, daemon=True, name=name).start()
+    return work
+
+
+def test_the_clock_stands_still_while_a_participant_works():
+    clock = VClock()
+    t0 = clock.time()
+    seen = []
+
+    def slow():
+        clock.sleep(1.0)
+        seen.append(("slow woke", clock.time() - t0))
+        time.sleep(0.3)                 # at work by the real clock: nothing may move by it
+        seen.append(("slow worked", clock.time() - t0))
+        clock.sleep(2.0)
+        seen.append(("slow woke", clock.time() - t0))
+
+    def other():                        # due while the slow one works
+        clock.sleep(1.5)
+        seen.append(("other woke", clock.time() - t0))
+    works = [_worker(clock, "the slow one", slow), _worker(clock, "the other", other)]
+    began = time.monotonic()
+    assert clock.until(lambda: all(w.over for w in works), 10)
+    assert seen == [("slow woke", 1.0), ("slow worked", 1.0), ("other woke", 1.5), ("slow woke", 3.0)]
+    assert clock.time() - t0 == 3.0 and time.monotonic() - began >= 0.3
+
+
+def test_a_wait_that_runs_out_moves_the_clock_by_its_length_and_wakes_nobody():
+    clock = VClock()
+    t0 = clock.time()
+    woke = []
+    work = _worker(clock, "the sleeper", lambda: (clock.sleep(5.0), woke.append(clock.time() - t0)))
+    assert not clock.until(lambda: work.over, 2.0)
+    assert clock.time() - t0 == 2.0 and woke == []
+    assert clock.until(lambda: work.over, 10) and woke == [5.0]
+
+
+class _Ticks:
+    """A source: a tick every `every` s, each told to a condition's waiters."""
+
+    def __init__(self, clock, cv, every, log):
+        self._clock, self._cv, self._every, self._log = clock, cv, every, log
+        self._t0 = self._at = clock.time()
+        self.count = 0
+
+    def due(self):
+        return self._at + self._every
+
+    def fire(self, now):
+        self._at = now
+        with self._cv:
+            self.count += 1
+            self._log.append(("tick", now - self._t0))
+            self._cv.notify_all()
+
+
+def _a_listener_and_a_talker(lag):
+    """A source's ticks, a thread that waits for them on a condition with a
+    timeout of its own, and one that sleeps and notifies it: what each saw,
+    by the clock."""
+    clock = VClock(lag)
+    t0 = clock.time()
+    log = []
+    cv = VCondition(clock)
+    ticks = _Ticks(clock, cv, 0.5, log)
+    clock.source(ticks)
+    said = []
+
+    def listener():
+        with cv:
+            while ticks.count < 12:
+                told = cv.wait(0.375)
+                log.append(("heard" if told else "ran out", clock.time() - t0, ticks.count, len(said)))
+
+    def talker():
+        for _ in range(5):
+            clock.sleep(0.5625)
+            with cv:
+                said.append(clock.time() - t0)
+                log.append(("said", said[-1]))
+                cv.notify_all()
+    works = [_worker(clock, "the listener", listener), _worker(clock, "the talker", talker)]
+    assert clock.until(lambda: all(w.over for w in works), 60)
+    return log
+
+
+def test_a_thread_kept_from_running_moves_nothing():
+    """The same world twice, the second with every thread stalled at random
+    wherever it comes back from a wait and the driver between its steps:
+    each saw the same things at the same moments of the clock."""
+    rnd = random.Random(7)
+    stalls = []
+
+    def lag():
+        if rnd.random() < 0.3:
+            stalls.append(rnd.uniform(0.0, 0.05))
+            time.sleep(stalls[-1])
+    calm, stalled = _a_listener_and_a_talker(None), _a_listener_and_a_talker(lag)
+    assert {what for what, *_ in calm} == {"tick", "said", "heard", "ran out"} and stalls
+    assert stalled == calm
+
+
+def test_a_participant_that_never_comes_to_rest_fails_the_wait_and_is_named():
+    clock = VClock()
+    clock.REST_S = 0.3
+    let_go = threading.Event()
+    asleep = _worker(clock, "the one asleep", lambda: clock.sleep(1.0))
+    stuck = _worker(clock, "the one stuck", let_go.wait)
+    try:
+        with pytest.raises(AssertionError, match="not at rest after .* the one stuck is at work$"):
+            clock.until(lambda: asleep.over, 10)
+    finally:
+        let_go.set()
+    assert clock.until(lambda: asleep.over and stuck.over, 10)
+
+
+def test_an_asker_rests_only_while_the_fake_holds_its_answer():
+    clock = VClock()
+    t0 = clock.time()
+    asked, answered = threading.Event(), threading.Event()
+    seen = []
+
+    def fake():
+        asked.wait()
+        clock.sleep(2.0, answer=True)
+        answered.set()
+
+    def asker():
+        with clock.asking("pause"):
+            asked.set()
+            answered.wait()
+        seen.append(clock.time() - t0)
+    threading.Thread(target=fake, daemon=True).start()
+    work = _worker(clock, "the asker", asker)
+    assert clock.until(lambda: work.over, 10)
+    assert seen == [2.0]
+
+
+class _Meter:
+    """What MeterReads reads of hqp_meter's meter."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._taps = {}
+        self._sock = None
+
+
+def test_the_meters_reader_rests_only_with_every_frame_sent_taken():
+    clock = VClock()
+    meter = _Meter()
+    reads = MeterReads(clock, meter)
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    sock = socket.create_connection(srv.getsockname())
+    theirs, (_, port) = srv.accept()
+    try:
+        assert reads.busy() is None                 # no tap: nobody reads its reads
+        meter._taps["a sitting"] = print
+        assert "not waiting on its socket" in reads.busy()
+        meter._sock = sock
+        reads.waits(sock)
+        assert "has not taken the reader's connection" in reads.busy()
+        reads.accepted(port)
+        assert reads.busy() is None
+        reads.sending(port, 7)
+        assert reads.busy() == "the meter's reader has 7 frames to read"
+        reads.woke()
+        reads.took(sock, 4)                         # a read that ended inside a frame
+        reads.waits(sock)
+        assert reads.busy() == "the meter's reader has 3 frames to read"
+        reads.woke()
+        reads.took(sock, 3)
+        assert "not waiting on its socket" in reads.busy()     # its taps are being told
+        reads.waits(sock)
+        assert reads.busy() is None
+        meter._sock = None                          # the session stopped under it
+        assert "not waiting on its socket" in reads.busy()
+    finally:
+        for s in (sock, theirs, srv):
+            s.close()
