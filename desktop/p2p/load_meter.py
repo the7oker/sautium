@@ -14,20 +14,24 @@ threshold", "HQP playing = low headroom = expensive").
     dormant   = headroom ≥ 0.5    → the market machinery may sleep
 
 Playback is a priority signal, not a load: when the machine is doing the
-thing the product exists for, discretionary work yields — the backend
-probes its PlaybackManager on every sample; a `set_playback_active(True)`
-from an event path is a 30 s lease, so a stalled poller cannot pin the
-node in "playing" forever. Memory pressure is not folded into headroom:
-the memory-heavy jobs (2 GiB verification, mining) already guard on
-MemAvailable themselves; the meter exposes it in the snapshot.
+thing the product exists for, discretionary work yields. Since 2026-11-28
+(LISTEN-YIELD-1) that signal is `listening` below — ONE switch, set by the
+party that knows: the backend's PlaybackManager on every status it
+publishes, the launcher's `PlaybackLockFollower` from the backend's
+advisory lock. It is never sampled and never leased: the meter reads it,
+and the background passes wait on it at their item boundaries
+(`listening.hold` / `hold_async`). Memory pressure is not folded into
+headroom: the memory-heavy jobs (2 GiB verification, mining) already guard
+on MemAvailable themselves; the meter exposes it in the snapshot.
 
-Sampling is periodic by nature (a daemon thread every 2 s); consumers are
-event-driven — `subscribe(cb)` fires only when the headroom band (0.1
-steps), the dormant flag or the playback flag changes. Two consumers ship
-with this module: `announce_pace()` (multiplier for the DHT announce
-chunk pause) and `mining_hold()` (a reason to pause the identity miner —
-playback only: mining is one nice'd core, and letting it pause itself on
-its own CPU would oscillate).
+Sampling the CPU is periodic by nature (a daemon thread every 2 s);
+consumers are event-driven — `subscribe(cb)` fires only when the headroom
+band (0.1 steps), the dormant flag or the playback flag changes, the last
+at once on the switch's edge. Two consumers ship with this module:
+`announce_pace()` (multiplier for the DHT announce chunk pause) and
+`mining_hold()` (a reason to pause the identity miner — playback only:
+mining is one nice'd core, and letting it pause itself on its own CPU
+would oscillate).
 
 A band change is published by the process that runs the meter:
 user_settings['p2p.load'] (what a support bundle and the Sync screen's first
@@ -39,9 +43,10 @@ reader of the node's identity and of the Library on every open page.
 
 Shared by the launcher and the Docker backend; psutil when importable
 (both requirements list it), `os.times()` otherwise. One meter per
-process: `install()` / `current()`.
+process: `install()` / `current()`; one switch per process: `listening`.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -58,15 +63,174 @@ CEILING_CPU = {"full": 0.25, "standard": 0.25, "lite": 0.15}
 SAMPLE_INTERVAL = 2.0
 EMA_ALPHA = 0.3                     # ~10 s memory at 2 s samples
 DORMANT_THRESHOLD = 0.5
-PLAYBACK_LEASE_SECONDS = 30.0
 PLAYBACK_HEADROOM_FACTOR = 0.5
 BAND = 0.1
 PACE_MAX = 8.0
 VERIFY_MIN_HEADROOM = 0.1           # below this the discretionary verifiers (gate R·w, 2 GiB
                                     # identity proof) answer 503 instead of spending — the ceiling wins
 CHANNEL = "sautium_load"
+# The cross-process form of `listening`: a session advisory lock the backend
+# holds while HQPlayer plays here (backup.PlaybackSignal), announced on
+# LISTENING_CHANNEL at each edge; a backup child waits on it, a launcher
+# follows it (PlaybackLockFollower). A dead backend releases it with its
+# session, so no other process can be left believing the music plays.
+PLAYBACK_LOCK_KEY = 0x53415554        # "SAUT"
+LISTENING_CHANNEL = "sautium_listening"
+# What a page says of a pass held on the switch (the owner's words, 2026-11-28;
+# the Sync screen's line says the same in app-shell.js)
+LISTENING_WAIT = "Waiting while HQPlayer plays · resumes when it stops"
 
 _current: Optional["LoadMeter"] = None
+
+
+class Listening:
+    """Whether HQPlayer plays on this machine — the one switch every reader
+    of "the node is playing" reads (LISTEN-YIELD-1, 2026-11-28).
+
+    Set by the party that knows, at the moment it knows: the backend's
+    PlaybackManager on every status it publishes (`set`), a launcher's
+    PlaybackLockFollower from the backend's advisory lock. HQPlayer here
+    playing, starting a track (`loading`) or lent to a job that plays
+    through it (the benchmark, an AB sitting) is listening; paused, stopped,
+    gone, another output or an HQPlayer on another machine is not.
+
+    A background pass calls `hold()` (a thread) or `await hold_async()` (an
+    asyncio task) at its item boundary — between two items, never inside a
+    transaction or under a lock — and it returns at once, or when the music
+    stops. The wait has no timeout and nothing samples the flag: the falling
+    edge is what wakes it. Subscribers (`subscribe`) are called on the
+    setter's thread at each edge and must only hand the edge on (set an
+    event, start a thread): the setter is the status path of the music."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._active = False
+        self._closed = False
+        self._subs: list = []
+        self._async: set = set()            # (loop, asyncio.Event) of held tasks
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def set(self, active: bool) -> bool:
+        """The music's state, from the party that knows it. True when this
+        changed the switch; subscribers hear only a change."""
+        with self._cond:
+            if active == self._active:
+                return False
+            self._active = active
+            if not active:
+                self._cond.notify_all()
+                held = list(self._async)
+            else:
+                held = ()
+            subs = list(self._subs)
+        self._wake_tasks(held)
+        for cb in subs:
+            try:
+                cb(active)
+            except Exception:
+                logger.exception("listening subscriber failed")
+        return True
+
+    def subscribe(self, cb: Callable[[bool], None]) -> None:
+        with self._cond:
+            self._subs.append(cb)
+
+    def unsubscribe(self, cb: Callable[[bool], None]) -> None:
+        with self._cond:
+            if cb in self._subs:
+                self._subs.remove(cb)
+
+    def interrupt(self) -> None:
+        """A held thread's own stop was set: every held thread looks at its
+        `stop` again. Called by whoever sets a stop a held pass passed in."""
+        with self._cond:
+            self._cond.notify_all()
+
+    def open(self) -> None:
+        """The services that hold on the switch start (again, in a launcher
+        whose P2P stopped and starts): holds wait from here on."""
+        with self._cond:
+            self._closed = False
+
+    def close(self) -> None:
+        """The services that hold on it stop: no hold waits from here on, so
+        every pass reaches its own stop — a pool thread held on the music
+        would keep the interpreter's exit waiting for the music's end."""
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+            held = list(self._async)
+        self._wake_tasks(held)
+
+    def _wake_tasks(self, held) -> None:
+        for loop, event in held:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                # Its loop closed with the task still held (a loop stopped
+                # without cancelling it): nothing is left there to wake
+                with self._cond:
+                    self._async.discard((loop, event))
+
+    def hold(self, stop: Optional[Callable[[], bool]] = None,
+             on_wait: Optional[Callable[[bool], None]] = None) -> bool:
+        """Wait while HQPlayer plays here. Returns False at once when it
+        does not, True after a wait. `stop()` ends the wait early (its
+        setter calls `interrupt()`); `on_wait(True)` runs before the wait
+        and `on_wait(False)` after it — a pass's "Waiting while HQPlayer
+        plays" — both outside the switch's lock."""
+        def clear() -> bool:
+            return not self._active or self._closed or (stop is not None and stop())
+
+        with self._cond:
+            if clear():
+                return False
+        if on_wait is not None:
+            on_wait(True)
+        try:
+            with self._cond:
+                self._cond.wait_for(clear)
+        finally:
+            if on_wait is not None:
+                on_wait(False)
+        return True
+
+    async def hold_async(self, on_wait: Optional[Callable[[bool], None]] = None,
+                         until: Optional[asyncio.Event] = None) -> bool:
+        """`hold()` for an asyncio task: the edge reaches the task's own loop
+        through call_soon_threadsafe. Cancelling the task ends the wait, and
+        so does `until` (a person's request the task serves) being set."""
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        entry = (loop, event)
+        with self._cond:
+            if not self._active or self._closed or (until is not None and until.is_set()):
+                return False
+            self._async.add(entry)
+        if on_wait is not None:
+            on_wait(True)
+        try:
+            if until is None:
+                await event.wait()
+            else:
+                waits = [asyncio.ensure_future(event.wait()), asyncio.ensure_future(until.wait())]
+                try:
+                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for w in waits:
+                        w.cancel()
+        finally:
+            with self._cond:
+                self._async.discard(entry)
+            if on_wait is not None:
+                on_wait(False)
+        return True
+
+
+listening = Listening()
 
 
 def install(meter: "LoadMeter") -> "LoadMeter":
@@ -122,7 +286,7 @@ def _mem_available_kib() -> Optional[int]:
 
 class LoadMeter:
     def __init__(self, profile: Optional[str] = None, *,
-                 playback_probe: Optional[Callable[[], bool]] = None,
+                 listening_switch: Optional[Listening] = None,
                  sample_interval: float = SAMPLE_INTERVAL,
                  cpu_seconds: Callable[[], float] = _tree_cpu_seconds,
                  clock: Callable[[], float] = time.monotonic,
@@ -130,7 +294,8 @@ class LoadMeter:
                  mem_available_kib: Callable[[], Optional[int]] = _mem_available_kib):
         self.profile = profile or default_profile()
         self.ceiling = CEILING_CPU.get(self.profile, CEILING_CPU["standard"])
-        self._playback_probe = playback_probe
+        # The module's switch unless a test hands one in
+        self._listening = listening_switch if listening_switch is not None else listening
         self._interval = sample_interval
         self._cpu_seconds = cpu_seconds
         self._clock = clock
@@ -140,12 +305,13 @@ class LoadMeter:
         self._subs: list = []
         self._sample_subs: list = []
         self._stop = threading.Event()
+        # The sample thread's one wait: the interval, a stop, or the
+        # switch's edge (published at once, not at the next sample)
+        self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_cpu = self._cpu_seconds()
         self._last_t = self._clock()
         self.cpu_frac = 0.0
-        self._playback_lease_until = 0.0
-        self._playback = False
         self._last_key = None
         self.updated_at = datetime.now(timezone.utc)
 
@@ -155,18 +321,33 @@ class LoadMeter:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._listening.subscribe(self._on_listening)
         self._thread = threading.Thread(target=self._run, daemon=True, name="load-meter")
         self._thread.start()
 
     def stop(self) -> None:
+        self._listening.unsubscribe(self._on_listening)
         self._stop.set()
+        self._wake.set()
         if self._thread is not None:
             self._thread.join(2.0)
 
+    def _on_listening(self, _active: bool) -> None:
+        self._wake.set()
+
     def _run(self) -> None:
-        while not self._stop.wait(self._interval):
+        while True:
+            edge = self._wake.wait(self._interval)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
             try:
-                self.sample()
+                if edge:
+                    # The switch moved: its subscribers hear it now, on this
+                    # thread (they write the snapshot and NOTIFY)
+                    self._notify_if_changed()
+                else:
+                    self.sample()
             except Exception as e:                       # measurement must never take the host down
                 logger.debug("load sample failed: %s", e)
 
@@ -181,11 +362,6 @@ class LoadMeter:
             inst = max(0.0, (cpu - self._last_cpu) / dt / self._cores)
             self.cpu_frac += EMA_ALPHA * (inst - self.cpu_frac)
         self._last_cpu, self._last_t = cpu, now
-        if self._playback_probe is not None:
-            try:
-                self._playback = bool(self._playback_probe())
-            except Exception as e:
-                logger.debug("playback probe failed: %s", e)
         self.updated_at = datetime.now(timezone.utc)
         self._notify_if_changed()
         with self._lock:
@@ -197,17 +373,11 @@ class LoadMeter:
                 logger.debug("load sample subscriber failed: %s", e)
         return self.snapshot()
 
-    def set_playback_active(self, active: bool) -> None:
-        """Event path (a status observer): a 30 s lease, renewed on every
-        call with True — a stalled poller cannot pin us in 'playing'."""
-        self._playback_lease_until = self._clock() + PLAYBACK_LEASE_SECONDS if active else 0.0
-        self._notify_if_changed()
-
     # -- state -------------------------------------------------------------------
 
     @property
     def playback_active(self) -> bool:
-        return self._playback or self._clock() < self._playback_lease_until
+        return self._listening.active
 
     @property
     def headroom(self) -> float:
@@ -270,3 +440,89 @@ class LoadMeter:
                 cb(snap)
             except Exception as e:
                 logger.debug("load subscriber failed: %s", e)
+
+
+class PlaybackLockFollower:
+    """A launcher's `listening`, read off its backend (LISTEN-YIELD-1).
+
+    The backend holds PLAYBACK_LOCK_KEY while HQPlayer plays here and says
+    each edge on LISTENING_CHANNEL (backup.PlaybackSignal). `check()` — the
+    owner of a LISTEN on that channel calls it at every (re)connect and
+    every notification — asks the lock once: free, nothing plays; held, the
+    music plays, and this thread waits in `pg_advisory_lock_shared` until
+    the backend lets go — or dies, its session taking the lock with it —
+    the server waking it. No timer: a connection that fails clears the
+    switch (the backend's lock went with the database, or will be read at
+    the LISTEN's reconnect, which checks again)."""
+
+    def __init__(self, dsn: str, switch: Optional[Listening] = None) -> None:
+        self._dsn = dsn
+        self._switch = switch if switch is not None else listening
+        self._ask = threading.Event()
+        self._stop = threading.Event()
+        self._conn = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True, name="playback-lock-follower")
+        self._thread.start()
+
+    def check(self) -> None:
+        self._ask.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._ask.set()
+        conn = self._conn
+        if conn is not None:
+            try:
+                conn.cancel()               # a wait in the server ends at once
+            except Exception as e:
+                logger.debug("playback lock follower: cancel: %s", e)
+        if self._thread is not None:
+            self._thread.join(2.0)
+            self._thread = None
+
+    def _run(self) -> None:
+        import psycopg2
+        while True:
+            self._ask.wait()
+            if self._stop.is_set():
+                break
+            self._ask.clear()
+            try:
+                if self._conn is None or self._conn.closed:
+                    self._conn = psycopg2.connect(self._dsn)
+                    self._conn.autocommit = True
+                self._follow(self._conn)
+            except psycopg2.Error as e:
+                if self._stop.is_set():
+                    break
+                logger.warning("playback lock follower: %s — read again at the next notification",
+                               str(e).strip())
+                self._drop()
+                self._switch.set(False)
+        self._drop()
+
+    def _follow(self, conn) -> None:
+        with conn.cursor() as cur:
+            while not self._stop.is_set():
+                cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                if cur.fetchone()[0]:
+                    cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                    self._switch.set(False)
+                    return
+                self._switch.set(True)
+                cur.execute("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                # Let go — or taken again since: asked once more
+
+    def _drop(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception as e:
+                logger.debug("playback lock follower: close: %s", e)

@@ -733,6 +733,7 @@ class _Worker:
     def _run(self) -> None:
         import api_cooldown
         import musicbrainz
+        from desktop.p2p import load_meter
         while True:
             self._event.clear()
             try:
@@ -751,6 +752,9 @@ class _Worker:
                 if pause > 0:
                     self._event.wait(pause)
                     continue
+                # One MusicBrainz question an item; its answers wake canon
+                # runs: held while HQPlayer plays here (LISTEN-YIELD-1)
+                load_meter.listening.hold()
                 row = db_query_one(_NEXT_SQL, {"last": self._last_author})
                 self._crashes = 0
                 if row is None:

@@ -453,10 +453,24 @@ class _Ranking:
 
 
 _ranking = _Ranking()
+
+
+def _listens_written(_notifies) -> None:
+    """Every completed listen writes the history, so a listen through
+    HQPlayer here would rebuild the ranking (pgvector walks, ~2 s on the
+    master) while the next track plays: the listener's thread waits for the
+    stop instead, and the listens that came meanwhile are one rebuild
+    (LISTEN-YIELD-1). A Home visit meanwhile reads the ranking built
+    before."""
+    from desktop.p2p import load_meter
+    load_meter.listening.hold()
+    _ranking.rebuild()
+
+
 # Rebuilds the ranking on sautium_listens and on every (re)connect. A burst —
 # the scrobble canon places thousands of listens — folds into few rebuilds.
 _listener = Listener("recommendations-listener", ("sautium_listens",),
-                     on_notify=lambda notifies: _ranking.rebuild(), on_connect=_ranking.rebuild)
+                     on_notify=_listens_written, on_connect=_ranking.rebuild)
 
 
 def start_recommendations_listener() -> None:

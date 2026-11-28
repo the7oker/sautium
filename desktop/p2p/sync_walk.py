@@ -52,7 +52,7 @@ import psycopg2
 import psycopg2.extensions
 
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
-from desktop.p2p import master_hint, network_size, node_hints, sync_queries
+from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
 from desktop.sync_client import SEGMENT_PULL_BATCH, SyncClient, batch_roots, seal_authors
 
@@ -606,6 +606,10 @@ class SyncWalk:
             if progress_cb:
                 progress_cb(msg)
 
+        # Held while HQPlayer plays on this machine, before the gap set's SQL
+        # (LISTEN-YIELD-1): the triggers that come meanwhile merge into this
+        # run (run_once's lock), and the deadline counts from its going on
+        await load_meter.listening.hold_async()
         self._run_deadline = time.monotonic() + RUN_MAX_S
         self._run_cache = {}
 
@@ -1148,6 +1152,8 @@ class SyncWalk:
                 # certificate as in a pull.
                 handler = sync_queries.PULL_HANDLERS[category]
                 for i in range(0, len(uuids), batch):
+                    # A part a POST, between two: held while HQPlayer plays here
+                    load_meter.listening.hold()
                     if limited["stop"]:
                         break
                     took = push(category, handler(conn, uuids[i:i + batch]))

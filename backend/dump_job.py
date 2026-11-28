@@ -176,6 +176,11 @@ class DumpJob:
             if not budget["can_fit"]:
                 raise RuntimeError(f"insufficient disk: needs ~{budget['required_gb']} GB, "
                                    f"{budget['free_gb']} GB free")
+            # Held before the job while HQPlayer plays here: never inside it,
+            # where the wait would keep the load's lock — the one the slice
+            # server reads — for the whole listen (LISTEN-YIELD-1)
+            from desktop.p2p import load_meter
+            load_meter.listening.hold(on_wait=self._waiting)
             result = loader.download_and_load(self.progress, force=force)
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())
             logger.info("%s dump loaded: %s", self.family, result)
@@ -190,6 +195,12 @@ class DumpJob:
             with self.lock:
                 self.state["running"] = False
             self._notify()
+
+    def _waiting(self, held: bool) -> None:
+        from desktop.p2p import load_meter
+        with self.lock:
+            self.state["progress"] = load_meter.LISTENING_WAIT if held else "Starting…"
+        self._notify()
 
     def delete(self) -> Dict:
         with self.lock:

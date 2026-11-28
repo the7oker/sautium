@@ -37,7 +37,7 @@ import psycopg2
 import psycopg2.extras
 
 from desktop.api_client import BackendAPIClient
-from desktop.p2p import material
+from desktop.p2p import load_meter, material
 from desktop.p2p import record_sig as rs
 from desktop.p2p.birth_cert import TRUSTED_AUTHORITIES
 from desktop.p2p.bloom import BloomFilter
@@ -813,6 +813,10 @@ class SyncClient:
         ]
 
         for batch_idx, batch_uuids in enumerate(batches, 1):
+            # Between two batches, the last one's import committed: a walk
+            # waits here while HQPlayer plays on this machine (LISTEN-YIELD-1);
+            # a peer's push into this node (import_pushed) is serving and never does
+            load_meter.listening.hold()
             self._progress(
                 f"  {cat_key}: batch {batch_idx}/{len(batches)} "
                 f"({len(batch_uuids)} items)..."

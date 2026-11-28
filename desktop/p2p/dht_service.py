@@ -50,6 +50,8 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from desktop.p2p import load_meter
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -235,6 +237,12 @@ class _TraversalLane:
                 self._kick.clear()
                 await self._kick.wait()
                 continue
+            # The tail's announces and the rare lookups are the node's own
+            # traversals: none is begun while HQPlayer plays on this machine
+            # (LISTEN-YIELD-1). The node's keys are re-announced off this lane
+            # — how peers find the node goes on.
+            if await load_meter.listening.hold_async() and fut.done():
+                continue                # its waiter gave up during the wait
             fut.set_result(None)
             await asyncio.sleep(self._spacing * self._pace())
 

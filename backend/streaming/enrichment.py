@@ -57,6 +57,10 @@ class PreviewEnricher:
     # Long enough to span between-track gaps and a paused album, short
     # enough that a lite node doesn't hold ~2GB of tagger weights all day.
     _IDLE_UNLOAD_SECONDS = 600.0
+    # While HQPlayer plays here the worker waits for the stop
+    # (load_meter.listening) holding each queued stream's bytes: this many at
+    # most, the rest dropped as a trickle backlog is (LISTEN-YIELD-1)
+    _LISTENING_PENDING = 2
 
     def __init__(self) -> None:
         # One worker: serialise GPU passes. Previews trickle in per album, so a
@@ -113,10 +117,15 @@ class PreviewEnricher:
         with self._lock:
             if self._stopped or track_id in self._inflight:
                 return
-            if self._max_pending is not None and len(self._inflight) >= self._max_pending:
+            from desktop.p2p import load_meter
+            cap = self._max_pending
+            if load_meter.listening.active:
+                cap = min(cap or self._LISTENING_PENDING, self._LISTENING_PENDING)
+            if cap is not None and len(self._inflight) >= cap:
                 logger.info(
-                    "preview enrich DROP %s: trickle backlog (%d pending) — "
-                    "will retry on next stream", track_id, len(self._inflight))
+                    "preview enrich DROP %s: %s backlog (%d pending) — "
+                    "will retry on next stream", track_id,
+                    "trickle" if cap == self._max_pending else "listening", len(self._inflight))
                 return
             self._inflight.add(track_id)
             if self._idle_timer is not None:
@@ -130,6 +139,9 @@ class PreviewEnricher:
     # ---- worker ----------------------------------------------------------
     def _run(self, track_id: str, flac: bytes, lengths: tuple, lossless: bool,
              provider_id: str) -> None:
+        from desktop.p2p import load_meter
+        # A stream's analysis is GPU and decode: it waits while HQPlayer plays here
+        load_meter.listening.hold(stop=lambda: self._stopped)
         try:
             self._enrich(track_id, flac, lengths, lossless, provider_id)
         except Exception:
@@ -183,6 +195,8 @@ class PreviewEnricher:
                 self._idle_timer.cancel()
                 self._idle_timer = None
         self._pool.shutdown(wait=False, cancel_futures=True)
+        from desktop.p2p import load_meter
+        load_meter.listening.interrupt()        # a worker waiting for the music ends
 
     def _enrich(self, track_id: str, flac: bytes, lengths: tuple,
                 lossless: bool, provider_id: str) -> None:

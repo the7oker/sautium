@@ -29,11 +29,12 @@ The policy is the same everywhere. The file is keyed on the node's own seed
 derived here), so nothing is typed: a backup is made by whoever may run this
 CLI on the node, and opened — restore, inspect, merge — by a node that holds
 that key or keeps it among the keys it retired. pg_dump runs at below-normal
-priority, and the job pauses while the node plays music. Playback is known to the backend process
+priority, and the job pauses while HQPlayer plays on this machine. That is known to the backend process
 and the job runs in another, so the signal crosses through PostgreSQL: the
-backend holds a session advisory lock (PLAYBACK_LOCK_KEY) for as long as its
-load meter reports playback (PlaybackSignal, driven by the meter's samples),
-and the job waits on that lock between reads (PlaybackHold) —
+backend holds a session advisory lock (PLAYBACK_LOCK_KEY) for as long as
+HQPlayer plays on this machine (PlaybackSignal, moved at the edge of the one
+switch, load_meter.listening), and the job waits on that lock between reads
+(PlaybackHold) —
 `pg_advisory_lock` blocks in the server until the holder releases, so the
 wait is an event, not a poll, and a backend that dies takes its lock with
 it, so the job can never hang on a stale flag.
@@ -85,9 +86,9 @@ from desktop import node_backup as nb  # noqa: E402
 logger = logging.getLogger(__name__)
 
 MIN_FREE_BYTES = 3 * 1024 ** 3
-# One key, one meaning: "this node is playing". Held by the backend's session
-# while its load meter reports playback; waited on by a running backup.
-PLAYBACK_LOCK_KEY = 0x53415554        # "SAUT"
+# One key, one meaning: HQPlayer plays on this machine (load_meter.listening).
+# Held by the backend's session while it does; waited on by a running backup.
+from desktop.p2p.load_meter import PLAYBACK_LOCK_KEY  # noqa: E402
 MAKING_LOCK_KEY = 0x5342434B          # "SBCK": one backup of a node being made
 
 
@@ -150,51 +151,99 @@ def _fmt_bytes(n: int) -> str:
 # ---------------------------------------------------------------------------
 
 class PlaybackSignal:
-    """Owned by the backend (main.py): mirrors the load meter's playback
-    flag into a session advisory lock. Reconciled on every meter sample, so
-    a `pg_try_advisory_lock` that lost to a waiter's momentary hold is retried
-    two seconds later; nothing happens on a sample that changes nothing."""
+    """Owned by the backend (main.py): the switch `load_meter.listening` —
+    HQPlayer plays on this machine — as a session advisory lock another
+    process can wait on: a backup child (PlaybackHold), a launcher's passes
+    (load_meter.PlaybackLockFollower). Moved at the switch's edge, on a
+    thread of its own (the edge comes from the music's status path, which
+    must not wait on the database): the take blocks in the server — a
+    waiter's momentary shared hold costs that moment, never a lost take —
+    and every move is said on LISTENING_CHANNEL, the follower's rising edge.
+    A connection that fails is said and made again with a back-off; the
+    lock went with it, and is taken again if the music still plays."""
 
-    def __init__(self, dsn: str):
+    RETRY_S = (2, 5, 15, 30)
+
+    def __init__(self, dsn: str, switch=None):
+        from desktop.p2p import load_meter
         self._dsn = dsn
-        self._conn = None
+        self._switch = switch if switch is not None else load_meter.listening
+        self._cond = threading.Condition()
         self._held = False
-        self._lock = threading.Lock()
+        self._stopping = False
+        self._conn = None
+        # Subscribed before the first read: an edge between the two is the
+        # state read
+        self._switch.subscribe(self._on_edge)
+        with self._cond:
+            self._want = self._switch.active
+        self._thread = threading.Thread(target=self._run, daemon=True, name="playback-signal")
+        self._thread.start()
 
-    def reconcile(self, playing: bool) -> None:
-        with self._lock:
-            if playing == self._held:
-                return
+    def _on_edge(self, active: bool) -> None:
+        with self._cond:
+            self._want = active
+            self._cond.notify_all()
+
+    def _run(self) -> None:
+        failures = 0
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._stopping or self._want != self._held)
+                if self._stopping:
+                    return
+                want = self._want
             try:
-                if self._conn is None or self._conn.closed:
-                    self._conn = psycopg2.connect(self._dsn)
-                    self._conn.autocommit = True
-                    self._held = False
-                    if not playing:
-                        return
-                with self._conn.cursor() as cur:
-                    if playing:
-                        cur.execute("SELECT pg_try_advisory_lock(%s)", (PLAYBACK_LOCK_KEY,))
-                        self._held = bool(cur.fetchone()[0])
-                    else:
-                        cur.execute("SELECT pg_advisory_unlock(%s)", (PLAYBACK_LOCK_KEY,))
-                        self._held = False
+                self._move(want)
+                failures = 0
             except psycopg2.Error as e:
-                logger.debug("playback signal: %s", e)
+                with self._cond:
+                    if self._stopping:
+                        return
+                logger.warning("playback signal: %s", str(e).strip())
                 self._drop()
+                with self._cond:
+                    # The database's trouble, not the music's: retried until it holds
+                    self._cond.wait(self.RETRY_S[min(failures, len(self.RETRY_S) - 1)])
+                failures += 1
+
+    def _move(self, playing: bool) -> None:
+        from desktop.p2p.load_meter import LISTENING_CHANNEL
+        if self._conn is None or self._conn.closed:
+            self._conn = psycopg2.connect(self._dsn, keepalives=1, keepalives_idle=30,
+                                          keepalives_interval=10, keepalives_count=3)
+            self._conn.autocommit = True
+            self._held = False
+        with self._conn.cursor() as cur:
+            if playing:
+                cur.execute("SELECT pg_advisory_lock(%s)", (PLAYBACK_LOCK_KEY,))
+            else:
+                cur.execute("SELECT pg_advisory_unlock(%s)", (PLAYBACK_LOCK_KEY,))
+            self._held = playing
+            cur.execute("SELECT pg_notify(%s, %s)", (LISTENING_CHANNEL, "1" if playing else "0"))
 
     def _drop(self) -> None:
-        if self._conn is not None:
+        conn, self._conn = self._conn, None
+        self._held = False
+        if conn is not None:
             try:
-                self._conn.close()
+                conn.close()
             except psycopg2.Error:
                 pass
-        self._conn = None
-        self._held = False
 
     def close(self) -> None:
-        with self._lock:
-            self._drop()
+        self._switch.unsubscribe(self._on_edge)
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+        conn = self._conn
+        if conn is not None:
+            try:
+                conn.cancel()
+            except psycopg2.Error:
+                pass
+        self._thread.join(2.0)
+        self._drop()
 
 
 class PlaybackHold:
@@ -219,17 +268,18 @@ class PlaybackHold:
 
     def wait(self, on_pause: Optional[Callable[[], None]] = None) -> None:
         with self._conn.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_lock(%s)", (PLAYBACK_LOCK_KEY,))
+            # Shared: waiters never wait on one another, only on the backend
+            cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
             if cur.fetchone()[0]:
-                cur.execute("SELECT pg_advisory_unlock(%s)", (PLAYBACK_LOCK_KEY,))
+                cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
                 return
             if on_pause is not None:
                 on_pause()
             try:
-                cur.execute("SELECT pg_advisory_lock(%s)", (PLAYBACK_LOCK_KEY,))
+                cur.execute("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
             except psycopg2.errors.QueryCanceled:
                 raise nb.Cancelled("backup cancelled")
-            cur.execute("SELECT pg_advisory_unlock(%s)", (PLAYBACK_LOCK_KEY,))
+            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
 
     def cancel(self) -> None:
         try:

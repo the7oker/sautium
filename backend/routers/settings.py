@@ -3485,7 +3485,7 @@ def add_library_folder(req: LibraryFolderAdd, request: Request) -> Dict[str, Any
     library_watch.add(path)
     library_root.offer_again()          # a disk added is no longer offered
     # Where the mount delivers no events the watch queues nothing: asked here
-    request_scan({path: True}, explicit=True)
+    request_scan({path: True}, explicit=True, by_person=True)
     db_execute("NOTIFY sautium_notices")
     notify_library_subscribers()
     return {"folder": {**added["folder"], "name": library_root.folder_name(added["folder"])},

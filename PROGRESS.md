@@ -5383,6 +5383,70 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
 
 ---
 
+### The node waits while HQPlayer plays on its machine (2026-11-28)
+
+The master, started again beside HQPlayer Desktop after three days down, took
+the listening machine's headroom: the backend at ~74 % CPU, PostgreSQL at
+~125 %, the WSL VM at 16.3 GB (~11 GB of it the database's page cache) and
+Windows with 0.7 GB free (B-175). The reading behind it (LISTEN-YIELD-1 §1):
+485 GB of block reads in six hours, the walk planning over 3.4 M tracks every
+few minutes for a network of one, the bio step's backlog, the canon. Turning
+Background enrichment off took the node to ~1 %.
+
+- **One switch, set by the party that knows.** `load_meter.listening` is
+  whether HQPlayer plays on this machine: the PlaybackManager sets it on every
+  status it says (`_push_status`, `_listening_here`) — HQPlayer here playing,
+  starting a track or building its filters (it says neither as a state), or
+  lent to a job that plays through it; paused, stopped, gone, an HQPlayer on
+  another machine (its DSP on its own CPU), the browser, DLNA and the built-in
+  player are not (the owner, 2026-11-28: the built-in player joins at a
+  reported glitch or with a native output on small boards — one condition).
+  "This machine" is `_stream_mode`'s own-address test, the one
+  `has_own_library` reads. It replaced the load meter's 2 s probe of "any
+  output playing" and the 30 s lease: every reader of "playing" — the text
+  half, the miner, the DHT pace, the gate's headroom, the backup — reads the
+  one definition.
+- **A pass waits at its item boundary, never inside one.** `hold()` (a
+  thread) and `hold_async()` (a task) return at once while nothing plays and
+  otherwise wait on the switch's condition with no timeout; the falling edge
+  wakes them. A boundary is between two items with no transaction open and no
+  lock another party needs: the canon holds before `algo_canon` (inside it the
+  wait would hold the canon's lock and the dump's across the listen), the
+  scrobble canon before its pass lock (an import session waits on it), a dump
+  job before it begins (its load lock is the one the slice server reads), the
+  analysis run at its batch seam (it keeps the accelerator lane; whatever else
+  takes the lane waits the same). An item in flight when the play begins runs
+  to its end — the latency from Play to a quiet node is the longest item.
+- **No resume delay.** A pause between two albums resumes the passes for its
+  seconds, each at most one item into the next play; a delay would be a timer
+  guessing the person's next press.
+- **What never waits.** The music (the status poller, the queue, the tracker
+  and scrobbles, the media proxy), the Web UI and the assistant, a person's
+  Scan (`request_scan(by_person=True)`: the watcher's and the start's wait),
+  an artist page's ListenBrainz request, serving peers — a peer's carry push
+  included —, chat and Support, the DHT's key re-announce (how peers find the
+  node).
+- **Across processes: the lock that already was.** A launcher's walk and
+  slice cycles run in its own process: the backend holds `PLAYBACK_LOCK_KEY`
+  while the switch is on (`backup.PlaybackSignal`, moved at the edge on its own
+  thread, the take blocking in the server so a waiter's moment never loses
+  it) and says each move on `sautium_listening`; the launcher's
+  `PlaybackLockFollower` reads it at each LISTEN (re)connect and notification
+  and waits in `pg_advisory_lock_shared` for the release — or the backend's
+  death, whose session takes the lock with it. Backups wait shared, none on
+  another.
+- **Memory.** On Docker Desktop for Windows the page cache a pass fills sits
+  in the WSL VM, Windows' only when WSL hands it back, and `autoMemoryReclaim`
+  does that only while the VM idles — the yield is also that precondition. A
+  Linux node's cache is free memory to the kernel; what competes there is CPU
+  and I/O. The cache's sources (the walk's plan, the bio step's phantom
+  backlog, sequential scans of `mb_recording`) are B-176, B-178–B-180; a
+  memory limit on PostgreSQL's container (a cgroup bounds its page cache) is
+  measured before it is proposed.
+- Said on the Sync screen's Background enrichment line, and on the analysis
+  run's, a dump's and a waiting scan's progress: "Waiting while HQPlayer
+  plays · resumes when it stops" (the owner's words).
+
 ## References
 
 - `CLAUDE.md` — project spec, tech stack, phase definitions

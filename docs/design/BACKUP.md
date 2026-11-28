@@ -513,12 +513,14 @@ from the sketch above, each for a reason found while building:
   when the OS has it, else with the replaced database's (the launcher's
   ICU `und`), else the cluster default.
 - **Playback wins, across processes.** pg_dump runs at below-normal
-  priority and the writer loop pauses while the node plays. Since
-  2026-09-14 the job never runs inside the backend, so the signal crosses
-  through PostgreSQL: the backend holds a session advisory lock
-  (`backup.PLAYBACK_LOCK_KEY`, `PlaybackSignal`, reconciled on every load
-  meter sample) while its meter reports playback, and the job's dedicated
-  session waits on it between reads (`PlaybackHold`) — `pg_advisory_lock`
+  priority and the writer loop pauses while HQPlayer plays on this machine
+  (since 2026-11-28 the node's one switch, `load_meter.listening`; before,
+  any output playing). Since 2026-09-14 the job never runs inside the
+  backend, so the signal crosses through PostgreSQL: the backend holds a
+  session advisory lock (`load_meter.PLAYBACK_LOCK_KEY`, `PlaybackSignal`,
+  moved at the switch's edge since 2026-11-28 — on every load meter sample
+  before) while the switch is on, and the job's dedicated session waits on
+  it, shared, between reads (`PlaybackHold`) — `pg_advisory_lock_shared`
   blocks in the server until the holder releases, an event rather than a
   poll, and a backend that dies takes the lock with it, so no stale flag
   can ever hang a backup. A cancel aborts a blocked wait by cancelling the

@@ -533,6 +533,20 @@ See:
   share one traversal lane in `dht_service` — one initiation per ≥3 s,
   alternating. Without a gate every hop multiplies by ~50 Last.fm entries
   and the pipeline walks all recorded music.
+- **Background work waits while HQPlayer plays on this machine** (since
+  2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
+  every status passes (`PlaybackManager._push_status`: HQPlayer here playing,
+  starting or building, or lent to a job — never another machine's HQPlayer,
+  the browser, DLNA or the built-in player) and followed across processes
+  through `PLAYBACK_LOCK_KEY` + `NOTIFY sautium_listening`
+  (`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
+  self-initiated pass waits on it at an item boundary — `hold()` /
+  `hold_async()`, no timer, never inside a transaction or under a lock another
+  party needs (the canon before `algo_canon`, a dump job before it begins) —
+  and goes on at the stop; a new background loop does the same. What never
+  waits: playback, the queue, the tracker and scrobbles, the Web UI and the
+  assistant, a person's Scan, an artist page's LB request, serving peers (a
+  carry push included), chat and Support, the DHT's key re-announce.
 - **Streaming follows the streaming library's switch** (since 2026-11-19):
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start
