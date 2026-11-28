@@ -412,3 +412,423 @@ def wire(monkeypatch) -> World:
             pulse.beat()
     monkeypatch.setattr(manager.PlaybackManager, "_push_status", pushed)
     return world
+
+
+# -- a clock that moves only while everyone waits ----------------------------------------------
+
+class _Rest:
+    """One wait on the virtual clock: until `deadline` (None: until notified)."""
+
+    def __init__(self, thread, deadline, wake, answer, order):
+        self.thread, self.deadline, self.wake, self.answer, self.order = thread, deadline, wake, answer, order
+        self.over = False
+        self.ran_out = False
+
+
+class _Work:
+    """A thread's work as the clock counts it (VClock.work): at work from
+    the moment it is announced — before its thread exists — until `ended`."""
+
+    def __init__(self, clock, name):
+        self._clock, self.name = clock, name
+        self.thread = None
+        self.over = False
+
+    def runs(self) -> None:
+        """Called on the thread that does the work, as it begins."""
+        with self._clock._cv:
+            self.thread = threading.current_thread()
+
+    def ended(self) -> None:
+        with self._clock._cv:
+            self.over = True
+            self._clock._cv.notify_all()
+
+    def busy(self):
+        """Under the clock's lock: None at rest, else what it is doing."""
+        clock = self._clock
+        if self.over or self.thread in clock._resting:
+            return None
+        asked = clock._asking.get(self.thread)
+        if asked is not None and clock._answers_held:
+            return None
+        if self.thread is None:
+            return f"{self.name} has not begun"
+        return f"{self.name} is at work" + (f" (asking {asked})" if asked is not None else "")
+
+
+class VClock:
+    """`time` to the modules it is put into and the clock of the fakes they
+    talk to: a time that stands still while anyone works and moves, when
+    everyone waits, straight to the next thing due. The real time a thread
+    takes — a database commit, a collection, a container starved for a
+    second and a half — is then no time at all to what is being timed: a
+    silence, a margin, a hold keep the product's own length, measured on a
+    clock no load reaches.
+
+    **Who moves it.** Only `until`, on the thread that made the clock — the
+    test's own, the driver: the test is never doing something while time
+    passes, and everything it does lands on a world at rest.
+
+    **The rule of rest.** The driver moves the clock only when every
+    participant is at rest, and these are the only rests there are:
+
+    - A thread in a wait on the clock (`sleep`, a `VCondition`'s `wait`),
+      from the moment the wait is entered in the clock's ledger until it is
+      struck out — by the notifier or by the driver, on its own thread and
+      under the clock's lock. A woken thread therefore counts as working
+      before it has run one instruction, however long the machine keeps it
+      from running; nothing is read off whether a thread "seems" blocked.
+      A thread that is nobody's work is counted only so: what it does once
+      woken must be someone's rest to wait for (a fake's handler holding an
+      answer: its asker's).
+    - A piece of work announced with `work` (a sitting's thread) is at work
+      from the announcement — before its thread exists — until it says it
+      ended; in between it rests only in such a wait, or inside a call it
+      is `asking` while a fake holds that call's answer (`sleep(...,
+      answer=True)` on the fake's side: the asker waits on a socket for
+      what the clock alone will release).
+    - A reader of a socket (MeterReads) is at rest only in its wait for
+      the socket's next bytes with every frame sent to it already taken.
+      A frame is "sent" when the fake counts it, before the bytes go out,
+      and "taken" when the reader's parser counts it; the reader is back
+      in its wait only after everyone it tells of the read has been told.
+
+    At rest, the driver takes the earliest thing due — a source's (a
+    fake's burst of frames) before a wait that ends at the same instant,
+    waits in the order they were entered — sets the time to it, lets it
+    happen, and waits for rest again: between two rests one thing happened,
+    at one instant, and all it set off ran to its own next wait.
+
+    **A hang is a red.** A participant that does not come to rest within
+    REST_S of the real clock fails the test, naming who was not at rest.
+    That bound is the one real time left, and it only ever turns a green
+    into a red.
+
+    `lag`, when given, is called wherever a thread of this world comes
+    back from a wait and between the driver's steps: a place the machine
+    may keep a thread from running. A test of the clock stalls there to
+    show that nothing moves by it."""
+
+    REST_S = 120.0
+
+    def __init__(self, lag=None):
+        self._cv = threading.Condition()
+        self._driver = threading.current_thread()
+        self._now = _time.time()
+        self._resting: dict = {}        # thread → its _Rest
+        self._entered = 0
+        self._asking: dict = {}         # thread → the call it waits on a fake's answer to
+        self._answers_held = 0
+        self._parts: list = []          # what must be at rest: each has busy() → None | words
+        self._sources: list = []        # what comes due by itself: each has due() and fire(now)
+        self._lag = lag
+
+    def __getattr__(self, name):
+        return getattr(_time, name)
+
+    # the module `time` as the product reads it
+    def time(self) -> float:
+        return self._now
+
+    def monotonic(self) -> float:
+        return self._now
+
+    def sleep(self, seconds: float, *, answer: bool = False) -> None:
+        """`seconds` of the clock, on a thread that is not the driver.
+        `answer`: the sleeper is a fake holding back an answer — whoever is
+        `asking` rests with it."""
+        assert threading.current_thread() is not self._driver, "the driver waits with `until`"
+        woken = threading.Event()
+        self._rests(seconds, woken.set, answer)
+        woken.wait()
+        self.lagged()
+
+    def lagged(self) -> None:
+        if self._lag is not None:
+            self._lag()
+
+    # the ledger of rests
+    def _rests(self, timeout, wake, answer=False) -> _Rest:
+        with self._cv:
+            self._entered += 1
+            rest = _Rest(threading.current_thread(), None if timeout is None else self._now + timeout,
+                         wake, answer, self._entered)
+            self._resting[rest.thread] = rest
+            self._answers_held += answer
+            self._cv.notify_all()
+        return rest
+
+    def _strike(self, rest: _Rest, ran_out: bool = False) -> bool:
+        """The rest is over, said by whoever ends it; False when it was
+        over already."""
+        with self._cv:
+            if rest.over:
+                return False
+            rest.over, rest.ran_out = True, ran_out
+            del self._resting[rest.thread]
+            self._answers_held -= rest.answer
+            return True
+
+    # who must be at rest
+    def work(self, name: str) -> _Work:
+        work = _Work(self, name)
+        with self._cv:
+            self._parts.append(work)
+        return work
+
+    def watch(self, part) -> None:
+        with self._cv:
+            self._parts.append(part)
+
+    def source(self, source) -> None:
+        self._sources.append(source)
+
+    @contextlib.contextmanager
+    def asking(self, what: str):
+        """The calling thread waits on a fake's answer to `what` for the
+        block."""
+        me = threading.current_thread()
+        with self._cv:
+            self._asking[me] = what
+        try:
+            yield
+        finally:
+            with self._cv:
+                del self._asking[me]
+
+    # the driver
+    def until(self, cond, timeout=60.0) -> bool:
+        """`cond` holds — read each time the world is at rest, the clock
+        moved to the next thing due while it does not; False once `timeout`
+        of the clock has passed (None: no such bound). Returns with the
+        world at rest. What only the real clock brings (a thread that is no
+        participant) is waited for while nothing is due, REST_S at most."""
+        assert threading.current_thread() is self._driver, "the clock is moved by the thread that made it"
+        end = None if timeout is None else self._now + timeout
+        idle = None
+        while True:
+            self._settle()
+            if cond():
+                return True
+            due = self._next()
+            if due is None:
+                idle = idle or _real_monotonic() + self.REST_S
+                if _real_monotonic() > idle:
+                    return False
+                with self._cv:
+                    self._cv.wait(Pulse.UNTOLD_S)
+                continue
+            if end is not None and due[0] > end:
+                self._now = end
+                return False
+            idle = None
+            self._happens(*due)
+            self.lagged()
+
+    def _settle(self) -> None:
+        limit = _real_monotonic() + self.REST_S
+        with self._cv:
+            while True:
+                self._parts = [p for p in self._parts if not getattr(p, "over", False)]
+                busy = [words for p in self._parts if (words := p.busy()) is not None]
+                if not busy:
+                    return
+                left = limit - _real_monotonic()
+                if left <= 0:
+                    raise AssertionError(f"not at rest after {self.REST_S:.0f} s of the real clock: "
+                                         + "; ".join(busy))
+                # A participant's rest read off the product's own state (a
+                # socket it now holds, a tap let go) is told by no beat
+                self._cv.wait(min(left, Pulse.UNTOLD_S))
+
+    def _next(self):
+        """(when, what) of the earliest thing due, or None."""
+        due = [(at, 0, n, s) for n, s in enumerate(self._sources) if (at := s.due()) is not None]
+        with self._cv:
+            due += [(r.deadline, 1, r.order, r) for r in self._resting.values() if r.deadline is not None]
+        if not due:
+            return None
+        at, _, _, what = min(due, key=lambda d: d[:3])
+        return at, what
+
+    def _happens(self, at: float, what) -> None:
+        self._now = max(self._now, at)
+        if isinstance(what, _Rest):
+            if self._strike(what, ran_out=True):
+                what.wake()
+        else:
+            what.fire(self._now)
+
+
+class VCondition:
+    """`threading.Condition` to a thread whose waits are the product's own
+    timed waits: `wait(timeout)` is a rest on the clock, its timeout the
+    clock's. A notify strikes the rests out before it returns, so the
+    waiters count as working from the notifier's own instant."""
+
+    def __init__(self, clock: VClock):
+        self._clock = clock
+        self._real = threading.Condition()
+        self._rests: list = []
+
+    def __enter__(self):
+        return self._real.__enter__()
+
+    def __exit__(self, *exc):
+        return self._real.__exit__(*exc)
+
+    def _wake(self) -> None:
+        with self._real:
+            self._real.notify_all()
+
+    def wait(self, timeout=None) -> bool:
+        rest = self._clock._rests(timeout, self._wake)
+        self._rests.append(rest)
+        # `over` is set before the waker takes this condition's lock, which
+        # this thread holds from the read below into the wait: never missed
+        while not rest.over:
+            self._real.wait()
+        if rest in self._rests:
+            self._rests.remove(rest)
+        self._clock.lagged()
+        return not rest.ran_out
+
+    def notify_all(self) -> None:
+        rests, self._rests = self._rests, []
+        for rest in rests:
+            self._clock._strike(rest)
+        self._real.notify_all()
+
+
+class MeterReads:
+    """The HQPlayer meter's reader (hqp_meter's one thread) as a participant
+    of the clock: the frames a fake's meter port sent on each connection,
+    by the reader's port, against the frames the reader parsed from its
+    socket. While a tap is told of its reads the clock waits for the
+    reader to be in its wait for more — on the socket the meter holds, the
+    fake's end of it accepted, every frame sent already parsed (the taps
+    are told before it waits again). With no tap nobody reads its reads:
+    it is not asked.
+
+    One burst is one read: the fake sends a burst in one `sendall`, far
+    under the loopback's segment, and the clock sends the next only once
+    this one is taken (2 142 reads of test_hqp_ab.py, none in parts)."""
+
+    def __init__(self, clock: VClock, meter):
+        self._clock, self._meter = clock, meter
+        self._sent: dict = {}       # the reader's port → frames the fake sent it
+        self._taken: dict = {}      # the reader's port → frames it parsed
+        self._at = None             # (the socket, its port) the reader waits on
+        self._thread = None
+
+    # the fake's side
+    def accepted(self, port: int) -> None:
+        with self._clock._cv:
+            self._sent.setdefault(port, 0)
+            self._clock._cv.notify_all()
+
+    def sending(self, port: int, frames: int) -> None:
+        """Before the bytes go out: the reader is not at rest from here."""
+        with self._clock._cv:
+            self._sent[port] += frames
+
+    # the reader's side
+    def waits(self, sock) -> None:
+        with self._clock._cv:
+            self._at, self._thread = (sock, sock.getsockname()[1]), threading.current_thread()
+            self._clock._cv.notify_all()
+
+    def woke(self) -> None:
+        with self._clock._cv:
+            self._at = None
+
+    def took(self, sock, frames: int) -> None:
+        port = sock.getsockname()[1]
+        with self._clock._cv:
+            self._taken[port] = self._taken.get(port, 0) + frames
+
+    def busy(self):
+        # The meter's lock inside the clock's, never the other way round:
+        # the reader's own hooks (waits, took) run outside the meter's lock
+        with self._meter._cond:
+            tapped, sock = bool(self._meter._taps), self._meter._sock
+        if not tapped or self._thread in self._clock._resting:
+            return None
+        if sock is None or self._at is None or self._at[0] is not sock:
+            return "the meter's reader is not waiting on its socket"
+        port = self._at[1]
+        if port not in self._sent:
+            return "the fake's meter port has not taken the reader's connection"
+        unread = self._sent[port] - self._taken.get(port, 0)
+        return f"the meter's reader has {unread} frames to read" if unread else None
+
+
+def virtual(monkeypatch, lag=None):
+    """A comparison by ear (playback.hqp_ab) on a clock of its own: (the
+    VClock, the MeterReads a fake's meter port counts into). hqp_ab and
+    hqp_meter read their `time` from the clock; each Sitting waits on a
+    VCondition and its thread is the clock's work from before it starts
+    until `_run` returns; a call on its link is `asking`; the test's own
+    join of that thread (hqp_ab.close, shutdown) moves the clock until the
+    thread ends, by the join's own bound."""
+    from playback import hqp_ab, hqp_benchmark, hqp_meter
+
+    clock = VClock(lag)
+    for module in (hqp_ab, hqp_meter):
+        assert isinstance(module.time, types.ModuleType), f"{module.__name__} has no `time` module to stand in for"
+        monkeypatch.setattr(module, "time", clock)
+    reads = MeterReads(clock, hqp_meter.meter)
+    clock.watch(reads)
+
+    works: dict = {}
+    start, run = hqp_ab.Sitting.start, hqp_ab.Sitting._run
+
+    def started(sitting):
+        sitting._cv = VCondition(clock)
+        works[sitting] = work = clock.work("the sitting")
+        start(sitting)
+        join = sitting.thread.join
+
+        def joined(timeout=None):
+            if threading.current_thread() is not clock._driver:
+                return join(timeout)
+            clock.until(lambda: work.over, timeout)
+            join(timeout if work.over else 0)
+        sitting.thread.join = joined
+
+    def ran(sitting):
+        work = works.pop(sitting)
+        work.runs()
+        try:
+            run(sitting)
+        finally:
+            work.ended()
+    monkeypatch.setattr(hqp_ab.Sitting, "start", started)
+    monkeypatch.setattr(hqp_ab.Sitting, "_run", ran)
+
+    call = hqp_benchmark._Link.__call__
+
+    def called(link, method, *args, **kwargs):
+        with clock.asking(method):
+            return call(link, method, *args, **kwargs)
+    monkeypatch.setattr(hqp_benchmark._Link, "__call__", called)
+
+    wait_on, came = hqp_meter.wait_on, hqp_meter.HqpMeter._came
+
+    def waited(sock, event, timeout, waker):
+        if event != selectors.EVENT_READ or timeout is not None:
+            return wait_on(sock, event, timeout, waker)
+        reads.waits(sock)       # the session's read of frames: no limit, ended by bytes or a stop
+        try:
+            return wait_on(sock, event, timeout, waker)
+        finally:
+            reads.woke()
+            clock.lagged()
+
+    def counted(meter, sock, at, sounds, hop):
+        reads.took(sock, len(sounds))
+        return came(meter, sock, at, sounds, hop)
+    monkeypatch.setattr(hqp_meter, "wait_on", waited)
+    monkeypatch.setattr(hqp_meter.HqpMeter, "_came", counted)
+    return clock, reads
