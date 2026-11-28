@@ -532,7 +532,14 @@ See:
   an audio gap, never the phantom layer). Tail announces and rare lookups
   share one traversal lane in `dht_service` — one initiation per ≥3 s,
   alternating. Without a gate every hop multiplies by ~50 Last.fm entries
-  and the pipeline walks all recorded music.
+  and the pipeline walks all recorded music. The background Last.fm bio
+  step (`background_enrichment._step_missing_artists`) is one hop wider by
+  design (2026-08-28): engaged, OR an MB anchor (`artist_mbids`), OR an
+  edge in `similar_artists` — the discovery graph around engaged artists,
+  whose pages have a bio before anyone opens one; a tracklist's name-only
+  credits carry neither (on the master, 2026-11-28: 84 of the 384 599
+  artists with no bio pass it). An artist Last.fm does not know is asked
+  once in 90 days: the verdict's `updated_at` is when it was asked.
 - **Streaming follows the streaming library's switch** (since 2026-11-19):
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start
