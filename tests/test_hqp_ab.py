@@ -881,9 +881,11 @@ def _held_at_the_first_frame(ab, monkeypatch, times=2, hold=0.15):
     """F12 as HQP-BENCH-63 §14.5 saw it under load, made exact (B-119's
     method): the sitting's thread woken late on a test fragment's first frame
     AND the meter's reader held there — the frames wait in the kernel's
-    buffer, then come in one late read. The first `times` test fragments,
-    counted by each thread for itself: the reader's count read off the
-    sitting's, the two raced."""
+    buffer, then come in one late read: the reader is held a burst longer
+    than the sitting, so the burst due meanwhile is that read (held `hold`
+    alone, shorter than a burst, it was late for none). The first `times`
+    test fragments, each thread counting its own: read off one list, the
+    reader's count raced the sitting's append."""
     held, reads_held = [], []
     real_wait = hqp_ab.Sitting._wait
 
@@ -901,7 +903,7 @@ def _held_at_the_first_frame(ab, monkeypatch, times=2, hold=0.15):
         real_read(self, at, hop, levels)
         if first and self.phase == "testing" and len(reads_held) < times:
             reads_held.append(at)
-            ab.clock.sleep(hold)              # on the meter's thread: the reads behind it wait
+            ab.clock.sleep(hold + BURST)      # on the meter's thread: the reads behind it wait
     monkeypatch.setattr(hqp_ab.Sitting, "_on_read", held_read)
     return held
 
