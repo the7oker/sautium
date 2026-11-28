@@ -125,14 +125,15 @@ def test_a_thread_kept_from_running_moves_nothing():
 
 def test_a_participant_that_never_comes_to_rest_fails_the_wait_and_is_named():
     clock = VClock()
-    clock.REST_S = 0.3
     let_go = threading.Event()
     asleep = _worker(clock, "the one asleep", lambda: clock.sleep(1.0))
     stuck = _worker(clock, "the one stuck", let_go.wait)
+    clock.REST_S = 0.3
     try:
         with pytest.raises(AssertionError, match="not at rest after .* the one stuck is at work$"):
             clock.until(lambda: asleep.over, 10)
     finally:
+        del clock.REST_S        # the class's again: the rest of this test is not to fail by the real clock
         let_go.set()
     assert clock.until(lambda: asleep.over and stuck.over, 10)
 
