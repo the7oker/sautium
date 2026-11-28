@@ -1040,9 +1040,15 @@
       if (this._modelsSaid.id === this.id ? this._modelsSaid.word === word : !this._modelsWord) return;
       this._modelsSaid = { id: this.id, word };
       this._modelsSeq += 1;
+      // What was heard of another session is no answer for this one: the
+      // node says the models' state at once after the word
+      this.models = null;
       const w = this._modelsWord;
+      // keepalive: a hidden page's "no session" still leaves when the
+      // browser freezes the page right after
       fetch('/api/settings/library/stream/models', {
         method: 'PUT',
+        keepalive: true,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stream: this.id, scope: w ? w.scope : null,
                                non_ascii: !!(w && w.non_ascii), seq: this._modelsSeq }),
@@ -1076,6 +1082,13 @@
       }, 200);
     },
   };
+
+  // A page back from a trip re-opens every stream (auth.js `sautium:wake`,
+  // raised before this page's own visibilitychange handlers run): the
+  // connection it had is being dropped, and the node may still list it — a
+  // word said to it would hold models for a connection nobody reads. The
+  // words wait for the new connection's name.
+  window.addEventListener('sautium:wake', () => { libraryWake.id = null; });
 
   /* ---------- Guidance trail ----------
      The node knows what still needs a human; this side knows where that

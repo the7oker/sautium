@@ -2184,12 +2184,6 @@ def put_stream_load(req: StreamLoad) -> Dict[str, Any]:
     return {"on": stream.shows_load}
 
 
-# What each AI scope of Discovery searches with (routers.discovery.run_search's
-# `needed`): the translator only for a non-English Sound query, and only where
-# the profile has one
-_SCOPE_MODELS = {"bio": ("enrichment",), "sound": ("clap", "enrichment"), "lyrics": ("lyrics",)}
-
-
 class StreamModels(BaseModel):
     stream: str = Field(..., pattern=r"^[0-9a-f]{16}$")
     scope: Optional[str] = Field(None, pattern=r"^(bio|sound|lyrics)$")
@@ -2209,12 +2203,10 @@ def put_stream_models(req: StreamModels) -> Dict[str, Any]:
     is sent `models` at once and at every change. `seq` orders the page's
     words; 404 for a connection that is gone."""
     import hardware_profile
-    profile = hardware_profile.resolve()
-    keys: tuple = ()
-    if req.scope and profile.ml_available:
-        keys = _SCOPE_MODELS[req.scope]
-        if req.scope == "sound" and req.non_ascii and profile.translation_available:
-            keys += ("translate",)
+    from discovery_engine import search_models
+    keys: set = set()
+    if req.scope and hardware_profile.resolve().ml_available:
+        keys = search_models({req.scope}, sound_ascii=not req.non_ascii)[0]
     with _library_sse_lock:
         stream = next((s for s in _library_streams if s.id == req.stream), None)
         said = stream is not None and req.seq > stream.models_seq
@@ -2229,7 +2221,7 @@ def put_stream_models(req: StreamModels) -> Dict[str, Any]:
     if old is not None:
         old.end()
     if said and keys:
-        for key in keys:
+        for key in sorted(keys):
             model_cache.kick_load(key)
         stream.owe("models")
     return {"said": said, **model_cache.state()}

@@ -79,6 +79,7 @@ class PreviewEnricher:
         # unified memory (see hardware_profile.unload_instruments_after_run).
         self._idle_unload = profile.unload_instruments_after_run
         self._hold = None           # the models' hold from a submit to the drain
+        self._jobs: dict = {}       # a queued or running job's future, by its track
         self._stopped = False
 
     def submit(self, track_id: Optional[str], flac: Optional[bytes],
@@ -121,8 +122,8 @@ class PreviewEnricher:
                 self._hold = model_cache.Hold(("clap", "tagger"), "a stream's analysis")
             # under the lock: a stop between the check and the pool's shutdown
             # would refuse it there
-            self._pool.submit(self._run, track_id, flac, lengths, lossless,
-                              provider_id)
+            self._jobs[track_id] = self._pool.submit(self._run, track_id, flac, lengths,
+                                                     lossless, provider_id)
 
     # ---- worker ----------------------------------------------------------
     def _run(self, track_id: str, flac: bytes, lengths: tuple, lossless: bool,
@@ -132,20 +133,26 @@ class PreviewEnricher:
         except Exception:
             logger.exception("preview enrichment failed for %s", track_id)
         finally:
-            with self._lock:
-                self._inflight.discard(track_id)
-                drained = not self._inflight
-                hold = None
-                if drained:
-                    # The worker's own references go first: a model the
-                    # drain's hold leaves to be given back must have none
-                    self._embedder = self._analyzer = None
-                    hold, self._hold = self._hold, None
+            self._finished(track_id)
+
+    def _finished(self, track_id: str) -> None:
+        """A job's end — run, or cancelled by a stop before it ran: the last
+        one is the queue's drain, which ends the models' hold."""
+        with self._lock:
+            self._inflight.discard(track_id)
+            self._jobs.pop(track_id, None)
+            drained = not self._inflight
+            hold = None
             if drained:
-                if self._idle_unload and not self._stopped:
-                    self._idle_release()
-                if hold is not None:
-                    hold.end()
+                # The worker's own references go first: a model the
+                # drain's hold leaves to be given back must have none
+                self._embedder = self._analyzer = None
+                hold, self._hold = self._hold, None
+        if drained:
+            if self._idle_unload and not self._stopped:
+                self._idle_release()
+            if hold is not None:
+                hold.end()
 
     def _idle_release(self) -> None:
         """While the models are kept, the queue's drain releases the
@@ -171,12 +178,15 @@ class PreviewEnricher:
             logger.info("preview enrich drained — instrument models released")
 
     def stop(self) -> None:
-        """The node stops: no job is taken, the queued ones go with the
-        process, and the one under way ends at the closed accelerator
+        """The node stops, or the streaming library is switched off: no job
+        is taken, the queued ones are cancelled — each one's end said, so
+        the drain ends the models' hold with the process still running —
+        and the one under way ends at the closed accelerator
         (device.close_heavy_passes) unless its analysis has begun."""
         with self._lock:
             self._stopped = True
         self._pool.shutdown(wait=False, cancel_futures=True)
+        _end_cancelled(self)
 
     def _enrich(self, track_id: str, flac: bytes, lengths: tuple,
                 lossless: bool, provider_id: str) -> None:
@@ -364,6 +374,7 @@ class PreviewLyricsEnricher:
         self._inflight: set[str] = set()
         self._lock = threading.Lock()
         self._hold = None           # the text encoder's hold from a submit to the drain
+        self._jobs: dict = {}       # a queued or running job's future, by its track
         self._stopped = False
 
     def submit(self, query) -> None:
@@ -380,8 +391,8 @@ class PreviewLyricsEnricher:
             if self._hold is None:
                 import model_cache
                 self._hold = model_cache.Hold("text", "a stream's lyrics")
-            self._pool.submit(self._run, tid, query.title, query.artist,
-                              query.album or None, query.duration)
+            self._jobs[tid] = self._pool.submit(self._run, tid, query.title, query.artist,
+                                                query.album or None, query.duration)
 
     def _run(self, track_id: str, title: str, artist: str,
              album: Optional[str], duration: Optional[float]) -> None:
@@ -390,13 +401,19 @@ class PreviewLyricsEnricher:
         except Exception:
             logger.exception("preview lyrics enrichment failed for %s", track_id)
         finally:
-            with self._lock:
-                self._inflight.discard(track_id)
-                hold = None
-                if not self._inflight:
-                    hold, self._hold = self._hold, None
-            if hold is not None:
-                hold.end()
+            self._finished(track_id)
+
+    def _finished(self, track_id: str) -> None:
+        """A job's end — run, or cancelled by a stop before it ran: the last
+        one is the queue's drain, which ends the encoder's hold."""
+        with self._lock:
+            self._inflight.discard(track_id)
+            self._jobs.pop(track_id, None)
+            hold = None
+            if not self._inflight:
+                hold, self._hold = self._hold, None
+        if hold is not None:
+            hold.end()
 
     def _enrich(self, track_id: str, title: str, artist: str,
                 album: Optional[str], duration: Optional[float]) -> None:
@@ -439,7 +456,19 @@ class PreviewLyricsEnricher:
                 generate_lyrics_embeddings(track_ids=[tid])
 
     def stop(self) -> None:
-        """The node stops: no job is taken, the queued ones go with the process."""
+        """The node stops, or the streaming library is switched off: no job
+        is taken, the queued ones are cancelled, each one's end said."""
         with self._lock:
             self._stopped = True
         self._pool.shutdown(wait=False, cancel_futures=True)
+        _end_cancelled(self)
+
+
+def _end_cancelled(enricher) -> None:
+    """The jobs a stop cancelled before they ran never reach their `_run`'s
+    end: theirs is said here, so the queue drains and its models' hold ends
+    (the streaming library switched off leaves the process running)."""
+    with enricher._lock:
+        cancelled = [tid for tid, job in enricher._jobs.items() if job.cancelled()]
+    for tid in cancelled:
+        enricher._finished(tid)

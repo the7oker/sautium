@@ -127,8 +127,10 @@ def test_one_model_behind_two_wrappers_is_given_back_whole(mc):
 
 
 def test_a_hold_taken_during_a_give_back_finds_the_model_gone_and_loads_it_again(mc, monkeypatch):
-    """The give-back runs under _factory_lock: a load waits for it, and a
-    hold taken after its check never gets the model it drops."""
+    """The give-back runs under _factory_lock: a hold taken once its caches
+    are emptied never gets the model it drops — the load waits for it and
+    loads one of its own. (A hold taken before the check keeps the model:
+    test_a_second_hold_keeps_the_model_until_the_last_ends.)"""
     entered, go = threading.Event(), threading.Event()
 
     class SlowDevice:
@@ -225,6 +227,31 @@ def test_a_load_and_a_give_back_trim_the_heap(mc, monkeypatch):
     assert len(trims) >= 2
 
 
+def test_each_modules_load_trims_the_heap_and_owes_an_unheld_model(mc, monkeypatch):
+    """The module loaders themselves (CLAP's, BGE-M3's): a load trims, and a
+    model loaded with nothing holding it is given back."""
+    clap_model = pytest.importorskip("clap_model")
+    text_embedder = pytest.importorskip("text_embedder")
+    trims = []
+    monkeypatch.setattr(mc, "_trim", lambda pad: trims.append(pad))
+
+    class Loaded:
+        dtype = None
+
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+    monkeypatch.setattr(mc, "from_hub", lambda load, name, **kw: Loaded())
+    monkeypatch.setattr(clap_model, "_cache", {})
+    monkeypatch.setattr(text_embedder, "_cache", {})
+    clap_model.get_clap_model("laion/clap-htsat-unfused", "cpu")
+    text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
+    assert len(trims) >= 2
+    assert _until(lambda: not mc.resident("clap") and not mc.resident("text"))
+
+
 def test_the_pass_budget_counts_a_given_back_model_again(mc):
     import analysis_pace
     with mc.held("clap", "a pass"):
@@ -303,7 +330,7 @@ def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_and_at_its_stop():
 
 # -- the stream enrichers' queues ---------------------------------------------------------
 
-def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch):
+def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch, caplog):
     from streaming import enrichment
     import provenance
     monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
@@ -321,6 +348,7 @@ def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch
     go.set()
     assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
     assert enricher._embedder is None
+    assert "still referenced" not in caplog.text    # the worker's reference went before the hold
     enricher.stop()
 
 

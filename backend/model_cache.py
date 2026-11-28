@@ -52,9 +52,9 @@ _load_events: dict[str, threading.Event] = {}
 # runs beside one; and the model modules are first imported under it
 # (model_module): transformers' lazy module loader is not thread-safe.
 _factory_lock = threading.RLock()
-# The startup pre-warm chain (prewarm), from its first load to its
-# last — the gaps between two loads included.
-_warming = False
+# The pre-warm chains under way (prewarm: the start's, a change to "kept"),
+# each from its first load to its last — the gaps between two loads included.
+_warming = 0
 
 # The commit each Hugging Face model loads at. A model's id in the database
 # and on the network is uuid5 of its name alone (uuid_utils.embedding_model_id),
@@ -179,21 +179,25 @@ def model_module(name: str):
     _factory_lock the first time: its import runs transformers' lazy module
     loader, which is not thread-safe — two first imports in two threads
     (a pass's and a search's) surface as `cannot import name 'ClapProcessor'`."""
-    module = sys.modules.get(name)
-    if module is None:
-        with _factory_lock:
-            module = importlib.import_module(name)
-    return module
+    if name in sys.modules:
+        # import_module waits for a module another thread is still importing
+        # (its body holds the lock below for seconds); sys.modules alone would
+        # hand back a module without its names yet
+        return importlib.import_module(name)
+    with _factory_lock:
+        return importlib.import_module(name)
 
 
 @contextlib.contextmanager
 def warming_up():
     global _warming
-    _warming = True
+    with _lock:
+        _warming += 1
     try:
         yield
     finally:
-        _warming = False
+        with _lock:
+            _warming -= 1
 
 
 def loading() -> bool:
@@ -201,7 +205,7 @@ def loading() -> bool:
     going: CPU, disk and memory this machine's other work shares — a
     benchmark of an HQPlayer here refuses to start meanwhile."""
     with _lock:
-        return _warming or bool(_load_events)
+        return bool(_warming or _load_events)
 
 
 def is_loaded(key: str) -> bool:
@@ -236,10 +240,14 @@ def kick_load(key: str) -> None:
     with _lock:
         if key in _cache or key in _load_events:
             return
+        # Registered here, not in the thread: a state read right after the
+        # kick says "loading", never "neither" (a page takes that for a load
+        # that ended without its model)
+        evt = _load_events[key] = threading.Event()
 
     def _bg_load():
         try:
-            get_model(key, LOADERS[key])
+            _load(key, LOADERS[key], evt)
             logger.info(f"Background model load complete: '{key}'")
         except Exception as e:
             logger.error(f"Background model load failed for '{key}': {e}")
@@ -277,7 +285,13 @@ def get_model(key: str, factory):
                 _load_events[key] = evt
                 break
         evt.wait()
+    return _load(key, factory, evt)
 
+
+def _load(key: str, factory, evt: threading.Event):
+    """The load of the wrapper `key`, its `evt` registered in _load_events by
+    the caller: the factory under _factory_lock, the wrapper cached before
+    that lock is let go."""
     _changed()
     logger.info(f"Loading model '{key}' into cache")
     try:
@@ -403,7 +417,8 @@ def _resident(model: str) -> bool:
     if any(k in _cache for k in _WRAPPERS[model]):
         return True
     module = sys.modules.get(_MODULES.get(model, ""))
-    return bool(module is not None and module._cache)
+    # A module still being imported holds nothing yet, nor has its cache
+    return bool(module is not None and getattr(module, "_cache", None))
 
 
 def resident(model: str) -> bool:

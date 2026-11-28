@@ -568,6 +568,8 @@ def test_a_stopped_enricher_takes_no_job_and_drops_the_queued(monkeypatch):
     release.set()
     enricher._pool.shutdown(wait=True)
     assert began == ["under way"]
+    # the cancelled job's end is said too: the queue drains and its models' hold ends
+    assert enricher._inflight == set() and enricher._hold is None
 
 
 def test_a_streams_job_is_handed_to_its_worker_under_the_lock_its_stop_takes(monkeypatch):
@@ -587,6 +589,8 @@ def test_a_streams_job_is_handed_to_its_worker_under_the_lock_its_stop_takes(mon
     lyrics.submit(types.SimpleNamespace(track_id=uuid.uuid4(), title="a title", artist="an artist",
                                         album=None, duration=None))
     assert handed == [True, True]
+    enricher._hold.end()                # the holds of jobs no pool runs
+    lyrics._hold.end()
 
 
 def test_a_streams_analyser_takes_the_instrument_pair_anew_for_every_job(monkeypatch):

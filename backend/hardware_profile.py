@@ -153,8 +153,9 @@ class HardwareProfile:
 
     @property
     def unload_instruments_after_run(self) -> bool:
-        """Release AST+PaSST after a bulk run and at the stream queue's drain,
-        while the models are kept. On CUDA-full the resident pair is cheap
+        """Release AST+PaSST after a bulk run (whichever "Models in memory"
+        says) and, while the models are kept, at the stream queue's drain —
+        given back, the residency releases it at the same ends. On CUDA-full the resident pair is cheap
         next to dedicated VRAM headroom and keeps re-enrichment instant. On
         MPS it is ALWAYS released — unified memory is shared with the OS, and
         holding tagger weights between rare runs is what a 24GB Mac notices

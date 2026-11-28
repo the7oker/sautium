@@ -960,6 +960,30 @@ def _agg_link(atom, L, corpus):
     return f"JOIN LATERAL ({one(corpus)}) lk ON true"
 
 
+def search_models(scopes, sound_ascii: bool = True) -> tuple:
+    """(the model_cache keys a search in `scopes` — of bio, sound, lyrics —
+    needs, whether it is `limited`): a sound query needs CLAP and BGE-M3
+    (genre descriptions), and the translator when it is not ASCII where the
+    profile has one — where it has none it is limited to genre descriptions.
+    The one mapping: a query (routers.discovery.run_search) and a page's
+    search session (routers.settings.put_stream_models) hold the same."""
+    from hardware_profile import resolve as _hw
+    needed: set = set()
+    limited = False
+    if "bio" in scopes:
+        needed.add("enrichment")
+    if "sound" in scopes:
+        needed |= {"clap", "enrichment"}
+        if not sound_ascii:
+            if _hw().translation_available:
+                needed.add("translate")
+            else:
+                limited = True
+    if "lyrics" in scopes:
+        needed.add("lyrics")
+    return needed, limited
+
+
 def _model_ready(key: str) -> bool:
     import model_cache
     return model_cache.is_loaded(key)

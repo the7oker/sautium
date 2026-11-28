@@ -485,23 +485,12 @@ def run_search(
     # distinct `limited` flag instead (HARDWARE-TIERS sound-scope policy).
     # And on a node where no model ever loads (its models off or absent),
     # the three model-backed scopes are `unavailable`, never warming.
+    from discovery_engine import search_models
     from hardware_profile import resolve as _hw
-    needed: set = set()
-    limited = False
-    if "bio" in active:
-        needed.add("enrichment")
-    if "sound" in active:
-        # enrichment serves genre_desc; a sound query is translated
-        # (MADLAD, input language inferred — English passes as identity)
-        # only when it needs it: ASCII goes to CLAP directly.
-        needed |= {"clap", "enrichment"}
-        if not str(active["sound"]).isascii():
-            if _hw().translation_available:
-                needed.add("translate")
-            else:
-                limited = True
-    if "lyrics" in active:
-        needed.add("lyrics")
+    # enrichment serves genre_desc; a sound query is translated (MADLAD,
+    # input language inferred — English passes as identity) only when it
+    # needs it: ASCII goes to CLAP directly.
+    needed, limited = search_models(active, str(active.get("sound", "")).isascii())
     unavailable = bool(needed) and not _hw().ml_available
     if unavailable:
         limited = False

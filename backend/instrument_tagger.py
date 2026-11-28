@@ -57,8 +57,8 @@ def release_instrument_tagger(device: str) -> None:
     """Drop the singleton and free its weights (AST+PaSST, ~0.5-2GB).
 
     Used on the standard/lite profiles after a bulk enrichment run and on
-    the stream enricher's drain — machines where the resident pair costs
-    more than the reload latency, while the models are kept. The next
+    the stream enricher's drain while the models are kept — machines where
+    the resident pair costs more than the reload latency. The next
     get_instrument_tagger() reloads. No-op if not loaded; never called on
     the full profile (keeps re-runs instant)."""
     with _lock:

@@ -2698,11 +2698,13 @@ async def generate_embeddings_endpoint(
         Statistics about the pass.
     """
     _require_models()
+    import model_cache
     from embeddings import sonic_pass
 
     try:
         logger.info(f"Starting the sonic pass (limit={limit}, batch_size={batch_size})")
-        stats = sonic_pass(limit=limit, batch_size=batch_size)
+        with model_cache.held("clap", "POST /embeddings/generate"):
+            stats = sonic_pass(limit=limit, batch_size=batch_size)
         return {
             "success": True,
             "statistics": stats,
@@ -2886,13 +2888,13 @@ async def enrich_tracks_endpoint(
     def _run():
         import model_cache
         _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-        pipeline = TrackEnrichmentPipeline(
-            skip_sonic=skip_sonic,
-            skip_lastfm=_skip_lastfm,
-            skip_instruments=skip_instruments,
-        )
         with model_cache.held(("clap", "tagger", "text"), "POST /enrich"):
-            return pipeline.enrich_tracks(limit=limit)
+            # The pipeline's generators go with it, before its hold's end
+            return TrackEnrichmentPipeline(
+                skip_sonic=skip_sonic,
+                skip_lastfm=_skip_lastfm,
+                skip_instruments=skip_instruments,
+            ).enrich_tracks(limit=limit)
 
     try:
         stats = await asyncio.to_thread(_run)

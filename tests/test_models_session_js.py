@@ -66,12 +66,14 @@ def test_the_session_is_said_to_each_connection_while_there_is_one():
         libraryWake.sayModels(null);                                     // the screen left
         heard('stream', { id: 'c'.repeat(16) });                         // nothing to say to a new one
         heard('models', { loaded: ['clap'], loading: [] });
-        console.log(JSON.stringify([log.map(([u, b]) => [b.stream[0], b.scope, b.non_ascii, b.seq]),
-                                    libraryWake.models]));
+        const kept = libraryWake.models;
+        libraryWake.sayModels({ scope: 'bio', non_ascii: false });       // a new session forgets it
+        console.log(JSON.stringify([log.map(([u, b]) => [b.stream[0], b.scope, b.non_ascii, b.seq]).slice(0, 4),
+                                    kept, libraryWake.models]));
     """)
     assert said == [[["a", "sound", False, 1], ["a", "sound", True, 2], ["b", "sound", True, 3],
                      ["b", None, False, 4]],
-                    {"loaded": ["clap"], "loading": []}]
+                    {"loaded": ["clap"], "loading": []}, None]
 
 
 def _screen(warming_for: str) -> str:
@@ -103,7 +105,8 @@ def test_a_load_that_ended_without_its_model_is_said_not_retried():
         libraryWake.models = { loaded: [], loading: [] };
         rerunWarmedDiscovery(false);
         const pending = _discoveryScreen._warmingFor !== null;
-        rerunWarmedDiscovery(true);                  // a change heard: the load ended, nothing in
+        heard('models', { loaded: ['clap'], loading: [] });   // a change heard: that load ended without it
+        rerunWarmedDiscovery(true);
         console.log(JSON.stringify([pending, reruns, notes[0].textContent, emptyP.textContent,
                                     _discoveryScreen._warmingFor]));
     """)
