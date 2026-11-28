@@ -27,6 +27,8 @@ if str(BACKEND) not in sys.path:
 
 import pytest  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import playback_clocks  # noqa: E402
 from config import settings  # noqa: E402
 from hqplayer_client import (VOLUME_FIXED, HQPlayerClient, PlaybackState,  # noqa: E402
                              RepeatMode, TrackStatus)
@@ -66,7 +68,7 @@ def _mint_all(proxy, pairs):
     return [proxy.mint(q, chain) for q, chain in pairs]
 
 
-class _ReusableServer(socketserver.ThreadingTCPServer):
+class _ReusableServer(playback_clocks.StopsAtOnce, socketserver.ThreadingTCPServer):
     # come_back() rebinds the port the box listened on before it went down.
     allow_reuse_address = True
     daemon_threads = True
@@ -348,6 +350,7 @@ class FakeHqp:
         self.wire.append((time.time(), conn, what, command))
         if self.on_wire is not None:
             self.on_wire(self, conn, what, command)
+        playback_clocks.pulse.beat()
 
     def max_outstanding(self) -> int:
         """The most requests outstanding at once, over every connection — one
@@ -724,6 +727,7 @@ def any_address(monkeypatch):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeHqp()
+    f.world = playback_clocks.wire(monkeypatch)
     monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
     monkeypatch.setattr(settings, "hqplayer_port", f.port)
     monkeypatch.setattr(settings, "music_library_path", "/music")
@@ -748,6 +752,11 @@ def fake(monkeypatch):
     monkeypatch.setattr(hqp_library, "note_info", lambda *a, **k: None)
     monkeypatch.setattr(hqp_benchmark, "recover", lambda endpoint_id, link, **kw: None)
     monkeypatch.setattr(hqp_benchmark, "left_pending", lambda endpoint_id: False)
+    # ...and so are a run left unchecked and a kept point's question, asked
+    # at every tick, and a run the person's own change leaves (release)
+    monkeypatch.setattr(hqp_benchmark, "unchecked_run", lambda endpoint_id: None)
+    monkeypatch.setattr(hqp_benchmark, "point_pending", lambda endpoint_id: False)
+    monkeypatch.setattr(hqp_benchmark, "left_by_person", lambda *a, **k: None)
     # ...and so is a comparison's (playback.hqp_ab; tests/test_hqp_ab drives both).
     from playback import hqp_ab
     monkeypatch.setattr(hqp_ab, "recover", lambda endpoint_id, link, **kw: None)
@@ -870,12 +879,9 @@ def _stacks(threads) -> str:
 
 
 def _wait(pred, timeout=10.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if pred():
-            return True
-        time.sleep(0.1)
-    return False
+    """`pred` holds — read at each thing a fake or the node says
+    (playback_clocks.pulse), not on a timer."""
+    return playback_clocks.pulse.wait(pred, timeout)
 
 
 def test_attach_mirrors_the_queue_in_path_mode(fake, monkeypatch):
