@@ -1301,10 +1301,11 @@ async def lifespan(app: FastAPI):
     # (library_watch): armed, it queues the whole library once — what changed
     # while the node was down — and each folder that changes after.
     import library_watch
-    await asyncio.to_thread(library_watch.start, request_scan)
-    # What the scan queue left for the music's end runs at its stop
+    # What the scan queue leaves for the music's end runs at its stop —
+    # subscribed before the watch queues the library's first scans
     from desktop.p2p import load_meter as _lm_scans
     _lm_scans.listening.subscribe(lambda active: active or resume_scans())
+    await asyncio.to_thread(library_watch.start, request_scan)
 
     yield
 
@@ -1916,6 +1917,12 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
         _scan_pending = p
         if _scan_state["running"]:
             return True
+        if _waits_for_music():
+            # Queued for the music's stop (resume_scans), no worker started:
+            # what the last job left on the screen — a removal's outcome, a
+            # Rescan's plan — stays until a round runs (LISTEN-YIELD-1)
+            _scan_state["progress"] = _listening_wait()
+            return True
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
         _scan_thread = threading.Thread(target=_scan_loop, daemon=True, name="scan-queue")
@@ -1923,12 +1930,26 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
     return False
 
 
+def _waits_for_music() -> bool:
+    """Under _scan_lock: what waits in the queue is not a person's and
+    HQPlayer plays here — the worker would take nothing (LISTEN-YIELD-1)."""
+    from desktop.p2p import load_meter
+    return (load_meter.listening.active
+            and not (_scan_pending is not None and _scan_pending["by_person"]))
+
+
+def _listening_wait() -> str:
+    from desktop.p2p import load_meter
+    return load_meter.LISTENING_WAIT
+
+
 def resume_scans() -> None:
     """A job that held the scan queue ended (a removal, a benchmark), or
     HQPlayer here stopped playing: what waited in it runs now."""
     global _scan_thread
     with _scan_lock:
-        if (_scan_pending is None and _scan_canon_owed is None) or _scan_state["running"]:
+        if ((_scan_pending is None and _scan_canon_owed is None) or _scan_state["running"]
+                or _waits_for_music()):
             return
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
@@ -1973,10 +1994,12 @@ def _scan_loop() -> None:
                 elif req is not None:
                     _scan_pending = None
                 if req is None and (not imported or listening):
-                    if imported:
+                    # A person's Cancel ends the burst: its canon is not owed
+                    owes = imported and not state["cancel_requested"]
+                    if owes:
                         _scan_canon_owed = {"burst_started": burst_started,
                                             "take_arriving": take_arriving}
-                    if listening and (_scan_pending is not None or imported):
+                    if listening and (_scan_pending is not None or owes):
                         state["progress"] = load_meter.LISTENING_WAIT
                     state["running"] = False
                     break

@@ -254,8 +254,9 @@ def test_the_watcher_s_scan_waits_for_the_stop_and_says_so(main_module, scans):
     (main's subscription to the switch: resume_scans)."""
     load_meter.listening.subscribe(lambda active: active or main_module.resume_scans())
     load_meter.listening.set(True)
-    main_module.request_scan({"/music/new": True}, explicit=False)
-    main_module._scan_thread.join(WAIT)
+    before = main_module._scan_thread
+    assert main_module.request_scan({"/music/new": True}, explicit=False) is True
+    assert main_module._scan_thread is before     # no worker started for nothing
     assert scans == [] and main_module._scan_state["running"] is False
     assert main_module._scan_state["progress"] == load_meter.LISTENING_WAIT
     assert main_module._scan_pending is not None
@@ -270,7 +271,6 @@ def test_a_persons_scan_runs_while_hqplayer_plays_here_and_takes_the_waiting_one
                                                                                        scans):
     load_meter.listening.set(True)
     main_module.request_scan({"/music/new": True}, explicit=False)
-    main_module._scan_thread.join(WAIT)
     assert scans == []
     main_module.request_scan({"/music/other": True}, by_person=True)
     main_module._scan_thread.join(WAIT)
@@ -530,3 +530,39 @@ def test_the_wakes_that_come_while_a_timed_stamp_waits_for_the_music_are_signed(
     n.stop()
     t.join(WAIT)
     assert signed == [(["background pass"], True)] and stamps
+
+
+def test_a_watcher_event_during_a_listen_leaves_a_removals_outcome_on_the_screen(main_module, scans):
+    """Away, Forget or a Rescan's yes ended with its outcome (its plan's id,
+    its words): a watcher event while HQPlayer plays queues its round and
+    wipes nothing, nor does the removal's own resume_scans."""
+    outcome = {"plan_id": 7, "removed": 3}
+    main_module._scan_state.update(running=False, result=outcome,
+                                   progress="Forgotten — 3 file(s) removed")
+    load_meter.listening.set(True)
+    main_module.request_scan({"/music/new": True}, explicit=False)
+    main_module.resume_scans()
+    assert main_module._scan_state["result"] == outcome and main_module._scan_state["running"] is False
+    assert scans == []
+
+
+def test_a_cancelled_burst_owes_no_canon_to_the_stop(main_module, monkeypatch):
+    from canon import post_import
+    from routers import settings as settings_router
+    canon = []
+
+    def round_(req, burst):
+        main_module._scan_state["cancel_requested"] = True    # the person's Cancel
+        main_module._scan_state["progress"] = "Scan cancelled"
+        load_meter.listening.set(True)
+        return {"added": 1}
+
+    monkeypatch.setattr(main_module, "_scan_round", round_)
+    monkeypatch.setattr(post_import, "run", lambda *a, **kw: canon.append(1))
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    monkeypatch.setattr(main_module, "_scan_pending", None)
+    monkeypatch.setattr(main_module, "_scan_canon_owed", None)
+    main_module.request_scan({"/music/new": True}, explicit=False)
+    main_module._scan_thread.join(WAIT)
+    assert main_module._scan_canon_owed is None and canon == []
+    assert main_module._scan_state["progress"] == "Scan cancelled"
