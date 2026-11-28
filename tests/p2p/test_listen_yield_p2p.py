@@ -121,9 +121,14 @@ def test_carry_waits_between_two_parts_while_hqplayer_plays_here(monkeypatch):
         return {"accepted": len(part["items"])}
 
     wanted = {"audio_features": ["u1"], "instruments": ["u2"]}
-    api = SimpleNamespace(carry_offer=lambda recordings: {"wanted": wanted}, carry_push=carry_push)
+    deadline = time.monotonic() + 60.0
+    api = SimpleNamespace(carry_offer=lambda recordings: {"wanted": wanted}, carry_push=carry_push,
+                          session_deadline=deadline)
+    walk._run_deadline = deadline
     walk._push_to_carrier(api, lambda msg: None)
     assert len(pushed) == 2 and pushed[1] >= stopped["at"][0]
+    # The wait was no time of the session nor of the run: both moved by it
+    assert api.session_deadline >= deadline + 0.25 and walk._run_deadline == api.session_deadline
 
 
 # ------------------------------------------------------------- the cycles
