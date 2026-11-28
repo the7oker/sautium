@@ -3037,6 +3037,18 @@ class HqpBackend(PlayerBackend):
                             left_lists = {"modes": hqp.get_modes(), "rates": hqp.get_rates(),
                                           "filters": hqp.get_filters(),
                                           "shapers": hqp.get_shapers()}
+                            # Each list is a question of its own, answered
+                            # for the mode HQPlayer is in then: a SetMode
+                            # between the State above and one of them — the
+                            # owner's DSP change, another controller's — had
+                            # SDM's lists kept as PCM's, and the notice named
+                            # a PCM run's rate and modulator from them for
+                            # good. Kept only where HQPlayer is still in the
+                            # mode read before them; else asked again at a
+                            # later answer
+                            after = hqp.get_state()
+                            if after is None or after["mode"] != left_state["mode"]:
+                                left_lists = None
                     if att is None and status is not None:
                         att = self._advance(status, read_at, listed)
                     if att is not None and status is not None:
