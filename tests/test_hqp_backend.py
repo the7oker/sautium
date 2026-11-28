@@ -8531,6 +8531,8 @@ def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, out
     link_a = _link()
     fake.build("SetFilter", 1.5, answer="last", stops=not plays_on)
     hb.change_dsp({"filter": "f57", "filter1x": "f57", "shaper": "s2"})
+    # A's change — its knobs and, once its build stops A, its resume — runs here
+    change = [t for t in threading.enumerate() if t.name == "hqp-dsp-change"]
     picked = time.time()
     _pick(settings_router, type="hqplayer", hqplayer={"host": "127.0.0.1", "port": fake_b.port})
     live = mgr.active
@@ -8542,6 +8544,9 @@ def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, out
         assert set(after) <= {"Status", "Stop"}
         assert ("Stop" in after) == plays_on
         assert fake.state == int(PlaybackState.STOPPED)
+        for t in change:
+            t.join(10)
+        assert change and not any(t.is_alive() for t in change)
         assert _wait(lambda: "Play" in [c for c, _ in fake_b.commands])
         assert not {"SetFilter", "SetShaping"} & {c for c, _ in fake_b.commands}
         starts = [(c, a) for c, a in fake_b.commands if c in ("SelectTrack", "Seek", "Play")]
