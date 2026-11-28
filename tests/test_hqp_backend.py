@@ -6626,6 +6626,31 @@ def test_a_switch_to_another_hqplayer_carries_the_listen(fake, fake_b, output, l
     assert lastfm.count("update_now_playing") == n_now
 
 
+def test_a_start_not_yet_taken_on_the_output_a_switch_went_to_ends_no_listen(fake, output, listens):
+    """What the switch above is made of, one word at a time. The output the
+    switch went to holds the track's spot, stopped; its play press takes the
+    spot and starts there; and a read of HQPlayer that comes before HQPlayer
+    took that start says it stopped with a start under way and no spot. That
+    word ended the listen the switch carried — a row at the spot's second
+    written, the track announced again once it played (the test above, red
+    in about one full run in four) — where the spot's own word before it and
+    a renderer's "loading" did not: the start is the spot, being taken."""
+    mgr, b = output
+    writes, lastfm = listens
+    item = mgr.queue.item_at(1)
+    with fake.world.stepping():                         # no read of the poller's own between these
+        n_written, n_now = len(_listened(writes)), lastfm.count("update_now_playing")
+        tracker.carry_listen(True)
+        for extra in ({"resume": {"index": 1, "position": 42}},     # holding the spot
+                      {"starting": True, "start_slot": 1}):         # the press's start, not yet taken
+            mgr._on_backend_status(b, PlaybackStatus(state="stopped", position=0.0, length=300.0,
+                                                      queue_index=1, volume=-3.0, extra=extra, item=item))
+        mgr._on_backend_status(b, PlaybackStatus(state="playing", position=43.0, length=300.0,
+                                                  queue_index=1, volume=-3.0, item=item))
+        assert _listened(writes)[n_written:] == []
+        assert lastfm.count("update_now_playing") == n_now
+
+
 def _refused_next(mgr, b, fake, monkeypatch) -> None:
     """Track 1 playing, Next onto track 2, whose rate HQPlayer refuses: it
     stops on it by itself and rests on no entry (Desktop 6); then its

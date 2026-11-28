@@ -324,7 +324,8 @@ def track_play_event(state_name: str, position: float, length: float,
     on from the switch's second; corrected under 5 s, the next play would
     have counted as a second listen). An output switch carries the listen over
     (carry_listen); `holds`: the output holds the slot's spot, stopped
-    there, and its play press resumes it. `taken`: another controller took
+    there, and its play press resumes it — or has begun to: the start under
+    way that took the spot, read before the output took the start. `taken`: another controller took
     the output from this listen — or stopped it under the listen, the
     output's verdict on it still to come — and the output holds where it was
     cut: a takeover is a pause for the listen (ROON-COEX F6). It is held as
