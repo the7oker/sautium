@@ -166,8 +166,10 @@ class _Notary:
             woke = self._wake_ev.wait(None if due is None
                                       else max(0.0, due - time.time()))
             # Held while HQPlayer plays here: the wakes that come meanwhile
-            # are this pass's, and nothing waits on a seal while he listens
-            load_meter.listening.hold(stop=self._stop_ev.is_set)
+            # are this pass's — a stamp's deadline that led here included —,
+            # and nothing waits on a seal while he listens
+            if load_meter.listening.hold(stop=self._stop_ev.is_set):
+                woke = woke or self._wake_ev.is_set()
             if self._stop_ev.is_set():
                 break
             with self._lock:

@@ -138,6 +138,11 @@ def test_the_follower_goes_on_when_the_backend_s_session_dies(signal, db, scratc
         with db.cursor() as cur:
             cur.execute("SELECT pg_terminate_backend(%s)", (pid,))
         assert _until(lambda: not switch.active)
+        # The music still plays: the backend takes the lock again on a new
+        # session, and the follower, asked at the notification, follows
+        assert _until(lambda: [h for h in _holders(db) if h[1] == "ExclusiveLock" and h[0] != pid])
+        f.check()
+        assert _until(lambda: switch.active)
     finally:
         f.stop()
 
@@ -180,3 +185,24 @@ def test_backups_wait_on_the_music_together_and_go_on_at_its_stop(signal, db, sc
     quiet = PlaybackHold(scratch_dsn)
     quiet.wait(on_pause=lambda: pytest.fail("paused while nothing plays"))
     quiet.close()
+
+
+def test_a_pull_waits_for_the_music_in_no_transaction(scratch_dsn):
+    """The inventory's reads before the first batch end before the wait: no
+    connection sits idle in a transaction for a listen."""
+    from desktop import sync_client as sc
+    states = []
+    client = sc.SyncClient(api_client=None, db_dsn=scratch_dsn,
+                           hold=lambda: states.append(client._conn.get_transaction_status()))
+    with client._get_conn().cursor() as cur:
+        cur.execute("SELECT count(*) FROM tracks")      # a read: the transaction begins
+    assert client._conn.get_transaction_status() == psycopg2.extensions.TRANSACTION_STATUS_INTRANS
+
+    class _Api:
+        def sync_pull(self, endpoint, uuids):
+            return {"items": []}
+
+    client.api = _Api()
+    client._pull_and_import_category("audio_features", "audio-features", ["t1"])
+    assert states == [psycopg2.extensions.TRANSACTION_STATUS_IDLE]
+    client._close_conn()

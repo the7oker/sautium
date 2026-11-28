@@ -1302,15 +1302,14 @@ async def lifespan(app: FastAPI):
     # while the node was down — and each folder that changes after.
     import library_watch
     await asyncio.to_thread(library_watch.start, request_scan)
+    # What the scan queue left for the music's end runs at its stop
+    from desktop.p2p import load_meter as _lm_scans
+    _lm_scans.listening.subscribe(lambda active: active or resume_scans())
 
     yield
 
     # Shutdown
     library_watch.stop()
-    # No background pass waits for the music from here on: each one held at
-    # its item boundary goes on to its own stop (load_meter.Listening.close)
-    from desktop.p2p import load_meter as _lm_stop
-    _lm_stop.listening.close()
     # Every HQPlayer link first (playback.hqp_link): what waits on HQPlayer
     # — a build's held answer, background work waiting it out, a Stop an
     # output switch owed — gives up at once: a wait is woken and its own
@@ -1411,6 +1410,13 @@ async def lifespan(app: FastAPI):
         background_enrichment.stop()
     except Exception:
         pass
+    # The passes with a stop of their own have ended at it, those without one
+    # are daemons that end with the process: what is still held on the music
+    # now is a pool thread of the walk's, whose exit the interpreter would
+    # wait for — closed, it goes on to its stop, never to its next item
+    # (load_meter.Listening.close)
+    from desktop.p2p import load_meter as _lm_stop
+    _lm_stop.listening.close()
 
     # Cleanup resources
     import model_cache
@@ -1853,6 +1859,9 @@ def _on_a_disk(path: str) -> bool:
 # the canon after imports runs once the queue is drained. A request while a
 # job runs is queued, never refused.
 _scan_pending: Optional[Dict[str, Any]] = None
+# A burst's canon not run because HQPlayer began playing here: the next worker
+# runs it first (_scan_loop, resume_scans)
+_scan_canon_owed: Optional[Dict[str, Any]] = None
 _scan_thread: Optional[threading.Thread] = None
 
 
@@ -1893,8 +1902,6 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
     Returns True when it waits behind a running job, which takes it when
     done."""
     global _scan_pending, _scan_thread
-    if by_person:
-        from desktop.p2p import load_meter
     with _scan_lock:
         p = _scan_pending or {"scopes": {}, "prune": False, "reread": False, "explicit": False,
                               "by_person": False}
@@ -1908,9 +1915,6 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
         p["by_person"] = p["by_person"] or by_person
         _scan_pending = p
         if _scan_state["running"]:
-            if by_person:
-                # A worker held on the music goes on for a person's request
-                load_meter.listening.interrupt()
             return True
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
@@ -1920,11 +1924,11 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
 
 
 def resume_scans() -> None:
-    """A job that held the scan queue ended (a removal, a benchmark): what
-    waited in it runs now."""
+    """A job that held the scan queue ended (a removal, a benchmark), or
+    HQPlayer here stopped playing: what waited in it runs now."""
     global _scan_thread
     with _scan_lock:
-        if _scan_pending is None or _scan_state["running"]:
+        if (_scan_pending is None and _scan_canon_owed is None) or _scan_state["running"]:
             return
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
@@ -1937,7 +1941,7 @@ def _scan_loop() -> None:
     left, the canon after the last round of a burst. The worker leaves only
     under _scan_lock, in the same step that clears `running`: a request made
     while it decides is either taken or starts a worker of its own."""
-    global _scan_pending
+    global _scan_pending, _scan_canon_owed
     from datetime import datetime, timezone
     from desktop.p2p import load_meter
     from playback import hqp_benchmark
@@ -1945,38 +1949,35 @@ def _scan_loop() -> None:
     state = _scan_state
     burst_started = datetime.now(timezone.utc)  # AI-canon `since`: only this burst's new files
     imported = take_arriving = by_person = False
-
-    def person_asks() -> bool:
-        # A person's scan is never held, nor the canon after a burst of theirs
-        return by_person or bool(_scan_pending and _scan_pending["by_person"])
-
-    said: Dict[str, Any] = {}
-
-    def waiting(held: bool) -> None:
-        if held:
-            said["before"] = state["progress"]
-            state["progress"] = load_meter.LISTENING_WAIT
-        elif state["progress"] == load_meter.LISTENING_WAIT:
-            state["progress"] = said.get("before")
-        notify_library_subscribers()
-
+    owed = _scan_canon_owed
+    if owed is not None:
+        # The canon of a burst that ended while HQPlayer played: owed to it
+        burst_started, take_arriving, imported = owed["burst_started"], owed["take_arriving"], True
     try:
         while True:
             with _scan_lock:
-                if _scan_pending is None and not imported:
-                    state["running"] = False
-                    break
-            # The watcher's and the start's rounds, and the canon after them,
-            # wait while HQPlayer plays here (LISTEN-YIELD-1); a round under
-            # way runs to its end — its import commits every 100 files
-            load_meter.listening.hold(stop=person_asks, on_wait=waiting)
-            with _scan_lock:
+                _scan_canon_owed = None
                 req = _scan_pending
+                # The watcher's and the start's rounds, and the canon after
+                # them, wait while HQPlayer plays here; a person's scan runs,
+                # and a round under way runs to its end (LISTEN-YIELD-1). The
+                # worker leaves rather than waits — nothing it holds keeps a
+                # person's Cancel, Away or Forget waiting — and the music's
+                # stop starts it again (resume_scans, under this lock)
+                listening = (load_meter.listening.active and not by_person
+                             and not (req is not None and req["by_person"]))
                 if req is not None and hqp_benchmark.measures_here():
                     req = None          # waits for the benchmark's end (resume_scans)
+                elif req is not None and listening:
+                    req = None
                 elif req is not None:
                     _scan_pending = None
-                if req is None and not imported:
+                if req is None and (not imported or listening):
+                    if imported:
+                        _scan_canon_owed = {"burst_started": burst_started,
+                                            "take_arriving": take_arriving}
+                    if listening and (_scan_pending is not None or imported):
+                        state["progress"] = load_meter.LISTENING_WAIT
                     state["running"] = False
                     break
             if req is None:

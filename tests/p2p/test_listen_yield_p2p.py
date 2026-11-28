@@ -178,7 +178,8 @@ def test_an_artist_page_s_run_of_the_lb_cycle_is_never_held(monkeypatch):
 
 def test_a_page_opened_while_the_lb_cycle_waits_is_asked_at_once_and_the_rest_at_the_stop(monkeypatch):
     asked = []
-    rows = [(PAGE, None, True), (OTHER, None, False)]
+    others = [f"c0000000-0000-4000-8000-{i:012d}" for i in range(lb_slice_cycle.PAGE_MBIDS + 60)]
+    rows = [(PAGE, None, True)] + [(m, None, False) for m in others]
     cycle = _lb_cycle(monkeypatch, asked, rows)
     monkeypatch.setattr(lb_slice_cycle, "PACKET_GAP", 0.0)
     load_meter.listening.set(True)
@@ -199,8 +200,8 @@ def test_a_page_opened_while_the_lb_cycle_waits_is_asked_at_once_and_the_rest_at
 
     asyncio.run(go())
     exchanges = [(t, batch) for k, t, batch in asked if k == "exchange"]
-    assert PAGE in exchanges[0][1] and exchanges[0][0] < stopped["at"]
-    assert all(t >= stopped["at"] for t, batch in exchanges if OTHER in batch)
+    assert PAGE in exchanges[0][1] and exchanges[0][0] < stopped["at"]   # the page's, at once
+    assert len(exchanges) > 1 and all(t >= stopped["at"] for t, _ in exchanges[1:])
 
 
 def test_the_mb_cycle_waits_before_its_names_while_hqplayer_plays_here(monkeypatch):

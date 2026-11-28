@@ -378,6 +378,7 @@ class SyncClient:
         carried: Optional[Callable[[dict, str, str], None]] = None,
         run_cache: Optional[dict] = None,
         sharing_enabled: Callable[[], bool] = lambda: True,
+        hold: Optional[Callable[[], None]] = None,
     ):
         # api_client is None on the receiving side of a push: the payload
         # arrives instead of being fetched, but it goes through the same
@@ -387,6 +388,10 @@ class SyncClient:
         # PeerIdentity sink; on a push what the server passes (_deliverer).
         self.api = api_client
         self.db_dsn = db_dsn
+        # A pull's wait while HQPlayer plays here (load_meter.listening): the
+        # walk's own, which keeps the wait out of the peer's session and the
+        # run's deadline (SyncWalk._hold_for_music)
+        self._hold = hold or load_meter.listening.hold
         self.batch_size = batch_size
         self.progress_cb = progress_cb
         self._delivered_by = (deliverer.lower(), carried) if deliverer and carried else None
@@ -813,10 +818,15 @@ class SyncClient:
         ]
 
         for batch_idx, batch_uuids in enumerate(batches, 1):
-            # Between two batches, the last one's import committed: a walk
-            # waits here while HQPlayer plays on this machine (LISTEN-YIELD-1);
-            # a peer's push into this node (import_pushed) is serving and never does
-            load_meter.listening.hold()
+            # Between two batches: a walk waits here while HQPlayer plays on
+            # this machine (LISTEN-YIELD-1), its connection in no transaction —
+            # the inventory's reads before the first batch end here. A peer's
+            # push into this node (import_pushed) is serving and never waits
+            if self._conn is not None and not self._conn.closed:
+                self._conn.commit()
+            self._hold()
+            if load_meter.listening.closed:
+                break                   # the process stops: no further batch
             self._progress(
                 f"  {cat_key}: batch {batch_idx}/{len(batches)} "
                 f"({len(batch_uuids)} items)..."

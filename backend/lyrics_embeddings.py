@@ -317,6 +317,9 @@ class LyricsEmbeddingGenerator:
             desc="Generating lyrics embeddings",
             unit="batch",
         )):
+            # The seam holds no transaction: the flag may wait there while
+            # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
+            db.commit()
             if cancel_flag and cancel_flag():
                 logger.info("Lyrics embeddings cancelled by user")
                 break

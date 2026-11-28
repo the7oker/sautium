@@ -266,6 +266,9 @@ class PlaybackManager:
             except BaseException:
                 link.reclaim()
                 self._hold = None
+                # Said again without the hold: the switch it may have set
+                # (load_meter.listening) is let go with it
+                self._push_status(dict(self._latest_status))
                 raise
         try:
             yield
@@ -971,8 +974,10 @@ class PlaybackManager:
         """HQPlayer plays on this machine — what every background pass of
         the node waits out (load_meter.listening): playing, starting a track
         or building its filters for one (HQPlayer's hungriest seconds; it
-        says neither as a state), or lent to a job that plays through it (the
-        benchmark, an AB sitting). Paused, stopped, gone, another output, or
+        says neither as a state), sounding another controller's track while
+        the node's spot stands (`hqplayer_plays`: the status presents "stopped"),
+        or lent to a job that plays through it (the benchmark, an AB
+        sitting). Paused, stopped, gone, another output, or
         an HQPlayer on another machine — handed streams, its DSP on its own
         CPU — is not."""
         from playback.hqp_backend import _stream_mode
@@ -982,7 +987,8 @@ class PlaybackManager:
         if backend is None or backend.id != "hqplayer" or _stream_mode():
             return False
         return (status.get("state") in ("playing", "loading")
-                or bool(status.get("starting")) or bool(status.get("building")))
+                or bool(status.get("starting")) or bool(status.get("building"))
+                or bool(status.get("hqplayer_plays")))
 
     def set_radio_mode(self, value: bool) -> None:
         """Flip the radio flag and re-publish the current status payload so
@@ -1193,7 +1199,8 @@ class PlaybackManager:
         # start under way — HQPlayer has yet to sound it — and a long build
         # HQPlayer went away in (said once, BENCH-GUARD-1).
         new_data.update({k: s.extra[k] for k in ("building", "not_answering", "dsp_change",
-                                                 "resume", "rebuilding", "starting", "build_lost")
+                                                 "resume", "rebuilding", "starting", "build_lost",
+                                                 "hqplayer_plays")
                          if s.extra.get(k) is not None})
         # A Seek of the node's that left a renderer elsewhere (playback.
         # dlna_backend): told once per id, while its load plays

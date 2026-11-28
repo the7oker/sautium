@@ -463,8 +463,9 @@ def _listens_written(_notifies) -> None:
     (LISTEN-YIELD-1). A Home visit meanwhile reads the ranking built
     before."""
     from desktop.p2p import load_meter
-    load_meter.listening.hold()
-    _ranking.rebuild()
+    load_meter.listening.hold(stop=lambda: _stopping.is_set())
+    if not _stopping.is_set():
+        _ranking.rebuild()
 
 
 # Rebuilds the ranking on sautium_listens and on every (re)connect. A burst —
@@ -474,10 +475,17 @@ _listener = Listener("recommendations-listener", ("sautium_listens",),
 
 
 def start_recommendations_listener() -> None:
+    _stopping.clear()
     _listener.start()
 
 
+_stopping = threading.Event()
+
+
 def stop_recommendations_listener() -> None:
+    from desktop.p2p import load_meter
+    _stopping.set()
+    load_meter.listening.interrupt()        # a rebuild waiting for the music ends
     _listener.stop()
 
 

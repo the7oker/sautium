@@ -267,3 +267,21 @@ def test_the_meter_publishes_the_edge_at_once_not_at_its_next_sample():
         assert got.wait(WAIT) and seen[-1] is True
     finally:
         m.stop()
+
+
+def test_a_task_looks_again_after_a_quick_pause_and_play_and_the_close_lets_it_go():
+    s = _switch()
+    s.set(True)
+    out = []
+
+    async def run():
+        held = asyncio.ensure_future(s.hold_async())
+        await asyncio.sleep(0.05)
+        s.set(False); s.set(True)             # both edges before the task runs
+        await asyncio.sleep(0.05)
+        assert not held.done()
+        s.close()
+        out.append(await asyncio.wait_for(held, WAIT))
+
+    asyncio.run(run())
+    assert out == [True] and s.closed and not s._async

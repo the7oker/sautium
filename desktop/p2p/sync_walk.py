@@ -580,7 +580,7 @@ class SyncWalk:
                     await loop.run_in_executor(
                         None, self._diag_record, "sync.failed",
                         {"trigger": trigger, "error": str(e)[:500]})
-            if stats.get("status") == "no_identity":
+            if stats.get("status") in ("no_identity", "stopping"):
                 # No run took place: no sync to record (the guidance trail
                 # waits for one before it offers the analysis), nothing for
                 # the slice cycles to follow
@@ -610,6 +610,8 @@ class SyncWalk:
         # (LISTEN-YIELD-1): the triggers that come meanwhile merge into this
         # run (run_once's lock), and the deadline counts from its going on
         await load_meter.listening.hold_async()
+        if load_meter.listening.closed:
+            return {"status": "stopping"}       # let go by the process's stop
         self._run_deadline = time.monotonic() + RUN_MAX_S
         self._run_cache = {}
 
@@ -1060,6 +1062,7 @@ class SyncWalk:
             holdings_cache=self._holdings_cache,
             run_cache=self._run_cache,
             sharing_enabled=self._sharing_enabled,
+            hold=lambda: self._hold_for_music(peer_api),
         )
 
         try:
@@ -1086,6 +1089,18 @@ class SyncWalk:
             except Exception as e:
                 logger.debug(f"Carry offer to {peer_addr} failed: {e}")
         return stats
+
+    def _hold_for_music(self, peer_api) -> None:
+        """Executor thread, between two requests to `peer_api`: wait while
+        HQPlayer plays on this machine (LISTEN-YIELD-1). The wait is no time
+        of the peer's session nor of the run: both deadlines move by it, or a
+        listen longer than the session would end every request after it."""
+        began = time.monotonic()
+        if load_meter.listening.hold():
+            waited = time.monotonic() - began
+            if peer_api.session_deadline is not None:
+                peer_api.session_deadline += waited
+            self._run_deadline += waited
 
     def _push_to_carrier(self, peer_api, _progress) -> int:
         """Offer our first-hand canon audio analysis to a reachable peer and
@@ -1153,7 +1168,9 @@ class SyncWalk:
                 handler = sync_queries.PULL_HANDLERS[category]
                 for i in range(0, len(uuids), batch):
                     # A part a POST, between two: held while HQPlayer plays here
-                    load_meter.listening.hold()
+                    self._hold_for_music(peer_api)
+                    if load_meter.listening.closed:
+                        limited["stop"] = True          # the process stops: no further part
                     if limited["stop"]:
                         break
                     took = push(category, handler(conn, uuids[i:i + batch]))

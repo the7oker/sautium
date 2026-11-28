@@ -197,9 +197,13 @@ class DumpJob:
             self._notify()
 
     def _waiting(self, held: bool) -> None:
+        """Waiting for the music is queued, not loading: the scan, the canon
+        and AI canon read load_active() and must not wait on a job that
+        has not begun."""
         from desktop.p2p import load_meter
         with self.lock:
-            self.state["progress"] = load_meter.LISTENING_WAIT if held else "Starting…"
+            self.state.update(phase="queued" if held else "checking",
+                              progress=load_meter.LISTENING_WAIT if held else "Starting…")
         self._notify()
 
     def delete(self) -> Dict:

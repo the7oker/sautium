@@ -11,10 +11,10 @@ its next item and goes on at the stop (LISTEN-YIELD-1).
   its interval is one wait a stop ends (no 1 s slices).
 - The canon trigger worker, the scrobble canon, the notary and the Home
   ranking hold before their work, and what is asked meanwhile joins it.
-- The scan queue holds the watcher's and the start's rounds; a person's
-  Scan runs.
-- A dump job holds before it begins, a stream's analysis before its GPU
-  work, with no more than two streams' bytes kept meanwhile.
+- The scan queue leaves the watcher's and the start's rounds waiting and
+  takes them at the stop; a person's Scan runs.
+- A dump job holds before it begins; MusicBrainz's queue holds the node's
+  own questions and answers a person's; gear research holds before a claim.
 
 No HQPlayer and no database: the switch is driven as the manager drives it,
 the work is stand-ins (conftest gives every test a fresh switch)."""
@@ -94,6 +94,10 @@ def test_hqplayer_here_playing_starting_or_building_is_listening_and_its_pause_i
     assert _said(mgr, state="stopped", starting=True)
     assert _said(mgr, state="stopped", building={"since": 1.0, "silent": True})
     assert not _said(mgr, state="disconnected")
+    assert _said(mgr, state="loading")                    # a start waiting for its stream
+    # Another controller's track through HQPlayer here while the node's spot
+    # stands: presented "stopped", HQPlayer sounding all the same
+    assert _said(mgr, state="stopped", source="external", hqplayer_plays=True)
 
 
 def test_an_hqplayer_elsewhere_and_every_other_output_change_nothing(mgr, monkeypatch):
@@ -240,31 +244,64 @@ def scans(main_module, monkeypatch):
     monkeypatch.setattr(post_import, "run", lambda *a, **kw: None)
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
     monkeypatch.setattr(main_module, "_scan_pending", None)
+    monkeypatch.setattr(main_module, "_scan_canon_owed", None)
     return rounds
 
 
-def test_the_watcher_s_scan_waits_while_hqplayer_plays_here_and_says_so(main_module, scans):
+def test_the_watcher_s_scan_waits_for_the_stop_and_says_so(main_module, scans):
+    """The worker leaves the round waiting — nothing running keeps a
+    person's Cancel, Away or Forget waiting — and the music's stop starts it
+    (main's subscription to the switch: resume_scans)."""
+    load_meter.listening.subscribe(lambda active: active or main_module.resume_scans())
     load_meter.listening.set(True)
     main_module.request_scan({"/music/new": True}, explicit=False)
-    assert _until(lambda: main_module._scan_state["progress"] == load_meter.LISTENING_WAIT)
-    assert scans == []
-    stopped = _stop_after(0.1)
     main_module._scan_thread.join(WAIT)
-    assert len(scans) == 1 and scans[0][0] >= stopped[0]
-    assert main_module._scan_state["running"] is False
-    assert main_module._scan_state["progress"] != load_meter.LISTENING_WAIT
+    assert scans == [] and main_module._scan_state["running"] is False
+    assert main_module._scan_state["progress"] == load_meter.LISTENING_WAIT
+    assert main_module._scan_pending is not None
+    stopped = time.monotonic()
+    load_meter.listening.set(False)
+    main_module._scan_thread.join(WAIT)
+    assert len(scans) == 1 and scans[0][0] >= stopped
+    assert main_module._scan_state["running"] is False and main_module._scan_pending is None
 
 
 def test_a_persons_scan_runs_while_hqplayer_plays_here_and_takes_the_waiting_one_along(main_module,
                                                                                        scans):
     load_meter.listening.set(True)
     main_module.request_scan({"/music/new": True}, explicit=False)
-    assert _until(lambda: main_module._scan_state["progress"] == load_meter.LISTENING_WAIT)
+    main_module._scan_thread.join(WAIT)
+    assert scans == []
     main_module.request_scan({"/music/other": True}, by_person=True)
     main_module._scan_thread.join(WAIT)
-    assert not main_module._scan_thread.is_alive()
     assert len(scans) == 1 and scans[0][1]["by_person"] and len(scans[0][1]["scopes"]) == 2
     assert load_meter.listening.active
+
+
+def test_a_bursts_canon_begun_before_the_play_is_owed_to_the_stop(main_module, monkeypatch):
+    """A watcher's round found new files, then HQPlayer started: the canon
+    after the burst runs at the stop, not under the music."""
+    from canon import post_import
+    from routers import settings as settings_router
+    canon = []
+
+    def round_(req, burst):
+        load_meter.listening.set(True)        # the play begins during the round
+        return {"added": 1}
+
+    monkeypatch.setattr(main_module, "_scan_round", round_)
+    monkeypatch.setattr(post_import, "run", lambda *a, **kw: canon.append(time.monotonic()))
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    monkeypatch.setattr(main_module, "_scan_pending", None)
+    monkeypatch.setattr(main_module, "_scan_canon_owed", None)
+    load_meter.listening.subscribe(lambda active: active or main_module.resume_scans())
+    main_module.request_scan({"/music/new": True}, explicit=False)
+    main_module._scan_thread.join(WAIT)
+    assert canon == [] and main_module._scan_canon_owed is not None
+    stopped = time.monotonic()
+    load_meter.listening.set(False)
+    main_module._scan_thread.join(WAIT)
+    assert len(canon) == 1 and canon[0] >= stopped and main_module._scan_canon_owed is None
 
 
 # ── the scrobble canon, the notary, the Home ranking ───────────────────────
@@ -368,38 +405,10 @@ def test_a_dump_job_waits_before_it_begins_and_says_so(monkeypatch):
     load_meter.listening.set(True)
     t, _ = _thread(job.run, False)
     assert _until(lambda: load_meter.LISTENING_WAIT in said)
-    assert loads == []
+    assert loads == [] and not job.load_active()      # queued: the scan and the canon go on
     stopped = _stop_after(0.05)
     t.join(WAIT)
     assert loads and loads[0] >= stopped[0] and job.state["running"] is False
-
-
-@pytest.fixture
-def enricher(monkeypatch):
-    import hardware_profile
-    import provenance
-    from streaming import enrichment
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: types.SimpleNamespace(
-        stream_enrich_mode="full", unload_instruments_after_run=False))
-    monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
-    e = enrichment.PreviewEnricher()
-    yield e
-    e.stop()
-
-
-def test_a_stream_s_analysis_waits_while_hqplayer_plays_here_keeping_two_streams_at_most(enricher,
-                                                                                         monkeypatch):
-    enriched = []
-    monkeypatch.setattr(enricher, "_enrich", lambda track_id, *a: enriched.append((time.monotonic(), track_id)))
-    load_meter.listening.set(True)
-    for n in range(4):
-        enricher.submit(f"track-{n}", b"fLaC", (200.0,), True, "demo")
-    time.sleep(0.2)
-    assert enriched == [] and len(enricher._inflight) == 2
-    stopped = _stop_after(0.05)
-    assert _until(lambda: len(enriched) == 2)
-    assert [t for _, t in enriched] == ["track-0", "track-1"]
-    assert all(at >= stopped[0] for at, _ in enriched)
 
 
 # ── MusicBrainz's answers, gear research ───────────────────────────────────
@@ -434,6 +443,44 @@ def test_musicbrainz_s_queue_asks_its_next_question_at_the_stop(monkeypatch):
     assert asked and asked[0] >= stopped[0]
 
 
+def test_a_persons_question_is_asked_of_musicbrainz_while_hqplayer_plays_here(monkeypatch):
+    """Discovery's mint, the assistant's resolve, the album page's Buy check
+    wait on an answer: a person's question at the head of the queue goes
+    at once; the node's own waits — and a person's arriving meanwhile ends
+    that wait."""
+    import api_cooldown
+    import mb_answers
+    from desktop.p2p.mb_asks import PRIORITY_PERSON
+    heads = [{"kind": "artist", "mbid": "m-own", "author": "", "priority": PRIORITY_PERSON + 1}]
+    asked = []
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    monkeypatch.setattr(api_cooldown, "cooling_down", lambda source: None)
+    monkeypatch.setattr(mb_answers, "db_query_one", lambda sql, params=None: heads[-1])
+    worker = mb_answers._Worker()
+
+    def one(kind, mbid, author):
+        asked.append(mbid)
+        raise _ThreadEnds()
+
+    monkeypatch.setattr(worker, "_one", one)
+    load_meter.listening.set(True)
+
+    def run():
+        try:
+            worker._run()
+        except _ThreadEnds:
+            pass
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    time.sleep(0.2)
+    assert asked == []                       # the node's own question waits
+    heads.append({"kind": "artist", "mbid": "m-person", "author": "", "priority": PRIORITY_PERSON})
+    worker.wake()                            # enqueue's wake, or the NOTIFY's
+    t.join(WAIT)
+    assert asked == ["m-person"] and load_meter.listening.active
+
+
 def test_gear_research_claims_its_next_row_at_the_stop_and_its_stop_ends_the_wait(monkeypatch):
     import gear_research_worker as gear
     claimed = []
@@ -463,3 +510,23 @@ def test_gear_research_claims_its_next_row_at_the_stop_and_its_stop_ends_the_wai
     load_meter.listening.interrupt()
     t.join(WAIT)
     assert not t.is_alive() and len(claimed) == 1
+
+
+def test_the_wakes_that_come_while_a_timed_stamp_waits_for_the_music_are_signed(monkeypatch):
+    import notary
+    n = notary._Notary()
+    signed, stamps = [], []
+    monkeypatch.setattr(n, "_sign", lambda reasons, full: signed.append((list(reasons), full)))
+    monkeypatch.setattr(n, "_stamp_if_due", lambda: stamps.append(1))
+    due = [time.time()]                       # the stamp's deadline: now
+    monkeypatch.setattr(n, "_next_attempt", lambda: due.pop() if due else None)
+    load_meter.listening.set(True)
+    t = n._thread = threading.Thread(target=n._loop, daemon=True)
+    t.start()
+    assert _until(lambda: load_meter.listening._cond._waiters)   # the timed wake, held
+    n.wake("background pass", full=True)
+    load_meter.listening.set(False)
+    assert _until(lambda: signed)
+    n.stop()
+    t.join(WAIT)
+    assert signed == [(["background pass"], True)] and stamps

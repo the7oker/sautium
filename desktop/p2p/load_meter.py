@@ -113,6 +113,12 @@ class Listening:
     def active(self) -> bool:
         return self._active
 
+    @property
+    def closed(self) -> bool:
+        """The services that hold on the switch are stopping: a pass a hold
+        let go for this ends instead of taking its next item."""
+        return self._closed
+
     def set(self, active: bool) -> bool:
         """The music's state, from the party that knows it. True when this
         changed the switch; subscribers hear only a change."""
@@ -204,30 +210,42 @@ class Listening:
         through call_soon_threadsafe. Cancelling the task ends the wait, and
         so does `until` (a person's request the task serves) being set."""
         loop = asyncio.get_running_loop()
-        event = asyncio.Event()
-        entry = (loop, event)
+
+        def clear() -> bool:
+            return not self._active or self._closed or (until is not None and until.is_set())
+
         with self._cond:
-            if not self._active or self._closed or (until is not None and until.is_set()):
+            if clear():
                 return False
-            self._async.add(entry)
         if on_wait is not None:
             on_wait(True)
         try:
-            if until is None:
-                await event.wait()
-            else:
-                waits = [asyncio.ensure_future(event.wait()), asyncio.ensure_future(until.wait())]
+            while True:
+                event = asyncio.Event()
+                entry = (loop, event)
+                with self._cond:
+                    # Looked at again after each edge, as hold() does: a pause
+                    # and a play again before this task ran is still the music
+                    if clear():
+                        return True
+                    self._async.add(entry)
                 try:
-                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    if until is None:
+                        await event.wait()
+                    else:
+                        waits = [asyncio.ensure_future(event.wait()),
+                                 asyncio.ensure_future(until.wait())]
+                        try:
+                            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                        finally:
+                            for w in waits:
+                                w.cancel()
                 finally:
-                    for w in waits:
-                        w.cancel()
+                    with self._cond:
+                        self._async.discard(entry)
         finally:
-            with self._cond:
-                self._async.discard(entry)
             if on_wait is not None:
                 on_wait(False)
-        return True
 
 
 listening = Listening()
@@ -515,6 +533,8 @@ class PlaybackLockFollower:
                     self._switch.set(False)
                     return
                 self._switch.set(True)
+                if self._stop.is_set():
+                    return              # a stop's cancel before the wait would be lost
                 cur.execute("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
                 cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
                 # Let go — or taken again since: asked once more

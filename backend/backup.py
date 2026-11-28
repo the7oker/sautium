@@ -51,7 +51,9 @@ import argparse
 import json
 import logging
 import os
+import selectors
 import shutil
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -159,8 +161,13 @@ class PlaybackSignal:
     must not wait on the database): the take blocks in the server — a
     waiter's momentary shared hold costs that moment, never a lost take —
     and every move is said on LISTENING_CHANNEL, the follower's rising edge.
-    A connection that fails is said and made again with a back-off; the
-    lock went with it, and is taken again if the music still plays."""
+
+    While it holds the lock the thread watches the lock's connection as well
+    as the edges: a session that goes (PostgreSQL restarted, the session
+    ended) is an event on its socket, and the lock is taken again on a new
+    connection while the music still plays. A connection that cannot be
+    made is said and tried again with a back-off — the database's trouble,
+    the one wait here with a timeout."""
 
     RETRY_S = (2, 5, 15, 30)
 
@@ -168,44 +175,77 @@ class PlaybackSignal:
         from desktop.p2p import load_meter
         self._dsn = dsn
         self._switch = switch if switch is not None else load_meter.listening
-        self._cond = threading.Condition()
+        self._lock = threading.Lock()
         self._held = False
         self._stopping = False
         self._conn = None
+        self._wake_r, self._wake_w = socket.socketpair()
         # Subscribed before the first read: an edge between the two is the
         # state read
         self._switch.subscribe(self._on_edge)
-        with self._cond:
+        with self._lock:
             self._want = self._switch.active
         self._thread = threading.Thread(target=self._run, daemon=True, name="playback-signal")
         self._thread.start()
 
     def _on_edge(self, active: bool) -> None:
-        with self._cond:
+        with self._lock:
             self._want = active
-            self._cond.notify_all()
+        self._poke()
+
+    def _poke(self) -> None:
+        try:
+            self._wake_w.send(b"x")
+        except OSError:
+            pass                        # closed: the signal is stopping
 
     def _run(self) -> None:
         failures = 0
-        while True:
-            with self._cond:
-                self._cond.wait_for(lambda: self._stopping or self._want != self._held)
-                if self._stopping:
-                    return
-                want = self._want
-            try:
-                self._move(want)
-                failures = 0
-            except psycopg2.Error as e:
-                with self._cond:
+        with selectors.DefaultSelector() as sel:
+            sel.register(self._wake_r, selectors.EVENT_READ)
+            while True:
+                with self._lock:
                     if self._stopping:
                         return
-                logger.warning("playback signal: %s", str(e).strip())
-                self._drop()
-                with self._cond:
-                    # The database's trouble, not the music's: retried until it holds
-                    self._cond.wait(self.RETRY_S[min(failures, len(self.RETRY_S) - 1)])
-                failures += 1
+                    want = self._want
+                if want != self._held:
+                    try:
+                        self._move(want)
+                        failures = 0
+                        continue
+                    except psycopg2.Error as e:
+                        if self._stopping:
+                            return
+                        logger.warning("playback signal: %s", str(e).strip())
+                        self._drop()
+                        timeout = self.RETRY_S[min(failures, len(self.RETRY_S) - 1)]
+                        failures += 1
+                else:
+                    timeout = None
+                # An edge, a stop — or, holding, the lock's session going
+                watched = self._conn.fileno() if self._held and self._conn is not None else None
+                if watched is not None:
+                    sel.register(watched, selectors.EVENT_READ)
+                try:
+                    ready = sel.select(timeout)
+                finally:
+                    if watched is not None:
+                        sel.unregister(watched)
+                for key, _ in ready:
+                    if key.fileobj is self._wake_r:
+                        self._wake_r.recv(4096)
+                    else:
+                        self._lost()
+
+    def _lost(self) -> None:
+        """The lock's connection has something to say: an error is its end
+        (the lock went with the session), taken again by the loop."""
+        try:
+            self._conn.poll()
+        except psycopg2.Error as e:
+            logger.warning("playback signal: the lock's session went (%s) — taken again",
+                           str(e).strip())
+            self._drop()
 
     def _move(self, playing: bool) -> None:
         from desktop.p2p.load_meter import LISTENING_CHANNEL
@@ -233,17 +273,19 @@ class PlaybackSignal:
 
     def close(self) -> None:
         self._switch.unsubscribe(self._on_edge)
-        with self._cond:
+        with self._lock:
             self._stopping = True
-            self._cond.notify_all()
         conn = self._conn
         if conn is not None:
             try:
-                conn.cancel()
+                conn.cancel()           # a take waiting in the server ends at once
             except psycopg2.Error:
                 pass
+        self._poke()
         self._thread.join(2.0)
         self._drop()
+        self._wake_w.close()
+        self._wake_r.close()
 
 
 class PlaybackHold:
