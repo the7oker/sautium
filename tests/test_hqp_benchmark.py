@@ -955,12 +955,16 @@ class Run:
 
     def hold_poller(self) -> None:
         """From here to the test's end the poller reads HQPlayer only when
-        it is woken — the test's poke, the node's own — never by
+        it is woken — the test's poke or `read`, the node's own — never by
         its interval: a scene the test puts together in several steps (a
         mark, the stubs HQPlayer answers its check through, the entry it
         rests on) is read whole or not at all. Returns with the poller at
         its wait, its first pass made; the backend's shutdown wakes it."""
         self.mgr.active._wake.hold()
+
+    def read(self) -> None:
+        """One whole pass of the poller."""
+        self.mgr.active._wake.read()
 
     def q(self, sql, *params):
         with self.conn.cursor() as cur:
@@ -2682,6 +2686,46 @@ def test_the_notice_names_what_is_left_from_the_measured_modes_lists(run):
     assert _wait(lambda: (mgr.active.poke(), _run_left_items())[1] == {
         **_LEFT_IN_PCM, "filter": {"what": "filter", **filters},
         "filter1x": {"what": "filter1x", **filters}}, 10)
+
+
+def test_lists_given_after_a_mode_switch_are_never_kept_as_the_mode_read_before_it(
+        run, monkeypatch):
+    """A PCM run left to the owner, HQPlayer still in PCM: the poller reads
+    State there — the measured mode, whose lists the notice names from — and
+    HQPlayer is switched to SDM before it gives them: the owner's own DSP
+    change, whose SetMode goes between two of the poller's questions (as
+    change_dsp's did, right after it closed the run as left), or another
+    app's. The lists it gives then are SDM's. They are not kept as PCM's:
+    back in PCM, the notice names the rate and the shaper from PCM's own
+    lists (5.6 MHz and ASDM7EC were said of a PCM run, 2026-11)."""
+    fake = run.fake
+    run_id = _owed_pcm_run(run)
+    run.hold_poller()
+    bench.left_by_person("127.0.0.1", fake.port, "a DSP change came first")
+    assert _closed_as_left(run, run_id)
+    dispatch, switched = fake._dispatch, []
+
+    def then_sdm(cmd, attrs):
+        out = dispatch(cmd, attrs)
+        if cmd == "State" and not switched:
+            switched.append(True)
+            with fake._lock:
+                fake.mode = 2               # answered in PCM; SDM by its next request
+        return out
+    monkeypatch.setattr(fake, "_dispatch", then_sdm)
+    run.read()                              # State in PCM, the lists in SDM
+    assert switched
+    run.read()
+    assert _run_left_items() == {
+        "volume": {"what": "volume", "now": -60.0, "before": -3.0},
+        "elsewhere": {"what": "elsewhere", "mode": "PCM",
+                      "knobs": ["rate", "filter", "filter1x", "shaper"]}}
+    with fake._lock:
+        fake.mode = 1                       # PCM again, in HQPlayer's window
+    run.read()
+    filters = {"now": "poly-sinc-gauss-long", "before": "sinc-L"}
+    assert _run_left_items() == {**_LEFT_IN_PCM, "filter": {"what": "filter", **filters},
+                                 "filter1x": {"what": "filter1x", **filters}}
 
 
 def test_a_notice_write_the_database_refuses_costs_the_notice_never_the_poll(run, monkeypatch):
