@@ -165,7 +165,11 @@ MACHINE_SETTINGS = frozenset({
     "guidance.hqp_library_seen",
     "p2p.load", "p2p.reachability", "p2p.reachability_checked_at", "p2p.reachability_detail",
     "support.agent_state.claude", "support.agent_state.codex",
+    "update.offered_since", "guidance.update_seen",
 })
+# The host agent's answers (a Linux Docker node's machine): onto another
+# machine they are none, as on a node that never asked
+MACHINE_TABLES = ["host_requests"]
 # The person's choices and the node's history, which travel with the node
 # (with every key no class names: the node's own records, its accounts)
 PERSON_SETTINGS = frozenset({
@@ -183,10 +187,12 @@ PERSON_SETTINGS = frozenset({
 # it follows the machine like the settings it writes
 BIRTH_PRESET_STEP = "birth_preset_v1"
 MACHINE_FILE = "machine.json"
-# How the HQPlayer on the machine itself is named on every machine, for a
-# backup that does not list its own (made before RESTORE-FIT-1)
-_HERE_HOSTS_SQL = ("(lower(host) IN ('localhost', 'host.docker.internal', '::1', '[::1]', '0.0.0.0') "
-                   "OR host LIKE '127.%%')")
+# The names every machine gives itself: an HQPlayer registered at one of them
+# is the HQPlayer of whichever machine reads the row. A LAN address names
+# the same box from every machine on the LAN, so it stays.
+_HERE_HOSTS_SQL = ("(lower(host) IN ('localhost', 'host.docker.internal', 'gateway.docker.internal', "
+                   "'host.containers.internal', '::1', '[::1]', '0.0.0.0') "
+                   "OR host LIKE '127.%%' OR lower(host) LIKE '::ffff:127.%%')")
 READ_BLOCK = 1024 * 1024
 PG_PRIORITY_NICE = 10
 
@@ -791,12 +797,22 @@ def machine_facts(anchor: Optional[Path]) -> Optional[dict]:
     path = Path(anchor) / MACHINE_FILE
     if not path.exists():
         Path(anchor).mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{MACHINE_FILE}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"id": os.urandom(16).hex()}), encoding="utf-8")
+        body = json.dumps({"id": os.urandom(16).hex()}).encode("utf-8")
+        tmp = path.with_name(f"{MACHINE_FILE}.{os.urandom(6).hex()}.tmp")
+        tmp.write_bytes(body)
         try:
-            os.link(tmp, path)                   # the first maker's id stands
+            os.link(tmp, path)                   # whole, and the first maker's id stands
         except FileExistsError:
             pass
+        except OSError:
+            # a filesystem without hard links: made exclusively, in one write
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as fp:
+                    fp.write(body)
         finally:
             tmp.unlink()
     try:
@@ -841,8 +857,8 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     even while the node keeps writing. `wait_ok()` is called before every
     read and blocks while the caller wants the job paused (the load meter's
     playback hold); `cancel` ends the job and removes the partial file.
-    `machine` is the machine it is made on (machine_facts, and the HQPlayer
-    rows that are on it: `hqp_here`), which a restore compares with its own.
+    `machine` is the machine it is made on (machine_facts), which a restore
+    compares with its own.
 
     Returns {"path", "size", "sha256", "manifest"}."""
     progress = progress or (lambda *_a, **_k: None)
@@ -1006,11 +1022,14 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         replaced database's own row (`held`, machine_state), or none, so
         this machine's defaults and profile answer; the birth preset step
         follows the replaced database (unmarked where it never ran, so this
-        machine's preset applies at the next start); and the HQPlayer rows
-        that were on the backup's machine — `hqp_here`, and the names of
-        any machine's own (loopback, the Docker host) — lose their address:
-        kept with their library, measurements and comparisons, offered by
-        no picker and dialled by nothing until the person picks again.
+        machine's preset applies at the next start); the host agent's answers
+        (MACHINE_TABLES) are none; and the HQPlayer rows at a name every
+        machine gives itself (loopback, the Docker host: on this machine
+        they would name its own HQPlayer) lose their address — kept with
+        their library, measurements and comparisons, offered by no picker
+        and dialled by nothing, until this machine's own HQPlayer answers
+        under the row's name (hqp_library.resolve_endpoint: the same
+        machine's Desktop, met again).
 
     `here` is machine_facts of this machine. Returns what was done, its
     `notes` the person's lines."""
@@ -1034,7 +1053,8 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         slices = sorted(t for t, marker in SLICE_LEDGERS.items()
                         if t in held_tables and marker not in markers)
         if slices:
-            notes.append("The catalogue slices this node had taken were not in the backup; "
+            families = " and ".join(DUMP_MARKERS[SLICE_LEDGERS[t]] for t in slices)
+            notes.append(f"The {families} slices this node had taken were not in the backup; "
                          "it asks the network for them again.")
         if kind != "same":
             cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key",
@@ -1051,16 +1071,17 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
                             "ON CONFLICT (filename) DO NOTHING", (BIRTH_PRESET_STEP,))
             else:
                 cur.execute("DELETE FROM _schema_migrations WHERE filename = %s", (BIRTH_PRESET_STEP,))
+            for table in MACHINE_TABLES:
+                cur.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
             cur.execute(f"""UPDATE hqp_endpoints SET host = NULL, port = NULL
-                             WHERE host IS NOT NULL AND (id = ANY(%s) OR {_HERE_HOSTS_SQL})
-                         RETURNING id, name""",
-                        ([int(i) for i in backed.get("hqp_here") or []],))
+                             WHERE host IS NOT NULL AND {_HERE_HOSTS_SQL}
+                         RETURNING id, name""")
             unaddressed = [{"id": r[0], "name": r[1]} for r in sorted(cur.fetchall())]
             notes.append(("This backup was made on another machine" if kind == "another" else
                           "This backup does not say which machine made it")
                          + ", so this machine keeps its own settings for AI models, analysis, the "
                            "audio output, the HQPlayer and the dumps.")
-            if unaddressed:
+            if unaddressed and "hqplayer.host" not in kept:
                 many = len(unaddressed) > 1
                 notes.append(f"The HQPlayer{'s' if many else ''} on the machine the backup was made on "
                              f"({', '.join(u['name'] for u in unaddressed)}) {'are' if many else 'is'} "

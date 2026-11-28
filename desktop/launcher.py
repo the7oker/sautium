@@ -217,6 +217,7 @@ class LauncherApp(ctk.CTk):
             self.lift()
             self.focus_force()
             self.after(100, self._startup_sequence)
+            self.after(200, lambda: self._show_restore_notes(wiz.restore_notes))
 
         self.update_idletasks()
         wiz = SetupWizard(self, on_complete=on_wizard_complete)
@@ -332,7 +333,7 @@ class LauncherApp(ctk.CTk):
         # Progress / status message
         self._progress_text = ctk.CTkLabel(
             self, text="", text_color="gray",
-            font=ctk.CTkFont(size=11), wraplength=WINDOW_WIDTH - 80,
+            font=ctk.CTkFont(size=11),
         )
         self._progress_text.pack(pady=(5, 0))
         if self._key_words:
@@ -1620,7 +1621,7 @@ class LauncherApp(ctk.CTk):
                 self.p2p_manager = None
             self.service_manager.stop_tracker()
             self.service_manager.stop_backend()
-            failure = note = None
+            failure = None
             try:
                 result = restore_launcher_node(path, config=self.config, replace=True,
                                                progress=progress)
@@ -1631,11 +1632,12 @@ class LauncherApp(ctk.CTk):
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
             else:
                 who = manifest["node"]["username"]
-                note = " ".join([f"Restored {who}'s node from {manifest['created_at'][:10]}"
-                                 + (" — the previous database is kept as sautium__previous."
-                                    if result.get("previous") else "."), *result["fit"]["notes"]])
+                note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
+                        + (" — the previous database is kept as sautium__previous"
+                           if result.get("previous") else ""))
                 logger.info(note)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
+                self.ui_call(lambda: self._show_restore_notes(result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
             self.service_manager.start_tracker()
             if failure:
@@ -1643,13 +1645,23 @@ class LauncherApp(ctk.CTk):
                 # failure stays in view — not "All services running".
                 self.ui_call(lambda: self._set_status("error", "Restore failed"))
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
-            elif note:
-                # and so does what it did not bring (a dump to load again, an
-                # HQPlayer to pick again)
-                self.ui_call(lambda: self._progress_text.configure(text=note))
             self.ui_call(lambda: self._btn_settings.configure(state="normal"))
 
         threading.Thread(target=_run, daemon=True).start()
+
+    def _show_restore_notes(self, lines):
+        """What a restore did not bring and what stayed this machine's
+        (node_backup.fit_to_machine) — a dump to load again, an HQPlayer to
+        pick again: said once, in a window that stays until it is closed."""
+        if not lines:
+            return
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Restored from backup")
+        dialog.resizable(False, False)
+        dialog.transient(self)
+        ctk.CTkLabel(dialog, wraplength=430, justify="left", text="\n\n".join(lines)).pack(
+            padx=20, pady=(18, 8))
+        ctk.CTkButton(dialog, text="OK", width=100, command=dialog.destroy).pack(pady=(4, 14))
 
     def _another_identity(self, pubkey: str) -> bool:
         """Whether this node's database names an identity other than

@@ -122,25 +122,16 @@ def identity_dir() -> Optional[Path]:
     return d if d.is_dir() else None
 
 
-def this_machine(target: Optional[nb.PgTarget] = None) -> Optional[dict]:
-    """This machine as a backup names it (node_backup.machine_facts, kept
-    beside the identity folder) and, given the node's database, the
-    HQPlayer rows that are on it (`hqp_here`: their address reaches this
-    machine, auth_hmac.is_own_address) — which a restore onto another
-    machine takes off their address."""
-    d = identity_dir()
-    facts = nb.machine_facts(d.parent if d is not None else None)
-    if facts is None or target is None:
-        return facts
-    from auth_hmac import is_own_address
-    conn = target.connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id, host FROM hqp_endpoints WHERE host IS NOT NULL ORDER BY id")
-            facts["hqp_here"] = [i for i, host in cur.fetchall() if is_own_address(host)]
-    finally:
-        conn.close()
-    return facts
+def this_machine() -> dict:
+    """This machine as a backup names it and a restore compares it
+    (node_backup.machine_facts), kept in the node's own folder: the
+    launcher's local data folder (never the roaming config one, which a
+    domain profile carries to another PC), a Docker node's /app/data."""
+    from claude_code import is_launcher_mode
+    if is_launcher_mode():
+        from desktop.config_manager import get_data_dir
+        return nb.machine_facts(get_data_dir())
+    return nb.machine_facts(Path(settings.data_dir))
 
 
 def node() -> Optional[dict]:
@@ -324,12 +315,11 @@ def create(*, out_dir: Optional[Path] = None,
                              f"{_fmt_bytes(need)} needed")
         cancel._hold = hold
         version = build_identity()
-        target = pg_target()
         return nb.create_backup(
-            out, target=target, seed=seed, username=ident["username"],
+            out, target=pg_target(), seed=seed, username=ident["username"],
             identity_dir=identity_dir(),
             app_commit=version["commit"], app_build=version["build"],
-            machine=this_machine(target),
+            machine=this_machine(),
             progress=progress, cancel=cancel.event, wait_ok=wait_ok)
     finally:
         cancel._hold = None

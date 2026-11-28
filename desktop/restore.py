@@ -31,7 +31,7 @@ import customtkinter as ctk
 from cryptography.hazmat.primitives import serialization
 
 from desktop import node_backup as nb
-from desktop.config_manager import get_config_dir, load_config
+from desktop.config_manager import get_config_dir, get_data_dir, load_config
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
         result = nb.restore_database(reader, target, manifest=manifest, replace=replace,
                                      progress=show, file_size=total,
                                      identity_sink=identity_files.__setitem__,
-                                     machine=nb.machine_facts(identity_dir().parent))
+                                     machine=nb.machine_facts(get_data_dir()))
     progress("Completing the identity folder…")
     result["identity"] = nb.write_identity(identity_dir(), identity_files,
                                            backup_key=reader.node["pubkey"],

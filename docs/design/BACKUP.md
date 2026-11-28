@@ -65,7 +65,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 | **Last.fm history import** (node-local, since 2026-09-24, migration 021) | `lastfm_import` (the walk's cursor), `pending_scrobbles`, `pending_scrobble_artists` (the waiting room of raw strings, kept only until placed) | yes (in the dump) | no | no — a placed scrobble merges as its `listening_history` row (`source = 'lastfm'`); the cursor and the waiting room stay with the node that walked |
 | **Gear catalogue** | `gear_brands`, `gear_models`, `gear_specs`, `gear_spec_attributes`, `gear_technologies`, `gear_model_technologies`, `gear_sentiment_terms`, `gear_measured_caveats`, `gear_registry_entries` | yes | no | the `gear_brands` / `gear_models` rows the owner's chain names come along with `user_gear`; research stays where it was done |
 | **Node settings** | `user_settings` | yes (in the dump); onto another machine the settings that describe a machine (`node_backup.MACHINE_SETTINGS`) stay as that machine has them, and a dump's marker never rides (§ "What a restore leaves behind") | no | allowlist only |
-| **Runtime, re-creatable** | `p2p_gate_pool`, `p2p_contact_events`, `p2p_action_costs`, `p2p_dht_state`, `p2p_nodes_seen`, `external_api_cooldown`, `analysis_pace`, `host_requests`, `_schema_migrations` (travels with the dump, see restore) | in the dump, harmless | no | no |
+| **Runtime, re-creatable** | `p2p_gate_pool`, `p2p_contact_events`, `p2p_action_costs`, `p2p_dht_state`, `p2p_nodes_seen`, `external_api_cooldown`, `analysis_pace`, `host_requests`, `_schema_migrations` (travels with the dump, see restore) | in the dump, harmless — but `host_requests`, the host agent's answers, which a restore onto another machine empties | no | no |
 | **Files** | identity dir: `node_info.json`, `birth_certificate.json`, `identity_proof.json`, `previous/` (rotation archive) — never a key, `account.json` or `.api_secret` (format v2) | yes, encrypted | no | — |
 | **Files, elsewhere** | `.env`, MCP config, launcher `config.json`, a provider plugin's `secrets.json` | **not here** — the maintainer's private repo / the user's own secret store | no | no |
 
@@ -97,7 +97,7 @@ plaintext inside the stream = a tar:
   manifest.json   format_version, created_at, app commit, applied migrations
                   (from _schema_migrations), node pubkey, table row counts,
                   the excluded tables and those that held rows, the machine
-                  (its id, platform, runtime, the HQPlayer rows on it),
+                  (its id, platform, runtime),
                   sha256 of every member
   db.dump         pg_dump -Fc --exclude-table-data=public.<each mb_/lb_ table
                   but mb_refuted_bindings> music_ai
@@ -514,10 +514,12 @@ from the sketch above, each for a reason found while building:
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that
     took slices instead is told they are asked again of the network.
-  - **The machine.** Its id is a file beside the identity folder
-    (`machine.json`: the launcher's config folder, a Docker node's own data
-    folder), so it outlives a dropped database and a recreated container and
-    leaves with no identity file and no backup; the manifest records it. Onto
+  - **The machine.** Its id is a file in the node's own folder
+    (`machine.json`: the launcher's local data folder — never the roaming
+    config folder a domain profile carries to another PC —, a Docker node's
+    `/app/data`), so it outlives a dropped database and a recreated
+    container and leaves with no identity file and no backup; the manifest
+    records it. Onto
     the **same** machine the settings come back as backed up. Onto
     **another** — or from a backup that names none — every setting of
     `node_backup.MACHINE_SETTINGS` (the AI models, analysis re-derived and
@@ -526,14 +528,20 @@ from the sketch above, each for a reason found while building:
     states) is the replaced database's own row, or none so that machine's
     defaults and profile answer; the birth preset's step follows the
     replaced database (a node with no database yet applies its own preset
-    at the next start). The person's choices (`PERSON_SETTINGS`: the
+    at the next start), and the host agent's answers (`host_requests`, the
+    update offered) are none. The person's choices (`PERSON_SETTINGS`: the
     library's taste, sharing, the switches) travel; a test holds every
     default in one class.
-  - **The HQPlayers.** Onto another machine the registry rows that were on
-    the backup's machine (by its own addresses, listed in the manifest, and
-    the names every machine gives itself) lose their address: kept with
-    their library, measurements and comparisons, offered by no picker and
-    dialled by nothing until the person picks an HQPlayer again.
+  - **The HQPlayers.** Onto another machine the registry rows at a name
+    every machine gives itself (loopback, the Docker host) — the backup's
+    machine's own HQPlayer, which on this machine would read as this one's —
+    lose their address: kept with their library, measurements and
+    comparisons, offered by no picker and dialled by nothing. A row at a LAN
+    address keeps it (it names the same box from every machine on the LAN).
+    When this machine's own HQPlayer answers under such a row's name and
+    product (`hqp_library.resolve_endpoint`: the same machine's Desktop,
+    restored from a backup that named no machine), it takes the row back.
+    The outcome asks for a new pick when no pick of this machine's stayed.
 - **Docker → launcher (and back) works on the same identity.** Since v2
   the file opens on any machine that holds the identity's key: bring the
   identity first (its identity file, or the account made with the same
