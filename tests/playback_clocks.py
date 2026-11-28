@@ -188,10 +188,11 @@ class Reactions:
     (install/uninstall), a thread's end beats the pulse.
 
     Not waited for: a connection's handler in a fake (it lives as long as
-    the connection), a timer (asleep until its time), the long-lived
-    followers named in `LIVES_ON`."""
+    the connection), a timer (asleep until its time), and the threads that
+    live on by design, named in `LIVES_ON`: the pollers, the log's follower,
+    the meter's reader, the media proxy's fetch worker."""
 
-    LIVES_ON = ("hqp-log-follow", "hqp-status-poller", "process_request_thread")
+    LIVES_ON = ("hqp-log-follow", "hqp-status-poller", "hqp-meter", "preview-fetch", "process_request_thread")
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -228,10 +229,10 @@ class Reactions:
         with self._lock:
             return [t for t, n in self._live.items() if n > mark]
 
-    def ended(self, mark: int, timeout: float = 10.0) -> None:
-        """Every thread started since `mark` has ended — or the test fails
-        naming the ones that have not: a read whose reaction never ends is
-        not one to step past."""
+    def ended(self, mark: int = 0, timeout: float = 10.0) -> None:
+        """Every thread started since `mark` (0: in this test) has ended —
+        or the test fails naming the ones that have not: a read whose
+        reaction never ends is not one to step past."""
         if not pulse.wait(lambda: not self.since(mark), timeout):
             raise AssertionError("still running after a read: "
                                  + ", ".join(sorted(t.name for t in self.since(mark))))
@@ -254,6 +255,7 @@ class JumpClock:
         self._lock = threading.Lock()
         self._ahead = 0.0
         self.woken: list = []       # callables a jump calls: a fake's silence that ends by the clock
+        self._due: list = []        # [when by this clock, what to run, its real timer]: later()
 
     def __getattr__(self, name):
         return getattr(_time, name)
@@ -270,9 +272,40 @@ class JumpClock:
         assert seconds >= 0, "the clock only moves on"
         with self._lock:
             self._ahead += seconds
+            now = self.monotonic()
+            due = sorted((e for e in self._due if e[0] <= now), key=lambda e: e[0])
+        for entry in due:
+            self._run(entry)
         for wake in list(self.woken):
             wake()
         pulse.beat()
+
+    def later(self, seconds: float, fn):
+        """`fn` runs once, `seconds` on by this clock: by a real timer where
+        the test waits the time out, or at the jump that passes its time —
+        on the jumping thread, before the jump returns, so the read a test
+        gives next finds it done. Returns its cancel. What a fake does by
+        itself after a time (Roon's Stop five seconds after its Pause) is
+        set this way."""
+        entry = [self.monotonic() + seconds, fn, None]
+        entry[2] = threading.Timer(seconds, self._run, args=(entry,))
+        entry[2].daemon = True
+        with self._lock:
+            self._due.append(entry)
+        entry[2].start()
+        return lambda: self._take(entry)
+
+    def _take(self, entry) -> bool:
+        with self._lock:
+            if entry not in self._due:
+                return False
+            self._due.remove(entry)
+        entry[2].cancel()
+        return True
+
+    def _run(self, entry) -> None:
+        if self._take(entry):
+            entry[1]()
 
     @property
     def ahead(self) -> float:
@@ -301,7 +334,9 @@ class World:
     pollers of the HQPlayer backends made in it, and the threads started in
     it. `reads(n)` is n seconds of a playing HQPlayer as the node meets
     them — the clock a second on, one whole pass of each poller, what the
-    pass set off ended — with no second waited."""
+    pass set off ended — with no second waited. Not for a test that keeps a
+    thread of its own waiting (behind a gate, for a stream): the reads wait
+    for every thread started in the test to end."""
 
     def __init__(self, clock: JumpClock, reactions: Reactions):
         self.clock, self.reactions = clock, reactions
@@ -326,14 +361,18 @@ class World:
                 wake.release()
 
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
+        assert self.pollers(), "no poller runs: nothing reads HQPlayer"
         with self.stepping():
             for _ in range(n):
-                mark = self.reactions.mark()
+                # What is under way ends first — a start's thread, a
+                # re-mirror: the clock moved under it would count seconds
+                # of its milliseconds
+                self.reactions.ended()
                 if seconds:
                     self.clock.jump(seconds)
                 for wake in self.pollers():
                     wake.read()
-                self.reactions.ended(mark)
+                self.reactions.ended()
 
 
 def wire(monkeypatch) -> World:

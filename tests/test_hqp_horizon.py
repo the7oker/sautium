@@ -30,19 +30,37 @@ from streaming.base import (FetchedAudio, ProviderManifest, StreamProvider,  # n
 
 
 class _Held(StreamProvider):
-    """Each track's fetch waits until the test lets it go."""
+    """Each track's fetch waits until the test lets it go — or the host
+    cancels it: a provider that can stop (contract 3). One that waited its
+    cancel out kept the proxy's one worker for 20 s from the track a test
+    waited 15 s for, whenever a fetch nobody wanted any more had been
+    claimed first."""
     manifest = ProviderManifest(id="held", name="Held", kind="direct_url", lossless=True)
 
     def __init__(self):
         self.gates: dict = {}
         self.fails: set = set()
+        self._moved = threading.Condition()
 
     def gate(self, tid):
         return self.gates.setdefault(tid, threading.Event())
 
+    def _wake(self):
+        with self._moved:
+            self._moved.notify_all()
+
     def fetch(self, query):
-        from streaming.base import ProviderError
-        self.gate(query.track_id).wait(20)
+        from streaming.base import FetchCancelled, ProviderError, fetching
+        gate, ctx = self.gate(query.track_id), fetching()
+        forget = ctx.on_cancel(self._wake)
+        try:
+            with self._moved:
+                if not self._moved.wait_for(lambda: gate.is_set() or ctx.cancelled.is_set(), 60):
+                    raise ProviderError(f"the test never let {query.track_id} go")
+        finally:
+            forget()
+        if ctx.cancelled.is_set() and not gate.is_set():
+            raise FetchCancelled("nobody wants it any more")
         if query.track_id in self.fails:
             raise ProviderError("the provider has it no more")
         return FetchedAudio(data=b"fLaC" + b"\x00" * 4092, mime="audio/flac", lossless=True)
@@ -50,6 +68,7 @@ class _Held(StreamProvider):
     def land(self, *tids):
         for t in tids:
             self.gate(t).set()
+        self._wake()
 
 
 def _streamed(n):

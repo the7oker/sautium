@@ -40,9 +40,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import playback_clocks  # noqa: E402
 from test_hqp_backend import (_QUESTIONS, _GatedStream, _album, _attach, _item, _link, _polls,  # noqa: E402,F401
                               _queue_stays_in_memory, _refusing, _routes_on, _stopped_at_spot, _streams_on_hqplayer,
-                              _wait, fake, listens, output)
+                              _read_on, _wait, fake, listens, output)
 from test_dlna_backend import (PHONE_SINK, FakeRenderer, _gena_port, _on_renderer, _playing_at,  # noqa: E402,F401
                                _seconds, heard, manager, nodes, proxy, quality, renderers, stored, streamed, track,
                                wait_for)
@@ -80,7 +81,10 @@ class FakeRoon:
     new raw stream from its Core, handed as phase 1 recorded it. Its zone's
     volume is Fixed (the trial sheet): no SetVolume."""
 
-    def __init__(self, port: int):
+    def __init__(self, port: int, clock=None):
+        # What it does by itself after a time goes by the test's clock
+        # (playback_clocks.JumpClock.later)
+        self.clock = clock or playback_clocks.JumpClock()
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
         # Its end of the connection: what HQPlayer received on it is Roon's
         # (FakeHqp.received)
@@ -88,7 +92,7 @@ class FakeRoon:
         self.n = 0
         self.sent: list[str] = []
         self._lock = threading.Lock()
-        self._stop_due: threading.Timer | None = None
+        self._stop_due = None       # its pause's Stop to come: the cancel of it
 
     def _send(self, *commands: str) -> None:
         with self._lock:
@@ -104,7 +108,7 @@ class FakeRoon:
 
     def _cancel_stop(self) -> None:
         if self._stop_due is not None:
-            self._stop_due.cancel()
+            self._stop_due()
             self._stop_due = None
 
     def play_track(self) -> str:
@@ -125,9 +129,7 @@ class FakeRoon:
         """Roon's pause: Pause, then Stop `stop_after` seconds later, its zone
         still "paused" (recorded: 5 s)."""
         self._send("<Pause/>")
-        self._stop_due = threading.Timer(stop_after, self._send, args=("<Stop/>",))
-        self._stop_due.daemon = True
-        self._stop_due.start()
+        self._stop_due = self.clock.later(stop_after, lambda: self._send("<Stop/>"))
 
     def start_before_its_play(self) -> str:
         """Roon's start up to its Play: Stop, PlaylistClear and the add of
@@ -161,7 +163,7 @@ class FakeRoon:
 @pytest.fixture(params=["uri", "bare"])
 def roon(request, fake):
     fake.raw_streams = request.param
-    r = FakeRoon(fake.port)
+    r = FakeRoon(fake.port, fake.world.clock)
     yield r
     r.close()
 
@@ -204,9 +206,9 @@ def _node_plays_slot_2(fake, monkeypatch):
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
     assert b.select(2)
-    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
-                 and mgr._latest_status.get("track_index") == 2
-                 and tracker._play_session is not None and tracker._play_session.max_position >= 3)
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
+                    and mgr._latest_status.get("track_index") == 2
+                    and tracker._play_session is not None and tracker._play_session.max_position >= 3)
     return mgr, b
 
 
@@ -217,7 +219,7 @@ def _roon_takes_over(fake, mgr, roon):
     at = mgr._latest_status.get("position")
     roon.play_track()
     k = max(i for i, (c, _) in enumerate(fake.commands) if c == "Play")
-    _wait(lambda: mgr._latest_status.get("source") == "external" or _statuses(fake, k) >= 40, timeout=60)
+    _read_on(fake, lambda: mgr._latest_status.get("source") == "external" or _statuses(fake, k) >= 40, limit=60)
     external = mgr._latest_status.get("source") == "external"
     return at, k, (_statuses(fake, k) if external else None)
 
@@ -243,7 +245,7 @@ def test_a1_roon_starts_while_the_node_plays(fake, roon, listens, monkeypatch):
     try:
         at, k, ticks = _roon_takes_over(fake, mgr, roon)
         mark = len(fake.commands)
-        _wait(lambda: _statuses(fake, mark) >= 5)
+        _read_on(fake, lambda: _statuses(fake, mark) >= 5)
         rows = _rows(writes)
         st = mgr._latest_status
         _observed("A1", mode=fake.raw_streams, ticks_to_external=ticks, node_commands=_node_commands(fake, n, roon),
@@ -275,7 +277,7 @@ def test_roon_starting_during_a_queue_edit_under_a_status_that_names_no_uri_is_n
     import threading
     writes, lastfm = listens
     fake.raw_streams = "bare"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     hold = threading.Event()
 
@@ -290,7 +292,7 @@ def test_roon_starting_during_a_queue_edit_under_a_status_that_names_no_uri_is_n
         at = mgr._latest_status.get("position")
         roon.play_track()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, 10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, 10)
         during = dict(mgr._latest_status)
         hold.set()
         t.join()
@@ -351,8 +353,10 @@ def _takes_back(fake, mgr, b, roon, scenario, **context):
     n = _mark(fake, roon)
     spot = mgr._latest_status.get("resume")
     assert b.play()
+    # ...its Seek gone too: SelectTrack starts a stopped HQPlayer, the Seek follows
     _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING
-          and (mgr._latest_status.get("track_index") or 0) >= 1, timeout=15)
+          and (mgr._latest_status.get("track_index") or 0) >= 1
+          and any(c == "Seek" for c, _ in fake.commands[n[0]:]), timeout=15)
     st = mgr._latest_status
     seeks = [int(float(a["position"])) for c, a in fake.commands[n[0]:] if c == "Seek"]
     _observed(scenario, mode=fake.raw_streams, node_commands=_node_commands(fake, n, roon),
@@ -388,11 +392,11 @@ def test_a3_roon_paused_then_a_play_in_the_node(fake, roon, listens, monkeypatch
         assert ticks is not None, "the node never said external"
         roon.pause()
         mark = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.PAUSED) and _statuses(fake, mark) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.PAUSED) and _statuses(fake, mark) >= 3, limit=10)
         paused = dict(mgr._latest_status)
         _wait(lambda: fake.state == int(PlaybackState.STOPPED), timeout=10)
         mark = len(fake.commands)
-        _wait(lambda: _statuses(fake, mark) >= 3, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, mark) >= 3, limit=10)
         st = mgr._latest_status
         _observed("A3-paused", mode=fake.raw_streams, rows=len(_rows(writes)), lastfm=lastfm,
                   paused={k_: paused.get(k_) for k_ in ("state", "track_index", "source", "resume")},
@@ -418,7 +422,7 @@ def test_a4_roon_stopped_then_a_play_in_the_node(fake, roon, listens, monkeypatc
         assert ticks is not None, "the node never said external"
         roon.stop()
         mark = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, mark) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, mark) >= 3, limit=10)
         st = mgr._latest_status
         _observed("A4-stopped", mode=fake.raw_streams, rows=len(_rows(writes)), lastfm=lastfm,
                   session=tracker._play_session is not None,
@@ -447,7 +451,7 @@ def test_the_spot_roons_takeover_left_holds_until_a_play_in_the_node(fake, roon,
 
         def held(steps: int = 3) -> None:
             mark = len(fake.commands)
-            _wait(lambda: _statuses(fake, mark) >= steps, timeout=10)
+            _read_on(fake, lambda: _statuses(fake, mark) >= steps, limit=10)
             st = mgr._latest_status
             seen.append((st.get("state"), st.get("track_index"), st.get("source"), st.get("resume")))
         fake.end_now()                  # Roon's stream ends: HQPlayer stops on no entry
@@ -501,7 +505,7 @@ def test_a_play_before_the_canary_judged_roons_entry_still_takes_the_queue_afres
     still said to be in step. A Play then is a play press all the same: the
     queue taken afresh, never a start selected into Roon's playlist."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         monkeypatch.setattr(b, "_judge_mirror", lambda *a, **k: False)
@@ -517,7 +521,7 @@ def _roon_holds_the_spot(fake, monkeypatch, *, mode="uri"):
     """The node plays slot 2; Roon takes HQPlayer over it: the spot there.
     Returns (manager, backend, roon, the spot)."""
     fake.raw_streams = mode
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     _, _, ticks = _roon_takes_over(fake, mgr, roon)
     assert ticks is not None, "the node never said external"
@@ -530,7 +534,7 @@ def _roon_holds_an_idle_hqplayer(fake, monkeypatch):
     """The node's own Stop, then Roon takes the idle HQPlayer: external, no
     spot. Returns (manager, backend, roon)."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     assert b.stop()
     assert _wait(lambda: fake.state == int(PlaybackState.STOPPED) and mgr._latest_status.get("state") == "stopped")
@@ -557,17 +561,17 @@ def test_while_roon_holds_hqplayer_the_radio_refills_nothing_and_an_append_is_th
         mgr.subscribe_status(player_router._radio_refill_observer)
         mgr.radio_mode = True
         mark = len(fake.commands)
-        _wait(lambda: _statuses(fake, mark) >= 3)
+        _read_on(fake, lambda: _statuses(fake, mark) >= 3)
         refilled = list(fired)
         n = _mark(fake, roon)
         n_lastfm = len(lastfm)
         assert mgr.append([_item("E:/Music/B/09.flac", 9)], generation=mgr.queue.generation) == 1
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         sent, held = _node_commands(fake, n, roon), list(fake.playlist)
         fake.end_now()                      # Roon's stream ends: HQPlayer moves on by itself, if it can
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         _observed("A-radio", refilled=refilled, node_commands=sent, playlist=[u[-20:] for u in held],
                   hqplayer=(fake.state, fake.track), lastfm=lastfm[n_lastfm:])
         assert refilled == [] and sent == []
@@ -591,12 +595,13 @@ def test_a_seek_while_roon_holds_hqplayer_moves_the_spot_and_sends_nothing(fake,
         n = _mark(fake, roon)
         assert b.seek(120)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == []
         assert mgr._latest_status.get("resume") == {"index": 2, "position": 120}
         m = len(fake.commands)
         assert b.play()
-        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING, timeout=15)
+        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING
+              and any(c == "Seek" for c, _ in fake.commands[m:]), timeout=15)     # SelectTrack plays; its Seek follows
         assert [int(float(a["position"])) for c, a in fake.commands[m:] if c == "Seek"] == [120]
     finally:
         b.shutdown()
@@ -661,7 +666,7 @@ def test_a_tap_or_a_stop_while_roon_holds_hqplayer(fake, listens, monkeypatch, p
         n = _mark(fake, roon)
         assert getattr(b, press)()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         assert fake.state == PLAYING and fake.playlist[0].endswith("/stream.raw"), "Roon's stream plays on"
         assert _node_commands(fake, n, roon) == [] and mgr._latest_status.get("resume") == spot
         m = len(fake.commands)
@@ -678,13 +683,13 @@ def test_roon_taking_over_the_nodes_own_pause_leaves_the_spot_at_its_second(fake
     """The node paused at its slot, then Roon took HQPlayer: a listen paused
     is a listen cut — the spot at that slot and the paused second."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         assert b.pause()
         assert _wait(lambda: mgr._latest_status.get("state") == "paused")
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         at = mgr._latest_status.get("position")
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         st = mgr._latest_status
@@ -705,7 +710,7 @@ def test_roon_taking_over_the_last_slot_is_no_end_of_the_queue(fake, listens, mo
     closed = []
     monkeypatch.setattr(sessions, "close_active_session", lambda queue: closed.append(len(queue)))
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
@@ -716,7 +721,7 @@ def test_roon_taking_over_the_last_slot_is_no_end_of_the_queue(fake, listens, mo
                      and (mgr._latest_status.get("position") or 0) >= 3)
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         st = mgr._latest_status
         assert ticks is not None and (st["state"], st["track_index"], st["source"]) == ("stopped", 3, "external")
         assert closed == []
@@ -732,7 +737,7 @@ def test_a_tap_waiting_for_its_stream_ends_when_roon_takes_hqplayer(fake, monkey
     sends HQPlayer nothing: Roon plays on."""
     fake.raw_streams = "uri"
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     try:
         prov.go.clear()
         assert b.select(3, "stream-3")
@@ -744,7 +749,7 @@ def test_a_tap_waiting_for_its_stream_ends_when_roon_takes_hqplayer(fake, monkey
         prov.go.set()
         assert _wait(lambda: proxy_audio(toks[3]))
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         _observed("A-park", status=(st.get("state"), st.get("track_index"), st.get("source"), st.get("resume")),
                   node_commands=_node_commands(fake, n, roon))
         assert (st["state"], st["track_index"], st["resume"]) == ("stopped", 3, {"index": 3, "position": 0})
@@ -767,7 +772,7 @@ def test_b82_an_append_after_a_waiting_start_was_taken_over_stays_out_of_roons_p
     plays")."""
     fake.raw_streams = "uri"
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     try:
         assert b.stop()
         assert _wait(lambda: fake.state == int(PlaybackState.STOPPED) and mgr._latest_status.get("state") == "stopped")
@@ -778,13 +783,13 @@ def test_b82_an_append_after_a_waiting_start_was_taken_over_stays_out_of_roons_p
         assert _wait(lambda: mgr._latest_status.get("source") == "external", 10)
         roon.stop()
         k = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3)
         st = mgr._latest_status
         assert (st.get("source"), st.get("resume")) == (None, {"index": 3, "position": 0}), st
         n = _mark(fake, roon)
         assert mgr.append([_item("E:/Music/B/09.flac", 9)]) == 1
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         sent = _node_commands(fake, n, roon)
         _observed("B-82", node_commands=sent, playlist=[u[-22:] for u in fake.playlist], mirror=b._mirror)
         assert sent == [] and fake.playlist == [uri], (sent, fake.playlist)
@@ -811,7 +816,7 @@ def test_a_queue_put_together_without_playing_while_roon_holds_hqplayer_sends_it
         n = _mark(fake, roon)
         mgr.replace_queue([_item("E:/Music/C/01.flac", 21), _item("E:/Music/C/02.flac", 22)], play=False)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and fake.state == PLAYING
         assert fake.playlist[0].endswith("/stream.raw") and mgr._latest_status.get("resume") is None
         assert b.play()
@@ -840,7 +845,7 @@ def _roon_holds_streams(fake, monkeypatch):
     fake.raw_streams = "uri"
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
     _drop_bytes(toks, 4)
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     _, _, ticks = _roon_takes_over(fake, mgr, roon)
     assert ticks is not None, "the node never said external"
     return mgr, b, prov, toks, roon
@@ -861,13 +866,13 @@ def test_a_take_back_that_waits_for_its_stream_under_roon_goes_and_so_does_the_w
         assert b.select(3, "stream-3")
         assert _wait(lambda: mgr._latest_status.get("state") == "loading")
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         target = 3
         if how != "one":
             assert (b.next() if how == "next" else b.select(4, "stream-4"))
             target = 4
             k = len(fake.commands)
-            _wait(lambda: _statuses(fake, k) >= 3)
+            _read_on(fake, lambda: _statuses(fake, k) >= 3)
         waiting = b._parked
         st = dict(mgr._latest_status)
         prov.go.set()
@@ -896,12 +901,12 @@ def test_while_a_take_back_waits_under_roon_nothing_goes_into_roons_playlist_but
         assert b.select(3, "stream-3")
         assert _wait(lambda: mgr._latest_status.get("state") == "loading")
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         n = _mark(fake, roon)
         assert mgr.append([_item("E:/Music/B/09.flac", 9)], generation=mgr.queue.generation) == 1
         mgr.replace_queue([_item("E:/Music/C/01.flac", 21), _item("E:/Music/C/02.flac", 22)], play=False)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and fake.state == PLAYING
         assert fake.playlist[-1].endswith("/stream.raw") and len(fake.playlist) == 1
     finally:
@@ -918,7 +923,7 @@ def test_the_radios_clear_while_roon_holds_hqplayer_is_the_queues_alone(fake, li
         n = _mark(fake, roon)
         mgr.clear_for_radio(lambda: None)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and fake.state == PLAYING
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-2"]
     finally:
@@ -935,17 +940,18 @@ def test_a_seek_at_the_spot_moves_it_once_roon_stopped_as_at_any_stopped_spot(fa
     try:
         roon.stop()
         k = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3)
         assert mgr._latest_status.get("source") is None and mgr._latest_status.get("resume") == spot
         n = _mark(fake, roon)
         assert b.seek(150)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and mgr._latest_status.get("resume") == {"index": 2,
                                                                                                "position": 150}
         m = len(fake.commands)
         assert b.play()
-        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING, timeout=15)
+        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING
+              and any(c == "Seek" for c, _ in fake.commands[m:]), timeout=15)     # SelectTrack plays; its Seek follows
         assert [int(float(a["position"])) for c, a in fake.commands[m:] if c == "Seek"] == [150]
     finally:
         b.shutdown()
@@ -959,14 +965,14 @@ def test_roon_starting_while_hqplayer_answers_no_playlist_read_is_no_listen_of_o
     listen or a now-playing of it. Read at last, it is Roon's."""
     writes, lastfm = listens
     fake.raw_streams = "bare"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">busy</PlaylistGet>'
         n_lastfm = len(lastfm)
         roon.play_track()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4)
         during = dict(mgr._latest_status)
         del fake.replies["PlaylistGet"]
         _wait(lambda: mgr._latest_status.get("source") == "external", 10)
@@ -989,7 +995,7 @@ def test_an_album_that_takes_hqplayer_back_from_roon_reaches_it_whole(fake, list
     its first track. `opening`: Status reads after the start that name no
     slot yet."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
@@ -1044,7 +1050,7 @@ def test_a_seek_while_a_start_from_the_spot_builds_is_not_swallowed(fake, listen
         t.join(15)
         assert _wait(lambda: fake.state == PLAYING and fake.track == 2, 10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         seeks = [int(float(a.get("position", 0))) for c, a in fake.commands[n:] if c == "Seek"]
         _observed("A-seek-while-starting", res=res, moved=moved, seeks=seeks)
         assert moved != ("track-2", 30)
@@ -1667,9 +1673,13 @@ def test_b_the_spot_another_controller_left_on_the_renderer_holds_until_play(tmp
     _observed("B-spot", at=round(at, 1), spot=spot, held=sorted(held), node_sent=_sent(r, mark))
     assert spot is not None and spot["index"] == 1 and at - 1.5 <= spot["position"] <= at + 1.5
     assert held <= {("stopped", 1, json.dumps(spot))} and _sent(r, mark) == []
+    answers = len(r.answered)
     assert n.backend.play()
+    # ...and its Seek answered: the node says "playing" at the spot first and
+    # sends the Seek after
     wait_for(lambda: r.state == "PLAYING" and "raat://" not in r.uri and n.last.state == "playing"
-             and n.last.queue_index == 1 and n.last.position >= spot["position"], timeout=10, what="slot 1 at the spot")
+             and n.last.queue_index == 1 and n.last.position >= spot["position"]
+             and "Seek" in r.answered[answers:], timeout=10, what="slot 1 at the spot")
     seeks = [_seconds(a["Target"]) for a in r.called("Seek")]
     assert seeks and abs(seeks[-1] - spot["position"]) <= 1.0
 
@@ -2022,12 +2032,12 @@ def test_f6_a_takeover_taken_back_at_its_spot_is_one_listen(fake, roon, listens,
         spot = mgr._latest_status.get("resume")
         roon.stop()
         mark = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, mark) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, mark) >= 3, limit=10)
         assert _rows(writes) == [] and tracker._play_session is not None, "the takeover is a pause: held"
         _takes_back(fake, mgr, b, roon, "F6", interrupted_at=(2, at))
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4 and (mgr._latest_status.get("position") or 0) >= spot["position"] + 3,
-              timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4 and (mgr._latest_status.get("position") or 0) >= spot["position"] + 3,
+              limit=10)
         assert b.stop()
         _wait(lambda: _rows(writes), timeout=10)
         rows = _rows(writes)
@@ -2071,7 +2081,7 @@ def test_f7_a_takeover_whose_start_hqplayer_refuses_leaves_the_spot_and_holds_th
     writes, lastfm = listens
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         at = mgr._latest_status.get("position")
@@ -2097,7 +2107,7 @@ def test_f7_a_takeover_whose_start_hqplayer_refuses_leaves_the_spot_and_holds_th
         roon.stop()
         roon._send("<PlaylistClear/>")
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)
         st = mgr._latest_status
         assert (st["state"], st["track_index"], st.get("resume")) == ("stopped", 2, spot)
         assert _node_commands(fake, n, roon) == []
@@ -2126,7 +2136,7 @@ def test_f6_roons_stop_before_its_play_holds_the_listen_until_its_play_cuts_it_t
         at = mgr._latest_status.get("position")
         roon.start_before_its_play()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)
         held = (_rows(writes), tracker._play_session is not None, mgr._latest_status.get("state"))
         roon.play_again()
         _wait(lambda: mgr._latest_status.get("resume") is not None, timeout=10)
@@ -2155,7 +2165,7 @@ def test_f6_a_start_of_the_nodes_own_hqplayer_refuses_ends_the_listen_before_it(
         assert b.select(3, "track-3")
         _wait(lambda: fake.state == int(PlaybackState.STOPPED) and fake.track == 3, timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _rows(writes) or _statuses(fake, k) >= 6, timeout=20)
+        _read_on(fake, lambda: _rows(writes) or _statuses(fake, k) >= 6, limit=20)
         assert [p["tid"] for p in _rows(writes)] == ["track-2"] and tracker._play_session is None
     finally:
         b.shutdown()
@@ -2178,7 +2188,7 @@ def test_f6_the_queues_last_slot_played_to_its_end_writes_its_listen_at_once(fak
             fake.length = int(fake.position) + 3            # it ends three reads from now
         _wait(lambda: fake.state == int(PlaybackState.STOPPED), timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _rows(writes) or _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: _rows(writes) or _statuses(fake, k) >= 3, limit=10)
         assert [p["tid"] for p in _rows(writes)] == ["track-3"] and tracker._play_session is None
     finally:
         b.shutdown()
@@ -2211,7 +2221,7 @@ def test_roons_stop_on_the_last_slot_before_its_play_is_no_end_of_the_queue(fake
     closed = []
     monkeypatch.setattr(sessions, "close_active_session", lambda queue: closed.append(len(queue)))
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
@@ -2222,7 +2232,7 @@ def test_roons_stop_on_the_last_slot_before_its_play_is_no_end_of_the_queue(fake
                      and (mgr._latest_status.get("position") or 0) >= 3)
         roon.start_before_its_play()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)
         assert mgr._latest_status.get("state") == "stopped" and closed == []
     finally:
         b.shutdown()
@@ -2244,7 +2254,7 @@ def test_l11_a_stop_while_a_take_back_waits_under_roon_keeps_its_spot_and_next_t
         n = _mark(fake, roon)
         assert b.stop()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         stopped = dict(mgr._latest_status)
         assert _node_commands(fake, n, roon) == [] and fake.state == PLAYING
         assert (stopped["state"], stopped.get("resume")) == ("stopped", {"index": 3, "position": 0})
@@ -2272,12 +2282,12 @@ def test_next_previous_or_a_seek_once_roon_stopped_an_hqplayer_it_took_idle_is_r
     try:
         roon.stop()
         k = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, limit=10)
         n = _mark(fake, roon)
         refused = (b.next(), b.previous(), b.seek(30))
         words = b.refusal()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         _observed("L11-roon-stopped-idle", refused=refused, mirror=b._mirror,
                   node_commands=_node_commands(fake, n, roon))
         assert refused == (False, False, False) and "another app is playing through" in words
@@ -2324,7 +2334,7 @@ def test_roons_one_entry_against_a_one_slot_streamed_queue_is_no_mirror_of_ours(
     fake.raw_streams = "uri"
     if roon_does == "its refused start":
         fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _one_stream_on_hqplayer(fake, monkeypatch)
     try:
         roon.play_track()
@@ -2336,7 +2346,7 @@ def test_roons_one_entry_against_a_one_slot_streamed_queue_is_no_mirror_of_ours(
         if roon_does != "its refused start":
             roon.stop()
         k = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, limit=10)
         assert b._mirror in ("drift", "lost") and mgr._latest_status.get("resume", {}).get("index") == 1
         fake.refuse_play.clear()
         n = _mark(fake, roon)
@@ -2364,7 +2374,7 @@ def test_a_drifted_playlist_of_the_nodes_own_is_no_other_apps(fake, listens, mon
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
-    other = FakeRoon(fake.port)
+    other = FakeRoon(fake.port, fake.world.clock)
     try:
         assert b.select(2)
         assert _wait(lambda: mgr._latest_status.get("track_index") == 2 and fake.state == PLAYING)
@@ -2372,7 +2382,7 @@ def test_a_drifted_playlist_of_the_nodes_own_is_no_other_apps(fake, listens, mon
         assert _wait(lambda: b._mirror == "drift", timeout=10)
         fake.end_now()
         k = len(fake.commands)
-        _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: fake.state == int(PlaybackState.STOPPED) and _statuses(fake, k) >= 3, limit=10)
         words = []
         for press in (b.previous, b.next, lambda: b.seek(20)):
             press()
@@ -2402,7 +2412,7 @@ def test_hqplayers_own_end_of_the_queue_read_short_of_its_last_seconds_writes_th
         fake.end_now()
         _wait(lambda: fake.state == int(PlaybackState.STOPPED), timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _rows(writes) or _statuses(fake, k) >= 8, timeout=20)
+        _read_on(fake, lambda: _rows(writes) or _statuses(fake, k) >= 8, limit=20)
         assert [p["tid"] for p in _rows(writes)] == ["track-3"] and tracker._play_session is None
     finally:
         b.shutdown()
@@ -2423,7 +2433,7 @@ def test_a_takeover_in_a_starts_first_seconds_leaves_the_spot_there(fake, listen
     listen there all the same — the spot at slot 2, and the node's Play takes
     HQPlayer back at slot 2, never the queue's head again."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _idle_node(fake, monkeypatch)
     try:
         if start == "HQPlayer's own advance":
@@ -2440,7 +2450,7 @@ def test_a_takeover_in_a_starts_first_seconds_leaves_the_spot_there(fake, listen
         roon.play_track()
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         spot = mgr._latest_status.get("resume")
         assert spot is not None and spot["index"] == 2 and spot["position"] <= 2
         assert b.play()
@@ -2464,7 +2474,7 @@ def test_p7_the_refusal_of_roons_track_is_said_beside_the_spot_in_the_nodes_word
     (tmp_path / "HQPlayer6Desktop.log").write_text("& 2026/11/02 18:00:00 No suitable output rate for 96000, stop\n")
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         n = _mark(fake, roon)
@@ -2496,7 +2506,7 @@ def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, m
     playlist drift, never a tail that holds — so Next there takes HQPlayer
     back (L11), never only moves the spot."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _idle_node(fake, monkeypatch, n=4)
     try:
         assert b.select(2)
@@ -2604,17 +2614,17 @@ def test_p1_a_reconnect_inside_roons_cycle_sends_its_playlist_nothing(fake, list
     restart — drift, the node sends it nothing, and Roon's Play plays
     Roon's stream."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         n = _mark(fake, roon)
         uri = roon.start_before_its_play()
         fake.silence(6.0)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=30)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=30)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         _observed("P1", node_commands=_node_commands(fake, n, roon), playlist=fake.playlist[:3],
                   hqplayer=(fake.state, fake.track), mirror=b._mirror)
         assert _node_commands(fake, n, roon) == [] and b._mirror == "drift"
@@ -2632,7 +2642,7 @@ def test_p1_an_add_owed_through_the_silence_sends_roons_playlist_nothing(fake, l
     given up, nothing sent past that add — and Roon's Play plays Roon's
     stream."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         n = _mark(fake, roon)
@@ -2647,10 +2657,10 @@ def test_p1_an_add_owed_through_the_silence_sends_roons_playlist_nothing(fake, l
         assert (b._mirror, b._reconverge_due) == ("lost", True)
         monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 5, timeout=40)
+        _read_on(fake, lambda: _statuses(fake, k) >= 5, limit=40)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         _observed("P1-owed", added=added, node_commands=_node_commands(fake, n, roon), playlist=fake.playlist[:6],
                   hqplayer=(fake.state, fake.track), mirror=b._mirror)
         assert _node_commands(fake, n, roon) == ["PlaylistAdd"], "the node wrote over Roon's playlist"
@@ -2686,7 +2696,7 @@ def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, list
     add was owed (every slot removed: the queue's alone), no slot of ours to
     look for — never a clear of HQPlayer's playlist under Roon's Play."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
@@ -2696,14 +2706,14 @@ def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, list
         n = _mark(fake, roon)
         uri = roon.start_before_its_play()                         # Stop, Clear, its stream's add
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         go.set()                                                   # the drive is up: the add lands
         assert _wait(lambda: b._link.owed is None, 10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=20)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=20)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         _observed("P1-owed-add", emptied=emptied, node_commands=_node_commands(fake, n, roon),
                   playlist=fake.playlist[:6], hqplayer=(fake.state, fake.track), mirror=b._mirror)
         assert _node_commands(fake, n, roon) == ["PlaylistAdd"], "the node wrote over Roon's playlist"
@@ -2722,7 +2732,7 @@ def test_p1_an_owed_add_that_is_all_the_queue_holds_sends_roons_playlist_nothing
     the mirror was lost from in step, so it is another controller's:
     nothing is written over it, and Roon's Play plays Roon's stream."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
@@ -2732,14 +2742,14 @@ def test_p1_an_owed_add_that_is_all_the_queue_holds_sends_roons_playlist_nothing
         n = _mark(fake, roon)
         uri = roon.start_before_its_play()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         go.set()
         assert _wait(lambda: b._link.owed is None, 10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=20)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=20)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         _observed("P1-owed-whole-queue", node_commands=_node_commands(fake, n, roon),
                   playlist=fake.playlist[:6], hqplayer=(fake.state, fake.track), mirror=b._mirror)
         assert _node_commands(fake, n, roon) == ["PlaylistAdd"], "the node wrote over Roon's playlist"
@@ -2759,13 +2769,13 @@ def test_p1_the_persons_words_for_the_queue_while_hqplayer_rests_on_roons_stream
     playlist, and Roon's Play plays its stream — never our track inside
     Roon's session."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         uri = roon.start_before_its_play()
         fake.silence(6.0)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=30)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=30)
         assert b._mirror == "drift" and fake.playlist == [uri] and fake.state == int(PlaybackState.STOPPED)
         n = _mark(fake, roon)
         if word == "append":
@@ -2775,11 +2785,11 @@ def test_p1_the_persons_words_for_the_queue_while_hqplayer_rests_on_roons_stream
         else:
             mgr.clear_for_radio(lambda: None)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         sent, held = _node_commands(fake, n, roon), list(fake.playlist)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         _observed("P1-rests", word=word, node_commands=sent, playlist=[u[-24:] for u in held],
                   hqplayer=(fake.state, fake.track))
         assert sent == [] and held == [uri], "the node wrote into Roon's playlist"
@@ -2801,7 +2811,7 @@ def test_p1_an_empty_playlist_read_at_a_return_inside_roons_cycle(fake, listens,
     fake.raw_streams = "uri"
     if hq5:
         fake.track_serial = None
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         go = threading.Event()
@@ -2814,13 +2824,13 @@ def test_p1_an_empty_playlist_read_at_a_return_inside_roons_cycle(fake, listens,
         assert _wait(lambda: fake.playlist == [] and any(c == "PlaylistAdd" for _, c in fake.arrivals[-3:]), 10)
         fake.silence(6.0)                                        # the node's client times out meanwhile
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=30)       # the return and its canary
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=30)       # the return and its canary
         go.set()
         t.join(10)
         uri = started[0]
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         sent = _node_commands(fake, n, roon)
         _observed("P1-empty-return", hq5=hq5, node_commands=sent, playlist=[u[-24:] for u in fake.playlist],
                   hqplayer=(fake.state, fake.track), mirror=b._mirror)
@@ -2840,7 +2850,7 @@ def test_p1_a_persons_play_after_the_drift_takes_hqplayer_back(fake, listens, mo
     plays its stream; then the person's Play in the node takes HQPlayer
     back, the queue handed over, an entry of ours playing."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.start_before_its_play()
@@ -2852,10 +2862,10 @@ def test_p1_a_persons_play_after_the_drift_takes_hqplayer_back(fake, listens, mo
             t.join(20)
             monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 5, timeout=40)
+        _read_on(fake, lambda: _statuses(fake, k) >= 5, limit=40)
         roon.play_again()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         assert b._mirror == "drift" and fake.state == PLAYING and fake.playlist[0].endswith("stream.raw")
         assert b.play()
         assert _wait(lambda: fake.state == PLAYING and 1 <= fake.track <= len(fake.playlist)
@@ -2881,7 +2891,7 @@ def test_p1_a_tail_mirror_through_a_silence_stays_a_tail(fake, output, monkeypat
     assert b._mirror == "tail"
     fake.silence(6.0)
     k = len(fake.commands)
-    _wait(lambda: _statuses(fake, k) >= 4, timeout=30)
+    _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=30)
     _polls(fake, 2)
     after = b._mirror
     assert mgr.append([_item("E:/Music/B/09.flac", 19)], "next") == 1
@@ -3934,7 +3944,7 @@ def test_p7_no_refusal_said_once_roons_next_track_played_and_stopped(fake, liste
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add(f"{1:032x}")              # Roon's first stream alone
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -3946,7 +3956,7 @@ def test_p7_no_refusal_said_once_roons_next_track_played_and_stopped(fake, liste
         assert _wait(lambda: fake.state == PLAYING and fake.position >= 2, timeout=10)
         roon.stop()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
         _observed("P7-stale", status={k_: st.get(k_) for k_ in ("state", "track_index", "source", "resume",
                                                                     "output_event")},
@@ -3967,7 +3977,7 @@ def test_p7_roons_next_refused_track_is_not_said_with_the_first_ones_reason(fake
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -3983,7 +3993,7 @@ def test_p7_roons_next_refused_track_is_not_said_with_the_first_ones_reason(fake
             roon.play_again()
             time.sleep(0.15)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
         _observed("P7-second", first=first, now=_refused_said(st), state=st.get("state"),
                   hqplayer=(fake.state, fake.playlist[-1][-30:] if fake.playlist else None))
@@ -4004,7 +4014,7 @@ def test_p13_each_refused_track_of_roons_gets_a_row_of_its_own(fake, listens, mo
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -4043,7 +4053,7 @@ def test_p6_roons_stop_after_its_pause_on_the_nodes_take_back_is_said_as_the_oth
     sends nothing more by itself, the spot stands, and its verdict is the
     other app's stop — never "HQPlayer could not play it"."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
@@ -4054,13 +4064,13 @@ def test_p6_roons_stop_after_its_pause_on_the_nodes_take_back_is_said_as_the_oth
         roon.pause(stop_after=3.0)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=2.5), "the node never read Roon's pause"
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         assert b.play()
         assert _wait(lambda: roon.sent.count("Stop") > stops, timeout=10), "Roon's Stop never went"
         n = _mark(fake, roon)
         judged = _wait(lambda: (mgr._latest_status.get("diagnosis") or {}).get("code") is not None, timeout=30)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)
         st = mgr._latest_status
         _observed("P6-take-back", spot=spot, diagnosis=st.get("diagnosis"), resume=st.get("resume"),
                   state=st.get("state"), node_commands=_node_commands(fake, n, roon))
@@ -4085,7 +4095,7 @@ def test_p6_a_new_queue_played_under_roons_pause_is_said_as_the_other_apps_stop(
     other app's stop, at the new queue's head, never "HQPlayer could not
     play it" — and the node sends nothing more."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
@@ -4095,7 +4105,7 @@ def test_p6_a_new_queue_played_under_roons_pause_is_said_as_the_other_apps_stop(
         roon.pause(stop_after=3.0)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=2.5), "the node never read Roon's pause"
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         added, _ = mgr.replace_queue([_item("E:/Music/C/01.flac", 31), _item("E:/Music/C/02.flac", 32)],
                                      play=True)
         assert added == 2
@@ -4103,7 +4113,7 @@ def test_p6_a_new_queue_played_under_roons_pause_is_said_as_the_other_apps_stop(
         n = _mark(fake, roon)
         judged = _wait(lambda: (mgr._latest_status.get("diagnosis") or {}).get("code") is not None, timeout=30)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)
         st = mgr._latest_status
         _observed("P6-new-queue", diagnosis=st.get("diagnosis"), resume=st.get("resume"), state=st.get("state"),
                   node_commands=_node_commands(fake, n, roon))
@@ -4124,7 +4134,7 @@ def test_p6_hqplayers_rate_refusal_of_a_take_back_stays_hqplayers(fake, listens,
     a Stop: the rate check says why, as it does for the same start pressed
     again with no other controller — never "Another app stopped HQPlayer"."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _refusing(b, fake, monkeypatch, tmp_path, refused=None)
@@ -4133,7 +4143,7 @@ def test_p6_hqplayers_rate_refusal_of_a_take_back_stays_hqplayers(fake, listens,
         roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         fake.refuse_play.add("A/02.flac")
         seen = {a.id for a in diag.attempts()}
 
@@ -4189,12 +4199,12 @@ def test_p13_a_read_between_roons_add_and_its_play_leaves_the_next_refusal_its_r
     log = tmp_path / "HQPlayer6Desktop.log"
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         first = _a8s_first_refusal(fake, mgr, roon)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 1, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 1, limit=5)
         roon.play_again()
         if hqp_log == "as-hqplayer-logs":
             _write(log, "& 2026/11/02 18:00:05 No suitable output rate for 96000, stop",
@@ -4227,14 +4237,14 @@ def test_p13_a_dsp_change_in_f7s_state_leaves_the_next_refused_track_its_row(fak
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         first = _a8s_first_refusal(fake, mgr, roon)
         out = hb.change_dsp({"filter": "f5", "filter1x": "f5"})
         assert _wait(lambda: any(c == "SetFilter" for c, _ in fake.commands), timeout=5), out
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         _write(tmp_path / "HQPlayer6Desktop.log", "& 2026/11/02 18:00:30 No suitable output rate for 192000, stop")
         n = _mark(fake, roon)
         roon.play_track()                          # Static Bloom: refused too
@@ -4266,7 +4276,7 @@ def test_p13_one_read_of_hqplayers_log_at_a_time_makes_one_row_per_refused_track
     log = tmp_path / "HQPlayer6Desktop.log"
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     gate, lock = threading.Event(), threading.Lock()
     flight = {"now": 0, "peak": 0}
@@ -4307,7 +4317,7 @@ def test_p13_one_read_of_hqplayers_log_at_a_time_makes_one_row_per_refused_track
             roon.play_again()
             time.sleep(0.4)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         rows = [a.verdict["sentence"] for a in diag.attempts() if a.intent == "other"]
         _observed("P13-one-read", track=track, peak=flight["peak"], rows=rows)
         assert flight["peak"] == 1, flight
@@ -4327,7 +4337,7 @@ def test_p6_a_cause_in_hqplayers_log_after_a_take_back_keeps_hqplayers_verdict(f
     (tmp_path / "settings.xml").write_text('<?xml version="1.0"?><hqplayer><log enabled="1"/></hqplayer>')
     (tmp_path / "HQPlayer6Desktop.log").write_text("& 2026/11/10 12:53:40 Play (1/0)\n")
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
@@ -4336,7 +4346,7 @@ def test_p6_a_cause_in_hqplayers_log_after_a_take_back_keeps_hqplayers_verdict(f
         roon.pause(stop_after=3.0)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=2.5), "the node never read Roon's pause"
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         seen = {a.id for a in diag.attempts()}
         assert b.play()
         _write(tmp_path / "HQPlayer6Desktop.log", "& 2026/11/10 12:53:46 No suitable output rate for 44100, stop")
@@ -4361,7 +4371,7 @@ def test_p12_the_row_stays_while_roon_sends_its_play_again(fake, listens, monkey
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _a8s_first_refusal(fake, mgr, roon)
@@ -4402,7 +4412,7 @@ def test_p13_a_refusal_the_log_names_no_words_for_is_read_twice_at_most(fake, li
     fake.raw_streams = "uri"
     fake.rests_nowhere = True
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -4414,7 +4424,7 @@ def test_p13_a_refusal_the_log_names_no_words_for_is_read_twice_at_most(fake, li
             roon.play_again()
             time.sleep(0.25)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         rows = [a for a in diag.attempts() if a.intent == "other"]
         _observed("P13-cost", cause=cause, reads=len(reads), roon_plays=roon.sent.count("Play"), rows=len(rows))
         assert 1 <= len(reads) <= 2 and not rows, (len(reads), len(rows))
@@ -4434,7 +4444,7 @@ def test_p13_a_seek_in_f7s_state_leaves_the_next_refused_track_its_row(fake, lis
     log = tmp_path / "HQPlayer6Desktop.log"
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         first = _a8s_first_refusal(fake, mgr, roon)
@@ -4468,7 +4478,7 @@ def test_p13_roons_refused_track_after_a_takeover_it_played_gets_its_row(fake, l
     _logged(monkeypatch, tmp_path)
     log = tmp_path / "HQPlayer6Desktop.log"
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)       # Roon's first pick plays
@@ -4502,14 +4512,14 @@ def test_p6_hqplayers_refusal_of_a_take_back_from_a_playing_roon_is_hqplayers(fa
     nothing. No Stop of anyone's: never "Another app stopped HQPlayer" —
     HQPlayer's own verdict, as before the body."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
         assert _wait(lambda: fake.state == PLAYING, timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         sent = len(roon.sent)
         fake.refuse_play.add("A/02.flac")
         seen = {a.id for a in diag.attempts()}
@@ -4538,7 +4548,7 @@ def test_a_start_another_controller_takes_over_in_its_window_is_no_refusal(fake,
     the file but did not keep it"), and Now Playing offers no such sheet
     beside the takeover's spot once Roon pauses."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         tap = b._attempt
@@ -4549,7 +4559,7 @@ def test_a_start_another_controller_takes_over_in_its_window_is_no_refusal(fake,
         roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         st = mgr._latest_status
         _observed("tap-in-window", verdict=(tap.end, tap.verdict["code"]), diagnosis=st.get("diagnosis"),
                   source=st.get("source"), resume=st.get("resume"))
@@ -4570,21 +4580,21 @@ def test_p6_hqplayers_own_stop_after_one_playing_answer_from_a_playing_roon_is_h
     check names nothing. HQPlayer's own refusal, as before the body — never
     "Another app stopped HQPlayer"."""
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
         assert _wait(lambda: fake.state == PLAYING, timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=5)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         sent = len(roon.sent)
         seen = {a.id for a in diag.attempts()}
         fake.start_polls = 100                     # the take-back's start: PLAYING at 0 s while it builds
         assert b.play()
         assert _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == 2, timeout=15)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 1, timeout=5), "the poller never read the start PLAYING"
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 1, limit=5), "the poller never read the start PLAYING"
         with fake._lock:                           # HQPlayer's own stop: no one sent one
             fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
 
@@ -4613,7 +4623,7 @@ def test_p6_roons_stop_during_the_take_backs_build_is_its_stop(fake, listens, mo
     Stop: the other app's stop, by a Play pressed and by a new queue played."""
     monkeypatch.setattr(diag, "START_LIMIT_S", 14.0)
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
@@ -4622,7 +4632,7 @@ def test_p6_roons_stop_during_the_take_backs_build_is_its_stop(fake, listens, mo
         roon.pause(stop_after=3.0)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=2.5), "the node never read Roon's pause"
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         fake.cuda_polls = 1000                     # the take-back builds past Roon's Stop
         seen = {a.id for a in diag.attempts()}
         if road == "play":
@@ -4658,7 +4668,7 @@ def test_p7_a_read_under_way_across_the_persons_seek_says_no_row_beside_the_move
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     gate, held = threading.Event(), threading.Event()
     real = diag.read_log
@@ -4684,7 +4694,7 @@ def test_p7_a_read_under_way_across_the_persons_seek_says_no_row_beside_the_move
         gate.set()
         assert _wait(lambda: any(a.intent == "other" for a in diag.attempts()), timeout=10), "no row recorded"
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=10)
         st = mgr._latest_status
         _observed("P7-seek-in-flight", now=_refused_said(st), resume=st.get("resume"),
                   node_commands=_node_commands(fake, n, roon))
@@ -4714,7 +4724,7 @@ def test_p13_the_reads_armed_at_a_played_takeover_wait_for_a_stopped_take_that_m
         return real(*a, **k)
     monkeypatch.setattr(diag, "read_log", counted)
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)       # D3: Roon's first pick plays
@@ -4724,13 +4734,13 @@ def test_p13_the_reads_armed_at_a_played_takeover_wait_for_a_stopped_take_that_m
         roon.pause(stop_after=1.0)                            # Roon's pause, its own Stop a second later
         assert _wait(lambda: fake.state == int(PlaybackState.STOPPED), timeout=5)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3 and any(c == "PlaylistGet" for c, _ in fake.commands[k:]),
-              timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3 and any(c == "PlaylistGet" for c, _ in fake.commands[k:]),
+              limit=10)
         at_stop = len(reads)
         roon.resume()                                         # a new stream that plays: the take moves, playing
         assert _wait(lambda: fake.state == PLAYING and fake.position >= 2, timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=10)
         _observed("P13-D3-reads", at_stop=at_stop, playing=len(reads) - at_stop)
         assert at_stop == 0, "the log read at Roon's pause and Stop of the track it took HQPlayer with"
         assert not reads, "the log read while Roon's next track plays"
@@ -4750,7 +4760,7 @@ def test_a_start_cut_at_its_first_answer_by_roons_refused_takeover_is_no_refusal
     keep it")."""
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         assert b.stop()
@@ -4779,7 +4789,7 @@ def test_p7_a_queue_edit_in_f7s_state_keeps_the_row(fake, listens, monkeypatch, 
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     pushed = []
     real = mgr._push_status
@@ -4826,7 +4836,7 @@ def test_p7_a_cause_the_log_named_before_the_takeover_is_not_the_other_apps(fake
     fake.raw_streams = "uri"
     fake.rests_nowhere = True
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -4835,7 +4845,7 @@ def test_p7_a_cause_the_log_named_before_the_takeover_is_not_the_other_apps(fake
             time.sleep(0.15)
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2, timeout=10), "no F7 spot"
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
         _observed("P7-old-line", other_refused=_refused_said(st), state=st.get("state"),
                   resume=st.get("resume"))
@@ -4900,7 +4910,7 @@ def test_p7_the_row_goes_with_the_spot_it_was_read_under(fake, listens, monkeypa
     _logged(monkeypatch, tmp_path)
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -5058,7 +5068,7 @@ def test_b2_the_nodes_own_judged_refusal_is_not_the_other_apps(fake, listens, mo
     fake.raw_streams = "uri"
     fake.rests_nowhere = True
     fake.refuse_play.add("A/01.flac")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
@@ -5086,7 +5096,7 @@ def test_b2_the_nodes_own_judged_refusal_is_not_the_other_apps(fake, listens, mo
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2, timeout=10), \
             mgr._latest_status
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=15)
         st = mgr._latest_status
         _observed("B2", other_refused=_refused_said(st), state=st.get("state"), resume=st.get("resume"))
         assert "48 kHz" not in (_refused_said(st) or ""), (
@@ -5103,7 +5113,7 @@ def test_f_the_row_goes_with_the_spot_its_track_took_out_of_the_queue(fake, list
     _log(tmp_path, monkeypatch, "& 2026/11/02 18:00:00 No suitable output rate for 96000, stop\n")
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -5114,7 +5124,7 @@ def test_f_the_row_goes_with_the_spot_its_track_took_out_of_the_queue(fake, list
         n = _mark(fake, roon)
         assert mgr.remove(2)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 4, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=15)
         st = mgr._latest_status
         _observed("F", status={k_: st.get(k_) for k_ in ("state", "track_index", "source", "resume",
                                                              "output_event")},
@@ -5165,7 +5175,7 @@ def test_g_roons_refused_track_played_after_all_leaves_no_row(fake, listens, mon
     _log(tmp_path, monkeypatch, "& 2026/11/02 18:00:00 No suitable output rate for 96000, stop\n")
     fake.raw_streams = "uri"
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         roon.play_track()
@@ -5177,10 +5187,10 @@ def test_g_roons_refused_track_played_after_all_leaves_no_row(fake, listens, mon
         roon.play_again()
         assert _wait(lambda: fake.state == PLAYING and fake.position >= 2, timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         roon.stop()
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
         _observed("G", status={k_: st.get(k_) for k_ in ("state", "track_index", "source", "resume",
                                                              "output_event")},
@@ -5266,7 +5276,7 @@ def _f7(fake, monkeypatch, tmp_path, *, rests_nowhere=False):
     fake.raw_streams = "uri"
     fake.rests_nowhere = rests_nowhere
     fake.refuse_play.add("stream.raw")
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     uri = roon.play_track()
     for _ in range(6):
@@ -5303,11 +5313,11 @@ def test_a_the_persons_queue_words_in_f7s_state_send_roons_playlist_nothing(fake
         else:
             mgr.clear_for_radio(lambda: None)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         sent, held = _node_commands(fake, n, roon), list(fake.playlist)
         _roon_plays_again(fake, roon)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3, timeout=15)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
         ours_plays = (fake.state == PLAYING and 1 <= fake.track <= len(fake.playlist)
                       and fake.playlist[fake.track - 1].startswith("file:///"))
@@ -5538,7 +5548,7 @@ def test_hqplayers_own_next_onto_roons_entry_behind_ours_is_a_takeover_never_an_
     writes, lastfm = listens
     _fast_verdicts(monkeypatch)
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         assert _wait(lambda: b._attempt is None, timeout=15), "the tap's attempt never closed"
@@ -5550,7 +5560,7 @@ def test_hqplayers_own_next_onto_roons_entry_behind_ours_is_a_takeover_never_an_
         _near_its_end(fake)
         assert _wait(lambda: fake.state == int(PlaybackState.STOPPED) and fake.track == 0, timeout=10)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 4, timeout=10)      # past an advance's deadline
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)      # past an advance's deadline
         st = dict(mgr._latest_status)
         _observed("15:45:52", attempt=b._attempt is not None,
                   judged=[(a.intent, a.verdict["code"]) for a in diag.attempts() if a.id not in seen],
@@ -5564,13 +5574,13 @@ def test_hqplayers_own_next_onto_roons_entry_behind_ours_is_a_takeover_never_an_
         assert [p["tid"] for p in _rows(writes)] == ["track-2"] and tracker._play_session is None
         assert mgr.append([_item("E:/Music/B/09.flac", 9)]) == 1        # the queue's alone: not Roon's playlist
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and fake.playlist == [MIRROR[1], dead]
         event = st["output_event"]["id"]
         roon.play_track()                   # Roon dials anew and plays
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         st = mgr._latest_status
         assert (st["state"], st["track_index"], st["resume"]) == ("stopped", 3, {"index": 3, "position": 0})
         assert st["output_event"] == {"id": event, "kind": "took"} and _rows(writes)[1:] == []
@@ -5678,7 +5688,7 @@ def test_an_advance_and_a_takeover_inside_one_status_interval(fake, listens, mon
         with fake._lock:
             fake.position = fake.length - 3.0
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=10)      # read in its last seconds
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)      # read in its last seconds
         att = None
         if read == "roon's start alone":
             with fake._lock:
@@ -5700,7 +5710,7 @@ def test_an_advance_and_a_takeover_inside_one_status_interval(fake, listens, mon
         else:
             assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 4, timeout=10)      # past an advance's deadline
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=10)      # past an advance's deadline
         st = mgr._latest_status
         _observed("advance+takeover", read=read, end=att and att.end, verdict=att and att.verdict,
                   status={k_: st.get(k_) for k_ in ("state", "track_index", "source", "resume", "diagnosis")})
@@ -5774,7 +5784,7 @@ def test_roons_takeover_once_the_queues_last_slot_played_out_leaves_no_spot(fake
         with fake._lock:
             fake.position = fake.length - 3.0
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 2, timeout=10)
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         with fake._lock:
             fake._end_of_track()
             _roon_started_since_the_last_read(fake)
@@ -5796,7 +5806,7 @@ def test_stopped_at_a_spot_the_status_is_at_its_second_of_its_tracks_length(fake
     from playback import manager as manager_mod
     from playback.manager import PlaybackManager
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr = PlaybackManager()
     items = [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)]
     for it in items:
@@ -5818,7 +5828,7 @@ def test_stopped_at_a_spot_the_status_is_at_its_second_of_its_tracks_length(fake
         with fake._lock:
             fake.length = 0                 # a stopped Desktop names no length
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         st = mgr._latest_status
         spot = st["resume"]
         _observed("spot-length", held=(held["position"], held["length"]), stopped=(st["position"], st["length"]),
@@ -5881,7 +5891,7 @@ def test_roon_starting_on_an_hqplayer_the_queues_end_left_idle_takes_nothing_tho
     if hqplayer == "5":
         fake.track_serial = None
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
     b = _attach(mgr)
@@ -5892,14 +5902,14 @@ def test_roon_starting_on_an_hqplayer_the_queues_end_left_idle_takes_nothing_tho
         _near_its_end(fake)
         assert _wait(lambda: fake.state == int(PlaybackState.STOPPED) and _rows(writes), timeout=15)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert mgr.append([_item("E:/Music/B/09.flac", 9)]) == 1
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         roon.play_track()
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         st = mgr._latest_status
         assert (st.get("resume"), st.get("output_event")) == (None, None) and not b._takeover
     finally:
@@ -5921,14 +5931,14 @@ def test_what_another_controller_did_to_hqplayer_is_one_event_each(fake, listens
     log = tmp_path / "HQPlayer6Desktop.log"
     log.write_text("")
     fake.raw_streams = "uri"
-    roon = FakeRoon(fake.port)
+    roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
         took = mgr._latest_status["output_event"]
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 3)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
         assert took["kind"] == "took" and mgr._latest_status["output_event"] == took
         fake.refuse_play.add("stream.raw")
         fake.end_now()
@@ -5957,7 +5967,7 @@ def test_what_another_controller_did_to_hqplayer_is_one_event_each(fake, listens
         roon.play_track()                   # an HQPlayer the node stopped on: nothing of the person's is taken
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert mgr._latest_status.get("output_event") is None
     finally:
         b.shutdown()
@@ -6093,7 +6103,7 @@ def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_
         assert _wait(lambda: mgr._latest_status.get("track_index") == 2 and b._attempt is None
                      and tracker._play_session is not None, timeout=10)
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 3, timeout=10)
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=10)
         fake.advance_polls = 2
         mgr._observers.append(lambda st, item: said.append((st.get("output_event") or {}).get("kind")))
         _near_its_end(fake)
@@ -6103,7 +6113,7 @@ def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_
             fake.length = 300
         assert b._attempt is not None and b._attempt.advance is not None, "the advance onto slot 3 is not watched"
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 3, timeout=10)
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=10)
         fake.advance_polls = 0
         fake.end_now()                      # HQPlayer's own Next onto slot 4
         assert _wait(lambda: mgr._latest_status.get("state") == "playing"
@@ -6111,13 +6121,13 @@ def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_
         with fake._lock:
             fake.length = 300
         k = len(fake.commands)
-        assert _wait(lambda: _statuses(fake, k) >= 3, timeout=10)
+        assert _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=10)
         assert [e for e in said if e] == [] and b._spot_at() is None and not b._takeover
         assert b.stop()
         assert _wait(lambda: fake.state == int(PlaybackState.STOPPED)
                      and mgr._latest_status.get("state") == "stopped", timeout=10)
         k = len(fake.commands)
-        _wait(lambda: _statuses(fake, k) >= 2, timeout=10)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         assert mgr._latest_status.get("track_index") == 4
         assert b.play()
         assert _wait(lambda: fake.state == PLAYING and mgr._latest_status.get("state") == "playing", timeout=20)
@@ -6163,7 +6173,7 @@ def _another_controller(fake, lane, monkeypatch, state: str):
     mgr = _lane_manager(lane, monkeypatch, [_item("E:/Music/A/01.flac", 1)])
     b = _attach(mgr)
     assert _wait(lambda: fake.playlist == ["file:///E:/Music/A/01.flac"])
-    other = FakeRoon(fake.port)
+    other = FakeRoon(fake.port, fake.world.clock)
     if state == "plays":
         other.play_track()
         assert _wait(lambda: b._taken() and mgr._latest_status.get("source") == "external", 15)
@@ -6180,7 +6190,7 @@ def _loading(mgr, slot: int) -> bool:
 
 def _settled(fake, ticks: int = 3) -> None:
     k = len(fake.commands)
-    _wait(lambda: _statuses(fake, k) >= ticks)
+    _read_on(fake, lambda: _statuses(fake, k) >= ticks)
 
 
 @pytest.mark.parametrize("state", ["plays", "rests"])

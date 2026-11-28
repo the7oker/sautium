@@ -9,6 +9,8 @@ reports and whether it answers at all are the knobs the tests turn.
 """
 
 import asyncio
+import concurrent.futures
+import io
 import re
 import shutil
 import socket
@@ -39,6 +41,8 @@ from streaming import service as streaming_service  # noqa: E402
 from streaming import transcode  # noqa: E402
 from streaming.proxy import MediaProxy  # noqa: E402
 # The HQPlayer side of a session that switches: its fake and transport
+import playback_clocks  # noqa: E402
+from streaming import proxy as proxy_mod  # noqa: E402
 from test_hqp_backend import _moving_transport, fake  # noqa: E402,F401
 
 # The tracker as the module defines it: the manager fixture stands it down
@@ -313,15 +317,33 @@ class FakeRenderer:
 
     def close(self) -> None:
         async def _close():
+            # The listener first: a request still on its way to it (a lost
+            # backend's UNSUBSCRIBE is sent and not waited for) became a
+            # handler after the tasks below were counted, and the cleanup
+            # waited for that one
+            if self._site is not None:
+                await self._site.stop()
+                self._site = None
             pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
             for t in pending:
                 t.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
             await self._session.close()
             await self._runner.cleanup()
-        self._run(_close())
+        closing = asyncio.run_coroutine_threadsafe(_close(), self._loop)
+        try:
+            closing.result(10.0)
+        except concurrent.futures.TimeoutError:
+            raise AssertionError(f"{self.name} did not close; its tasks:\n" + self._tasks_now()) from None
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(5)
+
+    def _tasks_now(self) -> str:
+        """Where each task of its loop stands — what a close that did not end waits on."""
+        out = io.StringIO()
+        for task in asyncio.all_tasks(self._loop):
+            task.print_stack(file=out)
+        return out.getvalue()
 
     # -- the player ------------------------------------------------------------
 
@@ -645,7 +667,10 @@ def _gena_port():
 
 @pytest.fixture
 def proxy(monkeypatch, tmp_path):
-    """The node's media proxy on loopback, its transcode cache in tmp_path."""
+    """The node's media proxy on loopback, its transcode cache in tmp_path.
+    Its server stops at once at the test's end (playback_clocks.StopsAtOnce)."""
+    monkeypatch.setattr(proxy_mod, "_BoundedServer",
+                        type("_BoundedServer", (playback_clocks.StopsAtOnce, proxy_mod._BoundedServer), {}))
     p = MediaProxy(port=_free_port(), advertised_host="127.0.0.1",
                    file_token_key=b"test-key", bind_host="127.0.0.1")
     p.start()
@@ -2229,18 +2254,20 @@ def test_a_renderer_picked_again_while_the_play_gate_attaches_it_loads_the_track
     picker.note_renderer_location(lan.udn, tunnel.location)     # a scan reached it through the tunnel
     hold = tunnel.hold_description = threading.Event()
     manager._mutate_lock = gate = _Awaited(manager._mutate_lock)
-    answers = []
-    press = threading.Thread(target=lambda: answers.append(picker.play()))
+    # Each caller's own answer: the press goes on to play after it lets the
+    # gate go, so the re-pick may answer first
+    answers = {}
+    press = threading.Thread(target=lambda: answers.update(press=picker.play()))
     press.start()
     assert tunnel.describing.wait(15), "the play gate attaches the renderer at the tunnel"
     row = _rows(picker)[0]
-    repick = threading.Thread(target=lambda: answers.append(switch(type="dlna", renderer=row)))
+    repick = threading.Thread(target=lambda: answers.update(repick=switch(type="dlna", renderer=row)))
     repick.start()
     assert gate.waiting.wait(10), "the re-pick waits for the gate"
     hold.set()
     press.join(20)
     repick.join(20)
-    assert len(answers) == 2 and answers[0] == {"ok": True}
+    assert set(answers) == {"press", "repick"} and answers["press"] == {"ok": True}
     wait_for(lambda: tunnel.state == "PLAYING", timeout=20, what="the phone playing")
     assert not tunnel.called("UNSUBSCRIBE"), "the instance the press was made on was never let go"
     wait_for(lambda: manager.latest_status.get("state") == "playing", timeout=20, what="the node saying so")
