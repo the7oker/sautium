@@ -2819,12 +2819,16 @@ def test_p1_an_empty_playlist_read_at_a_return_inside_roons_cycle(fake, listens,
         roon.sock.settimeout(60)                                 # Roon waits for its add's answer meanwhile
         n = _mark(fake, roon)
         started = []
-        t = threading.Thread(target=lambda: started.append(roon.start_before_its_play()), daemon=True)
+        t = threading.Thread(target=lambda: started.append(roon.start_before_its_play()), daemon=True,
+                             name="roon-start")
+        fake.world.parked.add("roon-start")
         t.start()                                                # Stop, Clear, its add (held)
         assert _wait(lambda: fake.playlist == [] and any(c == "PlaylistAdd" for _, c in fake.arrivals[-3:]), 10)
         fake.silence(6.0)                                        # the node's client times out meanwhile
         k = len(fake.commands)
-        _read_on(fake, lambda: _statuses(fake, k) >= 4, limit=30)       # the return and its canary
+        # Waited for, not given: the silence and the client's timeouts are real seconds
+        _wait(lambda: _statuses(fake, k) >= 4, timeout=30)              # the return and its canary
+        fake.world.rest()                                        # ...and what the node does about them, done
         go.set()
         t.join(10)
         uri = started[0]

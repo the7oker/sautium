@@ -367,6 +367,14 @@ class World:
             for wake in held:
                 wake.release()
 
+    def rest(self) -> None:
+        """What was read is made of: each poller is back at its wait and
+        what its pass set off has ended — for a test that waited the reads
+        out in real time (a silence, a client's timeout) and goes on only
+        once the node did what it does about them."""
+        with self.stepping():
+            self.reactions.ended(but=self.parked)
+
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
         assert self.pollers(), "no poller runs: nothing reads HQPlayer"
         with self.stepping():
