@@ -2399,6 +2399,11 @@ class DlnaBackend(PlayerBackend):
                 # Said before the disarm's round trip: a Stop or a Pause made
                 # meanwhile says its own state last
                 self._emit_now("loading")
+                # A wait, no load, from here: what is said during the disarm
+                # is what is said after it. Under a load's flag, a queue put
+                # together in that round trip (queue_changed's drop) said
+                # "loading" with the wait gone, and nothing said it again
+                self._loading = False
                 try:
                     # What plays now plays out; the next it had armed is no
                     # longer what follows it

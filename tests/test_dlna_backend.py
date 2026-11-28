@@ -235,6 +235,9 @@ class FakeRenderer:
         # taken at once and answered only then (an answer held or lost)
         self.slow: dict[str, float] = {}
         self.acts_first: set = set()
+        # An action held until the test lets it go (hold): its request is
+        # out exactly as long as the test needs it out
+        self._holds: dict[str, asyncio.Event] = {}
         self.answered: list[str] = []          # actions in the order their answers went
         self._base = 0.0                  # position at _t0
         self._t0: Optional[float] = None  # monotonic start while PLAYING
@@ -284,6 +287,17 @@ class FakeRenderer:
     async def _listen(self):
         self._site = web.TCPSite(self._runner, "127.0.0.1", self.port)
         await self._site.start()
+
+    def hold(self, action: str) -> Callable[[], None]:
+        """`action` takes no effect and gets no answer until the release
+        returned here is called."""
+        async def _held():
+            self._holds[action] = asyncio.Event()
+        self._run(_held())
+
+        def release() -> None:
+            self._loop.call_soon_threadsafe(self._holds.pop(action).set)
+        return release
 
     def stop_answering(self) -> None:
         """Its listener closes — every request to it is refused — while it
@@ -499,6 +513,8 @@ class FakeRenderer:
         element = body.find(f".//{{{st}}}{action}")
         args = {child.tag: child.text or "" for child in (element if element is not None else [])}
         self.calls.append((action, args))
+        if action in self._holds:
+            await self._holds[action].wait()
         if self.slow.get(action) and action not in self.acts_first:
             await asyncio.sleep(self.slow[action])
         before = self._avt_state()

@@ -1873,6 +1873,36 @@ def test_b_a_queue_put_together_while_a_take_back_waits_for_its_stream_ends_the_
     assert n.backend._parked is None and n.last.queue_index == 0
 
 
+def test_b_a_queue_put_together_inside_the_waits_disarm_ends_the_wait(tmp_path, proxy, renderers, nodes, quality):
+    """The same, with the queue put together while the wait's own round
+    trip to the renderer — the disarm of what it had armed next — is still
+    out (the answer held here): the wait was a load to the status until
+    that answer, and the replace's own word said "loading" with nothing
+    waiting; no later word took it back (seen as the test above failing
+    about one full run in ten)."""
+    r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
+    waiting = n.queue.item_at(2)
+    waiting.play = {"kind": "pending"}
+    answer = r.hold("SetNextAVTransportURI")
+    mark, answers = len(r.calls), len(r.answered)
+    assert n.backend.select(2)
+    wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 2
+             and any(a == "SetNextAVTransportURI" for a, _ in r.calls[mark:]),
+             what="the take-back waiting, its disarm out")
+    n.queue.replace([track(tmp_path, 5, seconds=60.0)])
+    n.backend.queue_changed("replace", play=False)
+    try:
+        wait_for(lambda: n.last.state != "loading" and n.last.extra.get("source") == "external", timeout=5,
+                 what="external again, the disarm still out")
+    finally:
+        answer()
+    wait_for(lambda: "SetNextAVTransportURI" in r.answered[answers:], what="the disarm's answer")
+    assert n.backend._parked is None and n.last.queue_index == 0
+    assert n.last.state != "loading" and n.last.extra.get("source") == "external"
+
+
 def test_b_a_renderer_lost_or_refusing_our_load_while_another_controller_holds_it(tmp_path, proxy, renderers,
                                                                                   nodes, quality):
     """While another controller holds the renderer: lost — it stops
