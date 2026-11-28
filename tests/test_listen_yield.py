@@ -413,19 +413,22 @@ def test_a_dump_job_waits_before_it_begins_and_says_so(monkeypatch):
 
 # ── MusicBrainz's answers, gear research ───────────────────────────────────
 
-def test_musicbrainz_s_queue_asks_its_next_question_at_the_stop(monkeypatch):
+def test_musicbrainz_s_queue_asks_its_own_next_question_at_the_stop(monkeypatch):
     import api_cooldown
     import mb_answers
+    from desktop.p2p.mb_asks import PRIORITY_PERSON
     asked = []
     monkeypatch.setattr(mb_answers, "required", lambda: True)
     monkeypatch.setattr(api_cooldown, "cooling_down", lambda source: None)
+    monkeypatch.setattr(mb_answers, "db_query_one", lambda sql, params=None: {
+        "kind": "artist", "mbid": "m-own", "author": "", "priority": PRIORITY_PERSON + 1})
+    worker = mb_answers._Worker()
 
-    def next_row(sql, params):
+    def one(kind, mbid, author):
         asked.append(time.monotonic())
         raise _ThreadEnds()
 
-    monkeypatch.setattr(mb_answers, "db_query_one", next_row)
-    worker = mb_answers._Worker()
+    monkeypatch.setattr(worker, "_one", one)
     load_meter.listening.set(True)
 
     def run():
