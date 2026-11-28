@@ -41,11 +41,15 @@ from playback.hqp_backend import HqpBackend  # noqa: E402
 from streaming.base import StreamProvider  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import CanonicalQueue, QueueItem  # noqa: E402
-# The HQPlayer router binds the manager singleton as it is first imported:
-# here, before a fixture (output) can put a test's manager in its place for
-# good — the tests reach it with `from routers import hqplayer` and set its
-# `manager` themselves
+# The HQPlayer and player routers bind the manager singleton as they are
+# first imported: here, so they bind the process's. First imported inside a
+# test, a router kept that test's manager for every test after it — the
+# player router's is the one an output switch's play press reads
+# (routers.settings._play_on), so an I2 run after another sent the press to a
+# manager long shut down (B-172). `output` lends the player router its
+# manager; the HQPlayer router's the tests set themselves
 from routers import hqplayer as _hqp_router  # noqa: E402,F401
+from routers import player as _player_router  # noqa: E402,F401
 from streaming import service as streaming_service  # noqa: E402
 from streaming.proxy import MediaProxy  # noqa: E402
 
@@ -6495,6 +6499,7 @@ def output(fake, listens, monkeypatch):
     monkeypatch.setattr(hl.BuildWatch, "after", 0.3)
     mgr = _album(3)
     monkeypatch.setattr(manager_mod, "manager", mgr)
+    _routes_on(monkeypatch, mgr)
     b = _attach(mgr)
     with fake._lock:
         fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 41.0
@@ -8518,7 +8523,9 @@ def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, out
     """I2: HQPlayer B is picked while A builds a DSP change. A hears nothing
     after the pick but the Stop it is owed — and the Status that decides it:
     it stops only an entry of ours that plays on — and B nothing made for A:
-    not the knob A's build held back, not the resume of A's spot."""
+    not the knob A's build held back, not the resume A's link makes of A's
+    spot once a build stops it. B starts once, at the spot A left (slot 1,
+    second 42): the switch's own play press (N-14), as the person's would."""
     mgr, b = output
     settings_router = _picker(monkeypatch, fake)
     link_a = _link()
@@ -8535,8 +8542,11 @@ def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, out
         assert set(after) <= {"Status", "Stop"}
         assert ("Stop" in after) == plays_on
         assert fake.state == int(PlaybackState.STOPPED)
-        assert not {"SetFilter", "SetShaping", "SelectTrack", "Seek", "Play"} & {
-            c for _, c in fake_b.arrivals}
+        assert _wait(lambda: "Play" in [c for c, _ in fake_b.commands])
+        assert not {"SetFilter", "SetShaping"} & {c for c, _ in fake_b.commands}
+        starts = [(c, a) for c, a in fake_b.commands if c in ("SelectTrack", "Seek", "Play")]
+        assert [c for c, _ in starts] == ["SelectTrack", "Seek", "Play"], starts
+        assert starts[0][1]["index"] == "1" and float(starts[1][1]["position"]) >= 42, starts
     finally:
         live.shutdown()
 
