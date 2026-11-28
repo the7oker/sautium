@@ -27,12 +27,12 @@ from sqlalchemy import text
 
 import claude_code
 import codex_cli
-import model_cache
 import device_auth
 import diag_node
 import gear_research_worker
 import host_channel
 import library_watch
+import model_cache
 from config import settings as app_settings
 from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn

@@ -137,7 +137,8 @@ class HardwareProfile:
     @property
     def stream_enrich_mode(self) -> str:
         """'full' = as today; 'trickle' = bounded queue + drop-on-backlog +
-        idle model unload, paced by listening (§2.7 HARDWARE-TIERS)."""
+        the instrument pair released at the queue's drain, paced by
+        listening (§2.7 HARDWARE-TIERS)."""
         if self.name != "lite" and self.device != "cpu":
             return "full"
         return "trickle"
@@ -152,11 +153,12 @@ class HardwareProfile:
 
     @property
     def unload_instruments_after_run(self) -> bool:
-        """Release AST+PaSST after a bulk run / trickle idle. On CUDA-full
-        the resident pair is cheap next to dedicated VRAM headroom and keeps
-        re-enrichment instant. On MPS it is ALWAYS released — unified memory
-        is shared with the OS, and holding tagger weights between rare runs
-        is what a 24GB Mac notices as "memory never came back"."""
+        """Release AST+PaSST after a bulk run and at the stream queue's drain,
+        while the models are kept. On CUDA-full the resident pair is cheap
+        next to dedicated VRAM headroom and keeps re-enrichment instant. On
+        MPS it is ALWAYS released — unified memory is shared with the OS, and
+        holding tagger weights between rare runs is what a 24GB Mac notices
+        as "memory never came back"."""
         if self.device == "mps":
             return True
         return self.name != "full"
