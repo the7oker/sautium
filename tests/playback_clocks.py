@@ -422,6 +422,269 @@ def wire(monkeypatch) -> World:
     return world
 
 
+# -- the DLNA node and its renderers on the test's clock ---------------------------------------
+
+import asyncio as _asyncio  # noqa: E402
+from urllib.parse import urlparse as _urlparse  # noqa: E402
+
+
+class _Job:
+    """Something under way on a stage: a task the node started, a request a
+    fake renderer is answering, an event it sends."""
+
+    def __init__(self, what: str, key=None):
+        self.what, self.key = what, key     # key: (port, action) of the request a renderer answers
+        self.nap = None                     # the sleep on the clock it is in
+        self.held = False                   # at a gate the test holds
+        self.asking = None                  # (port, action) of the request it waits on the answer to
+
+    def rests(self) -> bool:
+        return self.held or (self.nap is not None and not self.nap.struck)
+
+
+class _Nap:
+    """One sleep on the clock: until `until`, on `loop`."""
+
+    def __init__(self, until: float, loop):
+        self.until, self.loop = until, loop
+        self.woke = _asyncio.Event()
+        self.struck = False     # its time came: the sleeper counts as working from here
+
+
+class Stage:
+    """`asyncio` to playback.dlna_backend, and the ledger of what one test's
+    DLNA node and its fake renderers have under way.
+
+    The node reads a renderer's position every POLL_S and the renderer plays
+    by the clock, so "three seconds into the track" cost three seconds and
+    "nothing was sent" a sleep long enough for the polls that would have
+    sent it. Here both are on the test's clock (the JumpClock the node's
+    `time` is): the node's `asyncio.sleep` ends when that clock has moved
+    its length on — by the real time passing, as before, or by a jump — and
+    a renderer's position, a Seek's delay and a slow answer read the same
+    clock. `reads(n)` is n seconds of playing as the node meets them: the
+    clock a second on, and everything that set off run to its end.
+
+    **At rest** is said of the ledger, never guessed from a silence: every
+    task the node started (each goes through this `ensure_future` or
+    `run_coroutine_threadsafe`) and every request or event of a renderer has
+    ended, or sleeps on the clock for a time that has not come, or waits at
+    a gate the test holds (FakeRenderer.hold) — the node's task that waits
+    on that request's answer with it. A sleeper whose time a jump brought
+    counts as working from the jump itself, on the jumping thread, before
+    it has run one instruction: a poll asleep when the clock moves its
+    interval on makes one whole pass before the stage is at rest again."""
+
+    REST_S = 20.0       # of the real clock: what turns a hang into a red, naming who was not at rest
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs: set = set()
+        self._at: dict = {}         # asyncio task → the job it runs
+        self._naps: set = set()
+        self._clock = None
+        self.moved: list = []       # callables a jump calls after the sleepers: a renderer's look at its track's end
+        # Parts of the names of jobs the test keeps under way by design
+        self.parked: set = set()
+
+    def __getattr__(self, name):
+        return getattr(_asyncio, name)
+
+    @property
+    def clock(self) -> JumpClock:
+        """The node's `time`, read at each use: the fixture of a fake
+        HQPlayer (`wire`) puts its own clock there whenever it is made, and
+        a test has one clock."""
+        from playback import dlna_backend
+        clock = dlna_backend.time
+        if not isinstance(clock, JumpClock):
+            return self._clock      # past the test's end: what still sleeps reads the clock it had
+        if clock is not self._clock:
+            self._clock = clock
+            clock.woken.append(self._moved)
+        return clock
+
+    # the ledger
+    def _begins(self, what: str, key=None) -> _Job:
+        job = _Job(what, key)
+        with self._lock:
+            self._jobs.add(job)
+        return job
+
+    def _ends(self, job: _Job) -> None:
+        with self._lock:
+            self._jobs.discard(job)
+        pulse.beat()
+
+    async def _runs(self, job: _Job, coro):
+        task = _asyncio.current_task()
+        with self._lock:
+            self._at[task] = job
+        try:
+            return await coro
+        finally:
+            with self._lock:
+                del self._at[task]
+
+    @staticmethod
+    def _named(coro) -> str:
+        return getattr(coro, "__qualname__", None) or repr(coro)
+
+    # `asyncio` as the node calls it
+    def ensure_future(self, coro_or_future, *, loop=None):
+        if not _asyncio.iscoroutine(coro_or_future):
+            return _asyncio.ensure_future(coro_or_future, loop=loop)
+        job = self._begins(self._named(coro_or_future))
+        task = _asyncio.ensure_future(self._runs(job, coro_or_future), loop=loop)
+        # Over a turn of the loop after the task: what the node hung on its
+        # end (a failure said, an error cleared) has run by then
+        task.add_done_callback(lambda t: t.get_loop().call_soon(self._ends, job))
+        return task
+
+    def run_coroutine_threadsafe(self, coro, loop):
+        job = self._begins(self._named(coro))
+        future = _asyncio.run_coroutine_threadsafe(self._runs(job, coro), loop)
+        future.add_done_callback(lambda f: loop.call_soon_threadsafe(self._ends, job))
+        return future
+
+    async def sleep(self, seconds: float, result=None):
+        if seconds <= 0:
+            return await _asyncio.sleep(0, result)
+        loop = _asyncio.get_running_loop()
+        nap = _Nap(self.clock.monotonic() + seconds, loop)
+        with self._lock:
+            job = self._at.get(_asyncio.current_task())
+            self._naps.add(nap)
+            if job is not None:
+                job.nap = nap
+        pulse.beat()        # a pass ended: its poll is back at its wait
+        try:
+            while (left := nap.until - self.clock.monotonic()) > 0:
+                timer = loop.call_later(left, self._strike, nap)
+                try:
+                    await nap.woke.wait()
+                finally:
+                    timer.cancel()
+                nap.woke.clear()
+        finally:
+            with self._lock:
+                self._naps.discard(nap)
+                if job is not None:
+                    job.nap = None
+        return result
+
+    def _strike(self, nap: _Nap) -> None:
+        """On the sleeper's loop, its time come by the real clock."""
+        if nap.until <= self.clock.monotonic():
+            nap.struck = True
+        nap.woke.set()
+
+    def _moved(self) -> None:
+        """The clock jumped (on the jumping thread): the sleepers whose time
+        it brought are working from here, and each renderer looks at its
+        track's end before the jump returns."""
+        now = self.clock.monotonic()
+        with self._lock:
+            due = [nap for nap in self._naps if nap.until <= now and not nap.struck]
+            for nap in due:
+                nap.struck = True
+        for nap in due:
+            nap.loop.call_soon_threadsafe(nap.woke.set)
+        for look in list(self.moved):
+            look()
+
+    # a fake renderer's side
+    @contextlib.contextmanager
+    def doing(self, what: str, key=None):
+        """The calling task is at `what` for the block — a request it
+        answers (`key`: its port and action), an event it sends."""
+        job, task = self._begins(what, key), _asyncio.current_task()
+        with self._lock:
+            before, self._at[task] = self._at.get(task), job
+        try:
+            yield
+        finally:
+            with self._lock:
+                if before is None:
+                    del self._at[task]
+                else:
+                    self._at[task] = before
+            self._ends(job)
+
+    @contextlib.contextmanager
+    def held(self):
+        """The calling task waits at a gate the test holds, for the block."""
+        with self._lock:
+            job = self._at[_asyncio.current_task()]
+            job.held = True
+        pulse.beat()
+        try:
+            yield
+        finally:
+            job.held = False
+
+    # the test's side
+    def busy(self) -> list:
+        """What is not at rest, in words; empty at rest."""
+        with self._lock:
+            answers_wait = {job.key for job in self._jobs if job.key is not None and job.rests()}
+            return sorted(job.what for job in self._jobs
+                          if not job.rests() and job.asking not in answers_wait
+                          and not any(part in job.what for part in self.parked))
+
+    def rest(self, timeout: float = REST_S) -> None:
+        """Everything under way has ended, or waits for the clock or the
+        test — or the test fails naming what did not."""
+        if not pulse.wait(lambda: not self.busy(), timeout):
+            raise AssertionError("not at rest: " + "; ".join(self.busy()))
+
+    def polls(self) -> int:
+        """The position polls that run."""
+        with self._lock:
+            return sum("_poll_position" in job.what for job in self._jobs)
+
+    def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
+        """`n` times: the clock `seconds` on, and all of it made of — the
+        renderer's own move at its track's end and the event of it, the
+        pass of each poll the jump woke, whatever those set off."""
+        for _ in range(n):
+            # What is under way ends first: the clock moved under a load
+            # would count seconds of its milliseconds
+            self.rest()
+            self.clock.jump(seconds)
+            self.rest()
+
+
+def stage(monkeypatch) -> Stage:
+    """The test's Stage, made at the first call (by the fixture that makes a
+    test's fake renderers, and by whoever else asks): the DLNA backend's
+    `asyncio` from here to the test's end, its clock the JumpClock `wire`
+    installed or one of its own where no fake HQPlayer is in the test."""
+    from playback import dlna_backend
+
+    if isinstance(dlna_backend.asyncio, Stage):
+        return dlna_backend.asyncio
+    made = Stage()
+    if not isinstance(dlna_backend.time, JumpClock):
+        JumpClock().install(monkeypatch, dlna_backend)
+    monkeypatch.setattr(dlna_backend, "asyncio", made)
+
+    asked = dlna_backend._Requester.async_http_request
+
+    async def asking(requester, http_request):
+        job = made._at.get(_asyncio.current_task())
+        if job is None:
+            return await asked(requester, http_request)
+        action = (http_request.headers or {}).get("SOAPAction", "").strip('"').rpartition("#")[2]
+        job.asking = (_urlparse(http_request.url).port, action)
+        try:
+            return await asked(requester, http_request)
+        finally:
+            job.asking = None
+    monkeypatch.setattr(dlna_backend._Requester, "async_http_request", asking)
+    return made
+
+
 # -- a clock that moves only while everyone waits ----------------------------------------------
 
 class _Rest:

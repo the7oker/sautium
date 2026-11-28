@@ -201,10 +201,16 @@ class FakeRenderer:
     boundary: the renderer stops there instead. `reports`: the length its decoder reports
     for a URI, given the DIDL's res@duration (the default echoes the DIDL,
     as BubbleUPnP does). The stream itself plays for the DIDL's length less
-    the URI's `ss` offset."""
+    the URI's `ss` offset.
 
-    def __init__(self, *, name: str = "Fake Renderer", udn: Optional[str] = None,
+    Its clock is the test's (`stage`, playback_clocks.Stage): where it plays,
+    when a delayed Seek lands and how long a slow answer takes move with a
+    jump, and what it has under way — a request, an event, a held answer —
+    is in the stage's ledger."""
+
+    def __init__(self, *, stage: playback_clocks.Stage, name: str = "Fake Renderer", udn: Optional[str] = None,
                  sink: list = (), reports: Optional[Callable] = None):
+        self.stage = stage
         self.udn = udn or f"uuid:{uuid.uuid4()}"
         self.name = name
         self.sink = list(sink)
@@ -287,6 +293,7 @@ class FakeRenderer:
         self._session = ClientSession(timeout=ClientTimeout(total=5))
         await self._listen()
         self._ticker = asyncio.ensure_future(self._tick())
+        self.stage.moved.append(self._looks)
 
     async def _listen(self):
         self._site = web.TCPSite(self._runner, "127.0.0.1", self.port)
@@ -316,6 +323,8 @@ class FakeRenderer:
         self._run(self._listen())
 
     def close(self) -> None:
+        self.stage.moved.remove(self._looks)
+
         async def _close():
             # The listener first: a request still on its way to it (a lost
             # backend's UNSUBSCRIBE is sent and not waited for) became a
@@ -365,10 +374,18 @@ class FakeRenderer:
     def offset(uri: str) -> float:
         return float(parse_qs(urlparse(uri).query).get("ss", ["0"])[0])
 
+    def _now(self) -> float:
+        return self.stage.clock.monotonic()
+
     def position(self) -> float:
         if self._t0 is None:
             return self._base
-        return self._base + (time.monotonic() - self._t0)
+        return self._base + (self._now() - self._t0)
+
+    def plays_from(self, second: float) -> None:
+        """Its stream is at `second` and running, by no command: the
+        device's own controls."""
+        self._base, self._t0 = second, self._now()
 
     def stream_length(self) -> Optional[float]:
         whole = self.didl_length(self.meta)
@@ -377,26 +394,41 @@ class FakeRenderer:
     def reported_length(self) -> Optional[float]:
         return self.reports(self.uri, self.didl_length(self.meta))
 
+    def _at_its_end(self) -> bool:
+        length = self.stream_length()
+        return self.state == "PLAYING" and length is not None and self.position() >= length
+
     def _ended(self) -> bool:
         """The stream played to its end, or was sought there: on to the next
         URI armed, else stopped. True when it ended."""
-        length = self.stream_length()
-        if self.state != "PLAYING" or length is None or self.position() < length:
+        if not self._at_its_end():
             return False
         if self.next_uri and self.takes(self.next_meta):
             self.uri, self.meta = self.next_uri, self.next_meta
             self.next_uri = self.next_meta = ""
-            self._base, self._t0 = 0.0, time.monotonic()
+            self._base, self._t0 = 0.0, self._now()
         else:
             self.state, self._base, self._t0 = "STOPPED", 0.0, None
             self.next_uri = self.next_meta = ""
         return True
 
-    async def _tick(self):
-        while True:
-            await asyncio.sleep(0.05)
+    async def _look(self):
+        """Its stream's end, when it is there: the move and the event of it."""
+        with self.stage.doing(f"{self.name} at its track's end"):
             if self._ended():
                 await self._changed()
+
+    def _looks(self) -> None:
+        """The clock jumped: the end it brought is met, and its event with
+        the node, before the jump returns."""
+        self._run(self._look())
+
+    async def _tick(self):
+        # The end the real time brings: nothing tells of the time passing
+        while True:
+            await asyncio.sleep(0.05)
+            if self._at_its_end():
+                await self._look()
 
     def _transport_state(self) -> str:
         return "STOPPED" if self.says_stopped and self.state == "PLAYING" else self.state
@@ -443,7 +475,7 @@ class FakeRenderer:
             if not self.uri:
                 raise Fault(701, "Transition not available")
             if self.state != "PLAYING":
-                self._base, self._t0 = self.position(), time.monotonic()
+                self._base, self._t0 = self.position(), self._now()
                 self.state = "PLAYING"
         elif action == "Pause":
             if self.state == "PLAYING":
@@ -461,13 +493,17 @@ class FakeRenderer:
             def lands():
                 if self.uri == uri:
                     self._base = target
-                    self._t0 = time.monotonic() if self.state == "PLAYING" else None
+                    self._t0 = self._now() if self.state == "PLAYING" else None
                     # Sought to its end, the stream ends there at once: no
                     # reading at the target comes between
                     if self._ended():
-                        asyncio.ensure_future(self._changed())
+                        self.stage.ensure_future(self._changed())
+
+            async def lands_late(delay):
+                await self.stage.sleep(delay)
+                lands()
             if self.seek_delay:
-                self._loop.call_later(self.seek_delay, lands)
+                self.stage.ensure_future(lands_late(self.seek_delay))
             else:
                 lands()
         elif action == "GetTransportInfo":
@@ -534,19 +570,26 @@ class FakeRenderer:
         body = ET.fromstring(await request.read())
         element = body.find(f".//{{{st}}}{action}")
         args = {child.tag: child.text or "" for child in (element if element is not None else [])}
+        with self.stage.doing(f"{self.name} answers {action}", (self.port, action)):
+            return await self._answer(svc, st, action, args)
+
+    async def _answer(self, svc: str, st: str, action: str, args: dict):
         self.calls.append((action, args))
+        playback_clocks.pulse.beat()
         if action in self._holds:
-            await self._holds[action].wait()
+            with self.stage.held():
+                await self._holds[action].wait()
         if self.slow.get(action) and action not in self.acts_first:
-            await asyncio.sleep(self.slow[action])
+            await self.stage.sleep(self.slow[action])
         before = self._avt_state()
         try:
             if self.faults.get(action):
                 raise Fault(self.faults[action].pop(0), "Current state of service prevents invoking that action")
             out = self._act(svc, action, args)
             if self.slow.get(action) and action in self.acts_first:
-                await asyncio.sleep(self.slow[action])
+                await self.stage.sleep(self.slow[action])
             self.answered.append(action)
+            playback_clocks.pulse.beat()
         except Fault as f:
             fault = (f'<?xml version="1.0"?><s:Envelope xmlns:s="{SOAP_NS}" '
                      's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
@@ -556,7 +599,7 @@ class FakeRenderer:
                      "</UPnPError></detail></s:Fault></s:Body></s:Envelope>")
             return web.Response(status=500, text=fault, content_type="text/xml")
         if svc == "avt" and self._avt_state() != before:
-            asyncio.ensure_future(self._changed())
+            self.stage.ensure_future(self._changed())
         payload = "".join(f"<{k}>{escape(str(v))}</{k}>" for k, v in out.items())
         xml = (f'<?xml version="1.0"?><s:Envelope xmlns:s="{SOAP_NS}" '
                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
@@ -576,7 +619,7 @@ class FakeRenderer:
             self._subs[sid] = (svc, callback)
             self._seq[sid] = 0
             self.calls.append(("SUBSCRIBE", {"SID": sid, "service": svc}))
-            asyncio.ensure_future(self._initial(sid, svc))
+            self.stage.ensure_future(self._initial(sid, svc))
         return web.Response(headers={"SID": sid, "TIMEOUT": "Second-1800"})
 
     async def _unsubscribe(self, request):
@@ -585,7 +628,9 @@ class FakeRenderer:
         return web.Response()
 
     async def _initial(self, sid: str, svc: str):
-        await asyncio.sleep(0.05)       # after the SUBSCRIBE answer has landed
+        # After the SUBSCRIBE answer has landed. Of the real clock: nothing
+        # tells a device its answer was read, and the order is all this is for
+        await asyncio.sleep(0.05)
         if svc == "avt":
             values = self._last_change("AVT", self._avt_state())
         elif svc == "rc":
@@ -636,7 +681,7 @@ class FakeRenderer:
             self._base, self._t0, self.state = self.position(), None, "STOPPED"
         else:
             self.uri, self.meta = "raat://another-controller/stream", ""
-            self._base, self._t0, self.state = 0.0, time.monotonic(), "PLAYING"
+            self._base, self._t0, self.state = 0.0, self._now(), "PLAYING"
         self.next_uri = self.next_meta = ""
         self._run(self._changed())
 
@@ -647,12 +692,27 @@ class FakeRenderer:
 # -- the node's side ------------------------------------------------------------------
 
 def wait_for(cond: Callable[[], bool], timeout: float = 10.0, what: str = "") -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    """`cond` holds — read at each thing a renderer or the node says
+    (playback_clocks.pulse), `timeout` of the real clock the bound that
+    fails it. For what comes by itself; what only the renderer's playing
+    brings is `plays_until`."""
+    if not playback_clocks.pulse.wait(cond, timeout):
+        raise AssertionError(f"timed out waiting for {what or cond}")
+
+
+def plays_until(r: FakeRenderer, cond: Callable[[], bool], seconds: int = 30, what: str = "") -> None:
+    """`cond` holds — after as many seconds of the renderer's playing as it
+    takes, `seconds` at most: each a second on the test's clock, read by
+    the node and made of before the next (playback_clocks.Stage.reads).
+    Where a wait for "playing past second N" cost N seconds."""
+    for _ in range(int(seconds)):
+        r.stage.rest()
         if cond():
             return
-        time.sleep(0.02)
-    raise AssertionError(f"timed out waiting for {what or cond}")
+        r.stage.reads(1)
+    r.stage.rest()
+    if not cond():
+        raise AssertionError(f"{seconds} s of playing did not bring {what or cond}")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -682,11 +742,15 @@ def proxy(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def renderers():
+def renderers(monkeypatch):
+    """Fake renderers on the test's stage (playback_clocks.stage: one a
+    test, its clock the one a fake HQPlayer's fixture installed where the
+    test has both)."""
     started = []
+    stage = playback_clocks.stage(monkeypatch)
 
     def make(**kw) -> FakeRenderer:
-        r = FakeRenderer(**kw).start()
+        r = FakeRenderer(stage=stage, **kw).start()
         started.append(r)
         return r
     yield make
@@ -719,8 +783,11 @@ class Node:
     def __init__(self, queue: CanonicalQueue, renderer: FakeRenderer):
         self.queue = queue
         self.statuses = []
-        self.backend = DlnaBackend(emit=lambda b, s: self.statuses.append(s),
-                                   queue=queue, renderer=renderer.record)
+        self.backend = DlnaBackend(emit=self._said, queue=queue, renderer=renderer.record)
+
+    def _said(self, backend, status) -> None:
+        self.statuses.append(status)
+        playback_clocks.pulse.beat()
 
     @property
     def last(self):
@@ -918,9 +985,9 @@ def test_a_queue_with_formats_a_phone_lacks_plays_through(tmp_path, proxy, rende
                track(tmp_path, 3, fmt="WV", seconds=1.5, data=wavpack_bytes(tmp_path))])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.last.queue_index == 3 and n.last.state == "playing", timeout=20,
-             what="slot 3 playing")
-    wait_for(lambda: r.state == "STOPPED", what="the end of the queue")
+    plays_until(r, lambda: n.last.queue_index == 3 and n.last.state == "playing", seconds=20,
+                what="slot 3 playing")
+    plays_until(r, lambda: r.state == "STOPPED", seconds=5, what="the end of the queue")
     handed = [(a["NextURI"], a["NextURIMetaData"]) for a in r.called("SetNextAVTransportURI")
               if a["NextURI"]]
     assert [u.endswith("?q=flac") for u, _m in handed] == [True, True]
@@ -965,15 +1032,15 @@ def _opus_seek_node(tmp_path, proxy, renderers, nodes, quality, monkeypatch, sec
     q.replace([track(tmp_path, 1, seconds=seconds)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= 1, what="playing")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 1, what="playing")
     return r, n
 
 
 def _seek_to(r: FakeRenderer, n: Node, target: int) -> None:
     assert n.backend.seek(target)
     wait_for(lambda: f"ss={target}" in r.uri and r.state == "PLAYING", what=f"reloaded at {target}")
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= target + 1.5,
-             what=f"playing on past {target}")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= target + 1.5,
+                what=f"playing on past {target}")
 
 
 def test_an_opus_seek_keeps_the_track_length(tmp_path, proxy, renderers, nodes, quality, monkeypatch, stored):
@@ -1011,11 +1078,11 @@ def test_a_track_the_renderer_starts_over_by_itself_is_said(tmp_path, proxy, ren
     q.replace([track(tmp_path, 1, seconds=40.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.statuses and n.last.state == "playing" and n.last.position >= 6,
-             what="playing past 6 s")
+    plays_until(r, lambda: n.statuses and n.last.state == "playing" and n.last.position >= 6,
+                what="playing past 6 s")
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
-        r._base, r._t0 = 0.0, time.monotonic()           # the renderer, from 0:00
-        wait_for(lambda: n.last.position < 4, what="the node following it")
+        r.plays_from(0.0)           # the renderer, from 0:00
+        plays_until(r, lambda: n.last.position < 4, seconds=6, what="the node following it")
     assert "moved slot 1 from" in caplog.text and "by itself (playing" in caplog.text
 
 
@@ -1037,9 +1104,9 @@ def test_a_start_seek_the_renderer_takes_late_is_no_move_of_its_own(tmp_path, pr
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.play()
         wait_for(lambda: r.called("Seek"), what="the start sought")
-        wait_for(lambda: r.position() >= 36, what="the Seek landed")
-        wait_for(lambda: abs(n.last.position - r.position()) <= 1.5, timeout=4,
-                 what="the node at the renderer's second once the Seek landed")
+        plays_until(r, lambda: r.position() >= 36, seconds=8, what="the Seek landed")
+        plays_until(r, lambda: abs(n.last.position - r.position()) <= 1.5, seconds=4,
+                    what="the node at the renderer's second once the Seek landed")
     playing = [s.position for s in n.statuses if s.state == "playing"]
     assert playing and min(playing) >= 34, playing
     assert "by itself" not in caplog.text
@@ -1056,16 +1123,16 @@ def test_a_seek_while_paused_the_renderer_takes_late_holds_still(tmp_path, proxy
     q.replace([track(tmp_path, 1, seconds=90.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.statuses and n.last.state == "playing" and n.last.position >= 2, timeout=20,
-             what="playing past 2 s")
+    plays_until(r, lambda: n.statuses and n.last.state == "playing" and n.last.position >= 2,
+                what="playing past 2 s")
     assert n.backend.pause()
     wait_for(lambda: r.state == "PAUSED_PLAYBACK", what="paused")
     r.seek_delay = 4.0
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         mark = len(n.statuses)
         assert n.backend.seek(30)
-        wait_for(lambda: r.position() >= 30, what="the Seek landed")
-        wait_for(lambda: n.backend._seek_due is None, timeout=4, what="the landing seen")
+        plays_until(r, lambda: r.position() >= 30, seconds=8, what="the Seek landed")
+        plays_until(r, lambda: n.backend._seek_due is None, seconds=4, what="the landing seen")
     paused = [s.position for s in n.statuses[mark:] if s.state == "paused"]
     assert paused and max(paused) <= 31, paused
     assert "by itself" not in caplog.text
@@ -1087,10 +1154,11 @@ def test_a_renderer_that_says_stopped_while_it_plays_runs_on_from_a_seek_of_the_
     n = nodes(q, r)
     n.backend.resume_at(1, 35.0)
     assert n.backend.play()
-    wait_for(lambda: r.called("Seek"), timeout=15, what="the start sought")
-    wait_for(lambda: r.position() >= 41.5, timeout=15, what="six seconds past the Seek")
-    wait_for(lambda: n.last.state == "playing" and abs(n.last.position - r.position()) <= 1.5,
-             timeout=4, what="the node at the renderer's second")
+    # Its Play is confirmed by the position it reads moving: the poll's probes
+    plays_until(r, lambda: r.called("Seek"), seconds=15, what="the start sought")
+    plays_until(r, lambda: r.position() >= 41.5, seconds=15, what="six seconds past the Seek")
+    plays_until(r, lambda: n.last.state == "playing" and abs(n.last.position - r.position()) <= 1.5,
+                seconds=4, what="the node at the renderer's second")
 
 
 @pytest.fixture
@@ -1106,6 +1174,14 @@ def manager(monkeypatch):
     monkeypatch.setattr(settings_router, "_write", lambda key, value: store.__setitem__(key, value))
     monkeypatch.setattr(tracker, "track_play_event", lambda *a, **k: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output, endpoint: [None] * len(items))
+    push = PlaybackManager._push_status
+
+    def pushed(self, *args, **kwargs):
+        try:
+            return push(self, *args, **kwargs)
+        finally:
+            playback_clocks.pulse.beat()
+    monkeypatch.setattr(PlaybackManager, "_push_status", pushed)
     m = PlaybackManager()
     monkeypatch.setattr(m, "_schedule_persist", lambda: None)
     m.store = store
@@ -1152,8 +1228,8 @@ def test_previous_past_three_seconds_seeks_the_renderer_to_the_tracks_start(tmp_
     manager.store.update({"output.type": "dlna", "output.dlna_renderer": r.record})
     manager.activate("dlna", renderer=r.record)
     manager.replace_queue(items, play=True, start=(items[1], 0.0))
-    wait_for(lambda: manager.latest_status.get("state") == "playing"
-             and manager.latest_status.get("position", 0) >= 3.5, timeout=15, what="4 s in")
+    plays_until(r, lambda: manager.latest_status.get("state") == "playing"
+                and manager.latest_status.get("position", 0) >= 3.5, what="4 s in")
     loads = len(r.called("SetAVTransportURI"))
     assert manager.previous(manager.ensure_active())
     wait_for(lambda: r.called("Seek") and r.called("Seek")[-1]["Target"] == "0:00:00",
@@ -1163,21 +1239,21 @@ def test_previous_past_three_seconds_seeks_the_renderer_to_the_tracks_start(tmp_
 
 
 def _lost_mid_track(r: FakeRenderer, manager) -> float:
-    """The renderer stops answering two seconds into slot 1 (20 s long, room
-    for three missed polls on a loaded machine) and plays on — across into
-    slot 2 by its armed NextURI, its events still sent. Returns the second
-    the node was left at."""
+    """The renderer stops answering two seconds into slot 1 (20 s long) —
+    lost at the third read missed in a row, three seconds on — and plays on,
+    across into slot 2 by its armed NextURI, its events still sent. Returns
+    the second the node was left at."""
     wait_for(lambda: r.called("SetAVTransportURI"), what="slot 1 loaded")
     first = r.called("SetAVTransportURI")[0]["CurrentURI"]
-    wait_for(lambda: manager.latest_status.get("state") == "playing" and r.next_uri
-             and r.uri == first and r.position() >= 2, what="slot 1 playing, slot 2 armed")
+    plays_until(r, lambda: manager.latest_status.get("state") == "playing" and r.next_uri
+                and r.uri == first and r.position() >= 2, what="slot 1 playing, slot 2 armed")
     r.stop_answering()
-    wait_for(lambda: manager.latest_status.get("resume"), timeout=15, what="the renderer lost")
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=4, what="the renderer lost")
     assert manager.latest_status["resume"]["index"] == 1 and r.uri == first, "lost on slot 1"
     lost = manager.latest_status["resume"]["position"]
-    wait_for(lambda: r.position() < 3 and r.uri == r.called("SetNextAVTransportURI")[0]["NextURI"],
-             timeout=25, what="the renderer playing slot 2 on its own")
-    time.sleep(1.5)     # its events for slot 2 reach the node
+    plays_until(r, lambda: r.position() < 3 and r.uri == r.called("SetNextAVTransportURI")[0]["NextURI"],
+                seconds=25, what="the renderer playing slot 2 on its own")
+    r.stage.reads(2)     # its events for slot 2 reach the node
     return lost
 
 
@@ -1549,8 +1625,8 @@ def switch(manager, picker, monkeypatch):
 
 
 def _playing_at(manager, r: FakeRenderer, second: float) -> None:
-    wait_for(lambda: manager.latest_status.get("state") == "playing"
-             and manager.latest_status.get("position", 0) >= second, what=f"playing past {second}")
+    plays_until(r, lambda: manager.latest_status.get("state") == "playing"
+                and manager.latest_status.get("position", 0) >= second, what=f"playing past {second}")
 
 
 def test_a_switch_between_renderers_plays_on_at_the_second(tmp_path, proxy, renderers, manager,
@@ -1650,11 +1726,24 @@ def test_a_stop_on_the_renderer_a_switch_went_to_ends_the_listen(tmp_path, proxy
 _STREAM_5 = "10000000-0000-0000-0000-000000000005"
 
 
-def _at(manager, index: int, second: float) -> None:
-    wait_for(lambda: manager.latest_status.get("state") == "playing"
-             and manager.latest_status.get("track_index") == index
-             and manager.latest_status.get("position", 0) >= second,
-             timeout=20, what=f"slot {index} playing past {second}")
+def _at(manager, fake, stage, index: int, second: float) -> None:
+    """Slot `index` plays past `second` on whichever output is active —
+    after as many seconds as it takes, each given on the one clock the fake
+    HQPlayer and the renderers share: HQPlayer's a read of its poller
+    (playback_clocks.World.reads), a renderer's a jump the DLNA poll reads."""
+    def there() -> bool:
+        st = manager.latest_status
+        return st.get("state") == "playing" and st.get("track_index") == index and st.get("position", 0) >= second
+    for _ in range(20):
+        stage.rest()
+        if there():
+            return
+        if fake.world.pollers():
+            fake.world.reads(1)
+        else:
+            stage.clock.jump(1.0)
+    stage.rest()
+    assert there(), f"20 s of playing did not bring slot {index} past {second}"
 
 
 def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
@@ -1670,6 +1759,10 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     from streaming.base import FetchedAudio, ProviderManifest, StreamProvider, TrackQuery
     listened, lastfm = heard
     renderer = renderers(name="Kitchen")
+    stage = renderer.stage
+    # The media proxy's server, the DLNA backend's loop and its executor's
+    # workers live on past a read
+    fake.world.parked.update(("media-proxy", "dlna-loop", "asyncio_"))
     fake.length, fake.takes_seek = 8, True
     _moving_transport(fake, monkeypatch, transit=2)
     gate = threading.Event()
@@ -1694,7 +1787,7 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     hqplayer = {"host": "127.0.0.1", "port": fake.port}
     switch(type="hqplayer", hqplayer=hqplayer)
     assert manager.replace_queue(items, play=True)[0] == len(items)
-    _at(manager, 1, 2)
+    _at(manager, fake, stage, 1, 2)
     seen = []
     push = manager._push_status
 
@@ -1703,15 +1796,15 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
         push(data)
     manager._push_status = recorded
     assert manager.backend().next()
-    _at(manager, 2, 2)
+    _at(manager, fake, stage, 2, 2)
     assert [p for i, p in seen if i == 2][0] < 1, seen    # at its start from the first word on
     switch(type="dlna", renderer=renderer.record)
     wait_for(lambda: renderer.called("Seek"), what="the renderer sought")
-    _at(manager, 3, 1)                           # the renderer walked into the stream
+    _at(manager, fake, stage, 3, 1)              # the renderer walked into the stream
     assert renderer.uri.split("?")[0].endswith("/preview/stream3")
     n = len(fake.commands)
     switch(type="hqplayer", hqplayer=hqplayer)
-    _at(manager, 3, 3)
+    _at(manager, fake, stage, 3, 3)
     assert any(c == "Seek" and float(a["position"]) >= 1 for c, a in fake.commands[n:])
     assert [t for t, _ in listened] == ["00000000-0000-0000-0000-000000000001",
                                         "00000000-0000-0000-0000-000000000002"], listened
@@ -1726,7 +1819,7 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
              and manager.latest_status.get("track_index") == 5, what="slot 5 loading")
     assert not [c for c, _ in fake.commands[n:] if c in ("SelectTrack", "Play", "Next")]
     gate.set()
-    _at(manager, 5, 0)
+    _at(manager, fake, stage, 5, 0)
     assert [t for t, _ in listened][-1] == "10000000-0000-0000-0000-000000000003"
     assert [title for call, title in lastfm if call == "update_now_playing"][-1] == "Stream 5"
 
@@ -1911,7 +2004,7 @@ def test_a_stop_the_lost_renderer_never_answers_leaves_no_spot(tmp_path, proxy, 
     _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0)])
     _playing_at(manager, r, 2)
     r.stop_answering()
-    wait_for(lambda: manager.latest_status.get("resume"), timeout=15, what="the renderer lost")
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=4, what="the renderer lost")
     manager.backend().stop()
     st = manager.latest_status
     assert st["state"] == "stopped" and "resume" not in st and manager.spot() is None, st
@@ -1928,7 +2021,7 @@ def test_a_track_change_the_renderer_never_takes_is_left_at_its_own_start(tmp_pa
     _playing_at(manager, r, 4)
     r.stop_answering()
     manager.backend().select(3)
-    wait_for(lambda: manager.latest_status.get("resume"), timeout=15, what="the renderer lost")
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=4, what="the renderer lost")
     assert manager.latest_status["resume"] == {"index": 3, "position": 0.0}
 
 
@@ -2037,7 +2130,7 @@ def test_a_wait_follows_its_track_and_ends_at_a_pause(tmp_path, proxy, renderers
     loads = len(r.called("SetAVTransportURI"))
     other.play = streamed(proxy, 3, cover_url="").source
     n.backend.slot_ready(1)
-    time.sleep(0.5)
+    r.stage.reads(1)
     assert len(r.called("SetAVTransportURI")) == loads
 
 
@@ -2133,8 +2226,8 @@ def test_the_fake_renderer_plays_a_queue_through(tmp_path, proxy, renderers, nod
     assert n.backend.select(1)
     wait_for(lambda: r.state == "PLAYING", what="playing")
     wait_for(lambda: r.next_uri, what="the next track armed")
-    wait_for(lambda: n.last.queue_index == 2 and n.last.state == "playing", what="slot 2")
-    wait_for(lambda: r.state == "STOPPED", what="the end")
+    plays_until(r, lambda: n.last.queue_index == 2 and n.last.state == "playing", seconds=5, what="slot 2")
+    plays_until(r, lambda: r.state == "STOPPED", seconds=5, what="the end")
     # One load: the second track came by the NextURI the node armed
     loads = [a["CurrentURI"] for a in r.called("SetAVTransportURI")]
     assert len(loads) == 1 and loads[0] != r.uri
@@ -2249,7 +2342,7 @@ def test_a_renderer_picked_again_while_the_play_gate_attaches_it_loads_the_track
     manager.backend().pause()
     wait_for(lambda: manager.latest_status.get("state") == "paused", what="paused")
     lan.stop_answering()                                  # Wi-Fi off
-    wait_for(lambda: manager.latest_status.get("resume"), timeout=15, what="the renderer lost")
+    plays_until(lan, lambda: manager.latest_status.get("resume"), seconds=4, what="the renderer lost")
     left_at = manager.latest_status["resume"]["position"]
     picker.note_renderer_location(lan.udn, tunnel.location)     # a scan reached it through the tunnel
     hold = tunnel.hold_description = threading.Event()
@@ -2319,7 +2412,7 @@ def _lost_paused(manager, r: FakeRenderer) -> float:
     wait_for(lambda: manager.latest_status.get("state") == "paused" and r.state == "PAUSED_PLAYBACK",
              what="paused")
     r.stop_answering()
-    wait_for(lambda: manager.latest_status.get("resume"), timeout=15, what="the renderer lost")
+    plays_until(r, lambda: manager.latest_status.get("resume"), seconds=4, what="the renderer lost")
     return manager.latest_status["resume"]["position"]
 
 
@@ -2413,9 +2506,10 @@ def _opus_on(tmp_path, monkeypatch, quality, renderers, nodes, **knobs) -> tuple
     q.replace([track(tmp_path, 1, seconds=90.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= 4, what="playing past 4 s")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 4, what="playing past 4 s")
     if r.opus_position:
-        wait_for(lambda: getattr(n.backend, "_heard_on_load", 2) >= 2, what="its position heard twice")
+        plays_until(r, lambda: getattr(n.backend, "_heard_on_load", 2) >= 2, seconds=4,
+                    what="its position heard twice")
     assert "q=opus_96" in r.uri and "ss=" not in r.uri
     return r, n
 
@@ -2433,7 +2527,7 @@ def test_an_opus_stream_is_sought_by_a_renderer_that_reports_its_position_there(
     assert n.backend.seek(40)
     wait_for(lambda: phone.called("Seek"), what="the Seek")
     assert [s["Target"] for s in phone.called("Seek")] == ["0:00:40"]
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= 41.5, what="playing on past 40")
+    plays_until(phone, lambda: n.last.state == "playing" and n.last.position >= 41.5, what="playing on past 40")
     assert len(phone.called("SetAVTransportURI")) == 1 and "ss=" not in phone.uri
     assert stored["output.dlna_opus_seek"] == {phone.udn.lower(): True}
     dap, m = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes,
@@ -2468,16 +2562,16 @@ def test_a_seek_in_an_opus_stream_that_does_not_land_loads_the_stream_again_from
     the stream loads again from where the clock stands — the Seek's second,
     run on since, where the slider is — and the renderer is remembered as one
     that does not seek one."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes, opus_seek="ignores")
-    asked = time.monotonic()
+    clock = r.stage.clock
+    asked = clock.monotonic()
     assert n.backend.seek(40)
-    wait_for(lambda: "ss=" in r.uri and r.state == "PLAYING", timeout=15, what="the stream again")
+    plays_until(r, lambda: "ss=" in r.uri and r.state == "PLAYING", seconds=25, what="the stream again")
     second = FakeRenderer.offset(r.uri)
-    assert 42 <= second <= 40 + (time.monotonic() - asked) + 1
+    assert 40 + dlna_backend._PENDING_PLAY_DEADLINE <= second <= 40 + (clock.monotonic() - asked) + 1
     assert [s["Target"] for s in r.called("Seek")] == ["0:00:40"]
     assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= second + 1, what="playing on there")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= second + 1, what="playing on there")
 
 
 def test_a_renderer_known_to_seek_opus_starts_a_spot_with_its_own_seek(tmp_path, proxy, renderers, nodes,
@@ -2499,7 +2593,7 @@ def test_a_renderer_known_to_seek_opus_starts_a_spot_with_its_own_seek(tmp_path,
     loaded = r.called("SetAVTransportURI")
     assert len(loaded) == 1 and "q=opus_96" in loaded[0]["CurrentURI"] and "ss=" not in loaded[0]["CurrentURI"]
     assert [s["Target"] for s in r.called("Seek")] == ["0:00:35"]
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= 36, what="playing on from 35")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 36, what="playing on from 35")
 
 
 # -- the review's first round ----------------------------------------------------
@@ -2568,6 +2662,8 @@ def test_play_takes_another_address_at_once_once_a_poll_failed_where_it_is_attac
     left_at = _paused(manager, here)
     here.stop_answering()
     swallowing(here.port)
+    # Of the real clock: a request the dark address swallows ends at the
+    # node's own window for an answer, its HTTP client's
     wait_for(lambda: getattr(manager.active, "_misses", 1) >= 1, timeout=20, what="a poll failed there")
     assert manager.active.healthy(), "not lost yet"
     assert _pressed(picker) < dlna_backend._PROBE_TIMEOUT - 1, "the press waited on the address left"
@@ -2635,11 +2731,12 @@ def test_a_scan_moves_a_playing_renderer_whose_address_went_dark_at_the_clocks_s
     _playing_at(manager, lan, 3)
     lan.stop_answering()
     swallowing(lan.port)
-    dark, at_dark = time.monotonic(), manager.latest_status["position"]
+    clock = lan.stage.clock
+    dark, at_dark = clock.monotonic(), manager.latest_status["position"]
     assert manager.active.healthy(), "the node has no word of it yet"
     picker.found[:] = [tunnel.location]
     asyncio.run(picker._scan_run())
-    moved = time.monotonic() - dark
+    moved = clock.monotonic() - dark
     st = manager.latest_status
     assert manager.active._renderer["location"] == tunnel.location
     assert (st["state"], st["track_index"]) == ("paused", 1)
@@ -2686,17 +2783,17 @@ def test_a_seek_in_an_opus_stream_a_renderer_ignores_is_never_taken_for_a_landin
     clock's second, remembered false. A seek within both readings' tolerance
     cannot be told from staying put: it is left to the renderer, and teaches
     nothing."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 10.0)
     r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes, opus_seek="ignores")
     target = int(n.last.position) + 9
     assert n.backend.seek(target)
-    wait_for(lambda: "ss=" in r.uri and r.state == "PLAYING", timeout=20, what="the stream again")
-    assert FakeRenderer.offset(r.uri) >= target + 8, r.uri          # the clock's second, not the renderer's
+    plays_until(r, lambda: "ss=" in r.uri and r.state == "PLAYING", seconds=25, what="the stream again")
+    # the clock's second, the deadline run on from the Seek's — not the renderer's
+    assert FakeRenderer.offset(r.uri) >= target + dlna_backend._PENDING_PLAY_DEADLINE - 2, r.uri
     assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
     near, m = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes, opus_seek="ignores")
     assert m.backend.seek(int(m.last.position) + 5)
     wait_for(lambda: near.called("Seek"), what="the Seek")
-    wait_for(lambda: m.backend._seek_due is None, timeout=15, what="the Seek let go")
+    plays_until(near, lambda: m.backend._seek_due is None, seconds=15, what="the Seek let go")
     assert near.udn.lower() not in stored["output.dlna_opus_seek"] and "ss=" not in near.uri
 
 
@@ -2707,17 +2804,16 @@ def test_a_paused_seek_in_an_opus_stream_never_starts_playback_by_itself(
     paused is no Play — and the Seek's wait counts once it plays again: its
     readings then show it played on from where it was, and the stream loads
     again from the clock's second."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes, opus_seek="ignores")
     assert n.backend.pause()
     wait_for(lambda: r.state == "PAUSED_PLAYBACK" and n.last.state == "paused", what="paused")
     assert n.backend.seek(40)
-    time.sleep(5.0)                                       # past the deadline, paused
+    r.stage.reads(int(dlna_backend._PENDING_PLAY_DEADLINE) + 4)    # past the deadline, paused
     assert r.state == "PAUSED_PLAYBACK" and "ss=" not in r.uri and n.last.state == "paused"
     assert r.udn.lower() not in stored.get("output.dlna_opus_seek", {})
     assert n.backend.play()
-    wait_for(lambda: "ss=" in r.uri and r.state == "PLAYING", timeout=15, what="the stream again")
-    assert FakeRenderer.offset(r.uri) >= 42, r.uri
+    plays_until(r, lambda: "ss=" in r.uri and r.state == "PLAYING", seconds=25, what="the stream again")
+    assert FakeRenderer.offset(r.uri) >= 40 + dlna_backend._PENDING_PLAY_DEADLINE - 2, r.uri
     assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
 
 
@@ -2844,6 +2940,8 @@ def test_another_device_at_a_renderers_old_address_is_forgotten_for_it(
 
     def the_tunnel_a_little_later(location, timeout=dlna_backend._PROBE_TIMEOUT):
         if location == tunnel.location:
+            # Of the real clock: two probes race on two threads, and the
+            # tunnel's is to answer second
             time.sleep(0.2)
         return reachable(location, timeout)
     monkeypatch.setattr(dlna_backend, "renderer_reachable", the_tunnel_a_little_later)
@@ -2890,11 +2988,11 @@ def test_a_seek_near_the_end_on_a_renderer_that_ignores_it_teaches_nothing(
     q.replace([track(tmp_path, 1, seconds=20.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.last.state == "playing" and n.last.position >= 4
-             and getattr(n.backend, "_heard_on_load", 2) >= 2, what="playing past 4 s, heard twice")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 4
+                and getattr(n.backend, "_heard_on_load", 2) >= 2, what="playing past 4 s, heard twice")
     assert n.backend.seek(int(n.last.position) + 8)
     wait_for(lambda: r.called("Seek"), what="the Seek")
-    wait_for(lambda: r.state == "STOPPED", timeout=25, what="the track played out")
+    plays_until(r, lambda: r.state == "STOPPED", seconds=25, what="the track played out")
     assert (stored.get("output.dlna_opus_seek") or {}).get(r.udn.lower()) is not True
 
 
@@ -2910,14 +3008,14 @@ def test_a_seek_never_seen_landing_at_the_queues_end_is_over_when_the_track_star
     one, whose readings near 0 never landed it: at its deadline the stream
     loaded again from the clock's second, and the renderer — one that
     seeks — was remembered as one that does not."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes)
     assert n.backend.seek(90)
     wait_for(lambda: r.state == "STOPPED" and n.last.state == "stopped", what="the queue's end")
     loads = len(r.called("SetAVTransportURI"))
     assert n.backend.play()
-    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.position >= 5,
-             timeout=15, what="playing again past the Seek's deadline")
+    plays_until(r, lambda: r.state == "PLAYING" and n.last.state == "playing"
+                and n.last.position >= dlna_backend._PENDING_PLAY_DEADLINE + 2,
+                what="playing again past the Seek's deadline")
     assert len(r.called("SetAVTransportURI")) == loads and "ss=" not in r.uri, r.uri
     assert (stored.get("output.dlna_opus_seek") or {}).get(r.udn.lower()) is not False
 
@@ -2988,7 +3086,6 @@ def test_a_start_that_never_lands_is_said_and_the_renderer_followed_at_once(
     Nothing of it is said as the renderer's own move (2026-11-01: "moved
     slot 1 from 105 s to 19 s by itself"), and the status that says it
     marks the fall as a correction."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r = renderers(name="Study DAC")
     r.seek_delay = 3600.0                         # answered, never taken
     q = CanonicalQueue()
@@ -2998,16 +3095,16 @@ def test_a_start_that_never_lands_is_said_and_the_renderer_followed_at_once(
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.play()
         wait_for(lambda: r.called("Seek"), what="the start sought")
-        wait_for(lambda: _words(n), timeout=10, what="the words")
+        plays_until(r, lambda: _words(n), seconds=dlna_backend._PENDING_PLAY_DEADLINE + 7, what="the words")
     i, said = _said(n)
-    assert said.extra.get("corrected") and said.position < 10, said
+    assert said.extra.get("corrected") and said.position < dlna_backend._PENDING_PLAY_DEADLINE + 7, said
     assert _told(said) == ("'Study DAC' started the track from the top: not at 00:35 — it is at "
                            f"{format_time(said.position)}")
     assert not any(s.extra.get("error") for s in n.statuses)
     before = [s.position for s in n.statuses[:i] if s.state == "playing"]
     assert before and min(before) >= 35, before
-    wait_for(lambda: n.last.state == "playing" and abs(n.last.position - r.position()) <= 1.5,
-             timeout=3, what="the node at the renderer's second")
+    plays_until(r, lambda: n.last.state == "playing" and abs(n.last.position - r.position()) <= 1.5,
+                seconds=3, what="the node at the renderer's second")
     assert "did not land the Seek to 35 s" in caplog.text and "by itself" not in caplog.text
 
 
@@ -3016,20 +3113,19 @@ def test_a_seek_of_the_persons_that_never_lands_says_where_the_renderer_plays(
     """The person's seek, answered and never taken: the same words at its
     deadline, the renderer's reading taken at once — never the renderer's
     move."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r = renderers(name="Study")
     q = CanonicalQueue()
     q.replace([track(tmp_path, 1, seconds=90.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.statuses and n.last.state == "playing" and n.last.position >= 2,
-             what="playing past 2 s")
+    plays_until(r, lambda: n.statuses and n.last.state == "playing" and n.last.position >= 2,
+                what="playing past 2 s")
     r.seek_delay = 3600.0
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.seek(60)
-        wait_for(lambda: _words(n), timeout=10, what="the words")
+        plays_until(r, lambda: _words(n), seconds=dlna_backend._PENDING_PLAY_DEADLINE + 7, what="the words")
     _i, said = _said(n)
-    assert said.extra.get("corrected") and said.position < 15, said
+    assert said.extra.get("corrected") and said.position < dlna_backend._PENDING_PLAY_DEADLINE + 12, said
     assert _told(said) == f"'Study' did not go to 01:00: it is at {format_time(said.position)}"
     assert "by itself" not in caplog.text
 
@@ -3059,7 +3155,6 @@ def test_a_correction_of_a_switchs_start_never_splits_the_listen_it_carried(
     the node corrects its clock there. Play goes on with the listen the
     switch carried — a correction under 5 s made the next play a play from
     the top, and wrote the listen before it as a skip."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     listened, lastfm = heard
     a, b = renderers(name="Phone"), renderers(name="Study DAC")
     _on_renderer(manager, a, [track(tmp_path, 1, seconds=90.0)])
@@ -3069,15 +3164,16 @@ def test_a_correction_of_a_switchs_start_never_splits_the_listen_it_carried(
     b.seek_delay = 3600.0
     switch(type="dlna", renderer=b.record)
     wait_for(lambda: b.called("Seek"), what="the start sought")
-    wait_for(lambda: b.position() >= 1.0, what="playing from its top")
+    plays_until(b, lambda: b.position() >= 1.0, seconds=3, what="playing from its top")
     assert manager.backend().pause()
-    wait_for(lambda: manager.latest_status.get("state") == "paused"
-             and manager.latest_status.get("position", 99) < 5, timeout=10, what="the correction")
+    plays_until(b, lambda: manager.latest_status.get("state") == "paused"
+                and manager.latest_status.get("position", 99) < 5,
+                seconds=dlna_backend._PENDING_PLAY_DEADLINE + 7, what="the correction")
     corrected = manager.latest_status["position"]
     import routers.player as player_router
     assert player_router.play()["ok"]
-    wait_for(lambda: manager.latest_status.get("state") == "playing"
-             and manager.latest_status.get("position", 0) >= corrected + 1.5, what="playing on")
+    plays_until(b, lambda: manager.latest_status.get("state") == "playing"
+                and manager.latest_status.get("position", 0) >= corrected + 1.5, what="playing on")
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1")]
 
@@ -3098,6 +3194,9 @@ def test_a_start_confirmed_late_waits_for_its_seek_from_when_it_goes(
     landed 3 s after it went, the deadline at 4 s: the Seek's wait counts
     from when it went, so nothing is said — counted from the Play, it was
     over before the Seek was answered, and called a start that did not land."""
+    # Shorter than the product's 20 s by need: the Seek's answer must come
+    # after the deadline counted from the Play and inside the window a
+    # command has for its answer (10 s, the HTTP client's own clock)
     monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 4.0)
     r = renderers(name="Study DAC")
     r.notifying = False
@@ -3109,9 +3208,9 @@ def test_a_start_confirmed_late_waits_for_its_seek_from_when_it_goes(
     n.backend.resume_at(1, 35.0)
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.play()
-        wait_for(lambda: r.called("Seek"), timeout=15, what="the start sought")
-        wait_for(lambda: r.position() >= 37, timeout=15, what="the Seek landed")
-        wait_for(lambda: abs(n.last.position - r.position()) <= 1.5, timeout=5, what="the node there")
+        plays_until(r, lambda: r.called("Seek"), seconds=15, what="the start sought")
+        plays_until(r, lambda: r.position() >= 37, seconds=15, what="the Seek landed")
+        plays_until(r, lambda: abs(n.last.position - r.position()) <= 1.5, seconds=5, what="the node there")
     assert not _anything_said(n)
     assert "did not land" not in caplog.text
 
@@ -3132,9 +3231,9 @@ def test_a_start_refused_after_its_load_was_replaced_says_nothing_of_the_new_one
     assert n.backend.play()
     wait_for(lambda: r.called("Seek"), what="the start sought")
     assert n.backend.select(2)
-    wait_for(lambda: r.faults["Seek"] == [], what="the Seek answered")
-    wait_for(lambda: n.statuses and n.last.queue_index == 2 and n.last.state == "playing"
-             and n.last.position >= 2.5, what="slot 2 playing past the answer")
+    plays_until(r, lambda: r.faults["Seek"] == [], seconds=3, what="the Seek answered")
+    plays_until(r, lambda: n.statuses and n.last.queue_index == 2 and n.last.state == "playing"
+                and n.last.position >= 2.5, what="slot 2 playing past the answer")
     assert not _anything_said(n)
 
 
@@ -3144,19 +3243,18 @@ def test_the_words_of_a_seek_that_did_not_land_leave_with_their_track(
     plays slot 1 out and moves on to slot 2 by its armed next: slot 2 carries
     none of it — standing, the words greeted every tab opened later with a
     moment long past."""
-    monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r = renderers(name="Study")
     q = CanonicalQueue()
-    q.replace([track(tmp_path, 1, seconds=12.0), track(tmp_path, 2, seconds=30.0)])
+    q.replace([track(tmp_path, 1, seconds=60.0), track(tmp_path, 2, seconds=30.0)])
     n = nodes(q, r)
     assert n.backend.select(1)
-    wait_for(lambda: n.statuses and n.last.state == "playing" and n.last.position >= 1, what="playing")
+    plays_until(r, lambda: n.statuses and n.last.state == "playing" and n.last.position >= 1, what="playing")
     r.seek_delay = 3600.0
-    assert n.backend.seek(10)
-    wait_for(lambda: _anything_said(n), timeout=10, what="the words")
+    assert n.backend.seek(30)
+    plays_until(r, lambda: _anything_said(n), seconds=dlna_backend._PENDING_PLAY_DEADLINE + 7, what="the words")
     mark = len(n.statuses)
-    wait_for(lambda: n.last.queue_index == 2 and n.last.state == "playing" and n.last.position >= 2,
-             timeout=25, what="slot 2 playing")
+    plays_until(r, lambda: n.last.queue_index == 2 and n.last.state == "playing" and n.last.position >= 2,
+                seconds=60, what="slot 2 playing")
     assert not [w for w in _anything_said(n, n.statuses[mark:]) if w[0] == 2]
 
 
@@ -3175,8 +3273,11 @@ def test_a_start_seek_that_gets_no_answer_is_waited_for_as_sent(
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.play()
         wait_for(lambda: r.called("Seek"), what="the start sought")
-        wait_for(lambda: r.position() >= 37, timeout=25, what="the renderer at the second")
-        wait_for(lambda: abs(n.last.position - r.position()) <= 1.5, timeout=5, what="the node there")
+        # The node's window for an answer is its HTTP client's, of the real
+        # clock: moved on before it ran out, the renderer would have answered
+        wait_for(lambda: "got no answer" in caplog.text, timeout=15, what="the command's window run out")
+        plays_until(r, lambda: r.position() >= 37, seconds=25, what="the renderer at the second")
+        plays_until(r, lambda: abs(n.last.position - r.position()) <= 1.5, seconds=5, what="the node there")
     assert not _anything_said(n)
     assert "by itself" not in caplog.text and "got no answer" in caplog.text
 
@@ -3224,6 +3325,9 @@ def test_a_start_the_renderer_takes_at_once_is_no_missed_start_however_late_its_
     second it was already past outside the landing window, and at the
     deadline said "started the track from the top" of a start that went
     where it was asked."""
+    # Shorter than the product's 20 s by need: the answer comes after the
+    # deadline and inside the window a command has for its answer (10 s,
+    # the HTTP client's own clock) — or that window runs out, in real time
     monkeypatch.setattr(dlna_backend, "_PENDING_PLAY_DEADLINE", 3.0)
     r = renderers(name="Study DAC")
     r.slow["Seek"], r.acts_first = answer, {"Seek"}
@@ -3234,9 +3338,13 @@ def test_a_start_the_renderer_takes_at_once_is_no_missed_start_however_late_its_
     with caplog.at_level("INFO", logger="playback.dlna_backend"):
         assert n.backend.play()
         wait_for(lambda: r.called("Seek"), what="the start sought")
-        wait_for(lambda: "Seek" in r.answered or "got no answer" in caplog.text, timeout=15,
-                 what="the Seek's answer, or its end")
-        wait_for(lambda: n.last.state == "playing" and n.last.position >= 35 + answer + 4.5, timeout=10,
-                 what="past the deadline after the answer")
+        if answer < dlna_backend._CMD_TIMEOUT:
+            plays_until(r, lambda: "Seek" in r.answered, seconds=int(answer) + 1, what="the Seek's answer")
+        else:
+            # Never answered: the node's window for an answer is its HTTP
+            # client's, and that is of the real clock
+            wait_for(lambda: "got no answer" in caplog.text, timeout=15, what="the Seek's end")
+        plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 35 + answer + 4.5,
+                    what="past the deadline after the answer")
     assert not _anything_said(n)
     assert abs(n.last.position - r.position()) <= 1.5
