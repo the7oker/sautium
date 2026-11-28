@@ -167,6 +167,10 @@ class QueryTranslator:
         self._cache.clear()
         logger.info(f"Translation model loaded (warm-up "
                     f"{time.monotonic() - warm:.1f}s)")
+        # Its load leaves ~2.3 GiB of freed heap in the process: 6.2 GB held
+        # before the trim, 3.9 after (2026-11-28)
+        import model_cache
+        model_cache.after_load("translate")
 
     def to_english(self, text: str) -> str:
         cached = self._cache.get(text)

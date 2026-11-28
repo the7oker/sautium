@@ -378,3 +378,93 @@ def test_a_computation_that_fails_is_said_and_the_next_wake_computes(trail, monk
     trail.stop()
     assert "The guidance trail was not computed" in caplog.text
     assert told == ["guidance"] and trail.said["tasks"] == ["support_request"]
+
+
+# -- the page's search session (MODELS-ON-DEMAND-1) -------------------------------------
+
+@pytest.fixture
+def models(monkeypatch):
+    """model_cache with nothing loaded and no load really started: the kicks
+    are recorded; a hardware profile with the translator."""
+    import hardware_profile
+    import model_cache
+    for name, value in (("_cache", {}), ("_load_events", {}), ("_owed", set()),
+                        ("_holds", {m: [] for m in model_cache.MODELS}), ("_kept", False)):
+        monkeypatch.setattr(model_cache, name, value)
+    kicked = []
+    monkeypatch.setattr(model_cache, "kick_load", kicked.append)
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        name="full", source="auto", device="cpu", accel_name=None, accel_memory_gb=8.0,
+        ram_gb=16.0, cores=4, models="on"))
+    model_cache.kicked = kicked
+    yield model_cache
+    del model_cache.kicked
+
+
+def test_a_pages_ai_search_holds_its_models_from_its_word_to_its_next(trail, models):
+    async def scenario():
+        page, other = await Page().open(), await Page().open()
+        for one in (page, other):
+            await one.named("guidance")
+
+        def say(scope, seq, non_ascii=False):
+            return asyncio.to_thread(settings_router.put_stream_models, settings_router.StreamModels(
+                stream=page.id, scope=scope, non_ascii=non_ascii, seq=seq))
+        # the Sound chip: its models held and loaded while the person types, the state sent at once
+        assert (await say("sound", 1))["said"]
+        assert models.kicked == ["clap", "enrichment"]
+        assert models.holders("clap") == models.holders("text") == ["a sound search on a page"]
+        assert await page.named("models") == {"loaded": [], "loading": []}
+        # a change of the models' state reaches the page that asked, no other
+        settings_router._models_changed()
+        assert await page.named("models") == {"loaded": [], "loading": []}
+        await other.nothing_more()
+        # a non-English query: the translator joins the session
+        await say("sound", 2, non_ascii=True)
+        assert models.kicked[-1] == "translate" and models.holders("translate") == ["a sound search on a page"]
+        await page.named("models")
+        # another scope: the new session's models held before the old one's end
+        await say("bio", 3)
+        assert models.holders("text") == ["a bio search on a page"]
+        assert models.holders("clap") == models.holders("translate") == []
+        await page.named("models")
+        # a word made before that one and arriving after it changes nothing
+        assert not (await say("lyrics", 2))["said"]
+        assert models.holders("text") == ["a bio search on a page"]
+        # the screen left (or the page hidden): no session, no more `models`
+        await say(None, 4)
+        assert models.holders("text") == []
+        settings_router._models_changed()
+        await page.nothing_more()
+        # back in an AI scope, then the connection drops: its session goes with it
+        await say("lyrics", 5)
+        await page.named("models")
+        assert models.holders("text") == ["a lyrics search on a page"]
+        await page.close()
+        assert models.holders("text") == []
+        await other.close()
+    asyncio.run(scenario())
+
+
+def test_where_no_model_runs_a_word_holds_and_loads_nothing(trail, models, monkeypatch):
+    import hardware_profile
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        name="lite", source="auto", device="cpu", accel_name=None, accel_memory_gb=4.0,
+        ram_gb=4.0, cores=4, models="off"))
+
+    async def scenario():
+        page = await Page().open()
+        await page.named("guidance")
+        await asyncio.to_thread(settings_router.put_stream_models, settings_router.StreamModels(
+            stream=page.id, scope="sound", seq=1))
+        assert models.kicked == [] and all(models.holders(m) == [] for m in models.MODELS)
+        await page.close()
+    asyncio.run(scenario())
+
+
+def test_the_session_names_a_connection_and_a_scope_as_the_node_names_them():
+    for scope in ("names", "mb", "SOUND", "sound;"):
+        with pytest.raises(ValueError):
+            settings_router.StreamModels(stream="0" * 16, scope=scope, seq=1)
+    with pytest.raises(ValueError):
+        settings_router.StreamModels(stream="g" * 16, scope="bio", seq=1)

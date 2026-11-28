@@ -2397,7 +2397,7 @@ def test_a_run_here_waits_until_the_node_has_loaded_its_models(run, monkeypatch)
     monkeypatch.setitem(sys.modules, "main", types.SimpleNamespace(
         _scan_state={"running": False}, _enrich_state={"running": False}))
     with model_cache.warming_up():                                 # the startup chain
-        with pytest.raises(bench.BenchmarkRefused, match="still loading its models"):
+        with pytest.raises(bench.BenchmarkRefused, match="loading an AI model"):
             bench.start()
     assert not model_cache.loading() and not bench.running()
 

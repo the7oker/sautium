@@ -1,11 +1,11 @@
 """Process-wide singleton for the AST+PaSST instrument ensemble tagger.
 
-AST+PaSST together take several seconds to load and ~2GB on GPU. The
-tagger is wrapped by InstrumentEnsembleTagger which exposes load() +
-tag(). The tagger is loaded once on first acquire and kept resident for
-the process lifetime — enrichment may run many times during a session and
-load/unload cycles leave PyTorch caching allocator fragmentation that
-nvidia-smi reports as growing VRAM.
+AST+PaSST load in 0.7-3.8 s and hold ~330 MiB on a card, ~650 MiB in RAM on
+a CPU (measured 2026-11-28). The tagger is wrapped by
+InstrumentEnsembleTagger which exposes load() + tag(). The tagger is loaded
+once on first acquire and shared; how long it stays is model_cache's
+residency (kept — the profiles below excepted — or given back when no work
+holds it: release()).
 """
 
 import logging
@@ -40,18 +40,30 @@ def get_instrument_tagger(device: str):
         tagger.load()
         with _lock:
             _cache[device] = tagger
+        model_cache.after_load("tagger")
     return tagger
+
+
+def release() -> list:
+    """Every loaded pair dropped from the cache, handed to model_cache's
+    give-back, which unloads them."""
+    with _lock:
+        dropped = list(_cache.values())
+        _cache.clear()
+    return dropped
 
 
 def release_instrument_tagger(device: str) -> None:
     """Drop the singleton and free its weights (AST+PaSST, ~0.5-2GB).
 
     Used on the standard/lite profiles after a bulk enrichment run and on
-    trickle-mode idle — machines where the resident pair costs more than
-    the reload latency. The next get_instrument_tagger() reloads. No-op if
-    not loaded; never called on the full profile (keeps re-runs instant,
-    and repeated load/unload cycles fragment the caching allocator)."""
+    the stream enricher's drain — machines where the resident pair costs
+    more than the reload latency, while the models are kept. The next
+    get_instrument_tagger() reloads. No-op if not loaded; never called on
+    the full profile (keeps re-runs instant)."""
     with _lock:
         tagger = _cache.pop(device, None)
     if tagger is not None:
         tagger.unload()
+        import model_cache
+        model_cache.trim()

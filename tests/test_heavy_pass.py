@@ -604,57 +604,70 @@ def test_a_streams_analyser_takes_the_instrument_pair_anew_for_every_job(monkeyp
 
 @pytest.fixture
 def released(monkeypatch):
+    """The models kept, the instrument pair in memory; who released it."""
     import instrument_tagger
+    import model_cache
     seen = []
+    monkeypatch.setattr(model_cache, "_kept", True)
+    monkeypatch.setitem(instrument_tagger._cache, "cpu", object())
     monkeypatch.setattr(instrument_tagger, "release_instrument_tagger",
                         lambda dev: seen.append(_holder()))
     return seen
 
 
-def _enricher_holding_the_pair():
+def _enricher():
     from streaming import enrichment
-    enricher = enrichment.PreviewEnricher()
-    enricher._analyzer = types.SimpleNamespace(device="cpu", ensemble=object())
-    return enricher
+    return enrichment.PreviewEnricher()
 
 
-def test_the_idle_release_of_the_instrument_pair_comes_after_the_accelerators_passes(released):
-    enricher = _enricher_holding_the_pair()
+def test_the_drains_release_of_the_instrument_pair_comes_after_the_accelerators_passes(released):
+    enricher = _enricher()
     analysis = Pass(AUDIO).begin()       # the run tags with the same pair
     enricher._idle_release()
-    assert released == [] and enricher._analyzer.ensemble is not None
+    assert released == []
     analysis.finish()
-    assert released == ["the preview's idle release"] and enricher._analyzer.ensemble is None
+    assert released == ["the preview's idle release"]
 
 
-def test_an_idle_release_that_waited_leaves_the_pair_to_a_job_that_came_meanwhile(released):
-    enricher = _enricher_holding_the_pair()
+def test_a_release_that_waited_leaves_the_pair_to_a_job_that_came_meanwhile(released):
+    enricher = _enricher()
     analysis = Pass(AUDIO).begin()
     enricher._idle_release()
     enricher._inflight.add("a track streamed meanwhile")
     analysis.finish()
-    assert released == [] and enricher._analyzer.ensemble is not None
+    assert released == []
 
 
-def test_an_idle_release_that_waited_leaves_the_pair_to_a_newer_timer(released):
-    enricher = _enricher_holding_the_pair()
-    analysis = Pass(AUDIO).begin()
-    enricher._idle_release()
-    # a job came and went meanwhile: its own timer counts from its end
-    enricher._idle_timer = threading.Timer(600, enricher._on_idle_timer)
-    analysis.finish()
-    assert released == [] and enricher._analyzer.ensemble is not None
-    # and a timer that is not the one armed last releases nothing either
-    enricher._on_idle_timer()
-    assert released == [] and enricher._idle_timer is not None
+def test_the_queues_drain_releases_the_pair_where_the_profile_wants_it_back(released, monkeypatch):
+    """No timer: the drain is the work's end. The worker's own references go
+    first, and only the profiles that want the pair back release it."""
+    enricher = _enricher()
+    monkeypatch.setattr(enricher, "_enrich", lambda *a: None)
+    for wants_it_back, expected in ((False, []), (True, ["the preview's idle release"])):
+        enricher._idle_unload = wants_it_back
+        enricher._embedder, enricher._analyzer = object(), object()
+        enricher._inflight.add("t1")
+        enricher._run("t1", b"", (), True, "demo")
+        assert released == expected
+        assert enricher._embedder is None and enricher._analyzer is None
+
+
+def test_while_the_models_are_given_back_the_drain_leaves_the_pair_to_the_residency(released, monkeypatch):
+    import model_cache
+    monkeypatch.setattr(model_cache, "_kept", False)
+    _enricher()._idle_release()
+    assert released == []
 
 
 def test_an_idle_release_with_nothing_loaded_asks_nothing_of_torch(monkeypatch):
-    """A torch-less node runs no analysis, but its idle timer is armed after
-    every stream all the same."""
+    """A torch-less node runs no analysis, but its queue drains after every
+    stream all the same."""
+    import model_cache
     from streaming import enrichment
+    monkeypatch.setattr(model_cache, "_kept", True)
     enricher = enrichment.PreviewEnricher()
     monkeypatch.setitem(sys.modules, "device", None)     # no torch: no device module
+    monkeypatch.delitem(sys.modules, "instrument_tagger", raising=False)
     enricher._idle_release()
 
 

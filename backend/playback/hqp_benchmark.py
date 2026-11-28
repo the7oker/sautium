@@ -1261,9 +1261,9 @@ def start(mode: Optional[str] = None, *, fixed_volume_ok: bool = False,
             # A run started a minute after a restart (2026-10-03): the
             # translation model loading on the CPU ran through its first
             # point — the owner's own, the drift check's reference.
-            raise BenchmarkRefused("Sautium is still loading its models on this computer — "
-                                   "it would skew what HQPlayer measures here; try again in "
-                                   "a minute")
+            raise BenchmarkRefused("Sautium is loading an AI model on this computer — it "
+                                   "would skew what HQPlayer measures here. Start the "
+                                   "benchmark once it has loaded.")
     ep = _endpoint()
     if ep is None or not ep.get("hqp_engine"):
         raise BenchmarkRefused("This HQPlayer is not registered yet — try again once it "

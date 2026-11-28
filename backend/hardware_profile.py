@@ -25,6 +25,15 @@ A machine with <12 GB system RAM is demoted one tier: on CUDA the
 whole-track audio buffers live in system RAM, and the model set +
 Postgres + OS don't fit a full/standard working set below that.
 
+How long a loaded model stays is a third choice, the owner's again
+(`compute.models_kept`, MODELS-ON-DEMAND-1, 2026-11-28): kept in memory —
+the profile's pre-warm set loads at the start and what loads stays — or
+loaded when needed and given back at the work's end (model_cache's
+residency). Its default is the profile's (`models_kept_by_default`): kept
+on full and standard, whose card's memory is the models'; when needed on
+lite, a CPU or a small card sharing memory with everything else. It applies
+without a restart and removes nothing stored.
+
 `models` is the separate axis — whether the model stack runs here — and
 `ml_available` is its one reading (`models == 'on'`):
 - 'absent': torch is not installed. The ML wheels do not exist for the
@@ -56,6 +65,7 @@ logger = logging.getLogger(__name__)
 
 PROFILES = ("full", "standard", "lite")
 MODELS_SETTING = "compute.models"
+MODELS_KEPT_SETTING = "compute.models_kept"
 _GIB = 1024 ** 3
 
 _IO_WORKER_CAP = {"full": 16, "standard": 8, "lite": 4}
@@ -63,8 +73,9 @@ _PREFETCH_CAP = {"full": 4, "standard": 4, "lite": 2}
 _PREWARM = {
     # Discovery degrades per-channel when a model is cold (is_loaded ->
     # "loading" + kick_load), so a shorter pre-warm list costs first-query
-    # latency on the dropped models, never correctness. NLLB is only used
-    # for Cyrillic CLAP queries — on standard it warms on first use.
+    # latency on the dropped models, never correctness. MADLAD is only used
+    # for non-ASCII Sound queries — on standard it warms on first use. Read
+    # only while the models are kept (model_cache.prewarm).
     "full": ("clap", "enrichment", "lyrics", "translate"),
     "standard": ("clap", "enrichment", "lyrics"),
     "lite": (),
@@ -97,6 +108,13 @@ class HardwareProfile:
         if not self.ml_available:
             return ()
         return _PREWARM[self.name]
+
+    @property
+    def models_kept_by_default(self) -> bool:
+        """"Models in memory" while the owner never set it
+        (compute.models_kept): kept on full and standard, loaded when needed
+        on lite."""
+        return self.name != "lite"
 
     @property
     def local_analysis(self) -> bool:

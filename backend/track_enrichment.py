@@ -172,8 +172,12 @@ def run_parallel_enrichment(
         # with the sonic pass skipped, the half is the instruments alone: the
         # switch decides before the lane is taken
         if not skip_sonic or _instruments_wanted():
+            import model_cache
             from device import get_device, heavy_pass
-            with heavy_pass("the analysis run's audio half") as held:
+            # The tagger is held while the switch is off too: it may be turned
+            # on under way (_instruments_wanted), and a hold loads nothing
+            with heavy_pass("the analysis run's audio half") as held, \
+                    model_cache.held(("clap", "tagger"), "the analysis run's audio half"):
                 if not held:        # the node stops
                     return combined
                 try:
@@ -411,8 +415,10 @@ def run_parallel_enrichment(
         return result_parts
 
     logger.info("=== Phase 2: text embeddings ===")
+    import model_cache
     from device import heavy_pass
-    with heavy_pass("the analysis run's text half") as held:
+    with heavy_pass("the analysis run's text half") as held, \
+            model_cache.held("text", "the analysis run's text half"):
         if not held:                # the node stops
             return result_parts
         # Text embeddings

@@ -188,40 +188,6 @@ def shuffle_albums(
 
 # -- Unified search -----------------------------------------------------------
 
-# Loader callables mirror the per-key factories in search.py — they
-# must produce instances compatible with the corresponding cache key
-# so a `kick_load`-warmed entry is interchangeable with one created
-# lazily by `model_cache.get_model` inside the search functions.
-# discovery_engine._kick_model dispatches to these.
-
-def _enrichment_loader():
-    from enrichment_embeddings import _BaseEnrichmentGenerator
-    gen = _BaseEnrichmentGenerator()
-    gen.load_model()
-    return gen
-
-
-def _lyrics_loader():
-    from lyrics_embeddings import LyricsEmbeddingGenerator
-    gen = LyricsEmbeddingGenerator()
-    gen.load_model()
-    return gen
-
-
-def _clap_loader():
-    from embeddings import AudioEmbeddingGenerator
-    gen = AudioEmbeddingGenerator()
-    gen.load_model()
-    return gen
-
-
-def _translate_loader():
-    from translation import QueryTranslator
-    gen = QueryTranslator()
-    gen.load_model()
-    return gen
-
-
 def _engine_filters(bpm_min, bpm_max, key, mode, vocalist, gender,
                     danceable, energy, instruments, genres=(),
                     year_from=None, year_to=None, quality=None) -> dict:
@@ -426,6 +392,7 @@ def discovery_search(
     seed_track_id: Optional[str] = Query(None),
     artists: list[str] = Query(default_factory=list),
     corpus: str = Query("all"),
+    wait: bool = Query(False),
 ):
     """One composite query → one target block. Text + chips build the engine's
     `active` dict; the engine decides whether this target is reachable (atom and
@@ -443,6 +410,9 @@ def discovery_search(
     same query + chips). A title query saturates — 72 tracks named "Casanova" all
     score 1.0 — so a block cut at its first page is not "the matches", it is an
     arbitrary tenth of them.
+
+    `wait=1` (the assistant's MCP tools): the query's models load before it
+    answers, instead of `warming` (run_search).
     """
     return run_search(
         target=target, q=q, scope=scope, sound=sound, lyrics=lyrics, limit=limit,
@@ -450,7 +420,7 @@ def discovery_search(
         year_to=year_to, quality=quality, key=key, mode=mode,
         vocalist=vocalist, gender=gender, danceable=danceable, energy=energy,
         instruments=instruments, genres=genres, seed_track_id=seed_track_id,
-        artists=artists, corpus=corpus)
+        artists=artists, corpus=corpus, wait=wait)
 
 
 def run_search(
@@ -477,15 +447,18 @@ def run_search(
     seed_track_id: Optional[str] = None,
     artists: Optional[list] = None,
     corpus: str = "all",
+    wait: bool = False,
 ) -> dict[str, Any]:
     """The search itself, callable in-process. The assistant's tool surface runs
     the SAME engine query the Discovery screen does instead of private SQL of its
     own — two search implementations is how one of them goes stale (the API-
     provider tools spent months calling /search/* endpoints that no longer
-    existed)."""
-    from discovery_engine import build
-    from sql_queries import WORD_ARM_MIN
+    existed).
 
+    `wait`: the models the query needs are loaded before it answers, never
+    answered `warming` — the assistant's tools, which have no page to run
+    the search again when the model is in (`warming_for` names what a page
+    waits for; `failed`, a load that did not succeed)."""
     instruments = list(instruments or [])
     genres = list(genres or [])
     artists = list(artists or [])
@@ -532,9 +505,43 @@ def run_search(
     unavailable = bool(needed) and not _hw().ml_available
     if unavailable:
         limited = False
-    warming = (bool(needed) and not unavailable
-               and not all(model_cache.is_loaded(k) for k in needed))
-    state = {"warming": warming, "limited": limited, "unavailable": unavailable}
+        needed = set()
+    # The query holds its models from before build() to its last row: none
+    # is given back between the SQL's assembly and its binds
+    # (discovery_engine._clap_servable). A query during an assistant turn
+    # holds them to the turn's end, and a page's search session holds them
+    # across its queries (routers.settings.put_stream_models).
+    models = {model_cache.MODEL_OF[k] for k in needed}
+    with model_cache.held(models, "a search"):
+        if models:
+            from routers.chat import hold_for_turns
+            hold_for_turns(models)
+        failed = wait and not _load_now(needed)
+        cold = [] if failed else sorted(k for k in needed if not model_cache.is_loaded(k))
+        state = {"warming": bool(cold), "warming_for": cold, "failed": failed,
+                 "limited": limited, "unavailable": unavailable}
+        return _answer(target, active, corpus, limit, offset, state)
+
+
+def _load_now(needed: set) -> bool:
+    """The search's models loaded before it answers (`wait`: the assistant's
+    tools, which would otherwise be told to search again later): the load is
+    the query's own wait. False when one did not load — said in the log, and
+    to the caller as `failed`."""
+    import model_cache
+    for key in sorted(needed):
+        try:
+            model_cache.get_model(key, model_cache.LOADERS[key])
+        except Exception:
+            logger.exception("The %s model did not load for a search", key)
+            return False
+    return True
+
+
+def _answer(target: str, active: dict, corpus: str, limit: int, offset: int,
+            state: dict) -> dict:
+    from discovery_engine import build
+    from sql_queries import WORD_ARM_MIN
     if not active:
         return {"status": "ok", "results": [], **state, "next_cursor": None}
 

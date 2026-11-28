@@ -114,7 +114,9 @@ def _search(target: str, **params) -> list[dict]:
 def _search_noted(target: str, **params) -> tuple:
     """(results, the engine's state in words — assistant_queries.search_note)"""
     from routers.discovery import run_search
-    data = run_search(target, **params)
+    # The tool waits for its models to load: it has no page to run the
+    # search again once they are in (run_search's `wait`)
+    data = run_search(target, wait=True, **params)
     return data.get("results", []), aq.search_note(data)
 
 

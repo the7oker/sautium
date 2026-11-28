@@ -227,7 +227,8 @@ class AudioEmbeddingGenerator:
         """Acquire process-wide singleton CLAP processor + model."""
         if self.model is not None:
             return
-        from clap_model import get_clap_model
+        import model_cache
+        get_clap_model = model_cache.model_module("clap_model").get_clap_model
         self.processor, self.model = get_clap_model(self.model_name, self.device)
 
     def text_to_embedding(self, text: str) -> np.ndarray:

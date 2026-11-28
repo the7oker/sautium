@@ -53,11 +53,6 @@ logger = logging.getLogger(__name__)
 
 
 class PreviewEnricher:
-    # Trickle idle: release AST+PaSST after this long without a preview.
-    # Long enough to span between-track gaps and a paused album, short
-    # enough that a lite node doesn't hold ~2GB of tagger weights all day.
-    _IDLE_UNLOAD_SECONDS = 600.0
-
     def __init__(self) -> None:
         # One worker: serialise GPU passes. Previews trickle in per album, so a
         # single lane is plenty; the bulk analysers are kept off by the
@@ -71,17 +66,19 @@ class PreviewEnricher:
         # per-track pipeline runs near listening pace there, so backlog is
         # bounded (1 running + 1 queued) and excess is DROPPED — enrichment
         # is idempotent and a dropped track gets another chance on its next
-        # stream. Idle unloads the instrument pair; CLAP/BGE stay resident
-        # (shared with search).
+        # stream. The queue's drain is the work's end: the models it loaded
+        # are held from a job's submit to the drain (model_cache.Hold), and
+        # while the models are kept the drain unloads the instrument pair on
+        # the profiles that want it back (CLAP/BGE stay, shared with search).
         from hardware_profile import resolve as _hw
         profile = _hw()
         self._trickle = profile.stream_enrich_mode == "trickle"
         self._max_pending = 2 if self._trickle else None
-        # Idle unload follows the profile property, not trickle mode:
+        # The drain's release follows the profile property, not trickle mode:
         # MPS-full is NOT trickle but must still release the tagger —
         # unified memory (see hardware_profile.unload_instruments_after_run).
         self._idle_unload = profile.unload_instruments_after_run
-        self._idle_timer: Optional[threading.Timer] = None
+        self._hold = None           # the models' hold from a submit to the drain
         self._stopped = False
 
     def submit(self, track_id: Optional[str], flac: Optional[bytes],
@@ -119,9 +116,9 @@ class PreviewEnricher:
                     "will retry on next stream", track_id, len(self._inflight))
                 return
             self._inflight.add(track_id)
-            if self._idle_timer is not None:
-                self._idle_timer.cancel()
-                self._idle_timer = None
+            if self._hold is None:
+                import model_cache
+                self._hold = model_cache.Hold(("clap", "tagger"), "a stream's analysis")
             # under the lock: a stop between the check and the pool's shutdown
             # would refuse it there
             self._pool.submit(self._run, track_id, flac, lengths, lossless,
@@ -137,28 +134,29 @@ class PreviewEnricher:
         finally:
             with self._lock:
                 self._inflight.discard(track_id)
-                if self._idle_unload and not self._inflight and not self._stopped:
-                    self._idle_timer = threading.Timer(
-                        self._IDLE_UNLOAD_SECONDS, self._on_idle_timer)
-                    self._idle_timer.daemon = True
-                    self._idle_timer.start()
-
-    def _on_idle_timer(self) -> None:
-        """One-shot idle timeout (event-scheduled after the last completion,
-        cancelled by new work — not a poll)."""
-        with self._lock:
-            if self._idle_timer is not threading.current_thread() or self._inflight:
-                return
-            self._idle_timer = None
-        self._idle_release()
+                drained = not self._inflight
+                hold = None
+                if drained:
+                    # The worker's own references go first: a model the
+                    # drain's hold leaves to be given back must have none
+                    self._embedder = self._analyzer = None
+                    hold, self._hold = self._hold, None
+            if drained:
+                if self._idle_unload and not self._stopped:
+                    self._idle_release()
+                if hold is not None:
+                    hold.end()
 
     def _idle_release(self) -> None:
-        """Drops the analyzer's AST+PaSST reference, then releases the
-        singleton weights — as a pass of the accelerator: the analysis run
-        tags with the same pair, and a release under its batches would leave
-        them without instruments. A busy accelerator puts the release after
-        its passes; a job or a newer timer that came meanwhile takes it over."""
-        if self._analyzer is None or self._analyzer.ensemble is None:   # no tagger loaded
+        """While the models are kept, the queue's drain releases the
+        instrument pair's singleton weights on the profiles that want them
+        back — as a pass of the accelerator: the analysis run tags with the
+        same pair, and a release under its batches would leave them without
+        instruments. A busy accelerator puts the release after its passes; a
+        job that came meanwhile takes it over. Given back when nothing holds
+        it otherwise (model_cache's residency)."""
+        import model_cache
+        if not model_cache.kept() or not model_cache.resident("tagger"):
             return
         from device import call_when_idle, get_device, heavy_pass
         with heavy_pass("the preview's idle release", wait=False) as held:
@@ -166,12 +164,11 @@ class PreviewEnricher:
                 call_when_idle(self._idle_release)
                 return
             with self._lock:
-                if self._inflight or self._idle_timer is not None:
+                if self._inflight:
                     return
-                self._analyzer.ensemble = None
             from instrument_tagger import release_instrument_tagger
             release_instrument_tagger(get_device())
-            logger.info("preview enrich idle — instrument models released")
+            logger.info("preview enrich drained — instrument models released")
 
     def stop(self) -> None:
         """The node stops: no job is taken, the queued ones go with the
@@ -179,9 +176,6 @@ class PreviewEnricher:
         (device.close_heavy_passes) unless its analysis has begun."""
         with self._lock:
             self._stopped = True
-            if self._idle_timer is not None:
-                self._idle_timer.cancel()
-                self._idle_timer = None
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     def _enrich(self, track_id: str, flac: bytes, lengths: tuple,
@@ -369,6 +363,7 @@ class PreviewLyricsEnricher:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preview-lyrics")
         self._inflight: set[str] = set()
         self._lock = threading.Lock()
+        self._hold = None           # the text encoder's hold from a submit to the drain
         self._stopped = False
 
     def submit(self, query) -> None:
@@ -382,6 +377,9 @@ class PreviewLyricsEnricher:
             if self._stopped or tid in self._inflight:
                 return
             self._inflight.add(tid)
+            if self._hold is None:
+                import model_cache
+                self._hold = model_cache.Hold("text", "a stream's lyrics")
             self._pool.submit(self._run, tid, query.title, query.artist,
                               query.album or None, query.duration)
 
@@ -394,6 +392,11 @@ class PreviewLyricsEnricher:
         finally:
             with self._lock:
                 self._inflight.discard(track_id)
+                hold = None
+                if not self._inflight:
+                    hold, self._hold = self._hold, None
+            if hold is not None:
+                hold.end()
 
     def _enrich(self, track_id: str, title: str, artist: str,
                 album: Optional[str], duration: Optional[float]) -> None:
