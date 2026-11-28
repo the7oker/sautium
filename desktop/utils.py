@@ -462,6 +462,8 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
              "--cd", tempfile.gettempdir(),
              "--skip-git-repo-check", "--ignore-user-config",
              "-c", 'model_reasoning_effort="low"',
+             # as every turn the runner spawns (codex_runner._base_flags)
+             "-c", "analytics.enabled=false",
              "--", "Reply with exactly: ok"],
             **kwargs)
     except Exception as e:
