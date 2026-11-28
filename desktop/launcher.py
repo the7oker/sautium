@@ -332,7 +332,7 @@ class LauncherApp(ctk.CTk):
         # Progress / status message
         self._progress_text = ctk.CTkLabel(
             self, text="", text_color="gray",
-            font=ctk.CTkFont(size=11),
+            font=ctk.CTkFont(size=11), wraplength=WINDOW_WIDTH - 80,
         )
         self._progress_text.pack(pady=(5, 0))
         if self._key_words:
@@ -1620,7 +1620,7 @@ class LauncherApp(ctk.CTk):
                 self.p2p_manager = None
             self.service_manager.stop_tracker()
             self.service_manager.stop_backend()
-            failure = None
+            failure = note = None
             try:
                 result = restore_launcher_node(path, config=self.config, replace=True,
                                                progress=progress)
@@ -1631,9 +1631,9 @@ class LauncherApp(ctk.CTk):
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
             else:
                 who = manifest["node"]["username"]
-                note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
-                        + (" — the previous database is kept as sautium__previous"
-                           if result.get("previous") else ""))
+                note = " ".join([f"Restored {who}'s node from {manifest['created_at'][:10]}"
+                                 + (" — the previous database is kept as sautium__previous."
+                                    if result.get("previous") else "."), *result["fit"]["notes"]])
                 logger.info(note)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
             self.service_manager.start_backend(progress_cb=progress)
@@ -1643,6 +1643,10 @@ class LauncherApp(ctk.CTk):
                 # failure stays in view — not "All services running".
                 self.ui_call(lambda: self._set_status("error", "Restore failed"))
                 self.ui_call(lambda: self._progress_text.configure(text=failure))
+            elif note:
+                # and so does what it did not bring (a dump to load again, an
+                # HQPlayer to pick again)
+                self.ui_call(lambda: self._progress_text.configure(text=note))
             self.ui_call(lambda: self._btn_settings.configure(state="normal"))
 
         threading.Thread(target=_run, daemon=True).start()

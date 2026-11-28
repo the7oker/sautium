@@ -122,6 +122,27 @@ def identity_dir() -> Optional[Path]:
     return d if d.is_dir() else None
 
 
+def this_machine(target: Optional[nb.PgTarget] = None) -> Optional[dict]:
+    """This machine as a backup names it (node_backup.machine_facts, kept
+    beside the identity folder) and, given the node's database, the
+    HQPlayer rows that are on it (`hqp_here`: their address reaches this
+    machine, auth_hmac.is_own_address) — which a restore onto another
+    machine takes off their address."""
+    d = identity_dir()
+    facts = nb.machine_facts(d.parent if d is not None else None)
+    if facts is None or target is None:
+        return facts
+    from auth_hmac import is_own_address
+    conn = target.connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, host FROM hqp_endpoints WHERE host IS NOT NULL ORDER BY id")
+            facts["hqp_here"] = [i for i, host in cur.fetchall() if is_own_address(host)]
+    finally:
+        conn.close()
+    return facts
+
+
 def node() -> Optional[dict]:
     """{"username", "pubkey"} of this node's account, or None."""
     from p2p_identity import resolve_identity
@@ -303,10 +324,12 @@ def create(*, out_dir: Optional[Path] = None,
                              f"{_fmt_bytes(need)} needed")
         cancel._hold = hold
         version = build_identity()
+        target = pg_target()
         return nb.create_backup(
-            out, target=pg_target(), seed=seed, username=ident["username"],
+            out, target=target, seed=seed, username=ident["username"],
             identity_dir=identity_dir(),
             app_commit=version["commit"], app_build=version["build"],
+            machine=this_machine(target),
             progress=progress, cancel=cancel.event, wait_ok=wait_ok)
     finally:
         cancel._hold = None
@@ -460,9 +483,11 @@ def _cmd_restore(args) -> int:
         identity: Dict[str, bytes] = {}
         result = nb.restore_database(reader, target, manifest=manifest, replace=args.replace,
                                      progress=printer, file_size=path.stat().st_size,
-                                     identity_sink=identity.__setitem__)
+                                     identity_sink=identity.__setitem__, machine=this_machine())
     print(f"\nrestored {result['database']}; {result['migrations_applied']} newer migration(s) applied"
           + (f"; previous database kept as {result['previous']}" if result["previous"] else ""))
+    for line in result["fit"]["notes"]:
+        print(line)
     d = identity_dir()
     if d is not None:
         out = nb.write_identity(d, identity, backup_key=reader.node["pubkey"],

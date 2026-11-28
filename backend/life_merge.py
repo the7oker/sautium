@@ -66,12 +66,14 @@ LIFE_TABLES = (
 
 # Preferences of the person, never of the machine: no hosts, ports, paths,
 # secrets, tokens, nor anything a node computes about itself (`sync.last_at`,
-# `p2p.load`, the reachability verdict). A key already set here wins.
+# `p2p.load`, the reachability verdict) — a subset of the restore's
+# node_backup.PERSON_SETTINGS (tests/test_restore_fit.py). A key already set
+# here wins.
 SETTINGS_ALLOWLIST = frozenset({
     "discovery.phantom_layer", "radio.streamed",
     "sync.p2p_enabled", "sync.auto_interval_min", "sync.announce_limit", "sync.carry_limit",
     "p2p.gate_mode",
-    "enrichment.background_enabled", "enrichment.reanalyze_imported",
+    "enrichment.background_enabled",
     "lastfm.scrobbling_enabled", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
 })
