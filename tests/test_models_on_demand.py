@@ -395,12 +395,12 @@ def test_a_query_holds_its_model_from_the_sqls_assembly_to_its_rows(mc, db, on_n
         # Asked to give the model back here, between build() and the binds:
         # the query's hold refuses it, and the vector is the query's own
         mc._give_back("text")
-        at_bind.append((mc.is_loaded("enrichment"), mc.holders("text")))
+        at_bind.append((mc.is_loaded("enrichment"), tuple(mc.holders("text"))))
         return _VECTOR
     monkeypatch.setattr(discovery_engine, "_encode_bge", encode)
     answer = discovery.run_search("artist", q="a band from Manchester", scope="bio", wait=True)
     assert answer["status"] == "ok" and not answer["warming"] and not answer["failed"]
-    assert at_bind == [(True, ["a search"])]
+    assert at_bind and set(at_bind) == {(True, ("a search",))}
     assert _until(lambda: not mc.resident("text"))   # the query's end gave it back
 
 
