@@ -408,7 +408,7 @@ class FakeHqp:
     def _serve(self) -> None:
         self._srv = self._server(("127.0.0.1", self.port), self._handler)
         self.port = self._srv.server_address[1]
-        threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self._srv.serve_forever, daemon=True, name="fake-hqp").start()
 
     def _uri_out(self, uri: str) -> str:
         if self.escape_brackets:
@@ -2400,10 +2400,18 @@ def _advancing(traced, fake, monkeypatch, tmp_path, *, build=30.0, delay="100000
     return traced._attempt
 
 
+def _status_reads(fake) -> int:
+    with fake._lock:
+        return sum(1 for c, _ in fake.commands if c == "Status")
+
+
 def _polls(fake, n):
-    """`n` more status reads of the poller, each given now and whole: the
-    node has made of each what it makes of it (playback_clocks.World.reads)."""
-    fake.world.reads(n)
+    """`n` more status reads of the poller — the ones the node makes by
+    itself meanwhile (the meter's sound wakes it) among them — each of the
+    rest given now and whole: the node has made of each what it makes of it
+    (playback_clocks.World.reads)."""
+    start = _status_reads(fake)
+    assert _read_on(fake, lambda: _status_reads(fake) >= start + n, limit=n)
 
 
 def test_hqplayers_own_advance_onto_a_refused_rate_is_judged_at_its_log_line(traced, fake, monkeypatch,
@@ -2851,7 +2859,7 @@ class HqpMeterPort:
         self.port = self._srv.getsockname()[1]
         self.accepts = 0
         self._stopping = threading.Event()
-        threading.Thread(target=self._serve, daemon=True).start()
+        threading.Thread(target=self._serve, daemon=True, name="fake-meter-serve").start()
 
     def _serve(self) -> None:
         while not self._stopping.is_set():
@@ -2860,7 +2868,7 @@ class HqpMeterPort:
             except OSError:
                 return
             self.accepts += 1
-            threading.Thread(target=self._stream, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._stream, args=(conn,), daemon=True, name="fake-meter-stream").start()
 
     def _frame(self):
         if self.quiet:
@@ -5396,8 +5404,10 @@ def test_a_previous_during_hqplayers_own_advance_ends_that_start(traced, fake, m
     assert traced.previous()
     assert traced._attempt is not att and traced._attempt.intent == "previous"
     _polls(fake, 2)
+    heard = _status_reads(fake)
     metered.quiet = False                               # track 1 sounds
-    _polls(fake, 5)
+    assert _wait(lambda: _status_reads(fake) > heard)   # ...and its sound wakes the poller: that read
+    _polls(fake, 4)
     with fake._lock:
         assert fake.track == 1 and fake.position >= 2.0
     assert not traced._start_under_way()
@@ -7012,6 +7022,7 @@ def test_a_tap_while_an_add_is_owed_waits_for_its_answer_and_a_new_queue_is_refu
     with pytest.raises(hl.NotAnswering):
         mgr.replace_queue([_item("E:/Music/B/01.flac", 21)], play=True)
     assert b.select(3, "track-3")
+    fake.world.parked.add("hqp-press")                  # the tap, waiting for the answer
     _polls(fake, 2)
     assert not [c for c, _ in fake.commands[n:] if c in ("Stop", "PlaylistClear", "PlaylistAdd",
                                                           "SelectTrack", "Play")], fake.commands[n:]
@@ -7129,7 +7140,10 @@ def test_a_tap_on_a_stream_whose_refetch_fails_goes_and_meets_its_error(fake, mo
         n = len(fake.commands)
         assert b.select(3, "stream-3")
         assert _wait(lambda: ("SelectTrack", "3") in _starts(fake, n)), _starts(fake, n)
-        assert _wait(lambda: mgr._latest_status.get("state") != "loading"), mgr._latest_status
+        # ...and read playing there: until then a tap of the slot is that start
+        # ("loading" is never said on this road: the wait for it passed at once)
+        assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                     and mgr._latest_status.get("track_index") == 3), mgr._latest_status
         m = len(fake.commands)
         assert b.select(3, "stream-3")                      # again: at once, nothing waits
         assert _wait(lambda: ("SelectTrack", "3") in _starts(fake, m))

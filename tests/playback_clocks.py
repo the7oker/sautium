@@ -187,12 +187,15 @@ class Reactions:
     nothing came of it. `threading.Thread.start` is wrapped for the test
     (install/uninstall), a thread's end beats the pulse.
 
-    Not waited for: a connection's handler in a fake (it lives as long as
-    the connection), a timer (asleep until its time), and the threads that
-    live on by design, named in `LIVES_ON`: the pollers, the log's follower,
-    the meter's reader, the media proxy's fetch worker."""
+    Not waited for: a fake's own threads (named `fake-…`) and its
+    connections' handlers, which live as long as the connection; a timer
+    (asleep until its time); and the product's threads that live on by
+    design, named in `LIVES_ON`: the pollers, the log's follower, the
+    meter's reader, the media proxy's fetch worker, and the wait for an
+    answer HQPlayer owes (it ends when the fake answers)."""
 
-    LIVES_ON = ("hqp-log-follow", "hqp-status-poller", "hqp-meter", "preview-fetch", "process_request_thread")
+    LIVES_ON = ("fake-", "process_request_thread", "hqp-log-follow", "hqp-status-poller", "hqp-meter",
+                "preview-fetch", "hqp-owed")
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -225,17 +228,18 @@ class Reactions:
         with self._lock:
             return self._serial
 
-    def since(self, mark: int) -> list:
+    def since(self, mark: int, but=()) -> list:
         with self._lock:
-            return [t for t, n in self._live.items() if n > mark]
+            return [t for t, n in self._live.items() if n > mark and not any(part in t.name for part in but)]
 
-    def ended(self, mark: int = 0, timeout: float = 10.0) -> None:
+    def ended(self, mark: int = 0, timeout: float = 10.0, *, but=()) -> None:
         """Every thread started since `mark` (0: in this test) has ended —
         or the test fails naming the ones that have not: a read whose
-        reaction never ends is not one to step past."""
-        if not pulse.wait(lambda: not self.since(mark), timeout):
+        reaction never ends is not one to step past. `but`: names the test
+        keeps waiting by design."""
+        if not pulse.wait(lambda: not self.since(mark, but), timeout):
             raise AssertionError("still running after a read: "
-                                 + ", ".join(sorted(t.name for t in self.since(mark))))
+                                 + ", ".join(sorted(t.name for t in self.since(mark, but))))
 
 
 # -- the playback modules' clock, moved by the test --------------------------------------------
@@ -341,11 +345,14 @@ class World:
     def __init__(self, clock: JumpClock, reactions: Reactions):
         self.clock, self.reactions = clock, reactions
         self._wakes: list = []      # (backend, its StepEvent), as made
+        # Names (parts) of threads the test keeps waiting by design — a tap
+        # behind an answer HQPlayer owes: the reads go on beside them
+        self.parked: set = set()
 
     def pollers(self) -> list:
         """The wakes of the backends whose poller runs."""
         return [wake for backend, wake in self._wakes
-                if getattr(backend, "_running", False) and wake.passes > 0]
+                if getattr(backend, "_running", False) and backend._thread is not None and backend._thread.is_alive()]
 
     @contextlib.contextmanager
     def stepping(self):
@@ -367,12 +374,12 @@ class World:
                 # What is under way ends first — a start's thread, a
                 # re-mirror: the clock moved under it would count seconds
                 # of its milliseconds
-                self.reactions.ended()
+                self.reactions.ended(but=self.parked)
                 if seconds:
                     self.clock.jump(seconds)
                 for wake in self.pollers():
                     wake.read()
-                self.reactions.ended()
+                self.reactions.ended(but=self.parked)
 
 
 def wire(monkeypatch) -> World:
