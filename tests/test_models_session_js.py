@@ -36,11 +36,18 @@ def _function(name: str) -> str:
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
+def _line(start: str) -> str:
+    at = SHELL.index(start)
+    return SHELL[at:SHELL.index("\n", at)]
+
+
 def _run(scenario: str) -> list:
     script = "\n".join([
         "'use strict';",
         "const log = [];",
-        "const window = { sseStream: () => ({ abort() {} }) };",
+        "const listeners = {};",
+        "const window = { sseStream: () => ({ abort() {} }),",
+        "                 addEventListener: (n, f) => { listeners[n] = f; } };",
         "function fetch(url, init) { log.push([url, JSON.parse(init.body)]); return Promise.resolve(); }",
         "const DISCOVERY_MODEL_FAILED = 'FAILED';",
         "let _discoveryScreen = null;",
@@ -48,6 +55,7 @@ def _run(scenario: str) -> list:
         "function triggerDiscoverySearch() { reruns += 1; }",
         _object("libraryWake"),
         _function("rerunWarmedDiscovery"),
+        _line("window.addEventListener('sautium:wake'"),
         "const heard = (type, data) => libraryWake._heard({ type, data: JSON.stringify(data) });",
         scenario,
     ])
@@ -121,3 +129,18 @@ def test_a_search_typed_since_is_not_run_again():
         console.log(JSON.stringify([reruns, _discoveryScreen._warmingFor]));
     """)
     assert out == [0, None]
+
+
+def test_a_page_back_from_a_trip_says_its_session_to_the_new_connection_alone():
+    """auth.js re-opens every stream on `sautium:wake`: the old connection is
+    being dropped, and a word said to it would hold models for nobody."""
+    said = _run("""
+        heard('stream', { id: 'a'.repeat(16) });
+        libraryWake.sayModels({ scope: 'lyrics', non_ascii: false });
+        listeners['sautium:wake']();                                     // back from a trip
+        libraryWake.sayModels({ scope: 'bio', non_ascii: false });       // the page's own handler after it
+        const before = log.length;
+        heard('stream', { id: 'b'.repeat(16) });                         // the new connection
+        console.log(JSON.stringify([before, log.map(([u, b]) => [b.stream[0], b.scope])]));
+    """)
+    assert said == [1, [["a", "lyrics"], ["b", "bio"]]]

@@ -175,6 +175,35 @@ def test_the_choice_applies_at_once(mc):
     assert _until(lambda: not mc.resident("text"))
 
 
+def test_a_kicked_load_is_loading_at_once(mc, monkeypatch):
+    """A page that reads the state right after its word sees its model
+    loading, never "neither" — which it takes for a load that failed."""
+    go = threading.Event()
+    monkeypatch.setitem(mc.LOADERS, "clap", lambda: (go.wait(5), Big())[1])
+    with mc.held("clap", "a page's search session"):
+        mc.kick_load("clap")
+        assert mc.state() == {"loaded": [], "loading": ["clap"]}
+        go.set()
+        assert _until(lambda: mc.is_loaded("clap"))
+    assert _until(lambda: not mc.resident("clap"))
+
+
+def test_a_module_another_thread_is_importing_is_waited_for(mc, tmp_path, monkeypatch):
+    """model_module hands out a model module only once its body has run."""
+    import builtins
+    monkeypatch.setattr(builtins, "SLOW_MODULE_STARTED", threading.Event(), raising=False)
+    (tmp_path / "slow_model_module.py").write_text(
+        "import builtins, time\nbuiltins.SLOW_MODULE_STARTED.set()\ntime.sleep(0.5)\n"
+        "_cache = {}\ndef get(): return 'ready'\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    first = threading.Thread(target=lambda: mc.model_module("slow_model_module"))
+    first.start()
+    assert builtins.SLOW_MODULE_STARTED.wait(5)     # its body runs, its names not made yet
+    assert mc.model_module("slow_model_module").get() == "ready"     # not a half-made module
+    first.join(5)
+    monkeypatch.delitem(sys.modules, "slow_model_module")
+
+
 def test_a_model_loaded_with_nothing_holding_it_is_given_back_once_loaded(mc):
     """A search's kicked load that outlived its query: nothing waits for it."""
     _load(mc, "translate")
@@ -246,10 +275,13 @@ def test_each_modules_load_trims_the_heap_and_owes_an_unheld_model(mc, monkeypat
     monkeypatch.setattr(mc, "from_hub", lambda load, name, **kw: Loaded())
     monkeypatch.setattr(clap_model, "_cache", {})
     monkeypatch.setattr(text_embedder, "_cache", {})
-    clap_model.get_clap_model("laion/clap-htsat-unfused", "cpu")
-    text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
-    assert len(trims) >= 2
+    with mc.held(("clap", "text"), "a pass"):
+        clap_model.get_clap_model("laion/clap-htsat-unfused", "cpu")
+        text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
+        assert trims == [0, 0]                      # each load trimmed, nothing given back yet
     assert _until(lambda: not mc.resident("clap") and not mc.resident("text"))
+    clap_model.get_clap_model("laion/clap-htsat-unfused", "cpu")    # held by nothing: owed back
+    assert _until(lambda: not mc.resident("clap"))
 
 
 def test_the_pass_budget_counts_a_given_back_model_again(mc):
@@ -348,6 +380,8 @@ def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch
     go.set()
     assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
     assert enricher._embedder is None
+    # the give-back's own word, once it has looked for survivors
+    assert _until(lambda: "CLAP given back" in caplog.text or "still referenced" in caplog.text)
     assert "still referenced" not in caplog.text    # the worker's reference went before the hold
     enricher.stop()
 
@@ -457,6 +491,13 @@ def test_a_load_that_fails_is_said_not_waited_for_again(mc, db, on_node, monkeyp
     assert answer["failed"] and not answer["warming"]
     assert "could not be loaded" in aq.search_note(answer)
     assert "did not load for a search" in caplog.text
+
+
+def test_every_sonic_pass_route_holds_its_model():
+    """The old synchronous routes of main.py hold what they load, as the run does."""
+    source = (BACKEND / "main.py").read_text(encoding="utf-8")
+    route = source[source.index('@app.post("/embeddings/generate")'):source.index('@app.post("/embeddings/generate")') + 1200]
+    assert 'model_cache.held("clap", "POST /embeddings/generate")' in route
 
 
 def test_the_assistants_tools_wait_for_their_load():

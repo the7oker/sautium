@@ -237,6 +237,7 @@ def kick_load(key: str) -> None:
     foreground `get_model` call already in flight is not duplicated.
     What nothing holds once it has loaded is given back ("when needed").
     """
+    factory = LOADERS[key]
     with _lock:
         if key in _cache or key in _load_events:
             return
@@ -247,14 +248,19 @@ def kick_load(key: str) -> None:
 
     def _bg_load():
         try:
-            _load(key, LOADERS[key], evt)
+            _load(key, factory, evt)
             logger.info(f"Background model load complete: '{key}'")
         except Exception as e:
             logger.error(f"Background model load failed for '{key}': {e}")
 
-    threading.Thread(
-        target=_bg_load, daemon=True, name=f"model-load-{key}",
-    ).start()
+    try:
+        threading.Thread(target=_bg_load, daemon=True, name=f"model-load-{key}").start()
+    except BaseException:
+        # No thread, no load: the registration goes, and its waiters with it
+        with _lock:
+            _load_events.pop(key, None)
+        evt.set()
+        raise
 
 
 def get_model(key: str, factory):
