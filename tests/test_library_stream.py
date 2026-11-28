@@ -419,6 +419,7 @@ def test_a_pages_ai_search_holds_its_models_from_its_word_to_its_next(trail, mod
         settings_router._models_changed()
         assert await page.named("models") == {"loaded": [], "loading": []}
         await other.nothing_more()
+        assert await page.next() == WAKE                    # nothing_more's wake reaches every page
         # a non-English query: the translator joins the session
         await say("sound", 2, non_ascii=True)
         assert models.kicked[-1] == "translate" and models.holders("translate") == ["a sound search on a page"]

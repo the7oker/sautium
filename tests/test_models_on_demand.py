@@ -93,6 +93,9 @@ def _load(mc, key, device="cpu"):
 
 @pytest.mark.skipif(not Path("/proc/self/smaps_rollup").exists(), reason="Linux's smaps_rollup")
 def test_a_holds_end_gives_the_model_back_and_its_memory_with_it(mc):
+    torch = pytest.importorskip("torch")
+    torch.ones(1)                                   # torch's own memory before the count
+    gc.collect()
     before = _anonymous_mib()
     with mc.held("clap", "a search"):
         alive = weakref.ref(_load(mc, "clap"))
@@ -316,8 +319,8 @@ def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch
     assert started.wait(5)
     assert mc.holders("clap") == ["a stream's analysis"]
     go.set()
-    assert _until(lambda: not mc.resident("clap"))
-    assert enricher._embedder is None and enricher._hold is None
+    assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
+    assert enricher._embedder is None
     enricher.stop()
 
 
@@ -340,8 +343,7 @@ def test_a_streams_lyrics_hold_the_encoder_to_their_queues_drain(mc, monkeypatch
                                           album=None, duration=200.0))
     assert mc.holders("text") == ["a stream's lyrics"]
     go.set()
-    assert _until(lambda: not mc.resident("text"))
-    assert enricher._hold is None
+    assert _until(lambda: enricher._hold is None and not mc.resident("text"))
     enricher.stop()
 
 
@@ -361,8 +363,15 @@ def db(scratch_dsn, monkeypatch):
         monkeypatch.setattr(settings, key, value)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
+    # run_search's own sessions on the module's database, as the search
+    # gates' tests have them
+    database = pytest.importorskip("database")
+    from sqlalchemy.orm import sessionmaker
+    engine = database.make_engine(scratch_dsn)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
     yield
     pool.closeall()
+    engine.dispose()
 
 
 @pytest.fixture
