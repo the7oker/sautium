@@ -3664,8 +3664,9 @@ def test_a_restart_the_put_back_met_puts_the_run_back_whole(run, monkeypatch):
     assert _wait(lambda: run.point() >= 2, 20)
     bench.cancel()
     assert _wait(lambda: not bench.running(), 30)
-    assert _wait(lambda: (run.mgr.active is not None and run.mgr.active.poke(), run.q(
-        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)])[1], 30)
+    _output_back(run)
+    assert _poked(lambda: run.mgr.active, lambda: run.q(
+        "SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs") == [(True,)], 30)
     assert fake.settings() == before
 
 

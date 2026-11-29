@@ -221,12 +221,16 @@ def test_what_is_set_for_later_comes_at_its_time_by_the_clock_however_the_time_p
     still to come that much nearer by the wall — a test may jump part of
     the way and wait out the rest."""
     clock, came = playback_clocks.JumpClock(), []
+    set_at = clock.monotonic()
     clock.later(5.0, lambda: came.append(clock.monotonic()))
     clock.later(600.0, lambda: came.append("far"))
-    set_at = clock.monotonic()
     clock.jump(4.8)
     assert came == []
     assert playback_clocks.pulse.wait(lambda: came, 5.0)        # 0.2 s on, not 5
     assert 5.0 <= came[0] - set_at < 5.0 + 4.0
+    clock.jump(600.0)
+    assert came[1:] == ["far"]
+    clock.later(600.0, lambda: came.append("never"))
+    clock.close()
     clock.jump(600.0)
     assert came[1:] == ["far"]

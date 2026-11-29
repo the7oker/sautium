@@ -15,6 +15,7 @@ test waits for, a read the test gives, or a clock the test moves.
 import contextlib
 import selectors
 import socket
+import sys
 import threading
 import time as _time
 import types
@@ -136,11 +137,11 @@ class StepEvent:
         return self._flag
 
     def wait(self, timeout=None) -> bool:
-        pulse.beat()        # a pass ended
         with self._cv:
             self.idle = True
             self.passes += 1
             self._cv.notify_all()
+            pulse.beat()        # a pass ended: told once `idle` says so (the pulse's lock is a leaf)
             deadline = None if timeout is None else _real_monotonic() + timeout
             while not self._flag:
                 if self._held or deadline is None:
@@ -227,9 +228,12 @@ class Reactions:
                             reactions._live.pop(thread, None)
                         pulse.beat()
                 thread.run = ran
-                target = getattr(thread, "_target", None)
+                # Whose it is by where it is started, not by what it runs: a
+                # test may start a product call, the product a callable a
+                # test put in its place
+                by = sys._getframe(1).f_globals.get("__name__", "")
                 with reactions._lock:
-                    reactions._live[thread] = getattr(target, "__module__", "").startswith("test_")
+                    reactions._live[thread] = by.startswith("test_")
             return start(thread)
         monkeypatch.setattr(threading.Thread, "start", started)
 
@@ -242,8 +246,8 @@ class Reactions:
         naming the ones that have not: a read whose reaction never ends is
         not one to step past. `but`: names the test keeps waiting by design.
 
-        A thread the test itself started is never waited for: it fails the
-        read at once. Waited for, a thread that holds something for a time
+        A thread started from a test module is never waited for: it fails
+        the read at once. Waited for, a thread that holds something for a time
         of its own (a mutation kept open for 8 s) had every read given only
         after it let go — the test then read nothing of what it was about.
         The test parks it (World.parked) or joins it first."""
@@ -251,7 +255,7 @@ class Reactions:
             own = sorted(t.name for t, made_here in self._live.items()
                          if made_here and not any(part in t.name for part in but))
         if own:
-            raise AssertionError("a thread of the test's own runs beside the reads — park it "
+            raise AssertionError("a thread the test started runs beside the reads — park it "
                                  "(world.parked) or join it first: " + ", ".join(own))
         if not pulse.wait(lambda: not self.live(but), timeout):
             raise AssertionError("still running after a read: " + ", ".join(sorted(t.name for t in self.live(but))))
@@ -298,7 +302,7 @@ class JumpClock:
             for entry in self._due:
                 if entry not in due:
                     entry[2].cancel()
-                    entry[2] = self._timer(entry, entry[0] - now)
+                    self._arm(entry, entry[0] - now)
         for entry in due:
             self._run(entry)
         for wake in list(self.woken):
@@ -314,17 +318,24 @@ class JumpClock:
         set this way."""
         entry = [self.monotonic() + seconds, fn, None]
         with self._lock:
-            entry[2] = self._timer(entry, seconds)
+            self._arm(entry, seconds)
             self._due.append(entry)
         return lambda: self._take(entry)
 
-    def _timer(self, entry, seconds: float) -> threading.Timer:
+    def _arm(self, entry, seconds: float) -> None:
         """Called under the lock. A timer a jump replaced runs nothing: only
-        the entry's own does."""
-        timer = threading.Timer(seconds, lambda: entry[2] is timer and self._run(entry))
+        the entry's own does — its own before it starts."""
+        timer = entry[2] = threading.Timer(seconds, lambda: entry[2] is timer and self._run(entry))
         timer.daemon = True
         timer.start()
-        return timer
+
+    def close(self) -> None:
+        """The test is over: what was set for later never comes (Roon's
+        Stop on a socket the next test's fake no longer holds)."""
+        with self._lock:
+            due, self._due = self._due, []
+        for entry in due:
+            entry[2].cancel()
 
     def _take(self, entry) -> bool:
         with self._lock:
@@ -345,10 +356,12 @@ class JumpClock:
             monkeypatch.setattr(module, "time", self)
 
 
-# The modules whose `time` a test's clock stands in for. `manager` is not
-# among them: it reads no clock (its two waits are timers).
-CLOCKED = ("hqplayer_client", "playback.base", "playback.dlna_backend", "playback.hqp_backend",
-           "playback.hqp_diagnostics", "playback.hqp_link", "playback.hqp_meter", "playback.hqp_ab")
+# The modules whose `time` a test's jump clock stands in for (wire).
+# `manager` is not among them: it reads no clock (its two waits are timers).
+JUMPED = ("hqplayer_client", "playback.base", "playback.dlna_backend", "playback.hqp_backend",
+          "playback.hqp_diagnostics", "playback.hqp_link", "playback.hqp_meter")
+# ...and with the one the A/B test's virtual clock stands in for (virtual)
+CLOCKED = JUMPED + ("playback.hqp_ab",)
 
 
 def clock_escapes(source: str) -> list:
@@ -361,6 +374,8 @@ def clock_escapes(source: str) -> list:
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     found = [f"line {node.lineno}: from time import {alias.name}" for node in ast.walk(tree)
              if isinstance(node, ast.ImportFrom) and node.module == "time" for alias in node.names]
+    found += [f"line {node.lineno}: import time as {alias.asname}" for node in ast.walk(tree)
+              if isinstance(node, ast.Import) for alias in node.names if alias.name == "time" and alias.asname]
     found += [f"line {node.lineno}: time.{node.attr} taken, not called" for node in ast.walk(tree)
               if isinstance(node, ast.Attribute) and node.attr in ("time", "monotonic")
               and isinstance(node.value, ast.Name) and node.value.id == "time" and id(node) not in called]
@@ -420,7 +435,11 @@ class World:
             self.reactions.ended(but=self.parked)
             for wake in self.pollers():
                 wake.rest()
-            if not self.reactions.live(self.parked) and all(wake.at_rest() for wake in self.pollers()):
+            # Both at once: no thread running, and no pass made since the
+            # pollers were counted (a pass poked in between may have started one)
+            passes = [(wake, wake.passes) for wake in self.pollers()]
+            if not self.reactions.live(self.parked) and all(
+                    wake.at_rest() and wake.passes == n for wake, n in passes):
                 return
 
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
@@ -443,12 +462,11 @@ def wire(monkeypatch) -> World:
     HqpBackend made in the test wakes its poller through a StepEvent, the
     manager's status pushes and the threads' ends beat the pulse, and the
     playback modules read the test's clock (the real one until it jumps)."""
-    import hqplayer_client
-    from playback import base, dlna_backend, hqp_backend, hqp_diagnostics, hqp_link, hqp_meter, manager
+    import importlib
+    from playback import hqp_backend, manager
 
     world = World(JumpClock(), Reactions())
-    world.clock.install(monkeypatch, base, dlna_backend, hqp_backend, hqp_diagnostics, hqp_link, hqp_meter,
-                        hqplayer_client)
+    world.clock.install(monkeypatch, *(importlib.import_module(name) for name in JUMPED))
     world.reactions.install(monkeypatch)
 
     made = hqp_backend.HqpBackend.__init__

@@ -801,6 +801,7 @@ def fake(monkeypatch):
     yield f
     _fresh_links()
     f.close()
+    f.world.clock.close()
     _fresh_trace()
     # What the meter showed is stamped by this test's clock, which a jump
     # put ahead of the real one: a start window of a later test would read it
@@ -920,10 +921,12 @@ def _poked(backend, pred, timeout=10.0) -> bool:
         left = deadline - time.monotonic()
         if left <= 0:
             return False
-        wake = (backend() if callable(backend) else backend)._wake
-        if wake.at_rest():
-            wake.set()
-        playback_clocks.pulse.wait(lambda: pred() or wake.at_rest(), left)
+        now = (lambda: backend()) if callable(backend) else (lambda: backend)
+        asked = now()
+        if asked._wake.at_rest():
+            asked._wake.set()
+        # ...or the output changed hands meanwhile: the next read is another poller's
+        playback_clocks.pulse.wait(lambda: pred() or asked._wake.at_rest() or now() is not asked, left)
         if not pred():
             playback_clocks.pulse.wait(pred, playback_clocks.Pulse.UNTOLD_S)
     return True
@@ -12000,9 +12003,10 @@ def test_a_play_route_takes_the_queue_lock_only_to_attach(fake, output, monkeypa
     _pressing_slowly(mgr, b, fake, add=0.0)
     answered = threading.Event()
     with mgr._mutate_lock:                           # a queue edit still committing
-        threading.Thread(target=lambda: (player_router.play(), answered.set()),
-                         daemon=True).start()
+        pressing = threading.Thread(target=lambda: (player_router.play(), answered.set()), daemon=True)
+        pressing.start()
         assert answered.wait(2)
+    pressing.join(5)
     _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
