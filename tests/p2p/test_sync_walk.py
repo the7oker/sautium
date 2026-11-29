@@ -451,3 +451,23 @@ def test_the_gap_set_waits_while_hqplayer_plays_here():
     finally:
         load_meter.listening.set(False)
     assert stopped and read and read[0] >= stopped[0]
+
+
+def test_a_wait_for_the_music_before_the_gap_set_moves_the_runs_deadline():
+    import threading
+    from desktop.p2p import load_meter
+    walk = _walk()
+
+    async def db(fn, *args):
+        return {"incomplete_artist_uuids": [], "gaps_at": T0}.get(fn.__name__, [])
+
+    walk.db = db
+    walk._run_deadline = time.monotonic() + 0.1         # less than the listen
+    before = walk._run_deadline
+    load_meter.listening.set(True)
+    threading.Timer(0.3, lambda: load_meter.listening.set(False)).start()
+    try:
+        asyncio.run(sync_walk._Plan(walk, lambda m: None).full())
+    finally:
+        load_meter.listening.set(False)
+    assert walk._run_deadline >= before + 0.25

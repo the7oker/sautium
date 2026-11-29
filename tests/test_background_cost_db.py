@@ -457,3 +457,18 @@ def test_the_japanese_reader_is_not_built_for_artists_all_read(node, monkeypatch
 
     monkeypatch.setattr(transliterate, "alt_forms_rev", built)
     assert backfill_aliases() == 0
+
+
+def test_a_process_without_the_japanese_reader_does_not_read_its_rule_0_rows_again(node, monkeypatch):
+    import transliterate
+    from backfill_name_latin import backfill_aliases
+    conn, _fake = node
+    read = []
+    monkeypatch.setattr(transliterate, "_cutlet_unavailable", True)
+    monkeypatch.setattr(transliterate, "latin_alt_forms", lambda s: read.append(s) or [])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO artists (id, name, alias_read_rev) VALUES (%s, '王菲', 0), (%s, '邓丽君', NULL)",
+                    (str(uuid.uuid4()), str(uuid.uuid4())))
+    backfill_aliases()
+    backfill_aliases()
+    assert read == ["邓丽君"]

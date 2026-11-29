@@ -1097,6 +1097,8 @@ class SyncWalk:
             core_tracks, bulk_tracks = await self.db(gaps_since, note.since)
         else:
             core_tracks, bulk_tracks = await plan.full()
+            if load_meter.listening.closed:
+                return {"error": "stopping"}          # let go by the process's stop
             asked_since, note = plan.at, None
 
         sync_client = None
