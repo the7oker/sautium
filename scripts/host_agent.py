@@ -572,9 +572,13 @@ def _close_sessions(name: str) -> str:
 
 def _database_up(root: Path) -> bool:
     """The database's container up and healthy: after a power cut the agent
-    may start before Docker has, or while PostgreSQL recovers."""
-    return compose("up", "-d", "--wait", "--wait-timeout", "600", "postgres", root=root, timeout=700,
-                   check=False).returncode == 0
+    may start before Docker has, or while PostgreSQL recovers. Started
+    where it does not run, waited for where it does, and never made again
+    (--no-recreate): where a line of .env moved, a plain `up` would replace
+    the container under the running node — the update's own step, taken
+    once the node is stopped (_healthy)."""
+    return compose("up", "-d", "--no-recreate", "--wait", "--wait-timeout", "600", "postgres", root=root,
+                   timeout=700, check=False).returncode == 0
 
 
 def _database_running(root: Path) -> bool:
@@ -584,21 +588,19 @@ def _database_running(root: Path) -> bool:
     return bool(compose("ps", "--status", "running", "-q", "postgres", root=root).stdout.strip())
 
 
-def _database_ready(root: Path, env: Dict[str, str], running: bool) -> None:
+def _database_ready(root: Path, env: Dict[str, str]) -> None:
     """What an update needs of the database, asked before anything dear — the
-    survey's fetch, the build: its container up, and room for the copy. A
-    stopped node's update once built for 24 minutes to learn that PostgreSQL
-    was not running (MASTER-PI E0, F17). A database that does not run is
-    started here: the update copies it, and its end starts the node whole.
-    One that runs is left as it is — `up` would make its container again
-    under the running node where a line of .env had moved, which is the
-    update's own step once the node is stopped. Nothing is dropped here:
-    this is asked at every request, the ones that then do nothing too."""
-    if not running and not _database_up(root):
+    survey's fetch, the build: its container up and answering, and room for
+    the copy. A stopped node's update once built for 24 minutes to learn
+    that PostgreSQL was not running (MASTER-PI E0, F17). A database that
+    does not run is started here: the update copies it, and its end starts
+    the node whole. Nothing is dropped and no container made again: this is
+    asked at every request, the ones that then do nothing too."""
+    if not _database_up(root):
         raise Refusal("refused", "the database's container did not come up (docker compose up -d postgres "
                                  "says why): an update copies the database first, so nothing was built "
                                  "and nothing moved")
-    _room_for_copy(root, env, left=True)
+    _room_for_copy(root, env)
 
 
 def _copies(env: Dict[str, str]) -> List[str]:
@@ -609,29 +611,26 @@ def _copies(env: Dict[str, str]) -> List[str]:
 
 def _clear_copies(root: Path, env: Dict[str, str]) -> None:
     """What earlier updates left beside the database, dropped before a new
-    one's copy — once its image is built, never by a request that moves
-    nothing: the database a failed release left is kept until then, so
-    nothing it wrote is lost unasked."""
+    one's copy — once its image is built and the room is there, never by a
+    request that moves nothing: the database a failed release left is kept
+    until then, so nothing it wrote is lost unasked."""
     _psql(root, env, *[f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)' for name in _copies(env)])
 
 
-def _room_for_copy(root: Path, env: Dict[str, str], left: bool = False) -> None:
+def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
     """The copy needs the database's size again on the volume, with room to
     spare: a full disk would stop PostgreSQL, the node's and the way back's.
-    Asked before the build, where a refusal costs none — `left`: what
-    earlier updates left beside the database counts as room, since this
-    update drops it before its copy — and again after the build and that
-    drop: the image lands on the same disk."""
+    What earlier updates left beside the database counts as room: the update
+    drops it before its copy. Asked before the build, where a refusal costs
+    none, and again after it: the image lands on the same disk."""
     name = _database(env)
-    size = int(_psql(root, env, f"SELECT pg_database_size('{name}')"))
+    left = ", ".join(f"'{copy}'" for copy in _copies(env))
+    size, kept = _psql(root, env, f"SELECT pg_database_size('{name}'), (SELECT coalesce(sum(pg_database_size("
+                                  f"datname)), 0)::bigint FROM pg_database WHERE datname IN ({left}))").split("|")
     free = int(_run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
-                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1])
-    if left:
-        names = ", ".join(f"'{copy}'" for copy in _copies(env))
-        free += int(_psql(root, env, "SELECT coalesce(sum(pg_database_size(datname)), 0)::bigint "
-                                     f"FROM pg_database WHERE datname IN ({names})"))
-    if free < size * 1.2 + (1 << 30):
-        raise Refusal("refused", f"the database ({size >> 20} MB) has no room for its copy beside it "
+                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1]) + int(kept)
+    if free < int(size) * 1.2 + (1 << 30):
+        raise Refusal("refused", f"the database ({int(size) >> 20} MB) has no room for its copy beside it "
                                  f"({free >> 20} MB free): nothing moved")
 
 
@@ -916,7 +915,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     was_up = _database_running(root)
     moving = None
     try:
-        _database_ready(root, env, was_up)
+        _database_ready(root, env)
         found = survey(root)
         state["check_at"] = now
         if not found["offered"]:
@@ -960,8 +959,8 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             archive.wait()
         if archive.returncode != 0:
             return "failed", f"git archive of {name} failed: nothing moved", name, None
-        _clear_copies(root, env)
         _room_for_copy(root, env)
+        _clear_copies(root, env)
         # Kept before the node stops: a run that dies past this point (power,
         # a kill) is finished or undone by the next start of the agent
         moving = state["moving"] = {"from": head(root), "image": image_of(root), "to": commit, "name": name,
