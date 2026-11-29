@@ -577,6 +577,26 @@ def _database_up(root: Path) -> bool:
                    check=False).returncode == 0
 
 
+def _database_running(root: Path) -> bool:
+    found = compose("ps", "--status", "running", "-q", "postgres", root=root, check=False)
+    return found.returncode == 0 and bool(found.stdout.strip())
+
+
+def _database_ready(root: Path, env: Dict[str, str]) -> None:
+    """What an update needs of the database, asked before anything dear — the
+    survey's fetch, the build: its container up (started here where the node
+    was stopped: the update copies the database, and its end starts the node
+    whole), what earlier updates left beside it dropped, and room for the
+    copy. A stopped node's update once built for 24 minutes to learn that
+    PostgreSQL was not running (MASTER-PI E0, F17)."""
+    if not _database_up(root):
+        raise Refusal("refused", "the database's container did not come up (docker compose up -d postgres "
+                                 "says why): an update copies the database first, so nothing was built "
+                                 "and nothing moved")
+    _clear_copies(root, env)
+    _room_for_copy(root, env)
+
+
 def _clear_copies(root: Path, env: Dict[str, str]) -> None:
     """What earlier updates left beside the database, dropped before a new
     one: the copy a cut run made, the database a failed release left (kept
@@ -589,7 +609,8 @@ def _clear_copies(root: Path, env: Dict[str, str]) -> None:
 def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
     """The copy needs the database's size again on the volume, with room to
     spare: a full disk would stop PostgreSQL, the node's and the way back's.
-    Asked after the build, whose image lands on the same disk."""
+    Asked before the build, where a refusal costs none, and again after it:
+    the image lands on the same disk."""
     name = _database(env)
     size = int(_psql(root, env, f"SELECT pg_database_size('{name}')"))
     free = _run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
@@ -852,7 +873,10 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     """C4's update, unattended once the person asked: verify, build from a
     tree git made of the verified commit, stop, copy the database, move,
     start; the way back when the new node or its agent does not come up, and
-    whatever stops the update after the node stopped. A release that did not
+    whatever stops the update after the node stopped. What needs no build is
+    asked before it (_database_ready): a refusal there costs no fetch and no
+    build, is not the day's try, and leaves the database of a node that was
+    stopped as it was found. A release that did not
     start or build here is not tried again for a day, nor is an update that
     found nothing to do. The outgoing container's log is kept before the
     container goes, and PostgreSQL's lines of .env follow the machine's
@@ -873,57 +897,64 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     refusal = tier.image_build_refusal(tier.machine_memory_kib())
     if refusal:
         return "refused", f"{refusal}: an update builds it here, so this machine takes none", None, None
-    found = survey(root)
-    state["check_at"] = now
-    if not found["offered"]:
-        outcome, detail, release = _judged(found)
-        state["update_noop_at"] = now
-        return ("current" if outcome == "current" else "refused"), detail, release, None
-    name, commit = found["offered"]["name"], found["offered"]["commit"]
-    tried = state.get("update_failed") or {}
-    if tried.get("commit") == commit and now - tried["at"] < UPDATE_NOOP_FLOOR:
-        return "floor", f"Sautium {name[1:]} did not start here less than a day ago", name, None
-    if git("status", "--porcelain", "--untracked-files=no", root=root):
-        state["update_held_at"] = now
-        return "refused", "the checkout has local changes: an update never moves a tree someone edits", name, None
-    left = leftovers(root)
-    if left:
-        state["update_held_at"] = now
-        return "refused", ("files git does not know of lie among the code, and would run in every release: "
-                           + ", ".join(left[:5]) + (" …" if len(left) > 5 else "")), name, None
     env = read_env(root / ".env")
+    was_up = _database_running(root)
+    moving = None
     try:
-        carried = build_args(env)
-    except ValueError as e:
-        state["update_held_at"] = now
-        return "refused", f"{e}: an update builds what .env says the image carries", name, None
-    postgres = pg_plan()
-    tag = f"sautium-backend:{name}-{commit[:12]}"
-    log(f"building {tag} from {name} ({commit})")
-    # A build is the heaviest thing a forged request asks for: once a day,
-    # whatever ends it
-    state["update_failed"] = {"commit": commit, "at": now}
-    save_state(state, root)
-    archive = subprocess.Popen(["git", "archive", "--format=tar", f"{commit}:backend"], cwd=str(root),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    try:
-        _run(["docker", "build", "-f", DOCKERFILE, *carried, "-t", tag, "-"], cwd=root,
-             stdin=archive.stdout, timeout=3 * 3600)
-    except Exception as e:
-        raise Refusal("failed", f"the image of {name} did not build "
-                                f"({getattr(e, 'detail', None) or type(e).__name__}): nothing moved", name) from e
+        _database_ready(root, env)
+        found = survey(root)
+        state["check_at"] = now
+        if not found["offered"]:
+            outcome, detail, release = _judged(found)
+            state["update_noop_at"] = now
+            return ("current" if outcome == "current" else "refused"), detail, release, None
+        name, commit = found["offered"]["name"], found["offered"]["commit"]
+        tried = state.get("update_failed") or {}
+        if tried.get("commit") == commit and now - tried["at"] < UPDATE_NOOP_FLOOR:
+            return "floor", f"Sautium {name[1:]} did not start here less than a day ago", name, None
+        if git("status", "--porcelain", "--untracked-files=no", root=root):
+            state["update_held_at"] = now
+            return "refused", "the checkout has local changes: an update never moves a tree someone edits", name, None
+        left = leftovers(root)
+        if left:
+            state["update_held_at"] = now
+            return "refused", ("files git does not know of lie among the code, and would run in every release: "
+                               + ", ".join(left[:5]) + (" …" if len(left) > 5 else "")), name, None
+        try:
+            carried = build_args(env)
+        except ValueError as e:
+            state["update_held_at"] = now
+            return "refused", f"{e}: an update builds what .env says the image carries", name, None
+        postgres = pg_plan()
+        tag = f"sautium-backend:{name}-{commit[:12]}"
+        log(f"building {tag} from {name} ({commit})")
+        # A build is the heaviest thing a forged request asks for: once a day,
+        # whatever ends it
+        state["update_failed"] = {"commit": commit, "at": now}
+        save_state(state, root)
+        archive = subprocess.Popen(["git", "archive", "--format=tar", f"{commit}:backend"], cwd=str(root),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            _run(["docker", "build", "-f", DOCKERFILE, *carried, "-t", tag, "-"], cwd=root,
+                 stdin=archive.stdout, timeout=3 * 3600)
+        except Exception as e:
+            raise Refusal("failed", f"the image of {name} did not build "
+                                    f"({getattr(e, 'detail', None) or type(e).__name__}): nothing moved", name) from e
+        finally:
+            archive.stdout.close()
+            archive.wait()
+        if archive.returncode != 0:
+            return "failed", f"git archive of {name} failed: nothing moved", name, None
+        _room_for_copy(root, env)
+        # Kept before the node stops: a run that dies past this point (power,
+        # a kill) is finished or undone by the next start of the agent
+        moving = state["moving"] = {"from": head(root), "image": image_of(root), "to": commit, "name": name,
+                                    "tag": tag, "copy": None}
+        save_state(state, root)
     finally:
-        archive.stdout.close()
-        archive.wait()
-    if archive.returncode != 0:
-        return "failed", f"git archive of {name} failed: nothing moved", name, None
-    _clear_copies(root, env)
-    _room_for_copy(root, env)
-    # Kept before the node stops: a run that dies past this point (power,
-    # a kill) is finished or undone by the next start of the agent
-    moving = state["moving"] = {"from": head(root), "image": image_of(root), "to": commit, "name": name,
-                                "tag": tag, "copy": None}
-    save_state(state, root)
+        if moving is None and not was_up:
+            # Nothing moved: a node that was stopped whole stays so
+            compose("stop", "postgres", root=root, check=False)
     healthy, why = False, "did not come up healthy"
     try:
         log("stopping the node, then the copy of its database")

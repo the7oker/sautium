@@ -668,7 +668,11 @@ See:
   a copy of the database beside it, in its own container, and the way back
   — after any failure past the node's stop, and at the next start for an
   update a run did not finish; a release that did not start is not tried
-  again for a day; since 2026-11-22 the outgoing backend container's log is
+  again for a day; since 2026-11-29 what needs no build is asked before the
+  survey and the build — the database up, started by the update where the
+  node was stopped and stopped again where nothing moved, and room for its
+  copy, asked once more after the build: a refusal before the build costs
+  none and is not the day's try; since 2026-11-22 the outgoing backend container's log is
   kept first — its tail, `0600` under `./host/logs/`, the three newest —
   and PostgreSQL's `PG_*` lines of `.env` follow the machine's memory by
   the setup's own table, `machine_tier.pg_settings`: set, or removed where
