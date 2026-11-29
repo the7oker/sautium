@@ -502,6 +502,9 @@ def test_both_images_build_the_same_interpreter_from_pythons_own_source():
     assert '"${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c -' in shared
     assert re.search(r"ARG CPYTHON_VERSION=3\.11\.\d+\nARG CPYTHON_SHA256=[0-9a-f]{64}\n", shared)
     assert "--enable-optimizations --with-lto" in shared and "--prefix=/usr/local" in shared
+    # One LTO link (libpython), not several at once: a statically linked
+    # interpreter's build left a 4 GB board 257 MB of memory
+    assert "--enable-shared" in _code(shared) and "LDFLAGS=-Wl,-rpath,/usr/local/lib" in _code(shared)
     assert "readline" not in _code(shared) and "gdbm" not in _code(shared)
     # No Tk, so no tkinter package that would be found and fail to import
     assert "tk-dev" not in shared and "rm -rf /usr/local/lib/python3.11/tkinter " in shared

@@ -122,6 +122,17 @@ def identity_dir() -> Optional[Path]:
     return d if d.is_dir() else None
 
 
+def this_machine() -> dict:
+    """This machine as a backup names it and a restore compares it
+    (node_backup.machine_facts), kept in the node's own folder: the
+    launcher's local data folder (never the roaming config one, which a
+    domain profile carries to another PC), a Docker node's /app/data."""
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return nb.machine_facts(Path(settings.data_dir))
+    from desktop.config_manager import get_data_dir
+    return nb.machine_facts(get_data_dir())
+
+
 def node() -> Optional[dict]:
     """{"username", "pubkey"} of this node's account, or None."""
     from p2p_identity import resolve_identity
@@ -307,6 +318,7 @@ def create(*, out_dir: Optional[Path] = None,
             out, target=pg_target(), seed=seed, username=ident["username"],
             identity_dir=identity_dir(),
             app_commit=version["commit"], app_build=version["build"],
+            machine=this_machine(),
             progress=progress, cancel=cancel.event, wait_ok=wait_ok)
     finally:
         cancel._hold = None
@@ -460,9 +472,11 @@ def _cmd_restore(args) -> int:
         identity: Dict[str, bytes] = {}
         result = nb.restore_database(reader, target, manifest=manifest, replace=args.replace,
                                      progress=printer, file_size=path.stat().st_size,
-                                     identity_sink=identity.__setitem__)
+                                     identity_sink=identity.__setitem__, machine=this_machine())
     print(f"\nrestored {result['database']}; {result['migrations_applied']} newer migration(s) applied"
           + (f"; previous database kept as {result['previous']}" if result["previous"] else ""))
+    for line in result["fit"]["notes"]:
+        print(line)
     d = identity_dir()
     if d is not None:
         out = nb.write_identity(d, identity, backup_key=reader.node["pubkey"],

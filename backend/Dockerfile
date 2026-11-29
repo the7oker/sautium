@@ -25,7 +25,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Debian's level of optimisation (PGO + LTO): an interpreter as fast as the
 # distributions' (python-build-standalone's ran bytecode 30-45 % slower,
-# measured). No readline and no gdbm headers: the interpreter links no GPL
+# measured). --enable-shared stays, for the build's memory: one LTO link of
+# libpython takes 1.6 GB, while a statically linked interpreter links several
+# binaries that size at once -- on a 4 GB Raspberry Pi 5 the build then left
+# 257 MB available and took 678 MB of swap (1.5 GB left and no swap with the
+# shared library), and ran no faster there. No readline and
+# no gdbm headers: the interpreter links no GPL
 # library. The tests are left out of the install, and so is tkinter with
 # what needs it (no Tk headers, so no _tkinter: a package that cannot import
 # would read as present), as Debian's python3.11 is without python3.11-tk.
