@@ -279,8 +279,11 @@ def _announce_port() -> int:
 
 
 def _peer_port() -> int:
-    """The port the DHT names: P2P_ANNOUNCE_PORT (a router's or a front's
-    number) or the peer port itself."""
+    """The port this node states: P2P_ANNOUNCE_PORT (a router's or a front's
+    number) or the peer port itself. What the DHT names while the router
+    gave no other, and — on the master — what its mailbox signs for every
+    node's hint (worker/verify.js, /master-hint) and the one external port
+    its mapping asks for."""
     return settings.p2p_announce_port or settings.p2p_sync_port
 
 
@@ -316,14 +319,19 @@ def _start_host_network() -> None:
 
     _lan_discovery = LANDiscovery(sync_port=_listen_port(), node_id=ident.get("node_id", ""),
                                   invite_code=ident.get("invite_code", ""), on_new_peer=new_peer)
-    # Only the port that answers peers (rule 4: never 8800, 8830, 8831), and
-    # only while it answers as the peer surface — asked before every map,
-    # a router's reboot's re-map included.
+    # Only the port that answers peers (rule 4: never 8800, 8830, 8831), only
+    # once this node has an identity, and only while the port answers as the
+    # peer surface — asked before every map, a router's reboot's re-map
+    # included. The master asks for the port it declares and no other.
     from desktop.p2p.upnp_service import answers_as_peer_surface, leads_here
     port = _listen_port()
+
+    def own_key() -> Optional[str]:
+        return (resolve_identity(settings) or {}).get("public_key_hex")
+
     _upnp = UPnPService(ports=[port], gate=lambda: answers_as_peer_surface(port),
-                        leads_here=leads_here(
-                            lambda: (resolve_identity(settings) or {}).get("public_key_hex")))
+                        leads_here=leads_here(own_key), identity=own_key,
+                        declared=lambda: _peer_port() if is_master() else None)
 
 
 async def _map_peer_port() -> None:
@@ -369,10 +377,11 @@ async def _peer_surface_follows_identity() -> None:
     - the peer surface presents a certificate bound to the key from the next
       handshake on — until then every pinned dial of this node was refused;
     - then, and only then (its check from inside is pinned to that key and
-      would take the old certificate for a neighbour's), the mapping of its
-      port is asked again whom it leads to: with no key the check learns
-      nothing, so a node not yet born kept a port the router's own forward
-      gives a neighbour.
+      would take the old certificate for a neighbour's), its port is mapped
+      — a node not yet born maps none: with no key the check from inside
+      learns nothing, and it would keep a port the router's own forward
+      gives a neighbour — or, on a key that changed, the mapping held is
+      asked again whom it leads to.
 
     A rotation still asks for a restart (routers/auth.change_identity): the
     admission gate a start built keeps signing with the key it was built on."""
@@ -933,7 +942,7 @@ async def lifespan(app: FastAPI):
             from routers.peer_chat import mailbox_import
             _mailbox = mailbox_client.MasterMailbox(
                 MASTER_PUBKEY_HEX, load_signing_key(settings).sign, mailbox_import,
-                peer_port=settings.p2p_announce_port or settings.p2p_sync_port)
+                peer_port=_peer_port())
             _mailbox_task = asyncio.create_task(_mailbox.run(lambda: not _mailbox_stop.is_set()))
             logger.info("master mailbox: wake socket task started")
             # The support desk (routers/support, routers/peer_diag): parked

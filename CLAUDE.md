@@ -859,7 +859,12 @@ below bind with or without it.
    (P2P sync, which has its own auth), and a host-networked Docker node
    (the Pi, since 2026-11-17) maps the one port peers dial, only once it
    answers as the peer surface (`main._map_peer_port`,
-   `upnp_service.answers_as_peer_surface`). `docker_ports` from
+   `upnp_service.answers_as_peer_surface`) and, since 2026-11-29, only once
+   it has an identity — a node with no key maps none, and its account's
+   event makes the mapping (`UPnPService.recheck`). The master asks the
+   router for the port it declares and never the next one
+   (`main._peer_port`, what its mailbox signs): a port that is not its own
+   there is an `error` line, not another port. `docker_ports` from
    `desktop/config_manager.py` (`DEFAULT_CONFIG["p2p"]`) is for *localhost-only LAN
    discovery probes*, never for UPnP. If you ever combine them,
    you must add app-level auth to the backend first.
