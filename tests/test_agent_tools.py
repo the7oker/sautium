@@ -392,6 +392,38 @@ def test_a_codex_turn_hands_its_servers_the_login_password_off_its_command_line(
     assert (shared / "seen.txt").read_text() == "the-login-password"
 
 
+def _turn_metadata(body: dict) -> dict:
+    """What codex says of the turn in its model request
+    (client_metadata["x-codex-turn-metadata"], a JSON string)."""
+    return json.loads(body["client_metadata"]["x-codex-turn-metadata"])
+
+
+def test_no_codex_spawn_sends_openai_its_analytics(codex, shared, monkeypatch):
+    """codex sends OpenAI analytics events and metrics from every exec unless
+    told not to (B-174): a chat turn, its resume and a one-shot each say
+    `analytics.enabled=false`, and codex took it — each model request says so."""
+    spawned = []
+    spawn = codex_runner._spawn_codex
+    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd: spawned.append(cmd) or spawn(cmd))
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: spawned.append(cmd) or run(cmd, **kw))
+    api = codex([{"text": "ok"}, {"text": "again"}, {"text": "Evening Set"}])
+
+    first = list(codex_runner.call_codex_stream("go"))[-1]
+    resumed = list(codex_runner.call_codex_stream("and", first.agent_session_id, resume=True))[-1]
+    title = codex_runner.call_codex_oneshot("Name it", "You write short titles.")
+
+    assert first.error is None and resumed.error is None and title == "Evening Set"
+    execs = [cmd for cmd in spawned if cmd[1:2] == ["exec"]]
+    assert [cmd[2] for cmd in execs] == ["--json", "resume", "--ephemeral"]
+    for cmd in execs:
+        assert [cmd[i + 1] for i, f in enumerate(cmd) if f == "-c"].count("analytics.enabled=false") == 1
+    bodies = api.bodies("/responses")
+    assert len(bodies) == 3
+    assert [_turn_metadata(body).get("analytics_enabled") for body in bodies] == [False] * 3, [
+        body.get("client_metadata") for body in bodies]
+
+
 # ─── Work nobody watches: text in, text out ────────────────────────────────
 
 @pytest.fixture
