@@ -334,6 +334,37 @@ class _LiveRun:
 
 _active_runs: dict[int, _LiveRun] = {}
 _active_runs_lock = threading.Lock()
+# The models the searches of the turns in flight used: held until the last
+# turn in flight ends (MODELS-ON-DEMAND-1). The assistant's tools reach the
+# search by HTTP with no turn's name, so "a search while a turn runs" is the
+# grain: a Discovery query in that window is held to the same end.
+_turns_hold = None
+
+
+def hold_for_turns(models) -> None:
+    """A search's models held to the end of the assistant turns in flight —
+    nothing, while none is."""
+    global _turns_hold
+    import model_cache
+    with _active_runs_lock:
+        if not _active_runs:
+            return
+        if _turns_hold is None:
+            _turns_hold = model_cache.Hold((), "the assistant's turns")
+        _turns_hold.add(models)
+
+
+def _turn_ended(session_id: int) -> None:
+    """The session's turn leaves the runs in flight; the last one to leave
+    ends the turns' hold on the models."""
+    global _turns_hold
+    with _active_runs_lock:
+        _active_runs.pop(session_id, None)
+        hold = None
+        if not _active_runs:
+            hold, _turns_hold = _turns_hold, None
+    if hold is not None:
+        hold.end()
 
 
 async def _run_event_stream(run: _LiveRun) -> AsyncIterator[str]:
@@ -679,8 +710,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
             logger.error(f"Failed to build provider stream: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to start AI request")
     except BaseException:
-        with _active_runs_lock:
-            _active_runs.pop(session_id, None)
+        _turn_ended(session_id)
         run.close()
         raise
 
@@ -844,8 +874,7 @@ async def send_message(session_id: int, req: ChatMessageRequest):
             # Deregister before waking subscribers: a reattach arriving
             # after this point gets a 404 and refetches messages — the
             # assistant row is already persisted by now.
-            with _active_runs_lock:
-                _active_runs.pop(session_id, None)
+            _turn_ended(session_id)
             run.close()
 
     run.publish(_format_sse("meta", {

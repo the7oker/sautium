@@ -686,7 +686,12 @@ def _park() -> None:
 
 def _drain_queue() -> None:
     # Models first (they feed specs/sentiment), then pair-synergy jobs.
+    from desktop.p2p import load_meter
     while _worker_running:
+        # Before the claim: held while HQPlayer plays here (LISTEN-YIELD-1)
+        load_meter.listening.hold(stop=lambda: not _worker_running)
+        if not _worker_running:
+            return
         if waits_for_claude():
             _park()
             return
@@ -786,6 +791,8 @@ def stop_gear_research_worker() -> None:
     global _worker_running
     _worker_running = False
     _drain_wake.set()  # unblock the consumer's wait() so it can observe the flag
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
     if _consumer_thread:
         _consumer_thread.join(timeout=3)
     _listener.stop()

@@ -1011,8 +1011,13 @@ def wait_for_pass() -> None:
 
 
 def _consume() -> None:
+    from desktop.p2p import load_meter
     while True:
         _wake_event.wait()
+        # Held while HQPlayer plays here — before the pass lock, which an
+        # import session waits on (wait_for_pass), so never inside a pass;
+        # the wakes that come meanwhile are this pass's (LISTEN-YIELD-1)
+        load_meter.listening.hold()
         _wake_event.clear()
         with _pass_lock:
             scope = _take_scope()

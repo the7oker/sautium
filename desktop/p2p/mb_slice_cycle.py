@@ -53,7 +53,7 @@ import psycopg2
 
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.mb_slice_client import MBSliceClient
-from desktop.p2p import mb_slice_queries
+from desktop.p2p import load_meter, mb_slice_queries
 from desktop.p2p.lb_slice_cycle import (clear_status, load_bans, notify, publish_status,
                                         published_newest, read_interval)
 from desktop.p2p.slice_sources import SourceFinder
@@ -357,6 +357,9 @@ class MbSliceCycle:
         # a dump-less node needs even when canon has no work (2026-08-10).
         await loop.run_in_executor(None, published_newest, self.db_dsn, "mb")
         peers = await self.find_sources()
+        # After the sources (a person's remote search reads them), before the
+        # names: held while HQPlayer plays on this machine (LISTEN-YIELD-1)
+        await load_meter.listening.hold_async()
         pending = await loop.run_in_executor(None, pending_names, self.db_dsn, PENDING_PER_CYCLE)
         if not pending:
             await self._publish(pending=0, served=0, unserved=0, reason="idle", sources=len(peers))
@@ -394,6 +397,8 @@ class MbSliceCycle:
             waited = False
             for i in range(0, len(asked), batch_size):
                 batch = asked[i:i + batch_size]
+                # Between two batches, each one transaction's import
+                await load_meter.listening.hold_async()
                 await self._paced(node)
                 if not self._sharing_enabled():
                     # Turned off while the run went on: nothing more leaves.

@@ -27,6 +27,7 @@ from tqdm import tqdm
 from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
+from desktop.p2p import load_meter
 from sql_queries import ARTIST_ENGAGED
 from models import (
     Track, MediaFile, Album, Artist, TrackArtist,
@@ -154,8 +155,23 @@ def run_parallel_enrichment(
     # no stage after it begins, and what the run would release is not its own
     left_the_lane = []
 
+    said = {}
+
+    def _waiting(held):
+        # The run's progress line while it waits for the music (Q6)
+        if held:
+            said["gpu"] = pipeline_progress.get("gpu")
+            pipeline_progress["gpu"] = load_meter.LISTENING_WAIT
+        elif pipeline_progress.get("gpu") == load_meter.LISTENING_WAIT:
+            pipeline_progress["gpu"] = said.get("gpu")
+        _update_progress()
+
     def _seam():
         from device import give_way
+        # Between two batches, the last one committed: wait while HQPlayer
+        # plays here (LISTEN-YIELD-1). The lane stays the run's: what else
+        # takes it — the text half, a stream's analysis — waits the same
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
         if not left_the_lane and not give_way():
@@ -172,8 +188,12 @@ def run_parallel_enrichment(
         # with the sonic pass skipped, the half is the instruments alone: the
         # switch decides before the lane is taken
         if not skip_sonic or _instruments_wanted():
+            import model_cache
             from device import get_device, heavy_pass
-            with heavy_pass("the analysis run's audio half") as held:
+            # The tagger is held while the switch is off too: it may be turned
+            # on under way (_instruments_wanted), and a hold loads nothing
+            with heavy_pass("the analysis run's audio half") as held, \
+                    model_cache.held(("clap", "tagger"), "the analysis run's audio half"):
                 if not held:        # the node stops
                     return combined
                 try:
@@ -411,8 +431,10 @@ def run_parallel_enrichment(
         return result_parts
 
     logger.info("=== Phase 2: text embeddings ===")
+    import model_cache
     from device import heavy_pass
-    with heavy_pass("the analysis run's text half") as held:
+    with heavy_pass("the analysis run's text half") as held, \
+            model_cache.held("text", "the analysis run's text half"):
         if not held:                # the node stops
             return result_parts
         # Text embeddings
@@ -524,6 +546,7 @@ def _fetch_lyrics_batch(
             query_sql += f" LIMIT {int(limit)}"
 
         rows = db.execute(text(query_sql)).fetchall()
+        db.commit()     # the candidates' read ends: no transaction at an item's seam
         total = len(rows)
         logger.info(f"Lyrics: {total} tracks to process")
         start = time.time()

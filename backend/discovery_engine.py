@@ -960,6 +960,30 @@ def _agg_link(atom, L, corpus):
     return f"JOIN LATERAL ({one(corpus)}) lk ON true"
 
 
+def search_models(scopes, sound_ascii: bool = True) -> tuple:
+    """(the model_cache keys a search in `scopes` — of bio, sound, lyrics —
+    needs, whether it is `limited`): a sound query needs CLAP and BGE-M3
+    (genre descriptions), and the translator when it is not ASCII where the
+    profile has one — where it has none it is limited to genre descriptions.
+    The one mapping: a query (routers.discovery.run_search) and a page's
+    search session (routers.settings.put_stream_models) hold the same."""
+    from hardware_profile import resolve as _hw
+    needed: set = set()
+    limited = False
+    if "bio" in scopes:
+        needed.add("enrichment")
+    if "sound" in scopes:
+        needed |= {"clap", "enrichment"}
+        if not sound_ascii:
+            if _hw().translation_available:
+                needed.add("translate")
+            else:
+                limited = True
+    if "lyrics" in scopes:
+        needed.add("lyrics")
+    return needed, limited
+
+
 def _model_ready(key: str) -> bool:
     import model_cache
     return model_cache.is_loaded(key)
@@ -978,12 +1002,8 @@ def _kick_model(key: str) -> None:
         return
     if key == "translate" and not _hw().translation_available:
         return
-    from routers.discovery import (_clap_loader, _enrichment_loader,
-                                   _lyrics_loader, _translate_loader)
-    factory = {"enrichment": _enrichment_loader, "clap": _clap_loader,
-               "lyrics": _lyrics_loader, "translate": _translate_loader}.get(key)
-    if factory:
-        model_cache.kick_load(key, factory)
+    if key in model_cache.LOADERS:
+        model_cache.kick_load(key)
 
 
 def _encode_bge(q: str) -> str:
@@ -994,30 +1014,20 @@ def _encode_bge(q: str) -> str:
 def _encode_clap(q: str) -> str:
     import model_cache
     from search import _to_vector_param
-
-    def _load():
-        from embeddings import AudioEmbeddingGenerator
-        g = AudioEmbeddingGenerator()
-        g.load_model()
-        return g
     # CLAP's RoBERTa text encoder is savagely case-sensitive ('Romantic …'
     # vs 'romantic …' = cos 0.65, measured 2026-07-06): canonicalize to
     # lowercase and drop sentence punctuation (NLLB appends periods) so
     # typed caps and MT output land on the calibrated lowercase form.
     qn = q.strip().strip(".!?").strip().lower()
-    return _to_vector_param(model_cache.get_model("clap", _load).text_to_embedding(qn))
+    return _to_vector_param(model_cache.get_model("clap", model_cache.LOADERS["clap"])
+                            .text_to_embedding(qn))
 
 
 def _encode_lyrics(q: str) -> str:
     import model_cache
     from search import _to_vector_param
-
-    def _load():
-        from lyrics_embeddings import LyricsEmbeddingGenerator
-        g = LyricsEmbeddingGenerator()
-        g.load_model()
-        return g
-    return _to_vector_param(model_cache.get_model("lyrics", _load).query_to_embedding(q))
+    return _to_vector_param(model_cache.get_model("lyrics", model_cache.LOADERS["lyrics"])
+                            .query_to_embedding(q))
 
 
 def _clap_query(active: dict) -> str:
@@ -1038,9 +1048,11 @@ def _clap_servable(active: dict) -> bool:
     translator warm so everything passes; standard lazy-loads it on the
     first non-ASCII query; lite vetoes the load so its sound scope is
     English-only (the router reports `limited`, not eternal warming).
-    Must agree between SQL assembly and _bind_params — model_cache loads
-    are monotonic, so a mid-build flip can only ADD an unused bind param,
-    never leave a referenced one missing."""
+    Must agree between SQL assembly and _bind_params — the query holds its
+    models (routers.discovery.run_search: model_cache.held) from before
+    build() to its last row, so none is given back between the two: a
+    mid-build flip can only ADD an unused bind param, never leave a
+    referenced one missing."""
     if not _model_ready("clap"):
         return False
     q = _clap_query(active)
@@ -1074,8 +1086,7 @@ def _to_english(q: str) -> str:
     import model_cache
     if q.isascii() or not model_cache.is_loaded("translate"):
         return q
-    from routers.discovery import _translate_loader
-    return model_cache.get_model("translate", _translate_loader).to_english(q)
+    return model_cache.get_model("translate", model_cache.LOADERS["translate"]).to_english(q)
 
 
 def _bind_params(tools, active: dict) -> dict:

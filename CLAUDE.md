@@ -38,7 +38,8 @@ See:
   English; the diacritic-less fr/de residual is the accepted sound-scope
   trade). Profile policy: full pre-warms, standard lazy-loads on the first
   non-ASCII Sound query, lite never loads (UI shows `limited`, not
-  warming). Replaced NLLB-600M 2026-07-18 — its CC-BY-NC license blocked
+  warming) — the pre-warm only while the models are kept (below).
+  Replaced NLLB-600M 2026-07-18 — its CC-BY-NC license blocked
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
@@ -103,7 +104,15 @@ See:
   owner's switch since 2026-11-19 (`compute.models`, "AI models on this
   machine": `hardware_profile.models` is `on`, `off` or `absent`, read once
   a process before anything imports torch; lite with no model is "Nano") —
-  off, nothing stored is removed. Rows the owner can see are
+  off, nothing stored is removed. How long a loaded model stays is the
+  owner's too since 2026-11-28 (`compute.models_kept`, "Models in memory",
+  MODELS-ON-DEMAND-1; no restart): kept — the profile's pre-warm and
+  whatever loads stays — or loaded when needed, held by each piece of work
+  that uses it (`model_cache.held`/`Hold`: a query, a page's search
+  session, the assistant's turns, a pass, a drain) and given back at the
+  last hold's end — an event, never an idle timer; the default kept on
+  full and standard, when needed on lite. Every load and give-back trims
+  the C library's heap (`model_cache.trim`). Rows the owner can see are
   deleted only by an explicit, confirmed user action (Settings › Library ›
   "Remove phantom layer", Rescan's question, the Away row — a copy whose
   files a Rescan did not find is away, never gone, since 2026-11-09) — no
@@ -540,6 +549,20 @@ See:
   credits carry neither (on the master, 2026-11-28: 84 of the 384 599
   artists with no bio pass it). An artist Last.fm does not know is asked
   once in 90 days: the verdict's `updated_at` is when it was asked.
+- **Background work waits while HQPlayer plays on this machine** (since
+  2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
+  every status passes (`PlaybackManager._push_status`: HQPlayer here playing,
+  starting or building, or lent to a job — never another machine's HQPlayer,
+  the browser, DLNA or the built-in player) and followed across processes
+  through `PLAYBACK_LOCK_KEY` + `NOTIFY sautium_listening`
+  (`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
+  self-initiated pass waits on it at an item boundary — `hold()` /
+  `hold_async()`, no timer, never inside a transaction or under a lock another
+  party needs (the canon before `algo_canon`, a dump job before it begins) —
+  and goes on at the stop; a new background loop does the same. What never
+  waits: playback, the queue, the tracker and scrobbles, the Web UI and the
+  assistant, a person's Scan, an artist page's LB request, serving peers (a
+  carry push included), chat and Support, the DHT's key re-announce.
 - **Streaming follows the streaming library's switch** (since 2026-11-19):
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start

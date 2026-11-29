@@ -1369,6 +1369,8 @@ async def _stop_worker() -> None:
     if worker is None:
         return
     worker.stop.set()
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()        # a miner waiting for the music ends
     cancelled = worker.task.cancel()
     await asyncio.gather(worker.task, return_exceptions=True)
     if worker.mining is not None and cancelled:
@@ -1543,7 +1545,8 @@ async def identity_proof_task(worker: _IdentityWorker) -> None:
         worker.mining = asyncio.ensure_future(asyncio.to_thread(
             identity_proof.ensure_identity_proof, cert, path, stop=worker.stop,
             on_state=_publish_identity_state,
-            hold=meter.mining_hold if meter else (lambda: None)))
+            hold=meter.mining_hold if meter else (lambda: None),
+            wait_hold=load_meter.listening.hold))
         await asyncio.shield(worker.mining)
         return
 

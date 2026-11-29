@@ -364,7 +364,8 @@ def test_the_route_adds_arms_the_watch_and_scans_the_folder_alone(tree, db, monk
     answer = settings_router.add_library_folder(settings_router.LibraryFolderAdd(path=jazz), page)
     assert answer == {"folder": {"id": answer["folder"]["id"], "path": jazz, "label": None, "name": jazz},
                       "merged": []}
-    assert done == [("watch", jazz), "offer", ({jazz: True}, {"explicit": True}), "wake"]
+    # a person's: it runs while HQPlayer plays here (LISTEN-YIELD-1)
+    assert done == [("watch", jazz), "offer", ({jazz: True}, {"explicit": True, "by_person": True}), "wake"]
     done.clear()
     settings_router.add_library_folder(settings_router.LibraryFolderAdd(path=str(tree.music)), page)
     assert done[:4] == [("unwatch", jazz), ("unlook", jazz), ("watch", str(tree.music)), "offer"]

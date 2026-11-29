@@ -882,30 +882,24 @@ async def lifespan(app: FastAPI):
 
     # Load meter: this process tree's CPU against the profile ceiling +
     # playback as a priority signal — headroom/dormancy for everything
-    # discretionary (miner hold, DHT pacing, later the gate). Published on
-    # band changes for the Web UI: user_settings['p2p.load'] and the
-    # snapshot on the load's own channel (load_meter.CHANNEL).
+    # discretionary (miner hold, DHT pacing, the gate). Published on band
+    # changes for the Web UI: user_settings['p2p.load'] and the snapshot on
+    # the load's own channel (load_meter.CHANNEL). Playback is the one switch
+    # `load_meter.listening` — HQPlayer playing on this machine — which the
+    # PlaybackManager sets on every status it publishes (LISTEN-YIELD-1).
     global _load_meter, _playback_signal
+    # The switch as a session advisory lock in PostgreSQL — what a backup in
+    # another process (python -m backup) and a launcher's passes wait on; a
+    # dead backend releases it (backup.PlaybackSignal). Beside the meter, not
+    # of it: the switch is there whether or not the meter starts.
+    from backup import PlaybackSignal
+    _playback_signal = PlaybackSignal(settings.database_url)
     try:
         from desktop.p2p import load_meter as _lm
         import hardware_profile as _hp
 
-        def _playing() -> bool:
-            # A held output plays test signals (the HQPlayer benchmark): the
-            # model steps and backups yield to it as they do to the music.
-            from playback.manager import manager as _pm
-            return (_pm.latest_status.get("state") in ("playing", "loading")
-                    or _pm.held is not None)
-
-        _load_meter = _lm.install(_lm.LoadMeter(_hp.resolve().name, playback_probe=_playing))
+        _load_meter = _lm.install(_lm.LoadMeter(_hp.resolve().name))
         _load_meter.subscribe(_publish_load)
-        # Playback also becomes a session advisory lock in PostgreSQL — the
-        # signal a backup running in another process (python -m backup)
-        # waits on; a dead backend releases it (backup.PlaybackSignal).
-        from backup import PlaybackSignal
-        _playback_signal = PlaybackSignal(settings.database_url)
-        _load_meter.subscribe_samples(
-            lambda _s: _playback_signal.reconcile(_load_meter.playback_active))
         _load_meter.start()
         # The gate price unit w (one 64 MiB task) — measured on this machine
         # once, off the hot path, before the peer surface prices anything.
@@ -1195,82 +1189,24 @@ async def lifespan(app: FastAPI):
     elif settings.p2p_enabled and not HAS_LIBTORRENT:
         logger.warning("P2P enabled but libtorrent not installed — DHT disabled")
 
-    # Pre-warm search models so Discovery's first query doesn't hit a
-    # ~30-60s cold-load. Fired as background tasks; uvicorn reports
-    # "startup complete" immediately and model_cache.get_model is
-    # single-flight so a request landing mid-warmup queues on the same
-    # load, not a duplicate one. Each model is independent — Discovery
-    # endpoints check `model_cache.is_loaded` per block and serve
-    # `status: "loading"` for any block whose model is still warming.
-    async def _prewarm(label: str, key: str, factory):
-        try:
-            import model_cache
-            await asyncio.to_thread(model_cache.get_model, key, factory)
-            logger.info(f"{label} pre-warm complete")
-        except Exception as e:
-            logger.warning(f"{label} pre-warm failed: {e}")
-
-    _prewarm_labels = {"clap": "CLAP", "enrichment": "BGE-M3",
-                       "lyrics": "Lyrics-BGE", "translate": "MADLAD"}
-
-    # Sequential, search-critical first: loads serialize anyway on
-    # model_cache._factory_lock (HF loading is not thread-safe across
-    # concurrent from_pretrained calls), and chaining pins the order so
-    # MADLAD's one-time 12GB download can never delay CLAP/BGE.
-    #
-    # The set comes from the hardware profile: full warms everything,
-    # standard drops MADLAD (it lazy-loads on the first Sound-scope
-    # Discovery query via kick_load), lite warms nothing — every model
-    # cold-loads on first use and Discovery serves its non-ML blocks
-    # meanwhile. An empty set also covers the torch-less install, whose
-    # model modules do not import at all.
-    async def _prewarm_all():
-        if not _profile.prewarm_keys:
-            return
-        import model_cache
-        from routers.discovery import (_clap_loader, _enrichment_loader,
-                                       _lyrics_loader, _translate_loader)
-        factories = {"clap": _clap_loader, "enrichment": _enrichment_loader,
-                     "lyrics": _lyrics_loader, "translate": _translate_loader}
-        with model_cache.warming_up():
-            for key in _profile.prewarm_keys:
-                label, factory = _prewarm_labels[key], factories[key]
-                await _prewarm(label, key, factory)
-        # Model loads stage tensors through the caching allocator (HF
-        # from_pretrained staging, dtype conversions); the freed blocks
-        # otherwise sit reserved for the process lifetime and read as
-        # startup VRAM growth in nvidia-smi. Weights stay resident. The
-        # log line reports the BACKEND'S OWN footprint — the whole-GPU
-        # nvidia-smi number also contains host apps (HQPlayer's CUDA DSP)
-        # and WSL can't attribute per-process, so this is the only ground
-        # truth for "what does Sautium itself hold".
-        from device import empty_cache
-        empty_cache()
-        import torch
-        if torch.cuda.is_available():
-            logger.info(
-                "Pre-warm chain complete — backend VRAM: %.2f GB "
-                "allocated, %.2f GB reserved",
-                torch.cuda.memory_allocated() / 1e9,
-                torch.cuda.memory_reserved() / 1e9,
-            )
-        else:
-            logger.info("Pre-warm chain complete")
-
-    # Eagerly import the model modules in the main thread before the
-    # pre-warm tasks spawn worker threads. The transformers package uses
-    # _LazyModule whose __getattr__ is not thread-safe — concurrent
-    # first-time imports from sibling pre-warm threads (CLAP +
-    # sentence_transformers + lyrics) race and one of them surfaces as
-    # `cannot import name 'ClapProcessor'`. Loading the modules here
-    # serialises their `from transformers import …` statements through the
-    # main-thread import lock. Here in the lifespan, not in the task: they
-    # hold the loop for seconds, and a task ran them somewhere around
-    # uvicorn's bind — after a launcher start already heard "ready"
-    # (desktop/backend_serve.py) from a backend that answered nothing yet.
-    if _profile.prewarm_keys:
-        import embeddings, enrichment_embeddings, lyrics_embeddings, translation  # noqa: F401
-    asyncio.create_task(_prewarm_all())
+    # How long the models stay is the owner's choice (compute.models_kept,
+    # MODELS-ON-DEMAND-1): kept, the profile's set is pre-warmed so
+    # Discovery's first query doesn't wait for a cold load — in a background
+    # thread, so uvicorn reports "startup complete" at once, and
+    # model_cache.get_model is single-flight, so a request landing
+    # mid-warmup queues on the same load. Discovery checks
+    # `model_cache.is_loaded` per block and serves `warming` for any block
+    # whose model is still loading. The set comes from the hardware profile:
+    # full warms everything, standard drops MADLAD (it lazy-loads on the
+    # first non-English Sound query), lite warms nothing. Loaded when needed,
+    # nothing loads here: each model loads for the work that needs it and is
+    # given back at that work's end. The model modules are imported at their
+    # first load, under model_cache's factory lock (model_cache.model_module).
+    import model_cache
+    from routers.settings import models_kept
+    model_cache.set_kept(models_kept())
+    if model_cache.kept() and _profile.prewarm_keys:
+        asyncio.create_task(asyncio.to_thread(model_cache.prewarm, _profile.prewarm_keys))
 
     # Background (network-only) enrichment — gated by the
     # `enrichment.background_enabled` user_settings flag. The toggle in
@@ -1307,6 +1243,10 @@ async def lifespan(app: FastAPI):
     # (library_watch): armed, it queues the whole library once — what changed
     # while the node was down — and each folder that changes after.
     import library_watch
+    # What the scan queue leaves for the music's end runs at its stop —
+    # subscribed before the watch queues the library's first scans
+    from desktop.p2p import load_meter as _lm_scans
+    _lm_scans.listening.subscribe(lambda active: active or resume_scans())
     await asyncio.to_thread(library_watch.start, request_scan)
 
     yield
@@ -1413,6 +1353,13 @@ async def lifespan(app: FastAPI):
         background_enrichment.stop()
     except Exception:
         pass
+    # The passes with a stop of their own have ended at it, those without one
+    # are daemons that end with the process: what is still held on the music
+    # now is a pool thread of the walk's, whose exit the interpreter would
+    # wait for — closed, it goes on to its stop, never to its next item
+    # (load_meter.Listening.close)
+    from desktop.p2p import load_meter as _lm_stop
+    _lm_stop.listening.close()
 
     # Cleanup resources
     import model_cache
@@ -1855,6 +1802,9 @@ def _on_a_disk(path: str) -> bool:
 # the canon after imports runs once the queue is drained. A request while a
 # job runs is queued, never refused.
 _scan_pending: Optional[Dict[str, Any]] = None
+# A burst's canon not run because HQPlayer began playing here: the next worker
+# runs it first (_scan_loop, resume_scans)
+_scan_canon_owed: Optional[Dict[str, Any]] = None
 _scan_thread: Optional[threading.Thread] = None
 
 
@@ -1885,15 +1835,19 @@ def _merge_scopes(into: Dict[str, bool], scopes: Dict[str, bool]) -> None:
 
 
 def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = False,
-                 reread: bool = False, explicit: bool = True) -> bool:
+                 reread: bool = False, explicit: bool = True, by_person: bool = False) -> bool:
     """Queue a scan. `scopes` maps folders (stored paths) to whether each is
     walked whole; None is every folder of the library. `explicit` is a
     person's or the start's: the canon then takes albums still arriving
-    (canon.content.arriving_albums). Returns True when it waits behind a
-    running job, which takes it when done."""
+    (canon.content.arriving_albums). `by_person`: a person asked for it now
+    (Scan, a folder added) — it runs while HQPlayer plays here, where the
+    watcher's and the start's wait for the stop (LISTEN-YIELD-1 Q6).
+    Returns True when it waits behind a running job, which takes it when
+    done."""
     global _scan_pending, _scan_thread
     with _scan_lock:
-        p = _scan_pending or {"scopes": {}, "prune": False, "reread": False, "explicit": False}
+        p = _scan_pending or {"scopes": {}, "prune": False, "reread": False, "explicit": False,
+                              "by_person": False}
         _merge_scopes(p["scopes"], scopes if scopes is not None else {"": True})
         p["prune"] = p["prune"] or prune
         if p["prune"] and len(p["scopes"]) > 1:
@@ -1901,8 +1855,15 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
             p["scopes"] = {"": True}
         p["reread"] = p["reread"] or reread
         p["explicit"] = p["explicit"] or explicit
+        p["by_person"] = p["by_person"] or by_person
         _scan_pending = p
         if _scan_state["running"]:
+            return True
+        if _waits_for_music():
+            # Queued for the music's stop (resume_scans), no worker started:
+            # what the last job left on the screen — a removal's outcome, a
+            # Rescan's plan — stays until a round runs (LISTEN-YIELD-1)
+            _scan_state["progress"] = _listening_wait()
             return True
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
@@ -1911,12 +1872,26 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
     return False
 
 
+def _waits_for_music() -> bool:
+    """Under _scan_lock: what waits in the queue is not a person's and
+    HQPlayer plays here — the worker would take nothing (LISTEN-YIELD-1)."""
+    from desktop.p2p import load_meter
+    return (load_meter.listening.active
+            and not (_scan_pending is not None and _scan_pending["by_person"]))
+
+
+def _listening_wait() -> str:
+    from desktop.p2p import load_meter
+    return load_meter.LISTENING_WAIT
+
+
 def resume_scans() -> None:
-    """A job that held the scan queue ended (a removal, a benchmark): what
-    waited in it runs now."""
+    """A job that held the scan queue ended (a removal, a benchmark), or
+    HQPlayer here stopped playing: what waited in it runs now."""
     global _scan_thread
     with _scan_lock:
-        if _scan_pending is None or _scan_state["running"]:
+        if ((_scan_pending is None and _scan_canon_owed is None) or _scan_state["running"]
+                or _waits_for_music()):
             return
         _scan_state.update(running=True, cancel_requested=False,
                            progress="Starting scan...", stats=None, result=None)
@@ -1929,22 +1904,45 @@ def _scan_loop() -> None:
     left, the canon after the last round of a burst. The worker leaves only
     under _scan_lock, in the same step that clears `running`: a request made
     while it decides is either taken or starts a worker of its own."""
-    global _scan_pending
+    global _scan_pending, _scan_canon_owed
     from datetime import datetime, timezone
+    from desktop.p2p import load_meter
     from playback import hqp_benchmark
     from routers.settings import notify_library_subscribers
     state = _scan_state
     burst_started = datetime.now(timezone.utc)  # AI-canon `since`: only this burst's new files
-    imported = take_arriving = False
+    imported = take_arriving = by_person = False
+    owed = _scan_canon_owed
+    if owed is not None:
+        # The canon of a burst that ended while HQPlayer played: owed to it
+        burst_started, take_arriving, imported = owed["burst_started"], owed["take_arriving"], True
     try:
         while True:
             with _scan_lock:
+                _scan_canon_owed = None
                 req = _scan_pending
+                # The watcher's and the start's rounds, and the canon after
+                # them, wait while HQPlayer plays here; a person's scan runs,
+                # and a round under way runs to its end (LISTEN-YIELD-1). The
+                # worker leaves rather than waits — nothing it holds keeps a
+                # person's Cancel, Away or Forget waiting — and the music's
+                # stop starts it again (resume_scans, under this lock)
+                listening = (load_meter.listening.active and not by_person
+                             and not (req is not None and req["by_person"]))
                 if req is not None and hqp_benchmark.measures_here():
                     req = None          # waits for the benchmark's end (resume_scans)
+                elif req is not None and listening:
+                    req = None
                 elif req is not None:
                     _scan_pending = None
-                if req is None and not imported:
+                if req is None and (not imported or listening):
+                    # A person's Cancel ends the burst: its canon is not owed
+                    owes = imported and not state["cancel_requested"]
+                    if owes:
+                        _scan_canon_owed = {"burst_started": burst_started,
+                                            "take_arriving": take_arriving}
+                    if listening and (_scan_pending is not None or owes):
+                        state["progress"] = load_meter.LISTENING_WAIT
                     state["running"] = False
                     break
             if req is None:
@@ -1957,9 +1955,10 @@ def _scan_loop() -> None:
                     post_import.run(state, state["result"] or {}, burst_started,
                                     take_arriving=take_arriving)
                     state["progress"] = outcome
-                imported = take_arriving = False
+                imported = take_arriving = by_person = False
                 continue
             state["cancel_requested"] = False
+            by_person = by_person or req["by_person"]
             result = _scan_round(req, burst_started)
             # The canon follows a round that changed the catalogue, and every
             # round a person (or the start) asked for, as a scan always ran it:
@@ -2232,7 +2231,7 @@ async def scan_start(
     if scope and folder is None:
         raise HTTPException(status_code=400, detail="That folder is not inside a folder of the library")
     await _refuse_if_unreachable([folder] if folder else None)
-    queued = request_scan({scope: True}, prune=prune, reread=not skip_existing)
+    queued = request_scan({scope: True}, prune=prune, reread=not skip_existing, by_person=True)
     return {"success": True, "queued": queued,
             "message": "Scan queued" if queued else "Scan started"}
 
@@ -2501,7 +2500,7 @@ def _start_slice_checker() -> None:
     verdicts (_uncheck_slices); at start, from those whose answer came after
     their check."""
     from db_pool import db_query, get_conn
-    from desktop.p2p import slice_checks
+    from desktop.p2p import load_meter, slice_checks
 
     def run() -> None:
         failed: Dict[str, tuple] = {}      # key → (delay, when it is due)
@@ -2519,6 +2518,8 @@ def _start_slice_checker() -> None:
             logger.exception("slice checks: the start's sweep failed — the waiting checks "
                              "run at their next answer")
         while True:
+            # Held while HQPlayer plays here; what comes meanwhile joins the round
+            load_meter.listening.hold()
             with _slice_checks_lock:
                 keys = set(_slice_checks_due)
                 _slice_checks_due.clear()
@@ -2541,6 +2542,7 @@ def _start_slice_checker() -> None:
             now = time.monotonic()
             keys |= {k for k, (_, due) in failed.items() if due <= now}
             for key in sorted(keys):
+                load_meter.listening.hold()
                 family, name = slice_checks.parse_subject_key(key)
                 try:
                     with get_conn() as conn:
@@ -2577,13 +2579,15 @@ def _start_slice_rebuilder() -> None:
     start; one that failed runs again after a growing delay. A rebuild that
     changed the catalogue hands it to the canon."""
     from db_pool import Listener, get_conn
-    from desktop.p2p import slice_rebuild
+    from desktop.p2p import load_meter, slice_rebuild
     wake = threading.Event()
 
     def run() -> None:
         retry = None
         while True:
             wake.wait(retry)
+            # One transaction a round: held before it while HQPlayer plays here
+            load_meter.listening.hold()
             wake.clear()
             try:
                 with get_conn() as conn:
@@ -2604,7 +2608,11 @@ def _start_slice_rebuilder() -> None:
 
 def _canon_trigger_worker():
     global _canon_trigger_running
+    from desktop.p2p import load_meter
     while True:
+        # Held while HQPlayer plays here, before the run takes what was asked:
+        # what is asked meanwhile joins it (LISTEN-YIELD-1)
+        load_meter.listening.hold()
         with _canon_trigger_lock:
             full = _canon_wanted["full"]
             owned, phantom = sorted(_canon_wanted["owned"]), sorted(_canon_wanted["phantom"])
@@ -2756,11 +2764,13 @@ async def generate_embeddings_endpoint(
         Statistics about the pass.
     """
     _require_models()
+    import model_cache
     from embeddings import sonic_pass
 
     try:
         logger.info(f"Starting the sonic pass (limit={limit}, batch_size={batch_size})")
-        stats = sonic_pass(limit=limit, batch_size=batch_size)
+        with model_cache.held("clap", "POST /embeddings/generate"):
+            stats = sonic_pass(limit=limit, batch_size=batch_size)
         return {
             "success": True,
             "statistics": stats,
@@ -2913,6 +2923,9 @@ async def enrich_cancel() -> Dict[str, Any]:
     if not _enrich_state["running"]:
         return {"success": False, "message": "No enrichment running"}
     _enrich_state["cancel_requested"] = True
+    # A run waiting for the music at a seam ends there
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
     return {"success": True, "message": "Cancellation requested"}
 
 
@@ -2942,13 +2955,15 @@ async def enrich_tracks_endpoint(
     from track_enrichment import TrackEnrichmentPipeline
 
     def _run():
+        import model_cache
         _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-        pipeline = TrackEnrichmentPipeline(
-            skip_sonic=skip_sonic,
-            skip_lastfm=_skip_lastfm,
-            skip_instruments=skip_instruments,
-        )
-        return pipeline.enrich_tracks(limit=limit)
+        with model_cache.held(("clap", "tagger", "text"), "POST /enrich"):
+            # The pipeline's generators go with it, before its hold's end
+            return TrackEnrichmentPipeline(
+                skip_sonic=skip_sonic,
+                skip_lastfm=_skip_lastfm,
+                skip_instruments=skip_instruments,
+            ).enrich_tracks(limit=limit)
 
     try:
         stats = await asyncio.to_thread(_run)
@@ -2979,12 +2994,15 @@ async def generate_lyrics_embeddings_endpoint(
 ) -> Dict[str, Any]:
     """Generate embeddings from track lyrics for semantic lyrics search."""
     import asyncio
+    import model_cache
     from lyrics_embeddings import generate_lyrics_embeddings
 
+    def _run():
+        with model_cache.held("text", "POST /lyrics/embeddings/generate"):
+            return generate_lyrics_embeddings(limit=limit, batch_size=batch_size)
+
     try:
-        stats = await asyncio.to_thread(
-            generate_lyrics_embeddings, limit=limit, batch_size=batch_size
-        )
+        stats = await asyncio.to_thread(_run)
         return {"success": True, "statistics": stats}
     except Exception as e:
         logger.error(f"Lyrics embedding generation failed: {e}", exc_info=True)

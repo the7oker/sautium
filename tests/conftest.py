@@ -134,6 +134,17 @@ def _role_decided(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nothing_plays_here(monkeypatch):
+    """Whether HQPlayer plays on this machine is process state (the one
+    switch, desktop/p2p/load_meter.listening): a test starts in a process
+    where nothing plays, as a node does, and a switch one test set — or
+    closed — is not the next one's. The readers take the module's attribute
+    at each call, so a fresh switch is every reader's."""
+    from desktop.p2p import load_meter
+    monkeypatch.setattr(load_meter, "listening", load_meter.Listening())
+
+
+@pytest.fixture(autouse=True)
 def _library_folders_as_read(request, monkeypatch):
     """The library's folders as a process holds them (library_root's rows,
     read once and dropped at each write): a test on a scratch database

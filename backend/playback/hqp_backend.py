@@ -4337,6 +4337,11 @@ class HqpBackend(PlayerBackend):
             extra["source"] = "external"
         if taken:
             extra["taken"] = True
+        if status.state == PlaybackState.PLAYING:
+            # HQPlayer itself sounds, whatever the status presents — another
+            # controller's track while the node's spot stands is "stopped"
+            # here and HQPlayer's DSP at full load (load_meter.listening)
+            extra["hqplayer_plays"] = True
         if self._configuration is not None:
             extra["configuration"] = self._configuration
         if item is None or not _http_served(item):

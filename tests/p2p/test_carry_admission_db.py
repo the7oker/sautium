@@ -248,6 +248,19 @@ def test_import_pushed_hands_the_gate_only_the_wanted_items(conn, scratch_dsn, m
     assert [it["track_uuid"] for it in seen[0]] == [OWNED, PHANTOM]
 
 
+def test_a_peers_push_is_taken_while_hqplayer_plays_here(conn, scratch_dsn, monkeypatch):
+    """A push is a peer's request: serving, it never waits for the music
+    (LISTEN-YIELD-1) — the node's own pulls do."""
+    from desktop.p2p import load_meter
+    monkeypatch.setattr(sync_client.SyncClient, "_import_items",
+                        lambda self, category, payload: len(payload["items"]))
+    load_meter.listening.set(True)
+    monkeypatch.setattr(load_meter.listening, "hold",
+                        lambda *a, **kw: pytest.fail("a push waited for the music"))
+    items = [{"track_uuid": t} for t in (OWNED, PHANTOM)]
+    assert sync_client.import_pushed(scratch_dsn, "segments", {"items": items, "batches": {}}, 100) == 2
+
+
 def test_a_bundle_off_its_grid_is_dropped():
     seg = lambda i: {"i": i, "v": ""}
     assert sync_client._on_the_grid([seg(0), seg(5)], 60)

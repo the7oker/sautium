@@ -641,6 +641,9 @@ class AudioAnalyzer:
             io_pool = ThreadPoolExecutor(max_workers=prefetch_workers)
             try:
                 for batch_rows in batches:
+                    # The seam holds no transaction: the flag may wait there
+                    # while HQPlayer plays (LISTEN-YIELD-1)
+                    db.commit()
                     if cancel_flag and cancel_flag():
                         logger.info("Instrument pass cancelled")
                         break

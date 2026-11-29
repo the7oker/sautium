@@ -4991,6 +4991,43 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
   disabled instead of a dialog at the tap, and Friends' hint line lost the
   timer that put its text back.
 
+### A model stays as long as its work (2026-11-28)
+
+The owner's idea for the Pi master, which analyses nothing and rarely
+searches by sound: "AI models on this machine" gains a second choice, kept
+in memory or loaded when needed (`compute.models_kept`, Settings › This
+node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
+
+- **A model is held by the work that uses it, and its last hold's end gives
+  it back** (`model_cache.Hold`, `held`): a query from before its SQL's
+  assembly to its rows; a page's search session from its word (an AI scope
+  on a page the person sees) to the next word or its connection's end; the
+  assistant's turns to the last one's end; the analysis run's halves; the
+  background text half's drain, up to a seam it waits at while HQPlayer
+  plays here (LISTEN-YIELD-1: the wait is as long as the listening, and the
+  next text half takes the encoder again — once per listening, a pause
+  and a play again included, its give-back in HQPlayer's first seconds: the
+  trade taken over an evening's 2 GB); the stream enrichers' queues. A
+  person's analysis run waits at the same seams (since LISTEN-YIELD-1) and
+  keeps its models through the wait: its generators hold their own
+  references, and parting with them is open (MODELS-ON-DEMAND-1 §10). Every end is
+  an event the work already has — no idle bound, and the stream enricher's
+  600 s timer went for its queue's drain. A literal "no query in flight"
+  would have given the model back between two keystrokes.
+- **Given back means the memory too.** The wrappers and the module cache
+  dropped under the factory lock, the accelerator's free blocks and the C
+  library's free heap returned (`malloc_trim`): without the trim a
+  given-back MADLAD kept 3.3 of its 6.2 GB and the tagger on a CPU all of
+  its 1 GB. The same trim after every load returns the 2.3 GiB MADLAD's
+  load leaves, so full's kept set fell from 6.9 to 4.6 GB. Five
+  load/give-back cycles left nothing behind (expandable_segments): the old
+  fear of fragmentation that kept every model for the process's life no
+  longer held.
+- **The default is the profile's**: kept on full and standard, whose card is
+  the models'; when needed on lite. The choice applies at once and removes
+  nothing stored. A warming Discovery search runs again by itself when its
+  model is in (B-173), and the assistant's search waits for its load.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build
@@ -5382,6 +5419,70 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
   runs its tool with a per-process config and reads stdout for the real error.
 
 ---
+
+### The node waits while HQPlayer plays on its machine (2026-11-28)
+
+The master, started again beside HQPlayer Desktop after three days down, took
+the listening machine's headroom: the backend at ~74 % CPU, PostgreSQL at
+~125 %, the WSL VM at 16.3 GB (~11 GB of it the database's page cache) and
+Windows with 0.7 GB free (B-175). The reading behind it (LISTEN-YIELD-1 §1):
+485 GB of block reads in six hours, the walk planning over 3.4 M tracks every
+few minutes for a network of one, the bio step's backlog, the canon. Turning
+Background enrichment off took the node to ~1 %.
+
+- **One switch, set by the party that knows.** `load_meter.listening` is
+  whether HQPlayer plays on this machine: the PlaybackManager sets it on every
+  status it says (`_push_status`, `_listening_here`) — HQPlayer here playing,
+  starting a track or building its filters (it says neither as a state), or
+  lent to a job that plays through it; paused, stopped, gone, an HQPlayer on
+  another machine (its DSP on its own CPU), the browser, DLNA and the built-in
+  player are not (the owner, 2026-11-28: the built-in player joins at a
+  reported glitch or with a native output on small boards — one condition).
+  "This machine" is `_stream_mode`'s own-address test, the one
+  `has_own_library` reads. It replaced the load meter's 2 s probe of "any
+  output playing" and the 30 s lease: every reader of "playing" — the text
+  half, the miner, the DHT pace, the gate's headroom, the backup — reads the
+  one definition.
+- **A pass waits at its item boundary, never inside one.** `hold()` (a
+  thread) and `hold_async()` (a task) return at once while nothing plays and
+  otherwise wait on the switch's condition with no timeout; the falling edge
+  wakes them. A boundary is between two items with no transaction open and no
+  lock another party needs: the canon holds before `algo_canon` (inside it the
+  wait would hold the canon's lock and the dump's across the listen), the
+  scrobble canon before its pass lock (an import session waits on it), a dump
+  job before it begins (its load lock is the one the slice server reads), the
+  analysis run at its batch seam (it keeps the accelerator lane; whatever else
+  takes the lane waits the same). An item in flight when the play begins runs
+  to its end — the latency from Play to a quiet node is the longest item.
+- **No resume delay.** A pause between two albums resumes the passes for its
+  seconds, each at most one item into the next play; a delay would be a timer
+  guessing the person's next press.
+- **What never waits.** The music (the status poller, the queue, the tracker
+  and scrobbles, the media proxy), the Web UI and the assistant, a person's
+  Scan (`request_scan(by_person=True)`: the watcher's and the start's wait),
+  an artist page's ListenBrainz request, serving peers — a peer's carry push
+  included —, chat and Support, the DHT's key re-announce (how peers find the
+  node).
+- **Across processes: the lock that already was.** A launcher's walk and
+  slice cycles run in its own process: the backend holds `PLAYBACK_LOCK_KEY`
+  while the switch is on (`backup.PlaybackSignal`, moved at the edge on its own
+  thread, the take blocking in the server so a waiter's moment never loses
+  it) and says each move on `sautium_listening`; the launcher's
+  `PlaybackLockFollower` reads it at each LISTEN (re)connect and notification
+  and waits in `pg_advisory_lock_shared` for the release — or the backend's
+  death, whose session takes the lock with it. Backups wait shared, none on
+  another.
+- **Memory.** On Docker Desktop for Windows the page cache a pass fills sits
+  in the WSL VM, Windows' only when WSL hands it back, and `autoMemoryReclaim`
+  does that only while the VM idles — the yield is also that precondition. A
+  Linux node's cache is free memory to the kernel; what competes there is CPU
+  and I/O. The cache's sources (the walk's plan, the bio step's phantom
+  backlog, sequential scans of `mb_recording`) are B-176, B-178–B-180; a
+  memory limit on PostgreSQL's container (a cgroup bounds its page cache) is
+  measured before it is proposed.
+- Said on the Sync screen's Background enrichment line, and on the analysis
+  run's, a dump's and a waiting scan's progress: "Waiting while HQPlayer
+  plays · resumes when it stops" (the owner's words).
 
 ## References
 

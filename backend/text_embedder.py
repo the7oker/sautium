@@ -1,13 +1,13 @@
 """Process-wide singleton for sentence-transformers text embedding models.
 
-BGE-M3 takes ~5s to load and ~2GB on GPU. Multiple subsystems need it:
-TextEmbeddingGenerator (track metadata), LyricsEmbeddingGenerator (track
-lyrics), _BaseEnrichmentGenerator (artist bios, genre descriptions), and
-search/discovery handlers (query encoding). The model
-is loaded once on first acquire and kept resident for the process lifetime
-— PyTorch's caching allocator does not reliably return memory to the GPU
-driver across load/unload cycles, which surfaced as growing nvidia-smi
-VRAM with each enrichment trigger.
+BGE-M3 loads in 0.8-2.7 s and holds ~1.1 GiB on a card, ~1.5 GiB in RAM on
+a CPU (most of it a mapping of its weights file; measured 2026-11-28).
+Multiple subsystems need it: TextEmbeddingGenerator (track metadata),
+LyricsEmbeddingGenerator (track lyrics), _BaseEnrichmentGenerator (artist
+bios, genre descriptions), and search/discovery handlers (query encoding).
+The model is loaded once on first acquire and shared; how long it stays is
+model_cache's residency (kept, or given back when no work holds it —
+release()).
 
 On MPS the model loads with eager attention (device.attn_implementation), and
 a pass also takes a copy of the model on the CPU for the texts whose attention
@@ -64,7 +64,28 @@ def get_text_embedder(model_name: str, device: str):
             model = _load(model_name, device)
             with _lock:
                 _cache[key] = model
+            model_cache.after_load("text")
     return model
+
+
+def release() -> list:
+    """Every loaded copy dropped from the cache, handed to model_cache's
+    give-back, which frees them."""
+    with _lock:
+        dropped = list(_cache.values())
+        _cache.clear()
+    for model in dropped:
+        _part_from_card(model)
+    return dropped
+
+
+def _part_from_card(model) -> None:
+    # sentence-transformers' model and its model card refer to each other:
+    # parted, the model goes with its last reference; a cycle of another kind
+    # waits for no full collection either
+    card = getattr(model, "model_card_data", None)
+    if card is not None:
+        card.model = None
 
 
 def _load(model_name: str, device: str):
@@ -388,6 +409,7 @@ def _cpu_copy(name: str):
                 # cache), loaded as every load of the process: one at a time
                 with model_cache._factory_lock:
                     _cpu = (name, _load(name, "cpu"))
+                    model_cache.trim()
             except Exception as e:
                 said = out_of_memory(e)
                 if said is None:
@@ -409,16 +431,13 @@ def _end_pass() -> None:
         return
     name, model = dropped
     del dropped
-    # sentence-transformers' model and its model card refer to each other:
-    # parted, the model goes with its last reference; a cycle of another kind
-    # waits for no full collection either
-    card = getattr(model, "model_card_data", None)
-    if card is not None:
-        card.model = None
+    _part_from_card(model)
     gone = weakref.ref(model)
     del model
     if gone() is not None:
         gc.collect()
+    import model_cache
+    model_cache.trim()
     logger.info("Text embedding model on the CPU released: %s", name)
 
 

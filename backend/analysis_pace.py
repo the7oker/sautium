@@ -152,15 +152,10 @@ PASS_MODEL = {SONIC: "clap", INSTRUMENTS: "tagger"}
 
 def resident(model: str) -> bool:
     """Whether `model` is loaded in this process now — read off the
-    process-wide caches the models are kept in, never off one pass's
-    instance; a module never imported holds nothing."""
-    import sys
-    if model == "translate":
-        cache = sys.modules.get("model_cache")
-        return bool(cache and cache.is_loaded("translate"))
-    module = sys.modules.get({"clap": "clap_model", "tagger": "instrument_tagger",
-                              "text": "text_embedder"}[model])
-    return bool(module and module._cache)
+    process-wide caches the models are kept in (model_cache.resident), never
+    off one pass's instance: a model given back counts as one to load again."""
+    import model_cache
+    return model_cache.resident(model)
 
 
 def reserve_gb(kinds) -> float:

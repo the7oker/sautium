@@ -279,7 +279,8 @@ wiring, not new machinery):
 
 | Feature | full | standard | lite |
 |---|---|---|---|
-| Prewarm at boot | all 4 | CLAP + BGE; the translator lazy on the first non-ASCII Sound query | none — everything lazy |
+| Prewarm at boot (while the models are kept) | all 4 | CLAP + BGE; the translator lazy on the first non-ASCII Sound query | none — everything lazy |
+| "Models in memory" (`compute.models_kept`, since 2026-11-28) — the default | kept | kept | **loaded when needed**: held by the work that uses a model, given back at its end (MODELS-ON-DEMAND-1) |
 | Local audio analysis — the sonic pass (CLAP+librosa) | on | on, smaller budgets | **on** (since 2026-11-11; ~10 s a 4.5-min track on a Pi 5) |
 | Instruments — the instrument pass (AST+PaSST) | the owner's switch, **on** by default | the owner's switch, **on** by default; `unload()` after each run | the owner's switch, **off** by default (since 2026-11-11; it was off with no switch) |
 | `embedding_segments` (local computation) | balanced K | balanced K | balanced K (the sonic pass); a gap a peer holds arrives by P2P import too (§2.4) |
@@ -475,8 +476,9 @@ min and 7 h 2 min.
 9. ✅ `python cli.py bench` — tracks/hour + library ETA + slower-than-realtime
    warning. The number is not shown in the UI (as of 2026-11-18).
 10. ✅ Trickle mode in `PreviewEnricher`: bounded backlog (1 running +
-    1 queued, drop = retry on next stream), 10-min idle unload of AST+PaSST
-    (CLAP/BGE stay — shared with search).
+    1 queued, drop = retry on next stream); AST+PaSST released at the
+    queue's drain while the models are kept (the 10-min idle timer retired
+    2026-11-28 for the drain event); CLAP/BGE stay — shared with search.
 11. ✅ Segment sync (P2P) — shipped with the sync refactor: segments ride the
     wire under their seals and are verified on import, so the full search
     surface works on an import-only node (§2.4 sizing note applies).

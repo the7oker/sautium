@@ -269,13 +269,7 @@ def search_by_text(
     filters = filters or {}
 
     # Generate text embedding via cached CLAP model
-    def _load_clap():
-        from embeddings import AudioEmbeddingGenerator
-        gen = AudioEmbeddingGenerator()
-        gen.load_model()
-        return gen
-
-    generator = model_cache.get_model("clap", _load_clap)
+    generator = model_cache.get_model("clap", model_cache.LOADERS["clap"])
     text_vector = generator.text_to_embedding(query_text)
 
     qvec = _to_vector_param(text_vector)
@@ -384,14 +378,7 @@ def search_by_features(
 def _encode_enrichment_query(query_text: str) -> "np.ndarray":
     """Encode a text query using the cached enrichment embedding model (BGE-M3)."""
     import model_cache
-
-    def _load_enrichment():
-        from enrichment_embeddings import _BaseEnrichmentGenerator
-        gen = _BaseEnrichmentGenerator()
-        gen.load_model()
-        return gen
-
-    gen = model_cache.get_model("enrichment", _load_enrichment)
+    gen = model_cache.get_model("enrichment", model_cache.LOADERS["enrichment"])
     from text_embedder import encode_query
     return encode_query(gen.model, query_text, device=gen.device, name=gen.model_name)
 

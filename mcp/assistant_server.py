@@ -84,13 +84,13 @@ def _api_secret() -> bytes:
     return _API_SECRET
 
 
-def _backend_get(path: str, params: dict) -> dict:
+def _backend_get(path: str, params: dict, timeout: float = 30.0) -> dict:
     """Signed GET to the FastAPI backend. The query string is built explicitly
     so the signature covers the exact URL httpx sends (param order matters)."""
     clean = {k: v for k, v in params.items() if v not in (None, "", [], ())}
     qs = urllib.parse.urlencode(clean, doseq=True)
     path_q = f"{path}?{qs}" if qs else path
-    with httpx.Client(base_url=BACKEND_URL, timeout=30.0) as client:
+    with httpx.Client(base_url=BACKEND_URL, timeout=timeout) as client:
         resp = client.get(path_q, headers=_signed("GET", path_q, b""))
         resp.raise_for_status()
         return resp.json()
@@ -133,13 +133,22 @@ def _discovery(target: str, **params) -> list[dict]:
     return _discovery_noted(target, **params)[0]
 
 
+# A search the assistant makes waits for the models it needs to load (wait=1):
+# it has no page to run the search again once they are in. The slowest cold
+# load measured is Legion's whole full set, ~8 s with the imports
+# (MODELS-ON-DEMAND-1 §1.2); the Pi's E1 measures its own, and this bound is
+# set from it with a margin (MASTER-PI E1).
+SEARCH_LOAD_TIMEOUT_S = 120.0
+
+
 def _discovery_noted(target: str, **params) -> tuple:
     """(results, the engine's state in words): a model-backed search on a
-    node where no model runs, or whose model is still loading, says so
-    instead of "(0 results)"."""
+    node where no model runs, or whose model did not load, says so instead
+    of "(0 results)"."""
     if "limit" in params:
         params["limit"] = min(int(params["limit"]), 30)
-    data = _backend_get("/api/discovery/search", {"target": target, **params})
+    data = _backend_get("/api/discovery/search", {"target": target, "wait": 1, **params},
+                        timeout=SEARCH_LOAD_TIMEOUT_S)
     return data.get("results", []), aq.search_note(data)
 # -- MCP Server ---------------------------------------------------------------
 mcp = FastMCP(

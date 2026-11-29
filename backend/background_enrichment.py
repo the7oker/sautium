@@ -28,14 +28,17 @@ first node to be asked was sitting on 7.3k unembedded bios. Nothing else
 computes these vectors and no peer carries them, so the producer drains
 them. The manual run keeps the AUDIO phase, which only a new file creates.
 
-Steps 5-7 YIELD WHILE THE NODE IS PLAYING (_playback_hold): the model is
-the one part of this loop heavy enough to be heard, and HQPlayer wants the
-machine more than we do. What the meter cannot see is load from OUTSIDE
-this process tree — a game, a compile, HQPlayer's own CPU on the host side
-of a Docker install. Playback is the signal that stands in for it, because
-it is the one the product can observe on every runtime. They give way to
-another heavy pass on the accelerator too — the analysis run, a stream's
-analysis (device.heavy_pass) — and follow it when it ends.
+EVERY STEP WAITS WHILE HQPLAYER PLAYS ON THIS MACHINE (since 2026-11-28,
+LISTEN-YIELD-1): at each item's seam (_seam) the pass holds on the one
+switch, load_meter.listening, and goes on at the stop — never inside a
+transaction, never under the canon's locks (the canonize step holds before
+it enters algo_canon). HQPlayer's DSP wants the machine more than we do;
+on 2026-11-28 this loop's backlog with the canon and the walks behind it
+took a listening machine's headroom (B-175). Steps 5-7 also stop mid-run at
+the play (_model_cancel: a batch's tail, not the model's whole slice), and
+the stop wakes the next pass at once. They give way to another heavy pass
+on the accelerator too — the analysis run, a stream's analysis
+(device.heavy_pass) — and follow it when it ends.
 
 Two cadences. The network and model steps DRAIN: a step that came back with
 a full batch has a longer queue behind it, so the next pass follows at once
@@ -130,6 +133,7 @@ _state: Dict[str, Any] = {
     "cancel": False,             # stop requested
     "current_step": "",          # what the loop is doing right now
     "draining": False,           # network backlog: passes follow at once, no interval sleep
+    "waiting": None,             # "listening": held at a seam while HQPlayer plays here
     "last_run_at": None,         # ISO timestamp of last batch end
     "next_run_at": None,         # ISO timestamp of next batch start
     "last_batch": None,          # counts dict from last run_once
@@ -159,6 +163,28 @@ def _bump(key: str, n: int) -> None:
 
 def _cancel_flag() -> bool:
     return bool(_state["cancel"])
+
+
+def _waiting(held: bool) -> None:
+    """The pass is held at a seam, or goes on: said on the Sync screen's line
+    ("Waiting while HQPlayer plays") through the Library channel. A drain held
+    for the music holds no model through it: the wait lasts as long as the
+    listening, the time this machine's memory is the music's, and the next
+    text half takes the encoder again (MODELS-ON-DEMAND-1, beside B-175)."""
+    if held:
+        _end_the_drain()
+    _set(waiting="listening" if held else None)
+    from routers.settings import notify_library_subscribers
+    notify_library_subscribers()
+
+
+def _seam() -> bool:
+    """Between two items: wait while HQPlayer plays on this machine, then
+    whether the loop was stopped. Every item loop of the pass calls it where
+    no transaction is open."""
+    from desktop.p2p import load_meter
+    load_meter.listening.hold(stop=_cancel_flag, on_wait=_waiting)
+    return _cancel_flag()
 
 
 # A wake that lands while a pass is running stays set, so the next wait()
@@ -192,13 +218,10 @@ def wake_db_steps(reason: str = "") -> None:
 
 
 def _sleep_until(seconds: int) -> None:
-    """Idle until the interval elapses, a wake lands or cancel — 1s slices
-    so stop() never waits out the interval."""
-    deadline = time.time() + seconds
-    while time.time() < deadline and not _cancel_flag():
-        if _pass_wake.wait(timeout=1):
-            _pass_wake.clear()
-            return
+    """Idle until the interval elapses, a wake lands or cancel — stop() sets
+    the same event, so it never waits out the interval."""
+    if _pass_wake.wait(timeout=seconds):
+        _pass_wake.clear()
 
 
 # ============================================================
@@ -208,7 +231,7 @@ def _sleep_until(seconds: int) -> None:
 def _step_lyrics(limit: int) -> Dict[str, int]:
     """Fetch lyrics for tracks missing them. Delegates to the existing batch."""
     from track_enrichment import _fetch_lyrics_batch
-    return _fetch_lyrics_batch(limit=limit, cancel_flag=_cancel_flag)
+    return _fetch_lyrics_batch(limit=limit, cancel_flag=_seam)
 
 
 def _step_missing_artists(limit: int) -> Dict[str, int]:
@@ -275,9 +298,10 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
         if not rows:
             return stats
         logger.info(f"Background: {len(rows)} artists queued for Last.fm bio")
+        db.commit()     # the candidates' read ends: no transaction at a seam
 
         for row in rows:
-            if _cancel_flag():
+            if _seam():
                 break
             try:
                 result = lastfm.enrich_artist(db, row.id, row.name)
@@ -336,9 +360,10 @@ def _step_missing_genres(limit: int) -> Dict[str, int]:
         if not rows:
             return stats
         logger.info(f"Background: {len(rows)} genres queued for Last.fm wiki")
+        db.commit()     # the candidates' read ends: no transaction at a seam
 
         for row in rows:
-            if _cancel_flag():
+            if _seam():
                 break
             try:
                 result = lastfm.enrich_genre(db, row.id, row.name)
@@ -372,7 +397,7 @@ def _step_similar_artists(limit: int) -> Dict[str, int]:
     from lastfm import backfill_similar
 
     try:
-        return backfill_similar(limit=int(limit), cancel_flag=_cancel_flag)
+        return backfill_similar(limit=int(limit), cancel_flag=_seam)
     except Exception as e:
         logger.error(f"Background similar backfill failed: {e}")
         return {"processed": 0, "stored": 0, "errors": 1}
@@ -433,7 +458,7 @@ def _step_sync_discographies(limit: int) -> Dict[str, int]:
     logger.info(f"Background: {len(rows)} canonized artists queued for discography reconcile")
 
     for row in rows:
-        if _cancel_flag():
+        if _seam():
             break
         stats["processed"] += 1
         try:
@@ -475,14 +500,14 @@ def _step_backfill_name_latin(limit: int) -> Dict[str, int]:
 
     out: Dict[str, int] = {}
     for tbl in ("artists", "albums", "tracks"):
-        if _cancel_flag():
+        if _seam():
             break
         try:
             out[tbl] = backfill_phantom(tbl, limit=limit)
         except Exception as e:
             logger.error(f"name_latin backfill failed for {tbl}: {e}")
             out[tbl] = 0
-    if not _cancel_flag():
+    if not _seam():
         try:
             out["aliases"] = backfill_aliases(limit=limit)                   # 0b: CJK alt readings
             out["filetag_aliases"] = backfill_filetag_aliases(limit=limit)   # 0b: human file tags
@@ -506,34 +531,15 @@ _NETWORK_STEPS = (
 )
 
 
-def _playback_hold() -> Optional[str]:
-    """Why the text half must yield right now, or None.
-
-    Playback only — the same rule the identity miner already follows
-    (load_meter.mining_hold). Playback is a priority signal, not a load:
-    when the machine is doing the thing the product exists for, discretionary
-    work gets out of the way. HQPlayer is the hungriest process on a listening
-    machine, and a few hundred texts through BGE-M3 while it feeds a DAC is
-    how a background nicety turns into a stutter.
-
-    Deliberately NOT gated on headroom, for the reason load_meter states for
-    mining: headroom counts OUR OWN process tree, so a step that pauses on it
-    pauses on its own CPU and oscillates. Foreign load is a different
-    question and this meter cannot answer it — see the module docstring."""
-    from desktop.p2p import load_meter
-    meter = load_meter.current()
-    if meter is not None and meter.playback_active:
-        return "playback"
-    return None
-
-
 def _model_cancel() -> bool:
-    """Stop signal for the model steps: the loop's own cancel, playback
-    starting mid-batch, or another heavy pass waiting for the accelerator (the
-    analysis run, a stream's analysis). The generators stamp every batch they
-    finish, so yielding here costs the current batch's tail and nothing else."""
+    """Stop signal for the model steps: the loop's own cancel, HQPlayer
+    starting to play here mid-batch (load_meter.listening), or another heavy
+    pass waiting for the accelerator (the analysis run, a stream's analysis).
+    The generators stamp every batch they finish, so yielding here costs the
+    current batch's tail and nothing else; the next seam holds."""
     import device
-    return _cancel_flag() or _playback_hold() is not None or device.heavy_pass_wanted()
+    from desktop.p2p import load_meter
+    return _cancel_flag() or load_meter.listening.active or device.heavy_pass_wanted()
 
 
 def _step_text_embeddings(limit: int) -> Dict[str, Any]:
@@ -597,7 +603,7 @@ def _run_network_steps() -> Tuple[Dict[str, Any], bool]:
     backlog = False
     lastfm_down = False
     for key, step, limit, total_key, lastfm_gated, stuck in _NETWORK_STEPS:
-        if _cancel_flag():
+        if _seam():
             break
         # One verdict on Last.fm per pass: a step that found it unavailable
         # spares the steps behind it their own retries.
@@ -637,12 +643,8 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
     profile = hardware_profile.resolve()
     if not profile.ml_available:
         return summary, False
-    hold = _playback_hold()
-    if hold:
-        # No backlog reported: the pass hands control back to the timer, and
-        # the falling edge of playback wakes it sooner (see _loop).
-        logger.debug("text half yields: %s", hold)
-        return {"text_half": {"held": hold}}, False
+    if _seam():
+        return summary, False
     # The profile governs compute (CLAUDE.md): lite encodes on the CPU,
     # where the same slice costs an order of magnitude more wall-clock.
     # Smaller slices there — same queue, more passes, a machine that stays
@@ -659,6 +661,7 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
             device.call_when_idle(_wake_on_idle)
             logger.debug("text half yields: the accelerator is busy")
             return {"text_half": {"held": "accelerator"}}, False
+        _hold_text_for_the_drain()
         backlog = False
         for key, step, cap in _LOCAL_MODEL_STEPS:
             if _model_cancel():
@@ -674,12 +677,37 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
     return summary, backlog
 
 
+# The text encoder's hold for a drain of the loop: from the first pass whose
+# text half runs to the first pass that leaves no backlog, a seam held while
+# HQPlayer plays (_waiting) or the loop's stop.
+# Not each pass: while the network steps drain, every pass embeds the few
+# bios it fetched, and a give-back per pass would load BGE-M3 again at each
+# (MODELS-ON-DEMAND-1 Q6). The loop's thread alone touches it.
+_drain_hold = None
+
+
+def _hold_text_for_the_drain() -> None:
+    global _drain_hold
+    if _drain_hold is None:
+        import model_cache
+        _drain_hold = model_cache.Hold("text", "the background text half's drain")
+
+
+def _end_the_drain() -> None:
+    global _drain_hold
+    hold, _drain_hold = _drain_hold, None
+    if hold is not None:
+        hold.end()
+
+
 def _run_db_steps() -> Dict[str, Any]:
     """The DB-only steps — canonize, discography reconcile, name_latin
     backfill. Timer-paced regardless of network backlog: each is a bounded
     slice of a table walk, not a queue with an end."""
     summary: Dict[str, Any] = {}
-    if _cancel_flag():
+    # Held here, before algo_canon: never inside it, where the wait would
+    # hold the canon's lock and the dump's across the whole listen
+    if _seam():
         return summary
 
     # Layer 2: distill uncanonized artists (content + phantom) BEFORE
@@ -703,7 +731,7 @@ def _run_db_steps() -> Dict[str, Any]:
                 if summary["canonize"].get("retry_soon"):
                     summary["retry_soon"] = True
 
-    if _cancel_flag():
+    if _seam():
         return summary
 
     # NOTE: the AI canonization tier is NOT run on this timer — it's LLM-slow
@@ -722,7 +750,7 @@ def _run_db_steps() -> Dict[str, Any]:
     if summary["discography"].get("retry_soon"):
         summary["retry_soon"] = True
 
-    if _cancel_flag():
+    if _seam():
         return summary
 
     # Phase 0a: drain pre-0a phantom rows into name_latin so cross-script search
@@ -744,27 +772,13 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _wake_when_playback_ends() -> None:
-    """Run a pass as soon as the machine stops playing.
-
-    Without this the text half would hold and then wait out the whole
-    interval, so a node played in half-hour stretches would embed almost
-    nothing. The meter fires on band changes; only the playback falling edge
-    is a reason to wake, and only after a rise we actually saw."""
-    from desktop.p2p import load_meter
-    meter = load_meter.current()
-    if meter is None:
-        return
-    seen_playing = {"v": False}
-
-    def _on_load(snap: Dict[str, Any]) -> None:
-        if snap.get("playback"):
-            seen_playing["v"] = True
-        elif seen_playing["v"]:
-            seen_playing["v"] = False
-            wake("playback ended")
-
-    meter.subscribe(_on_load)
+def _on_listening(active: bool) -> None:
+    """HQPlayer stopped playing here: the next pass runs now. A pass held at
+    a seam goes on by itself; this is for the text half a play cut short
+    and for a pass that came to the interval meanwhile — without it a node
+    played in half-hour stretches would embed almost nothing."""
+    if not active:
+        wake("HQPlayer stopped")
 
 
 def _loop() -> None:
@@ -774,7 +788,8 @@ def _loop() -> None:
     idles until the interval elapses or a wake lands. Exits when cancel is
     set."""
     logger.info("Background enrichment loop started")
-    _wake_when_playback_ends()
+    from desktop.p2p import load_meter
+    load_meter.listening.subscribe(_on_listening)
     db_due_at = 0.0        # the first pass runs the DB steps too
     minted = False         # canon work created since the last NOTIFY
     grew = False           # new phantom gaps created since the last sync request
@@ -858,10 +873,13 @@ def _loop() -> None:
             if backlog:
                 continue
 
+            _end_the_drain()
             _set(current_step="idle")
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
-        _set(running=False, current_step="", next_run_at=None, draining=False)
+        _end_the_drain()
+        load_meter.listening.unsubscribe(_on_listening)
+        _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
         logger.info("Background enrichment loop stopped")
 
 
@@ -888,12 +906,16 @@ def start() -> bool:
 
 
 def stop() -> bool:
-    """Request loop shutdown. Returns immediately; the thread exits
-    within ~1s (between sleep slices). No-op if not running."""
+    """Request loop shutdown. Returns immediately; the thread exits at its
+    next seam — at once from the interval's wait or a hold on the music.
+    No-op if not running."""
     with _state_lock:
         if not _state["running"]:
             return False
         _state["cancel"] = True
+    from desktop.p2p import load_meter
+    _pass_wake.set()
+    load_meter.listening.interrupt()
     logger.info("Background enrichment stop requested")
     return True
 
@@ -909,6 +931,7 @@ def status() -> Dict[str, Any]:
             "running":      _state["running"],
             "current_step": _state["current_step"],
             "draining":     _state["draining"],
+            "waiting":      _state["waiting"],
             "last_run_at":  _state["last_run_at"],
             "next_run_at":  _state["next_run_at"],
             "last_batch":   _state["last_batch"],

@@ -1,18 +1,38 @@
 """
-Cached ML model access for search queries.
+The node's ML models: where they are loaded, and how long they stay.
 
-Wraps the underlying singleton model caches (clap_model, text_embedder,
-instrument_tagger) with per-generator wrappers used by search/discovery.
-The underlying models are process-wide singletons — never unloaded — so
-this cache is effectively a process-lifetime wrapper registry.
+Four models: CLAP (`clap`), BGE-M3 (`text` — one model behind the
+`enrichment` and `lyrics` wrappers), the AST+PaSST instrument tagger
+(`tagger`) and the MADLAD translator (`translate`). Their weights live in
+their modules' caches (clap_model, text_embedder, instrument_tagger) and the
+search wrappers here (`get_model`, keyed by the search's name for them).
 
-Typical first-request latency: 3-10s (cold model load).
-Subsequent requests: <100ms (singleton already resident).
+How long a model stays is the owner's choice (`compute.models_kept`,
+routers.settings.models_kept): **kept** — the profile's set loads at the
+start and whatever loads stays until the process ends — or **loaded when
+needed**: every piece of work that uses a model holds it (`held`, `Hold`),
+and the last hold's end gives it back (MODELS-ON-DEMAND-1). The end of a
+hold is the event: one residency thread is woken by it, never a timer, and
+gives the model back unless a hold took it meanwhile — its wrappers and its
+module cache dropped, the accelerator's free blocks and the C library's free
+heap returned (measured: without `malloc_trim` a given-back MADLAD keeps
+half its 6 GB). Load/give-back cycles leave nothing behind
+(expandable_segments, five cycles flat, 2026-11-28). A process that never
+reads the setting (the CLI) keeps what it loads.
+
+Typical first-request latency: 0.2-5s (a cold model load) plus the model
+modules' import, once a process (~2 s).
 """
 
 import contextlib
+import ctypes
+import importlib
 import logging
+import platform
+import sys
 import threading
+import weakref
+from typing import Iterable, Union
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +48,13 @@ _load_events: dict[str, threading.Event] = {}
 # meta tensors ("Cannot copy out of meta tensor" on .to(device)). The
 # passes' loads take it too — the text encoder's (a pass's CPU copy among
 # them), CLAP's, the instrument pair's — and a factory that loads one of
-# them takes it again: re-entrant.
+# them takes it again: re-entrant. A give-back takes it too, so no load
+# runs beside one; and the model modules are first imported under it
+# (model_module): transformers' lazy module loader is not thread-safe.
 _factory_lock = threading.RLock()
-# The startup pre-warm chain (main.lifespan), from its first load to its
-# last — the gaps between two loads included.
-_warming = False
+# The pre-warm chains under way (prewarm: the start's, a change to "kept"),
+# each from its first load to its last — the gaps between two loads included.
+_warming = 0
 
 # The commit each Hugging Face model loads at. A model's id in the database
 # and on the network is uuid5 of its name alone (uuid_utils.embedding_model_id),
@@ -103,14 +125,79 @@ def from_hub(load, name: str, **kwargs):
     return load(_snapshot(name, HUB_REVISIONS[name]), local_files_only=True, **kwargs)
 
 
+# -- the models and their wrappers -------------------------------------------------------
+
+# The four models by their weights' names (analysis_pace's names too), and the
+# wrappers of each that `get_model` keeps under the search's keys: BGE-M3 is
+# one model behind two wrappers, the instrument pair has none
+MODELS = ("clap", "text", "tagger", "translate")
+MODEL_OF = {"clap": "clap", "enrichment": "text", "lyrics": "text", "translate": "translate"}
+_WRAPPERS = {m: tuple(k for k, of in MODEL_OF.items() if of == m) for m in MODELS}
+# The module that keeps a model's weights, each with release() (its cache
+# emptied, what it held handed back) and a `_cache` read for its presence;
+# the translator is its wrapper alone
+_MODULES = {"clap": "clap_model", "text": "text_embedder", "tagger": "instrument_tagger"}
+_NAMES = {"clap": "CLAP", "text": "BGE-M3", "tagger": "AST+PaSST", "translate": "MADLAD"}
+
+
+def _clap_loader():
+    from embeddings import AudioEmbeddingGenerator
+    gen = AudioEmbeddingGenerator()
+    gen.load_model()
+    return gen
+
+
+def _enrichment_loader():
+    from enrichment_embeddings import _BaseEnrichmentGenerator
+    gen = _BaseEnrichmentGenerator()
+    gen.load_model()
+    return gen
+
+
+def _lyrics_loader():
+    from lyrics_embeddings import LyricsEmbeddingGenerator
+    gen = LyricsEmbeddingGenerator()
+    gen.load_model()
+    return gen
+
+
+def _translate_loader():
+    from translation import QueryTranslator
+    gen = QueryTranslator()
+    gen.load_model()
+    return gen
+
+
+# The one factory of each wrapper: whoever loads one — a search, a kick, the
+# pre-warm — loads the same thing
+LOADERS = {"clap": _clap_loader, "enrichment": _enrichment_loader,
+           "lyrics": _lyrics_loader, "translate": _translate_loader}
+
+
+def model_module(name: str):
+    """The model module `name` (clap_model, text_embedder, …), imported under
+    _factory_lock the first time: its import runs transformers' lazy module
+    loader, which is not thread-safe — two first imports in two threads
+    (a pass's and a search's) surface as `cannot import name 'ClapProcessor'`."""
+    if name in sys.modules:
+        # import_module waits for a module another thread is still importing
+        # (its body holds the lock below for seconds); sys.modules alone would
+        # hand back a module without its names yet
+        return importlib.import_module(name)
+    with _factory_lock:
+        return importlib.import_module(name)
+
+
 @contextlib.contextmanager
 def warming_up():
     global _warming
-    _warming = True
+    with _lock:
+        _warming += 1
     try:
         yield
     finally:
-        _warming = False
+        with _lock:
+            _warming -= 1
 
 
 def loading() -> bool:
@@ -118,7 +205,7 @@ def loading() -> bool:
     going: CPU, disk and memory this machine's other work shares — a
     benchmark of an HQPlayer here refuses to start meanwhile."""
     with _lock:
-        return _warming or bool(_load_events)
+        return bool(_warming or _load_events)
 
 
 def is_loaded(key: str) -> bool:
@@ -128,7 +215,8 @@ def is_loaded(key: str) -> bool:
     decide whether to dispatch a query against the model or report
     `status: "loading"` and let the user proceed with results from
     non-ML blocks immediately. Acquires `_lock` only briefly — never
-    blocks on a model load.
+    blocks on a model load. A model can be given back between two reads:
+    a reader that needs it to stay holds it first (`held`).
     """
     with _lock:
         return key in _cache
@@ -140,27 +228,39 @@ def is_loading(key: str) -> bool:
         return key in _load_events
 
 
-def kick_load(key: str, factory) -> None:
-    """Schedule a background model load if not already loaded/loading.
+def kick_load(key: str) -> None:
+    """Schedule a background load of the wrapper `key` if not already
+    loaded/loading.
 
     Returns immediately — does NOT block on the load. Coordinates
     with `get_model` via the shared `_load_events` registry, so a
     foreground `get_model` call already in flight is not duplicated.
+    What nothing holds once it has loaded is given back ("when needed").
     """
+    factory = LOADERS[key]
     with _lock:
         if key in _cache or key in _load_events:
             return
+        # Registered here, not in the thread: a state read right after the
+        # kick says "loading", never "neither" (a page takes that for a load
+        # that ended without its model)
+        evt = _load_events[key] = threading.Event()
 
     def _bg_load():
         try:
-            get_model(key, factory)
+            _load(key, factory, evt)
             logger.info(f"Background model load complete: '{key}'")
         except Exception as e:
             logger.error(f"Background model load failed for '{key}': {e}")
 
-    threading.Thread(
-        target=_bg_load, daemon=True, name=f"model-load-{key}",
-    ).start()
+    try:
+        threading.Thread(target=_bg_load, daemon=True, name=f"model-load-{key}").start()
+    except BaseException:
+        # No thread, no load: the registration goes, and its waiters with it
+        with _lock:
+            _load_events.pop(key, None)
+        evt.set()
+        raise
 
 
 def get_model(key: str, factory):
@@ -171,7 +271,9 @@ def get_model(key: str, factory):
     `is_loaded()` and other lock-protected operations stay non-
     blocking for the entire model-load duration (30-180s for ML
     models). Coordination uses a per-key Event registered under
-    `_load_events` while the load is in flight.
+    `_load_events` while the load is in flight. The wrapper is cached
+    before _factory_lock is let go, so a give-back never meets a model
+    whose wrapper is still on its way into the cache.
 
     Args:
         key: Cache key (e.g., "clap", "lyrics", "enrichment")
@@ -189,33 +291,288 @@ def get_model(key: str, factory):
                 _load_events[key] = evt
                 break
         evt.wait()
+    return _load(key, factory, evt)
 
+
+def _load(key: str, factory, evt: threading.Event):
+    """The load of the wrapper `key`, its `evt` registered in _load_events by
+    the caller: the factory under _factory_lock, the wrapper cached before
+    that lock is let go."""
+    _changed()
     logger.info(f"Loading model '{key}' into cache")
     try:
         with _factory_lock:
             instance = factory()
+            with _lock:
+                _cache[key] = instance
+                _load_events.pop(key, None)
     except BaseException:
         with _lock:
             _load_events.pop(key, None)
         evt.set()
+        _changed()
         raise
-
-    with _lock:
-        _cache[key] = instance
-        _load_events.pop(key, None)
     evt.set()
+    _owe_if_unheld(MODEL_OF[key])
+    _changed()
     return instance
 
 
 def shutdown():
-    """Clear the wrapper registry on process shutdown.
-
-    Underlying singleton models are owned by clap_model / text_embedder /
-    instrument_tagger and live for the process lifetime; this just drops
-    the wrapper references.
-    """
+    """Clear the wrapper registry on process shutdown. The weights the
+    modules keep go with the process."""
     with _lock:
         _cache.clear()
+
+
+# -- residency: how long a model stays ----------------------------------------------------
+
+_kept = True            # until the backend reads the owner's setting (set_kept)
+_holds: dict = {m: [] for m in MODELS}      # each hold's name, per model it holds
+_owed: set = set()      # models to give back once nothing holds them
+_wake = threading.Event()
+_residency: threading.Thread = None
+_listeners: list = []
+_trim = None            # malloc_trim, False where the C library has none, None until looked up
+
+
+def kept() -> bool:
+    return _kept
+
+
+def set_kept(kept: bool) -> None:
+    """The owner's choice, at the start and at every change (no restart):
+    off, every model no work holds now is given back."""
+    global _kept
+    with _lock:
+        _kept = bool(kept)
+        if not _kept:
+            _owed.update(m for m in MODELS if not _holds[m] and _resident(m))
+        owed = bool(_owed)
+    if owed:
+        _wake_residency()
+
+
+class Hold:
+    """A piece of work's hold on models: none of them is given back while it
+    lasts. A hold loads nothing itself — the work loads what it uses as
+    before. `end()` is the work's end (idempotent); in "when needed" the last
+    hold of a model ending gives the model back."""
+
+    def __init__(self, models: Union[str, Iterable[str]] = (), why: str = ""):
+        self.why = why
+        self.models: set = set()
+        self._ended = False
+        self.add(models)
+
+    def add(self, models: Union[str, Iterable[str]]) -> None:
+        wanted = {models} if isinstance(models, str) else set(models)
+        with _lock:
+            if self._ended:
+                raise RuntimeError(f"{self.why}: the hold has ended")
+            for model in wanted - self.models:
+                _holds[model].append(self.why)
+            self.models |= wanted
+
+    def end(self) -> None:
+        with _lock:
+            if self._ended:
+                return
+            self._ended = True
+            for model in self.models:
+                _holds[model].remove(self.why)
+                if not _holds[model] and not _kept:
+                    _owed.add(model)
+            owed = bool(_owed)
+        if owed:
+            _wake_residency()
+
+
+@contextlib.contextmanager
+def held(models: Union[str, Iterable[str]], why: str):
+    """Hold `models` for the block (a query, a pass)."""
+    hold = Hold(models, why)
+    try:
+        yield hold
+    finally:
+        hold.end()
+
+
+def holders(model: str) -> list:
+    with _lock:
+        return list(_holds[model])
+
+
+def after_load(model: str) -> None:
+    """A module's load of `model` is done (its caller holds _factory_lock):
+    the heap its loading freed goes back to the system — MADLAD's load leaves
+    ~2.3 GiB of it, in either mode — and a model nothing holds is owed back."""
+    trim()
+    _owe_if_unheld(model)
+
+
+def _owe_if_unheld(model: str) -> None:
+    with _lock:
+        if _kept or _holds[model]:
+            return
+        _owed.add(model)
+    _wake_residency()
+
+
+def _resident(model: str) -> bool:
+    if any(k in _cache for k in _WRAPPERS[model]):
+        return True
+    module = sys.modules.get(_MODULES.get(model, ""))
+    # A module still being imported holds nothing yet, nor has its cache
+    return bool(module is not None and getattr(module, "_cache", None))
+
+
+def resident(model: str) -> bool:
+    """Whether `model` is in memory in this process now — its module's cache
+    or a wrapper of it; a module never imported holds nothing."""
+    with _lock:
+        return _resident(model)
+
+
+def resident_names() -> list:
+    """The models in memory now, as a person reads them."""
+    with _lock:
+        return [_NAMES[m] for m in MODELS if _resident(m)]
+
+
+def state() -> dict:
+    """The search wrappers loaded and loading now: what a page waiting for
+    one reads (the Library stream's `models`)."""
+    with _lock:
+        return {"loaded": sorted(_cache), "loading": sorted(_load_events)}
+
+
+def on_change(fn) -> None:
+    """fn() whenever a wrapper starts or ends loading or is given back —
+    from whichever thread did it."""
+    _listeners.append(fn)
+
+
+def _changed() -> None:
+    for fn in _listeners:
+        try:
+            fn()
+        except Exception:
+            logger.exception("A listener of the models' state failed")
+
+
+def trim() -> None:
+    """The C library's free heap returned to the system (glibc's
+    malloc_trim). Python's and CTranslate2's freed allocations otherwise stay
+    in the process for its next ones: a given-back MADLAD kept 3.3 of its
+    6.2 GB, a given-back tagger on the CPU all of its 1 GB (2026-11-28)."""
+    global _trim
+    if _trim is None:
+        if platform.libc_ver()[0] == "glibc":
+            _trim = ctypes.CDLL("libc.so.6").malloc_trim
+        else:
+            _trim = False
+            logger.info("No malloc_trim in this C library: a given-back model's heap goes back "
+                        "as the allocator returns it")
+    if _trim:
+        _trim(0)
+
+
+def _wake_residency() -> None:
+    global _residency
+    with _lock:
+        if _residency is None:
+            _residency = threading.Thread(target=_residency_loop, daemon=True,
+                                          name="model-residency")
+            _residency.start()
+    _wake.set()
+
+
+def _residency_loop() -> None:
+    while True:
+        _wake.wait()
+        _wake.clear()
+        while True:
+            with _lock:
+                owed = sorted(_owed)
+                _owed.clear()
+            if not owed:
+                break
+            for model in owed:
+                try:
+                    _give_back(model)
+                except Exception:
+                    logger.exception("The give-back of %s failed", _NAMES[model])
+
+
+def _give_back(model: str) -> None:
+    """`model` out of memory, unless a hold took it meanwhile or the owner
+    chose to keep the models. Under _factory_lock: no load runs beside it.
+    The caches are emptied under `_lock` in one step with the check, so a
+    hold taken after it finds the model gone and loads it again."""
+    with _factory_lock:
+        with _lock:
+            if _kept or _holds[model]:
+                return
+            dropped = [_cache.pop(k) for k in _WRAPPERS[model] if k in _cache]
+            module = sys.modules.get(_MODULES.get(model, ""))
+            if module is not None:
+                dropped += module.release()
+        if not dropped:
+            return
+        survivors = [weakref.ref(o) for o in dropped]
+        for o in dropped:
+            # The instrument pair frees its two models itself
+            if callable(getattr(o, "unload", None)):
+                o.unload()
+        del dropped, o
+        if any(r() is not None for r in survivors):
+            import gc
+            gc.collect()
+        device = sys.modules.get("device")
+        if device is not None:
+            device.empty_cache()
+        trim()
+        alive = sum(r() is not None for r in survivors)
+    if alive:
+        logger.error("%s is still referenced after its give-back: its memory stays until "
+                     "that reference goes", _NAMES[model])
+    else:
+        logger.info("%s given back", _NAMES[model])
+    _changed()
+
+
+def prewarm(keys: Iterable[str]) -> None:
+    """Kept models: the profile's set loaded now, one after another,
+    search-critical first (the profile's order) — so a first query does not
+    wait for its load. Stops at a change to "when needed"; a model that
+    failed is said and skipped."""
+    with warming_up():
+        for key in keys:
+            if not _kept:
+                return
+            try:
+                get_model(key, LOADERS[key])
+                logger.info("%s pre-warm complete", _NAMES[MODEL_OF[key]])
+            except Exception as e:
+                logger.warning("%s pre-warm failed: %s", _NAMES[MODEL_OF[key]], e)
+    # Model loads stage tensors through the caching allocator (HF
+    # from_pretrained staging, dtype conversions); the freed blocks
+    # otherwise sit reserved for the process lifetime and read as
+    # startup VRAM growth in nvidia-smi. Weights stay resident. The log line
+    # reports the BACKEND'S OWN footprint — the whole-GPU nvidia-smi number
+    # also contains host apps (HQPlayer's CUDA DSP) and WSL can't attribute
+    # per-process, so this is the only ground truth for "what does Sautium
+    # itself hold".
+    device = sys.modules.get("device")
+    if device is not None:
+        device.empty_cache()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        logger.info("Pre-warm chain complete — backend VRAM: %.2f GB allocated, %.2f GB reserved",
+                    torch.cuda.memory_allocated() / 1e9, torch.cuda.memory_reserved() / 1e9)
+    else:
+        logger.info("Pre-warm chain complete")
 
 
 # -- the downloaded models, as files ----------------------------------------------------
