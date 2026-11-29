@@ -28,6 +28,7 @@ from desktop.p2p import bloom, lb_slice_queries, mb_slice_queries, peer_auth, sy
 from desktop.p2p.bloom import BloomFilter
 from desktop.p2p.sync_walk import SyncWalk
 from tests.slice_certs import certificate, certified, trust
+from tests.walk_plans import fixed_plan  # noqa: E402
 
 
 class _Peer(http.server.BaseHTTPRequestHandler):
@@ -311,7 +312,7 @@ def test_a_run_past_its_deadline_asks_no_further_peer(monkeypatch):
     monkeypatch.setattr(walk, "connect_peer", connect)
     walk._run_deadline = time.monotonic() - 1
     out = asyncio.run(walk._sync_from_peer(
-        "198.51.100.9:21766", ([], []), lambda m: None, None))
+        "198.51.100.9:21766", fixed_plan(walk, [], []), lambda m: None, None))
     assert out == {"error": "run_deadline"} and not connected
 
 
@@ -331,9 +332,9 @@ def test_each_peer_session_ends_by_its_deadline_and_by_the_runs(monkeypatch):
     api = SimpleNamespace(session_deadline=None, peer_pubkey=None, last_health={"sharing": True})
 
     walk._run_deadline = time.monotonic() + 5            # the run ends first
-    asyncio.run(walk._sync_from_peer("x", ([], []), lambda m: None, None, peer_api=api))
+    asyncio.run(walk._sync_from_peer("x", fixed_plan(walk, [], []), lambda m: None, None, peer_api=api))
     walk._run_deadline = time.monotonic() + 10 * sync_walk.PEER_SESSION_S
-    asyncio.run(walk._sync_from_peer("x", ([], []), lambda m: None, None, peer_api=api))
+    asyncio.run(walk._sync_from_peer("x", fixed_plan(walk, [], []), lambda m: None, None, peer_api=api))
     assert seen[0] is not None and seen[0] <= time.monotonic() + 5
     assert seen[1] <= time.monotonic() + sync_walk.PEER_SESSION_S
 

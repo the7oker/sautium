@@ -164,6 +164,9 @@ class Artist(Base):
     last_mb_sync = Column(DateTime(timezone=True))             # freshness gate for MB canonicalization pass
     last_similar_sync = Column(DateTime(timezone=True))        # freshness gate for Last.fm similar-artists backfill (incl. phantoms)
     lastfm_mbid = Column(UUID(as_uuid=True))                   # MB artist Last.fm treats as canonical for this name; gates photo/similar to the matching namesake (artist_mbids)
+    credit_head_asked = Column(Text)                           # the credit-head canon's last abstention, as the digest of its inputs (canon.phantom)
+    latin_read_rev = Column(SmallInteger)                      # the name_latin backfill's rule this row was last read under (transliterate.LATIN_RULE_REV)
+    alias_read_rev = Column(SmallInteger)                      # the alternate-readings backfill's (transliterate.ALT_FORMS_REV)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -196,6 +199,7 @@ class Album(Base):
     id = Column(UUID(as_uuid=True), primary_key=True)
     title = Column(String(500), nullable=False)
     title_latin = Column(String(500))                         # Latin transliteration of title for cross-script fuzzy search (Phase 0a)
+    latin_read_rev = Column(SmallInteger)                     # the name_latin backfill's rule this row was last read under
 
     release_year = Column(Integer)
     label = Column(String(200))
@@ -234,6 +238,7 @@ class Track(Base):
     id = Column(UUID(as_uuid=True), primary_key=True)
     title = Column(String(500), nullable=False)
     title_latin = Column(String(500))                         # Latin transliteration of title for cross-script fuzzy search (Phase 0a)
+    latin_read_rev = Column(SmallInteger)                     # the name_latin backfill's rule this row was last read under
     occurrence = Column(SmallInteger, nullable=False, server_default="1")  # uuid_utils.track_uuid's place of the title in its tracklist
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

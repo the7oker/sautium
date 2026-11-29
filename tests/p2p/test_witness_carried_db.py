@@ -25,6 +25,7 @@ from desktop.p2p import (birth_cert, identity_proof, identity_registry, peer_aut
                          slice_trust, sync_queries, sync_walk, witness)
 from tests.p2p.sealed_records import pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
+from tests.walk_plans import fixed_plan  # noqa: E402
 
 MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
 OWN_KEY = Ed25519PrivateKey.generate()
@@ -449,7 +450,7 @@ def test_the_walk_pulls_nothing_from_and_carries_nothing_to_a_peer_banned_here(
             cur.execute("DELETE FROM p2p_node_bans WHERE pubkey = %s", (banned,))
 
     def sync(key):
-        return asyncio.run(walk._sync_from_peer("198.51.100.30:21000", ([], []), lambda _m: None, None,
+        return asyncio.run(walk._sync_from_peer("198.51.100.30:21000", fixed_plan(walk, [], []), lambda _m: None, None,
                                                 peer_api=_WalkPeer(key)))
     assert sync(banned.upper()) == {"error": "refused"}
     assert pulled == []

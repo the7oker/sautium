@@ -1,0 +1,309 @@
+"""BACKGROUND-COST-1: the background passes do not ask again what they could
+not answer, and read MusicBrainz's recordings by MBID.
+
+- the credit-head canon keeps what it abstained with (artists.credit_head_asked)
+  and asks a head again only when an input changes — each input a test, so a
+  head never asked again fails one (B-180);
+- `uq_mb_recording_gid` is the schema's, and the dump loader keeps it (B-179);
+- the background canonize leaves an album still arriving to its files, an
+  explicit scan or the start (E7);
+- `promote_name_exact` promotes from the artists' own files (E8);
+- the Latin backfills read a row with no Latin form once (E1–E3).
+
+On the module's scratch database; MusicBrainz is tests/mb_fakes.py's fake."""
+
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import mb_fakes  # noqa: E402
+from mb_fakes import FakeMusicBrainz, Library, Slice, credit, drain, mbid  # noqa: E402
+
+
+@pytest.fixture
+def node(scratch_dsn, monkeypatch):
+    """A node with the MusicBrainz dump (its marker set), the catalogue empty."""
+    conn, pool, engine = mb_fakes.slice_fed(scratch_dsn, monkeypatch)
+    fake = FakeMusicBrainz().install(monkeypatch)
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE listening_history, similar_artists, artist_name_aliases CASCADE")
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
+    yield conn, fake
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+@pytest.fixture
+def slice_node(scratch_dsn, monkeypatch):
+    """A node with slices and no dump: its decisions read MusicBrainz's answers."""
+    conn, pool, engine = mb_fakes.slice_fed(scratch_dsn, monkeypatch)
+    fake = FakeMusicBrainz().install(monkeypatch)
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE listening_history, similar_artists CASCADE")
+    yield conn, fake
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+def _head(cur, name: str, *recordings: str) -> str:
+    """A credit head: phantom slots credited to it, listened to, no files."""
+    head = str(uuid.uuid4())
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (head, name))
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Comp')", (album,))
+    for n, rec in enumerate(recordings, start=1):
+        _slot(cur, head, album, n, rec)
+    return head
+
+
+def _slot(cur, head: str, album: str, position: int, recording: str) -> None:
+    track = str(uuid.uuid4())
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, f"Tune {position}"))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (track, head))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms) "
+                "VALUES (%s, %s, %s, %s, 200000)", (album, track, position, recording))
+    cur.execute("INSERT INTO listening_history (track_id, started_at, ended_at, duration_listened, "
+                "completed, skipped) VALUES (%s, %s, %s, 200, TRUE, FALSE)",
+                (track, datetime(2026, 9, 1, tzinfo=timezone.utc),
+                 datetime(2026, 9, 1, 0, 4, tzinfo=timezone.utc)))
+
+
+def _namesakes(cur, name: str, *recordings: str) -> None:
+    """Two MusicBrainz artists of `name`, both credited on each recording."""
+    s = Slice(cur)
+    c = s.credit((s.artist(mbid(), name), name), (s.artist(mbid(), name), name))
+    g = s.release_group(mbid(), "Comp", c)
+    s.release(mbid(), "Comp", g, c, [(f"Tune {i}", 200000, r) for i, r in enumerate(recordings, 1)])
+
+
+def _asked(cur, head: str):
+    cur.execute("SELECT credit_head_asked FROM artists WHERE id = %s", (head,))
+    return cur.fetchone()[0]
+
+
+# ------------------------------------------------------------------ B-180
+
+def test_an_ambiguous_head_is_not_asked_again_on_the_same_inputs(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec)
+        head = _head(cur, "Luna", rec)
+
+    first = canonize_engaged_credit_heads()
+    assert first["candidates"] == 1 and first["ambiguous"] == 1
+    with conn.cursor() as cur:
+        assert _asked(cur, head) is not None
+    assert canonize_engaged_credit_heads()["candidates"] == 0
+
+
+def test_a_head_is_asked_again_when_a_slot_of_it_gains_a_recording(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec, more = mbid(), mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec, more)
+        head = _head(cur, "Luna", rec)
+    canonize_engaged_credit_heads()
+    with conn.cursor() as cur:
+        cur.execute("SELECT album_id FROM album_tracks at2 JOIN track_artists ta ON ta.track_id = at2.track_id "
+                    "WHERE ta.artist_id = %s", (head,))
+        _slot(cur, head, str(cur.fetchone()[0]), 2, more)
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_a_head_is_asked_again_when_musicbrainz_data_here_changes(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec)
+        _head(cur, "Luna", rec)
+    canonize_engaged_credit_heads()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE user_settings SET value = '\"d2\"' WHERE key = 'musicbrainz.db_version'")
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_a_head_is_asked_again_when_its_name_changes(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec)
+        head = _head(cur, "Luna", rec)
+    canonize_engaged_credit_heads()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE artists SET name = ' luna ' WHERE id = %s", (head,))
+    assert canonize_engaged_credit_heads()["candidates"] == 0     # compared as the rule compares it
+    with conn.cursor() as cur:
+        cur.execute("UPDATE artists SET name = 'Luna Sea' WHERE id = %s", (head,))
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_a_head_is_asked_again_when_the_rule_moves(node, monkeypatch):
+    from canon import phantom
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec)
+        _head(cur, "Luna", rec)
+    phantom.canonize_engaged_credit_heads()
+    monkeypatch.setattr(phantom, "CREDIT_HEAD_RULE", phantom.CREDIT_HEAD_RULE + 1)
+    assert phantom.canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_a_head_anchored_leaves_the_set(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        gid = mbid()
+        c = s.credit((s.artist(gid, "Mike"), "Mike"))
+        s.release(mbid(), "Comp", s.release_group(mbid(), "Comp", c), c, [("Tune 1", 200000, rec)])
+        head = _head(cur, "Mike", rec)
+    assert canonize_engaged_credit_heads()["canonized"] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT mbid::text FROM artist_mbids WHERE artist_id = %s", (head,))
+        assert cur.fetchall() == [(gid,)]
+    assert canonize_engaged_credit_heads()["candidates"] == 0
+
+
+def test_without_the_dump_a_waiting_head_keeps_nothing_and_a_new_answer_asks_it_again(slice_node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, fake = slice_node
+    rec = mbid()
+    fake.recording(rec, "Tune 1", 200000, credit(("Somebody", mbid())))
+    with conn.cursor() as cur:
+        head = _head(cur, "Mike", rec)
+
+    assert canonize_engaged_credit_heads().get("waiting") == 1
+    with conn.cursor() as cur:
+        assert _asked(cur, head) is None
+    drain()
+    assert canonize_engaged_credit_heads()["unresolved"] == 1
+    assert canonize_engaged_credit_heads()["candidates"] == 0
+    with conn.cursor() as cur:
+        cur.execute("UPDATE mbws_answers SET answered_at = answered_at + interval '1 second' "
+                    "WHERE kind = 'recording' AND mbid = %s", (rec,))
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+# ------------------------------------------------------------------ B-179
+
+def test_a_recording_is_one_row_by_its_mbid_and_the_loader_keeps_the_index(node, tmp_path):
+    import psycopg2
+    import dump_common
+    conn, _fake = node
+    with conn.cursor() as cur:
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_mb_recording_gid'")
+        assert cur.fetchone()[0].endswith("USING btree (gid)")
+        cur.execute("INSERT INTO mb_recording (id, gid, name) VALUES (1, %s, 'a')", (rec := mbid(),))
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            cur.execute("INSERT INTO mb_recording (id, gid, name) VALUES (2, %s, 'b')", (rec,))
+    ddl = dump_common.collect_index_ddl(conn, ["mb_recording"], str(tmp_path / "ddl.json"))
+    assert "uq_mb_recording_gid" in ddl["mb_recording"]
+
+
+# ------------------------------------------------------------------ E7
+
+def test_the_background_canonize_leaves_an_album_still_arriving_and_an_explicit_scan_takes_it(node):
+    from canon import distill_uncanonized
+    from canon.content import canonicalize_pending
+    conn, _fake = node
+    with conn.cursor() as cur:
+        lib = Library(cur, "Aurora")
+        album = lib.album("LP", [("T1", 200.0), ("T2", 210.0)])
+        cur.execute("UPDATE media_files SET track_total = 12 WHERE album_variant_id IN "
+                    "(SELECT id FROM album_variants WHERE album_id = %s)", (album,))
+        cur.execute("UPDATE artists SET last_mb_sync = now() + interval '1 minute' WHERE id = %s", (lib.id,))
+
+    assert distill_uncanonized(limit=50)["content"]["pending"] == 0
+    assert canonicalize_pending(take_arriving=True)["pending"] == 1
+
+
+# ------------------------------------------------------------------ E8
+
+def test_a_name_exact_artist_is_promoted_from_its_own_files(node):
+    from canon.content import promote_name_exact
+    conn, _fake = node
+    gid, rec, other = mbid(), mbid(), mbid()
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        c = s.credit((s.artist(gid, "Aurora"), "Aurora"))
+        s.release(mbid(), "LP", s.release_group(mbid(), "LP", c), c, [("T1", 200000, rec)])
+        lib = Library(cur, "Aurora")
+        album = lib.album("LP", [("T1", 200.0)])
+        cur.execute("UPDATE media_files SET recording_mbid = %s WHERE album_variant_id IN "
+                    "(SELECT id FROM album_variants WHERE album_id = %s)", (rec, album))
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                    (gid, lib.id))
+        stranger = Library(cur, "Nobody")
+        stranger.album("EP", [("N1", 100.0)])
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                    (other, stranger.id))
+
+    assert promote_name_exact() == {"promoted": 1}
+    with conn.cursor() as cur:
+        cur.execute("SELECT artist_id::text, confidence::text FROM artist_mbids ORDER BY 2")
+        assert cur.fetchall() == [(stranger.id, "name_exact"), (lib.id, "overlap_verified")]
+    assert promote_name_exact() == {"promoted": 0}
+
+
+# ------------------------------------------------------------------ E1–E3
+
+def test_a_phantom_row_with_no_latin_form_is_read_once(node):
+    from backfill_name_latin import backfill_phantom
+    conn, _fake = node
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, '???'), (%s, 'Okean')",
+                    (str(uuid.uuid4()), str(uuid.uuid4())))
+        cur.execute("UPDATE tracks SET title_latin = NULL")
+
+    assert backfill_phantom("tracks") == 2
+    assert backfill_phantom("tracks") == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT title, title_latin FROM tracks ORDER BY title")
+        assert cur.fetchall() == [("???", None), ("Okean", "okean")]
+
+
+def test_a_han_artist_with_no_alternate_reading_is_read_once(node, monkeypatch):
+    import transliterate
+    from backfill_name_latin import backfill_aliases
+    conn, _fake = node
+    read = []
+    monkeypatch.setattr(transliterate, "latin_alt_forms", lambda s: read.append(s) or [])
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, '王菲')", (str(uuid.uuid4()),))
+
+    backfill_aliases()
+    backfill_aliases()
+    assert read == ["王菲"]
+
+
+def test_a_file_tag_reading_held_is_not_read_again(node):
+    from backfill_name_latin import backfill_filetag_aliases
+    conn, _fake = node
+    with conn.cursor() as cur:
+        lib = Library(cur, "三宅純")
+        lib.album("Stolen From Strangers", [("Ring", 200.0)])
+        cur.execute("UPDATE media_files SET raw_artist = 'Jun Miyake'")
+        cur.execute("UPDATE artists SET name_latin = 'san zhai chun' WHERE id = %s", (lib.id,))
+
+    assert backfill_filetag_aliases() == 1
+    assert backfill_filetag_aliases() == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT alias_latin FROM artist_name_aliases WHERE artist_id = %s", (lib.id,))
+        assert cur.fetchall() == [("jun miyake",)]

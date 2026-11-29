@@ -8,8 +8,12 @@ this is the one-time catch-up.
 `backfill_owned` runs in a single pass — owned counts are small (~25k artists,
 ~3.7k albums, ~37k tracks) and immediately useful for cross-script /artists.
 `backfill_phantom` drains the millions of phantom rows in bounded id-cursor
-batches, for the background loop (it never re-scans, so blank-name rows that
-latinize to NULL don't wedge it).
+batches, for the background loop. Every row read is stamped with the reading
+rule's revision (`latin_read_rev`, transliterate.LATIN_RULE_REV): a name that
+latinizes to nothing keeps its Latin column NULL and is not read again until
+the rule moves — read on every pass, the master's phantom layer re-wrote the
+same 600-odd rows each time. The alternate readings stamp
+`artists.alias_read_rev` the same way.
 """
 import logging
 from typing import Optional
@@ -17,7 +21,7 @@ from typing import Optional
 from psycopg2.extras import execute_values
 
 from db_pool import get_conn, db_query
-from transliterate import latinize
+from transliterate import LATIN_RULE_REV, latinize
 
 logger = logging.getLogger(__name__)
 
@@ -34,14 +38,15 @@ _SPEC = {
 
 
 def _write_batch(table: str, latin_col: str, pairs: list[tuple]) -> None:
-    """UPDATE a batch via VALUES join. pairs = [(id_text, latin_or_None), ...]."""
+    """UPDATE a batch via VALUES join, stamping the rule it was read under.
+    pairs = [(id_text, latin_or_None), ...]."""
     if not pairs:
         return
     with get_conn() as conn:
         with conn.cursor() as cur:
             execute_values(
                 cur,
-                f"UPDATE {table} SET {latin_col} = v.nl "
+                f"UPDATE {table} SET {latin_col} = v.nl, latin_read_rev = {LATIN_RULE_REV} "
                 f"FROM (VALUES %s) AS v(id, nl) WHERE {table}.id = v.id::uuid",
                 pairs, template="(%s, %s)",
             )
@@ -53,7 +58,8 @@ def backfill_owned(table: str) -> int:
     src, latin_col, owned = _SPEC[table]
     rows = db_query(
         f"SELECT t.id::text AS id, t.{src} AS nm FROM {table} t "
-        f"WHERE t.{latin_col} IS NULL AND t.{src} IS NOT NULL AND {owned}"
+        f"WHERE t.{latin_col} IS NULL AND t.{src} IS NOT NULL AND {owned} "
+        f"AND t.latin_read_rev IS DISTINCT FROM {LATIN_RULE_REV}"
     )
     pairs = [(r["id"], latinize(r["nm"])) for r in rows]
     for i in range(0, len(pairs), 2000):
@@ -65,8 +71,9 @@ def backfill_owned(table: str) -> int:
 def backfill_phantom(table: str, limit: Optional[int] = None, batch: int = 2000) -> int:
     """Fill the Latin column for phantom (non-owned) rows in id-cursor batches.
 
-    Cursors on id (not the NULL predicate) so rows whose name latinizes to NULL
-    don't re-appear and wedge the loop. `limit` caps a single background tick.
+    Cursors on id within a call, and a row read under the current rule leaves
+    the set (`latin_read_rev`), so one whose name latinizes to NULL is read
+    once. `limit` caps a single background tick.
     """
     src, latin_col, owned = _SPEC[table]
     done, cursor = 0, "00000000-0000-0000-0000-000000000000"
@@ -75,6 +82,7 @@ def backfill_phantom(table: str, limit: Optional[int] = None, batch: int = 2000)
             f"SELECT t.id::text AS id, t.{src} AS nm FROM {table} t "
             f"WHERE t.id > %(c)s::uuid AND t.{latin_col} IS NULL "
             f"AND t.{src} IS NOT NULL AND NOT {owned} "
+            f"AND t.latin_read_rev IS DISTINCT FROM {LATIN_RULE_REV} "
             f"ORDER BY t.id LIMIT %(b)s",
             {"c": cursor, "b": batch},
         )
@@ -95,26 +103,33 @@ def backfill_aliases(limit: Optional[int] = None) -> int:
     Alt readings only apply to kana-less Han (中森明菜 = Nakamori Akina in
     Japanese vs a Chinese reading), so scan Han-containing artist names and store
     the Japanese one alongside the pinyin name_latin. Idempotent: skips artists
-    that already have an alias row. Han names are few, so a single pass — no cursor.
+    that already have an alias row, and the ones read under the current rule
+    (`alias_read_rev`, transliterate.alt_forms_rev) — an artist with no
+    alternate reading is read once. Han names are few, so a single pass — no cursor.
     """
-    from transliterate import latin_alt_forms
+    from transliterate import alt_forms_rev, latin_alt_forms
 
+    rev = alt_forms_rev()
     rows = db_query(
         "SELECT a.id::text AS id, a.name AS nm FROM artists a "
         "WHERE a.name ~ '[一-鿿㐀-䶿]' "
-        "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id)"
-        + (f" LIMIT {int(limit)}" if limit else "")
+        "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id) "
+        "AND a.alias_read_rev IS DISTINCT FROM %(rev)s"
+        + (f" LIMIT {int(limit)}" if limit else ""), {"rev": rev}
     )
     pairs = [(r["id"], alt) for r in rows for alt in latin_alt_forms(r["nm"])]
-    if pairs:
+    if rows:
         with get_conn() as conn:
             with conn.cursor() as cur:
-                execute_values(
-                    cur,
-                    "INSERT INTO artist_name_aliases (artist_id, alias_latin) "
-                    "VALUES %s ON CONFLICT DO NOTHING",
-                    pairs, template="(%s::uuid, %s)",
-                )
+                if pairs:
+                    execute_values(
+                        cur,
+                        "INSERT INTO artist_name_aliases (artist_id, alias_latin) "
+                        "VALUES %s ON CONFLICT DO NOTHING",
+                        pairs, template="(%s::uuid, %s)",
+                    )
+                cur.execute("UPDATE artists SET alias_read_rev = %s WHERE id = ANY(%s::uuid[])",
+                            (rev, [r["id"] for r in rows]))
             conn.commit()
     logger.info("backfilled %d aliases from %d Han artists", len(pairs), len(rows))
     return len(pairs)
@@ -148,7 +163,13 @@ def backfill_filetag_aliases(limit: Optional[int] = None) -> int:
         "WHERE octet_length(a.name) <> length(a.name) "
         "AND mf.raw_artist IS NOT NULL "
         "AND octet_length(mf.raw_artist) = length(mf.raw_artist) "
-        "AND length(mf.raw_artist) BETWEEN 2 AND 200"
+        "AND length(mf.raw_artist) BETWEEN 2 AND 200 "
+        # the pairs held already, by latinize()'s form of an ASCII tag (lower
+        # case, apostrophes dropped, every other non-alphanumeric run a space):
+        # read again, they were refused by ON CONFLICT on every pass
+        "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id "
+        "AND al.alias_latin = btrim(regexp_replace(lower(replace(mf.raw_artist, '''', '')), "
+        "'[^a-z0-9]+', ' ', 'g')))"
         + (f" LIMIT {int(limit)}" if limit else "")
     )
     pairs = []

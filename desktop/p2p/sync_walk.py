@@ -10,19 +10,27 @@ identically.
 
 What a run does, in order (`SyncWalk.run`):
 
-1. the gap set — artists with a track missing analysis — split into the
-   CORE (tracks of engaged artists) and the phantom BULK, both priced
-   against each peer's holdings filter (sync_queries.split_engaged);
-2. manual peers, then LAN peers (the launcher's beacon; a Docker node has
+1. manual peers, then LAN peers (the launcher's beacon; a Docker node has
    no LAN tier — containers cannot broadcast);
-3. tier A: ONE DHT node-key lookup plus the Worker directory's volunteers,
+2. tier A: ONE DHT node-key lookup plus the Worker directory's volunteers,
    probed concurrently, drained one at a time (each node's inventory
    answers for the whole library at once); the reply doubles as this run's
    network-size sample (network_size);
-4. tier B: engaged artists still missing analysis, through their own DHT
+3. tier B: engaged artists still missing analysis, through their own DHT
    keys — only under the rare-mode verdict;
-5. a reachable peer that speaks `carry` is offered our first-hand canon
+4. a reachable peer that speaks `carry` is offered our first-hand canon
    analysis (push-seeding — nobody can pull from a node behind CGNAT).
+
+Each peer reached is asked about the gap set — artists with a track missing
+analysis, split into the CORE (tracks of engaged artists) and the phantom
+BULK, both priced against the peer's holdings filter
+(sync_queries.split_engaged). The set is read only once a peer needs it, once
+a run, and again only after a peer imported something (`_Plan`): it costs
+~10 s and ~0.3 GB of temp files on a node with the phantom layer, and a run
+whose peers have nothing new reads it not at all. A peer that had nothing new
+keeps a note of what it announced (`_EmptyNote`): while it announces the same
+holdings it is asked only about the tracks minted here since, and not at all
+when there are none (BACKGROUND-COST-1, B-178).
 
 Runtime differences are injected, never branched on: the DHT service (both
 runtimes have one with the same surface), LAN discovery, manual peers, the
@@ -43,6 +51,7 @@ import json
 import logging
 import selectors
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from typing import Awaitable, Callable, Optional
@@ -72,8 +81,10 @@ FIRST_SYNC_MAX_DELAY = 60
 # Peer-search memory (process lifetime, address-keyed, never per-peer sync
 # state). A dead address backs off — a DHT entry outlives its node by up to
 # 30 min, so every lookup keeps returning it — and a peer that answered
-# with nothing for us is left alone until our gaps change: the residue is
-# elsewhere by definition.
+# with nothing for us is asked only about what changed: the tracks minted
+# here since, while it announces the same holdings (_EmptyNote). The note
+# lapses after EMPTY_PEER_TTL, the backstop for a gap that is not a new track
+# (an analysis dropped here, a methodology moved): then the full ask.
 UNREACHABLE_BACKOFF_BASE = 30 * 60
 UNREACHABLE_BACKOFF_MAX = 24 * 3600
 EMPTY_PEER_TTL = 6 * 3600
@@ -220,6 +231,35 @@ def write_sync_status(dsn: str, started: datetime, items: int) -> None:
             cur.execute("NOTIFY sautium_sync_done")
     finally:
         conn.close()
+
+
+def gaps_at(dsn: str):
+    """The instant a gap set read now answers for (sync_queries.gaps_at)."""
+    conn = _connect(dsn)
+    try:
+        return sync_queries.gaps_at(conn)
+    finally:
+        conn.close()
+
+
+def gaps_since(dsn: str, since) -> tuple[list[str], list[str]]:
+    """(core, bulk) among the tracks minted after `since` that miss analysis —
+    core_and_bulk's split, read off those tracks alone: a track of an engaged
+    artist is the core (with the phantom layer off, only one an owned file or
+    a completed listen engages itself), the rest the bulk while the phantom
+    layer is on."""
+    conn = _connect(dsn)
+    try:
+        rows = sync_queries.get_incomplete_since(conn, since)
+        engaged, _rest = sync_queries.split_engaged(conn, sorted({r["artist"] for r in rows}))
+        phantoms = sync_queries.phantom_layer_on(conn)
+    finally:
+        conn.close()
+    engaged = set(engaged)
+    core = sorted({r["track"] for r in rows
+                   if r["artist"] in engaged and (phantoms or r["engaged"])})
+    bulk = sorted({r["track"] for r in rows} - set(core)) if phantoms else []
+    return core, bulk
 
 
 def enriched_artist_uuids(dsn: str) -> list[str]:
@@ -394,6 +434,45 @@ class DeadAddresses:
         self._entries.pop(addr, None)
 
 
+@dataclass
+class _EmptyNote:
+    """A peer that answered with nothing for us: the holdings version it
+    announced then (`/health`'s `holdings.version`; None when it announced
+    none), the instant the gaps it was asked about were read at — every track
+    minted before it was in them —, and when the note lapses (time.time())."""
+    version: Optional[str]
+    since: datetime
+    until: float
+
+
+class _Plan:
+    """A run's gap set, read when the first peer that needs it is reached and
+    again only after a peer imported something — a peer that imported
+    nothing left every gap as it was."""
+
+    def __init__(self, walk: "SyncWalk", progress) -> None:
+        self._walk = walk
+        self._progress = progress
+        self._gaps: Optional[tuple[list[str], list[str]]] = None
+        self.at: Optional[datetime] = None
+
+    async def full(self) -> tuple[list[str], list[str]]:
+        if self._gaps is None:
+            self.at = await self._walk.db(gaps_at)
+            self._progress("Finding artists needing sync...")
+            incomplete = await self._walk.db(incomplete_artist_uuids)
+            self._progress(f"Found {len(incomplete)} artists with missing data")
+            self._gaps = (await self._walk.db(core_and_bulk, incomplete)
+                          if incomplete else ([], []))
+            core, bulk = self._gaps
+            self._progress(f"Need analysis for {len(core)} core tracks"
+                           + (f" + {len(bulk)} phantom-bulk tracks" if bulk else ""))
+        return self._gaps
+
+    def spent(self) -> None:
+        self._gaps = None
+
+
 class SyncWalk:
     """One node's pull side. Construct once per process, `bind()` on the
     event loop that will run `dispatch_loop`/`interval_loop`, then
@@ -453,11 +532,10 @@ class SyncWalk:
         self.dead = DeadAddresses()                            # shared with the slice finders
         self._holdings_cache: dict = {}                        # peer pubkey -> published holdings filters
         self._run_cache: dict = {}                             # the run's reads of what this node holds
-        self._empty_peers: dict[str, float] = {}               # addr -> ignore until
+        self._empty_peers: dict[str, _EmptyNote] = {}          # addr -> what it had nothing new at
         # Reachable peers met in the current run, (pubkey, host, port): the
         # capture side of the network-size estimate (network_size).
         self._run_sightings: list[tuple[str, str, int]] = []
-        self._gap_count = 0                                    # last incomplete-set size
         self._reasons: set[str] = set()                        # why the queued run was asked for
         self._notify: Optional[asyncio.Event] = None
         self._lock: Optional[asyncio.Lock] = None
@@ -629,39 +707,9 @@ class SyncWalk:
             _progress("P2P sharing is off — this node asks no peer")
             return {"status": "sharing_off"}
 
-        # Step 1: the gap set — artists missing data in ANY category.
-        # Inventory + _compute_needed inside the peer sync handle the
-        # per-category filtering, so a wide trigger here costs only one
-        # inventory round-trip per peer when nothing new exists.
-        _progress("Finding artists needing sync...")
-        incomplete = await self.db(incomplete_artist_uuids)
-        # New gaps make the "had nothing for us" notes stale: a scan or a
-        # listen added names the same peers may well have.
-        if (len(incomplete) > self._gap_count
-                or "request" in trigger or "lan-peer" in trigger):
-            self._empty_peers.clear()
-        self._gap_count = len(incomplete)
-        if not incomplete:
-            _progress("All artists fully synced!")
-            return {"status": "all_synced"}
-
-        _progress(f"Found {len(incomplete)} artists with missing data")
-
-        # Step 2: the CORE (engaged artists and their tracks) and the
-        # phantom BULK — both priced against each peer's holdings filter.
-        gaps = await self.db(core_and_bulk, incomplete)
-        core_tracks, bulk_tracks = gaps
-
-        if not core_tracks and not bulk_tracks:
-            _progress("No tracks found for unenriched artists")
-            return {"status": "no_tracks"}
-
-        _progress(
-            f"Need analysis for {len(core_tracks)} core tracks"
-            + (f" + {len(bulk_tracks)} phantom-bulk tracks"
-               if bulk_tracks else "")
-        )
-
+        # The gap set is read when a peer first needs it (_Plan), never for a
+        # run whose peers all have nothing new for us.
+        plan = _Plan(self, _progress)
         total_stats: dict = {}
 
         def _add_stats(synced: dict) -> int:
@@ -682,12 +730,12 @@ class SyncWalk:
         directory_task = asyncio.get_event_loop().run_in_executor(
             None, node_hints.fetch, "sync")
 
-        # Step 3: manual peers first (an explicit address beats discovery).
+        # Manual peers first (an explicit address beats discovery).
         for peer_addr in self.manual_peers:
             _add_stats(await self._sync_from_peer(
-                peer_addr, gaps, _progress, progress_cb))
+                peer_addr, plan, _progress, progress_cb))
 
-        # Step 4: LAN peers (fast, works behind any NAT)
+        # LAN peers (fast, works behind any NAT)
         if self.lan:
             lan_peers = self.lan.peers
             if lan_peers:
@@ -705,26 +753,25 @@ class SyncWalk:
                     peer_url = f"{scheme}://{fmt_addr(ip, port)}"
                     _progress(f"LAN peer {peer_url} ({artist_count} artists)...")
                     _add_stats(await self._sync_from_peer(
-                        peer_url, gaps, _progress, progress_cb, is_lan=True,
+                        peer_url, plan, _progress, progress_cb, is_lan=True,
                     ))
 
-        # Step 5: the internet tiers — only for what the LAN left behind.
+        # The internet tiers.
         #
         # Flow: nodes on the discovery key and the directory's volunteers,
         # probed concurrently, drained one at a time (each node's inventory
         # answers for the whole library at once); then the residual rare
         # artists through their own keys.
         dht_seen: set[str] = set()       # addresses already considered this run
-        answered_empty: set[str] = set()  # of them, peers that answered lately with nothing for us
         skip_dht_addrs: set[str] = set(self._skip_addrs()) if self._skip_addrs else set()
         if skip_dht_addrs:
             logger.debug(f"DHT skip list: {skip_dht_addrs}")
 
-        now = time.time()
-
         def _fresh(addrs) -> list[str]:
             """Addresses worth a probe: not us, not a LAN peer, not already
-            considered this run, not backing off, not noted empty-handed."""
+            considered this run, not backing off. A peer noted as having
+            nothing new is probed too: its /health says whether what it
+            holds changed."""
             out = []
             for ip, port in addrs:
                 addr = fmt_addr(ip, port)
@@ -733,41 +780,22 @@ class SyncWalk:
                 dht_seen.add(addr)
                 if self.dead.backing_off(addr):
                     continue
-                if self._empty_peers.get(addr, 0.0) > now:
-                    answered_empty.add(addr)
-                    continue
                 out.append(addr)
             return out
 
         async def _drain(reachable) -> None:
-            """Ask each reachable peer about everything still missing — the
-            trigger set, a partial gap too — one at a time: the inventory
-            call does the matching, and the gap set shrinks after every
-            peer, so parallel pulls would only duplicate. A peer that had
-            nothing for us is left alone for EMPTY_PEER_TTL, which bounds
-            what a gap no peer fills costs."""
+            """Ask each reachable peer about what is still missing, one at a
+            time: the inventory call does the matching, and the gap set is
+            read again only after a peer that imported, so parallel pulls
+            would only duplicate."""
             for addr, api in reachable:
-                remaining = await self.db(incomplete_artist_uuids)
-                if not remaining:
-                    return
-                gaps = await self.db(core_and_bulk, remaining)
-                if not gaps[0] and not gaps[1]:
-                    return
-                _progress(f"Asking {addr} about {len(gaps[0])} core + "
-                          f"{len(gaps[1])} bulk tracks...")
-                synced = await self._sync_from_peer(
-                    addr, gaps, _progress, progress_cb, peer_api=api,
-                )
-                if not _add_stats(synced) and "error" not in synced:
-                    # Reachable, answered, had nothing for us — the residue
-                    # is elsewhere by definition; leave it alone until our
-                    # gaps change.
-                    self._empty_peers[addr] = now + EMPTY_PEER_TTL
+                _add_stats(await self._sync_from_peer(
+                    addr, plan, _progress, progress_cb, peer_api=api))
 
         # Tier A: ONE node-key lookup plus the directory's volunteers —
-        # awaited whether or not anything is missing, because the reply is
-        # also this run's network-size sample: the tail announces follow the
-        # verdict, and they serve OTHER nodes.
+        # awaited whatever is missing, because the reply is also this run's
+        # network-size sample: the tail announces follow the verdict, and
+        # they serve OTHER nodes.
         nodes = await dht_nodes_task if dht_nodes_task else []
         try:
             volunteers = await directory_task
@@ -776,16 +804,13 @@ class SyncWalk:
             volunteers = []
         sample = [(ip, port) for ip, port in nodes
                   if fmt_addr(ip, port) not in skip_dht_addrs]
-        remaining = await self.db(incomplete_artist_uuids)
         candidates = _fresh(
             list(nodes) + [(h, p) for h, p, _ in (volunteers or [])])
-        if not remaining:
-            _progress("Nothing left to pull — measuring the network only")
         reachable = []
         if candidates:
             _progress(f"Probing {len(candidates)} nodes...")
             reachable = await self._probe_candidates(candidates)
-        if remaining and not reachable and not answered_empty:
+        if not reachable:
             # No node answered — a dead DHT, an empty directory, or one
             # whose entries all failed to answer: the master hint is the
             # last tier, validated like any other node. Seeing addresses is
@@ -798,8 +823,7 @@ class SyncWalk:
                 # own key may answer there.
                 from desktop.p2p.master_node import MASTER_PUBKEY_HEX
                 reachable = await self._probe_candidates(last, MASTER_PUBKEY_HEX)
-        if remaining:
-            await _drain(reachable)
+        await _drain(reachable)
         rare_mode = await self._measure_network(
             len(nodes), sample, node_hints.total("sync"))
 
@@ -809,8 +833,8 @@ class SyncWalk:
         # never is). Only once the network is too big for tier A to have
         # listed every holder: below that a per-artist key can only name a
         # node the inventory round already asked.
-        if remaining and dht_nodes_task is not None and self._sharing_enabled():
-            residual = await self.db(rare_search_uuids) if rare_mode else []
+        if rare_mode and dht_nodes_task is not None and self._sharing_enabled():
+            residual = await self.db(rare_search_uuids)
             if residual:
                 probe = await self._residual_slice(residual)
                 _progress(
@@ -824,9 +848,9 @@ class SyncWalk:
                 candidates = _fresh(found)
                 if candidates:
                     await _drain(await self._probe_candidates(candidates))
-            elif not rare_mode:
-                _progress("Rare-artist keys held: the node key still lists "
-                          "the whole network")
+        elif not rare_mode:
+            _progress("Rare-artist keys held: the node key still lists "
+                      "the whole network")
 
         # Sync may have enriched artists that now belong in the rare tail
         # (paced — background task, the sync result must not wait for it).
@@ -1009,17 +1033,17 @@ class SyncWalk:
     async def _sync_from_peer(
         self,
         peer_addr: str,
-        gaps: tuple[list[str], list[str]],
+        plan: _Plan,
         _progress,
         progress_cb,
         is_lan: bool = False,
         peer_api: Optional[BackendAPIClient] = None,
     ) -> dict:
         """Sync enrichment data from a single peer. Returns stats dict.
-        `gaps`: (core tracks, bulk tracks) — see core_and_bulk and
-        SyncClient.run_sync. `peer_api`: a client the caller already
-        probed — skips the probe."""
-        core_tracks, bulk_tracks = gaps
+        `plan`: the run's gap set (core tracks, bulk tracks — see
+        core_and_bulk and SyncClient.run_sync), read when this peer is the
+        first to need it. `peer_api`: a client the caller already probed —
+        skips the probe."""
         if time.monotonic() >= self._run_deadline:
             _progress(f"  the run is past its deadline — {peer_addr} waits for the next one")
             return {"error": "run_deadline"}
@@ -1049,40 +1073,72 @@ class SyncWalk:
             _progress(f"  {peer_addr} does not share, skipping")
             return {"error": "not_sharing"}
 
-        peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
-                                        self._run_deadline)
-        _progress(f"Syncing from {peer_addr} ({len(core_tracks)} core + "
-                  f"{len(bulk_tracks)} bulk tracks)...")
+        # What it announces it holds; a note says what it had nothing new at.
+        version = ((peer_api.last_health or {}).get("holdings") or {}).get("version")
+        note = self._empty_peers.get(peer_addr)
+        if (note is not None and note.until > time.time()
+                and version is not None and note.version == version):
+            asked_since = await self.db(gaps_at)
+            core_tracks, bulk_tracks = await self.db(gaps_since, note.since)
+        else:
+            core_tracks, bulk_tracks = await plan.full()
+            asked_since, note = plan.at, None
 
-        sync_client = SyncClient(
-            api_client=peer_api,
-            db_dsn=self.db_dsn,
-            batch_size=500,
-            progress_cb=progress_cb,
-            holdings_cache=self._holdings_cache,
-            run_cache=self._run_cache,
-            sharing_enabled=self._sharing_enabled,
-            hold=lambda: self._hold_for_music(peer_api),
-        )
+        sync_client = None
+        stats: dict = {}
+        if note is not None and not core_tracks and not bulk_tracks:
+            note.since = asked_since
+            _progress(f"  {peer_addr} had nothing new for us and holds what it held then; "
+                      f"nothing minted here since — not asked")
+        else:
+            peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
+                                            self._run_deadline)
+            _progress(f"Syncing from {peer_addr} ({len(core_tracks)} core + "
+                      f"{len(bulk_tracks)} bulk tracks)...")
 
-        try:
-            stats = await asyncio.get_event_loop().run_in_executor(
-                None,
-                partial(sync_client.run_sync, core_tracks, bulk_tracks),
+            sync_client = SyncClient(
+                api_client=peer_api,
+                db_dsn=self.db_dsn,
+                batch_size=500,
+                progress_cb=progress_cb,
+                holdings_cache=self._holdings_cache,
+                run_cache=self._run_cache,
+                sharing_enabled=self._sharing_enabled,
+                hold=lambda: self._hold_for_music(peer_api),
             )
-        except Exception as e:
-            logger.error(f"Sync from {peer_addr} failed: {e}")
-            _progress(f"  Sync from {peer_addr} failed: {e}")
-            return {"error": str(e)}
 
-        # We just pulled from this peer, so it accepts inbound connections —
-        # which is exactly what makes it a candidate carrier. Offer it our
-        # own first-hand canon material: nobody can pull from a node behind
-        # CGNAT, so pushing is the only way its analysis ever reaches the
-        # network. Never fatal to the sync that just succeeded. The switch
-        # is read again — the owner may have turned sharing off during the
-        # pull — and before every part the push sends.
-        if "carry" in sync_client.peer_capabilities and self._passing_on():
+            try:
+                stats = await asyncio.get_event_loop().run_in_executor(
+                    None,
+                    partial(sync_client.run_sync, core_tracks, bulk_tracks),
+                )
+            except Exception as e:
+                logger.error(f"Sync from {peer_addr} failed: {e}")
+                _progress(f"  Sync from {peer_addr} failed: {e}")
+                return {"error": str(e)}
+            if any(isinstance(v, int) and v for v in stats.values()):
+                plan.spent()
+                self._empty_peers.pop(peer_addr, None)
+            elif "error" not in stats:
+                # Reachable, answered, had nothing for us — asked again only
+                # about what is minted here from now, while it holds the same;
+                # a full ask starts the note's lapse.
+                self._empty_peers[peer_addr] = _EmptyNote(
+                    version=version, since=asked_since,
+                    until=note.until if note is not None else time.time() + EMPTY_PEER_TTL)
+
+        # It answered on a verified channel, so it accepts inbound
+        # connections — which is exactly what makes it a candidate carrier.
+        # Offer it our own first-hand canon material whether or not it was
+        # asked for anything (what it carries is what is new HERE): nobody
+        # can pull from a node behind CGNAT, so pushing is the only way its
+        # analysis ever reaches the network. Never fatal to the sync that
+        # just succeeded. The switch is read again — the owner may have
+        # turned sharing off during the pull — and before every part the
+        # push sends.
+        capabilities = (sync_client.peer_capabilities if sync_client is not None
+                        else (peer_api.last_health or {}).get("capabilities") or ())
+        if "carry" in capabilities and self._passing_on():
             try:
                 await asyncio.get_event_loop().run_in_executor(
                     None, partial(self._push_to_carrier, peer_api, _progress))

@@ -1031,9 +1031,10 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
     (get_rare_search_uuids): a partial gap costs no DHT traffic. Inventory +
     _compute_needed at the peer/category level filter out anything we
     already have, the peers' instruments filters keep an instruments gap no
-    peer can fill a local test, and a peer that had nothing for us is left
-    alone for the walk's EMPTY_PEER_TTL, so even a wide set here is cheap
-    when there's nothing new to pull.
+    peer can fill a local test, and the walk reads this set only for a peer
+    that may hold something new — once a run, and again only after a peer
+    imported (sync_walk, BACKGROUND-COST-1): it costs ~10 s and ~0.3 GB of
+    temp files on a node with the phantom layer.
 
     Until 2026-09-19 a missing bio, tag list, similars or track stats was a
     trigger too; that layer is node-local now (Last.fm's API terms) and no
@@ -1046,3 +1047,38 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
            WHERE NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}""",
     )
     return [r["artist_uuid"] for r in rows]
+
+
+# The moment a gap set is read at, as the minted-since test reads it: a
+# track's created_at is its inserting transaction's start, so a row a
+# transaction older than the read had not committed yet carries an earlier
+# time than the read's now() — the oldest open transaction's start is the
+# instant before which every row the read could not see was begun.
+GAPS_AT_SQL = """
+    SELECT least(now(), (SELECT min(xact_start) FROM pg_stat_activity
+                          WHERE datname = current_database() AND xact_start IS NOT NULL)) AS at"""
+
+
+def gaps_at(conn):
+    return db_query(conn, GAPS_AT_SQL)[0]["at"]
+
+
+def get_incomplete_since(conn, since) -> list[dict]:
+    """The tracks minted here after `since` (gaps_at's instant) that miss
+    analysis in any category, as (track, artist, engaged) rows — `engaged`:
+    the track has an owned file or a completed, unskipped listen. What a peer
+    that had nothing new for us at `since`, and still announces the same
+    holdings, was never asked about (sync_walk's note, BACKGROUND-COST-1 R2)."""
+    return db_query(
+        conn,
+        f"""SELECT DISTINCT ta.track_id::text AS track, ta.artist_id::text AS artist,
+                  (EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)
+                   OR EXISTS (SELECT 1 FROM listening_history lh
+                               WHERE lh.track_id = ta.track_id
+                                 AND lh.completed AND NOT lh.skipped)) AS engaged
+             FROM tracks t
+             JOIN track_artists ta ON ta.track_id = t.id
+            WHERE t.created_at > %s
+              AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED})""",
+        [since],
+    )
