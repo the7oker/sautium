@@ -32,6 +32,7 @@ import diag_node
 import gear_research_worker
 import host_channel
 import library_watch
+import model_cache
 from config import settings as app_settings
 from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn
@@ -64,6 +65,12 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     load (PUT …/library/stream/load, by the name `event: stream` gave the
 #     connection): the Sync screen, while it is open. A connection that
 #     drops takes its interest with it.
+#   `event: models` — the search models loaded and loading now
+#     (model_cache.state), sent only to a connection whose page said it
+#     shows an AI search (PUT …/library/stream/models): at the word, and at
+#     every load's start and end and every give-back. The same word is the
+#     page's search session: the scope's models are held from it to the
+#     page's next word or the connection's end (MODELS-ON-DEMAND-1).
 #
 # A named event is no wake: a page acts on one only where it subscribed to
 # it by name. Until 2026-11-24 every NOTIFY on sautium_identity and
@@ -83,6 +90,8 @@ class _LibraryStream:
         self.id = secrets.token_hex(8)  # the connection's name, said to its page at connect
         self.shows_load = False         # its page's word (put_stream_load), under _library_sse_lock
         self.load_seq = 0               # ... and the number of that word: two in flight apply in order
+        self.models_hold = None         # its page's search session (put_stream_models), under the same lock
+        self.models_seq = 0
 
     def owe(self, kind: str) -> None:
         self.loop.call_soon_threadsafe(self._owe, kind)
@@ -103,8 +112,11 @@ _library_sse_lock = threading.Lock()
 
 def _tell_library_streams(kind: str) -> None:
     with _library_sse_lock:
-        # the load is sent to the connections that asked for it, no others
-        streams = [s for s in _library_streams if kind != "load" or s.shows_load]
+        # the load and the models are sent to the connections that asked for
+        # them, no others
+        streams = [s for s in _library_streams
+                   if (kind != "load" or s.shows_load)
+                   and (kind != "models" or s.models_hold is not None)]
     for stream in streams:
         try:
             stream.owe(kind)
@@ -551,6 +563,12 @@ _DEFAULTS: Dict[str, Any] = {
     # start, so a change takes a restart; never read through _read by the
     # profile, which must not import this module.
     "compute.models":            True,
+    # "Models in memory" (hardware_profile.MODELS_KEPT_SETTING): true, the
+    # models stay loaded; false, each loads for the work that needs it and
+    # is given back at that work's end. None = the profile's
+    # (models_kept_by_default): kept on full and standard, when needed on
+    # lite. Applies at once (PUT /hardware/models/kept).
+    "compute.models_kept":       None,
     # Provider/model default to None so the first-run UI shows
     # "Not selected" instead of pretending Claude is picked when the
     # wizard offered an explicit "no AI" option. An install-time pick
@@ -639,6 +657,16 @@ def instruments_on() -> bool:
     if value is None:
         return profile.instruments_by_default
     return profile.ml_available and bool(value)
+
+
+def models_kept() -> bool:
+    """Whether the models stay in memory: the owner's choice, or the
+    profile's while it was never made."""
+    import hardware_profile
+    value = _read(hardware_profile.MODELS_KEPT_SETTING)
+    if value is None:
+        return hardware_profile.resolve().models_kept_by_default
+    return bool(value)
 
 
 def _write(key: str, value: Any) -> None:
@@ -2112,11 +2140,16 @@ async def library_stream() -> EventStream:
                         yield message
                 if "load" in owed and stream.shows_load:    # not one owed before its page took it back
                     yield named("load", _load_said)
+                if "models" in owed and stream.models_hold is not None:
+                    yield named("models", model_cache.state())
         except asyncio.CancelledError:
             pass
         finally:
             with _library_sse_lock:
                 _library_streams[:] = [s for s in _library_streams if s is not stream]
+                hold, stream.models_hold = stream.models_hold, None
+            if hold is not None:            # the page's search session ends with its connection
+                hold.end()
 
     return EventStream(event_generator())
 
@@ -2149,6 +2182,56 @@ def put_stream_load(req: StreamLoad) -> Dict[str, Any]:
         _load_now()
         stream.owe("load")
     return {"on": stream.shows_load}
+
+
+class StreamModels(BaseModel):
+    stream: str = Field(..., pattern=r"^[0-9a-f]{16}$")
+    scope: Optional[str] = Field(None, pattern=r"^(bio|sound|lyrics)$")
+    non_ascii: bool = False
+    seq: int = Field(..., ge=1)
+
+
+@router.put("/library/stream/models")
+def put_stream_models(req: StreamModels) -> Dict[str, Any]:
+    """The page's word that its connection of the Library stream shows an AI
+    search — Discovery in the Bio, Sound or Lyrics scope, on a page the
+    person sees — or no longer does (`scope` null: another scope, the screen
+    left, the page hidden). It is the page's search session: the scope's
+    models are held from this word to the next one or to the connection's
+    end, so the queries between two keystrokes keep their model; a model not
+    in memory is loaded at the word, while the person types. The connection
+    is sent `models` at once and at every change. `seq` orders the page's
+    words; 404 for a connection that is gone."""
+    import hardware_profile
+    from discovery_engine import search_models
+    keys: set = set()
+    if req.scope and hardware_profile.resolve().ml_available:
+        keys = search_models({req.scope}, sound_ascii=not req.non_ascii)[0]
+    with _library_sse_lock:
+        stream = next((s for s in _library_streams if s.id == req.stream), None)
+        said = stream is not None and req.seq > stream.models_seq
+        old = None
+        if said:
+            old, stream.models_seq = stream.models_hold, req.seq
+            stream.models_hold = (model_cache.Hold({model_cache.MODEL_OF[k] for k in keys},
+                                                   f"a {req.scope} search on a page")
+                                  if req.scope else None)
+    if stream is None:
+        raise HTTPException(status_code=404, detail="No such connection of the Library stream")
+    if old is not None:
+        old.end()
+    if said and keys:
+        for key in sorted(keys):
+            model_cache.kick_load(key)
+        stream.owe("models")
+    return {"said": said, **model_cache.state()}
+
+
+def _models_changed() -> None:
+    _tell_library_streams("models")
+
+
+model_cache.on_change(_models_changed)
 
 
 @router.get("/ai")
@@ -2817,6 +2900,11 @@ def _hardware_state() -> Dict[str, Any]:
     wanted = hardware_profile.models_switch()
     state["models_switch"] = wanted
     state["restart_required"] = profile.models != "absent" and wanted != profile.ml_available
+    # How long the models stay, and which are in memory now
+    state["models_kept"] = models_kept()
+    state["models_loaded"] = model_cache.resident_names()
+    if not model_cache.kept():
+        state["effective"]["prewarm"] = []
     # What this install carries beside the models (an image's build
     # arguments, backend/Dockerfile.mac): a screen that would offer one says
     # "set up without it" instead
@@ -2826,7 +2914,6 @@ def _hardware_state() -> Dict[str, Any]:
                       "streaming": streaming_service.demo_runtime()}
     # The downloaded models on a node that runs none, where the cache is the
     # node's own: its owner may remove them
-    import model_cache
     if not profile.ml_available and model_cache.store_is_own():
         state["models_cache_bytes"] = model_cache.store_bytes()
     state["machine"] = _machine_name()
@@ -2897,6 +2984,28 @@ def put_models_switch(req: ModelsPrefs) -> Dict[str, Any]:
     return _hardware_state()
 
 
+class ModelsKeptPrefs(BaseModel):
+    kept: bool
+
+
+@router.put("/hardware/models/kept")
+def put_models_kept(req: ModelsKeptPrefs) -> Dict[str, Any]:
+    """"Models in memory": Always, or Only while in use. Applies at once —
+    to "only while in use", every model no work holds now is given back; to
+    "always", the profile's pre-warm set loads now. Nothing stored is
+    removed either way."""
+    import hardware_profile
+    profile = hardware_profile.resolve()
+    if not profile.ml_available:
+        raise HTTPException(status_code=409, detail="No AI model runs on this machine")
+    _write(hardware_profile.MODELS_KEPT_SETTING, req.kept)
+    model_cache.set_kept(req.kept)
+    if req.kept and profile.prewarm_keys:
+        threading.Thread(target=model_cache.prewarm, args=(profile.prewarm_keys,),
+                         daemon=True, name="model-prewarm").start()
+    return _hardware_state()
+
+
 @router.delete("/hardware/models/cache")
 def delete_models_cache() -> Dict[str, Any]:
     """"Downloaded models · Remove", on a node that runs none: its owner's
@@ -2904,7 +3013,6 @@ def delete_models_cache() -> Dict[str, Any]:
     model can still be loaded from them, and where that folder is not the
     node's own (a launcher's is the machine's, shared with every program)."""
     import hardware_profile
-    import model_cache
     if not model_cache.store_is_own():
         raise HTTPException(status_code=409,
                             detail="The models here are in this machine's shared cache, not Sautium's own")

@@ -967,7 +967,12 @@
      stream names its connection at connect (`stream`), and this side says
      "this connection shows the load" while something here listens for it,
      and takes it back when nothing does (_sayLoad). A connection that drops
-     takes its interest with it; the next one's name has it said again. */
+     takes its interest with it; the next one's name has it said again.
+
+     `models` the same way: the page's search session (sayModels — Discovery
+     in an AI scope, on a page the person sees) is said to the node, which
+     holds the scope's models for it and sends `models`, the search models
+     loaded and loading, at every change. `models` keeps the last heard. */
   const libraryWake = {
     subs: new Set(),
     named: new Map(),
@@ -976,6 +981,10 @@
     id: null,                               // this connection's name
     _loadSaid: { id: null, on: false },     // the last word sent about the load, and for which connection
     _loadSeq: 0,
+    _modelsWord: null,                      // this page's AI search: { scope, non_ascii }, or null
+    _modelsSaid: { id: null, word: 'null' },
+    _modelsSeq: 0,
+    models: null,                           // the last `models` heard: { loaded, loading }
     _open() {
       if (this.ctrl) return;
       this.ctrl = window.sseStream('/api/settings/library/stream',
@@ -1018,16 +1027,45 @@
         body: JSON.stringify({ stream: this.id, on, seq: this._loadSeq }),
       }).catch(err => console.debug('load interest not delivered; the next connection says it again:', err));
     },
+    /* The page's search session, said when it changes and once to each
+       new connection while there is one — the words ordered as the load's. */
+    sayModels(word) {
+      this._modelsWord = word;
+      this._open();
+      this._sendModels();
+    },
+    _sendModels() {
+      if (!this.id) return;
+      const word = JSON.stringify(this._modelsWord);
+      if (this._modelsSaid.id === this.id ? this._modelsSaid.word === word : !this._modelsWord) return;
+      this._modelsSaid = { id: this.id, word };
+      this._modelsSeq += 1;
+      // What was heard of another session is no answer for this one: the
+      // node says the models' state at once after the word
+      this.models = null;
+      const w = this._modelsWord;
+      // keepalive: a hidden page's "no session" still leaves when the
+      // browser freezes the page right after
+      fetch('/api/settings/library/stream/models', {
+        method: 'PUT',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stream: this.id, scope: w ? w.scope : null,
+                               non_ascii: !!(w && w.non_ascii), seq: this._modelsSeq }),
+      }).catch(err => console.debug('search session not delivered; the next connection says it again:', err));
+    },
     _heard(event) {
       if (event.type === 'message') { this._fanOut(); return; }
       if (event.type === 'stream') {
         this.id = JSON.parse(event.data).id;
         this._sayLoad();
+        this._sendModels();
         return;
       }
+      const payload = JSON.parse(event.data);
+      if (event.type === 'models') this.models = payload;
       const subs = this.named.get(event.type);
       if (!subs || !subs.size) return;
-      const payload = JSON.parse(event.data);
       subs.forEach(f => f(payload));
     },
     // A single enrichment run hits the server's progress callback a dozen
@@ -1044,6 +1082,13 @@
       }, 200);
     },
   };
+
+  // A page back from a trip re-opens every stream (auth.js `sautium:wake`,
+  // raised before this page's own visibilitychange handlers run): the
+  // connection it had is being dropped, and the node may still list it — a
+  // word said to it would hold models for a connection nobody reads. The
+  // words wait for the new connection's name.
+  window.addEventListener('sautium:wake', () => { libraryWake.id = null; });
 
   /* ---------- Guidance trail ----------
      The node knows what still needs a human; this side knows where that
@@ -4071,7 +4116,60 @@
     if (panel) panel.classList.toggle('is-mb-scope', scope === 'mb');
     const note = screen.querySelector('#discoveryMbNote');
     if (note) note.hidden = scope !== 'mb';
+    sayDiscoveryModels();
   }
+
+  /* ---------- Discovery's search session (MODELS-ON-DEMAND-1) ----------
+     While Discovery is in an AI scope on a page the person sees, the node
+     holds that scope's models — loaded at the chip, while the person types —
+     and gives them back when the page says the session is over: another
+     scope, the screen left, the page hidden, or its connection gone. A
+     search that answered `warming` runs again by itself once the models it
+     waited for are in (the node's `models`), never asking for a search by
+     hand. */
+  let _discoveryScreen = null;
+  const DISCOVERY_AI_SCOPES = new Set(['bio', 'sound', 'lyrics']);
+  const DISCOVERY_MODEL_FAILED = 'The AI model for this search could not be loaded on this node now.';
+
+  function sayDiscoveryModels() {
+    const screen = _discoveryScreen;
+    const scope = screen && (screen._filters || {}).scope;
+    if (!screen || !screen.isConnected || document.visibilityState !== 'visible'
+        || !DISCOVERY_AI_SCOPES.has(scope)) {
+      libraryWake.sayModels(null);
+      return;
+    }
+    const input = screen.querySelector('#discoverySearchInput');
+    const nonAscii = scope === 'sound' && /[^\x00-\x7f]/.test((input && input.value) || '');
+    libraryWake.sayModels({ scope, non_ascii: nonAscii });
+  }
+  window.addEventListener('sautium:route', sayDiscoveryModels);
+  document.addEventListener('visibilitychange', sayDiscoveryModels);
+
+  // The search the screen shows answered `warming` for `screen._warmingFor`:
+  // it runs again once they are all loaded. A load that ended without its
+  // model — heard as a change, never judged off a state older than the
+  // answer — is said in the search's own note, and not tried again.
+  function rerunWarmedDiscovery(heard) {
+    const screen = _discoveryScreen;
+    if (!screen || !screen.isConnected || !screen._warmingFor) return;
+    if (screen._warmingQueryId !== screen._activeQueryId) { screen._warmingFor = null; return; }
+    const m = libraryWake.models;
+    if (!m) return;
+    const want = screen._warmingFor;
+    if (want.every(k => m.loaded.includes(k))) {
+      screen._warmingFor = null;
+      triggerDiscoverySearch(screen);
+    } else if (heard && want.some(k => !m.loaded.includes(k) && !m.loading.includes(k))) {
+      screen._warmingFor = null;
+      screen.querySelectorAll('.d-loading-notice[data-warming]').forEach(el => {
+        el.textContent = DISCOVERY_MODEL_FAILED;
+      });
+      const emptyP = screen.querySelector('#dEmpty p[data-warming]');
+      if (emptyP) emptyP.textContent = DISCOVERY_MODEL_FAILED;
+    }
+  }
+  libraryWake.onEvent('models', () => rerunWarmedDiscovery(true));
 
   // True iff at least one filter dimension is set to a non-default
   // value. Used to decide whether the Apply button (with empty
@@ -4125,6 +4223,7 @@
   async function renderDiscovery(root) {
     const screen = document.createElement('div');
     screen.className = 'discovery-screen';
+    _discoveryScreen = screen;
     // Filter state is owned by the screen element so it survives
     // re-renders of children but resets when the screen is rebuilt.
     screen._filters = defaultDiscoveryFilters();
@@ -4347,6 +4446,9 @@
   // words review.
   const DISCOVERY_NO_MODELS = 'This search needs AI models, and none runs on this node.'
     + ' Search by names and titles instead.';
+  // While the models a search needs load: the results follow by themselves
+  // (rerunWarmedDiscovery). Draft words for the owner's words review.
+  const DISCOVERY_MODEL_LOADING = 'Loading the AI model for this search — the results follow by themselves.';
 
   // Why the MusicBrainz scope cannot be searched now, by the chip's state.
   // `offered`: this node offers the offline databases (dumpsOffered) — where
@@ -4881,8 +4983,9 @@
       return;
     }
 
+    sayDiscoveryModels();
     const completion = { remaining: DISCOVERY_BLOCKS.length, hadAnyResults: false,
-                         warming: false, limited: false };
+                         warming: false, limited: false, warmingFor: new Set() };
 
     DISCOVERY_BLOCKS.forEach(b => {
       // Every block carries the full composite query — the engine gates ALL
@@ -4910,6 +5013,7 @@
           renderDiscoveryBlock(screen, b, data, params);
           if ((data.results || []).length > 0) completion.hadAnyResults = true;
           if (data.warming) completion.warming = true;
+          (data.warming_for || []).forEach(k => completion.warmingFor.add(k));
           if (data.limited) completion.limited = true;
           if (data.unavailable) completion.unavailable = true;
         })
@@ -4922,17 +5026,23 @@
           completion.remaining -= 1;
           if (completion.remaining === 0) {
             searching.hidden = true;
+            screen._warmingFor = completion.warmingFor.size ? [...completion.warmingFor] : null;
+            screen._warmingQueryId = queryId;
             if (!completion.hadAnyResults) {
               // A bio-scope search has no tracks block to carry the per-block
               // warming note — say it here instead of a false "No matches."
               const emptyP = empty.querySelector('p');
-              if (emptyP) emptyP.textContent = completion.unavailable
-                ? DISCOVERY_NO_MODELS
-                : completion.limited
-                ? 'Limited on this device: non-English Sound queries match genre descriptions only.'
-                : completion.warming
-                  ? 'AI model is warming up — search again in a minute.'
-                  : 'No matches.';
+              if (emptyP) {
+                emptyP.textContent = completion.unavailable
+                  ? DISCOVERY_NO_MODELS
+                  : completion.limited
+                  ? 'Limited on this device: non-English Sound queries match genre descriptions only.'
+                  : completion.warming
+                    ? DISCOVERY_MODEL_LOADING
+                    : 'No matches.';
+                emptyP.toggleAttribute('data-warming', !completion.unavailable
+                                       && !completion.limited && completion.warming);
+              }
               // Library miss + usable MB scope → offer the catalog jump
               // right here (first-timers don't know the scope exists).
               const mbBtn = empty.querySelector('#dEmptyMbBtn');
@@ -4944,6 +5054,7 @@
               }
               empty.hidden = false;
             }
+            rerunWarmedDiscovery(false);
           }
         });
     });
@@ -5118,8 +5229,7 @@
       ? '<p class="d-loading-notice">Limited on this device: non-English'
         + ' Sound queries match genre descriptions only.</p>'
       : (descriptor.id === 'tracks' && data.warming)
-        ? '<p class="d-loading-notice">AI model is warming up — search again'
-          + ' in a minute.</p>'
+        ? `<p class="d-loading-notice" data-warming>${DISCOVERY_MODEL_LOADING}</p>`
         : '';
     if (items.length === 0) {
       blk.hidden = !stateNote;
@@ -18737,6 +18847,31 @@
         </div>${pending}${dumps}</div>`;
   }
 
+  // The "Models in memory" row: whether the models stay loaded or are given
+  // back at the end of the work that loaded them (compute.models_kept), and
+  // which are in memory now. Only where they run. No confirmation: nothing
+  // is removed and the change is instant. Draft words for the owner's words
+  // review (MODELS-ON-DEMAND-1 §7).
+  function hwModelsKeptRow(hw) {
+    if (hw.models !== 'on' || !hw.models_switch) return '';
+    const kept = !!hw.models_kept;
+    const sub = kept
+      ? 'Searches by sound, lyrics and biography answer at once. The models stay in this machine\'s memory.'
+      : 'The models load for a search or an analysis and leave memory when it ends. The first search after that waits while they load.';
+    const loaded = hw.models_loaded || [];
+    const now = `Now in memory: ${loaded.length ? loaded.join(', ') : 'none'}.`;
+    return `<div class="form-row stacked">
+        <div class="row-stack">
+          <div class="row-stack-pair">
+            <span class="row-stack-label">Models in memory</span>
+            <span class="row-stack-value">${kept ? 'Always' : 'Only while in use'}</span>
+          </div>
+          <button class="profile-btn secondary" type="button" data-action="models-kept" data-kept="${kept ? '0' : '1'}">${kept ? 'Keep only while in use' : 'Keep always'}</button>
+        </div>
+        <div class="row-stack-sub">${escapeProfileHtml(sub)}</div>
+        <div class="row-stack-sub">${escapeProfileHtml(now)}</div></div>`;
+  }
+
   // The "Sautium" row: what runs here, and the one control the host agent's
   // last answers leave (backend/routers/host.py). Its sentences for a
   // refusal are the agent's own, shown as text. Draft words for the review.
@@ -18839,6 +18974,7 @@
             ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
             : 'Scales analysis, model pre-warm and background load.'}</div></div>
           ${hwModelsRow(hw)}
+          ${hwModelsKeptRow(hw)}
           ${cache ? `<div class="form-row stacked"><div class="row-stack">
             <div class="row-stack-pair">
               <span class="row-stack-label">Downloaded models</span>
@@ -18900,6 +19036,18 @@
         if (hw.restartable) return restartNode();
         await notifyDialog({ title: 'Restart Sautium', kind: 'info',
                              message: 'The change applies when Sautium starts again: quit it from its launcher and start it.' });
+        paint();
+      });
+      act('[data-action="models-kept"]', async el => {
+        const r = await fetch('/api/settings/hardware/models/kept', {
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ kept: el.dataset.kept === '1' }),
+        });
+        if (!r.ok) {
+          const data = await r.json().catch(() => ({}));
+          notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+          return;
+        }
         paint();
       });
       act('[data-action="models-cache-remove"]', async () => {

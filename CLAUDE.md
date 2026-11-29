@@ -38,7 +38,8 @@ See:
   English; the diacritic-less fr/de residual is the accepted sound-scope
   trade). Profile policy: full pre-warms, standard lazy-loads on the first
   non-ASCII Sound query, lite never loads (UI shows `limited`, not
-  warming). Replaced NLLB-600M 2026-07-18 — its CC-BY-NC license blocked
+  warming) — the pre-warm only while the models are kept (below).
+  Replaced NLLB-600M 2026-07-18 — its CC-BY-NC license blocked
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
@@ -103,7 +104,15 @@ See:
   owner's switch since 2026-11-19 (`compute.models`, "AI models on this
   machine": `hardware_profile.models` is `on`, `off` or `absent`, read once
   a process before anything imports torch; lite with no model is "Nano") —
-  off, nothing stored is removed. Rows the owner can see are
+  off, nothing stored is removed. How long a loaded model stays is the
+  owner's too since 2026-11-28 (`compute.models_kept`, "Models in memory",
+  MODELS-ON-DEMAND-1; no restart): kept — the profile's pre-warm and
+  whatever loads stays — or loaded when needed, held by each piece of work
+  that uses it (`model_cache.held`/`Hold`: a query, a page's search
+  session, the assistant's turns, a pass, a drain) and given back at the
+  last hold's end — an event, never an idle timer; the default kept on
+  full and standard, when needed on lite. Every load and give-back trims
+  the C library's heap (`model_cache.trim`). Rows the owner can see are
   deleted only by an explicit, confirmed user action (Settings › Library ›
   "Remove phantom layer", Rescan's question, the Away row — a copy whose
   files a Rescan did not find is away, never gone, since 2026-11-09) — no

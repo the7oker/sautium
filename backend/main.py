@@ -1189,82 +1189,24 @@ async def lifespan(app: FastAPI):
     elif settings.p2p_enabled and not HAS_LIBTORRENT:
         logger.warning("P2P enabled but libtorrent not installed — DHT disabled")
 
-    # Pre-warm search models so Discovery's first query doesn't hit a
-    # ~30-60s cold-load. Fired as background tasks; uvicorn reports
-    # "startup complete" immediately and model_cache.get_model is
-    # single-flight so a request landing mid-warmup queues on the same
-    # load, not a duplicate one. Each model is independent — Discovery
-    # endpoints check `model_cache.is_loaded` per block and serve
-    # `status: "loading"` for any block whose model is still warming.
-    async def _prewarm(label: str, key: str, factory):
-        try:
-            import model_cache
-            await asyncio.to_thread(model_cache.get_model, key, factory)
-            logger.info(f"{label} pre-warm complete")
-        except Exception as e:
-            logger.warning(f"{label} pre-warm failed: {e}")
-
-    _prewarm_labels = {"clap": "CLAP", "enrichment": "BGE-M3",
-                       "lyrics": "Lyrics-BGE", "translate": "MADLAD"}
-
-    # Sequential, search-critical first: loads serialize anyway on
-    # model_cache._factory_lock (HF loading is not thread-safe across
-    # concurrent from_pretrained calls), and chaining pins the order so
-    # MADLAD's one-time 12GB download can never delay CLAP/BGE.
-    #
-    # The set comes from the hardware profile: full warms everything,
-    # standard drops MADLAD (it lazy-loads on the first Sound-scope
-    # Discovery query via kick_load), lite warms nothing — every model
-    # cold-loads on first use and Discovery serves its non-ML blocks
-    # meanwhile. An empty set also covers the torch-less install, whose
-    # model modules do not import at all.
-    async def _prewarm_all():
-        if not _profile.prewarm_keys:
-            return
-        import model_cache
-        from routers.discovery import (_clap_loader, _enrichment_loader,
-                                       _lyrics_loader, _translate_loader)
-        factories = {"clap": _clap_loader, "enrichment": _enrichment_loader,
-                     "lyrics": _lyrics_loader, "translate": _translate_loader}
-        with model_cache.warming_up():
-            for key in _profile.prewarm_keys:
-                label, factory = _prewarm_labels[key], factories[key]
-                await _prewarm(label, key, factory)
-        # Model loads stage tensors through the caching allocator (HF
-        # from_pretrained staging, dtype conversions); the freed blocks
-        # otherwise sit reserved for the process lifetime and read as
-        # startup VRAM growth in nvidia-smi. Weights stay resident. The
-        # log line reports the BACKEND'S OWN footprint — the whole-GPU
-        # nvidia-smi number also contains host apps (HQPlayer's CUDA DSP)
-        # and WSL can't attribute per-process, so this is the only ground
-        # truth for "what does Sautium itself hold".
-        from device import empty_cache
-        empty_cache()
-        import torch
-        if torch.cuda.is_available():
-            logger.info(
-                "Pre-warm chain complete — backend VRAM: %.2f GB "
-                "allocated, %.2f GB reserved",
-                torch.cuda.memory_allocated() / 1e9,
-                torch.cuda.memory_reserved() / 1e9,
-            )
-        else:
-            logger.info("Pre-warm chain complete")
-
-    # Eagerly import the model modules in the main thread before the
-    # pre-warm tasks spawn worker threads. The transformers package uses
-    # _LazyModule whose __getattr__ is not thread-safe — concurrent
-    # first-time imports from sibling pre-warm threads (CLAP +
-    # sentence_transformers + lyrics) race and one of them surfaces as
-    # `cannot import name 'ClapProcessor'`. Loading the modules here
-    # serialises their `from transformers import …` statements through the
-    # main-thread import lock. Here in the lifespan, not in the task: they
-    # hold the loop for seconds, and a task ran them somewhere around
-    # uvicorn's bind — after a launcher start already heard "ready"
-    # (desktop/backend_serve.py) from a backend that answered nothing yet.
-    if _profile.prewarm_keys:
-        import embeddings, enrichment_embeddings, lyrics_embeddings, translation  # noqa: F401
-    asyncio.create_task(_prewarm_all())
+    # How long the models stay is the owner's choice (compute.models_kept,
+    # MODELS-ON-DEMAND-1): kept, the profile's set is pre-warmed so
+    # Discovery's first query doesn't wait for a cold load — in a background
+    # thread, so uvicorn reports "startup complete" at once, and
+    # model_cache.get_model is single-flight, so a request landing
+    # mid-warmup queues on the same load. Discovery checks
+    # `model_cache.is_loaded` per block and serves `warming` for any block
+    # whose model is still loading. The set comes from the hardware profile:
+    # full warms everything, standard drops MADLAD (it lazy-loads on the
+    # first non-English Sound query), lite warms nothing. Loaded when needed,
+    # nothing loads here: each model loads for the work that needs it and is
+    # given back at that work's end. The model modules are imported at their
+    # first load, under model_cache's factory lock (model_cache.model_module).
+    import model_cache
+    from routers.settings import models_kept
+    model_cache.set_kept(models_kept())
+    if model_cache.kept() and _profile.prewarm_keys:
+        asyncio.create_task(asyncio.to_thread(model_cache.prewarm, _profile.prewarm_keys))
 
     # Background (network-only) enrichment — gated by the
     # `enrichment.background_enabled` user_settings flag. The toggle in
@@ -2822,11 +2764,13 @@ async def generate_embeddings_endpoint(
         Statistics about the pass.
     """
     _require_models()
+    import model_cache
     from embeddings import sonic_pass
 
     try:
         logger.info(f"Starting the sonic pass (limit={limit}, batch_size={batch_size})")
-        stats = sonic_pass(limit=limit, batch_size=batch_size)
+        with model_cache.held("clap", "POST /embeddings/generate"):
+            stats = sonic_pass(limit=limit, batch_size=batch_size)
         return {
             "success": True,
             "statistics": stats,
@@ -3011,13 +2955,15 @@ async def enrich_tracks_endpoint(
     from track_enrichment import TrackEnrichmentPipeline
 
     def _run():
+        import model_cache
         _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-        pipeline = TrackEnrichmentPipeline(
-            skip_sonic=skip_sonic,
-            skip_lastfm=_skip_lastfm,
-            skip_instruments=skip_instruments,
-        )
-        return pipeline.enrich_tracks(limit=limit)
+        with model_cache.held(("clap", "tagger", "text"), "POST /enrich"):
+            # The pipeline's generators go with it, before its hold's end
+            return TrackEnrichmentPipeline(
+                skip_sonic=skip_sonic,
+                skip_lastfm=_skip_lastfm,
+                skip_instruments=skip_instruments,
+            ).enrich_tracks(limit=limit)
 
     try:
         stats = await asyncio.to_thread(_run)
@@ -3048,12 +2994,15 @@ async def generate_lyrics_embeddings_endpoint(
 ) -> Dict[str, Any]:
     """Generate embeddings from track lyrics for semantic lyrics search."""
     import asyncio
+    import model_cache
     from lyrics_embeddings import generate_lyrics_embeddings
 
+    def _run():
+        with model_cache.held("text", "POST /lyrics/embeddings/generate"):
+            return generate_lyrics_embeddings(limit=limit, batch_size=batch_size)
+
     try:
-        stats = await asyncio.to_thread(
-            generate_lyrics_embeddings, limit=limit, batch_size=batch_size
-        )
+        stats = await asyncio.to_thread(_run)
         return {"success": True, "statistics": stats}
     except Exception as e:
         logger.error(f"Lyrics embedding generation failed: {e}", exc_info=True)

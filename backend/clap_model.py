@@ -1,11 +1,11 @@
 """Process-wide singleton for CLAP (laion/clap-htsat-unfused) processor + model.
 
-CLAP takes ~3s to load and ~1.5GB on GPU. Multiple subsystems need it:
+CLAP loads in 0.2-0.8 s and holds ~300 MiB on a card, ~400 MiB in RAM on a
+CPU (measured 2026-11-28). Multiple subsystems need it:
 AudioEmbeddingGenerator (the sonic pass's 512d segment embeddings, and the
-stream enricher's) and search/discovery handlers. The model
-is loaded once on first acquire and kept resident for the process lifetime
-— enrichment is bursty and the load/unload cycle leaves PyTorch caching
-allocator fragmentation that nvidia-smi reports as growing VRAM.
+stream enricher's) and search/discovery handlers. The model is loaded once
+on first acquire and shared; how long it stays is model_cache's residency
+(kept, or given back when no work holds it — release()).
 """
 
 import logging
@@ -58,4 +58,14 @@ def get_clap_model(model_name: str, device: str):
             logger.info(f"CLAP loaded, GPU memory: {mem:.2f} GB")
         with _lock:
             _cache[key] = (processor, model)
+        model_cache.after_load("clap")
     return processor, model
+
+
+def release() -> list:
+    """Every loaded copy dropped from the cache, handed to model_cache's
+    give-back, which frees them."""
+    with _lock:
+        dropped = [model for _, model in _cache.values()]
+        _cache.clear()
+    return dropped

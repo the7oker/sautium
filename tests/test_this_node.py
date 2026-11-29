@@ -695,7 +695,7 @@ const libraryWake = { on(fn) { wake = fn; return { abort() {} }; } };
 const guide = { paint() {}, seen() {} };
 const escapeProfileHtml = s => String(s), fmtBytes = n => n + ' B', onceInFlight = (el, fn) => fn();
 const _hwMachineLine = () => 'a machine', hwProfileName = h => h.profile;
-const hwModelsRow = h => `models:${h.models}`, hwSoftwareRow = (h, o) => `sautium:${h.software.version}:${o.run}`;
+const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwSoftwareRow = (h, o) => `sautium:${h.software.version}:${o.run}`;
 const paintEmailLine = () => {};
 let _hwBlockSub = null;
 %(fn)s

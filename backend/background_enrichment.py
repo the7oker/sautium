@@ -167,7 +167,12 @@ def _cancel_flag() -> bool:
 
 def _waiting(held: bool) -> None:
     """The pass is held at a seam, or goes on: said on the Sync screen's line
-    ("Waiting while HQPlayer plays") through the Library channel."""
+    ("Waiting while HQPlayer plays") through the Library channel. A drain held
+    for the music holds no model through it: the wait lasts as long as the
+    listening, the time this machine's memory is the music's, and the next
+    text half takes the encoder again (MODELS-ON-DEMAND-1, beside B-175)."""
+    if held:
+        _end_the_drain()
     _set(waiting="listening" if held else None)
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()
@@ -656,6 +661,7 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
             device.call_when_idle(_wake_on_idle)
             logger.debug("text half yields: the accelerator is busy")
             return {"text_half": {"held": "accelerator"}}, False
+        _hold_text_for_the_drain()
         backlog = False
         for key, step, cap in _LOCAL_MODEL_STEPS:
             if _model_cancel():
@@ -669,6 +675,29 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
         if device.heavy_pass_wanted():
             device.call_when_idle(_wake_on_idle)
     return summary, backlog
+
+
+# The text encoder's hold for a drain of the loop: from the first pass whose
+# text half runs to the first pass that leaves no backlog, a seam held while
+# HQPlayer plays (_waiting) or the loop's stop.
+# Not each pass: while the network steps drain, every pass embeds the few
+# bios it fetched, and a give-back per pass would load BGE-M3 again at each
+# (MODELS-ON-DEMAND-1 Q6). The loop's thread alone touches it.
+_drain_hold = None
+
+
+def _hold_text_for_the_drain() -> None:
+    global _drain_hold
+    if _drain_hold is None:
+        import model_cache
+        _drain_hold = model_cache.Hold("text", "the background text half's drain")
+
+
+def _end_the_drain() -> None:
+    global _drain_hold
+    hold, _drain_hold = _drain_hold, None
+    if hold is not None:
+        hold.end()
 
 
 def _run_db_steps() -> Dict[str, Any]:
@@ -844,9 +873,11 @@ def _loop() -> None:
             if backlog:
                 continue
 
+            _end_the_drain()
             _set(current_step="idle")
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
+        _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
         logger.info("Background enrichment loop stopped")

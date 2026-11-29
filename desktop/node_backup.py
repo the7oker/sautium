@@ -156,7 +156,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 # where it is written elsewhere (a node's records of itself here, the
 # scrobbling switch there).
 MACHINE_SETTINGS = frozenset({
-    "compute.models", "enrichment.reanalyze_imported", "enrichment.instruments",
+    "compute.models", "compute.models_kept", "enrichment.reanalyze_imported", "enrichment.instruments",
     "hqplayer.host", "hqplayer.port",
     "output.type", "output.local_device", "output.local_exclusive", "output.dlna_renderer",
     "output.dlna_pinned", "output.stream_quality",

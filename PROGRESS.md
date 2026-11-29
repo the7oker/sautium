@@ -4991,6 +4991,43 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
   disabled instead of a dialog at the tap, and Friends' hint line lost the
   timer that put its text back.
 
+### A model stays as long as its work (2026-11-28)
+
+The owner's idea for the Pi master, which analyses nothing and rarely
+searches by sound: "AI models on this machine" gains a second choice, kept
+in memory or loaded when needed (`compute.models_kept`, Settings › This
+node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
+
+- **A model is held by the work that uses it, and its last hold's end gives
+  it back** (`model_cache.Hold`, `held`): a query from before its SQL's
+  assembly to its rows; a page's search session from its word (an AI scope
+  on a page the person sees) to the next word or its connection's end; the
+  assistant's turns to the last one's end; the analysis run's halves; the
+  background text half's drain, up to a seam it waits at while HQPlayer
+  plays here (LISTEN-YIELD-1: the wait is as long as the listening, and the
+  next text half takes the encoder again — once per listening, a pause
+  and a play again included, its give-back in HQPlayer's first seconds: the
+  trade taken over an evening's 2 GB); the stream enrichers' queues. A
+  person's analysis run waits at the same seams (since LISTEN-YIELD-1) and
+  keeps its models through the wait: its generators hold their own
+  references, and parting with them is open (MODELS-ON-DEMAND-1 §10). Every end is
+  an event the work already has — no idle bound, and the stream enricher's
+  600 s timer went for its queue's drain. A literal "no query in flight"
+  would have given the model back between two keystrokes.
+- **Given back means the memory too.** The wrappers and the module cache
+  dropped under the factory lock, the accelerator's free blocks and the C
+  library's free heap returned (`malloc_trim`): without the trim a
+  given-back MADLAD kept 3.3 of its 6.2 GB and the tagger on a CPU all of
+  its 1 GB. The same trim after every load returns the 2.3 GiB MADLAD's
+  load leaves, so full's kept set fell from 6.9 to 4.6 GB. Five
+  load/give-back cycles left nothing behind (expandable_segments): the old
+  fear of fragmentation that kept every model for the process's life no
+  longer held.
+- **The default is the profile's**: kept on full and standard, whose card is
+  the models'; when needed on lite. The choice applies at once and removes
+  nothing stored. A warming Discovery search runs again by itself when its
+  model is in (B-173), and the assistant's search waits for its load.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

@@ -577,8 +577,11 @@ def search_note(data: dict) -> str:
                 "off or not installed): nothing can be matched by sound, by the meaning of "
                 "lyrics or by biography here. Search by names, genres, instruments or tags "
                 "instead, and say why.")
+    if data.get("failed"):
+        return "The AI model this search needs could not be loaded on this node now."
     if data.get("warming"):
-        return "The AI model this search needs is still loading — try again in a minute."
+        return ("The AI model this search needs was still loading: its results are not in "
+                "this answer.")
     if data.get("limited"):
         return ("Limited on this node: a non-English sound query matches genre descriptions "
                 "only. An English query searches the sound itself.")
