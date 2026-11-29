@@ -58,7 +58,7 @@ from typing import Awaitable, Callable, Optional
 import psycopg2
 
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
-from desktop.p2p import lb_slice_queries
+from desktop.p2p import lb_slice_queries, load_meter
 from desktop.p2p.slice_sources import SourceFinder
 from desktop.p2p.sync_walk import DeadAddresses
 
@@ -584,6 +584,12 @@ class LbSliceCycle:
                                 newest=None)
             return {}
 
+        # A background run waits while HQPlayer plays on this machine
+        # (LISTEN-YIELD-1); an artist page's request is the person's and
+        # ends the wait (the run then asks for its page first)
+        paged = "request" in trigger.split("+")
+        if not paged:
+            await load_meter.listening.hold_async(until=self._page)
         self._page.clear()
         listing = await loop.run_in_executor(None, published_newest, self.db_dsn, "lb")
         self._published = listing[0] if listing else None
@@ -633,6 +639,11 @@ class LbSliceCycle:
             here = {"stale": remaining["stale"], "fresh": [m for m in remaining["fresh"] if m not in skip]}
             waited = limited = failed = False
             for lane, min_version, batch in _requests(here, opened, newest):
+                # Between two requests (each one transaction's import)
+                if (not paged and not reasons & {"sharing_off", "page"}
+                        and await load_meter.listening.hold_async(until=self._page)
+                        and self._page.is_set()):
+                    reasons.add("page")
                 if not reasons & {"sharing_off", "page"} and await self._paced(node):
                     # An artist page opened meanwhile: the run that follows
                     # asks for it at once; what this one had left waits for it.

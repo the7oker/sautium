@@ -184,6 +184,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             desc="Artist bio embeddings",
             unit="batch",
         ):
+            # The seam holds no transaction: the flag may wait there while
+            # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
+            db.commit()
             if cancel_flag and cancel_flag():
                 break
             batch_rows = rows[batch_start:batch_start + self.batch_size]
@@ -320,6 +323,9 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             desc="Genre desc embeddings",
             unit="batch",
         ):
+            # The seam holds no transaction: the flag may wait there while
+            # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
+            db.commit()
             if cancel_flag and cancel_flag():
                 break
             batch_rows = rows[batch_start:batch_start + self.batch_size]

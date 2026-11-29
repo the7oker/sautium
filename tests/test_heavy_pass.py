@@ -273,7 +273,6 @@ def loop(monkeypatch):
     import hardware_profile
     monkeypatch.setattr(hardware_profile, "resolve",
                         lambda: types.SimpleNamespace(ml_available=True, name="full"))
-    monkeypatch.setattr(loop, "_playback_hold", lambda: None)
     monkeypatch.setattr(loop, "_pass_wake", threading.Event())
     monkeypatch.setattr(loop, "_state", {**loop._state, "cancel": False,
                                          "total": dict(loop._state["total"])})
@@ -677,3 +676,36 @@ def test_a_streams_lyrics_are_embedded_as_a_heavy_pass(stream_db, monkeypatch, l
     device.close_heavy_passes()
     lyrics._enrich(str(track), "demo-track", "demo-artist", None, None)
     assert len(seen) == 1                # the node stops: not embedded
+
+
+# ── HQPlayer plays on this machine (LISTEN-YIELD-1) ─────────────────────────
+
+def test_the_analysis_run_waits_at_its_seam_while_hqplayer_plays_here(run):
+    """The first batch's commit done, HQPlayer starts: the next batch begins
+    only at its stop — the run waits, it does not end."""
+    from desktop.p2p import load_meter
+    events, stopped = [], []
+
+    def music_starts():
+        load_meter.listening.set(True)
+
+        def stop():
+            time.sleep(0.3)
+            stopped.append(time.monotonic())
+            load_meter.listening.set(False)
+        threading.Thread(target=stop, daemon=True).start()
+
+    def sonic(cancel):
+        for b in range(1, 3):
+            if cancel():
+                break
+            events.append((f"batch {b}", time.monotonic()))
+            if b == 1:
+                music_starts()
+        return {"success": 1}
+
+    run.steps["sonic"] = sonic
+    run.go()
+    assert [e for e, _ in events] == ["batch 1", "batch 2"]
+    assert stopped and events[1][1] >= stopped[0]
+    assert ("instruments", AUDIO) in run.seen

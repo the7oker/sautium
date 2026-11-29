@@ -530,7 +530,7 @@ def on_unknown(fn: Callable[[str, str], None]) -> None:
 
 _READY = "(q.not_before IS NULL OR q.not_before <= now())"
 _NEXT_SQL = f"""
-    SELECT kind::text AS kind, mbid::text AS mbid, author FROM (
+    SELECT kind::text AS kind, mbid::text AS mbid, author, priority FROM (
         SELECT q.*, row_number() OVER (PARTITION BY coalesce(q.author, '')
                                        ORDER BY q.queued_at, q.kind, q.mbid) AS turn
           FROM mbws_queue q
@@ -719,6 +719,10 @@ class _Worker:
 
     def wake(self) -> None:
         self._event.set()
+        # A consumer held on the music looks at what was asked: a person's
+        # question is served while HQPlayer plays (LISTEN-YIELD-1)
+        from desktop.p2p import load_meter
+        load_meter.listening.interrupt()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -733,6 +737,7 @@ class _Worker:
     def _run(self) -> None:
         import api_cooldown
         import musicbrainz
+        from desktop.p2p import load_meter
         while True:
             self._event.clear()
             try:
@@ -755,6 +760,13 @@ class _Worker:
                 self._crashes = 0
                 if row is None:
                     self._event.wait(_idle_wait())
+                    continue
+                if row["priority"] > PRIORITY_PERSON and load_meter.listening.active:
+                    # The node's own question (its answers wake canon runs):
+                    # held while HQPlayer plays here, until the stop or a new
+                    # ask — a person's, at the head of the queue, goes at once
+                    # (LISTEN-YIELD-1)
+                    load_meter.listening.hold(stop=self._event.is_set)
                     continue
                 self._one(row["kind"], row["mbid"], row["author"] or "")
             except Exception:

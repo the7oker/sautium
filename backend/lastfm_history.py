@@ -255,7 +255,13 @@ def _run(user: str, reason: str) -> None:
         logger.info("Last.fm history: walk for %s (%s) from %s", user, reason,
                     (walk["cursor"] or walk["top"]).isoformat())
         _set(phase="fetching")
+        from desktop.p2p import load_meter
         while not _cancel.is_set():
+            # Between two pages, the last one committed: held while HQPlayer
+            # plays here (LISTEN-YIELD-1); the scrobble canon waits the same
+            load_meter.listening.hold(stop=_cancel.is_set)
+            if _cancel.is_set():
+                break
             if _pending_rows() >= PENDING_ROW_BUDGET:
                 _set(paused="Waiting for the catalogue to place the scrobbles already fetched.",
                      budget=True)
@@ -341,6 +347,8 @@ def remove_imported() -> Dict[str, int]:
     and only while not cancelled, so once this transaction holds the lock no
     page of it can land afterwards."""
     _cancel.set()
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
     with transaction() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
         cur.execute("DELETE FROM listening_sessions WHERE source = 'lastfm'")

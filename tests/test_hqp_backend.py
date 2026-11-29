@@ -17069,3 +17069,42 @@ def test_an_hqplayer_that_is_off_is_said_offline_at_every_press(fake, output, mo
     finally:
         if mgr.active is not None and mgr.active is not b:
             mgr.active.shutdown()
+
+
+# ── the one switch the node's background work waits on (LISTEN-YIELD-1) ─────
+
+def test_hqplayer_here_playing_is_the_listening_switch_and_its_pause_and_stop_clear_it(output, fake):
+    """HQPlayer at an address of this machine (the fake at 127.0.0.1): its
+    play sets the switch every background pass of the node waits on, its
+    pause and its stop clear it — said by the status, never sampled."""
+    from desktop.p2p import load_meter
+    mgr, b = output
+    assert load_meter.listening.active
+    with fake._lock:
+        fake.state = int(PlaybackState.PAUSED)
+    assert _wait(lambda: not load_meter.listening.active)
+    with fake._lock:
+        fake.state = int(PlaybackState.PLAYING)
+    assert _wait(lambda: load_meter.listening.active)
+    with fake._lock:
+        fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
+    assert _wait(lambda: not load_meter.listening.active)
+
+
+def test_an_hqplayer_on_another_machine_playing_takes_nothing_from_this_one(fake, listens, monkeypatch):
+    """An Embedded box on the LAN (an address not this machine's) plays on
+    its own CPU: its play holds nothing of the node's."""
+    from desktop.p2p import load_meter
+    from playback import manager as manager_mod
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)   # HQPlayer elsewhere: streams
+    monkeypatch.setattr(hl.BuildWatch, "after", 0.3)
+    mgr = _album(3)
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 41.0
+        assert _wait(lambda: mgr._latest_status.get("state") == "playing")
+        assert not load_meter.listening.active
+    finally:
+        b.shutdown()
