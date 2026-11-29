@@ -15,7 +15,7 @@ from xml.dom.minidom import Document
 import pylast
 
 import api_cooldown
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from decimal import Decimal
 
@@ -731,10 +731,15 @@ class LastFmService:
         )
 
         if existing:
-            # Update
             existing.data = data
             existing.fetch_status = fetch_status
             existing.error_message = error_message
+            # updated_at is when Last.fm was last asked — the planners' window
+            # (background_enrichment._NEGATIVE_CACHE_WINDOW). A verdict of the
+            # same words changes no other value, so without this the ORM sends
+            # no UPDATE, the table's trigger never runs, and an expired
+            # not-found was asked again on every pass (B-176)
+            existing.updated_at = func.now()
         else:
             # Insert
             record = ExternalMetadata(
