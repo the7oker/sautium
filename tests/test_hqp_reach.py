@@ -379,7 +379,7 @@ def test_what_opens_here_changing_sends_a_shared_hqplayer_nothing(node, fake):
     items = items_for_media_ids(node["files"])
     b = node["attach"](items)
     assert _wait(lambda: fake.playlist == FILES), fake.playlist
-    other = FakeRoon(fake.port)
+    other = FakeRoon(fake.port, fake.world.clock)
     try:
         other.play_track()
         assert _wait(lambda: b._taken() and mgr._latest_status.get("source") == "external", 15)

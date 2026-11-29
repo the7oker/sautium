@@ -219,18 +219,21 @@ def test_no_clocked_module_keeps_a_clock_of_its_own():
 def test_what_is_set_for_later_comes_at_its_time_by_the_clock_however_the_time_passed():
     """A jump runs what it passes before it returns, and brings what is
     still to come that much nearer by the wall — a test may jump part of
-    the way and wait out the rest."""
+    the way and wait out the rest. Read off the timer a jump re-arms: no
+    second is waited here."""
     clock, came = playback_clocks.JumpClock(), []
-    set_at = clock.monotonic()
-    clock.later(5.0, lambda: came.append(clock.monotonic()))
+    clock.later(50.0, lambda: came.append("near"))
     clock.later(600.0, lambda: came.append("far"))
-    clock.jump(4.8)
+    clock.jump(40.0)
     assert came == []
-    assert playback_clocks.pulse.wait(lambda: came, 5.0)        # 0.2 s on, not 5
-    assert 5.0 <= came[0] - set_at < 5.0 + 4.0
+    with clock._lock:
+        left = sorted(entry[2].interval for entry in clock._due)
+    assert 9.0 < left[0] <= 10.0 and 559.0 < left[1] <= 560.0
+    clock.jump(10.0)
+    assert came == ["near"]
     clock.jump(600.0)
-    assert came[1:] == ["far"]
+    assert came == ["near", "far"]
     clock.later(600.0, lambda: came.append("never"))
     clock.close()
     clock.jump(600.0)
-    assert came[1:] == ["far"]
+    assert came == ["near", "far"]

@@ -803,9 +803,9 @@ def fake(monkeypatch):
     # starts and leaves them empty, whatever order the tests run in.
     _fresh_trace()
     yield f
+    f.world.clock.close()               # nothing set for later outlives the fake it talks to
     _fresh_links()
     f.close()
-    f.world.clock.close()
     _fresh_trace()
     # What the meter showed is stamped by this test's clock, which a jump
     # put ahead of the real one: a start window of a later test would read it
@@ -921,11 +921,11 @@ def _poked(backend, pred, timeout=10.0) -> bool:
     poked the poller from inside its own condition had every beat of the
     pass it set off poke the next: pass after pass with nothing between."""
     deadline = time.monotonic() + timeout
+    now = backend if callable(backend) else (lambda: backend)
     while not pred():
         left = deadline - time.monotonic()
         if left <= 0:
             return False
-        now = (lambda: backend()) if callable(backend) else (lambda: backend)
         asked = now()
         if asked._wake.at_rest():
             asked._wake.set()

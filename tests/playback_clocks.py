@@ -366,9 +366,12 @@ CLOCKED = JUMPED + ("playback.hqp_ab",)
 
 def clock_escapes(source: str) -> list:
     """Where a module's source would keep the real clock under a clock
-    that stands in for its `time`: a name imported FROM `time`, and
-    `time.time` / `time.monotonic` taken as a value instead of called (a
-    dataclass field's default_factory bound it at class definition)."""
+    that stands in for its `time`: a name imported FROM `time`, `time`
+    imported under another name, and `time.time` / `time.monotonic` taken
+    as a value instead of called (a dataclass field's default_factory bound
+    it at class definition). Those two readings are all a jump moves: the
+    module's other clocks (`perf_counter`, the `*_ns` ones, `datetime.now`)
+    stay the wall's and are not looked for."""
     import ast
     tree = ast.parse(source)
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
