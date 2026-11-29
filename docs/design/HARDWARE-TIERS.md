@@ -318,11 +318,14 @@ query: sound features and artist recognition arrive from other nodes, and
 Sound, Bio and Lyrics search are not offered. Its identity comes from a
 verified email, never a mined proof. Measured at rest on a 16 GB Raspberry
 Pi 5: 445 MiB (the backend 255, PostgreSQL 190). Smaller boards are not
-measured yet. Since 2026-11-26 a node's image is built on the machine with
-its Python compiled there (1.6 GB in one process at its optimised link), so
-the console setup (before any root step) and the host agent's update refuse
-a machine with under 2.5 GB of memory (`machine_tier.image_build_refusal`)
-until a prebuilt image takes the build off the board.
+measured yet. Since 2026-11-30 a node's image is the one its release names
+by digest, pulled (`desktop/release_images.json`); building it on the
+machine — its Python compiled there, 1.6 GB in one process at its optimised
+link — is what a machine does where the release names no image for its
+install or no registry serves it. A machine with under 2.5 GB of memory
+cannot build (`machine_tier.image_build_refusal`), so there the console
+setup (before any root step) and the host agent's update refuse instead,
+only there, and say which of the two it was.
 
 **Minimum ("Lite" — listener node):** x86-64 w/ AVX2, 4 cores / any Apple
 Silicon / a 64-bit Arm Linux board such as a Raspberry Pi 5 (Docker,

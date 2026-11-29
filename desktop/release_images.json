@@ -1,0 +1,17 @@
+{
+ "format": 1,
+ "context": "backend",
+ "dockerfile": "Dockerfile.mac",
+ "inputs": [
+  "Dockerfile.mac",
+  "agents/claude-code",
+  "node_user.py",
+  "requirements-ml.txt",
+  "requirements.txt"
+ ],
+ "runtime": "9054b22534860ea0425028f64171d67fc26de695b7576f56b503a8ab69bff33d",
+ "registries": [
+  "ghcr.io/the7oker/sautium-node"
+ ],
+ "images": {}
+}

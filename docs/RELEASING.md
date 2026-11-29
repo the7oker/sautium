@@ -79,8 +79,14 @@ since 2026-11-15) moves it to a signed release through the same chain walk
 (`updater.survey_fetched`). Since 2026-11-19 it is asked from the Web UI
 (More › Profile › Hardware profile: "Check for updates", "Update to …") or by
 `./sautium update`, and the node asks it for a check itself at its start and
-once a day; it builds the image with what `.env` says the install carries
-(`SAUTIUM_IMAGE_*`).
+once a day. Since 2026-11-30 the image it runs on comes from the release
+too: `desktop/release_images.json` of the signed tree names one image per
+install variant (`SAUTIUM_IMAGE_*` in `.env`) by digest, and the agent pulls
+that digest, takes the image only when it carries it, and builds from the
+tree instead — as it did before — where the release names none for the
+install or no registry serves it. The registry is asked for bytes and never
+believed about them. A machine that cannot build (under 2.5 GB of memory)
+takes the releases it can pull.
 
 ## The keys
 
@@ -208,7 +214,17 @@ the Linux side can reach (on WSL that needs `usbipd`):
 1. Set `VERSION` in `desktop/build_common.py` to the new version, then commit
    and push `main`. The script refuses a tag whose tree states another
    version, because the installers are named after it.
-2. Sign the tag:
+2. The node's images (below, "The node's images"):
+
+       python scripts/release.py images check
+
+   Nothing to do when it says the images are this tree's. When the key moved,
+   build and publish them, and commit the file it writes with the version's
+   commit:
+
+       python scripts/release.py images build
+
+3. Sign the tag:
 
        python scripts/release.py tag <version>          # e.g. 0.2.0
 
@@ -224,7 +240,12 @@ the Linux side can reach (on WSL that needs `usbipd`):
    - the key `user.signingkey` names is on the last release's list **and** on
      the tree's own list. A release whose own list drops its signer leaves
      every installer built from it unable to verify anything. Both checks run
-     before the signature, so a refusal costs no touch.
+     before the signature, so a refusal costs no touch;
+   - the images `desktop/release_images.json` names are this tree's own, and
+     each named digest answers an anonymous request with both architectures
+     and the labels and sizes the file states. `--no-images` signs a release
+     that names none: its boxes build, and a board that cannot build does not
+     take it.
 
    It prints the commits the release carries since the last one. If the key
    list changes in this release, it prints the new keys with their
@@ -236,14 +257,14 @@ the Linux side can reach (on WSL that needs `usbipd`):
    launcher's own verifier against the last signed release's list and against
    its own. It runs `git verify-tag` too. If any check refuses, the tag is
    deleted again. **It never pushes.**
-3. Push the tag with the command it prints:
+4. Push the tag with the command it prints:
 
        git push origin refs/tags/v<version>
 
-4. Build the installers from the tag: `git worktree add --detach <dir>
+5. Build the installers from the tag: `git worktree add --detach <dir>
    v<version>`, then `desktop/build_windows.py` and `desktop/build_macos.py`
    in it.
-5. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
+6. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
    It stops unless origin's `v<version>` is a signed release launchers take,
    on the very commit the installers were built from. Creating a GitHub
    release for a tag origin does not have makes GitHub create a lightweight,
@@ -263,6 +284,55 @@ record is the root, and no push can reshape it (a merge whose first parent is
 a history of the pusher's own, for example). A checkout without the record,
 such as an auditor's clone, derives the root from the first key list on
 `origin/main`'s first-parent line, and says so.
+
+## The node's images
+
+A Linux Docker node runs its code from the checkout; its image is only what
+that code runs on — the interpreter, the packages, the tools. Each release
+names that image by digest in `desktop/release_images.json`, one multi-arch
+index (amd64 and arm64) for each of the four variants the console setup
+makes, so a box downloads what its release names instead of compiling it.
+
+- **The key.** The file lists the image's inputs (`backend/Dockerfile.mac`
+  and what its `COPY` lines take) and states a key over them at the commit
+  the images were built from. A release whose inputs moved since then names
+  no image: `tag` refuses it, and a box that met one would build. Most
+  releases move no input, keep the file, and cost a box no download.
+- **The registry is trusted for availability only.** The tag signs the
+  tree, the tree names the digest, the digest names every byte. Never
+  delete a version of the package: a clone at an older release must still
+  find its digest.
+- **The builder is the one point every box trusts** — what it builds is what
+  the tag signs. One buildx builder, an amd64 node and a native arm64 node,
+  with BuildKit itself pinned by digest and its garbage collection off
+  (`scripts/buildkitd.toml`):
+
+      docker buildx create --name sautium --driver docker-container \
+          --driver-opt image=moby/buildkit:<version>@sha256:<digest> \
+          --buildkitd-config scripts/buildkitd.toml \
+          --platform linux/amd64 --node sautium-amd64
+      docker buildx create --name sautium --append \
+          --driver-opt image=moby/buildkit:<version>@sha256:<digest> \
+          --buildkitd-config scripts/buildkitd.toml \
+          --platform linux/arm64 --node sautium-arm64 ssh://<user>@<arm64 machine>
+      docker buildx inspect sautium --bootstrap
+
+- **The builder's cache is part of the release.** The image is laid from
+  layers that do not rest on each other (`COPY --link`), so the builder
+  takes each unchanged piece from its cache and a box downloads only the
+  piece that moved. A cache that is lost — `docker buildx prune`, the
+  builder's volume removed, another machine — makes every layer anew, and
+  every box then downloads a whole image once. Keep one builder; never
+  export its cache to a registry (an imported cache would let the registry
+  choose a layer of an image the tag then signs).
+- **Publishing.** `docker login ghcr.io` once, with a token that may write
+  packages; `images build` itself never signs in and reads no token. A
+  package's first push is private: make it public once (the package ›
+  Package settings › Change visibility), or `tag` refuses the release.
+- **The interpreter's pin.** A new CPython release: check its signature
+  once, put its version and SHA-256 into both Dockerfiles, then `images
+  build` — the one build that compiles Python (minutes on a desktop, about
+  twenty on a Raspberry Pi 5).
 
 ## Rotation and recovery
 

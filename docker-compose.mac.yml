@@ -1,6 +1,9 @@
 # Docker Compose for macOS on Apple Silicon (M1–M5)
 #   docker compose -f docker-compose.mac.yml up -d --build
 #
+# The build makes the image a Linux box pulls ready-made: a release names it
+# by digest in desktop/release_images.json (the arm64 half of `m1-a1-s1`).
+#
 # docker-compose.yml with only what the Mac needs changed — keep them in step:
 #   - Dockerfile.mac, the arm64 CPU image (no CUDA): no CUDA variables, no GPU
 #     reservation — Apple's GPU (MPS) does not reach a container;

@@ -5,8 +5,10 @@
   confirm before an update is the page's (PI-NODE-2B); a node an attacker
   controls skips it, which is why every verb's cost is bounded (PI-NODE-1
   F2): a check or diagnostics minutes and megabytes, an update at most once
-  a day and only to a verified release — its build compiles Python once per
-  pin, most of an hour on a small board.
+  a day and only to a verified release — its image pulled by the digest
+  the release names, or built where none is named or served (Python
+  compiled once per pin, most of an hour on a small board); a machine that
+  can neither is asked again no sooner than ten minutes later.
 - POST /api/host/answer — the agent alone: the middleware admits the
   channel's key on this path and nowhere else, and this route takes no other
   signer. The answer is kept per verb, the page woken (the library stream's

@@ -1067,21 +1067,79 @@ def image_built(state: dict, env: Dict[str, str]) -> bool:
     return (by_setup or by_agent) and bool(out(run(["docker", "image", "inspect", "--format", "{{.Id}}", image])))
 
 
-def build_refusal(state: dict, env: Dict[str, str]) -> Optional[str]:
-    """Why this machine cannot build the image the run needs; None where it
-    can, or where nothing is to be built. Asked before the setup asks the
-    person anything of root's."""
+def image_plan(env: Dict[str, str]):
+    """How the image of this checkout and these choices reaches this
+    machine, by the checkout's own list of the release's images
+    (desktop/release_images.py): pulled by digest, or built here."""
+    return agent.image_plan(ROOT, "HEAD", env)
+
+
+def no_image_anywhere() -> Optional[str]:
+    """Why this machine can be set up from this checkout in no way — it
+    cannot build the image, and the release names none for any install on
+    its architecture; None otherwise. Needs no Docker, so it is asked before
+    the person is told to install it."""
     refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
-    if refusal is None or image_built(state, env):
+    if refusal is None:
         return None
-    return refusal + ": Sautium cannot be set up on it yet"
+    for preset in ("nano", None):
+        for assistant in ("none", "claude"):
+            if image_plan(image_choice({}, preset=preset, asked_preset=None, assistant=assistant)).kind == "pull":
+                return None
+    return (f"{refusal}, and this release has no ready image for this machine: Sautium cannot be set up on it "
+            "from this release")
 
 
-def build(state: dict, env: Dict[str, str]) -> None:
-    """The image, built detached with its log in ./host/: a dropped terminal
-    does not end it, and a second run attaches to the same build."""
+def build_refusal(state: dict, env: Dict[str, str], planned) -> Optional[str]:
+    """Why this machine cannot have the image the run needs — it cannot
+    build it, and the release names none for this install; None where the
+    image is here, is to be pulled, or can be built. Asked before the setup
+    asks the person anything of root's."""
+    refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
+    if refusal is None or planned.kind == "pull" or image_built(state, env):
+        return None
+    return (f"{refusal}, and this release has no ready image for this install ({planned.why}): Sautium cannot be "
+            "set up on it from this release")
+
+
+def pulled(state: dict, env: Dict[str, str], planned) -> bool:
+    """The image the release names, made this install's: already here or
+    downloaded, then tagged with the name .env gives the node's image. False
+    where no registry served it and this machine can build instead."""
+    images, docker = agent.release_images(), agent.docker(ROOT)
+    reference, why = images.held(planned, docker), ""
+    if reference is None:
+        short = agent.room_refusal(planned, ROOT)
+        if short:
+            raise Stop(f"{short}: free some space and run ./sautium again")
+        say("Downloading Sautium's image …")
+        reference, why = images.pull(planned, docker, agent.anonymous_config(ROOT),
+                                     lambda line: say("  " + printable(line)))
+    if reference is None:
+        refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
+        if refusal:
+            raise Stop(f"Sautium's image could not be downloaded ({printable(why)}), and {refusal}. Nothing is "
+                       "lost: run ./sautium again when the network answers")
+        say(f"Sautium's image could not be downloaded ({printable(why)}): it is built on this machine instead.")
+        return False
+    tagged = run(["docker", "tag", reference, agent.image_of(ROOT)])
+    if tagged.returncode != 0:
+        raise Stop("the downloaded image could not be named: "
+                   + printable(tagged.stderr.decode("utf-8", "replace").strip()[-300:]))
+    state["built"] = image_key(env)
+    save_state(state)
+    return True
+
+
+def build(state: dict, env: Dict[str, str], planned) -> None:
+    """The image: the one the release names, pulled by its digest — or,
+    where the release names none for this install or no registry serves it,
+    built detached with its log in ./host/: a dropped terminal does not end
+    a build, and a second run attaches to the same one."""
     key = image_key(env)
     if image_built(state, env):
+        return
+    if planned.kind == "pull" and pulled(state, env, planned):
         return
     host = agent.host_dir(ROOT)
     log, code = host / "setup-build.log", host / "setup-build.exit"
@@ -2025,6 +2083,12 @@ def cmd_setup(args) -> int:
     check_checkout()
     check_machine()
     kind, sentence = docker_state()
+    if kind != "ok":
+        # Before the person installs anything for a machine that could do
+        # nothing with it
+        nowhere = no_image_anywhere()
+        if nowhere:
+            raise Stop(nowhere)
     if kind == "denied":
         user = os.environ.get("USER") or str(os.getuid())
         block("Docker for this user", sentence + ". Membership of the docker group lets this user\n"
@@ -2081,8 +2145,8 @@ def cmd_setup(args) -> int:
 
     state = load_state()
     assistant = args.assistant or ("claude" if held.get("SAUTIUM_IMAGE_ASSISTANT_CLI") == "1" else "none")
-    refusal = build_refusal(state, {**held, **image_choice(held, preset=preset, asked_preset=args.preset,
-                                                            assistant=assistant)})
+    chosen = {**held, **image_choice(held, preset=preset, asked_preset=args.preset, assistant=assistant)}
+    refusal = build_refusal(state, chosen, image_plan(chosen))
     if refusal:
         raise Stop(refusal)
     host = agent.host_dir(ROOT)
@@ -2124,7 +2188,7 @@ def cmd_setup(args) -> int:
             + (" (and the database's password)" if "POSTGRES_PASSWORD" in changed else ""))
 
     env = agent.read_env(ROOT / ".env")
-    build(state, env)
+    build(state, env, image_plan(env))
     if agent.install(ROOT) != 0:
         raise Stop("the host agent could not be installed (its own lines above say why)")
     if not by_line and automount_renewed(state) and node_running():
@@ -2197,8 +2261,8 @@ def cmd_update(args) -> int:
         raise Stop(f"the request could not be left ({e.strerror}): run ./sautium")
     finally:
         os.close(fd)
-    say("Asked for the newest signed release; the host agent is working (an update takes minutes; most of an hour "
-        "when it compiles Python on a small board) …")
+    say("Asked for the newest signed release; the host agent is working (an update takes minutes — longer when "
+        "the release's image is downloaded, most of an hour where a small board has to build it) …")
     log = agent.host_dir(ROOT) / "agent.log"
     before = log.stat().st_size if log.exists() else 0
     # The agent's own unit, waited for: it takes the request just left
@@ -2234,6 +2298,16 @@ def cmd_status(args) -> int:
     kind, sentence = docker_state()
     say(sentence)
     say(f"Folder: {ROOT}  commit {agent.head(ROOT)[:12]}  image {agent.image_of(ROOT)}")
+    digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", agent.image_of(ROOT)]))
+    if digests:
+        say("Image: the release's own, downloaded" if digests not in ("[]", "null")
+            else "Image: built on this machine")
+    cache = [line.split("\t") for line in out(run(["docker", "system", "df", "--format",
+                                                    "{{.Type}}\t{{.Reclaimable}}"])).splitlines()]
+    kept = next((row[1] for row in cache if len(row) == 2 and row[0] == "Build Cache"), "")
+    if re.match(r"\d+(\.\d+)?GB", kept):
+        say(f"Docker keeps {printable(kept.split()[0])} from earlier builds of the image; `docker builder prune` "
+            "frees it (the next build on this machine then starts from nothing).")
     say("Containers:")
     for line in out(run(agent.compose_cmd(ROOT) + ["ps", "--format", "{{.Name}}\t{{.Status}}"])).splitlines():
         say("  " + line)

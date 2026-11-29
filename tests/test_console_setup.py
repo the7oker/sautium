@@ -318,6 +318,7 @@ def machine_ready(checkout, monkeypatch):
     """The setup's whole run on a checkout, with the machine, Docker and
     systemd replaced: what it writes is what the tests read."""
     ran = []
+    built_here = setup.agent.release_images().Plan("build", "the release names no images")
     for name, value in (
             ("check_checkout", lambda: None), ("check_machine", lambda: None), ("release_step", lambda: None),
             ("docker_state", lambda: ("ok", "Docker 29.1 with Compose 2.40.")),
@@ -329,7 +330,8 @@ def machine_ready(checkout, monkeypatch):
             ("lingering", lambda: True), ("automount_installed", lambda: True),
             ("automount_stale", lambda files, places=None: False), ("ntfs_3g", lambda: True),
             ("systemd_version", lambda: 257), ("root_label", lambda root: ""),
-            ("build", lambda state, env: ran.append("build")), ("start", lambda: ran.append("start")),
+            ("image_plan", lambda env: built_here),
+            ("build", lambda state, env, planned: ran.append("build")), ("start", lambda: ran.append("start")),
             ("last_screen", lambda m, preset: ran.append(("screen", preset)))):
         monkeypatch.setattr(setup, name, value)
     monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
@@ -2137,6 +2139,12 @@ def test_an_exfat_driver_that_refuses_the_time_option_still_mounts_and_says_so(a
 
 # -- the build's resume, the removal ---------------------------------------------------------
 
+IMAGES = setup.agent.release_images()
+# A release that names no image for this install: the image is built here
+BUILD = IMAGES.Plan("build", "the release names no images")
+NAMED = "ghcr.io/someone/sautium-node@sha256:" + "cd" * 32
+PULL = IMAGES.Plan("pull", "", (NAMED,), 500_000_000, "ab" * 32, "m0-a0-s0")
+
 def test_a_run_started_again_does_not_build_what_is_built(checkout, monkeypatch):
     monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
     monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:local")
@@ -2145,7 +2153,7 @@ def test_a_run_started_again_does_not_build_what_is_built(checkout, monkeypatch)
     monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, b"sha256:abc\n", b""))
     env = {"SAUTIUM_IMAGE_MODELS": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0", "SAUTIUM_IMAGE_STREAMING": "0"}
     state = {"built": setup.image_key(env)}
-    setup.build(state, env)
+    setup.build(state, env, BUILD)
     assert started == []
     # Another commit, or other arguments, is another image
     assert setup.image_key({**env, "SAUTIUM_IMAGE_MODELS": "1"}) != setup.image_key(env)
@@ -2176,16 +2184,16 @@ def test_a_second_run_attaches_to_its_own_build_and_to_no_other_process(checkout
     # The stored number now belongs to another process (it started at another tick): a new build
     (checkout / "host" / "setup-build.exit").write_text("1\n")      # the stale answer of the build that died
     state = {"build": {"key": key, "pid": os.getpid(), "born": "1"}}
-    setup.build(state, env)
+    setup.build(state, env, BUILD)
     assert len(started) == 1 and state == {"built": key}
     # The same process as when the state was written: attached, nothing started
     (checkout / "host" / "setup-build.exit").write_text("0\n")
     state = {"build": {"key": key, "pid": os.getpid(), "born": me}}
-    setup.build(state, env)
+    setup.build(state, env, BUILD)
     assert len(started) == 1 and waited == [os.getpid(), os.getpid()]
     # A state written before the start time was kept names no build to attach to
     state = {"build": {"key": key, "pid": os.getpid()}}
-    setup.build(state, env)
+    setup.build(state, env, BUILD)
     assert len(started) == 2
 
 
@@ -2200,24 +2208,150 @@ def test_a_board_too_small_to_build_the_image_is_told_before_anything_is_asked_o
     monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, b"sha256:abc\n", b""))
     env = setup.image_choice({}, preset="nano", asked_preset=None, assistant="none")
     assert env == {"SAUTIUM_IMAGE_MODELS": "0", "SAUTIUM_IMAGE_STREAMING": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0"}
-    refusal = setup.build_refusal({}, env)
-    assert "1.8 GB of memory" in refusal and "needs 2.5 GB" in refusal and "cannot be set up on it yet" in refusal
-    assert setup.build_refusal({"built": setup.image_key(env)}, env) is None
+    refusal = setup.build_refusal({}, env, BUILD)
+    assert "1.8 GB of memory" in refusal and "needs 2.5 GB" in refusal
+    assert "no ready image for this install (the release names no images)" in refusal
+    assert setup.build_refusal({"built": setup.image_key(env)}, env, BUILD) is None
     other = {**env, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"}                 # another image is another build
-    assert setup.build_refusal({"built": setup.image_key(env)}, other) is not None
+    assert setup.build_refusal({"built": setup.image_key(env)}, other, BUILD) is not None
     # An image the host agent's update built for this commit, from these choices, is built too
     monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:v0.4.0-cccccccccccc")
     (checkout / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
-    assert setup.build_refusal({}, env) is None
-    assert setup.build_refusal({}, other) is not None
+    assert setup.build_refusal({}, env, BUILD) is None
+    assert setup.build_refusal({}, other, BUILD) is not None
     monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:v0.3.0-bbbbbbbbbbbb")
-    assert setup.build_refusal({}, env) is not None
+    assert setup.build_refusal({}, env, BUILD) is not None
+    # The release names this install's image: nothing is built here, so the board is not refused
+    assert setup.build_refusal({}, env, PULL) is None
     monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: int(2.8 * 1024 ** 2))
-    assert setup.build_refusal({}, env) is None
+    assert setup.build_refusal({}, env, BUILD) is None
     assert setup.machine_tier.image_build_refusal(None) is None
     # The run asks it before the root steps
     source = Path(setup.__file__).read_text(encoding="utf-8")
     assert source.index("refusal = build_refusal(state, ") < source.index("    root_steps(args, state, ")
+
+
+class _Registry:
+    """Docker as the setup's pull asks it: the references this machine
+    holds, the ones a pull is served."""
+
+    def __init__(self, monkeypatch, *, here=(), served=(), free=1 << 40):
+        self.here, self.served, self.calls = set(here), set(served), []
+        monkeypatch.setattr(setup.agent, "docker", lambda root=None: self)
+        monkeypatch.setattr(setup.agent, "docker_free", lambda root=None: free)
+        monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
+        monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:local")
+        monkeypatch.setattr(setup, "run", self.run)
+
+    def __call__(self, args, timeout):
+        words = [word for word in args if not word.startswith("--")]
+        if words[:2] == ["context", "inspect"]:
+            return 1, "", ""
+        if "pull" in words:
+            self.calls.append("pull")
+            if words[-1] in self.served:
+                self.here.add(words[-1])
+                return 0, "", ""
+            return 1, "", "Error response from daemon: no such host\n"
+        if words[:2] == ["image", "inspect"]:
+            if words[2] not in self.here:
+                return 1, "", "No such image"
+            return 0, json.dumps([{"RepoDigests": [words[2]], "Config": {"Labels": {
+                IMAGES.LABEL_RUNTIME: PULL.runtime, IMAGES.LABEL_VARIANT: PULL.variant}}}]), ""
+        raise AssertionError(args)
+
+    def run(self, args, **kw):
+        if args[:2] == ["docker", "tag"]:
+            self.calls.append("tag " + " ".join(args[2:]))
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        # image_built's question: is the named image there
+        return subprocess.CompletedProcess(args, 0 if any(c.startswith("tag") for c in self.calls) else 1, b"", b"")
+
+
+NANO = {"SAUTIUM_IMAGE_MODELS": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0", "SAUTIUM_IMAGE_STREAMING": "0"}
+
+
+def test_the_setup_pulls_the_image_its_release_names_and_builds_nothing(checkout, monkeypatch, capsys):
+    registry = _Registry(monkeypatch, served=[NAMED])
+    monkeypatch.setattr(setup.subprocess, "Popen", lambda *a, **k: pytest.fail("built"))
+    state = {}
+    setup.build(state, NANO, PULL)
+    assert registry.calls == ["pull", f"tag {NAMED} sautium-backend:local"]
+    assert state == {"built": setup.image_key(NANO)}
+    assert "Downloading Sautium's image" in capsys.readouterr().out
+    # a run again downloads nothing; an image already here is only named
+    setup.build(state, NANO, PULL)
+    assert registry.calls.count("pull") == 1
+    registry = _Registry(monkeypatch, here=[NAMED], free=0)
+    setup.build({}, NANO, PULL)
+    assert registry.calls == [f"tag {NAMED} sautium-backend:local"]
+
+
+def test_a_pull_that_fails_is_the_build_on_a_machine_that_can_build_and_says_why(checkout, monkeypatch, capsys):
+    registry = _Registry(monkeypatch)
+    monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: 4 * 1024 ** 2)
+    started = []
+
+    def popen(args, **kw):
+        started.append(args)
+        (checkout / "host" / "setup-build.exit").write_text("0\n")
+        return types.SimpleNamespace(pid=os.getpid())
+    monkeypatch.setattr(setup.subprocess, "Popen", popen)
+    monkeypatch.setattr(setup, "wait_for", lambda pid: None)
+    state = {}
+    setup.build(state, NANO, PULL)
+    assert registry.calls == ["pull"] and len(started) == 1 and state == {"built": setup.image_key(NANO)}
+    said = capsys.readouterr().out
+    assert "could not be downloaded" in said and "no such host" in said and "built on this machine instead" in said
+
+
+def test_a_board_that_can_neither_pull_nor_build_is_told_so_and_never_builds(checkout, monkeypatch):
+    _Registry(monkeypatch)
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: int(1.8 * 1024 ** 2))
+    monkeypatch.setattr(setup.subprocess, "Popen", lambda *a, **k: pytest.fail("a build that ends out of memory"))
+    with pytest.raises(setup.Stop) as stop:
+        setup.build({}, NANO, PULL)
+    said = str(stop.value)
+    assert "could not be downloaded" in said and "no such host" in said and "1.8 GB of memory" in said
+    assert "run ./sautium again when the network answers" in said
+
+
+def test_a_disk_with_no_room_for_the_image_stops_the_setup_before_the_pull(checkout, monkeypatch):
+    registry = _Registry(monkeypatch, served=[NAMED], free=1 << 30)
+    with pytest.raises(setup.Stop, match="GB free where Docker keeps its images"):
+        setup.build({}, NANO, PULL)
+    assert registry.calls == []
+
+
+def _args(**given):
+    return types.SimpleNamespace(**{"preset": None, "assistant": None, "music": None, "yes": True, **given})
+
+
+def test_a_machine_that_could_do_nothing_with_docker_is_told_before_it_installs_it(checkout, monkeypatch):
+    """IMAGE-BUILD-1's open low: a 2 GB board's person installed Docker and
+    joined its group, then was refused. The memory and the release's list
+    need no Docker to be read."""
+    for name in ("refuse_root", "check_checkout", "check_machine"):
+        monkeypatch.setattr(setup, name, lambda: None)
+    monkeypatch.setattr(setup, "docker_state", lambda: ("absent", "Docker is not installed. Install it"))
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: int(1.8 * 1024 ** 2))
+    asked = []
+    monkeypatch.setattr(setup, "image_plan", lambda env: asked.append(IMAGES.variant(
+        *(env[key] for _, key in setup.agent.IMAGE_ARGS))) or BUILD)
+    with pytest.raises(setup.Stop) as stop:
+        setup.cmd_setup(_args())
+    assert "1.8 GB of memory" in str(stop.value) and "no ready image for this machine" in str(stop.value)
+    assert sorted(asked) == sorted(IMAGES.VARIANTS)               # every install the setup makes was asked for
+    # a release that names an image for any of them: Docker's own sentence, as before
+    monkeypatch.setattr(setup, "image_plan", lambda env: PULL if env["SAUTIUM_IMAGE_MODELS"] == "0" else BUILD)
+    with pytest.raises(setup.Stop, match="Docker is not installed"):
+        setup.cmd_setup(_args())
+    # and a machine that can build is never asked
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: 4 * 1024 ** 2)
+    monkeypatch.setattr(setup, "image_plan", lambda env: pytest.fail("asked"))
+    with pytest.raises(setup.Stop, match="Docker is not installed"):
+        setup.cmd_setup(_args())
 
 
 @pytest.fixture

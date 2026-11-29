@@ -870,15 +870,42 @@ def test_the_body_answers_its_selftest(checkout):
                           env={**env, "SAUTIUM_HOST_STARTER_API": "1"}).returncode != 0
 
 
+IMAGE_INPUTS = ["Dockerfile.mac", "agents/claude-code", "node_user.py", "requirements-ml.txt", "requirements.txt"]
+IMAGE_DIGEST = "sha256:" + "cd" * 32
+REGISTRY, MIRROR = "ghcr.io/someone/sautium-node", "registry.example/mirror/sautium-node"
+NAMED, NAMED_AT_MIRROR = f"{REGISTRY}@{IMAGE_DIGEST}", f"{MIRROR}@{IMAGE_DIGEST}"
+
+
+def _image_list(**changed) -> bytes:
+    """A release's image list for the tree _Update answers for, naming the
+    image of the install _Update is (.env holds no choice: m1-a1-s1)."""
+    images = ha.release_images()
+    ids = {f"backend/{path}": f"{n:040x}" for n, path in enumerate(IMAGE_INPUTS, 1)}
+    listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": IMAGE_INPUTS,
+              "runtime": images.runtime_key("backend", IMAGE_INPUTS, ids.get), "registries": [REGISTRY, MIRROR],
+              "images": {"m1-a1-s1": {"digest": IMAGE_DIGEST, "bytes": {"amd64": 1_400_000_000,
+                                                                         "arm64": 1_450_000_000}}}}
+    listed.update(changed)
+    return json.dumps(listed).encode()
+
+
 class _Update:
     """verb_update with git, docker and the survey replaced by a record of
     what they were asked: the order of the steps, and what a failure at each
     one leaves."""
 
     def __init__(self, checkout, monkeypatch, *, fail_at=None, healthy=(True,), body_ok=True, logs=None,
-                 ram_gib=16, database="up", free=(1 << 40,), left=0):
+                 ram_gib=16, database="up", free=(1 << 40,), left=0, images=None, here=(), served=(),
+                 wrong=None, docker_free=1 << 40):
         self.calls, self.fail_at, self.healthy, self.root = [], fail_at, list(healthy), checkout
         self.logs = logs
+        # The offered release's image list (None: it has none), the tree it
+        # is read against, and the registry's side: the references this
+        # machine holds, the ones a pull is served, and what Docker says of
+        # one where that is not what the list names
+        self.images, self.here, self.served, self.wrong = images, set(here), set(served), wrong or {}
+        self.ids = {f"backend/{path}": f"{n:040x}" for n, path in enumerate(IMAGE_INPUTS, 1)}
+        monkeypatch.setattr(ha, "docker_free", lambda root=None: docker_free)
         # The database's container as the update finds it — "up", "stopped"
         # (it starts when asked) or "down" (it does not) —, what its volume
         # has free at each asking (the last one from then on), and the size
@@ -909,8 +936,48 @@ class _Update:
         if name == self.fail_at:
             raise ha.Refusal("failed", f"{name} failed")
 
+    def image(self, args):
+        """Docker and git as the image's road asks them."""
+        words = [word for word in args[1:] if not word.startswith("--")]
+        if args[:2] == ["git", "show"] and args[2].endswith(":desktop/release_images.json"):
+            return subprocess.CompletedProcess(args, 0 if self.images is not None else 128, self.images or b"", b"")
+        if args[:2] == ["git", "rev-parse"] and ":" in args[-1] and args[-1].split(":")[0] == "c" * 40:
+            found = self.ids.get(args[-1].split(":", 1)[1])
+            return subprocess.CompletedProcess(args, 0 if found else 1, (found or "").encode(), b"")
+        if args[0] != "docker":
+            return None
+        if words[:2] == ["context", "inspect"]:
+            return subprocess.CompletedProcess(args, 1, b"", b"")
+        if "pull" in words:
+            assert args[1:3] == ["--config", str(self.root / "host" / "docker")]      # nobody's sign-in
+            reference = words[-1]
+            self.step("pull " + reference.split("@")[0])
+            if reference in self.served:
+                self.here.add(reference)
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            return subprocess.CompletedProcess(args, 1, b"", b"Error response from daemon: no such host\n")
+        if words[:2] == ["image", "inspect"] and "@" in words[2]:
+            reference = words[2]
+            if reference not in self.here:
+                return subprocess.CompletedProcess(args, 1, b"", b"No such image")
+            said = self.wrong.get(reference) or json.dumps([{
+                "RepoDigests": [reference], "Config": {"Labels": {
+                    "org.sautium.runtime": json.loads(self.images)["runtime"], "org.sautium.variant": "m1-a1-s1"}}}])
+            return subprocess.CompletedProcess(args, 0, said.encode(), b"")
+        if words[:2] == ["image", "rm"] and "@" in words[2]:
+            self.calls.append("rm " + words[2])
+            self.here.discard(words[2])
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        if words[0] == "tag":
+            self.calls.append(f"tag {words[1].split('@')[0]} {words[2]}")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return None
+
     def run(self, args, **kw):
         joined = " ".join(args)
+        answered = self.image(list(args))
+        if answered is not None:
+            return answered
         if self.logs is not None:
             if "logs --no-color" in joined:
                 assert kw.get("stderr") == subprocess.STDOUT     # one stream, in the order it was printed
@@ -1004,20 +1071,152 @@ def test_a_release_that_did_not_start_is_not_tried_again_for_a_day(checkout, mon
     assert ha.verb_update(state, 1000.0 + ha.UPDATE_NOOP_FLOOR, checkout)[0] == "updated"
 
 
-def test_a_board_too_small_to_build_the_image_takes_no_update_and_says_why(checkout, monkeypatch):
-    """Compiling the image's Python takes 1.6 GB at once: on a 2 GB board an
-    update would spend an hour beside the running node and fail, every day.
-    It is refused before the survey, so a forged loop costs no fetch."""
-    up = _Update(checkout, monkeypatch, ram_gib=1.8)
-    surveyed = []
-    monkeypatch.setattr(ha, "survey", lambda root=None: surveyed.append(root) or pytest.fail("surveyed"))
+def test_an_update_pulls_the_image_its_release_names_and_builds_nothing(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
     state = {}
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
-    assert (outcome, release) == ("refused", None)
+    assert (outcome, release) == ("updated", "v0.3.0")
+    # the database's room and the survey first; the pull by digest; the name every later step uses
+    assert up.calls == ["room", "status", f"pull {REGISTRY}", f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc",
+                        "room", "clear", "stop", "copy", "move"]
+    assert state["installed"]["reference"] == NAMED and "update_failed" not in state
+    assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
+
+
+def test_a_release_on_an_image_this_machine_has_downloads_nothing(checkout, monkeypatch, capfd):
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], docker_free=0)   # no room is needed
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert not [call for call in up.calls if call.startswith(("pull", "build"))]
+    assert f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc" in up.calls
+    assert "nothing to download" in capfd.readouterr().err
+
+
+def test_the_next_registry_serves_the_image_when_the_first_does_not(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED_AT_MIRROR])
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert [call for call in up.calls if call.startswith(("pull", "tag", "build"))] == [
+        f"pull {REGISTRY}", f"pull {MIRROR}", f"tag {MIRROR} sautium-backend:v0.3.0-cccccccccccc"]
+    assert state["installed"]["reference"] == NAMED_AT_MIRROR
+
+
+@pytest.mark.parametrize("wrong, why", [
+    (json.dumps([{"RepoDigests": [f"{REGISTRY}@sha256:{'ef' * 32}"], "Config": {"Labels": {}}}]),
+     "does not carry the digest the release names"),
+    (json.dumps([{"RepoDigests": [NAMED], "Config": {"Labels": {"org.sautium.runtime": "0" * 64,
+                                                                "org.sautium.variant": "m1-a1-s1"}}}]),
+     "another runtime or variant"),
+])
+def test_an_image_that_is_not_the_one_the_release_names_is_never_run(checkout, monkeypatch, capfd, wrong, why):
+    """A registry is asked for bytes and never believed about them: an image
+    that arrives without the named digest is removed, and the update builds."""
+    up = _Update(checkout, monkeypatch, images=_image_list(registries=[REGISTRY]), served=[NAMED],
+                 wrong={NAMED: wrong})
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert f"rm {NAMED}" in up.calls and "build" in up.calls
+    assert not [call for call in up.calls if call.startswith("tag")]
+    said = capfd.readouterr().err
+    assert why in said and "building sautium-backend:v0.3.0-cccccccccccc" in said
+
+
+@pytest.mark.parametrize("images, why, pulls", [
+    (None, "names no images", 0),
+    (_image_list(runtime="0" * 64), "built for other inputs", 0),
+    (_image_list(images={}), "no image for this install (m1-a1-s1)", 0),
+    (_image_list(format=2), "format this version does not read", 0),
+    (_image_list(), "no such host", 2),
+], ids=["no list", "another key", "no variant", "another format", "no registry answers"])
+def test_whatever_stops_the_pull_ends_in_the_build_on_a_machine_that_can_build(checkout, monkeypatch, capfd, images,
+                                                                              why, pulls):
+    up = _Update(checkout, monkeypatch, images=images, fail_at="build")
+    state = {}
+    with pytest.raises(ha.Refusal, match="did not build"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert len([call for call in up.calls if call.startswith("pull")]) == pulls
+    # the day's try is the build's, written as it starts — never a pull's
+    assert state["update_failed"] == {"commit": "c" * 40, "at": 1000.0}
+    assert why in capfd.readouterr().err
+
+
+def test_a_board_that_cannot_build_takes_the_release_it_can_download(checkout, monkeypatch):
+    """Compiling the image's Python takes 1.6 GB at once, so a 2 GB board
+    cannot build — and is refused only where it can also not pull."""
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=_image_list(), served=[NAMED])
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert "build" not in up.calls
+
+
+def test_a_board_that_cannot_build_is_refused_when_no_registry_answers_and_that_is_not_the_days_try(
+        checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=_image_list())
+    state = {}
+    outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
+    assert (outcome, release) == ("refused", "v0.3.0")
+    assert "could not be downloaded" in detail and "no such host" in detail and "nothing moved" in detail
     assert "1.8 GB of memory" in detail and "needs 2.5 GB" in detail
-    assert up.calls == [] and surveyed == [] and state == {}
-    up = _Update(checkout, monkeypatch, ram_gib=2.8)          # a 3 GB machine's MemTotal builds
+    # never a build that ends in the out-of-memory killer, nothing stopped, nothing dropped
+    assert not [call for call in up.calls if call in ("build", "stop", "clear", "copy")]
+    assert "update_failed" not in state and "moving" not in state
+    up.calls.clear()
+    # asked again within minutes: a floor, with no fetch and no pull
+    assert ha.verb_update(state, 1001.0, checkout)[0] == "floor" and up.calls == []
+    # and after it the registry answers
+    up.served.add(NAMED)
+    assert ha.verb_update(state, 1000.0 + ha.HELD_FLOOR, checkout)[0] == "updated"
+    assert "update_unpulled_at" not in state
+
+
+@pytest.mark.parametrize("images", [None, _image_list(images={}), _image_list(runtime="0" * 64)],
+                         ids=["no list", "no variant", "another key"])
+def test_a_board_that_cannot_build_waits_for_a_release_that_names_its_image(checkout, monkeypatch, images):
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=images)
+    state = {}
+    outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
+    assert (outcome, release) == ("refused", "v0.3.0")
+    assert "has no ready image for this install" in detail and "takes the next release that has one" in detail
+    assert "1.8 GB of memory" in detail
+    assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
+    # nothing is remembered: the next release is asked for as soon as it is there
+    assert state == {"check_at": 1000.0}
+    up = _Update(checkout, monkeypatch, ram_gib=2.8, images=images)          # a 3 GB machine's MemTotal builds
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated" and "build" in up.calls
+
+
+def test_a_disk_with_no_room_for_the_image_is_said_before_anything_is_pulled(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=2 << 30)
+    state = {}
+    outcome, detail, _, _ = ha.verb_update(state, 1000.0, checkout)
+    assert outcome == "refused" and "GB free where Docker keeps its images" in detail and "Nothing moved" in detail
+    # no pull, and no build either (it would need more); not the day's try
+    assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
+    assert "update_failed" not in state and "update_unpulled_at" not in state
+
+
+def test_the_image_before_last_goes_by_its_digest_too_unless_a_kept_release_runs_on_it(checkout, monkeypatch):
+    """An image pulled by digest is not gone when its tag is."""
+    before_last, last = f"{REGISTRY}@sha256:{'01' * 32}", f"{REGISTRY}@sha256:{'02' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": last,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": before_last}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert f"rm {before_last}" in up.calls and f"rm {last}" not in up.calls
+    assert (state["installed"]["reference"], state["installed"]["previous_reference"]) == (NAMED, last)
+    # three releases on one image: its digest is never removed from under the running node
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED])
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": NAMED,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": NAMED}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert not [call for call in up.calls if call.startswith("rm sha") or call == f"rm {NAMED}"]
+
+
+def test_the_way_back_from_a_pulled_release_pulls_nothing(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], fail_at="move")
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout)[0] in ("undone", "failed")
+    assert len([call for call in up.calls if call.startswith("pull")]) == 1
+    assert up.calls.index(f"pull {REGISTRY}") < up.calls.index("stop") < up.calls.index("back")
+    assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.2.0-old"
+    assert state["update_failed"]["commit"] == "c" * 40          # a release that did not start: the day's
 
 
 def test_an_update_a_run_did_not_finish_is_undone_at_the_next_start(checkout, node, monkeypatch):
