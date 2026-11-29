@@ -320,8 +320,8 @@ verified email, never a mined proof. Measured at rest on a 16 GB Raspberry
 Pi 5: 445 MiB (the backend 255, PostgreSQL 190). Smaller boards are not
 measured yet. Since 2026-11-30 a node's image is the one its release names
 by digest, pulled (`desktop/release_images.json`); building it on the
-machine — its Python compiled there, about 1 GB at its peak (1.75 GB until
-2026-11-30, when the link was partitioned) — is what a machine does where
+machine — its Python compiled there, about 1 GB at its peak (1.6–1.75 GB
+until 2026-11-30, when the link was partitioned) — is what a machine does where
 the release names no image for its
 install or no registry serves it. A machine with under 2.5 GB of memory
 cannot build (`machine_tier.image_build_refusal`), so there the console

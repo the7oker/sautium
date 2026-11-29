@@ -1197,6 +1197,15 @@ def test_a_disk_with_no_room_for_the_image_is_said_before_anything_is_pulled(che
     # no pull, and no build either (it would need more); not the day's try
     assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
     assert "update_failed" not in state and "update_unpulled_at" not in state
+    # room for the image alone, not for the image and the copy: still refused before the pull — the sum
+    # is asked, the database's size in it (10 GiB here: 12.9 GB of the copy beside ~7 GB of the image)
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=int(12e9))
+    outcome, detail, _, _ = ha.verb_update({}, 1000.0, checkout)
+    assert outcome == "refused" and "the database's copy need" in detail
+    assert not [call for call in up.calls if call.startswith("pull")]
+    # what an earlier update left beside the database counts as room: it is dropped before the copy
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=int(12e9), left=8 << 30)
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
 
 
 def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, monkeypatch):
@@ -1226,6 +1235,18 @@ def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, 
     assert f"rm {NAMED}" not in up.calls and NAMED in up.here
 
 
+def test_an_image_built_here_that_took_the_copys_room_loses_its_name(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, free=(20 << 30, 2 << 30))
+    removed = []
+    answer = up.run
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: (removed.append(args[3]) if args[:3] == [
+        "docker", "image", "rm"] else None) or answer(args, **kw))
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update({}, 1000.0, checkout)
+    assert "the image built for v0.3.0 was removed again" in refused.value.detail
+    assert removed == ["sautium-backend:v0.3.0-cccccccccccc"] and "stop" not in up.calls
+
+
 def test_an_image_an_unfinished_update_left_is_removed_when_it_takes_the_copys_room(checkout, monkeypatch):
     """An update killed between its pull and its move leaves the image with
     nothing to undo. On a disk the database shares it would refuse every
@@ -1241,6 +1262,16 @@ def test_an_image_an_unfinished_update_left_is_removed_when_it_takes_the_copys_r
     with pytest.raises(ha.Refusal, match="no room for its copy"):
         ha.verb_update({}, 1000.0, checkout)
     assert up.calls == ["room"]
+    # the image the node runs on is never one to remove, whoever named it: the setup pulls and names
+    # an image and leaves no record of it with the agent
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    answer = up.run
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, json.dumps([left]).encode(), b"") if args[-1] == "sautium-backend:v0.2.0-old" else answer(args, **kw))
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert f"rm {left}" not in up.calls and state["pulled"] == [left]
     # an image that could not be removed stays remembered
     up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
     answer = up.run

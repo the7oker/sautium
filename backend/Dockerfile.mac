@@ -50,18 +50,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # python-build-standalone's had run bytecode 30-45 % slower):
 #   - PGO + LTO, with GCC's default LTO partitioning -- CPython's own
 #     --with-lto asks for one whole-program unit (-flto-partition=none),
-#     which took 1.75 GB at the link; partitioned, the build takes under
+#     which took 1.75 GB at the link; partitioned, the build takes about
 #     1 GB;
 #   - the modules Debian builds INTO the interpreter (math, _struct, array,
 #     _datetime, itertools, zlib and the rest of its "minimal" list): a call
 #     into one is a call within the program;
-#   - linked statically and NOT position-independent, as Debian's and
-#     Ubuntu's python3 is (dpkg's own spec files: they leave shared objects
-#     alone). That last step is the float arithmetic's 10 % -- a static but
-#     position-independent interpreter was no faster than the shared one --
-#     at the price every distribution's python pays: the interpreter's own
-#     code is not at a random address (the libraries' and the extension
-#     modules' still are).
+#   - linked statically and NOT position-independent, as that package's
+#     interpreter is -- the one every node ran until 2026-11-26 (dpkg's own
+#     spec files: they leave shared objects alone). That last step is the
+#     float arithmetic's 10 % -- a static but position-independent
+#     interpreter was no faster than the shared one -- and it has a price:
+#     the interpreter's own code AND data (its type objects, its runtime's
+#     state) and the modules built into it are at a fixed address in every
+#     process; the shared libraries', the modules' that stay shared
+#     objects, the heap's and the stack's are still random. Its relocations
+#     are read-only once it has started (-z relro -z now), which that
+#     package's were not.
 # Built so, bytecode loops and floats run within 3 % of that package on
 # arm64 (the shared, whole-unit build was 7-13 % behind); sorting stays
 # 13 % behind, which the package's own recipe did not close either.
@@ -85,8 +89,10 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && cd /tmp/python \
     && ./configure --prefix=/usr/local --enable-optimizations --with-lto \
         --enable-loadable-sqlite-extensions --without-ensurepip --enable-option-checking=fatal \
-        CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs LDFLAGS=-specs=/usr/share/dpkg/no-pie-link.specs \
+        CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs \
+        LDFLAGS="-specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now" \
     && grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup | sed 's/^#//' >> Modules/Setup.local \
+    && grep -q -- -flto-partition=none Makefile.pre \
     && sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile \
     && make Makefile Modules/config.c \
     && ! grep -q -- -flto-partition=none Makefile \
@@ -100,6 +106,7 @@ RUN curl -fsSLo /tmp/python.tar.xz \
         /usr/local/lib/python3.11/turtledemo /usr/local/bin/idle3* \
     && sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\.specs||g' \
         /usr/local/lib/python3.11/_sysconfigdata_*.py /usr/local/lib/python3.11/config-3.11-*/Makefile \
+        /usr/local/bin/python3*-config \
     && find /usr/local/lib -name '*.so*' -type f -exec strip --strip-unneeded '{}' + \
     && strip /usr/local/bin/python3.11 \
     && ln -s python3 /usr/local/bin/python \

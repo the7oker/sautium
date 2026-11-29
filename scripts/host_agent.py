@@ -519,9 +519,12 @@ def docker_free(root: Path = None) -> Optional[int]:
 
 def room_refusal(planned, root: Path = None, beside: int = 0) -> Optional[str]:
     """Why Docker's disk cannot take the image `planned` names — and, beside
-    it, `beside` bytes more (the database's copy: its volume is Docker's
-    own, on the same disk); None where it can, or where the disk cannot be
-    read (the pull then answers for itself)."""
+    it, `beside` bytes more (the database's copy: its volume is a named one
+    of Docker's own, under Docker's data root); None where it can, or where
+    the disk cannot be read (the pull then answers for itself). Docker's
+    data root is where the images are taken to be: a machine that keeps
+    them on another disk than its volumes is asked too much or too little
+    here, and the pull and the copy's own check then answer."""
     free, need = docker_free(root), release_images().room_needed(planned) + beside
     if free is None or free >= need:
         return None
@@ -724,13 +727,19 @@ def _drop_unused(state: dict, root: Path, only: Optional[str] = None) -> List[st
     between its pull and its move leaves such an image, and on a disk the
     database shares it can take the room the next update's copy needs."""
     installed = state.get("installed") or {}
-    kept = (installed.get("reference"), installed.get("previous_reference"))
     ask, gone = docker(root), []
+    # What a kept release runs on — and what the node runs on now, whoever
+    # named it (the setup pulls and names an image and keeps no such record)
+    code, running, _ = ask(["image", "inspect", "--format", "{{json .RepoDigests}}", image_of(root)], 60)
+    kept = {installed.get("reference"), installed.get("previous_reference"),
+            *(json.loads(running) if code == 0 and running.strip().startswith("[") else [])}
     for reference in list(state.get("pulled") or []):
         if reference in kept or (only is not None and reference != only):
             continue
         ask(["image", "rm", reference], 300)
-        if ask(["image", "inspect", "--format", "{{.Id}}", reference], 60)[0] != 0:
+        # Gone when Docker says there is no such image — not when it did
+        # not answer in time
+        if ask(["image", "inspect", "--format", "{{.Id}}", reference], 60)[0] == 1:
             gone.append(reference)
     if gone:
         state["pulled"] = [reference for reference in state["pulled"] if reference not in gone]
@@ -1137,6 +1146,14 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 state["update_unpulled_at"] = now
                 raise NoRoom("refused", f"{e.detail} — with the release's image here there was no room left "
                                         "for the copy, so the image was removed again", name) from e
+            if not reference:
+                # Built by this run: its name goes, so the next request is
+                # not refused by an image nothing records (its layers stay
+                # in Docker's build cache, which is the person's to prune)
+                docker(root)(["image", "rm", tag], 300)
+                raise NoRoom("refused", f"{e.detail} — the image built for {name} was removed again; what its "
+                                        "build left in Docker's cache is freed by `docker builder prune`",
+                             name) from e
             raise
         _clear_copies(root, env)
         if reference:

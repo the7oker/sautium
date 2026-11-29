@@ -4532,13 +4532,17 @@ device on the network; none of them may hold for it more than a bound.
   objects alone) is within 0–3 % of deadsnakes' package on nine cases of
   ten. Sorting stays 13 % behind, in deadsnakes' own recipe built here
   too. The stage is that build: static, not position-independent, default
-  partitioning, Debian's built-in list. The price is the one every
-  distribution's `python3` pays: the interpreter's own code is at a fixed
-  address (the libraries', the extension modules' and the heap's are
-  not) — what every node ran until 2026-11-26. And the build got lighter,
-  not heavier: CPython's `--with-lto` asks for one whole-program unit,
-  which took 1.75 GB at the link; partitioned, the whole build takes under
-  1 GB (a static whole-unit build had left a 4 GB board 257 MB).
+  partitioning, Debian's built-in list. It has a price: the interpreter's
+  own code and data — its type objects, its runtime's state — and the
+  modules built into it sit at a fixed address in every process; the
+  shared libraries', the modules' that stay shared objects, the heap's and
+  the stack's stay random. That is what deadsnakes' interpreter is (read
+  off its binary: `EXEC`, partial RELRO), so what every node ran until
+  2026-11-26; this one's relocations are read-only once it has started
+  (`-z relro -z now`), which that one's were not. And the build got
+  lighter, not heavier: CPython's `--with-lto` asks for one whole-program
+  unit, which took 1.75 GB at the link; partitioned, the whole build takes
+  about 1 GB (a static whole-unit build had left a 4 GB board 257 MB).
 - **A box pulls the image its release names** (since 2026-11-30,
   IMAGE-PREBUILT). A Linux Docker node compiled CPython and resolved PyPI
   at its setup and whenever a release moved the pin: 26 minutes and ~7 GB

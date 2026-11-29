@@ -509,19 +509,24 @@ def test_both_images_build_the_same_interpreter_from_pythons_own_source():
     # Measured on a Raspberry Pi 5 against Ubuntu's own python3.11: static
     # and not position-independent (dpkg's spec files, which leave shared
     # objects alone), with GCC's default LTO partitioning — the whole-unit
-    # link took 1.75 GB, the partitioned build under 1 GB — and the modules
+    # link took 1.75 GB, the partitioned build about 1 GB — and the modules
     # Debian builds into the interpreter
     assert "--enable-shared" not in code and "rpath" not in code
-    assert ("CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs "
-            "LDFLAGS=-specs=/usr/share/dpkg/no-pie-link.specs") in code
-    assert "sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile" in code
-    assert "! grep -q -- -flto-partition=none Makefile" in code          # the build stops if the flag's spelling moved
+    assert "CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs" in code
+    # its relocations read-only once it has started: nothing writable stays at an address every process shares
+    assert 'LDFLAGS="-specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now"' in code
+    # the flag must be there to take out — the build stops if configure ever spells it another way — and
+    # gone from the Makefile the build runs
+    assert code.index("grep -q -- -flto-partition=none Makefile.pre") < code.index(
+        "sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile") < code.index(
+        "! grep -q -- -flto-partition=none Makefile \\")
     builtins = re.search(r'ARG CPYTHON_BUILTINS="([^"]+)"\n', shared).group(1).split("|")
     assert {"math", "_struct", "array", "_datetime", "itertools", "zlib"} <= set(builtins)
     assert not {"pyexpat", "_elementtree"} & set(builtins)               # they would need the system's expat
     assert 'grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup' in code
     # what the interpreter records of its build names no spec file: a package compiled later needs no dpkg
     assert "sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\\.specs||g'" in code
+    assert "/usr/local/bin/python3*-config \\" in code
     # and the build checks what it made: the built-in modules, the record, the binary's kind
     for checked in ("<= set(sys.builtin_module_names)", "'specs' not in repr(sysconfig.get_config_vars())",
                     "read(18)[16:18])[0] == 2"):
