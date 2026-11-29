@@ -676,7 +676,12 @@ See:
   kept first — its tail, `0600` under `./host/logs/`, the three newest —
   and PostgreSQL's `PG_*` lines of `.env` follow the machine's memory by
   the setup's own table, `machine_tier.pg_settings`: set, or removed where
-  the compose file's defaults fit),
+  the compose file's defaults fit — since 2026-11-29 the database
+  container's shared memory among them, `PG_SHM_SIZE` (every compose file's
+  `shm_size`): sized to hold the index builds a restore asks of its OWN
+  session, `machine_tier.restore_build` as `PGOPTIONS` on `pg_restore`,
+  where a build of that size starts on the server — asked first on an empty
+  table — never the server's every hour),
   `diagnostics` (its report JSON by section since 2026-11-21: the machine's
   facts apart from the containers' logs by name, so a support bundle takes
   the facts without a tick and the logs only with one — the newest kept

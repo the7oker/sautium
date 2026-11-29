@@ -232,10 +232,12 @@ def test_postgres_is_sized_for_the_board():
     pg, keys = setup.machine_tier.pg_settings, setup.machine_tier.PG_KEYS
     for ram in (0.9, 1.8, 3.7, 7.6, 15.5, 64):
         assert tuple(pg(ram)) == keys
-    assert set(pg(15.5).values()) == set(pg(12).values()) == {None}   # the compose file's own defaults
+    # the compose file's own defaults, but the shared memory a restore's index build takes on such a board
+    assert pg(15.5) == pg(12) == {**dict.fromkeys(keys), "PG_SHM_SIZE": "3gb"}
     assert pg(7.6)["PG_SHARED_BUFFERS"] == "512MB" and pg(11.9)["PG_SHARED_BUFFERS"] == "512MB"
     assert pg(3.7) == {"PG_SHARED_BUFFERS": "256MB", "PG_EFFECTIVE_CACHE_SIZE": "1GB",
-                       "PG_MAINTENANCE_WORK_MEM": "128MB", "PG_MAX_WAL_SIZE": "1GB", "PG_WORK_MEM": None}
+                       "PG_MAINTENANCE_WORK_MEM": "128MB", "PG_MAX_WAL_SIZE": "1GB", "PG_WORK_MEM": None,
+                       "PG_SHM_SIZE": None}
     small = pg(1.8)
     assert small["PG_SHARED_BUFFERS"] == "128MB" and small["PG_WORK_MEM"] == "4MB"
     compose = (REPO / "docker-compose.pi.yml").read_text(encoding="utf-8")
@@ -257,7 +259,8 @@ def test_a_first_run_writes_the_birth_and_what_the_image_carries():
     assert len(plan.pop("POSTGRES_PASSWORD")) >= 32
     assert plan == {
         "PG_SHARED_BUFFERS": "256MB", "PG_EFFECTIVE_CACHE_SIZE": "1GB", "PG_MAINTENANCE_WORK_MEM": "128MB",
-        "PG_MAX_WAL_SIZE": "1GB", "PG_WORK_MEM": None, "SAUTIUM_BIRTH_PRESET": "nano", "SAUTIUM_IMAGE_MODELS": "0",
+        "PG_MAX_WAL_SIZE": "1GB", "PG_WORK_MEM": None, "PG_SHM_SIZE": None,
+        "SAUTIUM_BIRTH_PRESET": "nano", "SAUTIUM_IMAGE_MODELS": "0",
         "SAUTIUM_IMAGE_STREAMING": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0", "CLAUDE_CODE_ENABLED": "false",
         "DEFAULT_PROVIDER": "none", "COMPOSE_FILE": "docker-compose.pi.yml:host/compose.roots.yml",
         "MUSIC_LIBRARY_PATH": "./data/no-library"}
@@ -834,9 +837,12 @@ def test_a_board_that_grew_loses_the_small_boards_postgres_lines_and_is_told(che
     held = setup.agent.read_env(env)
     plan = _plan(held, preset=None, ram_gib=15.5, volume_exists=True)
     changed = setup.write_env(plan)
-    assert not [key for key in changed if key.startswith("PG_")]
-    assert "PG_" not in env.read_text().replace("PG_MY_OWN=1", "") and "PG_MY_OWN=1\n" in env.read_text()
-    assert env.read_text().startswith("# mine\nPOSTGRES_PASSWORD=kept\n")
+    # the one line a 16 GB board has: the shared memory its restore's index build takes (B-188)
+    assert [key for key in changed if key.startswith("PG_")] == ["PG_SHM_SIZE"]
+    text = env.read_text()
+    assert "PG_" not in text.replace("PG_MY_OWN=1\n", "").replace("PG_SHM_SIZE=3gb\n", "")
+    assert "PG_MY_OWN=1\n" in text and "PG_SHM_SIZE=3gb\n" in text
+    assert text.startswith("# mine\nPOSTGRES_PASSWORD=kept\n")
     said = capsys.readouterr().out
     assert (".env: PG_SHARED_BUFFERS, PG_EFFECTIVE_CACHE_SIZE, PG_MAINTENANCE_WORK_MEM, PG_MAX_WAL_SIZE, "
             "PG_WORK_MEM removed: this machine's memory fits the compose file's defaults") in said
@@ -847,7 +853,9 @@ def test_a_board_that_grew_loses_the_small_boards_postgres_lines_and_is_told(che
     changed = setup.write_env(_plan(setup.agent.read_env(env), ram_gib=3.7, volume_exists=True))
     assert "PG_SHARED_BUFFERS" in changed and "PG_WORK_MEM" not in changed
     assert setup.agent.read_env(env)["PG_SHARED_BUFFERS"] == "256MB" and "PG_WORK_MEM" not in setup.agent.read_env(env)
-    assert "PG_WORK_MEM removed: this machine's memory fits the compose file's default\n" in capsys.readouterr().out
+    assert "PG_SHM_SIZE" not in setup.agent.read_env(env)              # the smaller board's is the file's own
+    assert ("PG_WORK_MEM, PG_SHM_SIZE removed: this machine's memory fits the compose file's defaults\n"
+            in capsys.readouterr().out)
 
 
 class _Docker:

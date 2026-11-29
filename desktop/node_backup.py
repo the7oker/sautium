@@ -1206,6 +1206,66 @@ def _create_database(admin_conn, dbname: str, owner: str, locale: Optional[dict]
                                str(e).strip().splitlines()[0], attempts[i + 1][1])
 
 
+_BUILD_PROBE = "sautium_restore_build_probe"
+
+
+def _build_starts(target: PgTarget, dbname: str, session: Dict[str, str], workers: int) -> bool:
+    """Whether a parallel index build under `session` starts on this server.
+    pgvector keeps an HNSW build's graph in dynamic shared memory, takes
+    maintenance_work_mem of it whole at the build's start, and the server
+    refuses the build where that does not fit — in a container, /dev/shm,
+    whose size is the compose file's (PG_SHM_SIZE). pg_restore reads the dump
+    once and stops at the first error, so the question is asked before it:
+    an index of that session built on an empty table — the server's own
+    answer, whatever it keeps shared memory in — and the table dropped."""
+    conn = target.connect(dbname)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+            if cur.fetchone() is None:
+                return True                      # no build of this dump keeps a graph in shared memory
+            for name, value in session.items():
+                cur.execute(sql.SQL("SET {} = %s").format(sql.Identifier(name)), (value,))
+            cur.execute(sql.SQL("CREATE UNLOGGED TABLE {} (v vector(3)) WITH (parallel_workers = {})").format(
+                sql.Identifier(_BUILD_PROBE), sql.Literal(workers)))
+            try:
+                cur.execute(sql.SQL("CREATE INDEX ON {} USING hnsw (v vector_cosine_ops)").format(
+                    sql.Identifier(_BUILD_PROBE)))
+            except psycopg2.OperationalError as e:
+                logger.warning("the database server starts no index build at maintenance_work_mem %s with %d "
+                               "parallel workers (%s) — the restore builds its indexes at the server's own "
+                               "settings; on a Docker node PG_SHM_SIZE in .env is the room such a build needs",
+                               session["maintenance_work_mem"], workers, str(e).strip().splitlines()[0])
+                return False
+            finally:
+                cur.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(_BUILD_PROBE)))
+            return True
+    finally:
+        conn.close()
+
+
+def _build_session(target: PgTarget, dbname: str) -> Dict[str, str]:
+    """The settings pg_restore's own session builds the dump's indexes
+    under — more memory and more parallel workers than the server gives
+    every session, by the machine's memory (machine_tier.restore_build) and
+    only where such a build starts on this server; {} keeps the server's
+    own. The index builds are the restore's longest step."""
+    from desktop import machine_tier
+    kib = machine_tier.machine_memory_kib()
+    build = machine_tier.restore_build(kib / 1024 ** 2) if kib else None
+    if build is None:
+        return {}
+    memory, workers = build
+    workers = min(workers, machine_tier.machine_cores() - 1)
+    session = {"maintenance_work_mem": memory, "max_parallel_maintenance_workers": str(workers)}
+    if workers > 0 and not _build_starts(target, dbname, session, workers):
+        return {}
+    logger.info("the restore's index builds run at maintenance_work_mem %s with %d parallel workers "
+                "(this session's own; the server keeps its settings)", memory, workers)
+    return session
+
+
 def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Optional[dict] = None,
                      replace: bool = False, progress: Optional[ProgressFn] = None,
                      file_size: Optional[int] = None,
@@ -1272,8 +1332,12 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         cmd = [target.tool("pg_restore"), "-h", target.host, "-p", str(target.port),
                "-U", target.user, "-d", staging, "--no-owner", "--no-privileges",
                "--no-comments", "--exit-on-error"]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr,
-                                env=target.tool_env(), **_spawn_kwargs(False))
+        env = target.tool_env()
+        session = _build_session(target, staging)
+        if session:
+            env["PGOPTIONS"] = " ".join([env.get("PGOPTIONS", ""),
+                                         *(f"-c {name}={value}" for name, value in session.items())]).strip()
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr, env=env, **_spawn_kwargs(False))
         dump_seen = False
         identity_seen: List[str] = []
         try:

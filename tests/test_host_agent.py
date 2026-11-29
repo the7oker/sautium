@@ -1376,11 +1376,13 @@ def test_a_board_that_grew_loses_the_small_boards_lines(tmp_path):
     env = tmp_path / ".env"
     env.write_text(SMALL_BOARD)
     changed, removed = ha.apply_env(env, tier.pg_settings(15.5))
-    assert changed == [] and removed == list(tier.PG_KEYS)
-    assert env.read_text() == "POSTGRES_PASSWORD=secret\nPG_MY_OWN=1\n"   # a hand's sixth line is not the table's
+    # the 16 GB board's one line: the shared memory its restore's index build takes (MOVE-PREP-1, B-188)
+    assert changed == ["PG_SHM_SIZE"] and removed == [key for key in tier.PG_KEYS if key != "PG_SHM_SIZE"]
+    # a hand's own line is not the table's
+    assert env.read_text() == "POSTGRES_PASSWORD=secret\nPG_MY_OWN=1\nPG_SHM_SIZE=3gb\n"
     assert ha.apply_env(env, tier.pg_settings(15.5)) == ([], [])
     changed, removed = ha.apply_env(env, tier.pg_settings(3.7))
-    assert removed == [] and ha.read_env(env) == {
+    assert removed == ["PG_SHM_SIZE"] and ha.read_env(env) == {
         "POSTGRES_PASSWORD": "secret", "PG_MY_OWN": "1", "PG_SHARED_BUFFERS": "256MB",
         "PG_EFFECTIVE_CACHE_SIZE": "1GB", "PG_MAINTENANCE_WORK_MEM": "128MB", "PG_MAX_WAL_SIZE": "1GB"}
     changed, removed = ha.apply_env(env, tier.pg_settings(1.8))             # and one that shrank
@@ -1404,7 +1406,8 @@ def test_an_update_sets_postgres_by_the_machines_memory_before_the_start(checkou
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
     # the lines are there when compose starts the node: PostgreSQL is made again in the one `up`
     assert seen["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
-    assert not [key for key in seen if key in ha.machine_tier().PG_KEYS] and seen["PG_MY_OWN"] == "1"
+    assert {key: seen[key] for key in seen if key in ha.machine_tier().PG_KEYS} == {"PG_SHM_SIZE": "3gb"}
+    assert seen["PG_MY_OWN"] == "1"
 
 
 def test_the_way_back_leaves_postgres_lines_as_the_machine_has_them(checkout, monkeypatch):

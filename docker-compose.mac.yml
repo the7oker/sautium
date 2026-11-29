@@ -27,7 +27,10 @@ services:
     # Docker's default /dev/shm is 64MB — parallel hash joins / pgvector ops
     # allocate dynamic shared memory there and die with "could not resize
     # shared memory segment: No space left on device" on an 18GB database.
-    shm_size: 1gb
+    # A restore's index build takes more where the machine carries it, in its
+    # own session, and asks first whether it fits here: PG_SHM_SIZE in .env
+    # (desktop/machine_tier.py's table says what a machine's memory carries).
+    shm_size: ${PG_SHM_SIZE:-1gb}
     # Stock PG memory settings (shared_buffers=128MB, maintenance_work_mem=64MB)
     # waste a curator-tier machine: the MB-dump index builds (40M-row mb_track)
     # spill to disk at 64MB, and HNSW/filtered-KNN scans thrash the tiny buffer

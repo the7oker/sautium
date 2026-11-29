@@ -10,7 +10,9 @@ machine's node and onto the same machine — skipped without a cluster.
 """
 
 import ast
+import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -410,3 +412,121 @@ def test_the_launchers_machine_is_kept_in_its_local_data_folder(tmp_path, monkey
     assert backup.this_machine()["id"] == nb.machine_facts(tmp_path)["id"]
     restore_py = (REPO / "desktop" / "restore.py").read_text(encoding="utf-8")
     assert "machine=nb.machine_facts(get_data_dir())" in restore_py
+
+
+# -- the index builds' own session (MOVE-PREP-1, B-188) --
+
+COMPOSE_FILES = ("docker-compose.yml", "docker-compose.wsl.yml", "docker-compose.mac.yml", "docker-compose.pi.yml")
+_UNIT = {"kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30}
+
+
+def _bytes(size: str) -> int:
+    number, unit = re.fullmatch(r"(\d+)([kmg]b)", size.lower()).groups()
+    return int(number) * _UNIT[unit]
+
+
+def test_each_machines_shared_memory_holds_the_build_its_restore_asks_for():
+    """A parallel HNSW build takes maintenance_work_mem of /dev/shm at its
+    start (2 GB in a 1 GB /dev/shm was refused at once, MASTER-PI E0): each
+    row of the table holds its restore's build with room beside it for what
+    queries take, and the restore asks more than the server gives."""
+    from desktop import machine_tier
+    defaults = set()
+    for name in COMPOSE_FILES:
+        compose = (REPO / name).read_text(encoding="utf-8")
+        defaults.update(re.findall(r"^    shm_size: \$\{PG_SHM_SIZE:-(\w+)\}$", compose, re.M))
+        assert "shm_size: 1gb" not in compose, name                    # no file's size is a literal
+    assert defaults == {"1gb"}
+    server_default = _bytes(re.search(r"maintenance_work_mem=\$\{PG_MAINTENANCE_WORK_MEM:-(\w+)\}",
+                                      (REPO / "docker-compose.pi.yml").read_text(encoding="utf-8")).group(1))
+    for ram in (0.9, 1.8, 3.7, 7.6, 11.9, 12, 15.5, 64):
+        lines, build = machine_tier.pg_settings(ram), machine_tier.restore_build(ram)
+        shm = _bytes(lines["PG_SHM_SIZE"] or "1gb")
+        server = _bytes(lines["PG_MAINTENANCE_WORK_MEM"]) if lines["PG_MAINTENANCE_WORK_MEM"] else server_default
+        assert shm >= server * 1.25, ram                               # the server's own builds fit at every size
+        if build is None:
+            continue
+        memory, workers = build
+        assert _bytes(memory) > server and workers >= 1, ram
+        assert shm >= _bytes(memory) * 1.25, ram
+        assert _bytes(memory) <= ram * (1 << 30) / 6, ram              # a build is never the machine's memory
+    assert machine_tier.restore_build(15.5) == ("2GB", 3)              # the one measured on a 16 GB Pi 5
+    assert machine_tier.restore_build(1.8) is None and machine_tier.pg_settings(15.5)["PG_SHM_SIZE"] == "3gb"
+
+
+def test_a_machine_too_small_for_more_keeps_the_servers_settings(monkeypatch):
+    from desktop import machine_tier
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: int(1.8 * 1024 ** 2))
+    assert nb._build_session(None, "unused") == {}                     # nobody is asked
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: None)
+    assert nb._build_session(None, "unused") == {}
+    # one core: no parallel worker, so no graph in shared memory and nothing to ask the server
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: 16 * 1024 ** 2)
+    monkeypatch.setattr(machine_tier, "machine_cores", lambda: 1)
+    assert nb._build_session(None, "unused") == {"maintenance_work_mem": "2GB",
+                                                 "max_parallel_maintenance_workers": "0"}
+
+
+def _restore_seeing_pg_restore(monkeypatch, path, build):
+    """A restore on a machine whose table gives `build`; pg_restore's
+    environment as the restore started it."""
+    from desktop import machine_tier
+    monkeypatch.setattr(machine_tier, "restore_build", lambda ram_gib: build)
+    monkeypatch.setattr(machine_tier, "machine_cores", lambda: 8)
+    seen, popen = [], nb.subprocess.Popen
+
+    def spy(cmd, **kw):
+        if "pg_restore" in Path(cmd[0]).name:
+            seen.append(kw["env"])
+        return popen(cmd, **kw)
+    monkeypatch.setattr(nb.subprocess, "Popen", spy)
+    _restore(path, machine=MACHINE_A)
+    assert len(seen) == 1
+    return seen[0]
+
+
+def test_the_index_builds_take_the_machines_session_where_such_a_build_starts(admin, tmp_path, monkeypatch, caplog):
+    """The restore's longest step, in pg_restore's own session: more memory
+    and more workers than the server gives every session, asked of the
+    server first by a build of that size on an empty table."""
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fresh(admin, TARGET)
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=0")          # what the environment had is kept
+    with caplog.at_level(logging.INFO, logger=nb.logger.name):
+        env = _restore_seeing_pg_restore(monkeypatch, path, ("24MB", 2))
+    assert env["PGOPTIONS"] == ("-c statement_timeout=0 -c maintenance_work_mem=24MB "
+                                "-c max_parallel_maintenance_workers=2")
+    # the words are the ones a session takes
+    conn = psycopg2.connect(dbname=TARGET, options=env["PGOPTIONS"], **PG)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_setting('maintenance_work_mem'), "
+                        "current_setting('max_parallel_maintenance_workers')")
+            assert cur.fetchone() == ("24MB", "2")
+    finally:
+        conn.close()
+    assert "index builds run at maintenance_work_mem 24MB with 2 parallel workers" in caplog.text
+    # the server's own settings are as they were, and the question left nothing behind
+    assert _one(TARGET, "SELECT current_setting('maintenance_work_mem') <> '24MB', "
+                        f"to_regclass('{nb._BUILD_PROBE}') IS NULL") == [(True, True)]
+    assert _one(TARGET, "SELECT count(*) FROM pg_indexes WHERE indexdef LIKE '%USING hnsw%'")[0][0] > 0
+
+
+def test_a_server_with_no_room_for_the_build_restores_at_its_own_settings(admin, tmp_path, monkeypatch, caplog):
+    """A database container whose /dev/shm is smaller than the build (a node
+    set up by hand, a compose file's 1 GB): the server's refusal is heard
+    before pg_restore starts — which would have stopped at that index, the
+    dump half read — and the restore runs as it did before, said once."""
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fresh(admin, TARGET)
+    monkeypatch.delenv("PGOPTIONS", raising=False)
+    with caplog.at_level(logging.INFO, logger=nb.logger.name):
+        env = _restore_seeing_pg_restore(monkeypatch, path, ("1024GB", 3))
+    assert "PGOPTIONS" not in env
+    said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "index build" in r.getMessage()]
+    assert len(said) == 1 and "maintenance_work_mem 1024GB with 3 parallel workers" in said[0]
+    assert "PG_SHM_SIZE" in said[0] and "index builds run at" not in caplog.text
+    assert _setting(TARGET, "ui.language") == "uk"                     # restored all the same
+    assert _one(TARGET, f"SELECT to_regclass('{nb._BUILD_PROBE}') IS NULL") == [(True,)]

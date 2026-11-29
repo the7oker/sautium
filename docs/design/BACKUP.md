@@ -478,7 +478,15 @@ from the sketch above, each for a reason found while building:
   platform; a restore or a merge reads no other name (a member that is none
   is a damaged file).
 - **Restore is staged and reversible.** The dump lands in
-  `<db>__restore`; only a complete, migrated restore is swapped in. A
+  `<db>__restore`; only a complete, migrated restore is swapped in.
+  Its index builds — the longest step — run in `pg_restore`'s own session
+  at the memory and the parallel workers the machine carries
+  (`machine_tier.restore_build`, since 2026-11-29: 2 GB and three workers
+  from 12 GiB up), where a build of that size starts on the server: a
+  parallel HNSW build takes its whole graph of shared memory at its start
+  (in a container, `/dev/shm` — `PG_SHM_SIZE`), so the restore first builds
+  an index of that session on an empty table, and at the server's refusal
+  keeps the server's own settings. A
   database holding own data (owned files, listens, friends, chat, gear,
   witness records) is
   replaced only on an explicit confirm / `--replace` and is kept as
