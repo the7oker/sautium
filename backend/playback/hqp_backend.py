@@ -2564,9 +2564,17 @@ class HqpBackend(PlayerBackend):
         not where HQPlayer refused it what it asked (_due_again)."""
         from playback.manager import manager
         self._local.refused = False
+
+        def step() -> None:
+            try:
+                manager.mirror_step(self, lambda: self._follow_queue(press))
+            except NotAnswering:
+                # A silence begun since the pass that heard HQPlayer (or an
+                # add it owes now): refused like an unanswered read
+                self._due_again()
+                raise
         try:
-            background("HQPlayer did not get the queue back",
-                       lambda: manager.mirror_step(self, lambda: self._follow_queue(press)),
+            background("HQPlayer did not get the queue back", step,
                        needed=lambda: "HQPlayer was detached" if self._detached else None,
                        until=lambda: self._detached)
         finally:
@@ -2579,9 +2587,12 @@ class HqpBackend(PlayerBackend):
         """The one start of a reconverge: from the poller's pass it is due at,
         and from a Play that resumed a pause on a playlist that is no mirror
         (`press`). One at a time: one asked for while another runs is left
-        due for a pass after it — a press's repair kept for that one."""
+        due for a pass after it — a press's repair kept for that one; and
+        none while HQPlayer owes an add: its edits would meet the owed add
+        and leave the reconverge due no more, so a press's is kept for the
+        pass its answer brings (owed_ended pokes the poller)."""
         with self._reconverge_lock:
-            if self._reconverging:
+            if self._reconverging or self._link.owed is not None:
                 self._reconverge_press |= press
                 return
             self._reconverging = True
@@ -2736,7 +2747,9 @@ class HqpBackend(PlayerBackend):
             # The URIs took their time: HQPlayer may have moved on meanwhile,
             # and the entry it moved on to is never removed from under it
             now = hq.get_status()
-            if now is None or Entry.read(now) != reads:
+            if now is None:
+                return "silent"             # nothing removed: due again at its next answer
+            if Entry.read(now) != reads:
                 return "moved"
             unanswered = False
 
@@ -2751,7 +2764,8 @@ class HqpBackend(PlayerBackend):
                     return "silent" if unanswered else None
             return _add_uris_with_retry(self._link, uris)
         out = self._cmd(repair)
-        self.poke()
+        if out != "silent":
+            self.poke()                     # what it sent, read at once — never into the silence
         if out == "silent" and self._lost_by != "silence":
             # A drifted playlist a Play's repair met a silence on: HQPlayer
             # carries the removal out once it is free — lost through that
@@ -3178,7 +3192,7 @@ class HqpBackend(PlayerBackend):
                     if self._judge_rest(status, playing):
                         # The spot set on this reading: what HQPlayer reads, said with it
                         playing = self._playing(status) or playing
-                    if (self._reconverge_due and link.owed is None) or self._reconverge_press:
+                    if (self._reconverge_due or self._reconverge_press) and link.owed is None:
                         # Once per loss: HQPlayer answers again — the add it
                         # owed among it — and gets the queue back
                         self._start_reconverge()

@@ -7295,6 +7295,26 @@ def test_a_reconverge_whose_status_hqplayer_leaves_unanswered_is_due_again(fake,
         assert b._mirror == "step", b._mirror
 
 
+def test_a_resume_while_an_add_is_owed_leaves_the_reconverge_to_its_answer(fake, output, monkeypatch):
+    """Paused, an add HQPlayer owes the answer to (the mirror lost to it), an
+    append after it the queue's alone: a Play that resumes the pause starts
+    no reconverge while the add is owed — its edits would meet that add and
+    leave it due no more (review round 1) — and once HQPlayer answers it,
+    it gets the rest of the queue behind it."""
+    mgr, b = output
+    with fake._lock:
+        fake.state = int(PlaybackState.PAUSED)
+    _polls(fake, 1)
+    go = _owed_add(fake, mgr, b, monkeypatch)
+    assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1
+    assert (b._mirror, b._lost_by, b._link.owed is not None) == ("lost", "owed", True)
+    assert b.play()
+    assert _wait(lambda: not any(t.name == "hqp-reconverge" for t in threading.enumerate()))
+    assert b._reconverge_due or b._reconverge_press
+    go.set()
+    assert _wait(lambda: any("S/later" in u for u in fake.playlist)), (b._mirror, fake.playlist)
+
+
 def test_the_diagnostics_name_the_add_hqplayer_owes(fake, output, monkeypatch):
     """The HQPlayer screen's diagnostics read with HQPlayer the output: the
     add it owes, the entry and since when — and none once it is answered."""

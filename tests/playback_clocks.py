@@ -471,7 +471,7 @@ class World:
                 pulse.wait(lambda: not self.reactions.live(self.parked, the_nodes=True), wait)
                 for wake in self.pollers():
                     wake.rest()
-                if all(wake.passes == n for wake, n in passes):
+                if all(wake.at_rest() and wake.passes == n for wake, n in passes):
                     return
         raise AssertionError(self._RESTLESS_SAID.format(n=self.RESTLESS))
 
