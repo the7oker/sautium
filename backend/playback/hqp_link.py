@@ -687,6 +687,7 @@ class HqpLink:
                                      waits=_command_waits(), late=self.build, owed=self,
                                      gate=self)
         self.client.on_outcome = self._route_outcome
+        self.client.reads = self._read
         # open → retiring (another HQPlayer was chosen) → closed
         self.state = "open"
         self.why: Optional[str] = None
@@ -1306,6 +1307,13 @@ class HqpLink:
         b = self.attached
         if b is not None:
             b.owes(owed)
+
+    def _read(self, status) -> None:
+        """A status this link's client read, before anyone sees it: the
+        attached backend's to read (HqpBackend.read)."""
+        b = self.attached
+        if b is not None:
+            b.read(status)
 
     def _owed_ended(self, owed: _Owed) -> None:
         """The owed add's answer came, or its connection ended: said, the
