@@ -380,8 +380,9 @@ def test_a_drain_held_while_hqplayer_plays_gives_its_encoder_back(mc, monkeypatc
     finally:
         load_meter.listening.set(False)
     t.join(5)
+    assert not t.is_alive()
     be._run_local_model_steps()                      # the music stopped: the next text half
-    assert mc.holders("text") == ["the background text half's drain"]
+    assert mc.holders("text") == ["the background text half's drain"] and mc.resident("text")
     be._end_the_drain()
 
 
