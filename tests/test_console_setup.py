@@ -2199,7 +2199,7 @@ def test_a_second_run_attaches_to_its_own_build_and_to_no_other_process(checkout
 
 
 def test_a_board_too_small_to_build_the_image_is_told_before_anything_is_asked_of_it(checkout, monkeypatch):
-    """The image's Python takes 1.6 GB to link: a 2 GB board would spend an
+    """The image's Python takes about 1 GB to build: a 2 GB board would spend an
     hour on a build that fails, twice. The run says so before it asks the
     person for any root step, and an image already built for this commit and
     these choices is no build at all."""

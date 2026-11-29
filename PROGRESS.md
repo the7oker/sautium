@@ -4518,6 +4518,27 @@ device on the network; none of them may hold for it more than a bound.
   (`machine_tier.image_build_refusal`),
   until a prebuilt image, named by digest in the signed release, takes the
   build off the boxes.
+- **The interpreter has the distributions' own shape** (since 2026-11-30,
+  IMAGE-PREBUILT). The stage above ran bytecode as fast as deadsnakes' on
+  amd64 and, measured later on a Raspberry Pi 5, 7–13 % slower on arm64
+  (loops and floats; sorting 22 %). Ubuntu's own build rules, read and
+  then rebuilt piece by piece on the Pi, gave the cause in three parts,
+  each seen apart: GCC's default LTO partitioning and the modules Debian
+  builds INTO the interpreter (`math`, `_struct`, `array`, `_datetime`,
+  `itertools`, `zlib` …) bring the loops level; the floats' 10 % is
+  position independence — a static interpreter that is still
+  position-independent is no faster than the shared one, the same build
+  made NOT position-independent (dpkg's spec files, which leave shared
+  objects alone) is within 0–3 % of deadsnakes' package on nine cases of
+  ten. Sorting stays 13 % behind, in deadsnakes' own recipe built here
+  too. The stage is that build: static, not position-independent, default
+  partitioning, Debian's built-in list. The price is the one every
+  distribution's `python3` pays: the interpreter's own code is at a fixed
+  address (the libraries', the extension modules' and the heap's are
+  not) — what every node ran until 2026-11-26. And the build got lighter,
+  not heavier: CPython's `--with-lto` asks for one whole-program unit,
+  which took 1.75 GB at the link; partitioned, the whole build takes under
+  1 GB (a static whole-unit build had left a 4 GB board 257 MB).
 - **A box pulls the image its release names** (since 2026-11-30,
   IMAGE-PREBUILT). A Linux Docker node compiled CPython and resolved PyPI
   at its setup and whenever a release moved the pin: 26 minutes and ~7 GB

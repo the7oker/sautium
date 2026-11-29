@@ -9,7 +9,7 @@
   "requirements-ml.txt",
   "requirements.txt"
  ],
- "runtime": "9054b22534860ea0425028f64171d67fc26de695b7576f56b503a8ab69bff33d",
+ "runtime": "f797aa380e54882c587e6e6f024ad11b8a91d54ff5cc3295ed20f90d57c5e011",
  "registries": [
   "ghcr.io/the7oker/sautium-node"
  ],

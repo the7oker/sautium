@@ -1143,7 +1143,7 @@ def test_whatever_stops_the_pull_ends_in_the_build_on_a_machine_that_can_build(c
 
 
 def test_a_board_that_cannot_build_takes_the_release_it_can_download(checkout, monkeypatch):
-    """Compiling the image's Python takes 1.6 GB at once, so a 2 GB board
+    """Compiling the image's Python takes about 1 GB at once, so a 2 GB board
     cannot build — and is refused only where it can also not pull."""
     up = _Update(checkout, monkeypatch, ram_gib=1.8, images=_image_list(), served=[NAMED])
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"

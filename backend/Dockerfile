@@ -23,27 +23,51 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Debian's level of optimisation (PGO + LTO): an interpreter as fast as the
-# distributions' (python-build-standalone's ran bytecode 30-45 % slower,
-# measured). --enable-shared stays, for the build's memory: one LTO link of
-# libpython takes 1.6 GB, while a statically linked interpreter links several
-# binaries that size at once -- on a 4 GB Raspberry Pi 5 the build then left
-# 257 MB available and took 678 MB of swap (1.5 GB left and no swap with the
-# shared library), and ran no faster there. No readline and
-# no gdbm headers: the interpreter links no GPL
+# The distributions' own shape of interpreter, measured on a Raspberry Pi 5
+# against Ubuntu's (deadsnakes') package until it ran as fast (2026-11-30;
+# python-build-standalone's had run bytecode 30-45 % slower):
+#   - PGO + LTO, with GCC's default LTO partitioning -- CPython's own
+#     --with-lto asks for one whole-program unit (-flto-partition=none),
+#     which took 1.75 GB at the link; partitioned, the build takes under
+#     1 GB;
+#   - the modules Debian builds INTO the interpreter (math, _struct, array,
+#     _datetime, itertools, zlib and the rest of its "minimal" list): a call
+#     into one is a call within the program;
+#   - linked statically and NOT position-independent, as Debian's and
+#     Ubuntu's python3 is (dpkg's own spec files: they leave shared objects
+#     alone). That last step is the float arithmetic's 10 % -- a static but
+#     position-independent interpreter was no faster than the shared one --
+#     at the price every distribution's python pays: the interpreter's own
+#     code is not at a random address (the libraries' and the extension
+#     modules' still are).
+# Built so, bytecode loops and floats run within 3 % of that package on
+# arm64 (the shared, whole-unit build was 7-13 % behind); sorting stays
+# 13 % behind, which the package's own recipe did not close either.
+# The spec files are taken out of what the interpreter records of its
+# build, as Debian does: a package compiled later needs no dpkg.
+# No readline and no gdbm headers: the interpreter links no GPL
 # library. The tests are left out of the install, and so is tkinter with
 # what needs it (no Tk headers, so no _tkinter: a package that cannot import
 # would read as present), as Debian's python3.11 is without python3.11-tk.
 ARG CPYTHON_VERSION=3.11.18
 ARG CPYTHON_SHA256=9120e0a653868f6e3698d36cdd99e5a58903ec9469e448f21d98f7b16d8fa290
+# The modules built into the interpreter: Debian's list for its python3.11
+# (its PVER-minimal.README.Debian), matched as its rules match it -- each a
+# prefix of a commented line of Modules/Setup -- less pyexpat and
+# _elementtree, which there link the system's expat
+ARG CPYTHON_BUILTINS="_abc|_ast|_bisect|_blake2|_collections|_csv|_datetime|_functools|_heapq|_locale|_md5|_opcode|_operator|_pickle|_posixsubprocess|_random|_sha1|_sha3|_sha256|_sha512|_socket|_stat|_stringio|_struct|_tracemalloc|array|atexit|binascii|cmath|fcntl|grp|itertools|math|select|spwd|syslog|time|unicodedata|zlib"
 RUN curl -fsSLo /tmp/python.tar.xz \
         https://www.python.org/ftp/python/${CPYTHON_VERSION}/Python-${CPYTHON_VERSION}.tar.xz \
     && echo "${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c - \
     && mkdir /tmp/python && tar -xJf /tmp/python.tar.xz -C /tmp/python --strip-components=1 \
     && cd /tmp/python \
-    && ./configure --prefix=/usr/local --enable-shared --enable-optimizations --with-lto \
+    && ./configure --prefix=/usr/local --enable-optimizations --with-lto \
         --enable-loadable-sqlite-extensions --without-ensurepip --enable-option-checking=fatal \
-        LDFLAGS=-Wl,-rpath,/usr/local/lib \
+        CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs LDFLAGS=-specs=/usr/share/dpkg/no-pie-link.specs \
+    && grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup | sed 's/^#//' >> Modules/Setup.local \
+    && sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile \
+    && make Makefile Modules/config.c \
+    && ! grep -q -- -flto-partition=none Makefile \
     && make -j"$(nproc)" \
     && make install \
     && cd / && rm -rf /tmp/python /tmp/python.tar.xz \
@@ -52,9 +76,13 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && find /usr/local/lib/python3.11 -name '*.opt-[12].pyc' -delete \
     && rm -rf /usr/local/lib/python3.11/tkinter /usr/local/lib/python3.11/idlelib \
         /usr/local/lib/python3.11/turtledemo /usr/local/bin/idle3* \
+    && sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\.specs||g' \
+        /usr/local/lib/python3.11/_sysconfigdata_*.py /usr/local/lib/python3.11/config-3.11-*/Makefile \
     && find /usr/local/lib -name '*.so*' -type f -exec strip --strip-unneeded '{}' + \
+    && strip /usr/local/bin/python3.11 \
     && ln -s python3 /usr/local/bin/python \
-    && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib"
+    && /usr/local/bin/python3 -m py_compile /usr/local/lib/python3.11/_sysconfigdata_*.py \
+    && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib, math, struct, sys, sysconfig; assert {'math', '_struct', 'array', '_datetime', 'itertools', 'zlib'} <= set(sys.builtin_module_names), 'the built-in modules'; assert 'specs' not in repr(sysconfig.get_config_vars()), 'a spec file recorded'; assert struct.unpack('<H', open(sys.executable, 'rb').read(18)[16:18])[0] == 2, 'a position-independent interpreter'"
 
 
 # -- the image -----------------------------------------------------------------

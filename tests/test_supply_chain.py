@@ -490,9 +490,11 @@ def test_no_build_of_an_image_rests_on_a_package_archive_without_a_pin():
 
 
 def test_both_images_build_the_same_interpreter_from_pythons_own_source():
-    """CPython from python.org, pinned by digest, at Debian's optimisation
-    (PGO + LTO), in a stage of its own both files share word for word; no
-    readline or gdbm headers, so the interpreter links no GPL library."""
+    """CPython from python.org, pinned by digest, in the distributions' own
+    shape — PGO + LTO, their built-in modules, linked statically and not
+    position-independent — in a stage of its own both files share word for
+    word; no readline or gdbm headers, so the interpreter links no GPL
+    library."""
     import re
     def stage(text):
         start = text.index(f"FROM {UBUNTU} AS os")
@@ -503,9 +505,27 @@ def test_both_images_build_the_same_interpreter_from_pythons_own_source():
     assert '"${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c -' in shared
     assert re.search(r"ARG CPYTHON_VERSION=3\.11\.\d+\nARG CPYTHON_SHA256=[0-9a-f]{64}\n", shared)
     assert "--enable-optimizations --with-lto" in shared and "--prefix=/usr/local" in shared
-    # One LTO link (libpython), not several at once: a statically linked
-    # interpreter's build left a 4 GB board 257 MB of memory
-    assert "--enable-shared" in _code(shared) and "LDFLAGS=-Wl,-rpath,/usr/local/lib" in _code(shared)
+    code = _code(shared)
+    # Measured on a Raspberry Pi 5 against Ubuntu's own python3.11: static
+    # and not position-independent (dpkg's spec files, which leave shared
+    # objects alone), with GCC's default LTO partitioning — the whole-unit
+    # link took 1.75 GB, the partitioned build under 1 GB — and the modules
+    # Debian builds into the interpreter
+    assert "--enable-shared" not in code and "rpath" not in code
+    assert ("CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs "
+            "LDFLAGS=-specs=/usr/share/dpkg/no-pie-link.specs") in code
+    assert "sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile" in code
+    assert "! grep -q -- -flto-partition=none Makefile" in code          # the build stops if the flag's spelling moved
+    builtins = re.search(r'ARG CPYTHON_BUILTINS="([^"]+)"\n', shared).group(1).split("|")
+    assert {"math", "_struct", "array", "_datetime", "itertools", "zlib"} <= set(builtins)
+    assert not {"pyexpat", "_elementtree"} & set(builtins)               # they would need the system's expat
+    assert 'grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup' in code
+    # what the interpreter records of its build names no spec file: a package compiled later needs no dpkg
+    assert "sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\\.specs||g'" in code
+    # and the build checks what it made: the built-in modules, the record, the binary's kind
+    for checked in ("<= set(sys.builtin_module_names)", "'specs' not in repr(sysconfig.get_config_vars())",
+                    "read(18)[16:18])[0] == 2"):
+        assert checked in code, checked
     assert "readline" not in _code(shared) and "gdbm" not in _code(shared)
     # No Tk, so no tkinter package that would be found and fail to import
     assert "tk-dev" not in shared and "rm -rf /usr/local/lib/python3.11/tkinter " in shared
