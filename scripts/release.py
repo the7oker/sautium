@@ -492,7 +492,8 @@ def online_check(listed: dict, plain_http: bool = False, platforms: Tuple[str, .
                 f"{arch} {size / 1e6:.0f} MB" for arch, size in sorted(sizes.items())) + f"  ({registry_name})")
 
 
-def images_check(rev: Optional[str], online: bool, plain_http: bool = False) -> bool:
+def images_check(rev: Optional[str], online: bool, plain_http: bool = False,
+                 platforms: Tuple[str, ...] = PLATFORMS) -> bool:
     """Say whether the images the file names are `rev`'s own; True when
     they are (and, with `online`, served as the file says)."""
     commit = git("rev-parse", "--verify", f"{rev or 'HEAD'}^{{commit}}")
@@ -516,7 +517,7 @@ def images_check(rev: Optional[str], online: bool, plain_http: bool = False) -> 
         return False
     print("The images are this tree's: the release keeps them, and no box downloads anything for it.")
     if online:
-        online_check(listed, plain_http)
+        online_check(listed, plain_http, platforms)
     return True
 
 
@@ -847,7 +848,7 @@ def main() -> None:
     p.add_argument("--online", action="store_true", help="check: also ask the registry for each digest")
     p.add_argument("--builder", default="sautium", help="build: the buildx builder")
     p.add_argument("--registry", help="build: another registry than the file's (the lab's)")
-    p.add_argument("--platforms", default=",".join(PLATFORMS), help="build: the architectures (the lab's)")
+    p.add_argument("--platforms", default=",".join(PLATFORMS), help="the architectures (the lab's)")
     p.add_argument("--plain-http", action="store_true", help="the registry answers plain HTTP (the lab's)")
     p.add_argument("--repo", type=Path, default=ROOT)
     p = sub.add_parser("sign-file")
@@ -861,7 +862,8 @@ def main() -> None:
     elif args.command == "tag":
         tag(args.version, args.commit, args.list_change, args.new_root, args.no_images)
     elif args.command == "images" and args.action == "check":
-        sys.exit(0 if images_check(args.commit, args.online, args.plain_http) else 1)
+        sys.exit(0 if images_check(args.commit, args.online, args.plain_http,
+                                   tuple(args.platforms.split(","))) else 1)
     elif args.command == "images":
         images_build(args.builder, args.registry, tuple(args.platforms.split(",")), args.plain_http)
     elif args.command == "sign-file":
