@@ -380,7 +380,11 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None):
     st = {"processed": 0, "canonized": 0, "skipped": 0, "guard_rejected": 0, "errors": 0}
     yield {"event": "start", "provider": provider.name, "model": model, "total": total}
 
+    from desktop.p2p import load_meter
     for s in range(0, total, _BATCH):
+        # Between batches no lock is held: wait here while HQPlayer plays on
+        # this machine (LISTEN-YIELD-1)
+        load_meter.listening.hold()
         # Algorithmic canon has priority — yield the run to it between batches.
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)

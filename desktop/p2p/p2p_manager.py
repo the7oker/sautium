@@ -19,7 +19,7 @@ import psycopg2
 import psycopg2.extensions
 
 from desktop.api_client import BackendAPIClient
-from desktop.p2p import lb_slice_cycle, master_node, mb_slice_queries, sync_walk
+from desktop.p2p import lb_slice_cycle, load_meter, master_node, mb_slice_queries, sync_walk
 from desktop.p2p.chat_client import (ChatClient, ClientIdentity,
                                      public_addresses, replied_friends, upnp_heuristic)
 from desktop.p2p.chat_service import ChatService
@@ -57,6 +57,7 @@ class P2PManager:
         self._proof_lock = threading.Lock()
         self._proof_stopping = False
         self._load_meter = None
+        self._lock_follower = None
         self._sync_server: Optional[SyncServer] = None
         self._dht_service: Optional[DHTService] = None
         self._lan_discovery: Optional[LANDiscovery] = None
@@ -148,10 +149,15 @@ class P2PManager:
         # headroom/dormancy for the miner (hold), the DHT announce sweep
         # (pace) and later the gate; published to user_settings['p2p.load']
         # and, with the snapshot, on the load's own channel.
-        from desktop.p2p import load_meter
+        load_meter.listening.open()
         self._load_meter = load_meter.install(load_meter.LoadMeter())
         self._load_meter.subscribe(self._publish_load)
         self._load_meter.start()
+        # Whether HQPlayer plays on this machine is the backend's to know: this
+        # process's switch follows the lock the backend holds while it does,
+        # read at each LISTEN (re)connect and each sautium_listening
+        self._lock_follower = load_meter.PlaybackLockFollower(self.db_dsn)
+        self._lock_follower.start()
 
         self._proof_stopping = False
         if account_info:
@@ -669,7 +675,8 @@ class P2PManager:
         self._proof_thread = threading.Thread(
             target=identity_proof.ensure_identity_proof,
             args=(cert, birth_cert.proof_path()),
-            kwargs={"stop": self._proof_stop, "on_state": publish, "hold": hold},
+            kwargs={"stop": self._proof_stop, "on_state": publish, "hold": hold,
+                    "wait_hold": load_meter.listening.hold},
             daemon=True, name="identity-proof")
         self._proof_thread.start()
 
@@ -685,6 +692,7 @@ class P2PManager:
                 return
             if self._proof_thread is not None:
                 self._proof_stop.set()
+                load_meter.listening.interrupt()
                 self._proof_thread.join()
                 self._proof_thread = None
             cert = load_certificate()
@@ -710,6 +718,11 @@ class P2PManager:
             self._proof_stopping = True
             if self._proof_stop is not None:
                 self._proof_stop.set()
+        # No pass of this process waits for the music from here on
+        # (load_meter.Listening.close): each goes on to its own stop
+        load_meter.listening.close()
+        if self._lock_follower is not None:
+            self._lock_follower.stop()
         if self._load_meter is not None:
             self._load_meter.stop()
 
@@ -1182,6 +1195,8 @@ class P2PManager:
                 self._lb_sources_changed()),
             # The owner moved P2P sharing (routers/settings.put_sync_prefs).
             "sautium_sharing": lambda: asyncio.create_task(self._sharing_changed()),
+            # HQPlayer here started or stopped playing (backup.PlaybackSignal)
+            load_meter.LISTENING_CHANNEL: self._lock_follower.check,
         }, lambda: self._running, on_listening=self._listening_again)
 
     def _listening_again(self) -> None:
@@ -1190,6 +1205,7 @@ class P2PManager:
         artist page's request made meanwhile is asked now."""
         asyncio.create_task(self._sharing_changed())
         asyncio.create_task(self._lb_cycle.pages_waiting())
+        self._lock_follower.check()
 
     def _sharing_on(self) -> bool:
         """The "P2P sharing" switch as this process reads it — the sync

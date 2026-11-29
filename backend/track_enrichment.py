@@ -27,6 +27,7 @@ from tqdm import tqdm
 from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
+from desktop.p2p import load_meter
 from sql_queries import ARTIST_ENGAGED
 from models import (
     Track, MediaFile, Album, Artist, TrackArtist,
@@ -154,8 +155,23 @@ def run_parallel_enrichment(
     # no stage after it begins, and what the run would release is not its own
     left_the_lane = []
 
+    said = {}
+
+    def _waiting(held):
+        # The run's progress line while it waits for the music (Q6)
+        if held:
+            said["gpu"] = pipeline_progress.get("gpu")
+            pipeline_progress["gpu"] = load_meter.LISTENING_WAIT
+        elif pipeline_progress.get("gpu") == load_meter.LISTENING_WAIT:
+            pipeline_progress["gpu"] = said.get("gpu")
+        _update_progress()
+
     def _seam():
         from device import give_way
+        # Between two batches, the last one committed: wait while HQPlayer
+        # plays here (LISTEN-YIELD-1). The lane stays the run's: what else
+        # takes it — the text half, a stream's analysis — waits the same
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
         if not left_the_lane and not give_way():
@@ -530,6 +546,7 @@ def _fetch_lyrics_batch(
             query_sql += f" LIMIT {int(limit)}"
 
         rows = db.execute(text(query_sql)).fetchall()
+        db.commit()     # the candidates' read ends: no transaction at an item's seam
         total = len(rows)
         logger.info(f"Lyrics: {total} tracks to process")
         start = time.time()

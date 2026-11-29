@@ -227,6 +227,7 @@ def ensure_identity_proof(
     mem_available_kib: Callable[[], Optional[int]] = identity_pow.mem_available_kib,
     mem_guard_kib: int = MEM_GUARD_KIB,
     hold: Callable[[], Optional[str]] = lambda: None,
+    wait_hold: Optional[Callable[[Callable[[], bool]], object]] = None,
     pause_seconds: float = PAUSE_SECONDS,
 ) -> Optional[dict]:
     """Bring this node's proof for `cert` to a ready state (see module doc).
@@ -235,7 +236,10 @@ def ensure_identity_proof(
     `on_state(state)` receives every state change plus one update per
     mining attempt — the caller publishes it (user_settings + NOTIFY).
     `hold()` is an external pause reason (the load meter's "playback"),
-    checked by the same per-attempt gate as memory. Another worker holding
+    checked by the same per-attempt gate as memory; `wait_hold(stopped)`
+    waits it out (load_meter.listening.hold — the music's stop is its
+    event), where memory, which has none, is looked at again every
+    `pause_seconds`. Another worker holding
     the folder's lock (worker_lock): returns None at once, having published
     nothing — the holder publishes."""
     with worker_lock(Path(proof_path).parent) as held:
@@ -245,11 +249,11 @@ def ensure_identity_proof(
             return None
         return _ensure(cert, proof_path, stop=stop, on_state=on_state, params=params,
                        mem_available_kib=mem_available_kib, mem_guard_kib=mem_guard_kib,
-                       hold=hold, pause_seconds=pause_seconds)
+                       hold=hold, wait_hold=wait_hold, pause_seconds=pause_seconds)
 
 
 def _ensure(cert, proof_path, *, stop, on_state, params, mem_available_kib, mem_guard_kib,
-            hold, pause_seconds) -> Optional[dict]:
+            hold, wait_hold, pause_seconds) -> Optional[dict]:
     _lower_thread_priority()
     started = _now_iso()
     state = {"method": cert["method"], "difficulty": cert["difficulty"],
@@ -302,7 +306,10 @@ def _ensure(cert, proof_path, *, stop, on_state, params, mem_available_kib, mem_
             if new_reason != reason:
                 reason = new_reason
                 emit("paused", reason)
-            stop.wait(pause_seconds)
+            if new_reason == external and wait_hold is not None:
+                wait_hold(stop.is_set)
+            else:
+                stop.wait(pause_seconds)
         if reason is not None and not stop.is_set():
             emit("mining")
 

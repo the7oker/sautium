@@ -336,7 +336,6 @@ def test_the_background_text_half_holds_the_encoder_for_its_whole_drain(mc, monk
     monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
         name="lite", source="auto", device="cpu", accel_name=None, accel_memory_gb=4.0,
         ram_gb=4.0, cores=4, models="on"))
-    monkeypatch.setattr(be, "_playback_hold", lambda: None)
     loads = []
 
     def step(limit):

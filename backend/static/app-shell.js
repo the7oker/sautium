@@ -17200,6 +17200,7 @@
     //   - on + Last.fm cooled down → "Paused · Last.fm asked to slow down — resumes at …"
     //   - on + busy → "Working on track stats · 17 stats, 4 lyrics so far"
     //   - on + draining a backlog → "Catching up · fetching lyrics"
+    //   - on + held while HQPlayer plays here → "Waiting while HQPlayer plays · resumes when it stops"
     // and under it, whatever the switch, every other service's pause.
     if (!enabled || !s) return _bgPauseLines(enabled, false);
     const totals = s.totals || {};
@@ -17233,7 +17234,10 @@
     const lastfm = notices.get('cooldown.lastfm');
     const pauses = _bgPauseLines(enabled, isWorking);
     let primary;
-    if (lastfm && !isWorking) {
+    if (s.waiting === 'listening') {
+      // Held at a seam while HQPlayer plays on this machine (LISTEN-YIELD-1)
+      primary = 'Waiting while HQPlayer plays · resumes when it stops';
+    } else if (lastfm && !isWorking) {
       primary = _cooldownLine(lastfm, 'Paused');
     } else if (isWorking) {
       primary = escapeHtml((s.draining ? 'Catching up · ' : 'Working · ') + step);

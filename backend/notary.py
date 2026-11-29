@@ -121,8 +121,10 @@ class _Notary:
         return True
 
     def stop(self) -> None:
+        from desktop.p2p import load_meter
         self._stop_ev.set()
         self._wake_ev.set()
+        load_meter.listening.interrupt()
         t = self._thread
         if t and t.is_alive():
             t.join(timeout=5)
@@ -157,11 +159,17 @@ class _Notary:
         return None
 
     def _loop(self) -> None:
+        from desktop.p2p import load_meter
         while not self._stop_ev.is_set():
             with self._lock:
                 due = self._next_attempt()
             woke = self._wake_ev.wait(None if due is None
                                       else max(0.0, due - time.time()))
+            # Held while HQPlayer plays here: the wakes that come meanwhile
+            # are this pass's — a stamp's deadline that led here included —,
+            # and nothing waits on a seal while he listens
+            if load_meter.listening.hold(stop=self._stop_ev.is_set):
+                woke = woke or self._wake_ev.is_set()
             if self._stop_ev.is_set():
                 break
             with self._lock:
@@ -194,11 +202,16 @@ class _Notary:
         else:
             def step(c):
                 return sign_audio.sign(c, full=full)
+        from desktop.p2p import load_meter
         total = 0
         while True:
             n = step(conn)
             total += n.signed
             if n.tried < sign_audio.MAX_RECORDS_PER_BATCH:
+                break
+            # Between two committed batches of up to 250 000 records
+            load_meter.listening.hold(stop=self._stop_ev.is_set)
+            if self._stop_ev.is_set():
                 break
         if total:
             logger.info("notary: signed %d record(s) on wake (%s)",
