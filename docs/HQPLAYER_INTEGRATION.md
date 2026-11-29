@@ -1480,7 +1480,11 @@ contract — its length HQPlayer was told — gets HQPlayer's own Seek. Paused o
 a streamed entry, a seek sends nothing (a Stop would end the listen): the
 paused take reads at that second, and the Play that resumes it opens the
 entry there. A seek made while HQPlayer still opens a start of the node's
-moves the second that start begins at. The second the proxy holds stands
+moves the second that start begins at; while it opens an entry by itself and
+names no place yet, the one entry that holds the stream is opened anew —
+where two hold it, or it names nothing at all on an HQPlayer handed streams,
+the seek is refused in words. HQPlayer's own Seek is never sent to a stream
+under the contract. The second the proxy holds stands
 only with a start that went: one HQPlayer was never sent or refused takes it
 back, and one whose take never came — HQPlayer plays another entry by a
 newer take — is over at that reading.
@@ -1494,7 +1498,8 @@ FLAC of its decoded audio from that second, made before the start
 its `GET` will carry; a DFF file does not begin at a second, and its seek is
 refused in words. The same file queued at two slots has one URL: there
 HQPlayer is stopped before the start, so its own advance onto the other slot
-cannot open that one from the second. After a node restart under such a
+cannot open that one from the second — not where it rests paused, which
+moves on to nothing (a Stop there would end the listen). After a node restart under such a
 take, the second it began at is read back from HQPlayer's own word — the
 length the stream's header says from its top less the length HQPlayer
 reports, where the two differ by 1.5 s or more (the grain of that length
@@ -1502,7 +1507,8 @@ below a second is not known).
 
 Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the
-one that works. A stream is one connection, and its end is the track's end
+one that works (and HQPlayer's own Previous counts its "first seconds" of a
+take begun at a second from where that stream began). A stream is one connection, and its end is the track's end
 to HQPlayer: a node restarted under a streamed track ends that track where
 HQPlayer had read it to. And a playlist HQPlayer kept from before the
 contract is no mirror of the queue: the queue is handed again at the next

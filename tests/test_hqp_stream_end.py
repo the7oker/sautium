@@ -548,6 +548,36 @@ def test_a_seek_while_hqplayer_still_opens_a_start_moves_the_second_it_begins_at
     assert b._aim is None
 
 
+def test_a_seek_while_hqplayer_opens_an_entry_by_itself_is_never_its_own_seek(streamed, fake, music):
+    """HQPlayer's own advance, the node's Next: it names the stream it opens and no place yet. The one entry that
+    holds that stream is opened anew from the second; where two hold it nothing tells which — refused in words."""
+    mgr, b, proxy = streamed
+    with fake._lock:
+        fake.opening, fake.track = 10 ** 6, 3
+    b._aims(None)
+    n = len(fake.commands)
+    assert b.seek(5)
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {_token(proxy, music, "03"): 5.0}
+    assert [a for c, a in fake.commands[n:] if c == "SelectTrack"] == [{"index": "3"}]
+    with fake._lock:
+        fake.track = 4                                                  # the file slot 1 holds too
+    b._aims(None)
+    n = len(fake.commands)
+    assert not b.seek(6)
+    assert _sent(fake, n) == [] and b.refusal() == "HQPlayer is opening a track"
+
+
+def test_a_second_no_take_came_for_goes_with_the_backend(streamed, fake, music):
+    """An output switched away with a start at a second still waiting for its take: the second at the media proxy
+    is read by no one after it."""
+    mgr, b, proxy = streamed
+    tok = _token(proxy, music, "03")
+    b._begins_over(tok, b._begins(tok, hb.Entry(3), 5), True)
+    assert proxy._begin == {tok: 5.0}
+    b.shutdown()
+    assert proxy._begin == {}
+
+
 def test_a_file_hqplayer_opens_by_path_is_sought_as_before(fake, listens, monkeypatch):
     from playback import manager as manager_mod
     mgr = PlaybackManager()
