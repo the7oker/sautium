@@ -4300,9 +4300,13 @@ def test_a_start_hqplayer_builds_stopped_is_no_refusal_the_rate_check_could_name
     the start, and its stop is no refusal — the entry plays."""
     _refusing(traced, fake, monkeypatch, tmp_path, refused=None)
     fake.cuda_polls = 3
+    # Its serial known: _refusing returns inside the tick that asked HQPlayer
+    # about itself, which may be the poller's first — its status not yet kept
+    assert _wait(lambda: traced._before is not None, 5.0)
     assert traced.select(1)
     a = _closed(timeout=12.0)
     assert (a.end, a.verdict["code"]) == ("window", "played"), (a.end, a.verdict)
+    assert a.facts["serial_before"] is not None
 
 
 def test_a_start_hqplayer_stopped_once_it_took_it_is_under_way_no_more(traced, fake, metered, said, monkeypatch):
