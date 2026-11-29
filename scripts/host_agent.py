@@ -929,8 +929,9 @@ def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: f
     state["installed"] = {"name": moving["name"], "commit": moving["to"], "at": now, "image": moving["tag"],
                           "previous": moving["image"], "runs_ok": 0, "reference": moving.get("reference"),
                           "previous_reference": installed.get("reference")}
+    pulled = state.get("pulled") or []
     for key in ("update_noop_at", "update_held_at", "update_unpulled_at", "failed_since_installed",
-                "update_failed", "moving"):
+                "update_failed", "moving", "pulled"):
         state.pop(key, None)
     save_state(state, root)
     try:
@@ -940,10 +941,13 @@ def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: f
     if former and former not in (moving["tag"], moving["image"]) and former.startswith("sautium-backend:v"):
         _run(["docker", "image", "rm", former], cwd=root, check=False)
     # An image pulled by digest is not gone when its tag is: its digest
-    # still names it. Removed by that too — unless a kept release runs on it
+    # still names it. Removed by that too — the release before last's, and
+    # any a release that never started here left — unless a kept release
+    # runs on it
     kept = (state["installed"]["reference"], state["installed"]["previous_reference"])
-    if former_reference and former_reference not in kept:
-        _run(["docker", "image", "rm", former_reference], cwd=root, check=False)
+    for stale in dict.fromkeys([former_reference, *pulled]):
+        if isinstance(stale, str) and "@sha256:" in stale and stale not in kept:
+            _run(["docker", "image", "rm", stale], cwd=root, check=False)
     front = _front_restarted(root, moving["from"], moving["to"])
     return f"moved to Sautium {moving['name'][1:]}" + (f"; {front}" if front else "")
 
@@ -1034,6 +1038,10 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                     return "refused", f"{short}: free some space and ask again. Nothing moved", name, None
                 reference, unpulled = images.pull(planned, docker(root), anonymous_config(root), log)
         if reference:
+            # Remembered before anything can stop the update: an image whose
+            # release never starts here is removed when a later one does
+            state["pulled"] = [*[held for held in (state.get("pulled") or []) if held != reference][-7:], reference]
+            save_state(state, root)
             _run(["docker", "tag", reference, tag], cwd=root)
         else:
             # Asked on every road into a build, and never before a pull: a

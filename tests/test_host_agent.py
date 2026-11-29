@@ -1217,6 +1217,13 @@ def test_the_way_back_from_a_pulled_release_pulls_nothing(checkout, monkeypatch)
     assert up.calls.index(f"pull {REGISTRY}") < up.calls.index("stop") < up.calls.index("back")
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.2.0-old"
     assert state["update_failed"]["commit"] == "c" * 40          # a release that did not start: the day's
+    # its image stays for the next try, remembered: a later release that starts removes it
+    assert state["pulled"] == [NAMED] and NAMED in up.here
+    later, digest = f"{REGISTRY}@sha256:{'aa' * 32}", "sha256:" + "aa" * 32
+    up = _Update(checkout, monkeypatch, served=[later], images=_image_list(images={"m1-a1-s1": {
+        "digest": digest, "bytes": {"amd64": 5, "arm64": 5}}}))
+    assert ha.verb_update(state, 1000.0 + ha.UPDATE_NOOP_FLOOR, checkout)[0] == "updated"
+    assert f"rm {NAMED}" in up.calls and f"rm {later}" not in up.calls and "pulled" not in state
 
 
 def test_an_update_a_run_did_not_finish_is_undone_at_the_next_start(checkout, node, monkeypatch):
