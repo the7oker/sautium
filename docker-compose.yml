@@ -17,8 +17,10 @@ services:
     # allocate dynamic shared memory there and die with "could not resize
     # shared memory segment: No space left on device" on an 18GB database.
     # A restore's index build takes more where the machine carries it, in its
-    # own session, and asks first whether it fits here: PG_SHM_SIZE in .env
-    # (desktop/machine_tier.py's table says what a machine's memory carries).
+    # own session, and asks first whether it fits here. The room for it is a
+    # line of .env set by hand on this file's nodes, PG_SHM_SIZE (3gb from
+    # 12 GiB of memory up: desktop/machine_tier.py's table); without it such
+    # a restore builds at the server's settings, as before.
     shm_size: ${PG_SHM_SIZE:-1gb}
     # Stock PG memory settings (shared_buffers=128MB, maintenance_work_mem=64MB)
     # waste a curator-tier machine: the MB-dump index builds (40M-row mb_track)

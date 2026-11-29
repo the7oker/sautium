@@ -505,9 +505,12 @@ min and 7 h 2 min.
     arm64 file (`docker-compose.pi.yml`, 2026-11-09) defaults to 2GB / 8GB
     with NVMe costs (`random_page_cost=1.1`, `effective_io_concurrency=200`)
     and `checkpoint_timeout=15min`, for a 16 GB Pi 5. Since 2026-11-29 every
-    file reads its `shm_size` from `.env` too (`PG_SHM_SIZE:-1gb`; 3 GB from
-    12 GiB up by `machine_tier.pg_settings`): the room a restore's index
-    build takes in its own session (`machine_tier.restore_build`).
+    file reads its `shm_size` from `.env` too (`PG_SHM_SIZE:-1gb`): the
+    room a restore's index build takes in its own session
+    (`machine_tier.restore_build`). `./sautium` and the host agent write the
+    line by `machine_tier.pg_settings` (3 GB from 12 GiB up) on the Linux
+    file's nodes; on the other three it is set by hand, and a restore
+    without it builds at the server's own settings.
 14. ❌ Phantom prune for lite (SHIPPED 2026-07-10, **REMOVED 2026-08-27**):
     a startup job pruned the phantom layer after a 3-consecutive-lite-boots
     streak (`hardware.lite_streak`). It measured the wrong thing — `lite`

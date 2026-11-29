@@ -482,10 +482,11 @@ from the sketch above, each for a reason found while building:
   Its index builds — the longest step — run in `pg_restore`'s own session
   at the memory and the parallel workers the machine carries
   (`machine_tier.restore_build`, since 2026-11-29: 2 GB and three workers
-  from 12 GiB up), where a build of that size starts on the server: a
-  parallel HNSW build takes its whole graph of shared memory at its start
-  (in a container, `/dev/shm` — `PG_SHM_SIZE`), so the restore first builds
-  an index of that session on an empty table, and at the server's refusal
+  from 12 GiB up) — never less than the server gives every session — where
+  a build of that size starts on the server: a parallel HNSW build takes
+  its whole graph of shared memory at its start (in a container, `/dev/shm`
+  — `PG_SHM_SIZE`), so the restore first sets that session and builds an
+  index under it on an empty table, and at any refusal of the server's
   keeps the server's own settings. A
   database holding own data (owned files, listens, friends, chat, gear,
   witness records) is
