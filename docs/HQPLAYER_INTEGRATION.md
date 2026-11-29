@@ -1441,6 +1441,21 @@ extra setup on the HQPlayer side, so it went with its setting
 (`hqplayer.file_access` / `library_root`, migration 031). It returns only
 if Sautium ever scans files over the network itself.
 
+**A stream's end (known since 2026-11-29, B-191).** A stream handed to
+HQPlayer — an owned file to an HQPlayer on another machine, a CUE slice, a
+track with no file here — can stop at the track's own end instead of going
+on to the next entry, and loses one FLAC frame (about 0.1 s) a few seconds
+before its end when it does go on. A track opened by path does neither.
+It is HQPlayer's HTTP reader (read on Desktop 6.2.1, engine 6.3.3, on
+Windows and Linux): once it has read the length the response named, it
+drops what it has not yet decoded, asks for that tail again by `Range`,
+counts the answer from zero and asks once more from the wrong place
+(`Stream of size … terminated at … - retrying with offset`,
+`ReadFLACErrorCB(): lost sync`, then `416 for range request`,
+`FLAC__STREAM_DECODER_SEEK_ERROR`, `Stop request (reset)` in HQPlayer's
+log). The media proxy's answers are right by HTTP and are what HQPlayer
+asks for.
+
 CUE slices (a cached FLAC cut), m4a (transcoded to FLAC in memory — HQPlayer
 decodes neither AAC nor ALAC) and phantom previews are http URLs either
 way. The address inside a media URL is chosen for the machine HQPlayer runs
@@ -2874,7 +2889,8 @@ drawer.
 - ✅ Natural-language control through the assistant's `hqplayer_*` MCP tools
   ("what's playing", "play something similar", filter changes).
 - ✅ HQPlayer Embedded on the LAN, fed by streams from the media proxy
-  (2026-09-27); an HQPlayer's own library imported as album variants
+  (2026-09-27; a stream can stop at a track's end — "A stream's end"
+  above, known since 2026-11-29); an HQPlayer's own library imported as album variants
   (`hqp_library.sync`, 2026-09-27) — the library is not browsed as HQPlayer's
   tree, it joins the catalogue; HQPlayers found by the network scan and
   picked in the Output picker (2026-09-28).
