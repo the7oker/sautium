@@ -594,6 +594,10 @@ class HQPlayerClient:
         self.late = late
         self.owed = owed
         self.gate = gate
+        # Told of every status as it is read, before anyone sees it: the
+        # HQPlayer link's backend reads a stream begun at a second from its
+        # track's top (playback.hqp_backend.HqpBackend.read)
+        self.reads: Optional[Callable[["TrackStatus"], None]] = None
         self.socket: Optional[socket.socket] = None
         self.buffer = bytearray()
         # Connections made so far, and the ones HQPlayer ended — closed,
@@ -1312,6 +1316,8 @@ class HQPlayerClient:
                     status.src_channels = int(metadata.get("channels") or 0) or None
                     status.src_sdm = metadata.get("sdm") == "1"
 
+            if self.reads is not None:
+                self.reads(status)
             return status
         except Exception as e:
             logger.error(f"Failed to parse status: {e}")

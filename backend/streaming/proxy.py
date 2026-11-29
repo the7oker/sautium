@@ -41,7 +41,6 @@ import hashlib
 import hmac
 import logging
 import mmap
-import os
 import secrets
 import socket
 import sys
@@ -273,11 +272,9 @@ class MediaProxy:
         self._hits: OrderedDict[str, deque] = OrderedDict()
         self._stray_hits: OrderedDict[str, deque] = OrderedDict()
         # The stream contract's words about a token: the second its next
-        # opening begins at (begin_at, spent by that opening's GET), the
-        # second its last opening truly began at (begun), and the length its
-        # source's own header says (own_seconds)
+        # opening begins at (begin_at, spent by that opening's GET) and the
+        # length its source's own header says (own_seconds)
         self._begin: dict[str, float] = {}
-        self._begun: dict[str, float] = {}
         self._own: dict[str, Optional[float]] = {}
         self._blobs: dict[str, tuple[bytes, str]] = {}   # /art/{token} → (data, mime)
         self._blob_tokens_by_key: dict[str, str] = {}    # cover key → token
@@ -640,14 +637,6 @@ class MediaProxy:
             else:
                 self._begin.pop(token, None)
 
-    def begun(self, token: str) -> float:
-        """The second the last opening of `token` under the stream contract
-        truly began at — the start of the frame or block that holds the
-        second asked; 0.0 for an opening from its top, or none yet. What the
-        output adds to the position its consumer counts from zero."""
-        with self._lock:
-            return self._begun.get(token, 0.0)
-
     def own_seconds(self, token: str) -> Optional[float]:
         """The length the source `token` names says in its own header (a
         FLAC's sample count, a DSF's) — what a stream of it from its top is
@@ -754,14 +743,11 @@ class MediaProxy:
     def open_stream(self, token: str):
         """One opening of `token` under the stream contract, as its GET
         serves it: from the second set for it (begin_at), spent here, or from
-        its top. Yields what _stream does; the second it truly began at is
-        `begun` from here on."""
+        its top. Yields what _stream does."""
         with self._lock:
             second = self._begin.pop(token, 0.0)
-        with self._stream(token, second) as (mime, at, pieces):
-            with self._lock:
-                self._begun[token] = at
-            yield mime, at, pieces
+        with self._stream(token, second) as opened:
+            yield opened
 
     def materialize_preview(self, token: str, q: Optional[str],
                             ss: float = 0.0) -> Optional[str]:

@@ -12,6 +12,7 @@ here by ffmpeg.
 """
 import http.client
 import logging
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ if str(BACKEND) not in sys.path:
 
 from streaming import from_second  # noqa: E402
 from streaming.base import FetchedAudio, ProviderManifest, StreamProvider, TrackQuery  # noqa: E402
-from streaming.proxy import MediaProxy, NoBegin, stream_url  # noqa: E402
+from streaming.proxy import MIME_BY_FORMAT, MediaProxy, NoBegin, stream_url  # noqa: E402
 
 RATE = 44100
 
@@ -199,6 +200,25 @@ def test_a_file_that_is_no_flac_begins_at_a_second_as_a_flac_of_its_decoded_audi
     assert _pcm(lossless) == _pcm((music / "a.flac").read_bytes())[7 * RATE * 4:]    # PCM: the same samples
 
 
+def test_a_dsf_begins_at_a_second_by_its_own_blocks(proxy, tmp_path):
+    rate, seconds, blocks = 2822400, 4, -(-4 * 2822400 // (4096 * 8))
+    audio = b"".join(bytes([(b * 2 + c) % 251]) * 4096 for b in range(blocks) for c in range(2))
+    source = (b"DSD " + struct.pack("<QQQ", 28, 92 + len(audio), 0)
+              + b"fmt " + struct.pack("<QIIIIIIQII", 52, 1, 0, 2, 2, rate, 1, seconds * rate, 4096, 0)
+              + b"data" + struct.pack("<Q", 12 + len(audio)) + audio)
+    (tmp_path / "a.dsf").write_bytes(source)
+    tok = proxy.register_file(str(tmp_path / "a.dsf"), MIME_BY_FORMAT["DSF"])
+    url = stream_url(proxy.file_url(tok))
+    assert Reader()._ask(url)[2] == source and proxy.own_seconds(tok) == 4.0
+    proxy.begin_at(tok, 2.5)
+    status, headers, body = Reader()._ask(url)
+    began = proxy.hits(tok)[-1]["begin"]
+    skipped = round(began * rate) // (4096 * 8)
+    assert status == 200 and "Content-Length" not in headers and 2.5 - 4096 * 8 / rate < began <= 2.5
+    assert body[92:] == source[92 + skipped * 8192:] and body[:4] == b"DSD "       # its own blocks from that one
+    assert from_second.own_seconds(lambda o, n: body[o:o + n]) == pytest.approx(4 - began)
+
+
 def test_a_dsd_file_that_is_no_dsf_does_not_begin_at_a_second(proxy, tmp_path):
     dff = tmp_path / "a.dff"
     dff.write_bytes(b"FRM8" + bytes(5000))
@@ -253,3 +273,283 @@ def test_a_flac_this_proxy_cannot_cut_by_its_frames_is_decoded(proxy, music, tmp
     assert "not begun at 7.0 s by its own frames" in caplog.text
     assert _pcm(body) == _pcm((music / "a.flac").read_bytes())[7 * RATE * 4:]
     assert from_second.own_seconds(lambda o, n: body[o:o + n]) == pytest.approx(5.0, abs=0.01)
+
+
+# ---- HqpBackend: a start at a second on a streamed slot -------------------------
+
+pytest.importorskip("sqlalchemy")
+
+from test_hqp_backend import (FakeHqp, _attach, _item, _listened, _queue_stays_in_memory,  # noqa: F401,E402
+                              _read_on, _wait, fake, listens)
+from config import settings  # noqa: E402
+from hqplayer_client import PlaybackState, TrackStatus  # noqa: E402
+from playback import hqp_backend as hb  # noqa: E402
+from playback import tracker  # noqa: E402
+from playback.manager import PlaybackManager  # noqa: E402
+from streaming import service as streaming_service  # noqa: E402
+
+_WORDS = ("Stop", "SelectTrack", "Seek", "Play", "Pause")
+
+
+def _sent(fake, since: int) -> list:
+    """The transport words the fake was sent from command `since` on."""
+    return [c for c, _ in fake.commands[since:] if c in _WORDS]
+
+
+@pytest.fixture
+def streamed(fake, listens, monkeypatch, music, proxy):
+    """An HQPlayer on another machine — every owned file a stream — attached as the output, the node's media
+    proxy serving, and playing slot 2 of four at second 2: three files of 12 s and the first of them queued
+    again."""
+    from playback import manager as manager_mod
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)
+    monkeypatch.setattr(settings, "music_library_path", str(music))
+    monkeypatch.setattr(streaming_service, "_proxy", proxy)
+    fake.world.parked.add("media-proxy")                        # it serves for the test's whole length
+    for name in ("01", "02", "03"):
+        if not (music / f"{name}.flac").exists():
+            (music / f"{name}.flac").write_bytes((music / "a.flac").read_bytes())
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/01.flac", 1), _item("E:/Music/02.flac", 2),
+                       _item("E:/Music/03.flac", 3), _item("E:/Music/01.flac", 1)])
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    fake.length = 12
+    b = _attach(mgr)
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 2, 2.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
+                    and mgr._latest_status.get("track_index") == 2)
+    yield mgr, b, proxy
+    fake.world.settle()
+    b.shutdown()
+
+
+def _token(proxy, music, name: str) -> str:
+    return proxy.file_token(str(music / f"{name}.flac"))
+
+
+def test_hqplayer_is_handed_every_stream_under_the_contract(streamed, fake, music):
+    mgr, b, proxy = streamed
+    assert fake.playlist == [stream_url(proxy.file_url(_token(proxy, music, n))) for n in ("01", "02", "03", "01")]
+    assert all(hb._under_contract(uri) for uri in fake.playlist)
+
+
+def test_a_seek_on_a_stream_is_the_entry_started_again_from_that_second(streamed, fake, music):
+    mgr, b, proxy = streamed
+    tok, n = _token(proxy, music, "02"), len(fake.commands)
+    assert b.seek(7)
+    assert _sent(fake, n) == ["SelectTrack", "Play"]                    # no Seek: HQPlayer cannot, in a stream
+    assert [a for c, a in fake.commands[n:] if c == "SelectTrack"] == [{"index": "2"}]
+    assert proxy._begin == {tok: 7.0}                                   # the second waits for the entry's opening
+    whole = _pcm((music / "02.flac").read_bytes())
+    body = Reader()._ask(fake.playlist[1])[2]                           # HQPlayer opens the entry anew
+    began = proxy.hits(tok)[-1]["begin"]
+    assert _pcm(body) == whole[round(began * RATE) * 4:] and proxy._begin == {}
+    with fake._lock:
+        fake.length = 5                                                 # what that stream's header says is left
+    # HQPlayer counts the take from the stream's first sample: the node reads the track's own second
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
+                    and 8 <= mgr._latest_status.get("position", 0) < 12 and mgr._latest_status["length"] == 12)
+    assert fake.position < 5
+    # every reader of a status reads it so — a DSP change takes the second it resumes at from one of its own
+    now = b._link.client.get_status()
+    assert now.position >= 8 and now.length == 12
+
+
+def test_a_later_take_of_hqplayers_own_is_read_as_it_stands(streamed, fake, listens, music):
+    mgr, b, proxy = streamed
+    writes, _ = listens
+    assert _wait(lambda: tracker._play_session is not None and tracker._play_session.track_id == "track-2")
+    assert b.seek(7)
+    with fake._lock:
+        fake.length = 5
+    assert _read_on(fake, lambda: mgr._latest_status.get("position", 0) >= 8)
+    assert _read_on(fake, lambda: fake.track == 3)                      # the take ran out: HQPlayer's own Next
+    with fake._lock:
+        fake.length = 12
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                    and mgr._latest_status.get("state") == "playing" and mgr._latest_status["length"] == 12)
+    assert mgr._latest_status["position"] < 5 and b._begun is None
+    # ...and the track sought in was one listen, heard to its end
+    assert _wait(lambda: _listened(writes) != [])
+    assert [track for track, _ in _listened(writes)] == ["track-2"] and _listened(writes)[0][1] >= 90
+
+
+def test_a_resume_at_a_spot_and_a_dsp_changes_resume_send_no_seek_on_a_stream(streamed, fake, music):
+    mgr, b, proxy = streamed
+    tok = _token(proxy, music, "03")
+    assert b.stop() and _wait(lambda: fake.state == int(PlaybackState.STOPPED))
+    b._set_spot(mgr.queue.item_at(3), 5)                                # where an output switch left the queue
+    n = len(fake.commands)
+    assert b.play()
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {tok: 5.0}
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                    and mgr._latest_status.get("position", 0) >= 6)
+    # the resume after a build that left HQPlayer stopped, at the second the change began at
+    with fake._lock:
+        fake.state = int(PlaybackState.STOPPED)
+    n = len(fake.commands)
+    item = b._link.item("resume", b._link.accept("transport"), queue=mgr.queue, generation=mgr.queue.generation)
+    assert b.resume_after_rebuild(item, mgr.queue.item_at(3), 9)
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {tok: 9.0}
+
+
+def test_a_start_from_the_top_clears_a_second_set_before(streamed, fake, music):
+    mgr, b, proxy = streamed
+    assert b.seek(7) and proxy._begin
+    n = len(fake.commands)
+    assert b.select(2, mgr.queue.item_at(2).track_id)                   # a tap on the same slot: from its top
+    assert _wait(lambda: _sent(fake, n)[-2:] == ["SelectTrack", "Play"])
+    assert proxy._begin == {} and b._begun is None
+
+
+def test_a_start_hqplayer_refuses_leaves_no_second_behind(streamed, fake, music):
+    mgr, b, proxy = streamed
+    fake.replies["SelectTrack"] = '<SelectTrack result="Error">Failed</SelectTrack>'
+    assert not b.seek(7)
+    assert proxy._begin == {} and b._begun is None
+
+
+def test_a_seek_while_paused_on_a_stream_stops_and_leaves_the_spot(streamed, fake, music):
+    mgr, b, proxy = streamed
+    assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    n = len(fake.commands)
+    assert b.seek(7)
+    assert _sent(fake, n) == ["Stop"] and b._spot_at() == (2, 7) and proxy._begin == {}
+    n = len(fake.commands)
+    assert b.play()                                                     # Play resumes there
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {_token(proxy, music, "02"): 7.0}
+
+
+def test_a_file_hqplayer_opens_by_path_is_sought_as_before(fake, listens, monkeypatch):
+    from playback import manager as manager_mod
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)])
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 2.0
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
+        n = len(fake.commands)
+        assert b.seek(7)
+        assert _sent(fake, n) == ["Seek"] and b._begun is None
+    finally:
+        fake.world.settle()
+        b.shutdown()
+
+
+def test_the_same_file_at_two_slots_the_second_is_spent_by_the_one_started(streamed, fake, music):
+    """One URL at two entries of HQPlayer's playlist. HQPlayer's own advance onto the other, between the proxy's
+    word and the start, would open that one from the second: there HQPlayer is stopped first — stopped, it opens
+    nothing by itself — and its advance onto the other, after the take, plays it from its top."""
+    mgr, b, proxy = streamed
+    tok = _token(proxy, music, "01")
+    assert fake.playlist[0] == fake.playlist[3]
+    with fake._lock:
+        fake.track = 1
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 1)
+    n = len(fake.commands)
+    assert b.seek(7)
+    assert _sent(fake, n) == ["Stop", "SelectTrack", "Play"]
+    assert [a for c, a in fake.commands[n:] if c == "SelectTrack"] == [{"index": "1"}]
+    source = (music / "01.flac").read_bytes()
+    started = Reader()._ask(fake.playlist[0])[2]                        # the started entry's own opening
+    assert len(started) < len(source) and proxy.hits(tok)[-1]["begin"] > 6.8
+    assert Reader().play(fake.playlist[3]).fed == source                # its twin, later: the whole file
+
+
+def test_a_seek_on_a_slot_queued_once_sends_no_stop(streamed, fake, music):
+    mgr, b, proxy = streamed
+    n = len(fake.commands)
+    assert b.seek(7) and "Stop" not in _sent(fake, n)
+
+
+def test_an_entry_of_ours_handed_before_the_contract_is_a_divergence(streamed, fake, music):
+    mgr, b, proxy = streamed
+    layout = b._layout()
+    kept = [{"uri": uri} for uri in fake.playlist]
+    assert b._first_divergence(kept, layout.handed) is None
+    kept[1] = {"uri": fake.playlist[1].split("?")[0]}                   # a playlist kept from an earlier release
+    assert b._first_divergence(kept, layout.handed) == 2
+
+
+def test_a_take_found_playing_at_an_attach_is_read_for_the_second_it_began_at(streamed, fake, music):
+    """The node restarted under a take a start at a second had made: nothing of it is remembered — the stream's
+    own header says 12 s from its top, HQPlayer says the stream it reads is 5 s long."""
+    mgr, b, proxy = streamed
+    b.shutdown()
+    with fake._lock:
+        fake.length, fake.position = 5, 1.0
+    again = _attach(mgr)
+    try:
+        assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
+                        and mgr._latest_status.get("position", 0) >= 8)
+        assert mgr._latest_status["length"] == 12 and again._begun.second == pytest.approx(7, abs=0.01)
+    finally:
+        fake.world.settle()
+        again.shutdown()
+
+
+def test_a_take_found_playing_from_its_top_is_read_as_it_stands(streamed, fake, music):
+    mgr, b, proxy = streamed
+    b.shutdown()
+    again = _attach(mgr)
+    try:
+        assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
+                        and mgr._latest_status.get("state") == "playing")
+        assert mgr._latest_status["length"] == 12 and again._begun is None
+    finally:
+        fake.world.settle()
+        again.shutdown()
+
+
+def _status(state, track, uri, serial, position=1.0, length=5.0) -> TrackStatus:
+    status = TrackStatus(state=state, track_index=track, track_id="", position=position, length=length, volume=0)
+    status.uri, status.track_serial = uri, serial
+    return status
+
+
+def test_the_take_a_start_made_is_the_first_read_after_it_went_and_ends_with_the_take():
+    mine, other = "http://h:1/file/TOKEN?stream=1", "http://h:1/file/OTHER?stream=1"
+    playing, stopped = PlaybackState.PLAYING, PlaybackState.STOPPED
+    begun = hb._Begun("TOKEN", 2, 7.0, after=4)
+    assert begun.reads(_status(playing, 2, mine, 4)) is None            # the start has not gone
+    begun.sent = True
+    assert begun.reads(_status(playing, 2, mine, 4)) is None            # the take before it, still answering
+    assert begun.reads(_status(stopped, 0, "", 4)) is None              # HQPlayer builds, on no entry
+    assert begun.reads(_status(playing, 0, mine, 5)) is True            # its opening answer: the entry not named yet
+    assert begun.reads(_status(PlaybackState.PAUSED, 2, mine, 5)) is True
+    # HQPlayer's own Next: the next entry's URI and take, this take's reading still (HqpBackend._runs_on)
+    assert begun.reads(_status(playing, 2, other, 6)) is True
+    assert begun.reads(_status(playing, 3, other, 6)) is False          # the next entry's own answer
+    again = hb._Begun("TOKEN", 2, 7.0, after=4)
+    again.sent = True
+    assert again.reads(_status(playing, 2, mine, 5)) is True
+    assert again.reads(_status(playing, 2, mine, 6)) is False           # the same entry started again by HQPlayer
+    older = hb._Begun("TOKEN", 2, 7.0, after=None)                      # HQPlayer 5 names no take
+    older.sent = True
+    assert older.reads(_status(playing, 2, mine, None)) is True
+    assert older.reads(_status(playing, 3, other, None)) is False
+
+
+def test_a_source_that_does_not_begin_at_a_second_is_not_sought(fake, listens, monkeypatch, tmp_path):
+    from playback import manager as manager_mod
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)
+    monkeypatch.setattr(settings, "music_library_path", str(tmp_path))
+    (tmp_path / "a.dff").write_bytes(b"FRM8" + bytes(5000))
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/a.dff", 1, fmt="DFF")])
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    b = _attach(mgr)
+    try:
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 2.0
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
+        n = len(fake.commands)
+        assert not b.seek(7) and _sent(fake, n) == []
+        assert "cannot be played from a second" in b.refusal()
+    finally:
+        fake.world.settle()
+        b.shutdown()

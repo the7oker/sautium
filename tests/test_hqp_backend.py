@@ -53,7 +53,7 @@ from playback.queue import CanonicalQueue, QueueItem  # noqa: E402
 from routers import hqplayer as _hqp_router  # noqa: E402,F401
 from routers import player as _player_router  # noqa: E402,F401
 from streaming import service as streaming_service  # noqa: E402
-from streaming.proxy import MediaProxy  # noqa: E402
+from streaming.proxy import MediaProxy, stream_url  # noqa: E402
 
 _CMD_RE = re.compile(r'<(\w+)((?:\s+[\w:]+="[^"]*")*)\s*/>')
 # What only asks: answered after a build, it changes nothing
@@ -979,8 +979,10 @@ def test_attach_mirrors_the_queue_in_path_mode(fake, monkeypatch):
     try:
         proxy = streaming_service.get_proxy()
         tok = proxy.file_token("/music/A/img.flac", 12.5, 200.0)
+        # a CUE slice rides the media proxy wherever HQPlayer runs — under the
+        # stream contract, as every URL of the proxy it is handed
         assert fake.playlist == ["file:///E:/Music/A/01.flac",
-                                 f"http://127.0.0.1:0/file/{tok}"]
+                                 stream_url(f"http://127.0.0.1:0/file/{tok}")]
         assert [c for c, _ in fake.commands if c == "Stop"]   # replace stops first
     finally:
         b.shutdown()
@@ -993,7 +995,7 @@ def test_attach_streams_in_stream_mode(fake, monkeypatch):
     b = _attach(mgr)
     try:
         tok = streaming_service.get_proxy().file_token("/music/A/01.flac")
-        assert fake.playlist == [f"http://127.0.0.1:0/file/{tok}"]
+        assert fake.playlist == [stream_url(f"http://127.0.0.1:0/file/{tok}")]
     finally:
         b.shutdown()
 
@@ -1002,7 +1004,7 @@ def test_busy_attach_registers_tokens_without_touching_the_playlist(fake, monkey
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)   # HQPlayer elsewhere: streams
     proxy = streaming_service.get_proxy()
     tok = proxy.file_token("/music/A/01.flac")
-    fake.playlist = [f"http://127.0.0.1:0/file/{tok}"]
+    fake.playlist = [stream_url(f"http://127.0.0.1:0/file/{tok}")]
     fake.state = int(PlaybackState.PLAYING)
     fake.track = 1
     mgr = PlaybackManager()
@@ -7474,10 +7476,14 @@ def test_a_waiting_start_whose_track_leaves_the_queue_leaves_play_its_own(fake, 
 
 def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatch):
     """A Seek while a tap waits for its stream: the start goes at that
-    second — what HQPlayer plays meanwhile is not sought."""
+    second — what HQPlayer plays meanwhile is not sought. The slot is a
+    stream: the second is the media proxy's word for the entry's opening,
+    never a Seek, and the node reads the take from the track's top."""
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
+    proxy = streaming_service.get_proxy()
+    # the stub's bytes are no audio: nothing to make of them for the second
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: None)
     try:
-        fake.takes_seek = True
         prov.go.clear()
         assert b.select(3, "stream-3")
         assert _wait(lambda: mgr._latest_status.get("state") == "loading")
@@ -7487,7 +7493,10 @@ def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatc
         assert fake.track == 1 and fake.position < 120 and _starts(fake, n) == []
         assert _wait(lambda: mgr._latest_status.get("position") == 120.0), mgr._latest_status
         prov.go.set()
-        assert _wait(lambda: fake.track == 3 and fake.position >= 120), (fake.track, fake.position)
+        assert _wait(lambda: fake.track == 3 and proxy._begin.get(toks[3]) == 120.0), (fake.track, proxy._begin)
+        assert not [c for c, _ in fake.commands[n:] if c == "Seek"]
+        assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                        and mgr._latest_status.get("position", 0) >= 120), mgr._latest_status
     finally:
         prov.go.set()
         b.shutdown()
