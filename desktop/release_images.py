@@ -30,6 +30,7 @@ import hashlib
 import json
 import platform
 import re
+import time
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 PATH = "desktop/release_images.json"
@@ -51,7 +52,9 @@ ROOM_FACTOR = 4.2
 ROOM_SPARE = 1 << 30
 PULL_FLOOR_S = 600
 PULL_BYTES_PER_S = 125_000          # 1 Mbit/s: slower than this is a pull that failed
-PULL_CEILING_S = 5400               # and no pull is waited for longer (the host agent's unit is bounded)
+# No pull is waited for longer, every registry together (the host agent's
+# unit is bounded): an image over ~2.6 GB needs a faster line than that
+PULL_CEILING_S = 6 * 3600
 REGISTRIES_MAX = 3
 
 _PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
@@ -241,10 +244,15 @@ def pull(planned: Plan, docker: Docker, anonymous: str, say: Callable[[str], Non
     at = endpoint(docker)
     base = ["--config", anonymous, "--host", at] if at else []
     whys: List[str] = []
+    # One span of time for every registry together; a registry tried after
+    # it is spent still gets the shortest pull's
+    left = pull_timeout(planned)
     for reference in planned.references:
         registry = reference.split("@")[0]
         say(f"downloading the image from {registry} (up to {planned.size / 1e9:.1f} GB)")
-        code, _, err = docker(base + ["pull", "--quiet", reference], pull_timeout(planned))
+        started = time.monotonic()
+        code, _, err = docker(base + ["pull", "--quiet", reference], max(left, PULL_FLOOR_S))
+        left -= int(time.monotonic() - started)
         if code != 0:
             last = [line.strip() for line in err.splitlines() if line.strip()]
             whys.append(f"{registry}: {(last[-1] if last else f'docker pull ended with {code}')[:300]}")

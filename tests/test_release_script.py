@@ -840,6 +840,24 @@ def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(
         assert "refs/tags/v0.3.0" not in git(stand.repo, "for-each-ref")
 
 
+def test_no_images_is_said_of_every_list_a_box_reads_as_naming_none(stand, registry):
+    """A list a box cannot read is, to the box, a release with no image: it
+    builds. Saying so signs it — the maintainer does not have to mend a list
+    he means to leave unused."""
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    _name_images(stand, registry, "0.3.0")
+    path = stand.repo / "desktop" / "release_images.json"
+    listed = json.loads(path.read_text())
+    listed["inputs"].append("gone.txt")                         # an input the tree does not have
+    path.write_text(json.dumps(listed))
+    stand.commit("0.3.0")
+    refused = stand.run("tag", "0.3.0", "--plain-http", images=True)
+    assert refused.returncode != 0 and "has no backend/gone.txt" in refused.stderr
+    said = stand.run("tag", "0.3.0")
+    assert said.returncode == 0 and "a box reads that as no image named" in said.stdout
+
+
 def test_a_tree_with_no_image_list_is_a_release_that_must_say_so(stand):
     stand.commit("0.2.0")
     stand.release("0.2.0")

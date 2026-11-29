@@ -178,6 +178,10 @@ class Refusal(Exception):
         self.outcome, self.detail, self.release = outcome, detail, release
 
 
+class NoRoom(Refusal):
+    """The database's copy does not fit beside it."""
+
+
 # -- the agent's own folder ----------------------------------------------------
 
 def host_dir(root: Path = None) -> Path:
@@ -513,15 +517,16 @@ def docker_free(root: Path = None) -> Optional[int]:
     return found.f_bavail * found.f_frsize
 
 
-def room_refusal(planned, root: Path = None) -> Optional[str]:
-    """Why Docker's disk cannot take the image `planned` names; None where it
-    can, or where the disk cannot be read (the pull then answers for
-    itself)."""
-    free, need = docker_free(root), release_images().room_needed(planned)
+def room_refusal(planned, root: Path = None, beside: int = 0) -> Optional[str]:
+    """Why Docker's disk cannot take the image `planned` names — and, beside
+    it, `beside` bytes more (the database's copy: its volume is Docker's
+    own, on the same disk); None where it can, or where the disk cannot be
+    read (the pull then answers for itself)."""
+    free, need = docker_free(root), release_images().room_needed(planned) + beside
     if free is None or free >= need:
         return None
-    return (f"the release's image needs {need / 1e9:.1f} GB free where Docker keeps its images, and "
-            f"{free / 1e9:.1f} GB is")
+    what = "the release's image and the database's copy need" if beside else "the release's image needs"
+    return f"{what} {need / 1e9:.1f} GB free where Docker keeps its images, and {free / 1e9:.1f} GB is"
 
 
 def fetch_releases(root: Path = None) -> None:
@@ -689,21 +694,49 @@ def _clear_copies(root: Path, env: Dict[str, str]) -> None:
     _psql(root, env, *[f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)' for name in _copies(env)])
 
 
+def _copy_room(root: Path, env: Dict[str, str]) -> Tuple[int, int, int]:
+    """(the database's size, the size of what earlier updates left beside
+    it, the bytes its volume has free)."""
+    name = _database(env)
+    left = ", ".join(f"'{copy}'" for copy in _copies(env))
+    size, kept = _psql(root, env, f"SELECT pg_database_size('{name}'), (SELECT coalesce(sum(pg_database_size("
+                                  f"datname)), 0)::bigint FROM pg_database WHERE datname IN ({left}))").split("|")
+    free = int(_run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
+                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1])
+    return int(size), int(kept), free
+
+
 def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
     """The copy needs the database's size again on the volume, with room to
     spare: a full disk would stop PostgreSQL, the node's and the way back's.
     What earlier updates left beside the database counts as room: the update
     drops it before its copy. Asked before the build, where a refusal costs
     none, and again after it: the image lands on the same disk."""
-    name = _database(env)
-    left = ", ".join(f"'{copy}'" for copy in _copies(env))
-    size, kept = _psql(root, env, f"SELECT pg_database_size('{name}'), (SELECT coalesce(sum(pg_database_size("
-                                  f"datname)), 0)::bigint FROM pg_database WHERE datname IN ({left}))").split("|")
-    free = int(_run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
-                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1]) + int(kept)
-    if free < int(size) * 1.2 + (1 << 30):
-        raise Refusal("refused", f"the database ({int(size) >> 20} MB) has no room for its copy beside it "
-                                 f"({free >> 20} MB free): nothing moved")
+    size, kept, free = _copy_room(root, env)
+    if free + kept < size * 1.2 + (1 << 30):
+        raise NoRoom("refused", f"the database ({size >> 20} MB) has no room for its copy beside it "
+                                f"({(free + kept) >> 20} MB free): nothing moved")
+
+
+def _drop_unused(state: dict, root: Path, only: Optional[str] = None) -> List[str]:
+    """The images the state remembers pulling that no kept release runs on
+    (`only`: that one), removed; the ones that are gone. An update cut
+    between its pull and its move leaves such an image, and on a disk the
+    database shares it can take the room the next update's copy needs."""
+    installed = state.get("installed") or {}
+    kept = (installed.get("reference"), installed.get("previous_reference"))
+    ask, gone = docker(root), []
+    for reference in list(state.get("pulled") or []):
+        if reference in kept or (only is not None and reference != only):
+            continue
+        ask(["image", "rm", reference], 300)
+        if ask(["image", "inspect", "--format", "{{.Id}}", reference], 60)[0] != 0:
+            gone.append(reference)
+    if gone:
+        state["pulled"] = [reference for reference in state["pulled"] if reference not in gone]
+        save_state(state, root)
+        log("removed, to make room: " + ", ".join(gone))
+    return gone
 
 
 def _snapshot(root: Path, env: Dict[str, str]) -> str:
@@ -997,12 +1030,19 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         return "floor", "an update was refused for the checkout's own files minutes ago", None, None
     unpulled = state.get("update_unpulled_at")
     if unpulled is not None and now - unpulled < HELD_FLOOR:
-        return "floor", "the release's image could not be downloaded minutes ago", None, None
+        return "floor", "the release's image could not be taken minutes ago", None, None
     env = read_env(root / ".env")
     was_up = _database_running(root)
     moving = None
     try:
-        _database_ready(root, env)
+        try:
+            _database_ready(root, env)
+        except NoRoom:
+            # An image an update that did not finish left may be what took
+            # the room: without it, asked once more
+            if not _drop_unused(state, root):
+                raise
+            _database_ready(root, env)
         found = survey(root)
         state["check_at"] = now
         if not found["offered"]:
@@ -1029,17 +1069,19 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         postgres = pg_plan()
         tag = f"sautium-backend:{name}-{commit[:12]}"
         images, planned = release_images(), image_plan(root, commit, env)
-        reference, unpulled, fresh = None, planned.why, False
+        reference, unpulled = None, planned.why
         if planned.kind == "pull":
             reference = images.held(planned, docker(root))
             if reference:
                 log(f"{name} runs on an image this machine has: nothing to download")
             else:
-                short = room_refusal(planned, root)
+                # The image and the copy together, before anything is
+                # downloaded: what earlier updates left counts as room
+                size, kept, _ = _copy_room(root, env)
+                short = room_refusal(planned, root, max(0, int(size * 1.2) - kept))
                 if short:
                     return "refused", f"{short}: free some space and ask again. Nothing moved", name, None
                 reference, unpulled = images.pull(planned, docker(root), anonymous_config(root), log)
-                fresh = reference is not None
         if reference:
             # Remembered before anything can stop the update: an image whose
             # release never starts here is removed when a later one does
@@ -1085,16 +1127,16 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 return "failed", f"git archive of {name} failed: nothing moved", name, None
         try:
             _room_for_copy(root, env)
-        except Refusal as e:
-            if fresh:
-                # The image this run downloaded took the room the copy
-                # needs. Left there it would refuse every later request
-                # before it could say why: it goes again
-                docker(root)(["image", "rm", reference], 300)
-                state["pulled"] = [held for held in state["pulled"] if held != reference]
-                save_state(state, root)
-                raise Refusal("refused", f"{e.detail} — with the release's image downloaded there was no room "
-                                         "left for the copy, so the image was removed again", name) from e
+        except NoRoom as e:
+            # The image took the room the copy needs (the two were sized
+            # together before the pull; the sizes are estimates). Left there
+            # it would refuse every later request at its first question: it
+            # goes again, unless a kept release runs on it — and the same
+            # request is not a download every time it is asked
+            if reference and _drop_unused(state, root, only=reference):
+                state["update_unpulled_at"] = now
+                raise NoRoom("refused", f"{e.detail} — with the release's image here there was no room left "
+                                        "for the copy, so the image was removed again", name) from e
             raise
         _clear_copies(root, env)
         if reference:
@@ -1462,13 +1504,13 @@ def units(root: Path) -> Dict[str, str]:
     # The agent's own log, beside its files: a person's user journal is not
     # always kept, nor readable by them
     log_file = host_dir(root) / "agent.log"
-    # A start's steps are bounded each (the image: a pull of at most three
-    # registries, an hour and a half each at the longest —
-    # release_images.pull_timeout — then the build 3 h; each database step
-    # an hour, the waits for health 40 min): the unit's bound is above their
-    # sum at worst, so a run ends by its own steps
+    # A start's steps are bounded each (the image: a pull of six hours at
+    # the longest for every registry together and ten minutes for each
+    # after the time is spent — release_images.pull — then the build 3 h;
+    # each database step an hour, the waits for health 40 min): the unit's
+    # bound is above their sum at worst, so a run ends by its own steps
     service = (f"[Unit]\nDescription=Sautium host agent: %s\nOnFailure={UNIT}-restore.service\n%s\n"
-               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=18h\n"
+               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=20h\n"
                f"StandardOutput=append:{log_file}\nStandardError=append:{log_file}\n"
                "NoNewPrivileges=yes\n%s")
     return {

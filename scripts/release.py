@@ -589,11 +589,17 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
 def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False) -> None:
     """A release names images that are its own and served to anyone — or
     says in so many words that it names none."""
-    listed = images_at(commit)
-    key = tree_key(commit, listed) if listed is not None else None
     if no_images:
-        # Said of a release that names none. A list that names this tree's
-        # images is one a box WOULD pull from, whatever was said here
+        # Said of a release that names none — as a box reads it: no list, a
+        # list it cannot read, one whose key is not this tree's, one with no
+        # entries. A list that names this tree's images is one a box WOULD
+        # pull from, whatever was said here
+        try:
+            listed = images_at(commit)
+            key = tree_key(commit, listed) if listed is not None else None
+        except Refused as unread:
+            print(f"\n({str(unread)[9:]} — a box reads that as no image named.)")
+            listed = key = None
         if listed is not None and key == listed["runtime"] and listed["images"]:
             raise Refused(f"--no-images, and {release_images.PATH} at {commit[:12]} names this tree's images "
                           f"({', '.join(sorted(listed['images']))}): boxes would pull them. Check them (run "
@@ -602,6 +608,8 @@ def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False
         print(f"\n--no-images: {name} names no image a box may pull. Boxes BUILD this release (most of an hour on "
               "a small board), and a board under 2.5 GB of memory cannot take it.")
         return
+    listed = images_at(commit)
+    key = tree_key(commit, listed) if listed is not None else None
     how = ("build and publish them (python scripts/release.py images build), commit the file and tag that commit "
            "— or run again with --no-images: boxes then build this release, and a board that cannot build does "
            "not take it")

@@ -285,7 +285,7 @@ def check_machine() -> None:
 
 
 def docker_state() -> Tuple[str, str]:
-    """("ok" | "absent" | "denied" | "old" | "compose" | "buildx", a sentence)"""
+    """("ok" | "absent" | "denied" | "old" | "compose", a sentence)"""
     if shutil.which("docker") is None:
         return "absent", ("Docker is not installed. Install Docker Engine from docs.docker.com/engine/"
                           "install (the page for your system), then run ./sautium again")
@@ -301,11 +301,6 @@ def docker_state() -> Tuple[str, str]:
     if compose.returncode != 0 or version_tuple(out(compose)) < COMPOSE_MIN:
         return "compose", ("Docker's compose plugin is missing or older than 2.24: install "
                            "docker-compose-plugin and run ./sautium again")
-    # The image's Dockerfile is BuildKit's (COPY --link): where a release's
-    # image has to be built here, Docker's old builder could not
-    if run(["docker", "buildx", "version"]).returncode != 0:
-        return "buildx", ("Docker's buildx plugin is missing: install docker-buildx-plugin and run ./sautium "
-                          "again")
     return "ok", f"Docker {out(server)}, Compose {out(compose)}"
 
 
@@ -1066,16 +1061,18 @@ def image_built(state: dict, env: Dict[str, str]) -> bool:
     `<release>-<commit12>` in .env and builds what .env's choices say."""
     image = agent.image_of(ROOT)
     images = agent.release_images()
-    found = out(run(["docker", "image", "inspect", "--format",
-                     '{{.Id}} {{index .Config.Labels "%s"}}' % images.LABEL_VARIANT, image])).split()
-    if not found:
+    described = run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image])
+    if described.returncode != 0:
         return False
+    # Docker prints null for an image with no labels
+    said = out(described)
+    said = (json.loads(said) if said.startswith("{") else {}).get(images.LABEL_VARIANT)
     by_setup = state.get("built") == image_key(env)
     # An image says what it carries (a pulled one, and one this release's
     # agent built); one an earlier agent built says nothing, and is taken by
     # what .env held when it was read
     held = agent.read_env(ROOT / ".env")
-    carries = (found[1] == images.variant(*(env.get(key, "") for _, key in agent.IMAGE_ARGS)) if len(found) > 1
+    carries = (said == images.variant(*(env.get(key, "") for _, key in agent.IMAGE_ARGS)) if said is not None
                else all(held.get(key, "1") == env.get(key, "1") for _, key in agent.IMAGE_ARGS))
     return by_setup or (image.endswith(f"-{agent.head(ROOT)[:12]}") and carries)
 
@@ -1162,6 +1159,13 @@ def build(state: dict, env: Dict[str, str], planned) -> None:
     if not under_way and planned.kind == "pull" and pulled(state, env, planned):
         return
     if not under_way:
+        # The image's Dockerfile is BuildKit's (COPY --link), which Docker's
+        # old builder does not read: asked for here, where a build starts —
+        # never of a machine that only downloads its image
+        if run(["docker", "buildx", "version"]).returncode != 0:
+            raise Stop("building Sautium's image needs Docker's buildx plugin: install it (docker-buildx-plugin "
+                       "from Docker's own repository, docker-buildx in Debian's and Ubuntu's) and run ./sautium "
+                       "again")
         code.unlink(missing_ok=True)
         command = " ".join(shlex.quote(part) for part in agent.compose_cmd(ROOT) + ["build", "backend"])
         # One retry: a build lost to a passing download failure is common
@@ -2471,15 +2475,17 @@ def cmd_remove(args) -> int:
     # An image pulled by digest is not gone when its name is: its digest
     # still names it. What the node's images and the agent's state name is
     # removed by that too
-    state = agent.load_state(ROOT)
-    references = {(state.get("installed") or {}).get("reference"),
-                  (state.get("installed") or {}).get("previous_reference"), *(state.get("pulled") or [])}
-    for image in {env.get("SAUTIUM_BACKEND_IMAGE"), agent.DEFAULT_IMAGE} - {None, ""}:
-        try:
-            references |= set(json.loads(out(run(["docker", "image", "inspect", "--format",
-                                                  "{{json .RepoDigests}}", image])) or "[]") or [])
-        except ValueError:
-            pass
+    # And the image of the release before, which the agent keeps under its
+    # own name until the next update
+    installed = agent.load_state(ROOT).get("installed") or {}
+    references = {installed.get("reference"), installed.get("previous_reference"),
+                  *(agent.load_state(ROOT).get("pulled") or [])}
+    named = {name for name in (installed.get("image"), installed.get("previous"))
+             if isinstance(name, str) and re.fullmatch(r"sautium-backend:[A-Za-z0-9._-]{1,120}", name)}
+    for image in ({env.get("SAUTIUM_BACKEND_IMAGE"), agent.DEFAULT_IMAGE} | named) - {None, ""}:
+        digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image]))
+        if digests.startswith("["):
+            references |= set(json.loads(digests))
         run(["docker", "image", "rm", image])
     for reference in references:
         if isinstance(reference, str) and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}", reference):

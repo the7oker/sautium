@@ -2168,7 +2168,8 @@ def test_a_second_run_attaches_to_its_own_build_and_to_no_other_process(checkout
     monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
     monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:local")
     monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
-    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b""))
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0 if args[:2] == ["docker", "buildx"] else 1, b"", b""))
     env = {"SAUTIUM_IMAGE_MODELS": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0", "SAUTIUM_IMAGE_STREAMING": "0"}
     key = setup.image_key(env)
     started, waited = [], []
@@ -2235,8 +2236,8 @@ class _Registry:
     """Docker as the setup's pull asks it: the references this machine
     holds, the ones a pull is served."""
 
-    def __init__(self, monkeypatch, *, here=(), served=(), free=1 << 40):
-        self.here, self.served, self.calls = set(here), set(served), []
+    def __init__(self, monkeypatch, *, here=(), served=(), free=1 << 40, buildx=True):
+        self.here, self.served, self.calls, self.buildx = set(here), set(served), [], buildx
         monkeypatch.setattr(setup.agent, "docker", lambda root=None: self)
         monkeypatch.setattr(setup.agent, "docker_free", lambda root=None: free)
         monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
@@ -2264,6 +2265,8 @@ class _Registry:
         if args[:2] == ["docker", "tag"]:
             self.calls.append("tag " + " ".join(args[2:]))
             return subprocess.CompletedProcess(args, 0, b"", b"")
+        if args[:2] == ["docker", "buildx"]:
+            return subprocess.CompletedProcess(args, 0 if self.buildx else 1, b"", b"")
         # image_built's question: is the named image there
         return subprocess.CompletedProcess(args, 0 if any(c.startswith("tag") for c in self.calls) else 1, b"", b"")
 
@@ -2306,6 +2309,19 @@ def test_a_pull_that_fails_is_the_build_on_a_machine_that_can_build_and_says_why
     assert "could not be downloaded" in said and "no such host" in said and "built on this machine instead" in said
 
 
+def test_the_buildx_plugin_is_asked_for_where_a_build_starts_and_never_of_a_machine_that_pulls(checkout, monkeypatch):
+    """The image's Dockerfile is BuildKit's (COPY --link): Docker's old
+    builder cannot read it."""
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: 4 * 1024 ** 2)
+    monkeypatch.setattr(setup.subprocess, "Popen", lambda *a, **k: pytest.fail("a build Docker's old builder fails"))
+    _Registry(monkeypatch, buildx=False)
+    with pytest.raises(setup.Stop, match="needs Docker's buildx plugin"):
+        setup.build({}, NANO, BUILD)
+    registry = _Registry(monkeypatch, served=[NAMED], buildx=False)
+    setup.build({}, NANO, PULL)
+    assert registry.calls == ["pull", f"tag {NAMED} sautium-backend:local"]
+
+
 def test_a_board_that_can_neither_pull_nor_build_is_told_so_and_never_builds(checkout, monkeypatch):
     _Registry(monkeypatch)
     monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: int(1.8 * 1024 ** 2))
@@ -2344,19 +2360,30 @@ def test_an_image_says_what_it_carries_and_another_choice_is_another_image(check
     must make the image again, not take the name for the thing."""
     monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
     monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:v0.4.0-cccccccccccc")
-    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
-        args, 0, b"sha256:abc m0-a0-s0\n", b""))
-    (checkout / ".env").write_text("".join(f"{k}={v}\n" for k, v in {**NANO, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"}.items()))
+    with_cli = {**NANO, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"}
+    (checkout / ".env").write_text("".join(f"{k}={v}\n" for k, v in with_cli.items()))
+
+    def labels(said: bytes, code: int = 0):
+        monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, code, said, b""))
+    # Docker's own words for the labels (read on Docker 29): the base image's label rides in every image
+    labels(b'{"org.opencontainers.image.version":"22.04","org.sautium.variant":"m0-a0-s0"}\n')
     assert setup.image_built({}, NANO)
-    assert not setup.image_built({}, {**NANO, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"})    # .env already says 1: the image does not
-    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"No such image"))
+    assert not setup.image_built({}, with_cli)                  # .env already says 1: the image does not
+    # an image an earlier release's agent built says nothing of itself: taken by what .env holds
+    labels(b'{"org.opencontainers.image.version":"22.04"}\n')
+    assert setup.image_built({}, with_cli) and not setup.image_built({}, NANO)
+    labels(b"null\n")                                           # an image with no labels at all
+    assert setup.image_built({}, with_cli) and setup.image_built({"built": setup.image_key(NANO)}, NANO)
+    labels(b"", 1)                                              # no such image
     assert not setup.image_built({"built": setup.image_key(NANO)}, NANO)
 
 
 def test_remove_takes_a_pulled_image_by_its_digest_too(installed, monkeypatch):
     """An image pulled by digest is not gone when its name is."""
     here, older, unused = (f"ghcr.io/someone/sautium-node@sha256:{pair * 32}" for pair in ("01", "02", "03"))
-    setup.agent.save_state({"installed": {"reference": here, "previous_reference": older},
+    setup.agent.save_state({"installed": {"reference": here, "previous_reference": older,
+                                          "image": "sautium-backend:v0.3.0-abc",
+                                          "previous": "sautium-backend:v0.2.9-old"},
                             "pulled": [unused, "not a reference; rm -rf"]}, installed.root)
     record = installed.asked
 
@@ -2368,6 +2395,8 @@ def test_remove_takes_a_pulled_image_by_its_digest_too(installed, monkeypatch):
     assert setup.main(["remove"]) == 0
     removed = [args[3] for args in record if args[:3] == ["docker", "image", "rm"]]
     assert {here, older, unused} <= set(removed) and "sautium-backend:v0.3.0-abc" in removed
+    # the release before's image, which the agent keeps under its own name until the next update
+    assert "sautium-backend:v0.2.9-old" in removed
     assert not any("rm -rf" in name for name in removed)
 
 

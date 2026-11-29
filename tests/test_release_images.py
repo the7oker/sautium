@@ -161,9 +161,8 @@ def test_a_release_whose_list_names_this_install_is_pulled_by_digest_from_each_r
     assert planned.runtime == listed()["runtime"]
     assert ri.room_needed(planned) == int(520_000_000 * ri.ROOM_FACTOR) + ri.ROOM_SPARE
     assert ri.pull_timeout(planned) == 600 + 520_000_000 // 125_000
-    # and never longer than the host agent's unit allows for: three registries at the ceiling
-    assert ri.pull_timeout(planned._replace(size=4_000_000_000)) == ri.PULL_CEILING_S
-    assert ri.REGISTRIES_MAX * ri.PULL_CEILING_S <= 4.5 * 3600
+    # and never longer than the host agent's unit allows for
+    assert ri.pull_timeout(planned._replace(size=4_000_000_000)) == ri.PULL_CEILING_S == 6 * 3600
 
 
 @pytest.mark.parametrize("given, why", [
@@ -279,6 +278,25 @@ def test_the_next_registry_is_asked_when_one_does_not_serve_the_image(planned):
     # no daemon to name for a call under another configuration: the person's own is used whole, so the
     # image lands where every later step looks for it
     assert docker.asked("pull")[0][0] == "pull"
+
+
+def test_the_registries_share_one_span_of_time_and_a_late_one_still_gets_the_shortest(planned, monkeypatch):
+    """The host agent's unit is bounded: a pull's time is for every registry
+    together, not for each."""
+    clock = [0.0]
+    monkeypatch.setattr(ri.time, "monotonic", lambda: clock[0])
+
+    class Slow(Docker):
+        def __call__(self, args, timeout):
+            if "pull" in args:
+                clock[0] += timeout                      # every pull runs out its time
+            return super().__call__(args, timeout)
+    docker = Slow(planned)
+    ri.pull(planned, docker, "/x", lambda line: None)
+    assert [timeout for args, timeout in docker.calls if "pull" in args] == [ri.pull_timeout(planned), ri.PULL_FLOOR_S]
+    docker, clock[0] = Docker(planned), 0.0              # a first registry that refuses at once leaves the time
+    ri.pull(planned, docker, "/x", lambda line: None)
+    assert [timeout for args, timeout in docker.calls if "pull" in args] == [ri.pull_timeout(planned)] * 2
 
 
 def test_a_refusal_under_the_persons_own_sign_in_says_how_to_drop_it(planned):

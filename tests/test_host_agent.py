@@ -959,8 +959,8 @@ class _Update:
                 self.here.add(reference)
                 return subprocess.CompletedProcess(args, 0, b"", b"")
             return subprocess.CompletedProcess(args, 1, b"", b"Error response from daemon: no such host\n")
-        if words[:2] == ["image", "inspect"] and "@" in words[2]:
-            reference = words[2]
+        if words[:2] == ["image", "inspect"] and "@" in words[-1]:
+            reference = words[-1]
             if reference not in self.here:
                 return subprocess.CompletedProcess(args, 1, b"", b"No such image")
             said = self.wrong.get(reference) or json.dumps([{
@@ -1079,9 +1079,9 @@ def test_an_update_pulls_the_image_its_release_names_and_builds_nothing(checkout
     state = {}
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
     assert (outcome, release) == ("updated", "v0.3.0")
-    # the database's room and the survey first; the pull by digest; the room once more with the image
-    # here; and only then the name every later step uses
-    assert up.calls == ["room", "status", f"pull {REGISTRY}", "room", "clear",
+    # the database's room and the survey first; the image's room and the copy's together; the pull by
+    # digest; the copy's room once more with the image here; and only then the name every later step uses
+    assert up.calls == ["room", "status", "room", f"pull {REGISTRY}", "room", "clear",
                         f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc", "stop", "copy", "move"]
     assert state["installed"]["reference"] == NAMED and "update_failed" not in state
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
@@ -1190,7 +1190,10 @@ def test_a_disk_with_no_room_for_the_image_is_said_before_anything_is_pulled(che
     up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=2 << 30)
     state = {}
     outcome, detail, _, _ = ha.verb_update(state, 1000.0, checkout)
-    assert outcome == "refused" and "GB free where Docker keeps its images" in detail and "Nothing moved" in detail
+    # the image and the database's copy sized together: one disk holds both
+    assert outcome == "refused" and re.search(r"the release's image and the database's copy need \d+\.\d GB free "
+                                              r"where Docker keeps its images, and 2\.1 GB is", detail), detail
+    assert "Nothing moved" in detail
     # no pull, and no build either (it would need more); not the day's try
     assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
     assert "update_failed" not in state and "update_unpulled_at" not in state
@@ -1200,23 +1203,53 @@ def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, 
     """One disk holds Docker's images and the database: each fits alone,
     not both. Left there, the image would refuse every later request at the
     first question — before the agent could say what took the room."""
-    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(20 << 30, 2 << 30))
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(20 << 30, 20 << 30, 2 << 30))
     state = {}
     with pytest.raises(ha.Refusal) as refused:
         ha.verb_update(state, 1000.0, checkout)
     assert (refused.value.outcome, refused.value.release) == ("refused", "v0.3.0")
     assert "no room for its copy" in refused.value.detail and "the image was removed again" in refused.value.detail
-    assert up.calls == ["room", "status", f"pull {REGISTRY}", "room", f"rm {NAMED}"]
-    # no name was given to it, nothing is remembered, nothing stopped; not the day's try
-    assert state == {"check_at": 1000.0, "pulled": []} and NAMED not in up.here
+    assert up.calls == ["room", "status", "room", f"pull {REGISTRY}", "room", f"rm {NAMED}"]
+    # no name was given to it, nothing is remembered, nothing stopped; not the day's try — and not a
+    # download at every asking either
+    assert state == {"check_at": 1000.0, "pulled": [], "update_unpulled_at": 1000.0} and NAMED not in up.here
+    up.calls.clear()
+    assert ha.verb_update(state, 1001.0, checkout)[0] == "floor" and up.calls == []
     # the room made: the same request goes through
     up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
-    assert ha.verb_update(state, 1001.0, checkout)[0] == "updated"
-    # an image that was here before this run is nobody's to remove
+    assert ha.verb_update(state, 1000.0 + ha.HELD_FLOOR, checkout)[0] == "updated"
+    # the image a kept release runs on is never the one removed
     up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], free=(20 << 30, 2 << 30))
+    running = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": NAMED}}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(running, 1000.0, checkout)
+    assert f"rm {NAMED}" not in up.calls and NAMED in up.here
+
+
+def test_an_image_an_unfinished_update_left_is_removed_when_it_takes_the_copys_room(checkout, monkeypatch):
+    """An update killed between its pull and its move leaves the image with
+    nothing to undo. On a disk the database shares it would refuse every
+    later request at the first question."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], here=[left],
+                 free=(2 << 30, 20 << 30))
+    state = {"pulled": [left]}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert up.calls[:3] == ["room", f"rm {left}", "room"] and left not in up.here
+    # with nothing of its own to remove, the refusal stands
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(2 << 30,))
     with pytest.raises(ha.Refusal, match="no room for its copy"):
         ha.verb_update({}, 1000.0, checkout)
-    assert f"rm {NAMED}" not in up.calls and NAMED in up.here
+    assert up.calls == ["room"]
+    # an image that could not be removed stays remembered
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    answer = up.run
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"in use")
+                        if args[:3] == ["docker", "image", "rm"] else answer(args, **kw))
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert state["pulled"] == [left]
 
 
 def test_a_removal_that_fails_after_a_kept_update_is_not_the_updates_failure(checkout, monkeypatch):
