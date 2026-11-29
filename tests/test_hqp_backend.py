@@ -805,6 +805,11 @@ def fake(monkeypatch):
     yield f
     f.world.clock.close()               # nothing set for later outlives the fake it talks to
     _fresh_links()
+    # What the test set off ends with its links, before the stand-ins above
+    # are taken away: a thread a moment from its end (a held Status let go)
+    # then ran the node's real database calls — an exception in a thread, a
+    # red of the next test. The fake's close took half a second and hid it.
+    playback_clocks.pulse.wait(lambda: not f.world.reactions.live(f.world.parked), 5.0)
     f.close()
     _fresh_trace()
     # What the meter showed is stamped by this test's clock, which a jump
@@ -7149,8 +7154,10 @@ def test_a_reconverge_after_an_owed_add_that_hqplayer_does_not_answer_is_due_aga
     fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">Busy</PlaylistGet>'
     n = len(fake.commands)
     go.set()
-    assert _wait(lambda: any(c == "PlaylistGet" for c, _ in fake.commands[n:]))
-    _polls(fake, 1)
+    # Asked again at the answer after: every answer has it due once more
+    # (the reconverge's own end asks for the next read — with no interval,
+    # so no read is given here: the reads would never rest)
+    assert _wait(lambda: sum(c == "PlaylistGet" for c, _ in fake.commands[n:]) >= 2)
     del fake.replies["PlaylistGet"]
     assert _wait(lambda: b._mirror == "step"), b._mirror
     assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1

@@ -396,6 +396,10 @@ class World:
     thread of its own waiting (behind a gate, for a stream): the reads wait
     for every thread started in the test to end."""
 
+    # Passes the node may ask of itself in a row before a rest is given up:
+    # a start asks for one, a re-mirror for one or two — a loop asks forever
+    RESTLESS = 50
+
     def __init__(self, clock: JumpClock, reactions: Reactions):
         self.clock, self.reactions = clock, reactions
         self._wakes: list = []      # (backend, its StepEvent), as made
@@ -434,7 +438,7 @@ class World:
             self._rest()
 
     def _rest(self) -> None:
-        while True:
+        for _ in range(self.RESTLESS):
             self.reactions.ended(but=self.parked)
             for wake in self.pollers():
                 wake.rest()
@@ -444,6 +448,8 @@ class World:
             if not self.reactions.live(self.parked) and all(
                     wake.at_rest() and wake.passes == n for wake, n in passes):
                 return
+        raise AssertionError(f"the node does not come to rest: {self.RESTLESS} times over, what a pass set off "
+                             "asked for the next pass — it reads HQPlayer in a loop of its own")
 
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
         assert self.pollers(), "no poller runs: nothing reads HQPlayer"
