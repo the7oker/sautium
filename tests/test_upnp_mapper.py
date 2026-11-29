@@ -451,16 +451,48 @@ def test_the_master_asks_for_the_port_it_declares_and_never_the_next(igd, caplog
     assert igd.table == {(8801, "TCP"): (NEIGHBOUR, 8801, "another node's")}
     said = _errors(caplog)
     assert len(said) == 1 and "8801, the port this node declares" in said[0]
-    assert f"the router maps it to {NEIGHBOUR}:8801" in said[0] and "no other port taken" in said[0]
+    assert f"is held on the router for {NEIGHBOUR}:8801" in said[0] and "no other port taken" in said[0]
+    assert "not reachable at the port it declares" in said[0]
+
+
+def test_what_is_wrong_with_the_declared_port_is_an_error_once_and_again_when_it_changes(igd, caplog):
+    """Review round 1: the mapping is asked again at every renewal (45 min)
+    for as long as it lasts — one error for one thing wrong, not 32 a day."""
+    igd.table[(8801, "TCP")] = (NEIGHBOUR, 8801, "another node's")
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
+    with caplog.at_level(logging.INFO, logger=upnp_service.logger.name):
+        upnp.open_ports()
+        assert upnp.renew_ports() is False and upnp.renew_ports() is False
+        assert len(_errors(caplog)) == 1
+        assert caplog.text.count("is held on the router for") == 3          # said each time, at info after the first
+        igd.table[(8801, "TCP")] = (NEIGHBOUR, 24680, "another port of it")
+        upnp.renew_ports()
+        assert len(_errors(caplog)) == 2                                    # another thing wrong
+        del igd.table[(8801, "TCP")]
+        assert upnp.renew_ports() is True                                   # and it heals by itself
+        igd.table[(8801, "TCP")] = (NEIGHBOUR, 24680, "taken again")
+        assert upnp.renew_ports() is False
+        assert len(_errors(caplog)) == 3                                    # found again: an error again
 
 
 def test_a_refusal_of_the_declared_port_is_an_error_and_no_other_port(igd, caplog):
+    """With nothing learnt from inside (no answer through the router's own
+    address) the line claims no more than is known: a forward of the
+    router's own may lead here all the same."""
     igd.refuses.add(8801)
-    upnp = UPnPService(ports=[8801], declared=lambda: 8801, leads_here=lambda ip, port: None)
+    verdict = [None]
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801, leads_here=lambda ip, port: verdict[0])
     with caplog.at_level(logging.INFO, logger=upnp_service.logger.name):
         upnp.open_ports()
-    assert upnp.get_external_port(8801) is None and igd.asked == [8801]
-    assert len(_errors(caplog)) == 1 and "the router refused the mapping" in _errors(caplog)[0]
+        assert upnp.get_external_port(8801) is None and igd.asked == [8801]
+        said = _errors(caplog)
+        assert len(said) == 1 and "the router refused a mapping of 8801" in said[0]
+        assert "learnt nothing" in said[0] and "only where a forward of the router's own leads here" in said[0]
+        assert "not reachable" not in said[0]
+        verdict[0] = False                                                  # and where another node answers there
+        upnp.renew_ports()
+    assert len(_errors(caplog)) == 2 and "another node answers there" in _errors(caplog)[1]
+    assert 8802 not in igd.asked
 
 
 def test_the_declared_port_another_node_answers_on_is_given_back_and_said(igd, tmp_path, caplog):
@@ -524,6 +556,36 @@ def test_a_declared_mapping_lost_at_a_renewal_or_a_recheck_is_never_another_port
     assert len(_errors(caplog)) == 1 and NEIGHBOUR in _errors(caplog)[0]
 
 
+def test_a_mapping_the_identitys_event_made_is_not_told_again_by_the_next_renewal(igd, monkeypatch):
+    """Review round 1: the event's own caller tells the DHT and asks the
+    verdict; the renewal loop tells only what a renewal changed."""
+    monkeypatch.setattr(upnp_service, "LEASE_DURATION", 0.4)
+    held = []
+    upnp = UPnPService(ports=[8801], identity=lambda: held[0] if held else None)
+    upnp.open_ports()
+
+    async def scene():
+        told, renewals, twice = [], [], asyncio.Event()
+        loop, renew = asyncio.get_running_loop(), upnp.renew_ports
+
+        def counted():
+            renewals.append(1)
+            if len(renewals) == 2:
+                loop.call_soon_threadsafe(twice.set)
+            return renew()
+        monkeypatch.setattr(upnp, "renew_ports", counted)
+        task = asyncio.create_task(upnp.keep_mapped(8801, told.append))
+        try:
+            await asyncio.sleep(0)                      # the loop is waiting out its first interval
+            held.append("ab" * 32)
+            assert upnp.recheck() is True               # the account is made
+            await asyncio.wait_for(twice.wait(), 10)    # one whole renewal has passed
+        finally:
+            task.cancel()
+        return told
+    assert asyncio.run(scene()) == [] and upnp.get_external_port(8801) == 8801
+
+
 def test_a_docker_node_maps_by_its_key_and_the_master_by_the_port_its_mailbox_signs(igd, monkeypatch):
     """The wiring (backend/main._start_host_network): the mapper asks for the
     node's key and maps at the identity's event; the master's declared port
@@ -541,12 +603,17 @@ def test_a_docker_node_maps_by_its_key_and_the_master_by_the_port_its_mailbox_si
     monkeypatch.setattr(master_node, "_role", False)
     for name in ("_upnp", "_lan_discovery", "_peer_tls", "_dht_service"):
         monkeypatch.setattr(main, name, None)
+    listening = asyncio.Event()
+    monkeypatch.setattr(main, "_peer_ready", listening)
     heard = []
     monkeypatch.setattr(main, "_peer_port_mapped", heard.append)
 
     main._start_host_network()
     assert main._upnp.open_ports() is None and igd.asked == []              # no account yet: the router not asked
     key.append(_key()[1])
+    asyncio.run(main._peer_surface_follows_identity())                      # the account, before the surface listens:
+    assert heard == [] and igd.asked == []                                  # the start's own task maps once it does
+    listening.set()
     asyncio.run(main._peer_surface_follows_identity())                      # the account is made
     assert heard == [port] and igd.table[(port, "TCP")][:2] == (LAN, port)
 

@@ -393,7 +393,9 @@ async def _peer_surface_follows_identity() -> None:
         # load and its key's
         load_bound(_peer_tls, _tls_dir(), tls_binding(settings))
         logger.info("The peer surface answers under this node's identity from the next handshake on")
-    if _upnp is not None and await asyncio.to_thread(_upnp.recheck):
+    # A surface not yet listening is mapped by the start's own task once it
+    # is (_map_peer_port waits for it, and reads the identity then)
+    if _upnp is not None and _peer_ready.is_set() and await asyncio.to_thread(_upnp.recheck):
         _peer_port_mapped(_upnp.get_external_port(_listen_port()))
 
 
