@@ -31,7 +31,7 @@ import customtkinter as ctk
 from cryptography.hazmat.primitives import serialization
 
 from desktop import node_backup as nb
-from desktop.config_manager import get_config_dir, load_config
+from desktop.config_manager import get_config_dir, get_data_dir, load_config
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,11 @@ def describe(manifest: dict) -> str:
 def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace: bool = False,
                           progress: Optional[ProgressFn] = None) -> dict:
     """Replace the launcher's database with the backup's — a backup of this
-    node's identity, opened with the seeds it holds — and fill in what the
-    identity folder lacks of it (node_backup.write_identity). Services must
-    be stopped by the caller."""
+    node's identity, opened with the seeds it holds — fitted to this machine
+    (node_backup.fit_to_machine: `result["fit"]["notes"]` say what the
+    restore did not bring and what stayed this machine's), and fill in what
+    the identity folder lacks of it (node_backup.write_identity). Services
+    must be stopped by the caller."""
     progress = progress or (lambda _m: None)
     target = launcher_target(config)
     total = path.stat().st_size
@@ -115,11 +117,14 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
         manifest = reader.read_manifest()
         result = nb.restore_database(reader, target, manifest=manifest, replace=replace,
                                      progress=show, file_size=total,
-                                     identity_sink=identity_files.__setitem__)
+                                     identity_sink=identity_files.__setitem__,
+                                     machine=nb.machine_facts(get_data_dir()))
     progress("Completing the identity folder…")
     result["identity"] = nb.write_identity(identity_dir(), identity_files,
                                            backup_key=reader.node["pubkey"],
                                            live_key=nb.seed_pubkey(seeds[0]))
+    for line in result["fit"]["notes"]:
+        logger.info("restore: %s", line)
     return result
 
 
