@@ -227,6 +227,9 @@ class Attempt:
     # serial moved is then the tail of that entry and the build of the next
     # (_stopped_after_take)
     from_playing: bool = False
+    # When its own Stop before its start went (its bytes): a status asked
+    # before it says nothing of what the start goes to (_before_command)
+    stop_sent: Optional[float] = None
     # What its start is for, where the node knows it (aim): the queue item
     # and the second it starts at — its start's own, or the entry HQPlayer's
     # own advance moves on to, from 0
@@ -256,6 +259,7 @@ class Attempt:
                 # Its own Stop before its start (a new queue's, a play
                 # press's): the start goes to a stopped HQPlayer
                 self.from_playing = False
+                self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
                 self.take = o.sent or o.ts
@@ -303,15 +307,34 @@ class Attempt:
         with _lock:
             if meter is not None:
                 self.meter, self.meter_at = _since(meter, self.started), read_at
-            if self.t0 is None or read_at < self.t0:
-                if status.track_serial is not None:
-                    self.serial_before = status.track_serial
-                self.from_playing = state == "playing"
+            if self._before_command(status, state, read_at):
                 return
             self.ticks.append(tick_of(status, state, read_at))
             follower = self.follower
         if follower is not None:
             follower.wake()
+
+    def asked_before(self, status, state: str, read_at: float) -> None:
+        """A status a poller's tick asked for at `read_at`, the tick having
+        begun before this attempt was watched (a tick ticks the attempt it
+        took at its top): what HQPlayer held before the command where it was
+        asked before t0, else nothing — never a tick of it."""
+        with _lock:
+            self._before_command(status, state, read_at)
+
+    def _before_command(self, status, state: str, read_at: float) -> bool:
+        """Was the status asked for at `read_at` asked before t0? Kept then
+        as what HQPlayer held before the command (serial_before,
+        from_playing). The link carries one request at a time from its bytes
+        to its answer (HqpLink._take): bytes that went before the command's
+        outcome went before the command's own. Called under _lock."""
+        if self.t0 is not None and read_at >= self.t0:
+            return False
+        if status.track_serial is not None:
+            self.serial_before = status.track_serial
+        if self.stop_sent is None or read_at > self.stop_sent:
+            self.from_playing = state == "playing"
+        return True
 
     def stopped_at_start(self) -> bool:
         """The first tick since the transport command that says HQPlayer
