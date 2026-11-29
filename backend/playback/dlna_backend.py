@@ -59,6 +59,11 @@ except ImportError:
     logger.warning("async-upnp-client not installed — DLNA output disabled")
 
 _CMD_TIMEOUT = 10.0
+# Seconds between two reads of the renderer's position while it plays
+# (_poll_position): RelTime is not evented. Three reads missed in a row lose
+# the renderer, so the interval is also a third of how soon a renderer that
+# left the network is said lost.
+POLL_S = 1.0
 # The liveness probe's TCP-connect window. A phone or DAP in Wi-Fi power-save
 # answers the first packet after minutes of idle only once its radio wakes —
 # seen live on KANN: 2 s ran out with the device on and healthy, "offline"
@@ -1803,14 +1808,14 @@ class DlnaBackend(PlayerBackend):
             self._poll_task.cancel()
 
     async def _poll_position(self) -> None:
-        """1 Hz GetPositionInfo while playing — RelTime is not evented
+        """GetPositionInfo every POLL_S while playing — RelTime is not evented
         (documented boundary exception, §2.6). Also our track-end detector:
         some renderers under-report the final GENA STOPPED."""
         self._misses = 0
         logger.info("position poll started (slot %d)", self._index)
         try:
             while True:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(POLL_S)
                 if self._dmr is None or self._closed:
                     return
                 if self._loading:
@@ -2399,6 +2404,11 @@ class DlnaBackend(PlayerBackend):
                 # Said before the disarm's round trip: a Stop or a Pause made
                 # meanwhile says its own state last
                 self._emit_now("loading")
+                # A wait, no load, from here: what is said during the disarm
+                # is what is said after it. Under a load's flag, a queue put
+                # together in that round trip (queue_changed's drop) said
+                # "loading" with the wait gone, and nothing said it again
+                self._loading = False
                 try:
                     # What plays now plays out; the next it had armed is no
                     # longer what follows it

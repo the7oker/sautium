@@ -179,7 +179,10 @@ class Attempt:
     uris: Optional[list] = None          # what this intent handed, in playlist order
     items: Optional[list] = None         # their queue items (a replace: the queue still holds the old ones)
     id: int = field(default_factory=_new_id)
-    started: float = field(default_factory=time.time)
+    # Through the module's `time` at each attempt, as every other stamp here
+    # is read: bound once (default_factory=time.time), it kept the clock of
+    # the class's definition beside whatever stands in for the module's
+    started: float = field(default_factory=lambda: time.time())
     t0: Optional[float] = None           # its first transport command
     # When its entry was taken: its first transport command went onto the
     # connection, or HQPlayer's own advance was seen (started)
@@ -357,6 +360,19 @@ class Attempt:
             if self.end is None:
                 self.end = why
 
+    def supersede(self) -> None:
+        """Taken over, as this pass's read found: it ends superseded — also
+        where its window ran out by that same read (`due` is asked first in
+        a pass, and its end stands for good). What HQPlayer holds at that
+        read is the other controller's, never what this start is judged on:
+        with the window left standing, a takeover read one poll's back-off
+        late was judged "HQPlayer could not play it" on the other
+        controller's entry. An end of another kind — a refusal, the owner's
+        — stands."""
+        with _lock:
+            if self.end in (None, "window"):
+                self.end = "superseded"
+
     def due(self, now: float) -> Optional[str]:
         """Why it closes now, or None while it is still watching: the
         window — an advance's deadline — and past it a start HQPlayer is
@@ -454,7 +470,7 @@ class Attempt:
         with _lock:
             return started(self.ticks, self._serial(), self.meter, self.take, self.seeks)
 
-    def under_way(self, of: Optional[tuple] = None) -> bool:
+    def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False) -> bool:
         """Its start is under way: nothing ended it, HQPlayer has not started
         it (started), and HQPlayer, as its latest tick read it, does not
         pause — a Pause made in HQPlayer's own window holds no start — nor
@@ -462,9 +478,12 @@ class Attempt:
         to take the start is its build (_yet_to_take), one between the entry
         it played and the next its tail and build. `of`: (a queue item, a
         second), and the start is that very one (target) — the item by
-        identity, a track queued twice being two."""
+        identity, a track queued twice being two. `past_window`: its window
+        run out is no end here — asked by the pass whose read ran it out,
+        of what that read found (a takeover: supersede)."""
         with _lock:
-            if (self.end is not None or (self.ticks and self.ticks[-1]["state"] == "paused")
+            ended = self.end is not None and not (past_window and self.end == "window")
+            if (ended or (self.ticks and self.ticks[-1]["state"] == "paused")
                     or self._stopped_after_take()):
                 return False
             if of is not None and (self.target is None or self.target[0] is not of[0]

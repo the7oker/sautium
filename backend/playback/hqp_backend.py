@@ -3037,6 +3037,18 @@ class HqpBackend(PlayerBackend):
                             left_lists = {"modes": hqp.get_modes(), "rates": hqp.get_rates(),
                                           "filters": hqp.get_filters(),
                                           "shapers": hqp.get_shapers()}
+                            # Each list is a question of its own, answered
+                            # for the mode HQPlayer is in then: a SetMode
+                            # between the State above and one of them — the
+                            # owner's DSP change, another controller's — had
+                            # SDM's lists kept as PCM's, and the notice named
+                            # a PCM run's rate and modulator from them for
+                            # good. Kept only where HQPlayer is still in the
+                            # mode read before them; else asked again at a
+                            # later answer
+                            after = hqp.get_state()
+                            if after is None or after["mode"] != left_state["mode"]:
+                                left_lists = None
                     if att is None and status is not None:
                         att = self._advance(status, read_at, listed)
                     if att is not None and status is not None:
@@ -3197,8 +3209,9 @@ class HqpBackend(PlayerBackend):
                                 # — a start of the node's, or HQPlayer's own
                                 # advance onto an entry of ours: judged on
                                 # what HQPlayer did with it before, never on
-                                # the other controller's playlist
-                                att.request_end("superseded")
+                                # the other controller's playlist, whose read
+                                # this is — its window run out by it or not
+                                att.supersede()
                                 reads = None
                         self._taken_over(playing)
                         if moving and not runs_on:
@@ -3933,7 +3946,7 @@ class HqpBackend(PlayerBackend):
                     or any(self.gave(u, layout) for u in named)):
                 return False
         item = att.target[0] if att.target is not None else None
-        if (item is not None and att.under_way() and self._queue.index_of(item) is not None
+        if (item is not None and att.under_way(past_window=True) and self._queue.index_of(item) is not None
                 and self._takeover_spot(item, 0, status, not busy, unless_set=True)):
             logger.info("another controller took HQPlayer while it moved on to slot %d — Play starts it there",
                         self._queue.index_of(item))

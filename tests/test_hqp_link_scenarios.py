@@ -79,7 +79,7 @@ from fastapi import HTTPException
 
 # The harness and its fixtures — importing it puts backend/ on the path
 from test_hqp_backend import (FakeHqp, _held_by, _item, _picker,  # noqa: F401
-                              _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
+                              _poked, _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
                               fake_b, listens)
 
 from hqplayer_client import PlaybackState  # noqa: E402
@@ -1739,7 +1739,7 @@ def test_a_tails_drift_is_not_explained_by_the_entry_before_it(fake, fake_b, lis
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
     with _a_world(fake, fake_b, monkeypatch) as world:
         _a_tail_that_does_not_hold(world, fake)
-        assert _wait(lambda: (world.mgr.active.poke(), world.mgr.active._mirror)[1] == "drift")
+        assert _poked(lambda: world.mgr.active, lambda: world.mgr.active._mirror == "drift")
         world.at_rest()
         assert [v for v in world.violations if "taken for an edit made elsewhere" in v], (
             world.violations)

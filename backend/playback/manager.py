@@ -1224,7 +1224,9 @@ class PlaybackManager:
         tracker.track_play_event(new_data["state"], s.position, s.length, item,
                                  external=(s.extra.get("source") == "external"
                                            or bool(s.extra.get("unslotted"))),
-                                 holds=bool(s.extra.get("resume")),
+                                 # ...or starts it: the play press that took the
+                                 # spot, HQPlayer read before it took the start
+                                 holds=bool(s.extra.get("resume") or s.extra.get("starting")),
                                  corrected=bool(s.extra.get("corrected")),
                                  taken=bool(s.extra.get("taken")))
         if new_data["state"] == "stopped":

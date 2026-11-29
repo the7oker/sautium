@@ -27,6 +27,8 @@ if str(BACKEND) not in sys.path:
 
 import pytest  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import playback_clocks  # noqa: E402
 from config import settings  # noqa: E402
 from hqplayer_client import (VOLUME_FIXED, HQPlayerClient, PlaybackState,  # noqa: E402
                              RepeatMode, TrackStatus)
@@ -70,7 +72,7 @@ def _mint_all(proxy, pairs):
     return [proxy.mint(q, chain) for q, chain in pairs]
 
 
-class _ReusableServer(socketserver.ThreadingTCPServer):
+class _ReusableServer(playback_clocks.StopsAtOnce, socketserver.ThreadingTCPServer):
     # come_back() rebinds the port the box listened on before it went down.
     allow_reuse_address = True
     daemon_threads = True
@@ -187,6 +189,9 @@ class FakeHqp:
         # Seconds a command of a name takes HQPlayer's one control thread to
         # carry out, everything after it waiting its turn
         self.service: dict[str, float] = {}
+        # A command of a name its control thread is held in until the test
+        # lets it go (hold): busy exactly as long as the test needs it busy
+        self._gates: dict[str, threading.Event] = {}
         # Parts of URIs whose PlaylistAdd it refuses — files it cannot open
         self.refuse: set = set()
         # Parts of URIs of entries it takes a Play for and stops on at once,
@@ -295,6 +300,9 @@ class FakeHqp:
                             if fake._epoch != epoch:
                                 return      # dropped by a restart: never carried out
                             time.sleep(fake.service.get(m.group(1), 0.0))
+                            gate = fake._gates.get(m.group(1))
+                            if gate is not None:
+                                gate.wait(60)
                             reply = fake._dispatch(m.group(1), attrs)
                             if built is not None and built[2]:
                                 with fake._lock:
@@ -340,6 +348,18 @@ class FakeHqp:
         self.port = 0
         self._serve()
 
+    def hold(self, command: str):
+        """The next `command` — and every one after it, on any connection —
+        is carried out only once the release returned here is called (again
+        is harmless): HQPlayer's one control thread busy with it meanwhile."""
+        gate = self._gates[command] = threading.Event()
+
+        def release() -> None:
+            if self._gates.get(command) is gate:
+                del self._gates[command]
+            gate.set()
+        return release
+
     def silence(self, seconds: float) -> None:
         self._silent_until = time.monotonic() + seconds
         if self._swap is not None:      # its engine swaps once the build is done
@@ -352,6 +372,7 @@ class FakeHqp:
         self.wire.append((time.time(), conn, what, command))
         if self.on_wire is not None:
             self.on_wire(self, conn, what, command)
+        playback_clocks.pulse.beat()
 
     def max_outstanding(self) -> int:
         """The most requests outstanding at once, over every connection — one
@@ -391,7 +412,7 @@ class FakeHqp:
     def _serve(self) -> None:
         self._srv = self._server(("127.0.0.1", self.port), self._handler)
         self.port = self._srv.server_address[1]
-        threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+        threading.Thread(target=self._srv.serve_forever, daemon=True, name="fake-hqp").start()
 
     def _uri_out(self, uri: str) -> str:
         if self.escape_brackets:
@@ -728,6 +749,7 @@ def any_address(monkeypatch):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeHqp()
+    f.world = playback_clocks.wire(monkeypatch)
     monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
     monkeypatch.setattr(settings, "hqplayer_port", f.port)
     monkeypatch.setattr(settings, "music_library_path", "/music")
@@ -752,6 +774,11 @@ def fake(monkeypatch):
     monkeypatch.setattr(hqp_library, "note_info", lambda *a, **k: None)
     monkeypatch.setattr(hqp_benchmark, "recover", lambda endpoint_id, link, **kw: None)
     monkeypatch.setattr(hqp_benchmark, "left_pending", lambda endpoint_id: False)
+    # ...and so are a run left unchecked and a kept point's question, asked
+    # at every tick, and a run the person's own change leaves (release)
+    monkeypatch.setattr(hqp_benchmark, "unchecked_run", lambda endpoint_id: None)
+    monkeypatch.setattr(hqp_benchmark, "point_pending", lambda endpoint_id: False)
+    monkeypatch.setattr(hqp_benchmark, "left_by_person", lambda *a, **k: None)
     # ...and so is a comparison's (playback.hqp_ab; tests/test_hqp_ab drives both).
     from playback import hqp_ab
     monkeypatch.setattr(hqp_ab, "recover", lambda endpoint_id, link, **kw: None)
@@ -776,9 +803,20 @@ def fake(monkeypatch):
     # starts and leaves them empty, whatever order the tests run in.
     _fresh_trace()
     yield f
+    f.world.clock.close()               # nothing set for later outlives the fake it talks to
     _fresh_links()
+    # What the test set off ends with its links, before the stand-ins above
+    # are taken away: a thread a moment from its end (a held Status let go)
+    # then ran the node's real database calls — an exception in a thread, a
+    # red of the next test. The fake's close took half a second and hid it.
+    playback_clocks.pulse.wait(lambda: not f.world.reactions.live(f.world.parked), 5.0)
     f.close()
     _fresh_trace()
+    # What the meter showed is stamped by this test's clock, which a jump
+    # put ahead of the real one: a start window of a later test would read it
+    with hqp_meter.meter._cond:
+        hqp_meter.meter._sessions.clear()
+        hqp_meter.meter._runs.clear()
 
 
 def _fresh_trace() -> None:
@@ -874,12 +912,59 @@ def _stacks(threads) -> str:
 
 
 def _wait(pred, timeout=10.0):
+    """`pred` holds — read at each thing a fake or the node says
+    (playback_clocks.pulse), not on a timer."""
+    return playback_clocks.pulse.wait(pred, timeout)
+
+
+def _poked(backend, pred, timeout=10.0) -> bool:
+    """`pred` holds — after as many reads of the poller as it takes, each
+    asked for now (`backend`: the HqpBackend, or what gives the one active
+    now) and `pred` read once it ended; between two, `pred` is read at what
+    else happens, a tenth of a second at most. A pass the test itself holds
+    open is not waited out: `pred` may come true inside it. A wait that
+    poked the poller from inside its own condition had every beat of the
+    pass it set off poke the next: pass after pass with nothing between."""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if pred():
-            return True
-        time.sleep(0.1)
-    return False
+    now = backend if callable(backend) else (lambda: backend)
+    while not pred():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        asked = now()
+        if asked._wake.at_rest():
+            asked._wake.set()
+        # ...or the output changed hands meanwhile: the next read is another poller's
+        playback_clocks.pulse.wait(lambda: pred() or asked._wake.at_rest() or now() is not asked, left)
+        if not pred():
+            playback_clocks.pulse.wait(pred, playback_clocks.Pulse.UNTOLD_S)
+    return True
+
+
+def _mid_start(fake) -> bool:
+    """A start's commands are still coming: its SelectTrack went — and
+    started a stopped HQPlayer — and its Play has not (a Seek goes between
+    them). A test that waits for "playing" and then changes the fake waits
+    this out too: what it set would be started over by the Play."""
+    sent = [c for c, _ in fake.commands if c in ("SelectTrack", "Seek", "Play", "Stop", "Pause", "Next",
+                                                 "Previous", "PlaylistClear")]
+    return sent[-1:] == ["SelectTrack"] or sent[-2:] == ["SelectTrack", "Seek"]
+
+
+def _read_on(fake, pred, limit=10) -> bool:
+    """`pred` holds — after as many status reads as it takes, `limit` at
+    most, each given now: a second on the clock, one whole pass of the
+    poller, what the pass set off ended (playback_clocks.World.reads). For
+    what only the reads bring — "N reads later", the fake's position (it
+    moves a second at each read), a window run out — where waiting for the
+    poller's own next read cost a second each."""
+    world = fake.world
+    with world.stepping():
+        for _ in range(int(limit)):
+            if pred():
+                return True
+            world.reads(1)
+    return bool(pred())
 
 
 def test_attach_mirrors_the_queue_in_path_mode(fake, monkeypatch):
@@ -1144,13 +1229,13 @@ def test_a_file_played_from_hqplayers_own_window_is_never_a_listen(fake, listens
     b = _attach(mgr)
     try:
         # past the first tick, which is a canary's: the edit lands between two
-        assert _wait(lambda: _statuses_after(fake, 0, 2))
+        assert _read_on(fake, lambda: _statuses_after(fake, 0, 2))
         with fake._lock:          # the owner replaces HQPlayer's playlist and plays it
             fake.playlist = list(theirs)
             fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 0.0
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=3.0)
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n))
+        assert _read_on(fake, lambda: _statuses_after(fake, n))
         assert mgr._latest_status["track_index"] == 0
         assert lastfm == [] and writes == [] and tracker._play_session is None
     finally:
@@ -1186,7 +1271,7 @@ def test_a_listen_started_on_hqplayers_opening_tick_knows_the_tracks_length(fake
     mgr.queue.replace([_item("E:/Music/A/01.flac", 1)])
     b = _attach(mgr)
     try:
-        assert _wait(lambda: _statuses_after(fake, 0, 2))
+        assert _read_on(fake, lambda: _statuses_after(fake, 0, 2))
         with fake._lock:          # Play from stopped: the first tick names the entry, track 0, length 0
             fake.state, fake.track, fake.position, fake.opening = int(PlaybackState.PLAYING), 1, 0.0, 1
         assert _wait(lambda: tracker._play_session is not None
@@ -1367,7 +1452,7 @@ def test_the_published_near_full_scale_table_reaches_the_status_for_the_meters_a
 
     def said_after_a_while():
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n))
+        assert _read_on(fake, lambda: _statuses_after(fake, n))
         return mgr._latest_status.get("sdm_room")
 
     try:
@@ -1563,7 +1648,7 @@ def test_a_return_after_a_long_outage_also_loses_the_mirror(fake, monkeypatch):
         assert _wait(lambda: b._failures >= 1 and _link().client.socket is None,
                      timeout=15.0), "the outage never dropped the connection"
         fake.come_back()
-        assert _wait(lambda: (b.poke(), b.mirror_losses >= 1)[1], timeout=15.0), \
+        assert _poked(lambda: b, lambda: b.mirror_losses >= 1, timeout=15.0), \
             "the return never lost the mirror"
         assert _wait(lambda: fake.playlist == ["file:///E:/Music/A/01.flac",
                                                "file:///E:/Music/A/02.flac"], timeout=10.0)
@@ -1591,7 +1676,7 @@ def test_a_return_holding_only_entries_of_ours_is_a_restart(fake, monkeypatch):
         assert _wait(lambda: b._failures >= 1 and _link().client.socket is None, timeout=15.0)
         fake.playlist = ["file:///E:/Music/A/02.flac"]
         fake.come_back()
-        assert _wait(lambda: (b.poke(), b.mirror_losses >= 1)[1], timeout=15.0), \
+        assert _poked(lambda: b, lambda: b.mirror_losses >= 1, timeout=15.0), \
             "the return never lost the mirror"
         assert _wait(lambda: fake.playlist == ["file:///E:/Music/A/01.flac",
                                                "file:///E:/Music/A/02.flac"], timeout=10.0)
@@ -1829,10 +1914,10 @@ def test_a_run_cut_short_is_put_back_only_once_hqplayer_answers(fake, monkeypatc
         assert calls == [7]                       # at the attach: GetInfo answered
         fake.mute = True                          # a trial-stopped Embedded: it takes every
         fake.restart()                            # connection and drops it unanswered
-        assert _wait(lambda: (b.poke(), b._failures >= 2)[1], 15)
+        assert _poked(lambda: b, lambda: b._failures >= 2, 15)
         assert calls == [7]                       # reconnected, never answered: not yet
         fake.mute = False
-        assert _wait(lambda: (b.poke(), len(calls) == 2)[1], 15)
+        assert _poked(lambda: b, lambda: len(calls) == 2, 15)
     finally:
         b.shutdown()
 
@@ -1847,7 +1932,7 @@ def test_a_run_cut_short_is_put_back_at_the_first_answer_when_getinfo_missed_the
     b = _attach(PlaybackManager())
     try:
         assert calls == []
-        assert _wait(lambda: (b.poke(), calls == [7])[1], 15)   # the first status that answered
+        assert _poked(lambda: b, lambda: (calls == [7]), 15)   # the first status that answered
         b.poke()
         time.sleep(0.5)
         assert calls == [7]                                      # once, not on every tick
@@ -2364,13 +2449,18 @@ def _advancing(traced, fake, monkeypatch, tmp_path, *, build=30.0, delay="100000
     return traced._attempt
 
 
+def _status_reads(fake) -> int:
+    with fake._lock:
+        return sum(1 for c, _ in fake.commands if c == "Status")
+
+
 def _polls(fake, n):
-    """Wait out `n` more status reads of the poller."""
-    def count():
-        with fake._lock:
-            return sum(1 for c, _ in fake.commands if c == "Status")
-    start = count()
-    assert _wait(lambda: count() >= start + n, 3.0 * n)
+    """`n` more status reads of the poller — the ones the node makes by
+    itself meanwhile (the meter's sound wakes it) among them — each of the
+    rest given now and whole: the node has made of each what it makes of it
+    (playback_clocks.World.reads)."""
+    start = _status_reads(fake)
+    assert _read_on(fake, lambda: _status_reads(fake) >= start + n, limit=n)
 
 
 def test_hqplayers_own_advance_onto_a_refused_rate_is_judged_at_its_log_line(traced, fake, monkeypatch,
@@ -2501,7 +2591,7 @@ def test_an_advance_closed_on_a_filter_hqplayer_built_and_refused_leaves_the_spo
             fake._advancing = None
             fake.state, fake.track, fake.position, fake._starting = state, track, 0.0, starting
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n, 2), 10.0)
+        assert _read_on(fake, lambda: _statuses_after(fake, n, 2), 10)
     with open(tmp_path / "HQPlayer9Desktop.log", "a", encoding="utf-8") as f:
         f.write("I 2001/05/06 10:00:09 Rate: 48000, block size: 8192, frame size: 32768\n"
                 "! 2001/05/06 10:00:09 clHQPlayerEngine::Execute(): lInRate > lOutRate\n")
@@ -2510,7 +2600,7 @@ def test_an_advance_closed_on_a_filter_hqplayer_built_and_refused_leaves_the_spo
     assert att.facts["ticks"][-1]["state"] == ("stopped" if close_meets == "the stop" else "playing")
     if close_meets == "another entry's start":
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n, 1), 10.0)     # the close's pass, the rest's, is over
+        assert _read_on(fake, lambda: _statuses_after(fake, n, 1), 10.0)     # the close's pass, the rest's, is over
         assert traced._spot is None
         return
     with fake._lock:
@@ -2547,7 +2637,7 @@ def test_an_advance_closed_on_its_refusal_while_hqplayer_opens_another_entry_lea
             fake._advancing = None
             fake.state, fake.track, fake.position, fake._starting, fake.opening = state, track, 0.0, starting, opening
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n, 2), 10.0)
+        assert _read_on(fake, lambda: _statuses_after(fake, n, 2), 10)
     assert traced._last_tick.state == "stopped"         # the opening answers give no verdict
     with open(tmp_path / "HQPlayer9Desktop.log", "a", encoding="utf-8") as f:
         f.write("I 2001/05/06 10:00:09 Rate: 48000, block size: 8192, frame size: 32768\n"
@@ -2557,7 +2647,7 @@ def test_an_advance_closed_on_its_refusal_while_hqplayer_opens_another_entry_lea
     last = att.facts["ticks"][-1]
     assert (last["state"], last["track"], last["length"]) == ("playing", 0, 0)
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 1), 10.0)        # the close's pass, the rest's, is over
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 1), 10.0)        # the close's pass, the rest's, is over
     assert traced._spot is None and traced._rest_due is None        # its URI said: another entry, at once
 
 
@@ -2572,7 +2662,7 @@ def _hqplayer_is(fake, state, track, starting, opening=0, reads=2):
         fake._advancing = None
         fake.state, fake.track, fake.position, fake._starting, fake.opening = state, track, 0.0, starting, opening
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, reads), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, reads), 10)
 
 
 def test_an_advance_closed_on_the_build_answer_of_its_own_entry_in_the_opening_shape_leaves_the_spot(
@@ -2618,7 +2708,7 @@ def test_a_close_on_a_reading_with_no_verdict_and_no_uri_leaves_the_rest_to_the_
         assert _wait(lambda: att.verdict is not None, 10.0)
         assert att.verdict["code"] == "rate_refused" and att.facts["ticks"][-1]["track"] == 2
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n, 1), 10.0)     # the close's pass is over
+        assert _read_on(fake, lambda: _statuses_after(fake, n, 1), 10.0)     # the close's pass is over
         spot = traced._spot and (traced._spot[0].track_id, traced._spot[1])
         assert spot == (None if hqplayer == "plays its entry" else ("track-2", 0))
     finally:
@@ -2643,7 +2733,7 @@ def test_a_close_on_a_state_the_sdk_does_not_name_leaves_the_rest_to_the_next_re
     assert _wait(lambda: att.verdict is not None, 10.0)
     assert (att.verdict["code"], att.end) == ("rate_refused", "refused")
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 1), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 1), 10)
     assert traced._spot is None and traced._rest_due is not None
     _hqplayer_is(fake, int(PlaybackState.PLAYING), 1, 10 ** 6)
     assert traced._spot is None and traced._rest_due is None
@@ -2664,7 +2754,7 @@ def _rest_left_to_a_later_reading(traced, fake, monkeypatch, tmp_path):
     assert _wait(lambda: att.verdict is not None, 10.0)
     assert att.verdict["code"] == "rate_refused" and att.facts["ticks"][-1]["track"] == 2
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 1), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 1), 10)
     assert traced._spot is None and traced._rest_due is not None
     return att, edit
 
@@ -2686,12 +2776,12 @@ def test_a_start_of_the_nodes_while_the_rest_is_due_drops_it(traced, fake, monke
     finally:
         edit.__exit__(None, None, None)
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), 10)
     with fake._lock:
         fake.track_serial += 1
         fake.state, fake.track, fake.position, fake._starting = int(PlaybackState.PLAYING), 1, 0.0, 0
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 4), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 4), 10)
     assert traced._rest_due is None and (traced._spot is None or traced._spot[0].track_id != "track-2")
     fake.takes_seek = True
     assert traced.pause()
@@ -2762,7 +2852,7 @@ def test_a_spot_hqplayer_plays_after_all_is_spent(traced, fake, monkeypatch, tmp
     att = _advancing(traced, fake, monkeypatch, tmp_path, build=0.5, log=False, refused=None, polls=6)
     assert _wait(lambda: att.verdict is not None, 10.0)
     assert att.verdict["code"] in ("not_played", "rate_refused")
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2, 20.0)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2, 20.0)
     assert _wait(lambda: traced._spot is None, 5.0), traced._spot
     fake.takes_seek = True
     with fake._lock:
@@ -2788,11 +2878,11 @@ def test_one_playing_answer_on_the_spots_track_spends_nothing(fake, output, monk
         fake.track, fake.state, fake.position = 2, int(PlaybackState.PLAYING), 0.0
         fake._starting = 50
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), 10)
     with fake._lock:
         fake.state, fake.track, fake._starting = int(PlaybackState.STOPPED), 0, 0
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), 10.0)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), 10)
     assert b._spot is not None and (b._spot[0].track_id, b._spot[1]) == ("track-2", 0)
     assert mgr._latest_status.get("resume") == {"index": 2, "position": 0}
 
@@ -2818,7 +2908,7 @@ class HqpMeterPort:
         self.port = self._srv.getsockname()[1]
         self.accepts = 0
         self._stopping = threading.Event()
-        threading.Thread(target=self._serve, daemon=True).start()
+        threading.Thread(target=self._serve, daemon=True, name="fake-meter-serve").start()
 
     def _serve(self) -> None:
         while not self._stopping.is_set():
@@ -2827,7 +2917,7 @@ class HqpMeterPort:
             except OSError:
                 return
             self.accepts += 1
-            threading.Thread(target=self._stream, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._stream, args=(conn,), daemon=True, name="fake-meter-stream").start()
 
     def _frame(self):
         if self.quiet:
@@ -3251,7 +3341,7 @@ def test_a_stall_long_after_the_start_is_no_listen(fake, listens, monkeypatch):
         with fake._lock:
             fake._starting = 8                          # a stall: HQPlayer says it plays, nothing moves
         n = len([c for c, _ in fake.commands if c == "Status"])
-        assert _wait(lambda: len([c for c, _ in fake.commands if c == "Status"]) >= n + 7, 15.0)
+        assert _read_on(fake, lambda: len([c for c, _ in fake.commands if c == "Status"]) >= n + 7, 15)
         assert b.select(2)                              # the listener skips on
         assert _wait(lambda: any("listening_history" in sql and q.get("tid") == "track-1" for sql, q in writes),
                      10.0)
@@ -4102,7 +4192,7 @@ def test_a_start_hqplayer_takes_and_stops_on_is_under_way_no_more_from_that_stop
     fake.start_polls = 100
     assert traced.select(1)
     t = time.time()
-    assert _wait(lambda: len(_said_since(said, t)) >= 2, 5.0)
+    assert _wait(lambda: len([s for s in _said_since(said, t) if s.state == "playing"]) >= 2, 5.0)
     with fake._lock:
         fake.state = int(PlaybackState.STOPPED)                     # stopped on it at 0 s
     assert _closed(timeout=8.0).end == "refused"
@@ -4210,9 +4300,13 @@ def test_a_start_hqplayer_builds_stopped_is_no_refusal_the_rate_check_could_name
     the start, and its stop is no refusal — the entry plays."""
     _refusing(traced, fake, monkeypatch, tmp_path, refused=None)
     fake.cuda_polls = 3
+    # Its serial known: _refusing returns inside the tick that asked HQPlayer
+    # about itself, which may be the poller's first — its status not yet kept
+    assert _wait(lambda: traced._before is not None, 5.0)
     assert traced.select(1)
     a = _closed(timeout=12.0)
     assert (a.end, a.verdict["code"]) == ("window", "played"), (a.end, a.verdict)
+    assert a.facts["serial_before"] is not None
 
 
 def test_a_start_hqplayer_stopped_once_it_took_it_is_under_way_no_more(traced, fake, metered, said, monkeypatch):
@@ -4375,7 +4469,7 @@ def test_an_append_while_a_play_press_holds_a_start_keeps_it_on_the_status(fake,
         assert mgr._latest_status.get("starting") is True
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
 
 
 def test_a_status_said_again_that_the_manager_fails_on_ends_no_poller(traced, fake, monkeypatch, tmp_path):
@@ -4464,7 +4558,7 @@ def test_a_pause_a_play_press_holds_leaves_no_start_under_way(fake, output, monk
         assert _wait(lambda: "starting" not in mgr._latest_status, 5.0)
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
     assert "starting" not in mgr._latest_status
 
 
@@ -4543,7 +4637,7 @@ def test_a_tap_whose_turn_finds_the_mirror_lost_and_its_track_starting_rebuilds_
     assert _wait(lambda: len(link.lock._waiting) == 2, timeout=3)
     for t in [vol] + taps:
         t.join(10)
-    _settled()
+    _settled(fake)
     assert said == [True, True]
     assert b._mirror == "lost" and _starts_sent(fake, n).count("SelectTrack") == 1
     assert "Stop" not in [c for c, _ in fake.commands[n:]]
@@ -4568,7 +4662,7 @@ def test_a_tap_of_the_track_starting_joins_a_play_press_begun_since(fake, output
         assert b.pressing()["track_id"] == "track-2"
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
 
     def plays_track_2():
         with fake._lock:
@@ -4718,7 +4812,7 @@ def test_a_play_whose_turn_finds_a_play_press_begun_meanwhile_sends_nothing(fake
     assert b.select(2, "track-2")                       # a play press, its start under way
     for t in (vol, play):
         t.join(10)
-    _settled()
+    _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert "Stop" in sent and "Play" not in sent[:sent.index("Stop")], sent
 
@@ -4799,7 +4893,7 @@ def test_a_tap_a_removal_holds_of_the_track_starting_sends_nothing(fake, output)
     assert _wait(lambda: b._inflight is not None, 3.0)
     assert b.select(2, "track-2")
     rm.join(10)
-    _settled()
+    _settled(fake)
     _polls(fake, 1)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2"]
     assert _starts_sent(fake, n) == []
@@ -4845,7 +4939,7 @@ def test_a_tap_a_new_queue_held_names_the_start_it_owes_from_then_on(fake, outpu
     finally:
         go.set()
     replace.join(10)
-    _settled()
+    _settled(fake)
     assert ("SelectTrack", {"index": "1"}) in fake.commands[n:]
 
 
@@ -4875,7 +4969,7 @@ def test_a_tap_of_the_track_a_play_press_owes_before_its_start_goes_is_that_star
         assert b.play()
     finally:
         go.set()
-    _settled()
+    _settled(fake)
     assert b._attempt is att and _starts_sent(fake, n).count("SelectTrack") == 1
 
 
@@ -4902,7 +4996,7 @@ def test_on_a_playlist_that_is_no_mirror_a_tap_behind_a_word_waiting_its_turn_is
     assert b.select(2, "track-2")
     for t in (vol, pause):
         t.join(10)
-    _settled()
+    _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert "Pause" in sent and "SelectTrack" in sent[sent.index("Pause"):], sent
 
@@ -4931,7 +5025,7 @@ def test_on_a_playlist_that_is_no_mirror_a_play_behind_a_word_waiting_its_turn_i
     assert b.play()
     for t in (vol, stop):
         t.join(10)
-    _settled()
+    _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert "Stop" in sent and "SelectTrack" in sent[sent.index("Stop"):], sent
 
@@ -5246,7 +5340,7 @@ def test_on_a_playlist_that_is_no_mirror_a_tap_behind_a_play_waiting_its_turn_re
     assert b.select(2, "track-2")
     for t in (vol, play):
         t.join(10)
-    _settled()
+    _settled(fake)
     assert [c for c, _ in fake.commands[n:] if c not in _QUESTIONS] == ["Volume"]
 
 
@@ -5275,7 +5369,7 @@ def test_a_play_asked_on_the_mirror_and_waiting_its_turn_is_no_word_a_press_wait
     assert b.select(2, "track-2")
     for t in (vol, play):
         t.join(10)
-    _settled()
+    _settled(fake)
     assert [c for c, _ in fake.commands[n:] if c not in _QUESTIONS] == ["Volume"]
 
 
@@ -5304,7 +5398,7 @@ def test_a_play_whose_turn_comes_while_a_removal_holds_words_is_the_start_under_
     assert _wait(lambda: b._inflight is not None and len(link.lock._waiting) == 2, timeout=3)
     for t in (vol, play, rm):
         t.join(10)
-    _settled()
+    _settled(fake)
     _polls(fake, 1)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2"]
     assert _starts_sent(fake, n) == []
@@ -5363,8 +5457,10 @@ def test_a_previous_during_hqplayers_own_advance_ends_that_start(traced, fake, m
     assert traced.previous()
     assert traced._attempt is not att and traced._attempt.intent == "previous"
     _polls(fake, 2)
+    heard = _status_reads(fake)
     metered.quiet = False                               # track 1 sounds
-    _polls(fake, 5)
+    assert _wait(lambda: _status_reads(fake) > heard)   # ...and its sound wakes the poller: that read
+    _polls(fake, 4)
     with fake._lock:
         assert fake.track == 1 and fake.position >= 2.0
     assert not traced._start_under_way()
@@ -6503,8 +6599,8 @@ def output(fake, listens, monkeypatch):
     b = _attach(mgr)
     with fake._lock:
         fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 41.0
-    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
-                 and mgr._latest_status.get("position", 0) >= 42)
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
+                    and mgr._latest_status.get("position", 0) >= 42)
     yield mgr, b
     b.shutdown()
 
@@ -6592,6 +6688,31 @@ def test_a_switch_to_another_hqplayer_carries_the_listen(fake, fake_b, output, l
     assert any(c == "Seek" and float(a["position"]) >= 42 for c, a in fake_b.commands)
     assert _listened(writes)[n_written:] == []
     assert lastfm.count("update_now_playing") == n_now
+
+
+def test_a_start_not_yet_taken_on_the_output_a_switch_went_to_ends_no_listen(fake, output, listens):
+    """What the switch above is made of, one word at a time. The output the
+    switch went to holds the track's spot, stopped; its play press takes the
+    spot and starts there; and a read of HQPlayer that comes before HQPlayer
+    took that start says it stopped with a start under way and no spot. That
+    word ended the listen the switch carried — a row at the spot's second
+    written, the track announced again once it played (the test above, red
+    in about one full run in four) — where the spot's own word before it and
+    a renderer's "loading" did not: the start is the spot, being taken."""
+    mgr, b = output
+    writes, lastfm = listens
+    item = mgr.queue.item_at(1)
+    with fake.world.stepping():                         # no read of the poller's own between these
+        n_written, n_now = len(_listened(writes)), lastfm.count("update_now_playing")
+        tracker.carry_listen(True)
+        for extra in ({"resume": {"index": 1, "position": 42}},     # holding the spot
+                      {"starting": True, "start_slot": 1}):         # the press's start, not yet taken
+            mgr._on_backend_status(b, PlaybackStatus(state="stopped", position=0.0, length=300.0,
+                                                      queue_index=1, volume=-3.0, extra=extra, item=item))
+        mgr._on_backend_status(b, PlaybackStatus(state="playing", position=43.0, length=300.0,
+                                                  queue_index=1, volume=-3.0, item=item))
+        assert _listened(writes)[n_written:] == []
+        assert lastfm.count("update_now_playing") == n_now
 
 
 def _refused_next(mgr, b, fake, monkeypatch) -> None:
@@ -6955,11 +7076,12 @@ def test_a_tap_while_an_add_is_owed_waits_for_its_answer_and_a_new_queue_is_refu
     with pytest.raises(hl.NotAnswering):
         mgr.replace_queue([_item("E:/Music/B/01.flac", 21)], play=True)
     assert b.select(3, "track-3")
+    fake.world.parked.add("hqp-press")                  # the tap, waiting for the answer
     _polls(fake, 2)
     assert not [c for c, _ in fake.commands[n:] if c in ("Stop", "PlaylistClear", "PlaylistAdd",
                                                           "SelectTrack", "Play")], fake.commands[n:]
     go.set()
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 3
                  and b._mirror == "step"), (fake.state, fake.track, b._mirror)
     assert sum("S/slow" in u for u in fake.playlist) == 1
 
@@ -7013,9 +7135,10 @@ def test_a_switch_back_to_a_stopped_hqplayer_while_an_add_is_owed_keeps_its_spot
         assert b2._spot_at() == (2, 30)
         assert b2.play()
         go.set()
-        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2), \
-            (fake.state, fake.track)
-        assert ("Seek", {"position": "30"}) in fake.commands
+        # ...its Seek with it: SelectTrack starts a stopped HQPlayer, the
+        # Seek follows
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2
+                     and ("Seek", {"position": "30"}) in fake.commands), (fake.state, fake.track)
     finally:
         b2.shutdown()
 
@@ -7035,8 +7158,10 @@ def test_a_reconverge_after_an_owed_add_that_hqplayer_does_not_answer_is_due_aga
     fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">Busy</PlaylistGet>'
     n = len(fake.commands)
     go.set()
-    assert _wait(lambda: any(c == "PlaylistGet" for c, _ in fake.commands[n:]))
-    _polls(fake, 1)
+    # Asked again at the answer after: every answer has it due once more
+    # (the reconverge's own end asks for the next read — with no interval,
+    # so no read is given here: the reads would never rest)
+    assert _wait(lambda: sum(c == "PlaylistGet" for c, _ in fake.commands[n:]) >= 2)
     del fake.replies["PlaylistGet"]
     assert _wait(lambda: b._mirror == "step"), b._mirror
     assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1
@@ -7071,7 +7196,10 @@ def test_a_tap_on_a_stream_whose_refetch_fails_goes_and_meets_its_error(fake, mo
         n = len(fake.commands)
         assert b.select(3, "stream-3")
         assert _wait(lambda: ("SelectTrack", "3") in _starts(fake, n)), _starts(fake, n)
-        assert _wait(lambda: mgr._latest_status.get("state") != "loading"), mgr._latest_status
+        # ...and read playing there: until then a tap of the slot is that start
+        # ("loading" is never said on this road: the wait for it passed at once)
+        assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                     and mgr._latest_status.get("track_index") == 3), mgr._latest_status
         m = len(fake.commands)
         assert b.select(3, "stream-3")                      # again: at once, nothing waits
         assert _wait(lambda: ("SelectTrack", "3") in _starts(fake, m))
@@ -7421,7 +7549,7 @@ def test_a_stop_while_a_held_tap_waits_leaves_play_its_track(fake, monkeypatch):
         assert b.stop()
         prov.go.set()
         assert b.play()
-        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4, 15), \
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 4, 15), \
             (fake.state, fake.track)
     finally:
         fake.service.pop("PlaylistAdd", None)
@@ -8010,7 +8138,7 @@ def test_hqplayer_picked_again_before_its_build_ends_plays_on_unstopped(fake, ou
         assert _link().build.silent() is not None         # still watched
         assert _wait(lambda: _link().build.state is None)
         n = len(fake.commands)
-        assert _wait(lambda: _statuses_after(fake, n))
+        assert _read_on(fake, lambda: _statuses_after(fake, n))
         assert "Stop" not in [c for ts, c in fake.arrivals if ts >= began]
         assert fake.state == int(PlaybackState.PLAYING) and len(fake.playlist) == 3
         assert fake.sent_into_silence() == []
@@ -8118,8 +8246,9 @@ def test_a_restart_during_a_build_is_hqplayer_back_with_its_mirror_lost(fake, ou
     fake.build("SetFilter", 60.0)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     fake.restart()                                   # the held answer's connection breaks
-    assert _wait(lambda: b.mirror_losses >= 1, timeout=12.0), "the restart never lost the mirror"
-    assert "came back with a different playlist" in caplog.text
+    # ...and said: the loss is counted first, its line logged after
+    assert _wait(lambda: b.mirror_losses >= 1 and "came back with a different playlist" in caplog.text,
+                 timeout=12.0), "the restart never lost the mirror"
     assert _link().build.state is None
     assert not any(x and x.get("unfinished") for x in buildings)
     assert _wait(lambda: len(fake.playlist) == 3 and b.healthy(), timeout=10)
@@ -8428,7 +8557,7 @@ def test_a_status_that_cannot_be_said_during_a_build_does_not_stop_the_poller(fa
     assert _wait(lambda: failed)
     assert _wait(lambda: _link().build.state is None)
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n)), "the poller died with the failed status"
+    assert _read_on(fake, lambda: _statuses_after(fake, n)), "the poller died with the failed status"
 
 
 # -- the link: invariants 1–9 (listed in test_hqp_link_scenarios.py) ------------------------
@@ -9049,9 +9178,9 @@ def test_a_rotation_that_fails_commits_nothing_and_starts_nothing(fake, play_rou
         play()
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
     assert "Play" not in [c for c, _ in fake.commands]
-    assert _wait(lambda: (b.poke(), fake.playlist == [
+    assert _poked(lambda: b, lambda: (fake.playlist == [
         "file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
-        "file:///E:/Music/A/03.flac"])[1], timeout=10)
+        "file:///E:/Music/A/03.flac"]), timeout=10)
 
 
 @pytest.mark.parametrize("case", ["database", "busy", "clear refused", "taken"])
@@ -10032,7 +10161,8 @@ def test_a_replace_refused_whole_changes_nothing_and_play_gives_the_queue_back(f
     fake.commands.clear()
     assert b.play()
     assert _wait(lambda: fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
-                 and fake.state == int(PlaybackState.PLAYING), timeout=10)
+                 and fake.state == int(PlaybackState.PLAYING)
+                 and any(c == "Seek" for c, _ in fake.commands), timeout=10)     # SelectTrack plays; its Seek follows
     assert [(c, a) for c, a in fake.commands if c in ("SelectTrack", "Seek")][:2] == [
         ("SelectTrack", {"index": "2"}), ("Seek", {"position": "30"})]
 
@@ -10067,7 +10197,7 @@ def test_a_loss_while_the_canary_reads_is_not_undone_by_its_stale_verdict(fake, 
     monkeypatch.setattr(HQPlayerClient, "get_playlist", reading)
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)              # the canary on every tick
     armed.set()
-    assert _wait(lambda: (b.poke(), not armed.is_set())[1], timeout=5)
+    assert _poked(lambda: b, lambda: not armed.is_set(), timeout=5)
     time.sleep(1.5)                                               # its next verdicts
     assert b._mirror == "lost"
 
@@ -10171,7 +10301,7 @@ def test_a_removal_of_the_slot_hqplayer_plays_lets_it_play_out(fake, output, lis
     assert "PlaylistRemove" not in [c for c, _ in fake.commands], fake.commands
     assert b._mirror == "tail" and fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     st = mgr._latest_status
     assert b._mirror == "tail" and st.get("state") == "playing" and not st.get("source"), (b._mirror, st)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-1"
@@ -10179,7 +10309,7 @@ def test_a_removal_of_the_slot_hqplayer_plays_lets_it_play_out(fake, output, lis
     fake.end_now()                          # it played out: HQPlayer's own Next
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-2", timeout=8), mgr._latest_status
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._mirror == "tail" and b._passing is None
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     # its listen, whole: written as HQPlayer moved on
@@ -10195,7 +10325,7 @@ def test_a_removal_of_the_slot_hqplayer_pauses_on_sends_nothing(fake, output, mo
     assert mgr.remove(1, "track-1")
     assert "PlaylistRemove" not in [c for c, _ in fake.commands] and b._mirror == "tail"
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     st = mgr._latest_status
     assert b._mirror == "tail" and st.get("state") == "paused" and not st.get("source"), (b._mirror, st)
 
@@ -10241,13 +10371,13 @@ def test_a_removal_of_the_slot_a_tail_mirror_reads_is_no_external_edit(fake, out
     assert mgr.remove(2, "track-2")
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._mirror == "tail" and not mgr._latest_status.get("source"), (b._mirror, mgr._latest_status)
     with fake._lock:                        # HQPlayer's own advance: entry 4, the queue's second slot now
         fake.track, fake.position = 4, 0.0
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-3", timeout=5), mgr._latest_status
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._mirror == "tail" and b._passing is None
 
 
@@ -10262,7 +10392,7 @@ def _at_slot_2(mgr, b, fake):
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-2"
                  and mgr._latest_status.get("state") == "playing", timeout=8), mgr._latest_status
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
     assert b._mirror == "step" and fake.track == 2
 
 
@@ -10275,7 +10405,7 @@ def _removed_at_slot_2(mgr, b, fake, *, tail=False):
     assert mgr.remove(2, "track-2")
     assert b._mirror == "tail" and b._passing is not None
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
 
 
 @pytest.mark.parametrize("tail", [False, True])
@@ -10328,7 +10458,7 @@ def test_a_play_next_while_the_queues_first_slot_plays_out_goes_at_its_head(fake
     mgr, b = output
     assert mgr.remove(1, "track-1")
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
     assert mgr._latest_status.get("plays_out_after") == 0
     assert mgr.append([_item("E:/Music/A/05.flac", 5)], position="next") == 1
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-5", "track-2", "track-3"]
@@ -10348,11 +10478,11 @@ def test_an_append_behind_a_removal_of_the_last_slot_is_no_external_edit(fake, o
                  and mgr._latest_status.get("state") == "playing", timeout=8)
     assert mgr.remove(3, "track-3")
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
     assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
     assert fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)], fake.playlist
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 4), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 4), limit=8)
     assert b._mirror == "tail", b._mirror
 
 
@@ -10373,14 +10503,14 @@ def test_a_radio_begun_while_a_removal_plays_out_keeps_it_and_its_listen(fake, o
     assert b._mirror == "tail" and len(mgr.queue) == 0
     assert mgr.append([_item("E:/Music/R/01.flac", 11), _item("E:/Music/R/02.flac", 12)]) == 2
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     st = mgr._latest_status
     assert not st.get("source") and st.get("track_id") == "track-2" and b._mirror == "tail", (st, b._mirror)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-2"
     assert not [p for sql, p in writes if "INSERT INTO listening_history" in sql and p["tid"] == "track-2"]
     assert b.select(2, "track-12")
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/R/02.flac", (fake.playlist, fake.track)
 
 
@@ -10409,7 +10539,7 @@ def test_on_hqplayer_5_a_radio_keeps_the_removal_playing_out(fake, output):
     mgr.clear_for_radio(lambda: None)
     assert fake.playlist == [_A.format(2)] and fake.track == 1
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._passing is not None and not mgr._latest_status.get("source"), (
         b._passing, mgr._latest_status.get("source"))
 
@@ -10435,7 +10565,7 @@ def test_a_removal_before_the_tracks_first_tick_keeps_both_listens_apart(fake, o
         for _ in range(k):
             n = len(fake.commands)
             b.poke()
-            assert _wait(lambda: _statuses_after(fake, n, 1), timeout=5)
+            assert _read_on(fake, lambda: _statuses_after(fake, n, 1), limit=5)
     ticks(3)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-2"
     fake.end_now()                                  # track 2 played out: track 3
@@ -10453,7 +10583,7 @@ def test_previous_while_a_removal_plays_out_never_brings_the_removed_track_back(
     assert b.previous()
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-1"
                  and mgr._latest_status.get("state") == "playing", timeout=8), mgr._latest_status
-    _settled()
+    _settled(fake)
     assert fake.playlist == [_A.format(i) for i in (1, 3, 4)], fake.playlist
     fake.end_now()
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-3", timeout=8), mgr._latest_status
@@ -10513,7 +10643,7 @@ def test_previous_right_after_a_removal_before_a_tick_names_it_starts_the_slot_b
         assert mgr.remove(2, "track-2")
         assert b._passing is not None and b._last_tick.out_after is None
         assert b.previous()
-        _settled()
+        _settled(fake, tick_held=True)
         assert fake.playlist == [_A.format(i) for i in (1, 3, 4)], (fake.playlist, fake.track)
         assert ("Previous", {}) not in fake.commands
     finally:
@@ -10533,7 +10663,7 @@ def test_previous_after_a_removal_before_the_play_out_counts_from_its_place_now(
         assert mgr.remove(1, "track-1")
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3", "track-4"]
         assert b.previous()
-        _settled()
+        _settled(fake, tick_held=True)
         assert fake.track == 2 and fake.playlist[1] == _A.format(2), (fake.playlist, fake.track)
     finally:
         go.set()
@@ -10556,12 +10686,12 @@ def test_previous_while_hqplayer_opens_the_entry_after_a_removal_starts_the_slot
         fake.track, fake.position, fake.opening = 3, 0.0, 50
         fake._took()
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 2), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 2), limit=8)
     assert b._last_tick.item.track_id == "track-2"
     assert b.previous()
     with fake._lock:
         fake.opening = 0
-    _settled()
+    _settled(fake)
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-1"
                  and mgr._latest_status.get("state") == "playing", timeout=8), mgr._latest_status
     assert fake.playlist[fake.track - 1] != _A.format(2), (fake.track, fake.playlist)
@@ -10592,7 +10722,7 @@ def test_previous_inside_the_tick_that_finds_a_removal_passed_starts_the_slot_be
         assert b.previous()
     finally:
         go.set()
-    _settled()
+    _settled(fake)
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-1"
                  and mgr._latest_status.get("state") == "playing", timeout=8), mgr._latest_status
     assert fake.playlist[fake.track - 1] != _A.format(2), (fake.track, fake.playlist)
@@ -10641,7 +10771,7 @@ def test_an_empty_queues_clear_hqplayer_refuses_waits_for_the_next_press(fake, o
     b.lose_mirror("HQPlayer did not answer a removal (test)")
     assert _wait(lambda: b._lost_by == "refusal", timeout=8), (b._mirror, b._lost_by)
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 4), timeout=10)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 4), limit=10)
     assert [c for c, _ in fake.commands].count("PlaylistClear") == 1, fake.commands
 
 
@@ -10670,7 +10800,7 @@ def test_the_pollers_let_go_never_drops_a_removal_recorded_meanwhile(fake, outpu
     assert second is not first and second.item.track_id == "track-3"
     go.set()
     n = len(fake.commands)
-    assert _wait(lambda: _statuses_after(fake, n, 3), timeout=8)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
     assert b._passing is second and not mgr._latest_status.get("source"), (
         b._passing, mgr._latest_status.get("source"))
 
@@ -11836,11 +11966,18 @@ def _rebuilds(fake) -> int:
     return sum(1 for c, a in fake.commands if c == "PlaylistAdd" and a.get("clear") == "1")
 
 
-def _settled(timeout=10):
-    """The press is over, and what it owed went or was dropped."""
+def _settled(fake, timeout=10, *, tick_held=False):
+    """The press is over, and what it owed went or was dropped: its threads
+    ended, and the poller back at its wait after the read their end asked
+    for (World.rest). `tick_held`: the test holds a tick of the poller open
+    itself (_holding_ticks) — what the press set off has ended, the poller
+    is the test's."""
     assert _wait(lambda: not any(t.name in ("hqp-press", "hqp-start")
                                  for t in threading.enumerate()), timeout=timeout)
-    time.sleep(0.3)
+    if tick_held:
+        fake.world.reactions.ended(but=fake.world.parked)
+    else:
+        fake.world.rest()
 
 
 def _quick(fn):
@@ -11861,7 +11998,7 @@ def test_play_pause_play_during_a_rebuild_is_one_rebuild_and_plays(fake, output,
     _adding(fake)
     assert _quick(player_router.pause) == {"ok": True, "starts": None}
     assert _quick(player_router.play)["starts"]["track_id"] == "track-1"
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -11878,7 +12015,7 @@ def test_play_pause_play_during_a_rebuild_ends_playing(fake, output):
     assert _wait(lambda: not paused.is_alive() or _link().lock._waiting, timeout=5)
     assert b.play()
     paused.join(10)
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -11892,10 +12029,11 @@ def test_a_play_route_takes_the_queue_lock_only_to_attach(fake, output, monkeypa
     _pressing_slowly(mgr, b, fake, add=0.0)
     answered = threading.Event()
     with mgr._mutate_lock:                           # a queue edit still committing
-        threading.Thread(target=lambda: (player_router.play(), answered.set()),
-                         daemon=True).start()
+        pressing = threading.Thread(target=lambda: (player_router.play(), answered.set()), daemon=True)
+        pressing.start()
         assert answered.wait(2)
-    _settled()
+    pressing.join(5)
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
 
@@ -11910,7 +12048,7 @@ def test_a_tap_during_a_rebuild_starts_the_tapped_track_from_its_start(fake, out
     pressed = _quick(player_router.play)
     _adding(fake)
     tapped = _quick(lambda: player_router.jump(player_router.JumpRequest(index=7)))
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert [(c, a) for c, a in fake.commands if c in ("SelectTrack", "Seek")] == [
         ("SelectTrack", {"index": "7"})]
@@ -11929,7 +12067,7 @@ def test_next_twice_during_a_rebuild_moves_the_target_two_on(fake, output, monke
     said = [_quick(player_router.play)]
     _adding(fake)
     said += [_quick(player_router.next_track), _quick(player_router.next_track)]
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3
     assert [(s.get("starts") or {}).get("index") for s in said] == [1, 2, 3]
@@ -11946,7 +12084,7 @@ def test_a_new_queue_during_a_rebuild_drops_the_old_queues_start(fake, output, p
     _adding(fake)
     album = [_item(f"E:/Music/B/0{i}.flac", 10 + i) for i in range(1, 3)]
     mgr.replace_queue(album, play=plays)
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/B/01.flac", "file:///E:/Music/B/02.flac"]
     selects = [i for i, (c, _) in enumerate(fake.commands) if c == "SelectTrack"]
     assert not selects, [fake.commands[i] for i in selects]       # the old queue's start
@@ -11965,7 +12103,7 @@ def test_the_target_removed_during_a_rebuild_starts_the_next_track(fake, output)
     assert b.play()
     _adding(fake)
     assert mgr.remove(2)
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac"
@@ -11982,7 +12120,7 @@ def test_queue_edits_during_a_rebuild_never_wait_for_it_and_an_append_follows(fa
     assert b.play()
     _adding(fake)
     assert _quick(lambda: mgr.append([_item("E:/Music/A/04.flac", 4)])) == 1
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 5)]
     assert b._mirror == "step" and _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
@@ -12000,7 +12138,7 @@ def test_a_pause_while_a_press_finds_the_mirror_again_stops_hqplayer_there(fake,
         assert b.select(3)                           # a tap: the press, waiting to begin
         b._in_step()                                 # ...as a reconverge got there first
         assert b.pause()
-    _settled()
+    _settled(fake)
     assert "PlaylistAdd" not in [c for c, _ in fake.commands]
     assert "Stop" in [c for c, _ in fake.commands]
     assert fake.state == int(PlaybackState.STOPPED)
@@ -12014,8 +12152,8 @@ def test_a_press_from_the_spot_spends_it(fake, output):
     _pressing_slowly(mgr, b, fake, add=0.0)
     b._set_spot(mgr.queue.item_at(2), 30)
     assert b.play()
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2, timeout=10)
-    _settled()
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 2, timeout=10)
+    _settled(fake)
     assert b._spot is None
     with fake._lock:
         fake.position = 104.0
@@ -12032,7 +12170,7 @@ def test_a_tap_press_spends_an_older_spot(fake, output):
     b._set_spot(mgr.queue.item_at(2), 30)
     assert b.select(3)
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3, timeout=10)
-    _settled()
+    _settled(fake)
     assert b._spot is None
 
 
@@ -12056,7 +12194,7 @@ def test_a_start_dropped_after_a_newer_start_played_puts_no_spot_back(fake, outp
     owed = b._local.start                            # the reorder's start, not sent yet
     b._local.start = None
     assert b.select(3)                               # a tap takes HQPlayer first
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake) and fake.track == 3)
     b._local.start = owed
     b.queue_start()                                  # superseded: not sent
     assert b._spot is None
@@ -12139,7 +12277,7 @@ def test_a_newer_dsp_change_supersedes_a_resume_that_became_a_press(fake, output
     out = hb.change_dsp({"shaper": "s2"})               # a newer change, while the press rebuilds
     assert out["ok"], out
     n = len(fake.commands)
-    _settled()
+    _settled(fake)
     assert [c for c, _ in fake.commands[n:] if c in ("SelectTrack", "Seek", "Play")] == []
     assert fake.state == int(PlaybackState.STOPPED)
 
@@ -12349,7 +12487,7 @@ def test_a_press_behind_a_reconverge_hands_the_queue_over_once(fake, output):
     assert b._mirror == "lost"
     assert b.play()                                  # the press, while the queue is handed over
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=10)
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
 
 
@@ -12385,7 +12523,7 @@ def test_a_loss_after_the_canarys_check_is_not_undone(fake, output, monkeypatch)
     monkeypatch.setattr(HqpBackend, "_judge_mirror", judging_done)
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
     armed.set()
-    assert _wait(lambda: (b.poke(), judged.is_set())[1], timeout=5)
+    assert _poked(lambda: b, lambda: judged.is_set(), timeout=5)
     assert b._mirror == "lost"
     _stopped(mgr, fake)
     fake.commands.clear()
@@ -12462,7 +12600,7 @@ def test_a_radio_begun_while_hqplayer_is_stopped_gives_it_the_seed_back(fake, ou
     _stopped(mgr, fake)
     mgr.clear_for_radio(lambda: None)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1"]   # the seed
-    assert _wait(lambda: (b.poke(), fake.playlist == ["file:///E:/Music/A/01.flac"])[1],
+    assert _poked(lambda: b, lambda: (fake.playlist == ["file:///E:/Music/A/01.flac"]),
                  timeout=5), fake.playlist
 
 
@@ -12871,7 +13009,7 @@ def test_an_entry_not_ours_is_judged_at_once_only_once(fake, output, monkeypatch
         fake.playlist.append("file:///Elsewhere/theirs.flac")
         fake.track = len(fake.playlist)
     n = len(fake.commands)
-    assert _wait(lambda: sum(1 for c, _ in fake.commands[n:] if c == "Status") >= 6, timeout=10)
+    assert _read_on(fake, lambda: sum(1 for c, _ in fake.commands[n:] if c == "Status") >= 6, limit=10)
     assert judged == ["file:///Elsewhere/theirs.flac"]
 
 
@@ -12905,7 +13043,7 @@ def test_a_play_while_a_new_queue_loads_over_a_press_plays_that_queue(fake, outp
     said = player_router.play()
     assert said["starts"] == {"index": 1, "track_id": "track-11", "position": 0}
     loading.join(15)
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/B/0{i}.flac" for i in range(1, 4)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -12920,7 +13058,7 @@ def test_a_pause_after_a_radio_overtook_a_pending_press_pauses(fake, output):
         assert b.select(3)                            # the tap: a press, waiting to begin
         mgr.clear_for_radio(lambda: None)             # the radio: a new queue
         assert b.pause()
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED)
     assert "Pause" in [c for c, _ in fake.commands]
 
@@ -12943,7 +13081,7 @@ def test_a_play_during_a_reorders_rebuild_leaves_no_spot_behind_what_plays(
                              for c, a in fake.commands), timeout=5)
     assert b.play()
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING)
     assert b._spot is None
     assert _wait(lambda: mgr._latest_status.get("state") == "playing")
@@ -12966,7 +13104,7 @@ def test_a_new_queue_cuts_a_press_hand_over_short(fake, output):
     t0 = time.monotonic()
     mgr.replace_queue(_b_album(), play=True)
     took = time.monotonic() - t0
-    _settled()
+    _settled(fake)
     old = [a.get("uri") for c, a in fake.commands[n:] if c == "PlaylistAdd" and "/A/" in a.get("uri", "")]
     assert len(old) <= 1, old
     assert took < 0.4 * 3 + 1.0, took
@@ -13002,7 +13140,7 @@ def test_a_replace_that_does_not_commit_leaves_no_mirror_in_step(fake, output):
     replacing.start()
     replacing.join(15)
     assert failed
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
     assert _start_sent(fake) == []
     assert b.select(2)
@@ -13070,7 +13208,7 @@ def test_an_overtaken_press_ends_leaving_the_next_one_to_run(fake, output, monke
     finally:
         ending.set()
         begin.set()
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 4)]
     assert fake.track == 2
@@ -13143,7 +13281,7 @@ def test_a_hold_begun_during_a_press_hand_over_waits_for_none_of_it(fake, output
     finally:
         if mgr.active is not None and mgr.active is not b:
             mgr.active.shutdown()
-    _settled()
+    _settled(fake)
     assert took < 1.2 and len(adds) <= 1, (took, adds)
 
 
@@ -13160,7 +13298,7 @@ def test_a_second_intent_during_a_press_teardown_answers_at_once(fake, output, m
     assert _quick(lambda: player_router.jump(player_router.JumpRequest(index=2)))["ok"]
     assert _wait(lambda: "Stop" in [c for _, c in fake.arrivals[n:]], timeout=5)
     assert _quick(player_router.next_track)["ok"]
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3
 
 
@@ -13204,7 +13342,7 @@ def test_a_seek_during_a_rebuild_moves_the_newest_starts_second(fake, output, mo
     assert _quick(player_router.play)["ok"]
     _adding(fake)
     assert _quick(lambda: player_router.seek(player_router.SeekRequest(position=60)))["ok"]
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert ("Seek", {"position": "60"}) in _start_sent(fake)
@@ -13220,7 +13358,7 @@ def test_a_seek_after_a_pause_during_a_rebuild_moves_the_spot_alone(fake, output
     _adding(fake)
     assert b.pause()
     assert b.seek(60)
-    _settled()
+    _settled(fake)
     assert fake.state != int(PlaybackState.PLAYING)
     assert b._spot is not None and (b._spot[0].track_id, b._spot[1]) == ("track-1", 60)
     n = len(fake.commands)
@@ -13240,7 +13378,7 @@ def test_a_seek_after_a_tap_during_a_rebuild_starts_the_tapped_track_at_its_seco
     _adding(fake)
     assert _quick(lambda: player_router.jump(player_router.JumpRequest(index=7)))["ok"]
     assert _quick(lambda: player_router.seek(player_router.SeekRequest(position=30)))["ok"]
-    _settled()
+    _settled(fake)
     assert _rebuilds(fake) == 1
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 7
     assert _start_sent(fake)[-3:-1] == [("SelectTrack", {"index": "7"}), ("Seek", {"position": "30"})]
@@ -13269,7 +13407,7 @@ def test_a_play_after_a_radio_overtook_a_pending_press_is_a_press_of_its_own(
     with mgr._mutate_lock:
         _radio_over_a_pending_press(mgr, b, fake)
         assert player_router.play()["starts"]["track_id"] == "track-1"
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/R/01.flac"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -13286,7 +13424,7 @@ def test_a_word_after_a_radio_overtook_a_pending_press_is_no_word_to_it(
         assert "starts" not in player_router.pause()
         tapped = player_router.jump(player_router.JumpRequest(index=2))
         assert tapped["starts"]["track_id"] == "track-51"
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/R/01.flac"
 
@@ -13315,7 +13453,7 @@ def test_a_play_after_a_new_queue_overtook_a_pending_press_plays_it_as_handed_ov
         assert "PlaylistAdd" not in [c for c, _ in fake.commands[n:]]
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
 
 
 def test_a_resume_after_a_new_queue_overtook_a_pending_press_goes_in_place(
@@ -13343,7 +13481,7 @@ def test_a_resume_after_a_new_queue_overtook_a_pending_press_goes_in_place(
         assert "PlaylistAdd" not in [c for c, _ in fake.commands[n:]]
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
 
 
 def test_hqplayer_gets_a_radios_queue_back_past_the_press_it_overtook(fake, output,
@@ -13364,7 +13502,7 @@ def test_hqplayer_gets_a_radios_queue_back_past_the_press_it_overtook(fake, outp
                      and b._mirror == "step", timeout=10)
     finally:
         begin.set()
-    _settled()
+    _settled(fake)
 
 
 # -- a person's words while a queue mutation is in flight -------------------------
@@ -13411,7 +13549,7 @@ def test_a_tap_during_a_replace_plays_the_tapped_track(fake, output, monkeypatch
         player_router.JumpRequest(index=3, track_id="track-3")))
     assert tapped["starts"] == {"index": 2, "track_id": "track-3", "position": 0}
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/A/02.flac", "file:///E:/Music/A/03.flac",
                              "file:///E:/Music/B/04.flac"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2
@@ -13431,7 +13569,7 @@ def test_a_tap_on_a_track_a_replace_takes_away_is_refused(fake, output, monkeypa
         player_router.JumpRequest(index=2, track_id="track-2")))
     assert tapped["ok"] is False and "not in the queue being loaded" in tapped["refusal"]
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert fake.playlist[0] == "file:///E:/Music/B/01.flac"
 
@@ -13452,7 +13590,7 @@ def test_a_play_during_a_reorders_rebuild_plays_the_track_where_it_was(fake, out
     assert said["starts"]["index"] == 2 and said["starts"]["track_id"] == "track-1"
     assert said["starts"]["position"] >= 42
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/A/02.flac", "file:///E:/Music/A/01.flac",
                              "file:///E:/Music/A/03.flac"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2
@@ -13472,7 +13610,7 @@ def test_a_play_during_a_replace_joins_the_start_it_owes(fake, output, monkeypat
     _handing_over(fake, n)
     assert _quick(player_router.play)["starts"]["track_id"] == "track-11"
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert _start_sent(fake, n) == [("Play", {})]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -13487,7 +13625,7 @@ def test_next_during_a_replace_plays_the_new_queues_second_track(fake, output):
     _handing_over(fake, n)
     assert _quick(b.next)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/B/0{i}.flac" for i in range(1, 4)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2
 
@@ -13501,7 +13639,7 @@ def test_a_seek_during_a_replace_starts_the_album_at_that_second(fake, output):
     _handing_over(fake, n)
     assert _quick(lambda: b.seek(60))
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert fake.playlist[0] == "file:///E:/Music/B/01.flac"
     assert ("Seek", {"position": "60"}) in _start_sent(fake, n)
@@ -13517,7 +13655,7 @@ def test_a_new_queue_played_from_a_slot_starts_hqplayer_at_that_entry_and_second
     album = _b_album()
     added, _gen = mgr.replace_queue(album, play=True, start=(album[1], 60.0))
     assert added == 3
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/B/0{i}.flac" for i in range(1, 4)]
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
     assert ("Seek", {"position": "60"}) in _start_sent(fake, n)
@@ -13545,7 +13683,7 @@ def test_a_pause_during_a_replace_leaves_the_album_to_the_next_play(fake, output
     _handing_over(fake, n)
     assert _quick(b.pause)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.STOPPED)
     assert b.play()
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING))
@@ -13566,7 +13704,7 @@ def test_a_pause_after_a_tap_during_a_replace_leaves_the_spot_at_the_tapped_trac
         player_router.JumpRequest(index=3, track_id="track-3")))["ok"]
     assert _quick(b.pause)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.STOPPED)
     assert b.play()
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING))
@@ -13594,7 +13732,7 @@ def test_a_tap_while_a_new_order_waits_its_turn_plays_the_tapped_track(fake, out
         player_router.JumpRequest(index=2, track_id="track-2")))["starts"]["index"] == 1
     volume.join(10)
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert fake.playlist[0] == "file:///E:/Music/A/02.flac"
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert ("SelectTrack", {"index": "1"}) in _start_sent(fake, n)
@@ -13616,7 +13754,7 @@ def test_a_rebind_before_the_playing_track_leaves_it_playing_and_a_play_then_sta
         b.queue_changed("rebind")
     b.queue_start()
     assert _quick(b.play)
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
                              "file:///E:/Music/A/03.flac"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2 and fake.position >= 80
@@ -13641,7 +13779,7 @@ def test_a_tap_during_a_seamless_reorder_plays_the_tapped_track_at_its_new_slot(
         player_router.JumpRequest(index=2, track_id="track-2")))
     assert tapped["starts"] == {"index": 3, "track_id": "track-2", "position": 0}
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/03.flac",
                              "file:///E:/Music/A/02.flac"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3
@@ -13659,7 +13797,7 @@ def test_a_pause_during_the_radios_clear_pauses_the_seed(fake, output):
     assert _wait(lambda: "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
     assert _quick(b.pause)
     radio.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED)
     assert fake.playlist == ["file:///E:/Music/A/01.flac"]
     assert [c for c, _ in fake.commands[n:] if c in ("Pause", "PlaylistClear")] == [
@@ -13692,7 +13830,7 @@ def test_a_tap_held_by_a_replace_that_does_not_commit_is_said_with_its_refusal(
         player_router.JumpRequest(index=2, track_id="track-12")))["ok"]
     loading.join(10)
     assert failed
-    _settled()
+    _settled(fake)
     assert _start_sent(fake, n) == []
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
     from playback.manager import said_with
@@ -13788,7 +13926,7 @@ def test_a_play_asked_before_a_new_order_leaves_the_order_its_resume(fake, outpu
     pausing.join(5)
     playing.join(5)
     reordering.join(15)
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (2, 1, 3)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2, (
         fake.state, fake.track, _start_sent(fake))
@@ -13820,7 +13958,7 @@ def test_a_tap_while_the_reconverge_makes_its_uris_plays_the_tapped_track(fake, 
         player_router.JumpRequest(index=3, track_id="track-3")))
     go.set()
     assert _wait(lambda: not any(t.name == "hqp-reconverge" for t in threading.enumerate()))
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3, (
         tapped, fake.state, fake.track, _start_sent(fake))
@@ -13854,7 +13992,7 @@ def test_a_word_as_the_replace_hands_over_is_newer_than_it(fake, output, monkeyp
         assert _quick(b.pause)
     go.set()
     loading.join(10)
-    _settled()
+    _settled(fake)
     if word == "tap":
         assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2, (
             fake.state, fake.track, _start_sent(fake, n))
@@ -13929,7 +14067,7 @@ def test_a_held_pause_a_newer_word_overtook_does_not_go(fake, output, monkeypatc
     assert _wait(lambda: any(c == "PlaylistRemove" for c, _ in fake.commands[n:]), timeout=5)
     assert _quick(b.pause)
     reordering.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING), [c for c, _ in fake.commands[n:]]
     assert "Pause" not in [c for c, _ in fake.commands[n:]]
 
@@ -13963,7 +14101,7 @@ def test_a_tap_read_while_a_mutation_ends_is_held_by_it(fake, output, monkeypatc
     go.set()
     t.join(10)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok"), said
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2, _start_sent(fake, n)
 
@@ -13979,7 +14117,7 @@ def test_pause_seek_play_during_a_press_plays_from_the_seek(fake, output):
     assert b.pause()
     assert b.seek(60)
     assert b.play()
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert ("Seek", {"position": "60"}) in _start_sent(fake), _start_sent(fake)
 
@@ -13995,7 +14133,7 @@ def test_pause_seek_play_during_a_replace_plays_from_the_seek(fake, output):
     assert _quick(lambda: b.seek(60))
     assert _quick(b.play)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
     assert ("Seek", {"position": "60"}) in _start_sent(fake, n), _start_sent(fake, n)
 
@@ -14013,7 +14151,7 @@ def test_pause_seek_play_during_the_radios_clear_keeps_the_seek(fake, output):
     assert _quick(lambda: b.seek(60))
     assert _quick(b.play)
     radio.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING)
     assert ("Seek", {"position": "60"}) in [(c, a) for c, a in fake.commands[n:] if c == "Seek"], \
         [c for c, _ in fake.commands[n:]]
@@ -14045,7 +14183,7 @@ def test_a_tap_while_the_reconverge_reads_plays_the_tapped_track(fake, output, m
     assert said["starts"] == {"index": 3, "track_id": "track-3", "position": 0}, said
     go.set()
     assert _wait(lambda: not any(t.name == "hqp-reconverge" for t in threading.enumerate()))
-    _settled()
+    _settled(fake)
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3, (
         fake.state, fake.track, _start_sent(fake))
@@ -14072,7 +14210,7 @@ def test_a_tap_during_a_new_order_behind_a_tail_mirror_plays_the_tapped_track(
     assert _quick(lambda: player_router.jump(
         player_router.JumpRequest(index=4, track_id="track-4")))["ok"]
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/04.flac", (
         fake.playlist, fake.track, _start_sent(fake, n))
@@ -14105,7 +14243,7 @@ def test_a_pause_held_by_a_new_order_hqplayer_refuses_part_way_still_pauses(
     assert _quick(b.pause)
     t.join(10)
     assert failed and failed[0].status_code == 503
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED), fake.state
 
 
@@ -14136,7 +14274,7 @@ def test_a_tap_held_by_a_replace_that_does_not_commit_plays_on_the_queue_it_left
     loading.join(10)
     from playback.manager import said_with
     assert failed and said_with(failed[0]) is None
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
     assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3, _start_sent(fake, n)
@@ -14204,7 +14342,7 @@ def test_a_press_asked_as_a_new_queue_begins_holding_words_is_one_of_them(fake, 
     go.set()
     t.join(10)
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok"), said
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
@@ -14231,7 +14369,7 @@ def test_a_tap_from_a_sheet_a_new_queue_overtook_plays_the_track_it_showed(fake,
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 1)
     said = player_router.jump(player_router.JumpRequest(index=3, track_id="track-3"))
     assert said["ok"] and said["index"] == 2, said
-    _settled()
+    _settled(fake)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (said, fake.track)
 
 
@@ -14287,7 +14425,7 @@ def test_a_tap_during_a_play_next_plays_the_tapped_track(fake, output, monkeypat
         player_router.JumpRequest(index=3, track_id="track-3")))
     assert said["ok"], said
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-31", "track-2", "track-3"]
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
@@ -14309,7 +14447,7 @@ def test_a_tap_during_a_removal_plays_the_tapped_track(fake, output, monkeypatch
         player_router.JumpRequest(index=3, track_id="track-3")))
     assert said["ok"], said
     removing.join(10)
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-3"]
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
         fake.playlist, fake.track, _start_sent(fake, n))
@@ -14338,7 +14476,7 @@ def test_a_tap_handed_on_while_a_removal_runs_finds_its_track_once_it_stands(fak
     said = player_router.jump(player_router.JumpRequest(index=3, track_id="track-3"))
     assert said["ok"], said
     assert handed == [3]                        # the route left the track to the output
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-3"]
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
         fake.playlist, fake.track, _start_sent(fake, n))
@@ -14619,7 +14757,7 @@ def test_a_pause_then_a_seek_held_by_a_mutation_that_plays_on_both_go(fake, outp
     assert _quick(b.pause)
     assert _quick(lambda: b.seek(60))
     t.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c in ("Pause", "Seek", "Play", "Stop")]
     assert fake.state == int(PlaybackState.PAUSED), (fake.state, sent)
     assert ("Seek", {"position": "60"}) in sent, sent
@@ -14654,7 +14792,7 @@ def test_a_held_pause_never_undoes_a_newer_play_waiting_its_turn(fake, output, m
     assert _quick(b.pause)
     reordering.join(15)
     later["t"].join(10)
-    _settled()
+    _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c in ("Pause", "Play", "Volume")]
     assert fake.state == int(PlaybackState.PLAYING), (fake.state, sent)
 
@@ -14722,7 +14860,7 @@ def test_a_pause_held_by_the_radios_clear_outlives_a_dsp_changes_resume(fake, ou
     changing.join(10)
     assert _wait(lambda: "SetFilter" in [c for c, _ in fake.commands[n:]], timeout=5)
     assert _wait(lambda: fake._silent_until <= time.monotonic(), timeout=8)    # the build is over
-    _settled()
+    _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert fake.state != int(PlaybackState.PLAYING), (fake.state, sent)
     assert not [c for c in sent if c in ("SelectTrack", "Play")], sent
@@ -14746,7 +14884,7 @@ def test_a_next_during_a_play_next_at_a_spot_only_moves_the_spot(fake, listens, 
         assert b._inflight is not None
         assert _quick(player_router.next_track)["ok"]
         inserting.join(10)
-        _settled()
+        _settled(fake)
         assert [it.track_id for it in mgr.queue.snapshot()] == [
             "track-3", "track-2", "track-31", "track-1"]
         assert _start_sent(fake, n) == [] and fake.state == int(PlaybackState.STOPPED)
@@ -14777,7 +14915,7 @@ def test_a_next_made_before_a_play_next_reads_hqplayer_at_a_spot_moves_the_spot(
         monkeypatch.setattr(b, "_place_after", next_first)
         n = len(fake.commands)
         assert mgr.append([_item("E:/Music/N/01.flac", 31)], "next") == 1
-        _settled()
+        _settled(fake)
         assert said.get("ok"), said
         assert [it.track_id for it in mgr.queue.snapshot()] == [
             "track-3", "track-2", "track-31", "track-1"]
@@ -14805,7 +14943,7 @@ def test_a_next_during_a_paused_reorders_rebuild_only_moves_the_spot(fake, liste
         assert b._inflight is not None
         assert _quick(player_router.next_track)["ok"]
         reorder.join(10)
-        _settled()
+        _settled(fake)
         assert _start_sent(fake, n) == [] and fake.state == int(PlaybackState.STOPPED)
         assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 3, "position": 0})
     finally:
@@ -14823,9 +14961,9 @@ def test_a_previous_while_a_restarted_hqplayer_gets_the_queue_back_moves_nothing
     player_router = _routes_on(monkeypatch, mgr)
     n = _slow_adds(fake)
     fake.restart()
-    assert _wait(lambda: (b.poke(), b._inflight is not None)[1], timeout=10)
+    assert _poked(lambda: b, lambda: b._inflight is not None, timeout=10)
     assert _quick(player_router.previous_track)["ok"]
-    _settled()
+    _settled(fake)
     assert _wait(lambda: fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)])
     assert _start_sent(fake, n) == [] and fake.state == int(PlaybackState.STOPPED)
 
@@ -14854,7 +14992,7 @@ def test_a_tap_held_by_a_new_queue_hqplayer_refused_whole_is_said_with_its_refus
     assert _quick(lambda: player_router.jump(
         player_router.JumpRequest(index=2, track_id="track-12")))["ok"]
     loading.join(10)
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
     error = out.get("error")
     assert isinstance(error, QueueRefused) and "refused all 3 tracks" in str(error), out
@@ -14879,10 +15017,10 @@ def test_a_next_held_by_a_play_next_hqplayer_refused_whole_steps_on_the_queue_as
     assert b._inflight is not None
     assert _quick(player_router.next_track)["ok"]
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 0, out
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -14902,7 +15040,7 @@ def test_seek_pause_play_during_the_radios_clear_keeps_the_seek(fake, output):
     assert _quick(b.pause)
     assert _quick(b.play)
     radio.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert fake.state == int(PlaybackState.PLAYING)
     assert ("Seek", {"position": "60"}) in sent, sent
@@ -14921,7 +15059,7 @@ def test_held_words_a_newer_word_overtook_do_not_go(fake, output):
     assert b.pause()                            # a newer word, sent at once
     n = len(fake.commands)
     b._send_words([(held, "Play", None)])
-    _settled()
+    _settled(fake)
     assert b._pressed is None
     assert not [c for c, _ in fake.commands[n:] if c not in _QUESTIONS], fake.commands[n:]
 
@@ -14982,7 +15120,7 @@ def test_a_new_order_planned_on_one_hqplayer_is_refused_on_another(fake, fake_b,
         with pytest.raises(HTTPException) as refused:
             player_router.reorder(player_router.ReorderRequest(order=order))
         assert refused.value.status_code == 409, refused.value.detail
-        _settled()
+        _settled(fake)
         assert fake_b.state == int(PlaybackState.PLAYING) and fake_b.track == 1, (
             fake_b.state, fake_b.track, fake_b.position)
         assert fake_b.playlist == [_A.format(i) for i in (1, 2, 3)], fake_b.playlist
@@ -15061,7 +15199,7 @@ def test_a_tap_on_the_second_copy_during_a_new_order_plays_that_copy(fake, outpu
     said = _quick(lambda: player_router.jump(
         player_router.JumpRequest(index=4, track_id="track-1")))
     reorder.join(10)
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-3", "track-2", "track-1"]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 4, (
@@ -15142,7 +15280,7 @@ def test_a_reconverge_whose_removal_hqplayer_left_unanswered_is_due_again(fake, 
         _link().client.timeout = hl.COMMAND_WAIT_S
     want = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
             "file:///E:/Music/A/03.flac", "file:///E:/Music/A/04.flac"]
-    assert _wait(lambda: (b.poke(), fake.playlist == want)[1], timeout=15), (
+    assert _poked(lambda: b, lambda: fake.playlist == want, timeout=15), (
         fake.playlist, b._mirror, b._reconverge_due)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2
 
@@ -15190,7 +15328,7 @@ def test_a_rebuilt_new_order_after_hqplayer_moved_on_never_restarts_what_played(
     said = player_router.reorder(player_router.ReorderRequest(
         order=["track-2", "track-1", "track-3"]))
     assert said["ok"], said
-    _settled()
+    _settled(fake)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-2", "track-1", "track-3"]
     assert not [c for c, _ in fake.commands[n:] if c in ("Stop", "SelectTrack", "Seek")], [
         c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
@@ -15253,7 +15391,7 @@ def test_a_tap_after_a_play_next_hqplayer_moved_on_from_plays_the_tapped_track(
     assert mgr.append([_item("E:/Music/N/01.flac", 31)], "next") == 1
     slot = next(i for i, it in enumerate(mgr.queue.snapshot(), 1) if it.track_id == "track-31")
     assert b.select(slot, "track-31")
-    _settled()
+    _settled(fake)
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/N/01.flac", (
         fake.track, fake.playlist)
 
@@ -15301,7 +15439,7 @@ def test_a_new_order_read_in_a_state_hqplayer_does_not_name_never_touches_what_i
     monkeypatch.setattr(mgr, "apply_reorder", starting_entry_2_first)
     n = len(fake.commands)
     player_router.reorder(player_router.ReorderRequest(order=order))
-    _settled()
+    _settled(fake)
     sent = [(c, a.get("index")) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert ("PlaylistRemove", "2") not in sent and "Stop" not in [c for c, _ in sent], sent
     assert [it.track_id for it in mgr.queue.snapshot()] == order
@@ -15324,8 +15462,8 @@ def test_a_rebuild_that_sends_nothing_leaves_no_failure_to_explain(fake, output,
     monkeypatch.setattr(mgr, "apply_reorder", moved_on_first)
     assert player_router.reorder(player_router.ReorderRequest(
         order=["track-2", "track-1", "track-3"]))["ok"]
-    _settled()
-    assert _wait(lambda: (b.poke(), any(a.intent == "rebuild" for a in diag.attempts()))[1],
+    _settled(fake)
+    assert _poked(lambda: b, lambda: (any(a.intent == "rebuild" for a in diag.attempts())),
                  timeout=5), "the rebuild's attempt never closed"
     with fake._lock:
         fake.state = int(PlaybackState.PAUSED)
@@ -15366,7 +15504,7 @@ def test_a_play_on_a_pause_whose_repair_hqplayer_left_unanswered_gets_the_queue_
         _link().client.timeout = hl.COMMAND_WAIT_S
     want = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
             "file:///E:/Music/A/03.flac", "file:///E:/Music/A/04.flac"]
-    assert _wait(lambda: (b.poke(), fake.playlist == want)[1], timeout=10), (
+    assert _poked(lambda: b, lambda: fake.playlist == want, timeout=10), (
         fake.playlist, b._mirror, b._lost_by, b._reconverge_due)
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 2
 
@@ -15457,7 +15595,7 @@ def test_a_tap_as_a_play_next_begins_plays_the_tapped_track(fake, output, monkey
     go.set()
     t.join(10)
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok"), said
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-31", "track-2", "track-3"]
@@ -15482,7 +15620,7 @@ def test_a_tap_across_a_removal_that_committed_plays_the_tapped_track(fake, outp
     assert mgr.remove(2, "track-2")
     go.set()
     t.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok"), said
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-3", "track-4"]
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
@@ -15506,7 +15644,7 @@ def test_a_tap_as_the_playlist_stops_being_a_mirror_is_a_play_press(fake, output
     assert _wait(lambda: b._mirror == "drift", timeout=5), b._mirror
     go.set()
     t.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok"), said
     assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac", (
         said, fake.playlist, fake.track, _start_sent(fake, n))
@@ -15564,14 +15702,37 @@ def test_a_tap_on_a_renderer_while_a_removal_resyncs_names_its_track(monkeypatch
     assert played == ["track-3"], (said, played)
 
 
+class _Behind(threading.Thread):
+    """A thread of the test's that waits behind a command the fake holds
+    (FakeHqp.hold): joining it lets the command go first. So what the test
+    did before it waited for this thread happened while HQPlayer was still
+    busy — whatever time that took, where a delay of 1.5 s had to outlast
+    it."""
+
+    def __init__(self, release, **kwargs):
+        super().__init__(daemon=True, **kwargs)
+        self._release = release
+
+    def join(self, timeout=None):
+        self._release()
+        super().join(timeout)
+
+
+def _a_slow_volume(b, link, fake) -> _Behind:
+    """A volume change HQPlayer is busy with — the command lock held — until
+    its thread is joined."""
+    vol = _Behind(fake.hold("Volume"), target=lambda: b.set_volume(-10))
+    vol.start()
+    assert _wait(lambda: link.lock.owner is not None, timeout=3)
+    return vol
+
+
 def _a_tap_waiting_behind_a_slow_volume(b, link, fake):
     """A slow volume change holds the command lock, and a tap on the third
     row (track 3) — finding nothing in flight — waits its turn behind it:
-    (the tap's thread, what it said, the volume's thread)."""
-    fake.service["Volume"] = 1.5
-    vol = threading.Thread(target=lambda: b.set_volume(-10), daemon=True)
-    vol.start()
-    assert _wait(lambda: link.lock.owner is not None, timeout=3)
+    (the tap's thread, what it said, the volume's thread). The volume change
+    ends once either thread is joined."""
+    vol = _a_slow_volume(b, link, fake)
     said = {}
 
     def tap():
@@ -15581,7 +15742,7 @@ def _a_tap_waiting_behind_a_slow_volume(b, link, fake):
             said["ok"] = b.select(3, "track-3")
         except Exception as e:                  # a 409, as the route answers it
             said["error"] = e
-    tapper = threading.Thread(target=tap, daemon=True)
+    tapper = _Behind(vol._release, target=tap)
     return tapper, said, vol
 
 
@@ -15604,7 +15765,7 @@ def test_a_tap_held_after_its_turn_never_overtakes_a_pause_made_after_it(fake, o
     tapper.join(10)
     inserting.join(10)
     vol.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED), (said, fake.state, fake.track)
 
 
@@ -15638,7 +15799,7 @@ def test_a_tap_pressed_after_its_turn_never_overtakes_a_pause_made_after_it(fake
     tapper.join(10)
     pauser.join(10)
     vol.join(10)
-    _settled()
+    _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED), (said, paused, fake.state, fake.track)
 
 
@@ -15665,10 +15826,10 @@ def test_a_tap_refused_under_the_lock_leaves_the_new_queues_start(fake, output, 
     go.set()
     loading.join(15)
     t.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok") is False and "being loaded" in (said.get("refusal") or ""), said
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-11", "track-12", "track-13"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1].endswith("B/01.flac"), timeout=5), (
         fake.state, fake.track, _start_sent(fake, n))
 
@@ -15697,7 +15858,7 @@ def test_a_tap_across_a_new_queue_that_committed_plays_its_track(fake, output, m
     go.set()
     loading.join(15)
     t.join(10)
-    _settled()
+    _settled(fake)
     assert said.get("ok") and _wait(
         lambda: fake.state == int(PlaybackState.PLAYING)
         and fake.playlist[fake.track - 1].endswith("A/03.flac"), timeout=5), (
@@ -15724,7 +15885,7 @@ def test_a_play_then_a_seek_held_by_a_clear_that_lost_the_mirror_start_at_the_se
     assert _quick(b.play)
     assert _quick(lambda: b.seek(60))
     radio.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     selects = [i for i, (c, _) in enumerate(sent) if c == "SelectTrack"]
     assert selects, sent
@@ -15758,9 +15919,9 @@ def test_next_twice_held_by_a_play_next_hqplayer_refused_whole_steps_twice(fake,
     assert _quick(player_router.next_track)["ok"]
     assert _quick(player_router.next_track)["ok"]
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/03.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15778,9 +15939,9 @@ def test_next_then_play_held_by_a_play_next_hqplayer_refused_whole_plays_the_nex
     assert _quick(player_router.next_track)["ok"]
     assert _quick(player_router.play)["ok"]
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15809,11 +15970,11 @@ def test_a_next_held_by_a_removal_hqplayer_refused_counts_on_the_queue_as_it_sta
     assert b._inflight is not None
     assert _quick(player_router.next_track)["ok"]
     r.join(10)
-    _settled()
+    _settled(fake)
     fake.replies.pop("PlaylistRemove", None)
     assert isinstance(out.get("error"), OutputRefused), out
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
 
@@ -15831,9 +15992,9 @@ def test_next_then_a_seek_held_by_a_play_next_hqplayer_refused_whole_starts_at_t
     assert _quick(player_router.next_track)["ok"]
     assert _quick(lambda: b.seek(30))
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 0, out
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and not _mid_start(fake)
                  and fake.playlist[fake.track - 1] == "file:///E:/Music/A/02.flac"), (
         fake.state, fake.track, fake.playlist)
     sent = _start_sent(fake, n)
@@ -15912,7 +16073,7 @@ def test_a_next_held_by_a_play_next_hqplayer_took_after_moving_on_plays_the_new_
     n = len(fake.commands)
     said = _quick(player_router.next_track)
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 1, out
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-2", "track-31", "track-3"]
@@ -15956,7 +16117,7 @@ def test_a_next_held_by_a_play_next_run_hqplayer_moved_into_plays_the_runs_next_
     n = len(fake.commands)
     said = _quick(player_router.next_track)
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 1, out
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-31", "track-32", "track-2", "track-3"]
@@ -16006,7 +16167,7 @@ def test_a_next_held_by_a_tail_play_next_run_hqplayer_moved_into_plays_the_runs_
     n = len(fake.commands)
     said = _quick(player_router.next_track)
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 1, out
     assert [it.track_id for it in mgr.queue.snapshot()] == [
         "track-1", "track-2", "track-31", "track-32", "track-3", "track-4"]
@@ -16044,7 +16205,7 @@ def test_a_next_held_by_a_tail_play_next_run_counts_from_the_track_hqplayer_stil
     n = len(fake.commands)
     said = _quick(player_router.next_track)
     inserting.join(10)
-    _settled()
+    _settled(fake)
     assert out.get("added") == 1, out
     assert said.get("starts") == {"index": 3, "position": 0, "track_id": "track-31"}, said
     sent = _start_sent(fake, n)
@@ -16140,7 +16301,7 @@ def test_a_held_seek_never_moves_a_start_made_after_it(fake, output, monkeypatch
     assert _quick(b.play)
     assert _quick(lambda: b.seek(60))
     radio.join(10)
-    _settled()
+    _settled(fake)
     sent = _start_sent(fake, n)
     assert tapped.get("ok"), tapped
     selects = [i for i, (c, _) in enumerate(sent) if c == "SelectTrack"]
@@ -16194,7 +16355,7 @@ def test_a_play_made_while_a_tap_waited_its_turn_plays(fake, output):
     tapper.join(10)
     inserting.join(10)
     vol.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert fake.state == int(PlaybackState.PLAYING), (said, fake.state, fake.track, sent)
     _shows_what_plays(mgr, b, fake)
@@ -16216,7 +16377,7 @@ def test_a_seek_made_while_a_tap_waited_its_turn_goes(fake, output):
     tapper.join(10)
     inserting.join(10)
     vol.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert ("Seek", {"position": "60"}) in sent, (said, fake.state, fake.track, sent)
     _shows_what_plays(mgr, b, fake)
@@ -16251,7 +16412,7 @@ def _a_tap_whose_press_yields(b, fake, monkeypatch, act) -> tuple:
     tapper.join(10)
     actor.join(10)
     vol.join(10)
-    _settled()
+    _settled(fake)
     sent = [(c, a.get("index") or a.get("uri") or a.get("position")) for c, a in fake.commands[n:]
             if c not in _QUESTIONS]
     return said, done, sent
@@ -16377,7 +16538,7 @@ def test_a_word_after_the_play_a_held_tap_yielded_to_counts_from_what_played(fak
     assert _quick(lambda: b.seek(60) if word == "seek" else b.next())
     for t in threads:
         t.join(15)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     if word == "seek":
         assert ("Seek", {"position": "60"}) in sent and "SelectTrack" not in [c for c, _ in sent], sent
@@ -16501,7 +16662,7 @@ def test_a_tap_that_waited_while_a_pause_was_held_yields_to_it(fake, output, wor
     assert _quick({"play": b.play, "next": b.next}[word])
     for t in threads:
         t.join(15)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     want = "file:///E:/Music/A/01.flac" if word == "play" else "file:///E:/Music/N/01.flac"
     assert _wait(lambda: _plays(fake, want), timeout=8), (said, _reads(fake), sent)
@@ -16527,12 +16688,13 @@ def test_a_tap_that_waited_while_a_seek_went_on_what_plays_yields_to_it(fake, ou
         [_item("E:/Music/N/01.flac", 31)], "next"), daemon=True)
     inserting.start()
     assert _wait(lambda: b._inflight is not None and len(link.lock._waiting) == 3, timeout=3)
+    vol.join(15)                                        # the volume change ends: the turns come
     assert _wait(lambda: ("Seek", {"position": "60"}) in fake.commands, timeout=10)
     n = len(fake.commands)
     assert _quick({"play": b.play, "seek": lambda: b.seek(90), "next": b.next}[word])
     for t in (tapper, seeker, inserting, vol):
         t.join(15)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert sought.get("ok"), sought
     if word == "next":
@@ -16559,26 +16721,23 @@ def test_a_stopping_mutation_a_pause_was_held_in_leaves_the_spot_on_what_played(
         tapper.start()
         assert _wait(lambda: len(link.lock._waiting) == 1, timeout=3)
     else:
-        fake.service["Volume"] = 1.5
-        vol = threading.Thread(target=lambda: b.set_volume(-10), daemon=True)
-        vol.start()
-        assert _wait(lambda: link.lock.owner is not None, timeout=3)
+        vol = _a_slow_volume(b, link, fake)
     reordering = threading.Thread(target=lambda: player_router.reorder(player_router.ReorderRequest(
         order=["track-2", "track-1", "track-3"])), daemon=True)
     reordering.start()
     assert _wait(lambda: b._inflight is not None and len(link.lock._waiting) == (2 if tap else 1),
                  timeout=5)
     assert _quick(b.pause)
-    for t in ([tapper] if tap else []) + [reordering, vol]:
+    for t in ([tapper] if tap else []) + [vol, reordering]:
         t.join(15)
-    _settled()
+    _settled(fake)
     assert _wait(lambda: mgr._latest_status.get("state") == "stopped"
                  and mgr._latest_status.get("track_id") == "track-1", timeout=8), (
         {k: mgr._latest_status.get(k) for k in ("state", "track_index", "track_id", "resume")},
         _reads(fake))
     n = len(fake.commands)
     assert b.play()
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert _wait(lambda: _plays(fake, "file:///E:/Music/A/01.flac"), timeout=5), (_reads(fake), sent)
 
@@ -16618,7 +16777,7 @@ def test_a_tap_that_waited_while_a_seek_moved_the_spot_yields_to_it(fake, output
         assert _quick({"pause": b.pause, "play": b.play}[after])
     for t in (reordering, vol):
         t.join(20)
-    _settled()
+    _settled(fake)
     if after == "play":
         assert _wait(lambda: _plays(fake, "file:///E:/Music/A/01.flac"), timeout=8), (_reads(fake), said)
         return
@@ -16646,7 +16805,7 @@ def test_a_tap_that_waited_while_a_next_moved_the_spot_yields_to_it(fake, output
     assert _quick(b.next)                               # held at the spot, before the tap's turn
     for t in (tapper, inserting, vol):
         t.join(20)
-    _settled()
+    _settled(fake)
     assert not _plays(fake, "file:///E:/Music/A/03.flac"), (_spot_of(b), _reads(fake), said)
     assert fake.state == int(PlaybackState.STOPPED), (_spot_of(b), _reads(fake), said)
 
@@ -16658,7 +16817,7 @@ def test_a_held_pause_and_play_after_the_yielded_tap_resume_what_played(fake, ou
     assert _quick(b.play)
     for t in threads:
         t.join(15)
-    _settled()
+    _settled(fake)
     sent = [(c, a) for c, a in fake.commands[n:] if c not in _QUESTIONS]
     assert "SelectTrack" not in [c for c, _ in sent], sent
     assert _plays(fake, "file:///E:/Music/A/01.flac"), (_reads(fake), sent)
@@ -16684,7 +16843,7 @@ def test_a_pause_during_a_play_press_still_hands_hqplayer_the_queue(fake, output
     with mgr._mutate_lock:                           # a queue edit still committing
         assert b.select(3)                           # a tap: the press, waiting to begin
         assert b.pause()
-    _settled()
+    _settled(fake)
     assert "PlaylistAdd" in [c for c, _ in fake.commands], fake.commands
     assert fake.state == int(PlaybackState.STOPPED)
     assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 3, "position": 0})

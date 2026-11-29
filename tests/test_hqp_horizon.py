@@ -30,19 +30,37 @@ from streaming.base import (FetchedAudio, ProviderManifest, StreamProvider,  # n
 
 
 class _Held(StreamProvider):
-    """Each track's fetch waits until the test lets it go."""
+    """Each track's fetch waits until the test lets it go — or the host
+    cancels it: a provider that can stop (contract 3). One that waited its
+    cancel out kept the proxy's one worker for 20 s from the track a test
+    waited 15 s for, whenever a fetch nobody wanted any more had been
+    claimed first."""
     manifest = ProviderManifest(id="held", name="Held", kind="direct_url", lossless=True)
 
     def __init__(self):
         self.gates: dict = {}
         self.fails: set = set()
+        self._moved = threading.Condition()
 
     def gate(self, tid):
         return self.gates.setdefault(tid, threading.Event())
 
+    def _wake(self):
+        with self._moved:
+            self._moved.notify_all()
+
     def fetch(self, query):
-        from streaming.base import ProviderError
-        self.gate(query.track_id).wait(20)
+        from streaming.base import FetchCancelled, ProviderError, fetching
+        gate, ctx = self.gate(query.track_id), fetching()
+        forget = ctx.on_cancel(self._wake)
+        try:
+            with self._moved:
+                if not self._moved.wait_for(lambda: gate.is_set() or ctx.cancelled.is_set(), 60):
+                    raise ProviderError(f"the test never let {query.track_id} go")
+        finally:
+            forget()
+        if ctx.cancelled.is_set() and not gate.is_set():
+            raise FetchCancelled("nobody wants it any more")
         if query.track_id in self.fails:
             raise ProviderError("the provider has it no more")
         return FetchedAudio(data=b"fLaC" + b"\x00" * 4092, mime="audio/flac", lossless=True)
@@ -50,6 +68,7 @@ class _Held(StreamProvider):
     def land(self, *tids):
         for t in tids:
             self.gate(t).set()
+        self._wake()
 
 
 def _streamed(n):
@@ -407,12 +426,18 @@ def test_a_new_queue_hqplayer_did_not_take_leaves_the_horizon_and_its_landing_to
             assert _wait(lambda: old.opener()["kind"] == "proxy")
             raise hl.Dropped("a newer intent came first")
         monkeypatch.setattr(b, "_afresh", busy)
+        # The landing's append waits for the queue behind the tap and moves
+        # the horizon on once it has it: held until what the tap left is read
+        read, step = threading.Event(), mgr.mirror_step
+        monkeypatch.setattr(mgr, "mirror_step", lambda backend, s: (read.wait(10), step(backend, s))[1])
         with pytest.raises(hl.Dropped):
             mgr.replace_queue([_item("E:/Music/C/01.flac", 31)], play=True)
         monkeypatch.setattr(b, "_afresh", real)
         assert b._horizon is old and not b._late
+        read.set()
         assert _wait(lambda: len(fake.playlist) == 3), fake.playlist
-        assert "/preview/" in fake.playlist[1]
+        assert "/preview/" in fake.playlist[1] and b._horizon is None
     finally:
+        read.set()
         prov.land("stream-2")
         b.shutdown()
