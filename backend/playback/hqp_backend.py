@@ -1213,6 +1213,12 @@ class HqpBackend(PlayerBackend):
         # holds HQPlayer's own entries beside ours (_follow_queue)
         self._lost_from = "step"
         self._reconverge_due = False
+        # One reconverge at a time (_start_reconverge): whether one runs, and
+        # a play press's (its repair of a drift) kept for a later pass — asked
+        # for while one ran or HQPlayer owed an add, or refused (_due_again)
+        self._reconverging = False
+        self._reconverge_press = False
+        self._reconverge_lock = threading.Lock()
         # A re-bind found HQPlayer at rest with a start under way — the
         # node's own, or HQPlayer moving on by itself: a hand-over then would
         # stop it, so the playlist follows once that start is over (the
@@ -1446,6 +1452,11 @@ class HqpBackend(PlayerBackend):
         # advance is told by the two (_advance); and when it was asked for
         self._before: Optional[tuple] = None
         self._before_at = 0.0
+        # The latest status HQPlayer answered the poller, as (status, its
+        # state's name), kept under _att_lock the moment it is in — while
+        # `_before` waits for its tick's end: what an attempt watched from
+        # then on knows HQPlayer held before its first command (_watch)
+        self._asked: Optional[tuple] = None
         # The rate check this backend holds for the queue it plays
         # (hqp_rate_check), the notice's source: what an event asks the next
         # tick to read — "state", "lists", or nothing but judging again —
@@ -2549,20 +2560,65 @@ class HqpBackend(PlayerBackend):
         afresh and the play press resumes its slot — never stopped on another
         controller's playlist, which drifts (_follow_queue); on an entry not
         ours it stays lost, and the play press re-mirrors. After a Play that resumed
-        a pause (`press`) a drifted playlist is repaired the same way."""
+        a pause (`press`) a drifted playlist is repaired the same way. Its end
+        asks the poller for a read at once — of what it sent or found — but
+        not where HQPlayer refused it what it asked (_due_again)."""
         from playback.manager import manager
+        self._local.refused, self._local.press = False, press
+
+        def step() -> None:
+            try:
+                manager.mirror_step(self, lambda: self._follow_queue(press))
+            except NotAnswering:
+                # A silence begun since the pass that heard HQPlayer (or an
+                # add it owes now): refused like an unanswered read
+                self._due_again()
+                raise
         try:
-            background("HQPlayer did not get the queue back",
-                       lambda: manager.mirror_step(self, lambda: self._follow_queue(press)),
+            background("HQPlayer did not get the queue back", step,
                        needed=lambda: "HQPlayer was detached" if self._detached else None,
                        until=lambda: self._detached)
         finally:
-            self.poke()
+            with self._reconverge_lock:
+                self._reconverging = False
+            if not self._local.refused:
+                self.poke()
+
+    def _start_reconverge(self, press: bool = False) -> None:
+        """The one start of a reconverge: from the poller's pass it is due at,
+        and from a Play that resumed a pause on a playlist that is no mirror
+        (`press`). One at a time: one asked for while another runs is left
+        due for a pass after it — a press's repair kept for that one; and
+        none while HQPlayer owes an add: its edits would meet the owed add
+        and leave the reconverge due no more, so a press's is kept for the
+        pass its answer brings (owed_ended pokes the poller)."""
+        with self._reconverge_lock:
+            if self._reconverging or self._link.owed is not None:
+                self._reconverge_press |= press
+                return
+            self._reconverging = True
+            press, self._reconverge_press = press or self._reconverge_press, False
+            self._reconverge_due = False
+        threading.Thread(target=self._reconverge, kwargs={"press": press}, daemon=True,
+                         name="hqp-reconverge").start()
+
+    def _due_again(self) -> None:
+        """What the reconverge asked HQPlayer for was not given — an error
+        answer, a silence, a state the SDK does not name: due again, at the
+        poller's next pass that hears HQPlayer, which its interval brings —
+        the back-off of a miss with it — and never sooner by the
+        reconverge's own asking (B-186: its end asked for the next pass, and
+        that pass started it again with nothing between — 1 378 PlaylistGet
+        a second). A build met is no such refusal: the reconverge waits it
+        out on the build watch's event (through) and asks again at its end."""
+        self._reconverge_due = self._lost_by in ("silence", "owed")
+        if getattr(self._local, "press", False):
+            self._reconverge_press = True       # a drift's repair is due by no loss: kept as asked
+        self._local.refused = True
 
     def _follow_queue(self, press: bool = False) -> None:
         """_reconverge's step, under the queue lock. A read HQPlayer does not
-        answer leaves the mirror lost — through a silence, due again at its
-        next answer; a play
+        give leaves the mirror lost — due again (_due_again); a play
         press under way takes the queue to HQPlayer itself — one a new queue
         overtook takes none."""
         if self._live(self._pressed) is not None:
@@ -2573,11 +2629,15 @@ class HqpBackend(PlayerBackend):
 
         def read(h: HQPlayerClient) -> tuple:
             status = h.get_status()
+            if status is None:
+                # Not asked into the silence: its gate would refuse it
+                # (NotAnswering), and the reconverge would end due no more
+                return None, None
             playlist = h.get_playlist()
             return status, (playlist if h.last_error is None else None)
         status, playlist = self._cmd(read)
         if status is None or playlist is None or not status.state.known:
-            self._reconverge_due = self._lost_by in ("silence", "owed")
+            self._due_again()
             return
         if (len(playlist) == len(layout.handed)
                 and self._first_divergence(playlist, layout.handed) is None
@@ -2690,7 +2750,9 @@ class HqpBackend(PlayerBackend):
             # The URIs took their time: HQPlayer may have moved on meanwhile,
             # and the entry it moved on to is never removed from under it
             now = hq.get_status()
-            if now is None or Entry.read(now) != reads:
+            if now is None:
+                return "silent"             # nothing removed: due again at its next answer
+            if Entry.read(now) != reads:
                 return "moved"
             unanswered = False
 
@@ -2705,14 +2767,18 @@ class HqpBackend(PlayerBackend):
                     return "silent" if unanswered else None
             return _add_uris_with_retry(self._link, uris)
         out = self._cmd(repair)
-        self.poke()
+        if out != "silent":
+            self.poke()                     # what it sent, read at once — never into the silence
         if out == "silent" and self._lost_by != "silence":
-            # A drifted playlist a Play's repair met a silence on: HQPlayer
-            # carries the removal out once it is free — lost through that
-            # silence, it gets the queue back at its next answer
+            # A drifted playlist a Play's repair met a silence on — its Status,
+            # or a removal HQPlayer carries out once it is free: lost through
+            # that silence, it gets the queue back at its next answer
             self.lose_mirror("HQPlayer did not answer the repair behind the entry it reads")
-        elif out in ("moved", "silent"):
-            # judged again at HQPlayer's next answer
+        elif out == "silent":
+            self._due_again()
+        elif out == "moved":
+            # judged again at HQPlayer's next answer: the pass the reconverge's
+            # end asks for — HQPlayer moved on, an event of its own
             self._reconverge_due = self._lost_by in ("silence", "owed")
         elif out is None:
             self._drifted("HQPlayer did not take a removal behind the entry it reads")
@@ -2960,6 +3026,7 @@ class HqpBackend(PlayerBackend):
                             # ended any listen of ours itself, and the take
                             self._before = self._listen = self._take_by_node = None
                         self._losses = hqp.losses
+                        self._asked_now(status, read_at, att)
                         if came_back:
                             self._verify_mirror = True
                             self._serial_before_return = self._serial_seen
@@ -3128,12 +3195,10 @@ class HqpBackend(PlayerBackend):
                     if self._judge_rest(status, playing):
                         # The spot set on this reading: what HQPlayer reads, said with it
                         playing = self._playing(status) or playing
-                    if self._reconverge_due and link.owed is None:
+                    if (self._reconverge_due or self._reconverge_press) and link.owed is None:
                         # Once per loss: HQPlayer answers again — the add it
                         # owed among it — and gets the queue back
-                        self._reconverge_due = False
-                        threading.Thread(target=self._reconverge, daemon=True,
-                                         name="hqp-reconverge").start()
+                        self._start_reconverge()
                     if self._converge_due and not self._start_under_way():
                         self._converge_due = False
                         threading.Thread(target=self._converge_after_build, daemon=True,
@@ -4488,22 +4553,43 @@ class HqpBackend(PlayerBackend):
         steps (_steps)."""
         return self._steps(self._watch(intent, slot=slot, uris=uris, items=items))
 
+    def _asked_now(self, status, read_at: float, att: Optional[diag.Attempt]) -> None:
+        """The status a poller's tick asked for at `read_at`, kept the moment
+        it is in — not at the tick's end, which a return's questions about
+        HQPlayer itself put off: an attempt watched from now on takes its
+        serial from it (_watch), and one watched since the tick began, after
+        the tick took `att`, is handed it, kept where it was asked before
+        that attempt's first command (Attempt.asked_before). Before, a start
+        tapped inside the poller's first tick, or the tick of HQPlayer's
+        return, knew no serial from before: a start HQPlayer builds stopped
+        was read as its stop (B-187)."""
+        state = STATE_NAMES.get(status.state, "unknown")
+        with self._att_lock:
+            self._asked = (status, state)
+            watched = self._attempt
+        if watched is not None and watched is not att:
+            watched.asked_before(status, state, read_at)
+
     def _watch(self, intent: str, *, slot: Optional[int] = None,
                uris: Optional[list] = None, items: Optional[list] = None) -> diag.Attempt:
         """A new play intent's attempt: the one watched now, superseding the
-        one before — knowing HQPlayer's track_serial as the poller last read
+        one before — knowing HQPlayer's track_serial as the poller last heard
         it (a start HQPlayer has yet to take leaves it so), and whether it
-        played an entry then (its tail and the next one's build follow)."""
-        before = self._before
-        att = diag.Attempt(intent=intent, slot=slot, uris=uris, items=items,
-                           serial_before=before[0].track_serial if before is not None else None,
-                           from_playing=before is not None and before[0].state == PlaybackState.PLAYING)
+        played an entry then (its tail and the next one's build follow): the
+        latest status answered the poller, whichever tick asked it — in
+        before the watch, so asked before any command of the attempt's — or
+        the one the tick in flight hands it (_asked_now)."""
+        att = diag.Attempt(intent=intent, slot=slot, uris=uris, items=items)
         # Its start window: the meter stream, from before its first command
         # to the attempt's close (diag.started) — its sound tells an end the
         # Status may not show; watched before anyone can see the attempt, so
         # whoever closes it finds the window to end
         hqp_meter.meter.watch(att.id, self._meter_attachment)
         with self._att_lock:
+            if self._asked is not None:
+                # (nobody sees the attempt yet: its fields need no lock of its own)
+                status, state = self._asked
+                att.serial_before, att.from_playing = status.track_serial, state == "playing"
             old, self._attempt = self._attempt, att
             if old is not None:
                 old.request_end("superseded")
@@ -6176,8 +6262,7 @@ class HqpBackend(PlayerBackend):
                 logger.warning("HQPlayer did not take Play: %s", diag.redact_text(refusal))
             ok = refusal is None
             if ok and last.state == "paused" and self._mirror in ("lost", "drift"):
-                threading.Thread(target=self._reconverge, kwargs={"press": True}, daemon=True,
-                                 name="hqp-reconverge").start()
+                self._start_reconverge(press=True)
             self.poke()
             return ok
         spot = self._spot_at()

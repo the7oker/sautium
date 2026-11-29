@@ -682,13 +682,15 @@ class FakeHqp:
                 return '<SelectTrack result="OK"/>'
             return f'<{cmd} result="OK"/>'
 
-    def restart(self) -> None:
+    def restart(self, *, playlist_kept: bool = False) -> None:
         """What a trial-mode Embedded does every 30 min: every connection is
         dropped, the playlist, the transport and a build in progress are
-        gone, the port is back."""
+        gone, the port is back. `playlist_kept`: Desktop restarted, which
+        loads the playlist it saved at its exit (its `transport`)."""
         with self._lock:
             conns, self._conns = self._conns, []
-            self.playlist = []
+            if not playlist_kept:
+                self.playlist = []
             self.state = int(PlaybackState.STOPPED)
             self.track = 0
             self._advancing = self._cuda = None
@@ -1881,6 +1883,7 @@ def traced(fake, monkeypatch):
     b = HqpBackend(emit=lambda *_: None, queue=q)
     b.start()
     yield b
+    fake.world.settle()             # a poller reading in a loop of its own fails the test
     b.shutdown()
 
 
@@ -4193,10 +4196,14 @@ def test_a_start_hqplayer_takes_and_stops_on_is_under_way_no_more_from_that_stop
     assert traced.select(1)
     t = time.time()
     assert _wait(lambda: len([s for s in _said_since(said, t) if s.state == "playing"]) >= 2, 5.0)
+    stopped_at = time.time()
     with fake._lock:
         fake.state = int(PlaybackState.STOPPED)                     # stopped on it at 0 s
     assert _closed(timeout=8.0).end == "refused"
-    stops = [s for at, s in list(said) if at > t and s.state == "stopped"]
+    # The stop's statuses: said after it was made — a status the poller asked
+    # before the tap's command, said once select() had returned, is HQPlayer
+    # stopped on no entry with the start under way (one full run of the file)
+    stops = [s for at, s in list(said) if at > stopped_at and s.state == "stopped"]
     assert stops and not any(_starting(s) for s in stops)
     assert any(_starting(s) for s in _said_since(said, t) if s.state == "playing")
 
@@ -4300,10 +4307,47 @@ def test_a_start_hqplayer_builds_stopped_is_no_refusal_the_rate_check_could_name
     the start, and its stop is no refusal — the entry plays."""
     _refusing(traced, fake, monkeypatch, tmp_path, refused=None)
     fake.cuda_polls = 3
-    # Its serial known: _refusing returns inside the tick that asked HQPlayer
-    # about itself, which may be the poller's first — its status not yet kept
-    assert _wait(lambda: traced._before is not None, 5.0)
     assert traced.select(1)
+    a = _closed(timeout=12.0)
+    assert (a.end, a.verdict["code"]) == ("window", "played"), (a.end, a.verdict)
+    assert a.facts["serial_before"] is not None
+
+
+@pytest.mark.parametrize("inside", ["GetInfo", "Status", "a return"])
+def test_a_start_tapped_inside_a_tick_knows_the_serial_from_before_it(traced, fake, monkeypatch, tmp_path,
+                                                                      metered, inside):
+    """A start tapped while a tick of the poller's is in flight — its first,
+    or the tick of HQPlayer's return, both of which keep their status only
+    at their end — knows HQPlayer's track_serial from before its command:
+    the status a tick asked before the start's first command, whichever
+    tick (B-187). HQPlayer builds the start stopped, its serial as it was,
+    and the rate check calls the setting refused at its first stop: no
+    refusal, the entry plays. Inside GetInfo the tick's status is in before
+    the tap is watched; inside its Status the tap is watched first, and the
+    tick hands the status over as it comes; at a return — Desktop restarted,
+    its playlist loaded again — the tick asks HQPlayer about itself before
+    it keeps anything."""
+    _refusing(traced, fake, monkeypatch, tmp_path, refused=None)
+    fake.cuda_polls = 3
+    held = "GetInfo" if inside == "a return" else inside
+    with fake.world.stepping():
+        n = len(fake.arrivals)
+        release = fake.hold(held)
+        if inside == "a return":
+            fake.restart(playlist_kept=True)
+        else:
+            # As at the poller's first tick: nothing heard of HQPlayer yet
+            traced._before = traced._asked = None
+            traced._info_due = held == "GetInfo"
+        traced.poke()
+        assert _wait(lambda: held in [c for _, c in fake.arrivals[n:]])
+        tap = threading.Thread(target=traced.select, args=(1,), name="tap")
+        tap.start()
+        try:
+            assert _wait(lambda: traced._attempt is not None and traced._attempt.intent == "select")
+        finally:
+            release()
+            tap.join(10.0)
     a = _closed(timeout=12.0)
     assert (a.end, a.verdict["code"]) == ("window", "played"), (a.end, a.verdict)
     assert a.facts["serial_before"] is not None
@@ -6602,6 +6646,7 @@ def output(fake, listens, monkeypatch):
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
                     and mgr._latest_status.get("position", 0) >= 42)
     yield mgr, b
+    fake.world.settle()             # a poller reading in a loop of its own fails the test
     b.shutdown()
 
 
@@ -7149,23 +7194,154 @@ def test_a_reconverge_after_an_owed_add_that_hqplayer_does_not_answer_is_due_aga
     does not give: it is due again at the next answer, as after a silence —
     never left lost for good, the appends after it the queue's alone."""
     mgr, b = output
+    go = _owed_add(fake, mgr, b, monkeypatch)
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    n = len(fake.commands)
+    go.set()
+    assert _wait(lambda: any(c == "PlaylistGet" for c, _ in fake.commands[n:]))
+    _polls(fake, 1)                     # a read given: the node comes to rest after it
+    assert sum(c == "PlaylistGet" for c, _ in fake.commands[n:]) >= 2      # asked again at it
+    del fake.replies["PlaylistGet"]
+    assert _wait(lambda: b._mirror == "step"), b._mirror
+    assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1
+    assert _wait(lambda: any("S/later" in u for u in fake.playlist))
+
+
+_PLAYLIST_REFUSED = '<PlaylistGet result="Error">Busy</PlaylistGet>'
+
+
+def _owed_add(fake, mgr, b, monkeypatch) -> threading.Event:
+    """An append HQPlayer owes the answer to — the mirror lost to it — and
+    the gate whose set() has HQPlayer answer it: the reconverge is due at
+    the poller's next pass that hears HQPlayer."""
     monkeypatch.setattr(b._link.client, "timeout", 0.4)
     go = threading.Event()
     fake.probe_holds["S/slow"] = go
     assert mgr.append([_item("E:/Music/S/slow.flac", 9)]) == 1
     _polls(fake, 2)
     monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
-    fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">Busy</PlaylistGet>'
-    n = len(fake.commands)
-    go.set()
-    # Asked again at the answer after: every answer has it due once more
-    # (the reconverge's own end asks for the next read — with no interval,
-    # so no read is given here: the reads would never rest)
-    assert _wait(lambda: sum(c == "PlaylistGet" for c, _ in fake.commands[n:]) >= 2)
-    del fake.replies["PlaylistGet"]
-    assert _wait(lambda: b._mirror == "step"), b._mirror
+    return go
+
+
+def test_a_reconverge_hqplayer_refuses_its_playlist_asks_no_faster_than_the_poller_reads(fake, output,
+                                                                                        monkeypatch):
+    """HQPlayer answers Status and refuses its playlist while the reconverge
+    an owed add's answer brought is due (B-186). Due again, it asks at the
+    poller's reads alone — each second the poller hears HQPlayer, which its
+    interval brings — and never at its own end, whose pass started it again
+    with nothing between (1 378 PlaylistGet and 1 502 Status in a second);
+    at the read after the refusal ends, HQPlayer gets the queue back."""
+    mgr, b = output
+    world = fake.world
+    go = _owed_add(fake, mgr, b, monkeypatch)
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    with world.stepping():
+        go.set()
+        world.reads(1)                  # the read it is due at, the add's answer behind it: refused
+        assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
+        for _ in range(5):
+            n = len(fake.commands)
+            world.reads(1)              # a second on the clock, one pass of the poller's
+            asked = [c for c, _ in fake.commands[n:]]
+            # The poller's Status and the reconverge's, its PlaylistGet — and
+            # the poller's own look at the playlist, on the canary's ticks
+            assert asked.count("Status") <= 2 and asked.count("PlaylistGet") in (1, 2), asked
+        del fake.replies["PlaylistGet"]
+        world.reads(1)
+        assert b._mirror == "step", b._mirror
+
+
+def test_a_reconverge_due_again_through_a_build_asks_at_the_builds_end(fake, output, monkeypatch):
+    """The reconverge HQPlayer refused its playlist is due again, and a
+    filter change sets off a build — HQPlayer answers nothing in it: nothing
+    is asked into the build, and its end, the build watch's event, has the
+    reconverge ask again with no read given by the interval (B-186)."""
+    mgr, b = output
+    world = fake.world
+    go = _owed_add(fake, mgr, b, monkeypatch)
+    fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+    with world.stepping():
+        go.set()
+        world.reads(1)                                  # refused at the read: due again
+        assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
+        fake.build("SetFilter", 1.0)                    # answered, then silent (6.2.4)
+        assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+        assert _wait(lambda: b._link.build.silent() is not None)
+        del fake.replies["PlaylistGet"]                 # over with the build
+        assert _wait(lambda: b._mirror == "step", 10.0), b._mirror
+    asked_in_it = [c for ts, c in fake.arrivals if c == "PlaylistGet"
+                   and any(a <= ts < e for a, e in fake.silences)]
+    assert asked_in_it == []
+
+
+def test_a_reconverge_whose_status_hqplayer_leaves_unanswered_is_due_again(fake, output, monkeypatch):
+    """The mirror lost through a silence, the reconverge HQPlayer's next
+    answer brings meets another: its own Status unanswered. Due again — the
+    playlist is not asked into that silence, whose refusal (NotAnswering)
+    ended the reconverge due no more, the mirror lost until a person's Play
+    — and at the poller's next read that HQPlayer answers it gets the queue
+    back (B-186)."""
+    mgr, b = output
+    world = fake.world
+    with world.stepping():
+        fake.service["Status"] = 1.0                    # answered in a second: the poller waits for it
+        monkeypatch.setattr(b._link.client, "timeout", 0.5)     # ...the reconverge's Status, not so long
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+        world.rest()
+        assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
+        del fake.service["Status"]
+        monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
+        world.reads(1)
+        assert b._mirror == "step", b._mirror
+
+
+def test_a_plays_repair_of_a_drift_hqplayer_refuses_its_playlist_is_kept_for_a_later_read(fake, output):
+    """Paused on an entry of ours in a drifted playlist, Play resumes it and
+    its repair reads a playlist HQPlayer refuses: a drift is due by no loss,
+    so the repair is kept as asked (review round 2) — and at the read after
+    the refusal ends HQPlayer holds the queue behind what it plays."""
+    mgr, b = output                                  # playing slot 1 of 3
+    mgr.queue.append([_item("E:/Music/A/04.flac", 4)])
+    with fake._lock:
+        fake.playlist = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
+                         "file:///E:/Music/X/10.flac", "file:///E:/Music/A/03.flac"]
+        fake.track, fake.state, fake.position = 2, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused"
+                    and mgr._latest_status.get("track_index") == 2)
+    b._drifted("an edit made outside this node")
+    world = fake.world
+    with world.stepping():
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+        assert b.play()
+        world.rest()
+        assert b._mirror == "drift" and b._reconverge_press, (b._mirror, b._reconverge_press)
+        del fake.replies["PlaylistGet"]
+        world.reads(1)
+    assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
+                             "file:///E:/Music/A/03.flac", "file:///E:/Music/A/04.flac"], fake.playlist
+
+
+def test_a_resume_while_an_add_is_owed_leaves_the_reconverge_to_its_answer(fake, output, monkeypatch):
+    """Paused, an add HQPlayer owes the answer to (the mirror lost to it), an
+    append after it the queue's alone: a Play that resumes the pause starts
+    no reconverge while the add is owed — its edits would meet that add and
+    leave it due no more (review round 1) — and once HQPlayer answers it,
+    it gets the rest of the queue behind it."""
+    mgr, b = output
+    with fake._lock:
+        fake.state = int(PlaybackState.PAUSED)
+    _polls(fake, 1)
+    go = _owed_add(fake, mgr, b, monkeypatch)
     assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1
-    assert _wait(lambda: any("S/later" in u for u in fake.playlist))
+    assert (b._mirror, b._lost_by, b._link.owed is not None) == ("lost", "owed", True)
+    started = []
+    run = b._reconverge
+    monkeypatch.setattr(b, "_reconverge", lambda press=False: (started.append(press), run(press)))
+    assert b.play()
+    _polls(fake, 1)
+    assert started == [] and b._reconverge_press      # kept for the add's answer, nothing started
+    go.set()
+    assert _wait(lambda: any("S/later" in u for u in fake.playlist)), (b._mirror, fake.playlist)
 
 
 def test_the_diagnostics_name_the_add_hqplayer_owes(fake, output, monkeypatch):

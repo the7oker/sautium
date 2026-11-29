@@ -876,7 +876,17 @@ comes after the control port answers again — so neither can end the wait.
     a file queued at more than one slot it holds (no verdict which one it
     reads), it stays lost — stopped there it takes the queue afresh, at no
     spot; the repair reads HQPlayer's entry again in its own sequence, and
-    one that moved on meanwhile is repaired at its next answer. Lost too
+    one that moved on meanwhile is repaired at its next answer. A
+    reconverge whose read HQPlayer does not give — an error answer to its
+    playlist, its Status unanswered, a state the SDK does not name — is due
+    again at the poller's next read that hears HQPlayer, which the poller's
+    interval brings (a second while HQPlayer answers, the back-off after a
+    miss), never sooner by its own asking; a build it meets is waited out on
+    the build watch's event and asked again at its end; one reconverge runs
+    at a time (since 2026-11-29: before, its end asked for the next read at
+    once, and a playlist refused while Status was answered was asked over a
+    thousand times a second; a Status it left unanswered ended it due no
+    more, the mirror lost until a Play). Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace
     after its Stop: no slot becomes a gap (every slot a gap would read as an
     empty queue held), and the next Play hands the queue over again. Lost
@@ -1875,7 +1885,11 @@ says it is stopped with its `track_serial` still the one from before the
 command — it has yet to take the start: Desktop 6.2.4, a heavy SDM filter on
 CUDA, answered the Play at once and said so until its engine ran
 (2026-10-21), where a start it takes moves the serial, one it refuses at once
-included (since 2026-10-24) — what HQPlayer's meter stream showed meanwhile
+included (since 2026-10-24); the serial from before is the latest Status the
+poller asked before that command, whichever of its reads asked it (since
+2026-11-29: a start tapped inside the poller's first read of an HQPlayer, or
+the read of its return, knew none, and such a build was taken for its stop) —
+what HQPlayer's meter stream showed meanwhile
 (the start signal, below), what the media
 proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
