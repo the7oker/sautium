@@ -237,9 +237,12 @@ class Reactions:
             return start(thread)
         monkeypatch.setattr(threading.Thread, "start", started)
 
-    def live(self, but=()) -> list:
+    def live(self, but=(), *, the_nodes: bool = False) -> list:
+        """`the_nodes`: only the threads the product started (none a test
+        module started itself)."""
         with self._lock:
-            return [t for t in self._live if not any(part in t.name for part in but)]
+            return [t for t, made_here in self._live.items()
+                    if not any(part in t.name for part in but) and not (the_nodes and made_here)]
 
     def ended(self, timeout: float = 10.0, *, but=()) -> None:
         """Every thread started in the test has ended — or the test fails
@@ -397,8 +400,11 @@ class World:
     for every thread started in the test to end."""
 
     # Passes the node may ask of itself in a row before a rest is given up:
-    # a start asks for one, a re-mirror for one or two — a loop asks forever
+    # a start asks for one, a re-mirror for one or two — a loop asks forever,
+    # and that is the node's bug, never the test's to wait out (B-186)
     RESTLESS = 50
+    _RESTLESS_SAID = ("the node does not come to rest: {n} times over, what a pass set off asked for the next "
+                      "pass — it reads HQPlayer in a loop of its own, a bug of the node's (B-186)")
 
     def __init__(self, clock: JumpClock, reactions: Reactions):
         self.clock, self.reactions = clock, reactions
@@ -448,8 +454,26 @@ class World:
             if not self.reactions.live(self.parked) and all(
                     wake.at_rest() and wake.passes == n for wake, n in passes):
                 return
-        raise AssertionError(f"the node does not come to rest: {self.RESTLESS} times over, what a pass set off "
-                             "asked for the next pass — it reads HQPlayer in a loop of its own")
+        raise AssertionError(self._RESTLESS_SAID.format(n=self.RESTLESS))
+
+    def settle(self, wait: float = 5.0) -> None:
+        """A test's end, its backends still up (the fixture that made one,
+        before its shutdown): the node comes to rest, or the test that met it
+        fails — whatever it was about, its assertions all held (B-186's loop
+        asked HQPlayer 1 378 times a second under a test that passed). Only
+        the passes are judged: a thread of the node's the test leaves
+        waiting — behind a gate, through a build — asks nothing, and is
+        given `wait` seconds to end, not counted against the node; one the
+        test started itself is not waited for."""
+        with self.stepping():
+            for _ in range(self.RESTLESS):
+                passes = [(wake, wake.passes) for wake in self.pollers()]
+                pulse.wait(lambda: not self.reactions.live(self.parked, the_nodes=True), wait)
+                for wake in self.pollers():
+                    wake.rest()
+                if all(wake.passes == n for wake, n in passes):
+                    return
+        raise AssertionError(self._RESTLESS_SAID.format(n=self.RESTLESS))
 
     def reads(self, n: int = 1, *, seconds: float = 1.0) -> None:
         assert self.pollers(), "no poller runs: nothing reads HQPlayer"
