@@ -1219,13 +1219,13 @@ def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> D
     maintenance_work_mem of it whole at the build's start, and the server
     refuses the build where that does not fit — in a container, /dev/shm,
     whose size is the compose file's (PG_SHM_SIZE). pg_restore reads the dump
-    once and stops at the first error, so the server is asked before it: the
-    settings set on a session, and an index built under them on an empty
-    table — the server's own answer, whatever it keeps shared memory in —
-    and the table dropped. Whatever the server refuses of it means its own
+    once and stops at the first error, so the server is asked before it: in
+    a transaction that is rolled back — nothing of the question outlives it,
+    a server that dies of it included — the settings set, and an index built
+    under them on an empty table: the server's own answer, whatever it keeps
+    shared memory in. Whatever the server refuses of it means its own
     settings, said once: {}."""
     conn = target.connect(dbname)
-    conn.autocommit = True
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT name, setting::bigint, max_val::bigint FROM pg_settings WHERE name = ANY(%s)",
@@ -1243,29 +1243,27 @@ def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> D
                 if not session:
                     return {}
                 for name, value in session.items():
-                    cur.execute(sql.SQL("SET {} = %s").format(sql.Identifier(name)), (value,))
+                    cur.execute(sql.SQL("SET LOCAL {} = %s").format(sql.Identifier(name)), (value,))
                 cur.execute("SELECT current_setting('max_parallel_maintenance_workers')::int, "
                             "EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
                 parallel, graphs = cur.fetchone()
                 if parallel > 0 and graphs:
                     cur.execute(sql.SQL("CREATE UNLOGGED TABLE {} (v vector(3)) WITH (parallel_workers = {})").format(
                         sql.Identifier(_BUILD_PROBE), sql.Literal(parallel)))
-                    try:
-                        cur.execute(sql.SQL("CREATE INDEX ON {} USING hnsw (v vector_cosine_ops)").format(
-                            sql.Identifier(_BUILD_PROBE)))
-                    finally:
-                        cur.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(_BUILD_PROBE)))
+                    cur.execute(sql.SQL("CREATE INDEX ON {} USING hnsw (v vector_cosine_ops)").format(
+                        sql.Identifier(_BUILD_PROBE)))
             except psycopg2.Error as e:
+                # Class 53, insufficient resources — the shared memory, or memory itself — is an OperationalError
+                room = ("; a Docker node's database has the room such a build needs from PG_SHM_SIZE in .env"
+                        if isinstance(e, psycopg2.OperationalError) else "")
                 logger.warning("the database server takes no index build at %s (%s) — the restore builds its "
-                               "indexes at the server's own settings; a Docker node's database gets the room "
-                               "such a build needs from PG_SHM_SIZE in .env, which ./sautium writes by the "
-                               "machine's memory",
+                               "indexes at the server's own settings%s",
                                ", ".join(f"{name} {value}" for name, value in session.items())
-                               or f"maintenance_work_mem {memory}", str(e).strip().splitlines()[0])
+                               or f"maintenance_work_mem {memory}", str(e).strip().splitlines()[0], room)
                 return {}
             return session
     finally:
-        conn.close()
+        conn.close()            # the open transaction goes with it: rolled back
 
 
 def _build_session(target: PgTarget, dbname: str) -> Dict[str, str]:

@@ -509,8 +509,9 @@ min and 7 h 2 min.
     room a restore's index build takes in its own session
     (`machine_tier.restore_build`). `./sautium` and the host agent write the
     line by `machine_tier.pg_settings` (3 GB from 12 GiB up) on the Linux
-    file's nodes; on the other three it is set by hand, and a restore
-    without it builds at the server's own settings.
+    file's nodes; on the other three it is set by hand, and a restore on a
+    machine of 12 GiB or more without it builds at the server's own
+    settings (a smaller machine's build fits the 1 GB).
 14. ❌ Phantom prune for lite (SHIPPED 2026-07-10, **REMOVED 2026-08-27**):
     a startup job pruned the phantom layer after a 3-consecutive-lite-boots
     streak (`hardware.lite_streak`). It measured the wrong thing — `lite`

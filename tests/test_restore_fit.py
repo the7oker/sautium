@@ -465,14 +465,18 @@ def test_a_machine_too_small_for_more_keeps_the_servers_settings(monkeypatch):
 def servers_own(admin):
     """The server's own index-build settings for the test: its role's
     defaults, which a database made during the restore starts with too."""
+    def reset():
+        with admin.cursor() as cur:
+            for name in nb._BUILD_SETTINGS:
+                cur.execute(f"ALTER ROLE {PG['user']} RESET {name}")
+
     def give(**settings):
         with admin.cursor() as cur:
             for name, value in settings.items():
                 cur.execute(f"ALTER ROLE {PG['user']} SET {name} = %s", (value,))
+    reset()                                     # what a run killed in the middle of such a test left
     yield give
-    with admin.cursor() as cur:
-        for name in nb._BUILD_SETTINGS:
-            cur.execute(f"ALTER ROLE {PG['user']} RESET {name}")
+    reset()
 
 
 def _restore_seeing_pg_restore(monkeypatch, path, build):
@@ -569,3 +573,4 @@ def test_whatever_the_server_refuses_of_the_session_keeps_its_own_settings(admin
     with caplog.at_level(logging.WARNING, logger=nb.logger.name):
         assert nb._server_takes(_target(TARGET), TARGET, "a lot", 3) == {}
     assert "takes no index build at maintenance_work_mem a lot" in caplog.text
+    assert "PG_SHM_SIZE" not in caplog.text                            # no remedy named for what is no want of room

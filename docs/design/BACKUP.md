@@ -486,8 +486,8 @@ from the sketch above, each for a reason found while building:
   a build of that size starts on the server: a parallel HNSW build takes
   its whole graph of shared memory at its start (in a container, `/dev/shm`
   — `PG_SHM_SIZE`), so the restore first sets that session and builds an
-  index under it on an empty table, and at any refusal of the server's
-  keeps the server's own settings. A
+  index under it on an empty table, in a transaction it rolls back, and at
+  any refusal of the server's keeps the server's own settings. A
   database holding own data (owned files, listens, friends, chat, gear,
   witness records) is
   replaced only on an explicit confirm / `--replace` and is kept as
