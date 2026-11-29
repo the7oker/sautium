@@ -25,9 +25,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Debian's level of optimisation (PGO + LTO): an interpreter as fast as the
 # distributions' (python-build-standalone's ran bytecode 30-45 % slower,
-# measured). The interpreter is linked statically, as Debian's is (no
-# --enable-shared: nothing here embeds Python, and through libpython.so it
-# ran 5-13 % slower on arm64, measured on a Raspberry Pi 5). No readline and
+# measured). --enable-shared stays, for the build's memory: one LTO link of
+# libpython takes 1.6 GB, while a statically linked interpreter links several
+# binaries that size at once -- on a 4 GB Raspberry Pi 5 the build then left
+# 257 MB available and took 678 MB of swap (1.5 GB left and no swap with the
+# shared library), and ran no faster there. No readline and
 # no gdbm headers: the interpreter links no GPL
 # library. The tests are left out of the install, and so is tkinter with
 # what needs it (no Tk headers, so no _tkinter: a package that cannot import
@@ -39,8 +41,9 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && echo "${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c - \
     && mkdir /tmp/python && tar -xJf /tmp/python.tar.xz -C /tmp/python --strip-components=1 \
     && cd /tmp/python \
-    && ./configure --prefix=/usr/local --enable-optimizations --with-lto \
+    && ./configure --prefix=/usr/local --enable-shared --enable-optimizations --with-lto \
         --enable-loadable-sqlite-extensions --without-ensurepip --enable-option-checking=fatal \
+        LDFLAGS=-Wl,-rpath,/usr/local/lib \
     && make -j"$(nproc)" \
     && make install \
     && cd / && rm -rf /tmp/python /tmp/python.tar.xz \
@@ -50,7 +53,6 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && rm -rf /usr/local/lib/python3.11/tkinter /usr/local/lib/python3.11/idlelib \
         /usr/local/lib/python3.11/turtledemo /usr/local/bin/idle3* \
     && find /usr/local/lib -name '*.so*' -type f -exec strip --strip-unneeded '{}' + \
-    && strip --strip-unneeded /usr/local/bin/python3.11 \
     && ln -s python3 /usr/local/bin/python \
     && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib"
 
