@@ -7295,6 +7295,32 @@ def test_a_reconverge_whose_status_hqplayer_leaves_unanswered_is_due_again(fake,
         assert b._mirror == "step", b._mirror
 
 
+def test_a_plays_repair_of_a_drift_hqplayer_refuses_its_playlist_is_kept_for_a_later_read(fake, output):
+    """Paused on an entry of ours in a drifted playlist, Play resumes it and
+    its repair reads a playlist HQPlayer refuses: a drift is due by no loss,
+    so the repair is kept as asked (review round 2) — and at the read after
+    the refusal ends HQPlayer holds the queue behind what it plays."""
+    mgr, b = output                                  # playing slot 1 of 3
+    mgr.queue.append([_item("E:/Music/A/04.flac", 4)])
+    with fake._lock:
+        fake.playlist = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
+                         "file:///E:/Music/X/10.flac", "file:///E:/Music/A/03.flac"]
+        fake.track, fake.state, fake.position = 2, int(PlaybackState.PAUSED), 10.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused"
+                    and mgr._latest_status.get("track_index") == 2)
+    b._drifted("an edit made outside this node")
+    world = fake.world
+    with world.stepping():
+        fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
+        assert b.play()
+        world.rest()
+        assert b._mirror == "drift" and b._reconverge_press, (b._mirror, b._reconverge_press)
+        del fake.replies["PlaylistGet"]
+        world.reads(1)
+    assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
+                             "file:///E:/Music/A/03.flac", "file:///E:/Music/A/04.flac"], fake.playlist
+
+
 def test_a_resume_while_an_add_is_owed_leaves_the_reconverge_to_its_answer(fake, output, monkeypatch):
     """Paused, an add HQPlayer owes the answer to (the mirror lost to it), an
     append after it the queue's alone: a Play that resumes the pause starts
@@ -7308,9 +7334,12 @@ def test_a_resume_while_an_add_is_owed_leaves_the_reconverge_to_its_answer(fake,
     go = _owed_add(fake, mgr, b, monkeypatch)
     assert mgr.append([_item("E:/Music/S/later.flac", 10)]) == 1
     assert (b._mirror, b._lost_by, b._link.owed is not None) == ("lost", "owed", True)
+    started = []
+    run = b._reconverge
+    monkeypatch.setattr(b, "_reconverge", lambda press=False: (started.append(press), run(press)))
     assert b.play()
-    assert _wait(lambda: not any(t.name == "hqp-reconverge" for t in threading.enumerate()))
-    assert b._reconverge_due or b._reconverge_press
+    _polls(fake, 1)
+    assert started == [] and b._reconverge_press      # kept for the add's answer, nothing started
     go.set()
     assert _wait(lambda: any("S/later" in u for u in fake.playlist)), (b._mirror, fake.playlist)
 

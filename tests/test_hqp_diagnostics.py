@@ -602,6 +602,20 @@ def test_an_attempt_keeps_what_the_meter_showed_from_its_beginning_on():
     assert att.snapshot()["meter"] == {"sessions": [{"open": 999.0, "first": None, "closed": None}], "runs": []}
 
 
+def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_start_goes_to():
+    """A new queue's Stop, then its Play: a status asked before that Stop —
+    HQPlayer playing what it played — keeps its serial as the one from
+    before, but the start goes to a stopped HQPlayer (review round 2 of
+    HQP-POLLER-1: a tick's hand-over had it playing again)."""
+    from hqplayer_client import CommandOutcome
+    att = diag.Attempt(intent="replace", slot=1)
+    att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8))
+    att.asked_before(_stopped_status(serial=7), "playing", 999.7)
+    assert (att.from_playing, att.serial_before) == (False, 7)
+    att.asked_before(_stopped_status(serial=7), "playing", 999.9)     # asked after the Stop went
+    assert att.from_playing
+
+
 def test_a_status_asked_for_before_the_transport_command_is_no_tick_of_the_attempt():
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1)

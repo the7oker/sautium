@@ -1214,7 +1214,8 @@ class HqpBackend(PlayerBackend):
         self._lost_from = "step"
         self._reconverge_due = False
         # One reconverge at a time (_start_reconverge): whether one runs, and
-        # a play press's asked for while it ran (its repair of a drift)
+        # a play press's (its repair of a drift) kept for a later pass — asked
+        # for while one ran or HQPlayer owed an add, or refused (_due_again)
         self._reconverging = False
         self._reconverge_press = False
         self._reconverge_lock = threading.Lock()
@@ -2563,7 +2564,7 @@ class HqpBackend(PlayerBackend):
         asks the poller for a read at once — of what it sent or found — but
         not where HQPlayer refused it what it asked (_due_again)."""
         from playback.manager import manager
-        self._local.refused = False
+        self._local.refused, self._local.press = False, press
 
         def step() -> None:
             try:
@@ -2611,6 +2612,8 @@ class HqpBackend(PlayerBackend):
         a second). A build met is no such refusal: the reconverge waits it
         out on the build watch's event (through) and asks again at its end."""
         self._reconverge_due = self._lost_by in ("silence", "owed")
+        if getattr(self._local, "press", False):
+            self._reconverge_press = True       # a drift's repair is due by no loss: kept as asked
         self._local.refused = True
 
     def _follow_queue(self, press: bool = False) -> None:
@@ -2767,9 +2770,9 @@ class HqpBackend(PlayerBackend):
         if out != "silent":
             self.poke()                     # what it sent, read at once — never into the silence
         if out == "silent" and self._lost_by != "silence":
-            # A drifted playlist a Play's repair met a silence on: HQPlayer
-            # carries the removal out once it is free — lost through that
-            # silence, it gets the queue back at its next answer
+            # A drifted playlist a Play's repair met a silence on — its Status,
+            # or a removal HQPlayer carries out once it is free: lost through
+            # that silence, it gets the queue back at its next answer
             self.lose_mirror("HQPlayer did not answer the repair behind the entry it reads")
         elif out == "silent":
             self._due_again()

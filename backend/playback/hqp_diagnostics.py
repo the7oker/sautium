@@ -227,6 +227,9 @@ class Attempt:
     # serial moved is then the tail of that entry and the build of the next
     # (_stopped_after_take)
     from_playing: bool = False
+    # When its own Stop before its start went (its bytes): a status asked
+    # before it says nothing of what the start goes to (_before_command)
+    stop_sent: Optional[float] = None
     # What its start is for, where the node knows it (aim): the queue item
     # and the second it starts at — its start's own, or the entry HQPlayer's
     # own advance moves on to, from 0
@@ -256,6 +259,7 @@ class Attempt:
                 # Its own Stop before its start (a new queue's, a play
                 # press's): the start goes to a stopped HQPlayer
                 self.from_playing = False
+                self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
                 self.take = o.sent or o.ts
@@ -328,7 +332,8 @@ class Attempt:
             return False
         if status.track_serial is not None:
             self.serial_before = status.track_serial
-        self.from_playing = state == "playing"
+        if self.stop_sent is None or read_at > self.stop_sent:
+            self.from_playing = state == "playing"
         return True
 
     def stopped_at_start(self) -> bool:
