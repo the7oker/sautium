@@ -48,7 +48,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 
 | Class | Tables / files | Backup | Share | Merge own |
 |---|---|---|---|---|
-| **MusicBrainz layer** | `mb_*` | no (re-load) | no | no |
+| **MusicBrainz layer** | `mb_*` (the slice ledgers and blobs included), but for `mb_refuted_bindings` (below) | no (re-load / slices) | no | no |
 | **ListenBrainz statistics layer** | `lb_*` (counts + the slice ledgers) | no (re-load / slices) | no | no |
 | **Catalog** (identity graph, owned + phantom) | `artists`, `albums`, `tracks`, `album_tracks`, `track_artists`, `album_artists`, `artist_mbids`, `genres`, `embedding_models` | yes | yes — the structural rows the records hang off, in FK order (`seed_export.structural_sections`; `embedding_models` is minted by the import gate, not carried) | — |
 | **Catalog, node-local** | `media_files` (this node's files and their cue bounds), `album_variants` (local ones and, since 2026-09-27, the copies held at an HQPlayer — migration 026), `hqp_library_files`, `hqp_endpoints` (migration 030, 2026-09-28), `artist_name_aliases`, `artist_members`, `seed_picks`, `stream_providers` (the snapshot of every provider manifest this backend has loaded) | yes | no — nothing here means anything on another node | — |
@@ -57,15 +57,15 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 | **Album-grain enrichment** | `album_genres`, `album_descriptions` — outside the sync contour (albums never sync by UUID), but structural rows in a file, where albums do travel under their seal | yes | yes | — |
 | **Text vectors** (derived) | `text_embeddings`, `lyrics_embeddings`, `artist_bio_embeddings`, `genre_desc_embeddings` | yes | no — a BGE-M3 vector is a deterministic function of text the file already carries and of the local metadata composed around it; every node encodes its own in background enrichment, on every profile (`lite` on the CPU, smaller slices) | — |
 | **Local ledgers** | `external_metadata` (which source was asked for what and whether it answered — `not_found` included, so a step never re-asks), `covers` (fetched art) | yes | no — a record of this node's own fetches | — |
-| **MusicBrainz answers and slice provenance** (node-local, migrations 051–052, 2026-11-08) | `mbws_*` (the web service's answers kept by MBID, and the queue that asks), `slice_*` (which author's slice said what, the evidence, penalties and clashes) | yes (in the dump — the backup's `mb_*` exclusion does not match `mbws_*`) | no | no |
+| **MusicBrainz answers and slice provenance** (node-local, migrations 051–052, 2026-11-08) | `mbws_*` (the web service's answers kept by MBID, and the queue that asks), `slice_*` (which author's slice said what, the evidence, penalties and clashes), `mb_refuted_bindings` (the bindings the answers refuted) | yes (in the dump — the backup's `mb_*` exclusion does not match `mbws_*`, and names `mb_refuted_bindings` as riding since 2026-11-28, RESTORE-FIT-1: without it a slice still carrying a refuted claim binds the pair again) | no | no |
 | **Zero-shot values** (derived, since 2026-11-10, migration 054) | `zero_shot_labels`, `zero_shot_scores` — kept by triggers on `embedding_segments` against the release's label set | yes (in the dump) | no — never sealed, never travels; every node derives its own | no |
 | **Lyrics** | `track_lyrics` | yes | no — the one category that is verbatim copyrighted text; out of the sync protocol since 2026-07-11, every node fetches its own from the public sources | — |
 | **Life data** (personal) | `listening_history`, `demo_plays`, `listening_sessions`, `session_tracks`, `local_play_stats`, `friends`, `friend_rights`, `friend_grants`, `friend_grant_rights`, `invite_tokens`, `invite_token_rights`, `sent_invites`, `friend_requests`, `p2p_messages`, `chat_sessions`, `chat_messages`, `user_profile`, `user_gear`, `gear_pair_notes`, `pending_key_rotations`, `p2p_identities`, `p2p_node_bans`, `p2p_witness`, `support_*`, `diag_*` | yes, encrypted | no — no row; an exported analysis payload's `authors` map carries its authors' certificates, and a verified author's proof, read from `p2p_identities` and `p2p_witness` (P2P_NETWORK.md § "Segment bundle") | **yes, keyed dedup** for the tables § Phase 3 lists; `local_play_stats` is recomputed; `invite_token_rights`, `pending_key_rotations`, `support_*` and `diag_*` stay with the node that wrote them |
 | **HQPlayer DSP measurements** (node-local, since 2026-10-02, migrations 033–043) | `hqp_dsp_samples` (90 days of samples), `hqp_dsp_speed` (the rollup), `hqp_benchmark_runs`, `hqp_benchmark_points` (what each run asked and how it ended) | yes (in the dump) | no | no — keyed to this node's `hqp_endpoints` ids, which mean nothing on another node and have no reliable natural key (an Embedded box calls itself "HQPlayerEmbedded", its address moves); listening measures again within minutes, a benchmark fills the rest |
 | **Last.fm history import** (node-local, since 2026-09-24, migration 021) | `lastfm_import` (the walk's cursor), `pending_scrobbles`, `pending_scrobble_artists` (the waiting room of raw strings, kept only until placed) | yes (in the dump) | no | no — a placed scrobble merges as its `listening_history` row (`source = 'lastfm'`); the cursor and the waiting room stay with the node that walked |
 | **Gear catalogue** | `gear_brands`, `gear_models`, `gear_specs`, `gear_spec_attributes`, `gear_technologies`, `gear_model_technologies`, `gear_sentiment_terms`, `gear_measured_caveats`, `gear_registry_entries` | yes | no | the `gear_brands` / `gear_models` rows the owner's chain names come along with `user_gear`; research stays where it was done |
-| **Node settings** | `user_settings` | yes (in the dump) | no | allowlist only |
-| **Runtime, re-creatable** | `p2p_gate_pool`, `p2p_contact_events`, `p2p_action_costs`, `p2p_dht_state`, `p2p_nodes_seen`, `external_api_cooldown`, `analysis_pace`, `host_requests`, `_schema_migrations` (travels with the dump, see restore) | in the dump, harmless | no | no |
+| **Node settings** | `user_settings` | yes (in the dump); onto another machine the settings that describe a machine (`node_backup.MACHINE_SETTINGS`) stay as that machine has them, and a dump's marker never rides (§ "What a restore leaves behind") | no | allowlist only |
+| **Runtime, re-creatable** | `p2p_gate_pool`, `p2p_contact_events`, `p2p_action_costs`, `p2p_dht_state`, `p2p_nodes_seen`, `external_api_cooldown`, `analysis_pace`, `host_requests`, `_schema_migrations` (travels with the dump, see restore) | in the dump, harmless — but `host_requests`, the host agent's answers, which onto another machine are that machine's | no | no |
 | **Files** | identity dir: `node_info.json`, `birth_certificate.json`, `identity_proof.json`, `previous/` (rotation archive) — never a key, `account.json` or `.api_secret` (format v2) | yes, encrypted | no | — |
 | **Files, elsewhere** | `.env`, MCP config, launcher `config.json`, a provider plugin's `secrets.json` | **not here** — the maintainer's private repo / the user's own secret store | no | no |
 
@@ -96,8 +96,11 @@ payload (encrypted stream)
 plaintext inside the stream = a tar:
   manifest.json   format_version, created_at, app commit, applied migrations
                   (from _schema_migrations), node pubkey, table row counts,
+                  the excluded tables and those that held rows, the machine
+                  (its id, platform, runtime),
                   sha256 of every member
-  db.dump         pg_dump -Fc --exclude-table-data='mb_*' --exclude-table-data='lb_*' music_ai
+  db.dump         pg_dump -Fc --exclude-table-data=public.<each mb_/lb_ table
+                  but mb_refuted_bindings> music_ai
   identity/       the identity folder's files, no key (see "Identity" below)
 ```
 
@@ -127,8 +130,8 @@ plaintext inside the stream = a tar:
   sha256 list give integrity; the header is authenticated as associated
   data of chunk 0 (a tampered KDF block fails before any password is
   tried on it).
-- `--exclude-table-data='mb_*'` (and `'lb_*'`), not `-T`: the schema of
-  the dump tables rides along empty, so a restored database is complete and
+- `--exclude-table-data` (each `mb_*` and `lb_*` table by name, read in the
+  dump's snapshot), not `-T`: the schema of the dump tables rides along empty, so a restored database is complete and
   the loaders / slice cycles fill them later; `-T` would leave the tables
   missing after the migrations runner skips the already-recorded `001`.
 - The failure domain is the identity: losing it (no folder, no identity
@@ -194,7 +197,8 @@ are inside the dump, so the data-migration ledger is consistent.
 ### Verification (integration, real database)
 
 `python -m backup selftest`: dump this node → restore into `music_ai_test`
-→ compare row counts of every table outside `mb_*` / `lb_*` and the sha256 of the
+→ compare row counts of every table outside `mb_*` / `lb_*` (`user_settings`
+less the dump markers the restore removes) and the sha256 of the
 manifest → drop the test database. Pure-logic tests
 (`tests/test_backup_format.py`): KDF vector, chunk round-trip, truncated
 stream, flipped header byte, wrong password — each must fail closed.
@@ -342,7 +346,7 @@ after a rebuild): union, keyed so that a second import changes nothing.
 | `p2p_identities`, `p2p_node_bans` | pubkey, `(pubkey, addr)` | insert missing; a ban on either side is a ban |
 | `p2p_witness` (since 2026-11-02, migration 044) | `(subject, cert_sig, channel)` | insert missing, never the dump's `id`; nothing else — a witness record is evidence, which the database never lets change or go (its guard refuses UPDATE of a sighting, DELETE and TRUNCATE), so of two records of one sighting the one here stays, even when the other machine's is earlier. As the recorder would, it takes no row of a key refused here (a ban row, or a proof that failed here), none delivered by such a key (since 2026-11-09), none of this node's own or retired keys, and a row the other machine had not signed yet only from a backup written under the current key (signed here, it must be by the key that saw it). A backup written before the table existed merges it as empty |
 | `hqp_ab_sittings`, `hqp_ab_duels` (since 2026-11-17, AB-1), `hqp_ab_slips` (since 2026-11-24, AB-2) | `(the HQPlayer's row, started_at)`, duel and slip `(sitting, n)` | the person's comparisons by ear: insert missing ended sittings with their duels and slips, under this node's row of the same HQPlayer — the one reporting the same name and product (`hqp_name`, `product`), else the same label; `hqp_endpoints` is read for that mapping and never merged; a sitting whose HQPlayer has no row here waits (counted), one still going stays behind, a merged one owes no put-back |
-| `user_settings` | key | **allowlist only** (`life_merge.SETTINGS_ALLOWLIST`: phantom layer, sync switches and budgets, gate mode, enrichment switches, scrobbling, album sort, language, diagnostics); a key set here wins; never machine state or machine-specific keys (`hqplayer.host`, ports, paths, `sync.last_at`, secrets) |
+| `user_settings` | key | **allowlist only** (`life_merge.SETTINGS_ALLOWLIST`, inside the restore's `PERSON_SETTINGS`: phantom layer, sync switches and budgets, gate mode, the background enrichment switch, scrobbling, album sort, language, diagnostics); a key set here wins; never machine state or machine-specific keys (`hqplayer.host`, ports, paths, `sync.last_at`, secrets) |
 | identity `previous/` | pubkey | union of rotation records (the notice, certificate and proof of each retired identity the backup lists and this node does not) |
 
 Input = a Product-A file of one's own (same account: the manifest pubkey
@@ -449,10 +453,13 @@ from the sketch above, each for a reason found while building:
   (`pg_export_snapshot`), and `pg_dump --snapshot=<id>` dumps that same
   snapshot — so a restore is checked against the counts exactly, on a node
   that keeps writing (listens, sync imports) throughout.
-- **`mb_*` and `lb_*` data are excluded whole** (`--exclude-table-data`
-  per pattern), the slice caches included: MusicBrainz facts and
-  ListenBrainz counts are network-replicated, the loaders / slice cycles
-  refill them. The manifest records which tables were
+- **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
+  table by name), the slice ledgers and caches included: MusicBrainz facts
+  and ListenBrainz counts are network-replicated, the loaders / slice cycles
+  refill them, and a ledger over tables that came back empty would keep
+  every name closed against rows that are gone. One table of the prefix
+  rides (`node_backup.RIDING_TABLES`): `mb_refuted_bindings`, the node's
+  own verdict from MusicBrainz's answers. The manifest records which tables were
   excluded, the server version, the extensions and the database's locale
   settings, and the restore recreates the database with them (falling back
   to the cluster default when the OS lacks the locale — a Docker
@@ -497,6 +504,46 @@ from the sketch above, each for a reason found while building:
   backup of a retired key restores the database alone. (Until then a
   restore moved a different live identity to `replaced-<time>/` and
   re-derived the key from the pair that opened the file.)
+- **What a restore leaves behind (since 2026-11-28, RESTORE-FIT-1).** One
+  step of the restore (`node_backup.fit_to_machine`), on the staged
+  database before the swap, makes it read as the machine it lands on, and
+  its outcome says so (the CLI prints it, the launcher shows it):
+  - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
+    `listenbrainz.db_version`) is removed — its tables never ride — with
+    "the MusicBrainz dump was not in the backup; load it again here"
+    (ListenBrainz alike). A marker left over empty tables would read every
+    canonized artist as covered the moment one slice landed. A node that
+    took slices instead is told they are asked again of the network.
+  - **The machine.** Its id is a file in the node's own folder
+    (`machine.json`: the launcher's local data folder — never the roaming
+    config folder a domain profile carries to another PC —, a Docker node's
+    `/app/data`), so it outlives a dropped database and a recreated
+    container and leaves with no identity file and no backup; the manifest
+    records it. Onto
+    the **same** machine the settings come back as backed up. Onto
+    **another** — or from a backup that names none — every setting of
+    `node_backup.MACHINE_SETTINGS` (the AI models, analysis re-derived and
+    instruments, the output and the HQPlayer pick, the dumps' auto-update,
+    the birth preset and its trail, the load, the reachability, the agents'
+    states) is the replaced database's own row, or none so that machine's
+    defaults and profile answer; the birth preset's step follows the
+    replaced database (a node with no database yet applies its own preset
+    at the next start), and so do the host agent's answers (`host_requests`,
+    the update offered). The person's choices (`PERSON_SETTINGS`: the
+    library's taste, sharing, the switches) travel; a test holds every
+    default in one class.
+  - **The HQPlayers.** Onto another machine the registry rows at a name
+    every machine gives itself (loopback, the Docker host) — the backup's
+    machine's own HQPlayer, which on this machine would read as this one's —
+    lose their address: kept with their library, measurements and
+    comparisons, offered by no picker and dialled by nothing — but for one
+    the replaced database met at that name with the same name, product and
+    hardware: this machine's own HQPlayer (a backup that named no machine,
+    restored on the machine that made it), which stays as it is. A row at a
+    LAN address keeps it (it names the same box from every machine on the
+    LAN). The outcome asks for a new pick when no pick of this machine's
+    stayed; a pick of the old machine's HQPlayer at its LAN address is a new
+    row, its measurements left on the old one.
 - **Docker → launcher (and back) works on the same identity.** Since v2
   the file opens on any machine that holds the identity's key: bring the
   identity first (its identity file, or the account made with the same
@@ -504,10 +551,10 @@ from the sketch above, each for a reason found while building:
   database name and owner and the identity folder what it lacks of it — the new node IS the old one
   (stop the old node first: two live nodes on one key confuse the DHT, the
   relays and the support desk). What travels: the whole catalog, the
-  sealed enrichment, listens, friends, chat, settings. What does not: the
-  `mb_*` and `lb_*` layers (re-load the dumps or let slices fill them), machine-specific
-  settings (`hqplayer.host` is `host.docker.internal` on Docker — re-pick
-  the output), and file paths are the native ones the Docker node stored
+  sealed enrichment, listens, friends, chat, the person's settings. What
+  does not: the `mb_*` and `lb_*` layers (re-load the dumps or let slices
+  fill them), the machine's settings (the new machine keeps its own: the
+  output is picked again there), and file paths are the native ones the Docker node stored
   (`X:/Music/...`), so the same machine finds its files at once and another
   machine needs a rescan. The database is created with the dump's locale
   when the OS has it, else with the replaced database's (the launcher's

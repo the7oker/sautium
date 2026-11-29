@@ -50,8 +50,13 @@ rotation archive's copies included), the account file (`account.json`: its
 sign-in hash would be a cheap test of the password), the node's `.api_secret`
 (a restore keeps the node's own), TLS material (re-generated), the `mb_*`
 and `lb_*` table DATA (re-loadable from the MusicBrainz / ListenBrainz dumps
-or their P2P slices; the schema is dumped so the restored database is
-complete).
+or their P2P slices, the slices' ledgers with them; the schema is dumped so
+the restored database is complete) — but for the bindings MusicBrainz's
+answers refuted (RIDING_TABLES), the node's own verdict.
+
+A restore says what it did not bring and fits the database to the machine
+it lands on (fit_to_machine): the dump markers go, and onto another
+machine the settings that describe a machine stay as that machine has them.
 """
 import hashlib
 import json
@@ -127,9 +132,68 @@ DOCUMENT_FILES = frozenset({"birth_certificate.json", "identity_proof.json"})
 ARCHIVE_FILES = frozenset({"node_info.json", "birth_certificate.json",
                            "identity_proof.json", ROTATION_FILENAME})
 ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
-EXCLUDED_TABLE_PATTERNS = ("mb_*", "lb_*")        # pg_dump patterns
-EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]       # the same sets, in SQL
+# The MusicBrainz and ListenBrainz layers stay out (their dumps and the
+# network make them again), the slices' ledgers and blobs with them: a
+# ledger over tables that came back empty would keep every name it holds
+# closed against rows that are gone. One table of the prefix is the node's
+# own verdict, which neither re-makes: a binding MusicBrainz's answers
+# refuted (without it a slice still carrying the claim binds it again).
+EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]
+RIDING_TABLES = ["mb_refuted_bindings"]
+# What a restore says of what did not come: a dump's completion marker
+# (its loader's), and the ledgers of the slices a node without it took
+DUMP_MARKERS = {"musicbrainz.db_version": "MusicBrainz", "listenbrainz.db_version": "ListenBrainz"}
+SLICE_LEDGERS = {"mb_slice_fetches": "musicbrainz.db_version",
+                 "lb_slice_fetches": "listenbrainz.db_version"}
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+# Settings that describe the machine, not the person: what it computes, the
+# output and the HQPlayer it plays to, whether it holds a dump, what it
+# measured of itself. A restore onto another machine leaves them as that
+# machine has them (fit_to_machine); onto the same machine, as backed up.
+# Every key of the backend's _DEFAULTS is in this set or in PERSON_SETTINGS
+# (tests/test_restore_fit.py holds it so); a key past _DEFAULTS is named
+# where it is written elsewhere (a node's records of itself here, the
+# scrobbling switch there).
+MACHINE_SETTINGS = frozenset({
+    "compute.models", "enrichment.reanalyze_imported", "enrichment.instruments",
+    "hqplayer.host", "hqplayer.port",
+    "output.type", "output.local_device", "output.local_exclusive", "output.dlna_renderer",
+    "output.dlna_pinned", "output.stream_quality",
+    "musicbrainz.auto_update", "listenbrainz.auto_update",
+    "node.birth_preset", "guidance.audio_output_seen", "guidance.this_node_seen",
+    "guidance.hqp_library_seen",
+    "p2p.load", "p2p.reachability", "p2p.reachability_checked_at", "p2p.reachability_detail",
+    "support.agent_state.claude", "support.agent_state.codex",
+    "update.offered_since", "guidance.update_seen",
+})
+# The person's choices and the node's history, which travel with the node
+# (with every key no class names: the node's own records, its accounts)
+PERSON_SETTINGS = frozenset({
+    "sync.p2p_enabled", "sync.pass_on", "sync.auto_interval_min", "sync.announce_limit",
+    "sync.carry_limit", "sync.last_at", "sync.last_items_received",
+    "enrichment.background_enabled", "p2p.relay_enabled", "p2p.identity", "p2p.gate_mode",
+    "discovery.phantom_layer", "radio.streamed",
+    "ai.provider", "ai.model", "ai.api_key", "ai.canonization_enabled",
+    "albums.sort", "ui.language",
+    "support.diagnostics_enabled", "support.last_report_at", "support.last_bundle_at",
+    "musicbrainz.last_update_at", "listenbrainz.last_update_at",
+    "lastfm.scrobbling_enabled",
+})
+# The migration step that applies this machine's birth preset (db_migrate):
+# it follows the machine like the settings it writes
+BIRTH_PRESET_STEP = "birth_preset_v1"
+MACHINE_FILE = "machine.json"
+# The names every machine gives itself: an HQPlayer registered at one of them
+# is the HQPlayer of whichever machine reads the row. A LAN address names
+# the same box from every machine on the LAN, so it stays.
+_HERE_HOSTS_SQL = ("(lower(host) IN ('localhost', 'host.docker.internal', 'gateway.docker.internal', "
+                   "'host.containers.internal', '::1', '[::1]', '0.0.0.0') "
+                   "OR host LIKE '127.%%' OR lower(host) LIKE '::ffff:127.%%')")
+# What tells one HQPlayer from another at such a name: what it calls itself
+# and the hardware it runs on (hqp_library.note_info records it for an
+# HQPlayer on the node's own machine)
+_HQP_SAME = ("hqp_name", "product", "host_cpu", "host_cores", "host_gpu")
 READ_BLOCK = 1024 * 1024
 PG_PRIORITY_NICE = 10
 
@@ -615,12 +679,27 @@ def _stderr_tail(tmp, limit: int = 2000) -> str:
     return data[-limit:].decode("utf-8", "replace").strip()
 
 
-def own_tables(conn) -> List[str]:
+_EXCLUDED_SQL = "(tablename LIKE ANY(%(likes)s) AND tablename <> ALL(%(riding)s))"
+
+
+def _tables(conn, excluded: bool) -> List[str]:
     with conn.cursor() as cur:
-        cur.execute("""SELECT tablename FROM pg_tables
-                        WHERE schemaname = 'public' AND tablename NOT LIKE ALL(%s)
-                        ORDER BY tablename""", (EXCLUDED_TABLE_LIKES,))
+        cur.execute(f"""SELECT tablename FROM pg_tables
+                         WHERE schemaname = 'public' AND {'' if excluded else 'NOT '}{_EXCLUDED_SQL}
+                         ORDER BY tablename""",
+                    {"likes": EXCLUDED_TABLE_LIKES, "riding": RIDING_TABLES})
         return [r[0] for r in cur.fetchall()]
+
+
+def own_tables(conn) -> List[str]:
+    """The tables whose rows a backup carries."""
+    return _tables(conn, excluded=False)
+
+
+def excluded_tables(conn) -> List[str]:
+    """The tables whose schema alone a backup carries (EXCLUDED_TABLE_LIKES
+    less RIDING_TABLES)."""
+    return _tables(conn, excluded=True)
 
 
 def table_counts(conn, tables: List[str]) -> Dict[str, int]:
@@ -642,10 +721,12 @@ def _database_facts(conn, dbname: str) -> dict:
         prov, collate, ctype, loc, enc = cur.fetchone()
         cur.execute("SELECT extname FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY 1")
         extensions = [r[0] for r in cur.fetchall()]
-        cur.execute("""SELECT tablename FROM pg_tables
-                        WHERE schemaname = 'public' AND tablename LIKE ANY(%s) ORDER BY 1""",
-                    (EXCLUDED_TABLE_LIKES,))
-        excluded = [r[0] for r in cur.fetchall()]
+        excluded = excluded_tables(conn)
+        held = []
+        for t in excluded:
+            cur.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(sql.Identifier(t)))
+            if cur.fetchone()[0]:
+                held.append(t)
         cur.execute("SELECT filename FROM _schema_migrations ORDER BY id")
         migrations = [r[0] for r in cur.fetchall()]
     return {
@@ -654,6 +735,8 @@ def _database_facts(conn, dbname: str) -> dict:
                    "locale": loc, "encoding": enc},
         "extensions": extensions,
         "excluded": excluded,
+        # the excluded tables that held rows: what a restore names as not brought
+        "excluded_held": held,
         "migrations": migrations,
     }
 
@@ -700,6 +783,49 @@ def check_compatible(manifest: dict, *, migrations: Optional[List[str]] = None,
 
 
 # ---------------------------------------------------------------------------
+# The machine
+# ---------------------------------------------------------------------------
+
+def machine_facts(anchor: Optional[Path]) -> Optional[dict]:
+    """This machine as a backup names it and a restore compares it: the id
+    kept in `<anchor>/machine.json` (made at its first need), the platform
+    and the runtime. `anchor` is the node's own folder — the launcher's
+    local data folder, a Docker node's /app/data — so the id outlives a
+    dropped database and a recreated container, and leaves with no identity
+    file and no backup. None without an anchor."""
+    if anchor is None:
+        return None
+    path = Path(anchor) / MACHINE_FILE
+    if not path.exists():
+        Path(anchor).mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"id": os.urandom(16).hex()}).encode("utf-8")
+        tmp = path.with_name(f"{MACHINE_FILE}.{os.urandom(6).hex()}.tmp")
+        tmp.write_bytes(body)
+        try:
+            os.link(tmp, path)                   # whole, and the first maker's id stands
+        except FileExistsError:
+            pass
+        except OSError:
+            # a filesystem without hard links: made exclusively, in one write
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as fp:
+                    fp.write(body)
+        finally:
+            tmp.unlink()
+    try:
+        machine_id = json.loads(path.read_text(encoding="utf-8"))["id"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise BackupError(f"{path} is damaged ({e}) — remove it, and this machine is named anew")
+    container = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+    return {"id": str(machine_id), "platform": sys.platform,
+            "runtime": "docker" if container else "native"}
+
+
+# ---------------------------------------------------------------------------
 # Create
 # ---------------------------------------------------------------------------
 
@@ -719,6 +845,7 @@ def _unique_path(directory: Path, name: str) -> Path:
 def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str,
                   identity_dir: Optional[Path] = None,
                   app_commit: Optional[str] = None, app_build: Optional[str] = None,
+                  machine: Optional[dict] = None,
                   progress: Optional[ProgressFn] = None,
                   cancel: Optional[threading.Event] = None,
                   wait_ok: Optional[Callable[[], None]] = None,
@@ -731,6 +858,8 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
     even while the node keeps writing. `wait_ok()` is called before every
     read and blocks while the caller wants the job paused (the load meter's
     playback hold); `cancel` ends the job and removes the partial file.
+    `machine` is the machine it is made on (machine_facts), which a restore
+    compares with its own.
 
     Returns {"path", "size", "sha256", "manifest"}."""
     progress = progress or (lambda *_a, **_k: None)
@@ -769,6 +898,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
                          **facts},
             "migrations": migrations,
             "identity_files": [name[len(IDENTITY_PREFIX):] for name, _ in identity_files(identity_dir)],
+            "machine": machine,
         }
 
         with open(part_path, "wb") as fp:
@@ -779,7 +909,7 @@ def create_backup(out_dir: Path, *, target: PgTarget, seed: bytes, username: str
             progress("dumping", bytes=0)
             cmd = [target.tool("pg_dump"), "-h", target.host, "-p", str(target.port),
                    "-U", target.user, "-d", target.dbname, "-Fc",
-                   *[f"--exclude-table-data={p}" for p in EXCLUDED_TABLE_PATTERNS],
+                   *[f"--exclude-table-data=public.{t}" for t in facts["excluded"]],
                    f"--snapshot={snapshot}"]
             wait_ok()
             check_cancel()
@@ -859,6 +989,135 @@ def has_own_data(conn) -> bool:
             if cur.fetchone()[0]:
                 return True
     return False
+
+
+def machine_state(conn) -> dict:
+    """What a database holds of the machine it runs on: its MACHINE_SETTINGS
+    rows (key, value as JSON text, updated_at), whether the birth preset
+    step ran on it, the host agent's answers (`host_requests`, as text), and
+    the HQPlayers it met at a name every machine gives itself (host, port
+    and _HQP_SAME). Read from the database a restore replaces."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.user_settings') IS NOT NULL, "
+                    "to_regclass('public._schema_migrations') IS NOT NULL")
+        has_settings, has_ledger = cur.fetchone()
+        rows: list = []
+        if has_settings:
+            cur.execute("SELECT key, value::text, updated_at FROM user_settings WHERE key = ANY(%s) "
+                        "ORDER BY key", (sorted(MACHINE_SETTINGS),))
+            rows = cur.fetchall()
+        marked = False
+        if has_ledger:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM _schema_migrations WHERE filename = %s)",
+                        (BIRTH_PRESET_STEP,))
+            marked = cur.fetchone()[0]
+        cur.execute("SELECT to_regclass('public.host_requests') IS NOT NULL, "
+                    "to_regclass('public.hqp_endpoints') IS NOT NULL")
+        has_requests, has_endpoints = cur.fetchone()
+        requests: list = []
+        if has_requests:
+            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at "
+                        "FROM host_requests")
+            requests = cur.fetchall()
+        hqp: list = []
+        if has_endpoints:
+            cur.execute(f"SELECT host, port, {', '.join(_HQP_SAME)} FROM hqp_endpoints "
+                        f"WHERE host IS NOT NULL AND host_cpu IS NOT NULL AND {_HERE_HOSTS_SQL}")
+            hqp = cur.fetchall()
+    return {"settings": rows, "birth_marked": marked, "host_requests": requests, "hqp_here": hqp}
+
+
+def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[dict]) -> dict:
+    """Make a restored database read as the machine it lands on, in the
+    caller's transaction (RESTORE-FIT-1):
+
+      * each dump's completion marker goes — the dump's tables never ride —
+        and is said; the slice ledgers that held rows are said;
+      * onto ANOTHER machine — or one the backup does not name (`unknown`:
+        made before machines were named) — every MACHINE_SETTINGS key is the
+        replaced database's own row (`held`, machine_state), or none, so
+        this machine's defaults and profile answer; the birth preset step
+        follows the replaced database (unmarked where it never ran, so this
+        machine's preset applies at the next start), and so do the host
+        agent's answers (`host_requests`); and the HQPlayer rows at a name
+        every machine gives itself (loopback, the Docker host: on this
+        machine they would name its own HQPlayer) lose their address — kept
+        with their library, measurements and comparisons, offered by no
+        picker and dialled by nothing — but for one the replaced database
+        met there under the same name, product and hardware: this
+        machine's own HQPlayer, which stays as it is.
+
+    `here` is machine_facts of this machine. Returns what was done, its
+    `notes` the person's lines."""
+    backed = manifest.get("machine") or {}
+    if here is None or not backed.get("id"):
+        kind = "unknown"
+    else:
+        kind = "same" if backed["id"] == here["id"] else "another"
+    notes: List[str] = []
+    kept: List[str] = []
+    reset: List[str] = []
+    unaddressed: List[dict] = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM user_settings")
+        before = cur.fetchone()[0]
+        cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key", (sorted(DUMP_MARKERS),))
+        markers = sorted(r[0] for r in cur.fetchall())
+        for key in markers:
+            notes.append(f"The {DUMP_MARKERS[key]} dump was not in the backup; load it again here.")
+        held_tables = set((manifest.get("database") or {}).get("excluded_held") or [])
+        slices = sorted(t for t, marker in SLICE_LEDGERS.items()
+                        if t in held_tables and marker not in markers)
+        if slices:
+            families = " and ".join(DUMP_MARKERS[SLICE_LEDGERS[t]] for t in slices)
+            notes.append(f"The {families} slices this node had taken were not in the backup; "
+                         "it asks the network for them again.")
+        if kind != "same":
+            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key",
+                        (sorted(MACHINE_SETTINGS),))
+            dropped = {r[0] for r in cur.fetchall()}
+            rows = (held or {}).get("settings") or []
+            for key, value, updated_at in rows:
+                cur.execute("INSERT INTO user_settings (key, value, updated_at) VALUES (%s, %s::jsonb, %s)",
+                            (key, value, updated_at))
+            kept = sorted(r[0] for r in rows)
+            reset = sorted(dropped - set(kept))
+            if held and held["birth_marked"]:
+                cur.execute("INSERT INTO _schema_migrations (filename) VALUES (%s) "
+                            "ON CONFLICT (filename) DO NOTHING", (BIRTH_PRESET_STEP,))
+            else:
+                cur.execute("DELETE FROM _schema_migrations WHERE filename = %s", (BIRTH_PRESET_STEP,))
+            cur.execute("DELETE FROM host_requests")
+            for row in (held or {}).get("host_requests") or []:
+                cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, detail, release, report, "
+                            "answered_at) VALUES (%s::host_verb, %s, %s::host_outcome, %s, %s, %s, %s)", row)
+            mine = [list(r) for r in (held or {}).get("hqp_here") or []]
+            same = " AND ".join(f"e.{c} IS NOT DISTINCT FROM m.{c}" for c in _HQP_SAME)
+            cur.execute(f"""UPDATE hqp_endpoints SET host = NULL, port = NULL
+                             WHERE host IS NOT NULL AND {_HERE_HOSTS_SQL}
+                               AND id NOT IN (
+                                   SELECT e.id FROM hqp_endpoints e
+                                     JOIN jsonb_to_recordset(%s::jsonb) AS m(host text, port int,
+                                          hqp_name text, product text, host_cpu text,
+                                          host_cores smallint, host_gpu text)
+                                       ON e.host = m.host AND e.port = m.port AND {same})
+                         RETURNING id, name""",
+                        (json.dumps([dict(zip(("host", "port", *_HQP_SAME), r)) for r in mine]),))
+            unaddressed = [{"id": r[0], "name": r[1]} for r in sorted(cur.fetchall())]
+            notes.append(("This backup was made on another machine" if kind == "another" else
+                          "This backup does not say which machine made it")
+                         + ", so this machine keeps its own settings for AI models, analysis, the "
+                           "audio output, the HQPlayer and the dumps.")
+            if unaddressed and "hqplayer.host" not in kept:
+                many = len(unaddressed) > 1
+                notes.append(f"The HQPlayer{'s' if many else ''} on the machine the backup was made on "
+                             f"({', '.join(u['name'] for u in unaddressed)}) {'are' if many else 'is'} "
+                             "not dialled here; pick an HQPlayer again in Audio output.")
+        cur.execute("SELECT count(*) FROM user_settings")
+        after = cur.fetchone()[0]
+    return {"machine": kind, "markers": markers, "slices": slices, "settings_kept": kept,
+            "settings_reset": reset, "hqp_unaddressed": unaddressed,
+            "settings_delta": after - before, "notes": notes}
 
 
 def _terminate_sessions(admin_conn, dbname: str) -> None:
@@ -950,7 +1209,8 @@ def _create_database(admin_conn, dbname: str, owner: str, locale: Optional[dict]
 def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Optional[dict] = None,
                      replace: bool = False, progress: Optional[ProgressFn] = None,
                      file_size: Optional[int] = None,
-                     identity_sink: Optional[Callable[[str, bytes], None]] = None) -> dict:
+                     identity_sink: Optional[Callable[[str, bytes], None]] = None,
+                     machine: Optional[dict] = None) -> dict:
     """Rebuild `target.dbname` from an unlocked reader.
 
     The dump lands in `<dbname>__restore` first; only a complete, migrated
@@ -960,7 +1220,12 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     the next restore drops the older one); a fresh database is dropped.
 
     `identity_sink(relative path, bytes)` receives the identity members as
-    they stream by (they follow the dump); `write_identity` applies them."""
+    they stream by (they follow the dump); `write_identity` applies them.
+
+    Before the swap the restored database is fitted to this machine
+    (fit_to_machine; `machine` is machine_facts of it, the replaced
+    database's machine_state read first): `result["fit"]`, its `notes`
+    what the caller shows the person."""
     progress = progress or (lambda *_a, **_k: None)
     manifest = manifest or reader.read_manifest()
     check_compatible(manifest)
@@ -976,11 +1241,14 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     try:
         exists = _db_exists(admin, target.dbname)
         had_data = False
+        held = None
         if exists:
             probe = target.connect()
             try:
                 had_data = has_own_data(probe)
+                held = machine_state(probe)
             finally:
+                probe.rollback()
                 probe.close()
             if had_data and not replace:
                 raise Refused(f"database {target.dbname} already holds this node's data "
@@ -1054,6 +1322,8 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         app_conn.autocommit = False
         try:
             applied = db_init.apply_migrations(app_conn)
+            fit = fit_to_machine(app_conn, manifest, machine, held)
+            app_conn.commit()
         finally:
             app_conn.close()
         # A new database starts from PostgreSQL's defaults; what only the
@@ -1091,12 +1361,14 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         raise
     finally:
         admin.close()
-    logger.info("restored %s from backup of %s (%s); %d migration(s) applied; previous=%s",
+    logger.info("restored %s from backup of %s (%s); %d migration(s) applied; previous=%s; "
+                "machine %s, markers removed %s, settings kept here %s, reset %s, HQPlayers unaddressed %s",
                 target.dbname, manifest["node"]["username"], manifest["created_at"],
-                applied, kept_previous)
+                applied, kept_previous, fit["machine"], fit["markers"], fit["settings_kept"],
+                fit["settings_reset"], [u["id"] for u in fit["hqp_unaddressed"]])
     return {"database": target.dbname, "previous": kept_previous,
             "migrations_applied": applied, "identity_files": identity_seen,
-            "manifest": manifest}
+            "manifest": manifest, "fit": fit}
 
 
 def _subject(data: bytes) -> str:
@@ -1202,10 +1474,13 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
     """Dump this node → restore into `test_db` → compare every table's rows
     with the manifest → drop the test database. Returns True when every
     count matches. The schema-migration ledger is compared separately: a
-    restore under newer code legitimately grows it. The file is keyed on a
+    restore under newer code legitimately grows it, and `user_settings` by
+    what the restore's fit did (the dump markers it removed: the copy is
+    restored as onto the machine that made it). The file is keyed on a
     throwaway seed: it tests the format and the drivers, never the node's
     key, and opens nowhere once the run ends."""
     seed = os.urandom(SEED_LEN)
+    machine = {"id": os.urandom(16).hex(), "platform": sys.platform, "runtime": "selftest"}
     out_dir = out_dir or Path(tempfile.mkdtemp(prefix="sautium-selftest-"))
     t0 = time.monotonic()
     log(f"[selftest] backing up {target.dbname} → {out_dir}")
@@ -1219,7 +1494,7 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
             log(f"[selftest] {phase}")
 
     result = create_backup(out_dir, target=target, seed=seed, username=username,
-                           identity_dir=identity_dir, progress=show)
+                           identity_dir=identity_dir, machine=machine, progress=show)
     path = result["path"]
     log(f"[selftest] backup {path.name}: {result['size'] / 1e6:,.0f} MB in {time.monotonic() - t0:,.0f} s")
 
@@ -1244,7 +1519,7 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
         manifest = reader.read_manifest()
         restored = restore_database(reader, test_target, manifest=manifest, replace=True,
                                     progress=show, file_size=path.stat().st_size,
-                                    identity_sink=identity.__setitem__)
+                                    identity_sink=identity.__setitem__, machine=machine)
     log(f"[selftest] restored into {test_db} in {time.monotonic() - t1:,.0f} s "
         f"({restored['migrations_applied']} newer migration(s) applied)")
 
@@ -1254,7 +1529,12 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
         got = table_counts(conn, own_tables(conn))
     finally:
         conn.close()
-    expected = manifest["database"]["tables"]
+    expected = dict(manifest["database"]["tables"])
+    fit = restored["fit"]
+    if fit["settings_delta"]:
+        log(f"[selftest] user_settings: {fit['settings_delta']:+d} by the restore's fit "
+            f"(dump markers removed: {', '.join(fit['markers']) or 'none'})")
+        expected["user_settings"] = expected.get("user_settings", 0) + fit["settings_delta"]
     for table in sorted(set(expected) | set(got)):
         e, g = expected.get(table), got.get(table)
         if table == "_schema_migrations":

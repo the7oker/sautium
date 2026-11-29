@@ -234,7 +234,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
 
     Per-artist fan-out, so it is gated on what a human or the discovery
     graph actually touched: an owned file, a completed listen, an MB anchor
-    (canonized), a similar-artist edge, a streaming mint. "Has a track" is
+    (canonized), a similar-artist edge. "Has a track" is
     not enough since 2026-08-25 — the phantom tracklist mint credits every
     slot to its own artist (a compilation is ~15 of them), and on a dump
     node that is a quarter-million name-only stubs nobody asked about; one

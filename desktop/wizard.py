@@ -108,6 +108,9 @@ class SetupWizard(ctk.CTkToplevel):
         # manifest}. The account then comes from the file, and the restore
         # itself runs in _finish once the fresh cluster exists.
         self._restore: Optional[dict] = None
+        # what the restore said it did not bring (node_backup.fit_to_machine),
+        # shown by the launcher once its window is up
+        self.restore_notes: list = []
         # Claude Code state is computed on-demand via _claude_state()
         # because it can change during the wizard (install, sign-in).
         self._claude_install_thread: Optional[threading.Thread] = None
@@ -1969,8 +1972,9 @@ class SetupWizard(ctk.CTkToplevel):
                         # full_init just created an empty database, so
                         # nothing is replaced; the backup opens by the key
                         # its identity file placed
-                        restore_launcher_node(self._restore["path"], config=self.config,
-                                              replace=True, progress=progress)
+                        restored = restore_launcher_node(self._restore["path"], config=self.config,
+                                                         replace=True, progress=progress)
+                        self.restore_notes = restored["fit"]["notes"]
                     progress("Fetching birth certificate...")
                     from desktop.p2p.birth_cert import ensure_certificate
                     if ensure_certificate() is None:
