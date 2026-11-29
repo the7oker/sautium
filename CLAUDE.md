@@ -669,10 +669,12 @@ See:
   — after any failure past the node's stop, and at the next start for an
   update a run did not finish; a release that did not start is not tried
   again for a day; since 2026-11-29 what needs no build is asked before the
-  survey and the build — the database up, started by the update where the
-  node was stopped and stopped again where nothing moved, and room for its
-  copy, asked once more after the build: a refusal before the build costs
-  none and is not the day's try; since 2026-11-22 the outgoing backend container's log is
+  survey and the build — the database up (started by the update where the
+  node was stopped and stopped again where nothing moved; a running one is
+  never made again there) and room for its copy, asked once more after the
+  build, where what earlier updates left beside the database is dropped: a
+  refusal before the build costs none, drops nothing and is not the day's
+  try; since 2026-11-22 the outgoing backend container's log is
   kept first — its tail, `0600` under `./host/logs/`, the three newest —
   and PostgreSQL's `PG_*` lines of `.env` follow the machine's memory by
   the setup's own table, `machine_tier.pg_settings`: set, or removed where
@@ -864,7 +866,8 @@ below bind with or without it.
    event makes the mapping (`UPnPService.recheck`). The master asks the
    router for the port it declares and never the next one
    (`main._peer_port`, what its mailbox signs): a port that is not its own
-   there is an `error` line, not another port. `docker_ports` from
+   there is an `error` line, not another port (a launcher's mapper, on
+   its own random port, is as it was). `docker_ports` from
    `desktop/config_manager.py` (`DEFAULT_CONFIG["p2p"]`) is for *localhost-only LAN
    discovery probes*, never for UPnP. If you ever combine them,
    you must add app-level auth to the backend first.

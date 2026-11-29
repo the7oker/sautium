@@ -876,13 +876,14 @@ class _Update:
     one leaves."""
 
     def __init__(self, checkout, monkeypatch, *, fail_at=None, healthy=(True,), body_ok=True, logs=None,
-                 ram_gib=16, database="up", free=(1 << 40,)):
+                 ram_gib=16, database="up", free=(1 << 40,), left=0):
         self.calls, self.fail_at, self.healthy, self.root = [], fail_at, list(healthy), checkout
         self.logs = logs
         # The database's container as the update finds it — "up", "stopped"
-        # (it starts when asked) or "down" (it does not) — and what its
-        # volume has free at each asking, the last one from then on
-        self.database, self.free = database, list(free)
+        # (it starts when asked) or "down" (it does not) —, what its volume
+        # has free at each asking (the last one from then on), and the size
+        # of what earlier updates left beside the database
+        self.database, self.free, self.left = database, list(free), left
         tier = ha.machine_tier()
         tier.machine_memory_kib = lambda: int(ram_gib * 1024 ** 2)
         monkeypatch.setattr(ha, "machine_tier", lambda: tier)
@@ -918,15 +919,17 @@ class _Update:
             if "rm -f backend" in joined:
                 self.calls.append("rm")
         if "ps --status running -q postgres" in joined:
+            if self.database == "unknown":
+                raise ha.Refusal("failed", "docker compose failed: the daemon did not answer")
             return subprocess.CompletedProcess(args, 0, b"0123abcd\n" if self.database == "up" else b"", b"")
         if joined.endswith("--wait --wait-timeout 600 postgres"):
-            if self.database == "up":
-                return subprocess.CompletedProcess(args, 0, b"", b"")
             self.calls.append("db-start")
             return subprocess.CompletedProcess(args, 1 if self.database == "down" else 0, b"", b"")
         if "stop postgres" in joined:
             self.calls.append("db-stop")
             return subprocess.CompletedProcess(args, 0, b"", b"")
+        if "FROM pg_database WHERE datname IN ('music_ai_pre_update', 'music_ai_failed_update')" in joined:
+            return subprocess.CompletedProcess(args, 0, b"%d\n" % self.left, b"")
         if "pg_database_size" in joined:
             self.step("room")
             return subprocess.CompletedProcess(args, 0, b"%d\n" % (10 << 30), b"")
@@ -936,7 +939,8 @@ class _Update:
         for needle, name in (("stop backend", "stop"), ("CREATE DATABASE", "copy"),
                              ("RENAME TO", "restore"), ("checkout --quiet --detach", "move"),
                              ("checkout --quiet --force --detach", "back"), ("docker build", "build"),
-                             ("SELECT datname", "databases"), ("status --porcelain", "status")):
+                             ("SELECT datname", "databases"), ("status --porcelain", "status"),
+                             ("WITH (FORCE)", "clear")):
             if needle in joined:
                 self.step(name)
                 out = b"music_ai music_ai_pre_update" if name == "databases" else b""
@@ -959,7 +963,7 @@ def test_an_update_moves_with_its_database_copied_first(checkout, monkeypatch):
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
     assert (outcome, release) == ("updated", "v0.3.0")
     # the room for the copy asked before the build, and again after it: the image lands on the same disk
-    assert up.calls == ["room", "status", "build", "room", "stop", "copy", "move"]
+    assert up.calls == ["room", "status", "build", "clear", "room", "stop", "copy", "move"]
     assert "moving" not in state and state["installed"]["commit"] == "c" * 40
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
 
@@ -992,7 +996,9 @@ def test_a_release_that_did_not_start_is_not_tried_again_for_a_day(checkout, mon
     assert ha.verb_update(state, 1000.0, checkout)[0] == "undone"
     up.calls.clear()
     assert ha.verb_update(state, 1001.0, checkout)[0] == "floor"
-    assert up.calls == ["room"]                             # no build, no stop: the forged loop costs no more
+    # no build, no stop, nothing dropped, the running database not asked to start: the forged loop costs two
+    # questions of the database
+    assert up.calls == ["room"]
     up.healthy = [True]
     assert ha.verb_update(state, 1000.0 + ha.UPDATE_NOOP_FLOOR, checkout)[0] == "updated"
 
@@ -1148,7 +1154,7 @@ def test_a_stopped_nodes_update_starts_its_database_before_anything_is_built(che
     monkeypatch.setattr(ha, "survey", lambda root=None: surveyed.append(list(up.calls)) or survey(root))
     state = {}
     assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
-    assert up.calls == ["db-start", "room", "status", "build", "room", "stop", "copy", "move"]
+    assert up.calls == ["db-start", "room", "status", "build", "clear", "room", "stop", "copy", "move"]
     assert surveyed == [["db-start", "room"]]               # a refusal there would have cost no fetch
     assert "db-stop" not in up.calls                        # the update's end started the node whole
 
@@ -1206,6 +1212,43 @@ def test_a_refusal_before_the_stop_leaves_a_stopped_nodes_database_as_it_was_fou
     assert "db-stop" not in up.calls
 
 
+def test_a_request_that_moves_nothing_drops_nothing_and_never_restarts_a_running_database(checkout, monkeypatch):
+    """Review round 1. The database a failed release left is "kept until the
+    next update": a request the day's floor then answers, or one that finds
+    nothing newer, is not that update. And `up` on a running database makes
+    its container again where a line of .env had moved — under the node."""
+    up = _Update(checkout, monkeypatch, healthy=(False, True))
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "undone"       # leaves music_ai_failed_update beside it
+    for answer, found in (("floor", None), ("current", {"head": "a" * 40, "installed": None, "offered": None,
+                                                         "rewrite": None, "refused": [], "fork": None})):
+        if found:
+            monkeypatch.setattr(ha, "survey", lambda root=None: found)
+        up.calls.clear()
+        assert ha.verb_update(state, 1001.0, checkout)[0] == answer
+        assert up.calls == ["room"]                         # no "clear", no "db-start"
+
+
+def test_what_earlier_updates_left_counts_as_room_before_the_build_and_is_dropped_after_it(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, free=(1 << 30, 1 << 40), left=100 << 30)
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert up.calls == ["room", "status", "build", "clear", "room", "stop", "copy", "move"]
+    up = _Update(checkout, monkeypatch, free=(1 << 30,), left=1 << 30)      # too little even with it
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update({}, 1000.0, checkout)
+    assert up.calls == ["room"]
+
+
+def test_a_database_whose_state_cannot_be_read_is_never_taken_for_a_stopped_one(checkout, monkeypatch):
+    """Taken for stopped, a running node's database would be stopped under
+    it at the end of a request that moved nothing."""
+    up = _Update(checkout, monkeypatch, database="unknown")
+    state = {}
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update(state, 1000.0, checkout)
+    assert refused.value.outcome == "failed" and up.calls == [] and state == {}
+
+
 def test_the_room_is_asked_again_after_the_build_and_that_refusal_is_the_days_try(checkout, monkeypatch):
     """The image lands on the disk the copy needs: room that was there
     before the build may be gone after it. Nothing moved — and the build was
@@ -1214,7 +1257,7 @@ def test_the_room_is_asked_again_after_the_build_and_that_refusal_is_the_days_tr
     state = {}
     with pytest.raises(ha.Refusal, match="no room for its copy"):
         ha.verb_update(state, 1000.0, checkout)
-    assert up.calls == ["room", "status", "build", "room"] and "moving" not in state
+    assert up.calls == ["room", "status", "build", "clear", "room"] and "moving" not in state
     assert state["update_failed"] == {"commit": "c" * 40, "at": 1000.0}
     up.calls.clear()
     with pytest.raises(ha.Refusal, match="no room for its copy"):       # said again while it lasts, with no build
@@ -1506,7 +1549,7 @@ def test_older_logs_that_cannot_be_trimmed_never_stop_what_keeps_the_new_one(che
 def test_an_update_keeps_the_log_after_the_stop_and_before_the_container_goes(checkout, monkeypatch):
     up = _Update(checkout, monkeypatch, logs=LOG)
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
-    assert up.calls == ["room", "status", "build", "room", "stop", "log", "copy", "move"]
+    assert up.calls == ["room", "status", "build", "clear", "room", "stop", "log", "copy", "move"]
     kept = ha.kept_logs(checkout)
     assert len(kept) == 1 and kept[0].name.endswith("-update.log") and "line 199" in kept[0].read_text()
 
@@ -1514,7 +1557,7 @@ def test_an_update_keeps_the_log_after_the_stop_and_before_the_container_goes(ch
 def test_the_way_back_keeps_the_failed_releases_log_before_it_removes_its_container(checkout, monkeypatch):
     up = _Update(checkout, monkeypatch, logs=LOG, healthy=(False, True))
     assert ha.verb_update({}, 1000.0, checkout)[0] == "undone"
-    assert up.calls == ["room", "status", "build", "room", "stop", "log", "copy", "move",
+    assert up.calls == ["room", "status", "build", "clear", "room", "stop", "log", "copy", "move",
                         "stop", "back", "log", "rm", "databases", "restore"]
     assert {p.name.rsplit("-", 1)[1] for p in ha.kept_logs(checkout)} == {"update.log", "undo.log"}
 
@@ -1523,7 +1566,7 @@ def test_an_update_goes_on_when_its_log_cannot_be_kept(checkout, monkeypatch):
     up = _Update(checkout, monkeypatch, logs=LOG)
     (checkout / "host" / "logs").write_text("a file where the folder would be\n")
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
-    assert up.calls == ["room", "status", "build", "room", "stop", "log", "copy", "move"]
+    assert up.calls == ["room", "status", "build", "clear", "room", "stop", "log", "copy", "move"]
 
 
 def test_the_report_names_the_kept_logs_and_carries_the_newest_as_a_log(checkout, monkeypatch):
