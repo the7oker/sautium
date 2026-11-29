@@ -168,6 +168,18 @@ def opus_path_for_bytes(token: str, source_bytes: bytes, quality: str,
                     out_args=_opus_args(bitrate), stdin_bytes=source_bytes, family="offset")
 
 
+def flac_from_second_for_bytes(token: str, source_bytes: bytes, second: float) -> str:
+    """Cached lossless FLAC of an in-memory buffer from `second` on, decoded
+    and encoded again — a buffer that is no FLAC begun at a second for the
+    stream contract (streaming/proxy.py; a FLAC buffer is cut by its own
+    frames: streaming/from_second.py). Keyed as the Opus of a buffer is."""
+    key = hashlib.sha1(f"{token}|from|{second:.3f}".encode()).hexdigest()
+    return _produce(key, suffix=".flac", label="flac from a second",
+                    args_in=["-ss", f"{second:.3f}", "-i", "pipe:0"],
+                    out_args=["-map", "0:a:0", "-map_metadata", "-1", "-c:a", "flac", "-f", "flac"],
+                    stdin_bytes=source_bytes, family="offset")
+
+
 def flac_path_for_file(source_path: str) -> str:
     """Cached lossless FLAC of a whole owned file, for a renderer whose sink
     list lacks the file's own format (DSD, WavPack, APE): decoded and encoded
