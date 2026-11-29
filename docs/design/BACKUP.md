@@ -522,7 +522,8 @@ from the sketch above, each for a reason found while building:
     records it. Onto
     the **same** machine the settings come back as backed up. Onto
     **another** — or from a backup that names none — every setting of
-    `node_backup.MACHINE_SETTINGS` (the AI models, analysis re-derived and
+    `node_backup.MACHINE_SETTINGS` (the AI models and whether they stay in
+    memory, analysis re-derived and
     instruments, the output and the HQPlayer pick, the dumps' auto-update,
     the birth preset and its trail, the load, the reachability, the agents'
     states) is the replaced database's own row, or none so that machine's
