@@ -210,26 +210,41 @@ T1 = datetime(2026, 11, 29, 13, 0, tzinfo=timezone.utc)
 
 
 class _Peer:
-    """A probed peer: its /health announces holdings `version`."""
+    """A probed peer: its holdings filter is at `version` whatever its /health
+    says (`announced`, by default the same), and it answers the holdings
+    request as the peer surface does — a stub when `have` is its version."""
 
-    def __init__(self, addr, version="v1"):
+    def __init__(self, addr, version="v1", announced=None, capabilities=("segments", "holdings"),
+                 health=None):
+        from desktop.p2p.bloom import BloomFilter
         self.base_url = f"https://{addr}"
         self.peer_pubkey = "cd" * 32
-        self.last_health = {"sharing": True, "holdings": {"version": version}}
+        self.version = version
+        self.last_health = health if health is not None else {
+            "sharing": True, "capabilities": list(capabilities),
+            "holdings": {"version": announced or version, "tracks": 1, "instruments": 0}}
         self.session_deadline = None
+        self.holdings_asked = []
+        self._filter = BloomFilter.sized(10).to_dict()
+
+    def sync_holdings(self, have=None):
+        self.holdings_asked.append(have)
+        if have == self.version:
+            return {"version": self.version, "unchanged": True}
+        return {"version": self.version, "tracks": self._filter}
 
 
 class _Run:
     """A walk run against stand-ins: `reachable` peers by address (the DHT
-    names them), the gap set and the tracks minted since as given, each pull
-    answering what `imports[addr]` says it imported. Records every read of
-    the gap set and what each peer was asked about."""
+    names them), the gap set and the tracks written since as given, each pull
+    answering what `imports[addr]` says it imported and caching the peer's
+    filter as a pull through it does. Records every read of the gap set,
+    what each peer was asked about, and every carry offer."""
 
     def __init__(self, monkeypatch, walk, reachable, gaps=(["t1"], ["b1"]), minted=([], []),
-                 imports=None):
-        self.reads, self.asked, self.since = [], {}, []
+                 imports=None, clock=T0):
+        self.reads, self.asked, self.since, self.carried = [], {}, [], []
         imports = imports or {}
-        clock = [T0]
 
         async def db(fn, *args):
             name = fn.__name__
@@ -239,19 +254,21 @@ class _Run:
                 self.since.append(args[0])
                 return minted
             return {"incomplete_artist_uuids": ["a1"], "core_and_bulk": gaps,
-                    "gaps_at": clock[0], "peer_refused": False}.get(name, [])
+                    "gaps_at": clock, "peer_refused": False}.get(name, [])
 
         run = self
 
         class _Client:
-            peer_capabilities = ()
-
-            def __init__(self, api_client, **_kw):
-                self.addr = api_client.base_url.split("//")[1]
+            def __init__(self, api_client, holdings_cache, **_kw):
+                self.api, self.cache = api_client, holdings_cache
+                self.peer_capabilities = set()
 
             def run_sync(self, core, bulk):
-                run.asked.setdefault(self.addr, []).append((list(core), list(bulk)))
-                return {"segments": imports.get(self.addr, 0)}
+                addr = self.api.base_url.split("//")[1]
+                run.asked.setdefault(addr, []).append((list(core), list(bulk)))
+                self.peer_capabilities = set(self.api.last_health.get("capabilities") or [])
+                self.cache[self.api.peer_pubkey] = {"version": self.api.version}
+                return {"segments": imports.get(addr, 0)}
 
         async def lookup():
             return [(h, int(p)) for h, p in (a.rsplit(":", 1) for a in reachable)]
@@ -267,12 +284,15 @@ class _Run:
         walk._skip_addrs = None
         walk.db, walk._lookup_nodes_safe, walk._probe_candidates = db, lookup, probe
         walk._measure_network = measure
+        walk._push_to_carrier = lambda api, progress: self.carried.append(api.base_url)
         monkeypatch.setattr(sync_walk, "SyncClient", _Client)
         monkeypatch.setattr(sync_walk.node_hints, "fetch", lambda cap: [])
         monkeypatch.setattr(sync_walk.node_hints, "total", lambda cap: None)
         monkeypatch.setattr(sync_walk.master_hint, "fetch", lambda: None)
-        self.clock = clock
         self.stats = asyncio.run(walk.run())
+
+
+ADDR = "198.51.100.20:21000"
 
 
 def test_a_run_with_no_reachable_peer_reads_no_gap_set(monkeypatch):
@@ -281,66 +301,103 @@ def test_a_run_with_no_reachable_peer_reads_no_gap_set(monkeypatch):
 
 
 def test_the_gap_set_is_read_once_for_peers_that_imported_nothing(monkeypatch):
-    peers = {"198.51.100.20:21000": _Peer("198.51.100.20:21000"),
-             "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
+    peers = {ADDR: _Peer(ADDR), "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
     r = _Run(monkeypatch, _walk(), reachable=peers)
     assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
     assert r.asked == {a: [(["t1"], ["b1"])] for a in peers}
 
 
 def test_the_gap_set_is_read_again_after_a_peer_that_imported(monkeypatch):
-    peers = {"198.51.100.20:21000": _Peer("198.51.100.20:21000"),
-             "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
-    r = _Run(monkeypatch, _walk(), reachable=peers, imports={"198.51.100.20:21000": 3})
+    peers = {ADDR: _Peer(ADDR), "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
+    r = _Run(monkeypatch, _walk(), reachable=peers, imports={ADDR: 3})
     assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"] * 2
 
 
-def test_a_peer_with_nothing_new_is_asked_only_about_what_was_minted_since(monkeypatch):
+def test_a_peer_with_nothing_new_is_asked_only_about_what_changed_here_since(monkeypatch):
     walk = _walk()
-    addr = "198.51.100.20:21000"
-    _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
-    note = walk._empty_peers[addr]
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    note = walk._empty_peers[ADDR]
     assert (note.version, note.since) == ("v1", T0)
 
-    # The same holdings and nothing minted here since: not asked, no gap set read.
-    r = _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
+    # It holds the same, nothing changed here since: not asked, no gap set
+    # read — and the note moves on to this run's instant.
+    peer = _Peer(ADDR)
+    r = _Run(monkeypatch, walk, reachable={ADDR: peer}, clock=T1)
     assert r.reads == [] and r.asked == {} and r.since == [T0]
+    assert peer.holdings_asked == ["v1"] and walk._empty_peers[ADDR].since == T1
 
-    # Tracks minted since: asked about those alone.
-    r = _Run(monkeypatch, walk, reachable={addr: _Peer(addr)}, minted=(["t9"], []))
-    assert r.reads == [] and r.asked == {addr: [(["t9"], [])]}
+    # Tracks changed since: asked about those alone.
+    r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)}, minted=(["t9"], []))
+    assert r.reads == [] and r.asked == {ADDR: [(["t9"], [])]} and r.since == [T1]
 
 
-def test_a_peer_whose_holdings_changed_is_asked_in_full(monkeypatch):
+def test_a_peer_whose_filter_moved_is_asked_in_full_though_its_health_says_the_same(monkeypatch):
+    """/health announces what the peer's last holdings request built: a peer
+    nobody asked keeps announcing its old version."""
     walk = _walk()
-    addr = "198.51.100.20:21000"
-    _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
-    r = _Run(monkeypatch, walk, reachable={addr: _Peer(addr, version="v2")})
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    moved = _Peer(ADDR, version="v2", announced="v1")
+    r = _Run(monkeypatch, walk, reachable={ADDR: moved})
     assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
-    assert r.asked == {addr: [(["t1"], ["b1"])]}
+    assert r.asked == {ADDR: [(["t1"], ["b1"])]}
+    assert walk._empty_peers[ADDR].version == "v2"
+    assert walk._holdings_cache[moved.peer_pubkey]["version"] == "v2"
 
 
 def test_a_note_lapses_into_the_full_ask(monkeypatch):
     walk = _walk()
-    addr = "198.51.100.20:21000"
-    _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
-    walk._empty_peers[addr].until = 0.0
-    r = _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    walk._empty_peers[ADDR].until = 0.0
+    r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
     assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
+
+
+def test_a_peer_with_no_filter_is_noted_by_the_lapse_alone(monkeypatch):
+    walk = _walk()
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR, capabilities=("segments",))})
+    peer = _Peer(ADDR, capabilities=("segments",))
+    r = _Run(monkeypatch, walk, reachable={ADDR: peer})
+    assert r.reads == [] and r.asked == {} and peer.holdings_asked == []
+
+
+def test_a_note_tested_against_no_filter_fetches_one_and_names_it_next(monkeypatch):
+    walk = _walk()
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    walk._empty_peers[ADDR].version = None          # the exact inventory was asked
+    walk._holdings_cache.clear()
+    peer = _Peer(ADDR)
+    r = _Run(monkeypatch, walk, reachable={ADDR: peer})
+    assert peer.holdings_asked == [None] and r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
+    assert walk._empty_peers[ADDR].version == "v1"
+
+
+def test_a_peer_not_asked_is_still_offered_what_is_new_here(monkeypatch):
+    walk = _walk()
+    walk._passing_on = lambda: True
+    caps = ("segments", "holdings", "carry")
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR, capabilities=caps)})
+    r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR, capabilities=caps)})
+    assert r.asked == {} and r.carried == [f"https://{ADDR}"]
+
+
+def test_a_health_of_the_wrong_shape_ends_nothing(monkeypatch):
+    """What a stranger's /health says is read as such: a run goes on past it."""
+    walk = _walk()
+    for health in ({"capabilities": 7, "holdings": "x"}, {"capabilities": ["carry", 3], "holdings": [1]},
+                   {"holdings": {"version": 5}}):
+        walk._empty_peers.clear()
+        _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+        r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR, health=health),
+                                                "198.51.100.21:21000": _Peer("198.51.100.21:21000")})
+        assert "error" not in r.stats and "198.51.100.21:21000" in r.asked
 
 
 def test_a_request_trigger_keeps_the_note(monkeypatch):
     """The enrichment pass's request used to wipe every note: the two peers
     that had nothing were asked about the whole catalogue on every pass."""
     walk = _walk()
-    addr = "198.51.100.20:21000"
-    _Run(monkeypatch, walk, reachable={addr: _Peer(addr)})
-
-    async def go():
-        walk.bind()
-        walk._running = True
-        await walk.run_once(trigger="request")
-
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    peer = _Peer(ADDR)
     reads = []
     walk_db = walk.db
 
@@ -349,7 +406,41 @@ def test_a_request_trigger_keeps_the_note(monkeypatch):
             reads.append(fn.__name__)
         return await walk_db(fn, *args)
 
-    walk.db = db
+    async def probe(addrs, expected_pubkey=None):
+        return [(a, peer) for a in addrs if a == ADDR]
+
+    async def go():
+        walk.bind()
+        await walk.run_once(trigger="request")
+
+    walk.db, walk._probe_candidates = db, probe
     monkeypatch.setattr(sync_walk, "write_sync_status", lambda *a: None)
     asyncio.run(go())
-    assert reads == []
+    assert reads == [] and peer.holdings_asked == ["v1"]
+
+
+def test_the_gap_set_waits_while_hqplayer_plays_here():
+    import threading
+    import time as _time
+    from desktop.p2p import load_meter
+    walk = _walk()
+    read, stopped = [], []
+
+    async def db(fn, *args):
+        read.append(_time.monotonic())
+        return {"incomplete_artist_uuids": [], "gaps_at": T0}.get(fn.__name__, [])
+
+    walk.db = db
+
+    def stop():
+        _time.sleep(0.3)
+        stopped.append(_time.monotonic())
+        load_meter.listening.set(False)
+
+    load_meter.listening.set(True)
+    threading.Thread(target=stop, daemon=True).start()
+    try:
+        asyncio.run(sync_walk._Plan(walk, lambda m: None).full())
+    finally:
+        load_meter.listening.set(False)
+    assert stopped and read and read[0] >= stopped[0]

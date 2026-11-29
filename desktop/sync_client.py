@@ -364,6 +364,18 @@ class SharingOff(Exception):
     asked of the peer."""
 
 
+def holdings_filters(payload: dict) -> dict:
+    """A peer's /api/sync/holdings answer (not the "unchanged" stub) as the
+    cached form `holdings_cache` keeps: its version, when it was fetched, the
+    tracks filter and the instruments filter (None when it publishes none).
+    ValueError for a filter that does not parse."""
+    held = BloomFilter.from_dict(payload.get("tracks"))
+    instruments = (BloomFilter.from_dict(payload["instruments"])
+                   if "instruments" in payload else None)
+    return {"version": payload["version"], "fetched_at": time.time(),
+            "tracks": held, "instruments": instruments}
+
+
 class SyncClient:
     """Synchronizes enrichment data from a remote source into local DB."""
 
@@ -674,16 +686,12 @@ class SyncClient:
                 filters["fetched_at"] = time.time()
             else:
                 try:
-                    held = BloomFilter.from_dict(payload.get("tracks"))
-                    instruments = (BloomFilter.from_dict(payload["instruments"])
-                                   if "instruments" in payload else None)
+                    filters = holdings_filters(payload)
                 except ValueError as e:
                     self._progress(f"  holdings filter refused: {e}")
                     return None
-                filters = {"version": payload["version"],
-                           "fetched_at": time.time(),
-                           "tracks": held, "instruments": instruments}
                 self.holdings_cache[key] = filters
+                instruments = filters["instruments"]
                 self._progress(
                     f"  holdings filter fetched: {filters['tracks'].n} tracks "
                     f"held by the peer"

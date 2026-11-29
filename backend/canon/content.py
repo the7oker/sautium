@@ -2595,7 +2595,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     answers just woke); `woken` adds such artists to a whole pass. Every
     other condition still holds.
 
-    `take_arriving` False (a scan a folder watcher started) leaves the
+    `take_arriving` False (a scan a folder watcher started, the canon
+    trigger, the background distill) leaves the
     albums still arriving by their own files' words to a later pass; True
     (an explicit scan, the node's start) takes them as they are — with the
     artists that hold them, whose watermark the earlier pass stamped."""

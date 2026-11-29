@@ -143,12 +143,13 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
 
                 # Update artist ID (ON UPDATE CASCADE propagates to track_artists, etc.)
                 db.execute(text(
-                    "UPDATE artists SET id = :new_id, name = :name, name_latin = :nl WHERE id = :old_id"
+                    "UPDATE artists SET id = :new_id, name = :name, name_latin = :nl, "
+                    "alias_read_rev = NULL WHERE id = :old_id"
                 ), {"new_id": new_artist_id, "name": cleaned, "nl": latinize(cleaned), "old_id": artist_id})
             else:
                 # UUID unchanged (e.g. only whitespace diff) — just update name
                 db.execute(text(
-                    "UPDATE artists SET name = :name, name_latin = :nl WHERE id = :id"
+                    "UPDATE artists SET name = :name, name_latin = :nl, alias_read_rev = NULL WHERE id = :id"
                 ), {"name": cleaned, "nl": latinize(cleaned), "id": artist_id})
 
         cleaned_count += 1

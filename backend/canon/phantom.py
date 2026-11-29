@@ -445,7 +445,10 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     a digest of the rule's version, MusicBrainz's data here — the dump's
     version, the slices' last change —, the name as compared, its slots'
     recordings and, on a node without the dump, MusicBrainz's answers for
-    them) and is asked again only when that changes — a name its credits
+    them and whether they are still fresh) and is asked again only when that
+    changes, or when an MBID is let go of anywhere (the triggers on
+    artist_mbids: an anchor refused because another row held its MBID keeps
+    its digest) — a name its credits
     leave ambiguous or unresolved decides the same on the same inputs, and was
     read through every recording it holds on every pass. A head that waits
     for MusicBrainz's answers keeps none: their arrival wakes it. Every
@@ -462,7 +465,11 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     slots = """SELECT at2.recording_mbid FROM track_artists ta
                  JOIN album_tracks at2 ON at2.track_id = ta.track_id
                 WHERE ta.artist_id = a.id AND at2.recording_mbid IS NOT NULL"""
-    answers = (f""", (SELECT string_agg(w.mbid::text || '@' || w.answered_at::text, ',' ORDER BY w.mbid)
+    # An answer past its freshness is asked again when its head is
+    # (mb_answers.FRESH), so its ageing is an input too.
+    answers = (f""", (SELECT string_agg(w.mbid::text || '@' || w.answered_at::text || '@'
+                                        || (w.answered_at > now() - interval '{mb_answers.FRESH.days} days')::text,
+                                        ',' ORDER BY w.mbid)
                        FROM mbws_answers w
                       WHERE w.kind = 'recording' AND w.mbid IN ({slots}))""" if checked else "")
     lim = "LIMIT %(lim)s" if limit else ""

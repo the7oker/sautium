@@ -980,6 +980,11 @@ def get_track_uuids_for_artist(conn, artist_uuid: str) -> list[str]:
 _ANALYSED = HOLDS_SEGMENTS.format(t="ta.track_id")
 _FEATURED = HOLDS_FEATURES.format(t="ta.track_id")
 _INSTRUMENTED = HOLDS_INSTRUMENTS.format(t="ta.track_id")
+# A track an owned file (here or at the HQPlayer) or a completed, unskipped
+# listen engages — split_engaged's rule, per track.
+_ENGAGED_TRACK = """(EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = {t})
+                    OR EXISTS (SELECT 1 FROM listening_history lh
+                                WHERE lh.track_id = {t} AND lh.completed AND NOT lh.skipped))"""
 
 
 RARE_SEARCH_SQL = f"""
@@ -1049,11 +1054,15 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
     return [r["artist_uuid"] for r in rows]
 
 
-# The moment a gap set is read at, as the minted-since test reads it: a
-# track's created_at is its inserting transaction's start, so a row a
-# transaction older than the read had not committed yet carries an earlier
-# time than the read's now() — the oldest open transaction's start is the
-# instant before which every row the read could not see was begun.
+# The instant a gap set is read at, as the changed-since test reads it: a
+# track's updated_at is the start of the transaction that wrote it last (its
+# insert, or the canon's re-key of its id, a rename), so a row a transaction
+# older than the read had not committed yet carries an earlier time than the
+# read's now() — the oldest open transaction's start (equal to that
+# transaction's now(), hence the test's >=) is the instant before which every
+# row the read could not see was begun. Read with the node's own role, which
+# sees its own sessions' xact_start; a long transaction (a dump, an idle one)
+# only widens the next ask.
 GAPS_AT_SQL = """
     SELECT least(now(), (SELECT min(xact_start) FROM pg_stat_activity
                           WHERE datname = current_database() AND xact_start IS NOT NULL)) AS at"""
@@ -1063,22 +1072,29 @@ def gaps_at(conn):
     return db_query(conn, GAPS_AT_SQL)[0]["at"]
 
 
-def get_incomplete_since(conn, since) -> list[dict]:
-    """The tracks minted here after `since` (gaps_at's instant) that miss
-    analysis in any category, as (track, artist, engaged) rows — `engaged`:
-    the track has an owned file or a completed, unskipped listen. What a peer
-    that had nothing new for us at `since`, and still announces the same
-    holdings, was never asked about (sync_walk's note, BACKGROUND-COST-1 R2)."""
+def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
+    """The tracks written here at or after `since` (gaps_at's instant: a mint,
+    the canon's re-key of an id, any change of the row) that miss analysis in
+    any category, as (track, core) rows — core_and_bulk's split read off those
+    tracks alone: a track of an engaged artist is the core (with the phantom
+    layer off, only one an owned file or a completed listen engages itself),
+    the rest the bulk. What a peer that had nothing new for us at `since`, and
+    still holds the same, was never asked about (sync_walk's note,
+    BACKGROUND-COST-1 R2)."""
     return db_query(
         conn,
-        f"""SELECT DISTINCT ta.track_id::text AS track, ta.artist_id::text AS artist,
-                  (EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)
-                   OR EXISTS (SELECT 1 FROM listening_history lh
-                               WHERE lh.track_id = ta.track_id
-                                 AND lh.completed AND NOT lh.skipped)) AS engaged
-             FROM tracks t
-             JOIN track_artists ta ON ta.track_id = t.id
-            WHERE t.created_at > %s
-              AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED})""",
-        [since],
+        f"""WITH gap AS (
+                SELECT DISTINCT ta.track_id, ta.artist_id
+                  FROM tracks t
+                  JOIN track_artists ta ON ta.track_id = t.id
+                 WHERE t.updated_at >= %(since)s
+                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}))
+            SELECT g.track_id::text AS track,
+                   bool_or(EXISTS (SELECT 1 FROM track_artists x
+                                    WHERE x.artist_id = g.artist_id
+                                      AND {_ENGAGED_TRACK.format(t="x.track_id")})
+                           AND (%(phantoms)s OR {_ENGAGED_TRACK.format(t="g.track_id")})) AS core
+              FROM gap g
+             GROUP BY g.track_id""",
+        {"since": since, "phantoms": phantoms},
     )

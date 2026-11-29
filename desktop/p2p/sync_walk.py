@@ -28,9 +28,10 @@ BULK, both priced against the peer's holdings filter
 a run, and again only after a peer imported something (`_Plan`): it costs
 ~10 s and ~0.3 GB of temp files on a node with the phantom layer, and a run
 whose peers have nothing new reads it not at all. A peer that had nothing new
-keeps a note of what it announced (`_EmptyNote`): while it announces the same
-holdings it is asked only about the tracks minted here since, and not at all
-when there are none (BACKGROUND-COST-1, B-178).
+keeps a note of the holdings filter its ask was tested against (`_EmptyNote`):
+while it answers that it holds the same (`_holds_the_same`) it is asked only
+about the tracks written here since (minted, or re-keyed by the canon), and
+not at all when there are none (BACKGROUND-COST-1, B-178).
 
 Runtime differences are injected, never branched on: the DHT service (both
 runtimes have one with the same surface), LAN discovery, manual peers, the
@@ -63,7 +64,8 @@ import psycopg2.extensions
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
-from desktop.sync_client import SEGMENT_PULL_BATCH, SyncClient, batch_roots, seal_authors
+from desktop.sync_client import (SEGMENT_PULL_BATCH, SyncClient, batch_roots, holdings_filters,
+                                 seal_authors)
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +83,8 @@ FIRST_SYNC_MAX_DELAY = 60
 # Peer-search memory (process lifetime, address-keyed, never per-peer sync
 # state). A dead address backs off — a DHT entry outlives its node by up to
 # 30 min, so every lookup keeps returning it — and a peer that answered
-# with nothing for us is asked only about what changed: the tracks minted
-# here since, while it announces the same holdings (_EmptyNote). The note
+# with nothing for us is asked only about what changed: the tracks written
+# here since (minted, re-keyed), while it holds the same (_EmptyNote). The note
 # lapses after EMPTY_PEER_TTL, the backstop for a gap that is not a new track
 # (an analysis dropped here, a methodology moved): then the full ask.
 UNREACHABLE_BACKOFF_BASE = 30 * 60
@@ -243,22 +245,17 @@ def gaps_at(dsn: str):
 
 
 def gaps_since(dsn: str, since) -> tuple[list[str], list[str]]:
-    """(core, bulk) among the tracks minted after `since` that miss analysis —
-    core_and_bulk's split, read off those tracks alone: a track of an engaged
-    artist is the core (with the phantom layer off, only one an owned file or
-    a completed listen engages itself), the rest the bulk while the phantom
-    layer is on."""
+    """(core, bulk) among the tracks written here at or after `since` that
+    miss analysis (sync_queries.get_incomplete_since); no bulk while the
+    owner keeps the phantom layer off, as core_and_bulk."""
     conn = _connect(dsn)
     try:
-        rows = sync_queries.get_incomplete_since(conn, since)
-        engaged, _rest = sync_queries.split_engaged(conn, sorted({r["artist"] for r in rows}))
         phantoms = sync_queries.phantom_layer_on(conn)
+        rows = sync_queries.get_incomplete_since(conn, since, phantoms)
     finally:
         conn.close()
-    engaged = set(engaged)
-    core = sorted({r["track"] for r in rows
-                   if r["artist"] in engaged and (phantoms or r["engaged"])})
-    bulk = sorted({r["track"] for r in rows} - set(core)) if phantoms else []
+    core = sorted(r["track"] for r in rows if r["core"])
+    bulk = sorted(r["track"] for r in rows if not r["core"]) if phantoms else []
     return core, bulk
 
 
@@ -436,13 +433,20 @@ class DeadAddresses:
 
 @dataclass
 class _EmptyNote:
-    """A peer that answered with nothing for us: the holdings version it
-    announced then (`/health`'s `holdings.version`; None when it announced
-    none), the instant the gaps it was asked about were read at — every track
-    minted before it was in them —, and when the note lapses (time.time())."""
+    """A peer that answered with nothing for us: the version of its holdings
+    filter the ask was tested against (None when it was asked without one —
+    no filter, or the exact inventory), the instant the gaps it was asked
+    about were read at — every track changed before it was in them —, and when
+    the note lapses (time.time())."""
     version: Optional[str]
     since: datetime
     until: float
+
+
+def _capabilities(health: Optional[dict]) -> set:
+    """What a peer's /health says it speaks, read as a stranger's answer."""
+    caps = (health or {}).get("capabilities") if isinstance(health, dict) else None
+    return {c for c in caps if isinstance(c, str)} if isinstance(caps, list) else set()
 
 
 class _Plan:
@@ -458,6 +462,12 @@ class _Plan:
 
     async def full(self) -> tuple[list[str], list[str]]:
         if self._gaps is None:
+            # Held while HQPlayer plays on this machine, before the gap set's
+            # SQL (LISTEN-YIELD-1): it is the walk's heaviest read, and the
+            # sources were looked for meanwhile
+            await load_meter.listening.hold_async()
+            if load_meter.listening.closed:
+                return [], []                    # let go by the process's stop
             self.at = await self._walk.db(gaps_at)
             self._progress("Finding artists needing sync...")
             incomplete = await self._walk.db(incomplete_artist_uuids)
@@ -684,9 +694,10 @@ class SyncWalk:
             if progress_cb:
                 progress_cb(msg)
 
-        # Held while HQPlayer plays on this machine, before the gap set's SQL
-        # (LISTEN-YIELD-1): the triggers that come meanwhile merge into this
-        # run (run_once's lock), and the deadline counts from its going on
+        # Held while HQPlayer plays on this machine, before the run's first
+        # dial (LISTEN-YIELD-1; the gap set's SQL holds again, _Plan.full):
+        # the triggers that come meanwhile merge into this run (run_once's
+        # lock), and the deadline counts from its going on
         await load_meter.listening.hold_async()
         if load_meter.listening.closed:
             return {"status": "stopping"}       # let go by the process's stop
@@ -1073,12 +1084,14 @@ class SyncWalk:
             _progress(f"  {peer_addr} does not share, skipping")
             return {"error": "not_sharing"}
 
-        # What it announces it holds; a note says what it had nothing new at.
-        version = ((peer_api.last_health or {}).get("holdings") or {}).get("version")
+        capabilities = _capabilities(peer_api.last_health)
+        cache_key = peer_api.peer_pubkey or peer_api.base_url
         note = self._empty_peers.get(peer_addr)
-        if (note is not None and note.until > time.time()
-                and version is not None and note.version == version):
+        same = False
+        if note is not None and note.until > time.time():
             asked_since = await self.db(gaps_at)
+            same = await self._holds_the_same(peer_api, capabilities, note, cache_key)
+        if same:
             core_tracks, bulk_tracks = await self.db(gaps_since, note.since)
         else:
             core_tracks, bulk_tracks = await plan.full()
@@ -1089,7 +1102,7 @@ class SyncWalk:
         if note is not None and not core_tracks and not bulk_tracks:
             note.since = asked_since
             _progress(f"  {peer_addr} had nothing new for us and holds what it held then; "
-                      f"nothing minted here since — not asked")
+                      f"nothing changed here since — not asked")
         else:
             peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
                                             self._run_deadline)
@@ -1121,10 +1134,12 @@ class SyncWalk:
                 self._empty_peers.pop(peer_addr, None)
             elif "error" not in stats:
                 # Reachable, answered, had nothing for us — asked again only
-                # about what is minted here from now, while it holds the same;
-                # a full ask starts the note's lapse.
+                # about what changes here from now, while it holds the same:
+                # the filter the ask was tested against names it. A full ask
+                # starts the note's lapse.
+                tested = (self._holdings_cache.get(cache_key) or {}).get("version")
                 self._empty_peers[peer_addr] = _EmptyNote(
-                    version=version, since=asked_since,
+                    version=tested, since=asked_since,
                     until=note.until if note is not None else time.time() + EMPTY_PEER_TTL)
 
         # It answered on a verified channel, so it accepts inbound
@@ -1136,8 +1151,8 @@ class SyncWalk:
         # just succeeded. The switch is read again — the owner may have
         # turned sharing off during the pull — and before every part the
         # push sends.
-        capabilities = (sync_client.peer_capabilities if sync_client is not None
-                        else (peer_api.last_health or {}).get("capabilities") or ())
+        if sync_client is not None:
+            capabilities |= sync_client.peer_capabilities
         if "carry" in capabilities and self._passing_on():
             try:
                 await asyncio.get_event_loop().run_in_executor(
@@ -1145,6 +1160,33 @@ class SyncWalk:
             except Exception as e:
                 logger.debug(f"Carry offer to {peer_addr} failed: {e}")
         return stats
+
+    async def _holds_the_same(self, peer_api, capabilities: set, note: _EmptyNote,
+                              cache_key: str) -> bool:
+        """Whether a peer noted as having nothing new still holds what its
+        note was tested against. Its /health is no witness: the version there
+        is what its last holdings request built, and a peer nobody asks keeps
+        announcing it. So the peer is asked — `/api/sync/holdings` with the
+        note's version, a stub when unchanged, which makes it read its own
+        state again; a filter it sends instead is cached for the full ask.
+        A peer that publishes no filter can name nothing: the note's lapse
+        alone bounds it, as before. A failed or refused answer is no answer:
+        the full ask."""
+        if "holdings" not in capabilities:
+            return True
+        # A note tested against no filter (the exact inventory) fetches one:
+        # the next note names its version.
+        payload = await asyncio.get_event_loop().run_in_executor(
+            None, peer_api.sync_holdings, note.version)
+        if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
+            return False
+        if payload.get("unchanged") is True:
+            return note.version is not None and payload["version"] == note.version
+        try:
+            self._holdings_cache[cache_key] = holdings_filters(payload)
+        except (ValueError, KeyError, TypeError):
+            return False
+        return False
 
     def _hold_for_music(self, peer_api) -> None:
         """Executor thread, between two requests to `peer_api`: wait while

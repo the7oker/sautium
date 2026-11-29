@@ -107,16 +107,24 @@ def backfill_aliases(limit: Optional[int] = None) -> int:
     (`alias_read_rev`, transliterate.alt_forms_rev) — an artist with no
     alternate reading is read once. Han names are few, so a single pass — no cursor.
     """
-    from transliterate import alt_forms_rev, latin_alt_forms
+    from transliterate import ALT_FORMS_REV, alt_forms_rev, latin_alt_forms
 
-    rev = alt_forms_rev()
+    # Read before the Japanese reader is built (~50 MB): a node whose Han
+    # artists are all read loads it for nothing. One read under the degraded
+    # rule (0) comes back here on such a node, and stays unread until the
+    # reader is there.
     rows = db_query(
-        "SELECT a.id::text AS id, a.name AS nm FROM artists a "
+        "SELECT a.id::text AS id, a.name AS nm, a.alias_read_rev AS rev FROM artists a "
         "WHERE a.name ~ '[一-鿿㐀-䶿]' "
         "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id) "
-        "AND a.alias_read_rev IS DISTINCT FROM %(rev)s"
-        + (f" LIMIT {int(limit)}" if limit else ""), {"rev": rev}
+        "AND (a.alias_read_rev IS NULL OR a.alias_read_rev < %(full)s)"
+        + (f" LIMIT {int(limit)}" if limit else ""), {"full": ALT_FORMS_REV}
     )
+    if not rows:
+        logger.info("backfilled 0 aliases from 0 Han artists")
+        return 0
+    rev = alt_forms_rev()
+    rows = [r for r in rows if r["rev"] != rev]
     pairs = [(r["id"], alt) for r in rows for alt in latin_alt_forms(r["nm"])]
     if rows:
         with get_conn() as conn:
@@ -169,7 +177,9 @@ def backfill_filetag_aliases(limit: Optional[int] = None) -> int:
         # read again, they were refused by ON CONFLICT on every pass
         "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id "
         "AND al.alias_latin = btrim(regexp_replace(lower(replace(mf.raw_artist, '''', '')), "
-        "'[^a-z0-9]+', ' ', 'g')))"
+        "'[^a-z0-9]+', ' ', 'g'))) "
+        "AND btrim(regexp_replace(lower(replace(mf.raw_artist, '''', '')), '[^a-z0-9]+', ' ', 'g')) "
+        "IS DISTINCT FROM a.name_latin"
         + (f" LIMIT {int(limit)}" if limit else "")
     )
     pairs = []

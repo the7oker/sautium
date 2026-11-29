@@ -307,3 +307,150 @@ def test_a_file_tag_reading_held_is_not_read_again(node):
     with conn.cursor() as cur:
         cur.execute("SELECT alias_latin FROM artist_name_aliases WHERE artist_id = %s", (lib.id,))
         assert cur.fetchall() == [("jun miyake",)]
+
+
+# ------------------------------------------------------- round 1's cases
+
+def test_an_mbid_let_go_of_asks_the_kept_heads_again(node):
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, _fake = node
+    rec = mbid()
+    with conn.cursor() as cur:
+        _namesakes(cur, "Luna", rec)
+        head = _head(cur, "Luna", rec)
+        other = Library(cur, "Someone Else")
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user')",
+                    (held := mbid(), other.id))
+    canonize_engaged_credit_heads()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE artist_mbids SET confidence = 'name_exact' WHERE mbid = %s", (held,))
+        assert _asked(cur, head) is not None          # no MBID moved
+        cur.execute("DELETE FROM artist_mbids WHERE mbid = %s", (held,))
+        assert _asked(cur, head) is None
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_without_the_dump_an_answer_growing_stale_asks_its_head_again(slice_node, monkeypatch):
+    from datetime import timedelta
+    import mb_answers
+    from canon.phantom import canonize_engaged_credit_heads
+    conn, fake = slice_node
+    rec = mbid()
+    fake.recording(rec, "Tune 1", 200000, credit(("Somebody", mbid())))
+    with conn.cursor() as cur:
+        _head(cur, "Mike", rec)
+    canonize_engaged_credit_heads()
+    drain()
+    canonize_engaged_credit_heads()
+    assert canonize_engaged_credit_heads()["candidates"] == 0
+    monkeypatch.setattr(mb_answers, "FRESH", timedelta(0))
+    assert canonize_engaged_credit_heads()["candidates"] == 1
+
+
+def test_a_track_written_by_a_transaction_open_across_the_read_is_in_the_next_ask(node, scratch_dsn):
+    import psycopg2
+    from desktop.p2p import sync_queries
+    conn, _fake = node
+    with conn.cursor() as cur:
+        lib = Library(cur, "Aurora")
+        lib.album("LP", [("T1", 200.0)])
+    writer = psycopg2.connect(scratch_dsn)
+    try:
+        with writer.cursor() as wcur:
+            wcur.execute("SELECT now()")
+            began = wcur.fetchone()[0]
+            late = str(uuid.uuid4())
+            wcur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Late')", (late,))
+            wcur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                         (late, lib.id))
+            at = sync_queries.gaps_at(conn)
+            assert at == began
+        writer.commit()
+    finally:
+        writer.close()
+    tracks = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, at, True)}
+    assert tracks.get(late) is True
+
+
+def test_the_changed_since_split_is_core_and_bulk_s(node):
+    from desktop.p2p import sync_queries
+    conn, _fake = node
+    with conn.cursor() as cur:
+        cur.execute("SELECT now() - interval '1 second'")
+        since = cur.fetchone()[0]
+        lib = Library(cur, "Aurora")
+        lib.album("LP", [("Owned", 200.0)])
+        phantom_of_owned, stranger, phantom = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Nobody')", (stranger,))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'P1'), (%s, 'P2')", (phantom_of_owned, phantom))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES "
+                    "(%s, %s, 'primary'), (%s, %s, 'primary')", (phantom_of_owned, lib.id, phantom, stranger))
+        cur.execute("SELECT t.id::text FROM tracks t JOIN media_files mf ON mf.track_id = t.id")
+        owned = cur.fetchone()[0]
+    on = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, True)}
+    assert on == {owned: True, phantom_of_owned: True, phantom: False}
+    off = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, False)}
+    assert off[owned] is True and off[phantom_of_owned] is False
+
+
+def test_a_track_the_canon_re_keys_is_written_since(node):
+    from desktop.p2p import sync_queries
+    conn, _fake = node
+    old, new = str(uuid.uuid4()), str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title, updated_at) VALUES (%s, 'X', now() - interval '1 day')",
+                    (old,))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) "
+                    "VALUES (%s, %s, 'primary')", (old, Library(cur, "Aurora").id))
+        cur.execute("SELECT now() - interval '1 second'")
+        since = cur.fetchone()[0]
+        assert sync_queries.get_incomplete_since(conn, since, True) == []
+        cur.execute("UPDATE tracks SET id = %s WHERE id = %s", (new, old))
+    assert [r["track"] for r in sync_queries.get_incomplete_since(conn, since, True)] == [new]
+
+
+def test_the_delta_keeps_one_row_of_a_recording_a_slice_held_twice(node):
+    conn, _fake = node
+    delta = next((BACKEND.parent / "desktop" / "migrations").glob("*_background_cost.sql")).read_text()
+    gid = mbid()
+    with conn.cursor() as cur:
+        cur.execute("DROP INDEX uq_mb_recording_gid")
+        cur.execute("INSERT INTO mb_recording (id, gid, name) VALUES (7, %s, 'kept'), (9, %s, 'dropped')",
+                    (gid, gid))
+        cur.execute(delta)
+        cur.execute(delta)                                # idempotent
+        cur.execute("SELECT id, name FROM mb_recording WHERE gid = %s", (gid,))
+        assert cur.fetchall() == [(7, "kept")]
+        cur.execute("SELECT 1 FROM pg_indexes WHERE indexname = 'uq_mb_recording_gid'")
+        assert cur.fetchone() == (1,)
+
+
+def test_a_tag_that_reads_as_the_name_already_is_not_read(node):
+    from backfill_name_latin import backfill_filetag_aliases
+    conn, _fake = node
+    with conn.cursor() as cur:
+        lib = Library(cur, "Björk")
+        lib.album("Debut", [("Human Behaviour", 200.0)])
+        cur.execute("UPDATE media_files SET raw_artist = 'Bjork'")
+        cur.execute("UPDATE artists SET name_latin = 'bjork' WHERE id = %s", (lib.id,))
+    calls = []
+    import transliterate
+    real = transliterate.latinize
+    try:
+        transliterate.latinize = lambda s: calls.append(s) or real(s)
+        assert backfill_filetag_aliases() == 0
+    finally:
+        transliterate.latinize = real
+    assert calls == []
+
+
+def test_the_japanese_reader_is_not_built_for_artists_all_read(node, monkeypatch):
+    import transliterate
+    from backfill_name_latin import backfill_aliases
+    conn, _fake = node
+
+    def built():
+        raise AssertionError("the reader was built")
+
+    monkeypatch.setattr(transliterate, "alt_forms_rev", built)
+    assert backfill_aliases() == 0

@@ -329,11 +329,13 @@ def test_each_peer_session_ends_by_its_deadline_and_by_the_runs(monkeypatch):
 
     monkeypatch.setattr(sync_walk, "SyncClient", _Sync)
     walk = _walk()
-    api = SimpleNamespace(session_deadline=None, peer_pubkey=None, last_health={"sharing": True})
+    api = SimpleNamespace(session_deadline=None, peer_pubkey=None, base_url="https://198.51.100.9:1",
+                          last_health={"sharing": True})
 
     walk._run_deadline = time.monotonic() + 5            # the run ends first
     asyncio.run(walk._sync_from_peer("x", fixed_plan(walk, [], []), lambda m: None, None, peer_api=api))
     walk._run_deadline = time.monotonic() + 10 * sync_walk.PEER_SESSION_S
+    walk._empty_peers.clear()            # asked again in full, as a peer with no note is
     asyncio.run(walk._sync_from_peer("x", fixed_plan(walk, [], []), lambda m: None, None, peer_api=api))
     assert seen[0] is not None and seen[0] <= time.monotonic() + 5
     assert seen[1] <= time.monotonic() + sync_walk.PEER_SESSION_S

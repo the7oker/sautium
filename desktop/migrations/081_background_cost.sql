@@ -4,15 +4,25 @@
 --
 -- uq_mb_recording_gid: the recordings looked up by MBID (the credit-head
 -- canon read all 41 M rows of a dump node on every background pass for want
--- of it; 1.2 GB, ~11 s to build on a dump node). Empty on a node without
--- MusicBrainz data.
+-- of it; 1.2 GB, ~12 s to build on a dump node). A dump never holds one MBID
+-- twice; the slices' import judged no recording's MBID under another id, so a
+-- node with slices may: such a row is deleted, the lowest id kept (the slice
+-- import then skips one by ON CONFLICT), before the index is built again.
 -- artists.credit_head_asked: the credit-head canon's last abstention, as the
 -- digest of what it was asked with.
 -- latin_read_rev / alias_read_rev: the reading rule the Latin backfills last
 -- read a row under, so a name with no Latin reading is read once.
--- idx_tracks_created_at: the tracks minted since a peer last had nothing new.
+-- idx_tracks_updated_at: the tracks written since a peer last had nothing new.
+-- The triggers on artist_mbids: an MBID let go of asks the kept credit-head
+-- decisions again.
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid ON mb_recording(gid);
+DO $$ BEGIN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid ON mb_recording(gid);
+EXCEPTION WHEN unique_violation THEN
+    DELETE FROM mb_recording r USING mb_recording o
+     WHERE r.gid = o.gid AND r.id > o.id;
+    CREATE UNIQUE INDEX uq_mb_recording_gid ON mb_recording(gid);
+END $$;
 
 ALTER TABLE artists ADD COLUMN IF NOT EXISTS credit_head_asked TEXT;
 ALTER TABLE artists ADD COLUMN IF NOT EXISTS latin_read_rev SMALLINT;
@@ -20,4 +30,39 @@ ALTER TABLE artists ADD COLUMN IF NOT EXISTS alias_read_rev SMALLINT;
 ALTER TABLE albums ADD COLUMN IF NOT EXISTS latin_read_rev SMALLINT;
 ALTER TABLE tracks ADD COLUMN IF NOT EXISTS latin_read_rev SMALLINT;
 
-CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at);
+CREATE INDEX IF NOT EXISTS idx_tracks_updated_at ON tracks(updated_at);
+
+-- An MBID let go of (a binding withdrawn, a merge's re-key, a collab split, a
+-- slice rebuild, its artist deleted) may be the one a credit head's anchor
+-- was refused for — the head keeps its digest (canon.phantom, "the same
+-- inputs meet the same holder"), and who holds an MBID is no input of it:
+-- every kept credit-head decision is asked again (BACKGROUND-COST-1).
+CREATE OR REPLACE FUNCTION credit_heads_ask_again() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM released r
+                WHERE NOT EXISTS (SELECT 1 FROM kept k
+                                   WHERE k.mbid = r.mbid AND k.artist_id = r.artist_id)) THEN
+        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION credit_heads_ask_again_deleted() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM released) THEN
+        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_del ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_del
+AFTER DELETE ON artist_mbids
+REFERENCING OLD TABLE AS released
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again_deleted();
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_upd ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_upd
+AFTER UPDATE ON artist_mbids
+REFERENCING OLD TABLE AS released NEW TABLE AS kept
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();

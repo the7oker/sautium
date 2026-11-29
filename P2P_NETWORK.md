@@ -187,12 +187,15 @@ outlives its node by up to 30 min, so every lookup keeps returning it; one
 record since 2026-10-07, `sync_walk.DeadAddresses`, fed by the walk's connect
 and skipped by the walk and both slice finders — a node that refused, a 429
 or a 503, is busy, not dead), and a reachable peer that answered with nothing
-for us keeps a note of the holdings version its `/health` announced: while it
-announces the same it is asked only about the tracks minted here since, and
-not at all when there are none, until 6 h pass (`EMPTY_PEER_TTL`) — what
-bounds a gap that is not a new track (since 2026-11-29; before, a request or
-a grown gap set wiped every note, and the master asked its two peers about
-3.4 M tracks on every enrichment pass). A peer
+for us keeps a note of the version of its holdings filter the ask was tested
+against: while the peer answers `/api/sync/holdings?have=<that version>` with
+"unchanged" it is asked only about the tracks written here since (minted, or
+re-keyed by the canon), and not at all when there are none, until 6 h pass
+(`EMPTY_PEER_TTL`) — what bounds a gap that is not a changed track: an
+analysis dropped here, a methodology moved (since 2026-11-29; before, a
+request or a grown gap set wiped every note, and the master asked its two
+peers about 3.4 M tracks on every enrichment pass). A peer that publishes no
+filter is noted by the lapse alone. A peer
 whose channel-proved key is refused here (a ban row, or a proof that failed
 here) is probed like any other — only the channel names the key, and its
 `/health` counts towards the network's size — but nothing is pulled from it

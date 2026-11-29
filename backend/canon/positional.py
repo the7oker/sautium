@@ -279,7 +279,6 @@ def named_releases(cur) -> dict:
 RULE_VERSION = 1
 
 
-
 def _digest(copy: dict, mb_data: str, siblings: list) -> str:
     parts = [str(RULE_VERSION), mb_data, ",".join(copy["cands"]), ",".join(f"{d:.2f}" for d in copy["durs"]),
              copy["barcode"] or "", _catno(copy["catalog_number"]) or "", copy["title"] or "",

@@ -364,6 +364,41 @@ DO $$ BEGIN CREATE TRIGGER fill_artist_mbid_meta_trg
     FOR EACH ROW EXECUTE FUNCTION fill_artist_mbid_meta();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+-- An MBID let go of (a binding withdrawn, a merge's re-key, a collab split, a
+-- slice rebuild, its artist deleted) may be the one a credit head's anchor
+-- was refused for — the head keeps its digest (canon.phantom, "the same
+-- inputs meet the same holder"), and who holds an MBID is no input of it:
+-- every kept credit-head decision is asked again (BACKGROUND-COST-1).
+CREATE OR REPLACE FUNCTION credit_heads_ask_again() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM released r
+                WHERE NOT EXISTS (SELECT 1 FROM kept k
+                                   WHERE k.mbid = r.mbid AND k.artist_id = r.artist_id)) THEN
+        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION credit_heads_ask_again_deleted() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM released) THEN
+        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_del ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_del
+AFTER DELETE ON artist_mbids
+REFERENCING OLD TABLE AS released
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again_deleted();
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_upd ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_upd
+AFTER UPDATE ON artist_mbids
+REFERENCING OLD TABLE AS released NEW TABLE AS kept
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();
+
 -- The numbers a title carries that tell one work or movement from another
 -- (CANON-CLASSICAL-DESIGN §2.2), read from the raw title: 'c:<system>:<n>' a
 -- catalogue number, 'n:<n>' a No., 'm:<n>' a movement numeral (a roman I.-XX.
@@ -2178,9 +2213,6 @@ CREATE INDEX IF NOT EXISTS idx_artists_gender ON artists(gender);
 CREATE INDEX IF NOT EXISTS idx_artists_is_vocalist ON artists(is_vocalist);
 CREATE INDEX IF NOT EXISTS idx_artists_last_album_sync ON artists(last_album_sync);
 CREATE INDEX IF NOT EXISTS idx_artists_last_mb_sync ON artists(last_mb_sync);
--- The sync walk asks a peer that had nothing new for the tracks minted since
--- (sync_walk.gaps_since).
-CREATE INDEX IF NOT EXISTS idx_tracks_created_at ON tracks(created_at);
 CREATE INDEX IF NOT EXISTS idx_artists_last_similar_sync ON artists(last_similar_sync);
 
 -- Artist members indexes
@@ -2194,6 +2226,9 @@ CREATE INDEX IF NOT EXISTS idx_albums_release_year ON albums(release_year);
 -- owned checks key on it (~70k phantom rows carry one)
 CREATE INDEX IF NOT EXISTS idx_albums_mbid ON albums(musicbrainz_id) WHERE musicbrainz_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
+-- The sync walk asks a peer that had nothing new for the tracks written since
+-- (sync_queries.get_incomplete_since).
+CREATE INDEX IF NOT EXISTS idx_tracks_updated_at ON tracks(updated_at);
 CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_trgm_ops);
 
 -- Latin transliteration indexes for cross-script fuzzy search (Phase 0a).
