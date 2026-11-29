@@ -5003,7 +5003,9 @@ node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
   assembly to its rows; a page's search session from its word (an AI scope
   on a page the person sees) to the next word or its connection's end; the
   assistant's turns to the last one's end; the analysis run's halves; the
-  background text half's drain; the stream enrichers' queues. Every end is
+  background text half's drain, up to a seam it waits at while HQPlayer
+  plays here (LISTEN-YIELD-1: the wait is as long as the listening, and the
+  next text half takes the encoder again); the stream enrichers' queues. Every end is
   an event the work already has — no idle bound, and the stream enricher's
   600 s timer went for its queue's drain. A literal "no query in flight"
   would have given the model back between two keystrokes.

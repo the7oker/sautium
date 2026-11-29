@@ -167,7 +167,12 @@ def _cancel_flag() -> bool:
 
 def _waiting(held: bool) -> None:
     """The pass is held at a seam, or goes on: said on the Sync screen's line
-    ("Waiting while HQPlayer plays") through the Library channel."""
+    ("Waiting while HQPlayer plays") through the Library channel. A drain held
+    for the music holds no model through it: the wait lasts as long as the
+    listening, the time this machine's memory is the music's, and the next
+    text half takes the encoder again (MODELS-ON-DEMAND-1, beside B-175)."""
+    if held:
+        _end_the_drain()
     _set(waiting="listening" if held else None)
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()
@@ -673,7 +678,8 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
 
 
 # The text encoder's hold for a drain of the loop: from the first pass whose
-# text half runs to the first pass that leaves no backlog (or the loop's stop).
+# text half runs to the first pass that leaves no backlog, a seam held while
+# HQPlayer plays (_waiting) or the loop's stop.
 # Not each pass: while the network steps drain, every pass embeds the few
 # bios it fetched, and a give-back per pass would load BGE-M3 again at each
 # (MODELS-ON-DEMAND-1 Q6). The loop's thread alone touches it.

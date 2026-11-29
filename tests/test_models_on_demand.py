@@ -352,6 +352,39 @@ def test_the_background_text_half_holds_the_encoder_for_its_whole_drain(mc, monk
     be._end_the_drain()                              # and the loop's stop after it: nothing more
 
 
+def test_a_drain_held_while_hqplayer_plays_gives_its_encoder_back(mc, monkeypatch):
+    """LISTEN-YIELD-1's seam waits as long as the listening: the drain holds
+    no model through it, and the next text half takes the encoder again."""
+    be = pytest.importorskip("background_enrichment")
+    import hardware_profile
+    from desktop.p2p import load_meter
+    from routers import settings as settings_router
+    monkeypatch.setattr(be, "_drain_hold", None)
+    monkeypatch.setattr(be, "_state", {**be._state, "running": True, "cancel": False, "waiting": None})
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        name="lite", source="auto", device="cpu", accel_name=None, accel_memory_gb=4.0,
+        ram_gb=4.0, cores=4, models="on"))
+    monkeypatch.setattr(be, "_LOCAL_MODEL_STEPS", (
+        ("enrich_emb", lambda limit: _load(mc, "enrichment") and {"success": 1}, 50),))
+    monkeypatch.setattr(be, "_NETWORK_STEPS", (
+        ("lyrics", lambda limit: {"processed": 0}, 50, "found", False, ()),))
+    be._run_local_model_steps()
+    assert mc.holders("text") == ["the background text half's drain"]
+    load_meter.listening.set(True)
+    try:
+        t = threading.Thread(target=be._run_network_steps, daemon=True)
+        t.start()
+        assert _until(lambda: be.status()["waiting"] == "listening")
+        assert _until(lambda: not mc.resident("text")) and be._drain_hold is None
+    finally:
+        load_meter.listening.set(False)
+    t.join(5)
+    be._run_local_model_steps()                      # the music stopped: the next text half
+    assert mc.holders("text") == ["the background text half's drain"]
+    be._end_the_drain()
+
+
 def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_and_at_its_stop():
     source = (BACKEND / "background_enrichment.py").read_text(encoding="utf-8")
     loop = source[source.index("def _loop()"):source.index("def start()")]
