@@ -2585,7 +2585,7 @@ def test_a_stream_of_the_nodes_own_is_its_mirror_before_the_media_proxy_started(
     # edit — and no mirror: HQPlayer would be told its length, so the queue
     # is handed again at the next press
     b._mirror = "lost"
-    older = [playlist[0], {"uri": url.split("?")[0]}]
+    older = [playlist[0], {"uri": proxy.url_for("earlier", host=b._url_host)}]
     b._judge_mirror(older, _st(PlaybackState.PLAYING, 1, 30.0, uri=older[0]["uri"], serial=3),
                     expect=b._mirror_moves)
     assert b._mirror != "step" and not b._edited

@@ -204,18 +204,33 @@ def _slice_key(source_path: str, start: float, end: Optional[float]) -> str:
     return hashlib.sha1(f"{source_path}|{mtime}|slice|{span}".encode()).hexdigest()
 
 
+def flac_slice_file(source_path: str, start: float, end: Optional[float]) -> Path:
+    """Where the cut flac_slice_path_for_file makes of [start, end) is kept,
+    made or not. OSError for an image gone from disk."""
+    return _CACHE_DIR / f"{_slice_key(source_path, start, end)}.flac"
+
+
 def flac_slice_cached(source_path: str, start: float, end: Optional[float]) -> bool:
     """Whether the cut flac_slice_path_for_file makes of [start, end) is on
     disk already — an HQPlayer is handed it at once; one to make is the fetch
     lane's (playback.substitute). False for an image gone from disk."""
     try:
-        return (_CACHE_DIR / f"{_slice_key(source_path, start, end)}.flac").exists()
+        return flac_slice_file(source_path, start, end).exists()
     except OSError:
         return False
 
 
+def flac_from_second_for_file(source_path: str, second: float, tags: dict) -> str:
+    """Cached lossless FLAC of an owned file from `second` on, decoded and
+    encoded again: a file that is no FLAC, begun at a second for the stream
+    contract (streaming/proxy.py). The cut a CUE slice is, to the file's end —
+    in the encode family of the buffers begun so, so a scrub through a long
+    file takes no turn of the CUE cuts'."""
+    return flac_slice_path_for_file(source_path, second, None, tags, family="offset")
+
+
 def flac_slice_path_for_file(source_path: str, start: float,
-                             end: Optional[float], tags: dict) -> str:
+                             end: Optional[float], tags: dict, *, family: str = "cut") -> str:
     """Cached lossless FLAC cut [start, end) of an owned CUE image (end=None
     = to EOF). Keyed by path + mtime + exact bounds; tags (title/artist/
     album/track) are display-only and don't key — the first producer's stick.
@@ -231,7 +246,7 @@ def flac_slice_path_for_file(source_path: str, start: float,
     out_args += ["-c:a", "flac", "-f", "flac"]
     return _produce(key, suffix=".flac", label="flac slice",
                     args_in=["-ss", f"{start:.6f}", "-i", source_path],
-                    out_args=out_args, stdin_bytes=None, family="cut")
+                    out_args=out_args, stdin_bytes=None, family=family)
 
 
 # A comparison's lead is not digital silence: it carries this mark, the

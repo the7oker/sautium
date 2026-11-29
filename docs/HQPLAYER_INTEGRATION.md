@@ -1445,8 +1445,11 @@ if Sautium ever scans files over the network itself.
 
 **Streams go under the stream contract (since 2026-11-29, B-191).** Every
 URL of the media proxy HQPlayer is handed — an owned file to an HQPlayer on
-another machine, a CUE slice, a track with no file here — carries the word
-`stream` (`streaming.proxy.stream_url`): its `GET` is answered with no
+another machine, a CUE slice, a track with no file here, the benchmark's and
+a comparison's signals — carries the word `stream` before its path
+(`/stream/file/{token}`, `streaming.proxy.stream_url`; a part of the path, as
+the token is, which HQPlayer names back as it was given): its `GET` is
+answered with no
 `Content-Length` and no `Accept-Ranges`, a `Range` header unread, the
 connection closed at the body's end; its `HEAD` as any. The reason is
 HQPlayer's HTTP reader (read by its own requests on Desktop 6.2.1, engine
@@ -1470,24 +1473,40 @@ fetches an entry's URL at every start, a playing entry's included — and reads
 the take from the track's top (`HqpBackend.read`): HQPlayer counts such a
 take's position and length from the stream's first sample. That covers the
 person's seek, a resume at a spot, a take-back, an output switch's "at its
-second" and the resume after a DSP change. Paused on a streamed entry, a seek
-stops HQPlayer and leaves the spot at that second, where Play resumes. The
-proxy serves from the second by the source: a FLAC (an owned file, a CUE cut,
-a buffer) and a DSF by their own bytes from the frame or block that holds it,
-nothing decoded (`streaming/from_second.py`); every other source as a FLAC of
-its decoded audio from that second, made before the start
-(`MediaProxy.prepare_begin`); a DFF file does not begin at a second, and its
-seek is refused in words. The same file queued at two slots has one URL:
-there HQPlayer is stopped before the start, so its own advance onto the
-other slot cannot open that one from the second. After a node restart under
-such a take, the second it began at is read back from HQPlayer's own word —
-the length the stream's header says from its top less the length HQPlayer
-reports.
+second" and the resume after a DSP change. Which entry a seek opens anew is
+read off HQPlayer's own playlist in the same command sequence
+(`HqpBackend._seek_on`), and an entry of the node's handed before the
+contract — its length HQPlayer was told — gets HQPlayer's own Seek. Paused on
+a streamed entry, a seek sends nothing (a Stop would end the listen): the
+paused take reads at that second, and the Play that resumes it opens the
+entry there. A seek made while HQPlayer still opens a start of the node's
+moves the second that start begins at. The second the proxy holds stands
+only with a start that went: one HQPlayer was never sent or refused takes it
+back, and one whose take never came — HQPlayer plays another entry by a
+newer take — is over at that reading.
 
-Two limits come with it. A seek made in HQPlayer's own window, or by any
+The proxy serves from the second by the source: a FLAC (an owned file, a CUE
+cut, a buffer) and a DSF by their own bytes from the frame or block that
+holds it, nothing decoded (`streaming/from_second.py`) — the take is read
+from the second that frame or block truly begins at; every other source as a
+FLAC of its decoded audio from that second, made before the start
+(`MediaProxy.prepare_begin`), the `HEAD` before that opening naming the type
+its `GET` will carry; a DFF file does not begin at a second, and its seek is
+refused in words. The same file queued at two slots has one URL: there
+HQPlayer is stopped before the start, so its own advance onto the other slot
+cannot open that one from the second. After a node restart under such a
+take, the second it began at is read back from HQPlayer's own word — the
+length the stream's header says from its top less the length HQPlayer
+reports, where the two differ by 1.5 s or more (the grain of that length
+below a second is not known).
+
+Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the
-one that works. And a playlist HQPlayer kept from before the contract is no
-mirror of the queue: the queue is handed again at the next play press.
+one that works. A stream is one connection, and its end is the track's end
+to HQPlayer: a node restarted under a streamed track ends that track where
+HQPlayer had read it to. And a playlist HQPlayer kept from before the
+contract is no mirror of the queue: the queue is handed again at the next
+play press.
 
 CUE slices (a cached FLAC cut), m4a (transcoded to FLAC in memory — HQPlayer
 decodes neither AAC nor ALAC) and phantom previews are http URLs either
@@ -2670,7 +2689,10 @@ cooling — so Sautium measures it instead of predicting it
   stream short, resume it, seek past its end ("416 for range request",
   `FLAC__STREAM_DECODER_SEEK_ERROR`) and stop — after which its output
   engine may not start again until HQPlayer restarts (2026-10-04): a DAC
-  as its output is what the benchmark should run against.
+  as its output is what the benchmark should run against. That is the
+  reader's fault of "Streams go under the stream contract" above; the
+  signals go under that contract since 2026-11-29, and the null device has
+  not been run again since.
   An HQPlayer silent that long, from the point's Play on, did not start the
   combination here within the bound (`slow_start`, since 2026-11-22): a
   long build and a stopped HQPlayer look the same from outside — 6.3.3

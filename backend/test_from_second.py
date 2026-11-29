@@ -46,7 +46,7 @@ def _with_seektable(flac: bytes) -> bytes:
     while at is not None:
         if head.number % 50 == 0:
             points.append(struct.pack(">QQH", head.number * layout.blocksize, at - layout.audio, layout.blocksize))
-        at, head = from_second._next(flac, at, head, like)
+        at, head, _end = from_second._next(flac, at, head, like)
     table = b"".join(points)
     info = flac[4:4 + 4 + 34]
     return flac[:4] + info + bytes([3]) + len(table).to_bytes(3, "big") + table + flac[4 + 4 + 34:]
@@ -170,3 +170,26 @@ def test_a_dsf_past_its_end_or_of_another_layout_is_refused():
     with pytest.raises(ValueError):
         from_second.dsf_from(b"FRM8" + source[4:92], 1)         # a DFF file's first word
     assert from_second.own_seconds(lambda o, n: (b"DSD " + bytes(88))[o:o + n]) is None
+
+
+@pytest.mark.parametrize("behind", [b"TAG" + bytes(125), bytes(4096), b"APETAGEX" + bytes(24) + b"TAG" + bytes(125)])
+def test_what_a_writer_left_behind_the_audio_is_no_part_of_the_last_frame(noise, behind):
+    """An ID3v1 or APE tag, or padding, after the last frame: the stream from a second ends with that frame,
+    whole and under its own checksum."""
+    at, pieces = from_second.flac_from(noise + behind, 7)
+    out = b"".join(pieces)
+    assert _pcm(out) == _pcm(noise)[round(at * RATE) * 4:]
+    assert out[-64:-2] == noise[-64:-2]                         # its audio's end, then its own CRC-16
+
+
+def test_a_file_is_read_through_windows_as_its_bytes_are(noise, tmp_path):
+    path = tmp_path / "noise.flac"
+    path.write_bytes(noise)
+    with open(path, "rb") as f:
+        data = from_second.Windowed(f)
+        assert len(data) == len(noise) and data[5] == noise[5] and data[100:400000] == noise[100:400000]
+        assert data.find(b"\xff\xf8", 5000, len(noise)) == noise.find(b"\xff\xf8", 5000)
+        assert data.find(b"no such bytes", 0, len(noise)) == -1
+        at, pieces = from_second.flac_from(data, 7)
+        assert b"".join(pieces) == b"".join(from_second.flac_from(noise, 7)[1])
+

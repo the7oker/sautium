@@ -27,9 +27,13 @@ serves a decoded cut instead (transcode.flac_slice_path_for_file).
 """
 from __future__ import annotations
 
+import logging
+import os
 import struct
 from dataclasses import dataclass
 from typing import Iterator, Optional
+
+logger = logging.getLogger(__name__)
 
 _STREAMINFO, _PADDING, _SEEKTABLE = 0, 1, 3
 _NO_POINT = 0xFFFFFFFFFFFFFFFF
@@ -40,6 +44,52 @@ _FRAME_MAX = 65535 * 8 * 4 + 64
 # From here on the frame is walked to, one frame at a time, rather than
 # bisected for
 _WALK_BYTES = 1 << 20
+
+# What a writer may leave behind a FLAC's last frame: an ID3v1 or APEv2 tag,
+# an ID3v2 one, a Lyrics3 block (padding — zero bytes — is told by itself)
+_TRAILERS = (b"TAG", b"APETAGEX", b"ID3", b"LYRICSBEGIN")
+
+
+class Windowed:
+    """A file's bytes, read a window at a time: what `flac_from` reads a
+    file through. Never a memory map — a file whose disk goes away under a
+    stream (a USB disk pulled, a share dropped) then fails a read with an
+    OSError the stream ends on; a map would end the process (SIGBUS)."""
+
+    _WINDOW = 1 << 18
+
+    def __init__(self, f):
+        self._fd = f.fileno()
+        self._size = os.fstat(self._fd).st_size
+        self._at, self._win = 0, b""
+
+    def __len__(self) -> int:
+        return self._size
+
+    def _bytes(self, start: int, stop: int) -> bytes:
+        if not (self._at <= start and stop <= self._at + len(self._win)):
+            self._at = start
+            self._win = os.pread(self._fd, max(stop - start, self._WINDOW), start)
+        return self._win[start - self._at:stop - self._at]
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            start, stop, _step = key.indices(self._size)
+            return self._bytes(start, max(start, stop))
+        if not 0 <= key < self._size:
+            raise IndexError(key)
+        return self._bytes(key, key + 1)[0]
+
+    def find(self, sub: bytes, start: int, end: int) -> int:
+        end = min(end, self._size)
+        while end - start >= len(sub):
+            chunk = self._bytes(start, min(end, start + self._WINDOW))
+            i = chunk.find(sub)
+            if i >= 0:
+                return start + i
+            start += len(chunk) - len(sub) + 1
+        return -1
+
 
 _CRC8 = []
 for _i in range(256):
@@ -236,11 +286,15 @@ def own_seconds(read) -> Optional[float]:
 
 
 def _next(data, start: int, head: _Header, like: tuple) -> tuple:
-    """The frame after the one at `start`: (its offset, its header). Its
-    start is the next place a header stands that carries the next number and
-    this stream's own sample rate and sample size, the bytes between holding
-    their CRC-16 — proved, not assumed: 0xFFF8 turns up inside audio. None
-    for the stream's last frame (it ends with the data)."""
+    """The frame after the one at `start`: (its offset, its header, where
+    the frame at `start` ends). Its start is the next place a header stands
+    that carries the next number and this stream's own sample rate and sample
+    size, the bytes between holding their CRC-16 — proved, not assumed:
+    0xFFF8 turns up inside audio. (None, None, its end) for the stream's last
+    frame: it ends where its CRC-16 holds with nothing behind it but the
+    file's end, padding, or a tag a writer left after the audio — counted
+    into the frame, such bytes would be served as audio with a checksum that
+    is not theirs."""
     end = len(data)
     limit = min(end, start + _FRAME_MAX)
     q = start + head.length
@@ -252,10 +306,15 @@ def _next(data, start: int, head: _Header, like: tuple) -> tuple:
         if (nxt is not None and nxt.number == head.number + 1
                 and (data[q + 2] & 0x0F, data[q + 3] & 0x0E) == like
                 and _crc16(data[start:q - 2]) == (data[q - 2] << 8 | data[q - 1])):
-            return q, nxt
+            return q, nxt, q
         q += 1
-    if end - start <= _FRAME_MAX and _crc16(data[start:end - 2]) == (data[end - 2] << 8 | data[end - 1]):
-        return None, None
+    crc = 0
+    for k, b in enumerate(bytes(data[start:limit]), 1):
+        crc = ((crc << 8) & 0xFFFF) ^ _CRC16[(crc >> 8) ^ b]
+        if crc == 0 and k > head.length + 2:
+            rest = bytes(data[start + k:min(end, start + k + 65536)])
+            if not any(rest) or rest.startswith(_TRAILERS):
+                return None, None, start + k
     raise ValueError(f"no frame follows frame {head.number}")
 
 
@@ -300,7 +359,7 @@ def _find(data, flac: _Flac, want: int) -> tuple:
             hi = mid                    # a header inside audio: nothing to count from there
     at, head = lo, lo_head
     while head.number < want:
-        at, head = _next(data, at, head, like)
+        at, head, _end = _next(data, at, head, like)
         if at is None:
             raise ValueError("the second lies past the last frame")
     return at, head, like
@@ -308,8 +367,8 @@ def _find(data, flac: _Flac, want: int) -> tuple:
 
 def flac_from(data, second: float) -> tuple:
     """(the second the stream truly begins at, its bytes as an iterator of
-    pieces): `data` — the file's bytes, or a memory map of it — from the
-    frame that holds `second`. Raises ValueError for a FLAC this module does
+    pieces): `data` — the file's bytes, or the file itself (Windowed) —
+    from the frame that holds `second`. Raises ValueError for a FLAC this module does
     not take, before anything is yielded; a chain of frames found broken
     later ends the stream there."""
     flac = _flac(data)
@@ -338,10 +397,13 @@ def flac_from(data, second: float) -> tuple:
         at, this = start, head
         while at is not None:
             try:
-                after, nxt = _next(data, at, this, like)
-            except ValueError:
-                return                  # the file's own chain of frames ends here
-            end = len(data) if after is None else after
+                after, nxt, end = _next(data, at, this, like)
+            except ValueError as why:
+                # The file's own chain of frames breaks here: what is proved
+                # is served, and the stream ends
+                logger.warning("a FLAC's frames end at frame %d of its stream from a second: %s",
+                               this.number - want, why)
+                return
             old = bytes(data[at:at + this.length - 1])
             new = bytearray(old[:this.number_at] + _coded(this.number - want) + old[this.number_end:])
             new.append(_crc8(new))

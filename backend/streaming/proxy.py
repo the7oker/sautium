@@ -40,7 +40,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import mmap
 import secrets
 import socket
 import sys
@@ -51,6 +50,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
+
+from urllib.parse import urlsplit, urlunsplit
 
 from . import from_second, transcode
 from .base import (FetchCancelled, FetchContext, FetchedAudio, ProviderError, Refused,
@@ -83,13 +84,20 @@ _PER_ADDRESS = 32
 _REQUEST_READ_S = 10.0
 _REQUEST_HEAD_S = 15.0
 # The query word of the stream contract (see the module's docstring)
-STREAM_WORD = "stream"
+STREAM_PREFIX = "/stream/"
 _PIECE = 262144
 
 
 def stream_url(url: str) -> str:
-    """`url` under the stream contract."""
-    return f"{url}{'&' if '?' in url else '?'}{STREAM_WORD}=1"
+    """`url` under the stream contract: the same path behind its word — a
+    path's part, as the token is, which HQPlayer names back as it was given
+    (a query's fate there was never read)."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=STREAM_PREFIX.rstrip("/") + parts.path))
+
+
+def under_contract(url: str) -> bool:
+    return urlsplit(url).path.startswith(STREAM_PREFIX)
 
 
 class NoBegin(RuntimeError):
@@ -271,11 +279,9 @@ class MediaProxy:
         # a token the proxy does not hold, in a small store of its own.
         self._hits: OrderedDict[str, deque] = OrderedDict()
         self._stray_hits: OrderedDict[str, deque] = OrderedDict()
-        # The stream contract's words about a token: the second its next
-        # opening begins at (begin_at, spent by that opening's GET) and the
-        # length its source's own header says (own_seconds)
+        # The stream contract's word about a token: the second its next
+        # opening begins at (begin_at, spent by that opening's GET)
         self._begin: dict[str, float] = {}
-        self._own: dict[str, Optional[float]] = {}
         self._blobs: dict[str, tuple[bytes, str]] = {}   # /art/{token} → (data, mime)
         self._blob_tokens_by_key: dict[str, str] = {}    # cover key → token
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -646,29 +652,20 @@ class MediaProxy:
         no such header, or one not at hand (a buffer out of RAM, a CUE cut
         not made). Never makes anything."""
         with self._lock:
-            if token in self._own:
-                return self._own[token]
             fe = self._files.get(token)
             e = self._entries.get(token)
         try:
             if fe is not None:
-                path = fe.path
-                if fe.start is not None:
-                    if not transcode.flac_slice_cached(fe.path, fe.start, fe.end):
-                        return None
-                    path = transcode.flac_slice_path_for_file(fe.path, fe.start, fe.end, fe.tags or {})
+                path = (fe.path if fe.start is None
+                        else transcode.flac_slice_file(fe.path, fe.start, fe.end))
                 with open(path, "rb") as f:
-                    seconds = from_second.own_seconds(lambda at, n: (f.seek(at), f.read(n))[1])
-            elif e is not None and e.audio is not None:
+                    return from_second.own_seconds(lambda at, n: (f.seek(at), f.read(n))[1])
+            if e is not None and e.audio is not None:
                 data = e.audio.data
-                seconds = from_second.own_seconds(lambda at, n: data[at:at + n])
-            else:
-                return None
+                return from_second.own_seconds(lambda at, n: data[at:at + n])
         except OSError:
-            return None
-        with self._lock:
-            self._own[token] = seconds
-        return seconds
+            pass                        # not at hand: the cut not made, the file's disk away
+        return None
 
     @contextmanager
     def _stream(self, token: str, second: float):
@@ -695,13 +692,11 @@ class MediaProxy:
                               (data[at:at + _PIECE] for at in range(0, len(data), _PIECE)))
             return
         if mime == transcode.FLAC_MIME:
-            f = mm = None
+            f = open(path, "rb") if data is None else None
             try:
-                if data is None:
-                    f = open(path, "rb")
-                    mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
                 try:
-                    at, pieces = from_second.flac_from(mm if data is None else data, second)
+                    at, pieces = from_second.flac_from(from_second.Windowed(f) if data is None else data,
+                                                       second)
                 except ValueError as why:
                     logger.info("stream %s is not begun at %.1f s by its own frames (%s) — decoded",
                                 shown(token), second, why)
@@ -709,8 +704,6 @@ class MediaProxy:
                     yield mime, at, pieces
                     return
             finally:
-                if mm is not None:
-                    mm.close()
                 if f is not None:
                     f.close()
         elif mime == MIME_BY_FORMAT["DSF"] and data is None:
@@ -725,19 +718,31 @@ class MediaProxy:
             return
         elif mime in (MIME_BY_FORMAT["DSF"], MIME_BY_FORMAT["DFF"]):
             raise NoBegin("a DSD stream that is no DSF file is not begun at a second")
-        cut = (transcode.flac_slice_path_for_file(path, second, None, fe.tags or {}) if data is None
+        cut = (transcode.flac_from_second_for_file(path, second, fe.tags or {}) if data is None
                else transcode.flac_from_second_for_bytes(token, data, second))
         yield transcode.FLAC_MIME, float(second), _file_pieces(cut)
 
-    def prepare_begin(self, token: str, second: float) -> None:
+    def prepare_begin(self, token: str, second: float) -> float:
         """Whatever an opening of `token` at `second` needs that takes time
         — the decoded cut of a source not begun by its own bytes — made now,
         off every command sequence: HQPlayer opens an entry on its control
-        thread and would wait the encode out there. Raises NoBegin where the
-        source does not begin at a second, KeyError for a token unknown here
-        or a buffer out of RAM, as the opening itself would."""
-        with self._stream(token, second):
-            pass
+        thread and would wait the encode out there. Returns the second that
+        opening truly begins at (the frame's or the block's that holds
+        `second`). Raises NoBegin where the source does not begin at a
+        second, KeyError for a token unknown here or a buffer out of RAM, as
+        the opening itself would."""
+        with self._stream(token, second) as (_mime, at, _pieces):
+            return at
+
+    def opening_mime(self, token: str, mime: str) -> str:
+        """The type the next opening of `token` under the stream contract
+        carries, `mime` being its source's: a source not begun at a second by
+        its own bytes is then a FLAC of its decoded audio (_stream). What the
+        HEAD before that opening's GET says — the two name one stream."""
+        with self._lock:
+            begins = token in self._begin
+        return (transcode.FLAC_MIME if begins and mime not in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
+                else mime)
 
     @contextmanager
     def open_stream(self, token: str):
@@ -1131,6 +1136,10 @@ def _make_handler(proxy: MediaProxy):
         def _answering(self) -> None:
             self._head_timer.cancel()
             self.connection.settimeout(None)
+            # The stream contract's word stands before the path it is about
+            self.streams = self.path.startswith(STREAM_PREFIX)
+            if self.streams:
+                self.path = self.path[len(STREAM_PREFIX) - 1:]
 
         def send_response(self, code, message=None):
             if self.hit is not None:
@@ -1162,11 +1171,13 @@ def _make_handler(proxy: MediaProxy):
             return parse_qs(urlparse(self.path).query).get("q", [None])[0]
 
         def _streams(self) -> bool:
-            """Whether the URL names the stream contract."""
-            if "?" not in self.path:
-                return False
-            from urllib.parse import parse_qs, urlparse
-            return STREAM_WORD in parse_qs(urlparse(self.path).query)
+            """Whether the URL names the stream contract (_answering)."""
+            return self.streams
+
+        def _says(self, token: str, mime: str) -> str:
+            """The type a HEAD names: under the stream contract, the one the
+            opening it comes before will carry."""
+            return proxy.opening_mime(token, mime) if self.streams and self.command == "HEAD" else mime
 
         def _serve_stream(self, token: str):
             """A GET under the stream contract: the body, and nothing that
@@ -1194,10 +1205,15 @@ def _make_handler(proxy: MediaProxy):
                 logger.debug("proxy %s: gone under the stream %s: %s",
                              self.address_string(), shown(token), e)
             except KeyError:
-                if not answered:
+                if answered:
+                    logger.error("stream %s: its source left under the stream", shown(token))
+                else:
                     self.send_error(404, "unknown token")
             except Exception as e:
-                logger.error("stream %s not servable: %s", shown(token), e)
+                # Under the contract the connection's end is the stream's: one
+                # cut short here is a track its consumer ends early
+                logger.error("stream %s %s: %s", shown(token),
+                             "cut short" if answered else "not servable", e)
                 if not answered:
                     self.send_error(500)
 
@@ -1252,7 +1268,7 @@ def _make_handler(proxy: MediaProxy):
                 logger.error("file token %s not servable: %s", shown(token), e)
                 self.send_error(500)
                 return
-            self._serve_disk_file(path, mime, size, body=body)
+            self._serve_disk_file(path, self._says(token, mime), size, body=body)
 
         def _serve_disk_file(self, path: str, mime: str, size: int, *, body: bool):
             span = self._parse_range(size)
@@ -1343,7 +1359,7 @@ def _make_handler(proxy: MediaProxy):
             if (held is not None and held.audio is None and held.error is None
                     and held.held is not None and not transcode.wants_opus(self._q())):
                 self.send_response(200)
-                self.send_header("Content-Type", held.held[1])
+                self.send_header("Content-Type", self._says(tok, held.held[1]))
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(held.held[0]))
                 self._dlna_headers()
@@ -1367,7 +1383,7 @@ def _make_handler(proxy: MediaProxy):
                                       os.path.getsize(opus), body=False)
                 return
             self.send_response(200)
-            self.send_header("Content-Type", e.audio.mime)
+            self.send_header("Content-Type", self._says(tok, e.audio.mime))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(len(e.audio.data)))
             self._dlna_headers()

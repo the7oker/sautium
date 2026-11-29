@@ -1316,13 +1316,13 @@ class HQPlayerClient:
                     status.src_channels = int(metadata.get("channels") or 0) or None
                     status.src_sdm = metadata.get("sdm") == "1"
 
-            if self.reads is not None:
-                self.reads(status)
-            return status
         except Exception as e:
             logger.error(f"Failed to parse status: {e}")
             self._outcome("Status", None, "unparsed", str(e))
             return None
+        if self.reads is not None:
+            self.reads(status)
+        return status
 
     def get_state(self) -> Optional[Dict[str, Any]]:
         """

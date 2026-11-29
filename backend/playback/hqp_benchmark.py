@@ -360,8 +360,11 @@ def ensure_signal(rate: int) -> Path:
 def _signal_uri(path: Path) -> str:
     from streaming.service import ensure_proxy
     from playback.hqp_backend import hqp_media_host
+    from streaming.proxy import stream_url
     proxy = ensure_proxy()
-    return proxy.file_url(proxy.register_file(str(path), "audio/flac"), host=hqp_media_host())
+    # Under the stream contract, as every URL of the media proxy HQPlayer is
+    # handed: told its length, HQPlayer breaks a stream's end
+    return stream_url(proxy.file_url(proxy.register_file(str(path), "audio/flac"), host=hqp_media_host()))
 
 
 def _signal_tokens() -> set:

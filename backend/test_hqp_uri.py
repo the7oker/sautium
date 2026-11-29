@@ -86,7 +86,8 @@ def test_owned_play_uri_by_mode(docker_paths, proxy, monkeypatch):
     assert hb._owned_play_uri(item, "192.168.1.88") == "file:///E:/Music/A/01.flac"
     monkeypatch.setattr(settings, "hqplayer_host", "192.168.1.53")
     tok = proxy.file_token("/music/A/01.flac")
-    assert hb._owned_play_uri(item, "192.168.1.88") == f"http://192.168.1.88:0/file/{tok}"
+    # ...under the media proxy's stream contract, as every URL of it HQPlayer is handed
+    assert hb._owned_play_uri(item, "192.168.1.88") == f"http://192.168.1.88:0/stream/file/{tok}"
     assert proxy.file_entry(tok).path == "/music/A/01.flac"
 
 
@@ -95,7 +96,7 @@ def test_cue_slice_rides_the_proxy_and_falls_back_to_the_image(docker_paths, pro
     item = _file("E:/Music/A/img.flac", cue_start=12.5, cue_end=200.0)
     monkeypatch.setattr(transcode, "flac_slice_path_for_file", lambda *a, **k: "/tmp/cut.flac")
     tok = proxy.file_token("/music/A/img.flac", 12.5, 200.0)
-    assert hb._owned_play_uri(item, "127.0.0.1") == f"http://127.0.0.1:0/file/{tok}"
+    assert hb._owned_play_uri(item, "127.0.0.1") == f"http://127.0.0.1:0/stream/file/{tok}"
     assert proxy.file_entry(tok).start == 12.5
 
     def boom(*a, **k):
@@ -104,4 +105,4 @@ def test_cue_slice_rides_the_proxy_and_falls_back_to_the_image(docker_paths, pro
     assert hb._owned_play_uri(item, "127.0.0.1") == "file:///E:/Music/A/img.flac"
     monkeypatch.setattr(settings, "hqplayer_host", "192.168.1.53")
     whole = proxy.file_token("/music/A/img.flac")
-    assert hb._owned_play_uri(item, "127.0.0.1") == f"http://127.0.0.1:0/file/{whole}"
+    assert hb._owned_play_uri(item, "127.0.0.1") == f"http://127.0.0.1:0/stream/file/{whole}"
