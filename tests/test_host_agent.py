@@ -424,7 +424,8 @@ def _install_copy(root: Path, body_text: str = None) -> None:
     (root / "scripts").mkdir(exist_ok=True)
     (root / "scripts" / "host_agent.py").write_text(body_text or BODY.read_text())
     (root / "desktop").mkdir(exist_ok=True)
-    shutil.copy(REPO / "desktop" / "machine_tier.py", root / "desktop" / "machine_tier.py")
+    for name in ("machine_tier.py", "release_images.py"):
+        shutil.copy(REPO / "desktop" / name, root / "desktop" / name)
 
 
 def _start(root: Path, starter: Path = None, env: dict = None) -> subprocess.CompletedProcess:
@@ -947,9 +948,11 @@ class _Update:
         if args[0] != "docker":
             return None
         if words[:2] == ["context", "inspect"]:
-            return subprocess.CompletedProcess(args, 1, b"", b"")
+            return subprocess.CompletedProcess(args, 0, b"unix:///var/run/docker.sock\n", b"")
         if "pull" in words:
-            assert args[1:3] == ["--config", str(self.root / "host" / "docker")]      # nobody's sign-in
+            # nobody's sign-in, the person's own daemon
+            assert args[1:5] == ["--config", str(self.root / "host" / "docker"), "--host",
+                                 "unix:///var/run/docker.sock"]
             reference = words[-1]
             self.step("pull " + reference.split("@")[0])
             if reference in self.served:
@@ -1076,9 +1079,10 @@ def test_an_update_pulls_the_image_its_release_names_and_builds_nothing(checkout
     state = {}
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
     assert (outcome, release) == ("updated", "v0.3.0")
-    # the database's room and the survey first; the pull by digest; the name every later step uses
-    assert up.calls == ["room", "status", f"pull {REGISTRY}", f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc",
-                        "room", "clear", "stop", "copy", "move"]
+    # the database's room and the survey first; the pull by digest; the room once more with the image
+    # here; and only then the name every later step uses
+    assert up.calls == ["room", "status", f"pull {REGISTRY}", "room", "clear",
+                        f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc", "stop", "copy", "move"]
     assert state["installed"]["reference"] == NAMED and "update_failed" not in state
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
 
@@ -1190,6 +1194,70 @@ def test_a_disk_with_no_room_for_the_image_is_said_before_anything_is_pulled(che
     # no pull, and no build either (it would need more); not the day's try
     assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
     assert "update_failed" not in state and "update_unpulled_at" not in state
+
+
+def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, monkeypatch):
+    """One disk holds Docker's images and the database: each fits alone,
+    not both. Left there, the image would refuse every later request at the
+    first question — before the agent could say what took the room."""
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(20 << 30, 2 << 30))
+    state = {}
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update(state, 1000.0, checkout)
+    assert (refused.value.outcome, refused.value.release) == ("refused", "v0.3.0")
+    assert "no room for its copy" in refused.value.detail and "the image was removed again" in refused.value.detail
+    assert up.calls == ["room", "status", f"pull {REGISTRY}", "room", f"rm {NAMED}"]
+    # no name was given to it, nothing is remembered, nothing stopped; not the day's try
+    assert state == {"check_at": 1000.0, "pulled": []} and NAMED not in up.here
+    # the room made: the same request goes through
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    assert ha.verb_update(state, 1001.0, checkout)[0] == "updated"
+    # an image that was here before this run is nobody's to remove
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], free=(20 << 30, 2 << 30))
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update({}, 1000.0, checkout)
+    assert f"rm {NAMED}" not in up.calls and NAMED in up.here
+
+
+def test_a_removal_that_fails_after_a_kept_update_is_not_the_updates_failure(checkout, monkeypatch):
+    before_last = f"{REGISTRY}@sha256:{'01' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    answer = up.run
+
+    def slow(args, **kw):
+        if args[:3] == ["docker", "image", "rm"]:
+            raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+        return answer(args, **kw)
+    monkeypatch.setattr(ha, "_run", slow)
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": None,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": before_last}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert state["installed"]["name"] == "v0.3.0"
+
+
+def test_a_built_image_says_what_it_carries_and_is_built_by_buildkit(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch)
+    seen = []
+    answer = up.run
+
+    def run(args, **kw):
+        if args[:2] == ["docker", "build"]:
+            seen.append((args, kw.get("env") or {}))
+        return answer(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    (checkout / ".env").write_text("SAUTIUM_IMAGE_MODELS=0\nSAUTIUM_IMAGE_ASSISTANT_CLI=0\nSAUTIUM_IMAGE_STREAMING=0\n")
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    (args, env), = seen
+    assert args[args.index("--label") + 1] == "org.sautium.variant=m0-a0-s0"
+    assert env["DOCKER_BUILDKIT"] == "1"              # COPY --link is BuildKit's: the old builder is never fallen to
+
+
+def test_the_selftest_loads_what_the_next_update_reads_a_releases_images_with(checkout, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    assert ha.selftest(checkout) == 0
+    monkeypatch.setattr(ha, "release_images", lambda: (_ for _ in ()).throw(SyntaxError("a newer python's")))
+    with pytest.raises(SyntaxError):
+        ha.selftest(checkout)
 
 
 def test_the_image_before_last_goes_by_its_digest_too_unless_a_kept_release_runs_on_it(checkout, monkeypatch):
@@ -1315,8 +1383,10 @@ def test_an_update_builds_what_env_says_the_image_carries(checkout, monkeypatch)
     with open(checkout / ".env", "a") as f:
         f.write("SAUTIUM_IMAGE_MODELS=0\nSAUTIUM_IMAGE_STREAMING=0\n")
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    # and the image says what it carries (a choice .env does not hold is the Dockerfile's own: 1)
     assert built == [["docker", "build", "-f", "Dockerfile.mac", "--build-arg", "MODELS=0",
-                      "--build-arg", "STREAMING=0", "-t", "sautium-backend:v0.3.0-cccccccccccc", "-"]]
+                      "--build-arg", "STREAMING=0", "--label", "org.sautium.variant=m0-a1-s0",
+                      "-t", "sautium-backend:v0.3.0-cccccccccccc", "-"]]
 
 
 def test_a_value_that_is_no_choice_stops_the_update_before_a_build(checkout, monkeypatch):

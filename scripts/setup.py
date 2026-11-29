@@ -285,7 +285,7 @@ def check_machine() -> None:
 
 
 def docker_state() -> Tuple[str, str]:
-    """("ok" | "absent" | "denied" | "old" | "compose", a sentence)"""
+    """("ok" | "absent" | "denied" | "old" | "compose" | "buildx", a sentence)"""
     if shutil.which("docker") is None:
         return "absent", ("Docker is not installed. Install Docker Engine from docs.docker.com/engine/"
                           "install (the page for your system), then run ./sautium again")
@@ -301,6 +301,11 @@ def docker_state() -> Tuple[str, str]:
     if compose.returncode != 0 or version_tuple(out(compose)) < COMPOSE_MIN:
         return "compose", ("Docker's compose plugin is missing or older than 2.24: install "
                            "docker-compose-plugin and run ./sautium again")
+    # The image's Dockerfile is BuildKit's (COPY --link): where a release's
+    # image has to be built here, Docker's old builder could not
+    if run(["docker", "buildx", "version"]).returncode != 0:
+        return "buildx", ("Docker's buildx plugin is missing: install docker-buildx-plugin and run ./sautium "
+                          "again")
     return "ok", f"Docker {out(server)}, Compose {out(compose)}"
 
 
@@ -1060,11 +1065,19 @@ def image_built(state: dict, env: Dict[str, str]) -> bool:
     record), or by the host agent's update, which names its image
     `<release>-<commit12>` in .env and builds what .env's choices say."""
     image = agent.image_of(ROOT)
+    images = agent.release_images()
+    found = out(run(["docker", "image", "inspect", "--format",
+                     '{{.Id}} {{index .Config.Labels "%s"}}' % images.LABEL_VARIANT, image])).split()
+    if not found:
+        return False
     by_setup = state.get("built") == image_key(env)
+    # An image says what it carries (a pulled one, and one this release's
+    # agent built); one an earlier agent built says nothing, and is taken by
+    # what .env held when it was read
     held = agent.read_env(ROOT / ".env")
-    by_agent = (image.endswith(f"-{agent.head(ROOT)[:12]}")
-                and all(held.get(key, "1") == env.get(key, "1") for _, key in agent.IMAGE_ARGS))
-    return (by_setup or by_agent) and bool(out(run(["docker", "image", "inspect", "--format", "{{.Id}}", image])))
+    carries = (found[1] == images.variant(*(env.get(key, "") for _, key in agent.IMAGE_ARGS)) if len(found) > 1
+               else all(held.get(key, "1") == env.get(key, "1") for _, key in agent.IMAGE_ARGS))
+    return by_setup or (image.endswith(f"-{agent.head(ROOT)[:12]}") and carries)
 
 
 def image_plan(env: Dict[str, str]):
@@ -1119,7 +1132,7 @@ def pulled(state: dict, env: Dict[str, str], planned) -> bool:
         refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
         if refusal:
             raise Stop(f"Sautium's image could not be downloaded ({printable(why)}), and {refusal}. Nothing is "
-                       "lost: run ./sautium again when the network answers")
+                       "lost: run ./sautium again later")
         say(f"Sautium's image could not be downloaded ({printable(why)}): it is built on this machine instead.")
         return False
     tagged = run(["docker", "tag", reference, agent.image_of(ROOT)])
@@ -1139,13 +1152,16 @@ def build(state: dict, env: Dict[str, str], planned) -> None:
     key = image_key(env)
     if image_built(state, env):
         return
-    if planned.kind == "pull" and pulled(state, env, planned):
-        return
     host = agent.host_dir(ROOT)
     log, code = host / "setup-build.log", host / "setup-build.exit"
     running = state.get("build") or {}
-    if not (running.get("key") == key and running.get("pid") and running.get("born")
-            and born(running["pid"]) == running["born"]):
+    under_way = bool(running.get("key") == key and running.get("pid") and running.get("born")
+                     and born(running["pid"]) == running["born"])
+    # A build an earlier run started is attached to, never raced by a pull:
+    # when it ends it names the image, whatever was pulled meanwhile
+    if not under_way and planned.kind == "pull" and pulled(state, env, planned):
+        return
+    if not under_way:
         code.unlink(missing_ok=True)
         command = " ".join(shlex.quote(part) for part in agent.compose_cmd(ROOT) + ["build", "backend"])
         # One retry: a build lost to a passing download failure is common
@@ -2300,7 +2316,10 @@ def cmd_status(args) -> int:
     say(f"Folder: {ROOT}  commit {agent.head(ROOT)[:12]}  image {agent.image_of(ROOT)}")
     digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", agent.image_of(ROOT)]))
     if digests:
-        say("Image: the release's own, downloaded" if digests not in ("[]", "null")
+        # A digest of the release's own registry: a locally built image may
+        # list a digest of its own name too
+        named = image_plan(agent.read_env(ROOT / ".env")).references
+        say("Image: the release's own, downloaded" if any(f'"{reference}"' in digests for reference in named)
             else "Image: built on this machine")
     cache = [line.split("\t") for line in out(run(["docker", "system", "df", "--format",
                                                     "{{.Type}}\t{{.Reclaimable}}"])).splitlines()]
@@ -2449,8 +2468,22 @@ def cmd_remove(args) -> int:
         # The database is the volume: its files are not deleted beside a volume that stayed
         raise Stop("the database's volume was not removed, so nothing of the node's data was deleted. "
                    "Mend what docker compose said above and run this again")
+    # An image pulled by digest is not gone when its name is: its digest
+    # still names it. What the node's images and the agent's state name is
+    # removed by that too
+    state = agent.load_state(ROOT)
+    references = {(state.get("installed") or {}).get("reference"),
+                  (state.get("installed") or {}).get("previous_reference"), *(state.get("pulled") or [])}
     for image in {env.get("SAUTIUM_BACKEND_IMAGE"), agent.DEFAULT_IMAGE} - {None, ""}:
+        try:
+            references |= set(json.loads(out(run(["docker", "image", "inspect", "--format",
+                                                  "{{json .RepoDigests}}", image])) or "[]") or [])
+        except ValueError:
+            pass
         run(["docker", "image", "rm", image])
+    for reference in references:
+        if isinstance(reference, str) and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}", reference):
+            run(["docker", "image", "rm", reference], timeout=300)
     if (agent.host_dir(ROOT) / "agent.env").exists() or (agent.unit_dir() / "sautium-host-agent.path").exists():
         agent.uninstall(ROOT)
         done.append("the host agent's units and starter removed")

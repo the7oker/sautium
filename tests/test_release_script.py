@@ -800,7 +800,10 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     stand.commit("0.2.0")
     stand.release("0.2.0")                                           # the floor, as the stand's tree is: no images
     _name_images(stand, registry, "0.3.0")
-    result = stand.run("tag", "0.3.0", images=True)
+    # a registry on this machine is a lab's: a release's list is one every box reaches over HTTPS
+    lab = stand.run("tag", "0.3.0", images=True)
+    assert lab.returncode != 0 and "no box reaches over HTTPS" in lab.stderr
+    result = stand.run("tag", "0.3.0", "--plain-http", images=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "as an anonymous request finds them" in result.stdout and "m1-a1-s1" in result.stdout
     checked = stand.run("images", "check", "--online")
@@ -819,16 +822,22 @@ def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(
     stand.commit("0.2.0")
     stand.release("0.2.0")
     _name_images(stand, registry, "0.3.0", **how)
-    result = stand.run("tag", "0.3.0", images=True)
+    result = stand.run("tag", "0.3.0", "--plain-http", images=True)
     assert result.returncode != 0 and why in result.stderr, result.stdout + result.stderr
     assert "refs/tags/v0.3.0" not in git(stand.repo, "for-each-ref")           # no touch spent, no tag made
     if "move" in how:
         assert how["move"].split("/")[0] in result.stderr and "--no-images" in result.stderr
         checked = stand.run("images", "check")
         assert checked.returncode == 1 and "The key moved" in checked.stdout and "images build" in checked.stdout
-    # said in so many words, such a release is signed: its boxes build
     said = stand.run("tag", "0.3.0")
-    assert said.returncode == 0 and "Boxes BUILD this release" in said.stdout
+    if "move" in how or how.get("entries") == {}:
+        # a list that names no image a box would pull: said in so many words, the release is signed — its boxes build
+        assert said.returncode == 0 and "Boxes BUILD this release" in said.stdout
+    else:
+        # a list that names this tree's images is one a box WOULD pull from: saying "no images" does not make
+        # a digest nobody serves harmless
+        assert said.returncode != 0 and "names this tree's images" in said.stderr
+        assert "refs/tags/v0.3.0" not in git(stand.repo, "for-each-ref")
 
 
 def test_a_tree_with_no_image_list_is_a_release_that_must_say_so(stand):

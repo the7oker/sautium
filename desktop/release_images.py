@@ -16,9 +16,14 @@ stale runtime under new code. The list is data in the file, not code here:
 the body that reads a release is the INSTALLED one, older than the release
 it reads.
 
+A FORMAT this reader does not know is a release that names no image: a
+machine that can build builds, one that cannot takes nothing. So a new
+format is shipped in the reader one release before any file is written in
+it — the reader an update runs is the installed one.
+
 Standard library only, and no import of the project: the host agent and the
-console setup load this file by its path, isolated; scripts/release.py
-imports it.
+console setup load this file by its path, isolated, under whatever python3
+the host has (3.9 at the least); scripts/release.py imports it.
 """
 
 import hashlib
@@ -46,6 +51,8 @@ ROOM_FACTOR = 4.2
 ROOM_SPARE = 1 << 30
 PULL_FLOOR_S = 600
 PULL_BYTES_PER_S = 125_000          # 1 Mbit/s: slower than this is a pull that failed
+PULL_CEILING_S = 5400               # and no pull is waited for longer (the host agent's unit is bounded)
+REGISTRIES_MAX = 3
 
 _PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
 _REGISTRY = re.compile(r"[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?(?:/[a-z0-9][a-z0-9._-]*)+")
@@ -113,7 +120,7 @@ def parse(raw: bytes) -> dict:
     if not isinstance(runtime, str) or not _KEY.fullmatch(runtime):
         raise Unreadable("the release's image list states no runtime key")
     registries = found.get("registries")
-    if (not isinstance(registries, list) or not 1 <= len(registries) <= 8
+    if (not isinstance(registries, list) or not 1 <= len(registries) <= REGISTRIES_MAX
             or not all(isinstance(name, str) and _REGISTRY.fullmatch(name) for name in registries)):
         raise Unreadable("the release's image list names no registry")
     images = found.get("images")
@@ -176,7 +183,7 @@ def room_needed(planned: Plan) -> int:
 
 
 def pull_timeout(planned: Plan) -> int:
-    return PULL_FLOOR_S + planned.size // PULL_BYTES_PER_S
+    return min(PULL_FLOOR_S + planned.size // PULL_BYTES_PER_S, PULL_CEILING_S)
 
 
 def carried(inspected: str, reference: str, planned: Plan) -> Optional[str]:
@@ -225,10 +232,14 @@ def pull(planned: Plan, docker: Docker, anonymous: str, say: Callable[[str], Non
     only, never a tag. Under the configuration folder `anonymous` (the
     caller's, empty): a sign-in to the registry in the person's own Docker
     configuration is neither used nor sent — a stale one would turn a
-    public image into "denied". An image that arrives without the named
-    digest, or with labels the list contradicts, is removed again."""
+    public image into "denied". Where the person's daemon cannot be named
+    for a call under another configuration (its context does not answer),
+    the pull runs under their own: every later step speaks to that daemon,
+    and an image pulled into another would never be found. An image that
+    arrives without the named digest, or with labels the list contradicts,
+    is removed again."""
     at = endpoint(docker)
-    base = ["--config", anonymous] + (["--host", at] if at else [])
+    base = ["--config", anonymous, "--host", at] if at else []
     whys: List[str] = []
     for reference in planned.references:
         registry = reference.split("@")[0]
@@ -237,6 +248,8 @@ def pull(planned: Plan, docker: Docker, anonymous: str, say: Callable[[str], Non
         if code != 0:
             last = [line.strip() for line in err.splitlines() if line.strip()]
             whys.append(f"{registry}: {(last[-1] if last else f'docker pull ended with {code}')[:300]}")
+            if not at and re.search(r"denied|unauthorized", whys[-1], re.I):
+                whys[-1] += f" (if this machine is signed in to it: docker logout {registry.split('/')[0]})"
             say(f"not downloaded — {whys[-1]}")
             continue
         code, out, _ = docker(["image", "inspect", reference], 60)

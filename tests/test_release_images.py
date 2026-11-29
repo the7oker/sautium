@@ -161,6 +161,9 @@ def test_a_release_whose_list_names_this_install_is_pulled_by_digest_from_each_r
     assert planned.runtime == listed()["runtime"]
     assert ri.room_needed(planned) == int(520_000_000 * ri.ROOM_FACTOR) + ri.ROOM_SPARE
     assert ri.pull_timeout(planned) == 600 + 520_000_000 // 125_000
+    # and never longer than the host agent's unit allows for: three registries at the ceiling
+    assert ri.pull_timeout(planned._replace(size=4_000_000_000)) == ri.PULL_CEILING_S
+    assert ri.REGISTRIES_MAX * ri.PULL_CEILING_S <= 4.5 * 3600
 
 
 @pytest.mark.parametrize("given, why", [
@@ -178,6 +181,7 @@ def test_a_release_whose_list_names_this_install_is_pulled_by_digest_from_each_r
     (raw(images={"m0-a0-s0": {"digest": DIGEST, "bytes": {"arm64": True}}}), "not an image"),
     (raw(images={"latest": {"digest": DIGEST, "bytes": {"arm64": 5}}}), "not an image"),
     (raw(registries=[]), "names no registry"),
+    (raw(registries=[f"r{n}.example/sautium-node" for n in range(4)]), "names no registry"),
     (raw(registries=["ghcr.io/someone/sautium-node:latest"]), "names no registry"),
     (raw(registries=["--config=/tmp/x/y"]), "names no registry"),
     (raw(inputs=["../secret"]), "not a path of the tree"),
@@ -272,8 +276,23 @@ def test_the_next_registry_is_asked_when_one_does_not_serve_the_image(planned):
     assert reference == planned.references[1]
     assert [args[-1] for args in docker.asked("pull")] == list(planned.references)
     assert any("manifest unknown" in line for line in said)
-    # no context to read: the pull goes to Docker's default daemon
-    assert "--host" not in docker.asked("pull")[0]
+    # no daemon to name for a call under another configuration: the person's own is used whole, so the
+    # image lands where every later step looks for it
+    assert docker.asked("pull")[0][0] == "pull"
+
+
+def test_a_refusal_under_the_persons_own_sign_in_says_how_to_drop_it(planned):
+    class Denied(Docker):
+        def __call__(self, args, timeout):
+            if "pull" in args:
+                self.calls.append((list(args), timeout))
+                return 1, "", "Error response from daemon: denied: requested access to the resource is denied\n"
+            return super().__call__(args, timeout)
+    _, why = ri.pull(planned, Denied(planned), "/x", lambda line: None)
+    assert "docker logout ghcr.io" in why and "docker logout registry.example" in why
+    # under the agent's empty configuration there is no sign-in to drop
+    _, why = ri.pull(planned, Denied(planned, context="unix:///var/run/docker.sock"), "/x", lambda line: None)
+    assert "docker logout" not in why and "denied" in why
 
 
 def test_no_registry_serving_it_is_said_with_the_last_ones_own_line(planned):

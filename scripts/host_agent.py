@@ -939,7 +939,7 @@ def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: f
     except Refusal as e:
         log(f"the database's copy stays beside it until the next update: {e.detail}")
     if former and former not in (moving["tag"], moving["image"]) and former.startswith("sautium-backend:v"):
-        _run(["docker", "image", "rm", former], cwd=root, check=False)
+        docker(root)(["image", "rm", former], 300)
     # An image pulled by digest is not gone when its tag is: its digest
     # still names it. Removed by that too — the release before last's, and
     # any a release that never started here left — unless a kept release
@@ -947,7 +947,9 @@ def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: f
     kept = (state["installed"]["reference"], state["installed"]["previous_reference"])
     for stale in dict.fromkeys([former_reference, *pulled]):
         if isinstance(stale, str) and "@sha256:" in stale and stale not in kept:
-            _run(["docker", "image", "rm", stale], cwd=root, check=False)
+            # A removal that fails or runs out of its time leaves an image
+            # behind, never a kept update unanswered
+            docker(root)(["image", "rm", stale], 300)
     front = _front_restarted(root, moving["from"], moving["to"])
     return f"moved to Sautium {moving['name'][1:]}" + (f"; {front}" if front else "")
 
@@ -1027,7 +1029,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         postgres = pg_plan()
         tag = f"sautium-backend:{name}-{commit[:12]}"
         images, planned = release_images(), image_plan(root, commit, env)
-        reference, unpulled = None, planned.why
+        reference, unpulled, fresh = None, planned.why, False
         if planned.kind == "pull":
             reference = images.held(planned, docker(root))
             if reference:
@@ -1037,12 +1039,12 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 if short:
                     return "refused", f"{short}: free some space and ask again. Nothing moved", name, None
                 reference, unpulled = images.pull(planned, docker(root), anonymous_config(root), log)
+                fresh = reference is not None
         if reference:
             # Remembered before anything can stop the update: an image whose
             # release never starts here is removed when a later one does
             state["pulled"] = [*[held for held in (state.get("pulled") or []) if held != reference][-7:], reference]
             save_state(state, root)
-            _run(["docker", "tag", reference, tag], cwd=root)
         else:
             # Asked on every road into a build, and never before a pull: a
             # machine that cannot build takes the releases it can download
@@ -1064,8 +1066,14 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             archive = subprocess.Popen(["git", "archive", "--format=tar", f"{commit}:backend"], cwd=str(root),
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             try:
-                _run(["docker", "build", "-f", DOCKERFILE, *carried, "-t", tag, "-"], cwd=root,
-                     stdin=archive.stdout, timeout=3 * 3600)
+                # BuildKit, said: the image is laid with COPY --link, which
+                # Docker's old builder does not read — a machine without the
+                # buildx plugin then fails here in Docker's own words. The
+                # label says what the image carries (the setup reads it)
+                _run(["docker", "build", "-f", DOCKERFILE, *carried, "--label",
+                      f"{images.LABEL_VARIANT}={planned.variant or images.variant(*(env.get(key, '') for _, key in IMAGE_ARGS))}",
+                      "-t", tag, "-"], cwd=root, stdin=archive.stdout, timeout=3 * 3600,
+                     env={**os.environ, "DOCKER_BUILDKIT": "1"})
             except Exception as e:
                 raise Refusal("failed", f"the image of {name} did not build "
                                         f"({getattr(e, 'detail', None) or type(e).__name__}): nothing moved",
@@ -1075,8 +1083,24 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 archive.wait()
             if archive.returncode != 0:
                 return "failed", f"git archive of {name} failed: nothing moved", name, None
-        _room_for_copy(root, env)
+        try:
+            _room_for_copy(root, env)
+        except Refusal as e:
+            if fresh:
+                # The image this run downloaded took the room the copy
+                # needs. Left there it would refuse every later request
+                # before it could say why: it goes again
+                docker(root)(["image", "rm", reference], 300)
+                state["pulled"] = [held for held in state["pulled"] if held != reference]
+                save_state(state, root)
+                raise Refusal("refused", f"{e.detail} — with the release's image downloaded there was no room "
+                                         "left for the copy, so the image was removed again", name) from e
+            raise
         _clear_copies(root, env)
+        if reference:
+            # The name every later step uses — given last, so nothing that
+            # stops the update before this point leaves a name on the image
+            _run(["docker", "tag", reference, tag], cwd=root)
         # Kept before the node stops: a run that dies past this point (power,
         # a kill) is finished or undone by the next start of the agent
         moving = state["moving"] = {"from": head(root), "image": image_of(root), "to": commit, "name": name,
@@ -1402,8 +1426,9 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
 
 def selftest(root: Path = None) -> int:
     """What an update asks of a release's body before it keeps the release:
-    it starts, under a starter's interface, reads its own folder, and has
-    the table its own next update sizes PostgreSQL by."""
+    it starts, under a starter's interface, reads its own folder, has the
+    table its own next update sizes PostgreSQL by, and loads the module it
+    reads the next release's image list with."""
     root = root or ROOT
     api_version = os.environ.get("SAUTIUM_HOST_STARTER_API", "")
     if not api_version.isdigit() or int(api_version) < 1:
@@ -1412,6 +1437,7 @@ def selftest(root: Path = None) -> int:
     load_state(root)
     units(root)
     machine_tier().pg_settings(4.0)
+    release_images().plan(None, lambda path: None, "m1-a1-s1", None)
     return 0
 
 
@@ -1436,11 +1462,13 @@ def units(root: Path) -> Dict[str, str]:
     # The agent's own log, beside its files: a person's user journal is not
     # always kept, nor readable by them
     log_file = host_dir(root) / "agent.log"
-    # A start's steps are bounded each (the build 3 h, each database step an
-    # hour, the waits for health 40 min): the unit's bound is above their sum
-    # at worst, about 13 h, so a run ends by its own steps
+    # A start's steps are bounded each (the image: a pull of at most three
+    # registries, an hour and a half each at the longest —
+    # release_images.pull_timeout — then the build 3 h; each database step
+    # an hour, the waits for health 40 min): the unit's bound is above their
+    # sum at worst, so a run ends by its own steps
     service = (f"[Unit]\nDescription=Sautium host agent: %s\nOnFailure={UNIT}-restore.service\n%s\n"
-               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=14h\n"
+               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=18h\n"
                f"StandardOutput=append:{log_file}\nStandardError=append:{log_file}\n"
                "NoNewPrivileges=yes\n%s")
     return {

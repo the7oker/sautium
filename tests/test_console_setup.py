@@ -2314,7 +2314,7 @@ def test_a_board_that_can_neither_pull_nor_build_is_told_so_and_never_builds(che
         setup.build({}, NANO, PULL)
     said = str(stop.value)
     assert "could not be downloaded" in said and "no such host" in said and "1.8 GB of memory" in said
-    assert "run ./sautium again when the network answers" in said
+    assert "Nothing is lost: run ./sautium again later" in said
 
 
 def test_a_disk_with_no_room_for_the_image_stops_the_setup_before_the_pull(checkout, monkeypatch):
@@ -2322,6 +2322,53 @@ def test_a_disk_with_no_room_for_the_image_stops_the_setup_before_the_pull(check
     with pytest.raises(setup.Stop, match="GB free where Docker keeps its images"):
         setup.build({}, NANO, PULL)
     assert registry.calls == []
+
+
+def test_a_build_an_earlier_run_started_is_attached_to_not_raced_by_a_pull(checkout, monkeypatch):
+    """A first run's pull failed and its build went on detached; a second
+    run that pulled and named the image would be overwritten by the build's
+    own name when it ended."""
+    registry = _Registry(monkeypatch, served=[NAMED])
+    waited = []
+    monkeypatch.setattr(setup, "wait_for", waited.append)
+    monkeypatch.setattr(setup.subprocess, "Popen", lambda *a, **k: pytest.fail("a second build"))
+    (checkout / "host" / "setup-build.exit").write_text("0\n")
+    state = {"build": {"key": setup.image_key(NANO), "pid": os.getpid(), "born": setup.born(os.getpid())}}
+    setup.build(state, NANO, PULL)
+    assert waited == [os.getpid()] and registry.calls == [] and state == {"built": setup.image_key(NANO)}
+
+
+def test_an_image_says_what_it_carries_and_another_choice_is_another_image(checkout, monkeypatch):
+    """After an update the image is named `<release>-<commit>` whatever it
+    carries: `./sautium --assistant claude` on a node whose image has no CLI
+    must make the image again, not take the name for the thing."""
+    monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
+    monkeypatch.setattr(setup.agent, "image_of", lambda root: "sautium-backend:v0.4.0-cccccccccccc")
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, b"sha256:abc m0-a0-s0\n", b""))
+    (checkout / ".env").write_text("".join(f"{k}={v}\n" for k, v in {**NANO, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"}.items()))
+    assert setup.image_built({}, NANO)
+    assert not setup.image_built({}, {**NANO, "SAUTIUM_IMAGE_ASSISTANT_CLI": "1"})    # .env already says 1: the image does not
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"No such image"))
+    assert not setup.image_built({"built": setup.image_key(NANO)}, NANO)
+
+
+def test_remove_takes_a_pulled_image_by_its_digest_too(installed, monkeypatch):
+    """An image pulled by digest is not gone when its name is."""
+    here, older, unused = (f"ghcr.io/someone/sautium-node@sha256:{pair * 32}" for pair in ("01", "02", "03"))
+    setup.agent.save_state({"installed": {"reference": here, "previous_reference": older},
+                            "pulled": [unused, "not a reference; rm -rf"]}, installed.root)
+    record = installed.asked
+
+    def run(args, **kw):
+        record.append(args)
+        said = json.dumps([here]).encode() if "{{json .RepoDigests}}" in args else b""
+        return subprocess.CompletedProcess(args, 0, said, b"")
+    monkeypatch.setattr(setup, "run", run)
+    assert setup.main(["remove"]) == 0
+    removed = [args[3] for args in record if args[:3] == ["docker", "image", "rm"]]
+    assert {here, older, unused} <= set(removed) and "sautium-backend:v0.3.0-abc" in removed
+    assert not any("rm -rf" in name for name in removed)
 
 
 def _args(**given):
@@ -2993,9 +3040,12 @@ def test_the_wrapper_runs_the_setup_isolated():
     # by whatever python3 the system has, down to the one it says it needs
     import ast
     assert "sys.version_info < (3, 9)" in SOURCE
-    for path in ("scripts/setup.py", "scripts/host_agent.py", "desktop/machine_tier.py"):
+    for path in ("scripts/setup.py", "scripts/host_agent.py", "desktop/machine_tier.py",
+                 "desktop/release_images.py"):
         ast.parse((REPO / path).read_text(encoding="utf-8"), feature_version=(3, 9))
-    tree = ast.parse(SOURCE)
-    imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
-        n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)
+    # the module both of them load to read a release's images, too
+    for source in (SOURCE, (REPO / "desktop" / "release_images.py").read_text(encoding="utf-8")):
+        tree = ast.parse(source)
+        imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
+            n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+        assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)

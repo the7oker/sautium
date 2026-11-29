@@ -324,8 +324,9 @@ machine — its Python compiled there, 1.6 GB in one process at its optimised
 link — is what a machine does where the release names no image for its
 install or no registry serves it. A machine with under 2.5 GB of memory
 cannot build (`machine_tier.image_build_refusal`), so there the console
-setup (before any root step) and the host agent's update refuse instead,
-only there, and say which of the two it was.
+setup and the host agent's update refuse instead, only there, and say which
+of the two it was (the setup before any root step where the release names
+no image for the install; after them where no registry answered).
 
 **Minimum ("Lite" — listener node):** x86-64 w/ AVX2, 4 cores / any Apple
 Silicon / a 64-bit Arm Linux board such as a Raspberry Pi 5 (Docker,

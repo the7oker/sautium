@@ -243,9 +243,11 @@ the Linux side can reach (on WSL that needs `usbipd`):
      before the signature, so a refusal costs no touch;
    - the images `desktop/release_images.json` names are this tree's own, and
      each named digest answers an anonymous request with both architectures
-     and the labels and sizes the file states. `--no-images` signs a release
-     that names none: its boxes build, and a board that cannot build does not
-     take it.
+     and the labels and sizes the file states, from a registry reached over
+     HTTPS. `--no-images` signs a release that names none — a tree with no
+     list, a list whose key is another tree's, or one with no entries: its
+     boxes build, and a board that cannot build does not take it. It refuses
+     a list that still names this tree's images.
 
    It prints the commits the release carries since the last one. If the key
    list changes in this release, it prints the new keys with their
@@ -329,6 +331,11 @@ makes, so a box downloads what its release names instead of compiling it.
   packages; `images build` itself never signs in and reads no token. A
   package's first push is private: make it public once (the package ›
   Package settings › Change visibility), or `tag` refuses the release.
+- **The file's format.** An installed node reads the list with the agent
+  it has, and a format that agent does not know is a release that names no
+  image — a board that cannot build would be stranded on it. A new format is
+  shipped in the reader (`desktop/release_images.py`) one release before any
+  file is written in it.
 - **The interpreter's pin.** A new CPython release: check its signature
   once, put its version and SHA-256 into both Dockerfiles, then `images
   build` — the one build that compiles Python (minutes on a desktop, about

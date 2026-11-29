@@ -329,7 +329,11 @@ The new chain's first release, {name}, is the tag object `{oid}`. To check relea
 # -- the node's images -----------------------------------------------------------
 
 PLATFORMS = ("amd64", "arm64")
+# The repository GitHub lists the package under: a constant, never a clone's
+# own remote (which may carry a credential, and would make the image's digest
+# depend on how a checkout spells its origin)
 SOURCE_LABEL = "org.opencontainers.image.source"
+SOURCE = "https://github.com/the7oker/sautium"
 MANIFEST_TYPES = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
                   "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
 INDEX_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
@@ -515,7 +519,7 @@ def images_check(rev: Optional[str], online: bool, plain_http: bool = False,
         print("\nBuild and publish this tree's images, then commit the file:\n\n"
               "    python scripts/release.py images build\n")
         return False
-    print("The images are this tree's: the release keeps them, and no box downloads anything for it.")
+    print("The images are this tree's: a release of it keeps them, and a box that has them downloads nothing.")
     if online:
         online_check(listed, plain_http, platforms)
     return True
@@ -536,8 +540,6 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
                       "are built from the commit, and the key is the commit's")
     key = tree_key(commit, listed)
     registries = [registry_name] if registry_name else listed["registries"]
-    source = git("config", "--get", "remote.origin.url", check=False)
-    source = re.sub(r"^git@github\.com:", "https://github.com/", source).removesuffix(".git")
     print(f"The runtime key of {commit[:12]}: {key}")
     print(f"Building {len(release_images.VARIANTS)} variants for {', '.join(platforms)} on the builder {builder!r}, "
           f"pushing to {registries[0]}.\n")
@@ -553,10 +555,10 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
                      *[part for arg in release_images.ARGS for part in ("--build-arg", f"{arg}={values[arg]}")],
                      "--label", f"{release_images.LABEL_RUNTIME}={key}",
                      "--label", f"{release_images.LABEL_VARIANT}={variant}",
-                     *(["--label", f"{SOURCE_LABEL}={source}"] if source.startswith("https://") else []),
+                     "--label", f"{SOURCE_LABEL}={SOURCE}",
                      "--provenance=false", "--sbom=false",
                      "-t", f"{registries[0]}:{variant}-{key[:12]}", "--push", "--metadata-file", str(metadata), "-"]
-            print("    " + " ".join(archive[:2] + archive[4:]) + " | \\\n        " + " ".join(build) + "\n", flush=True)
+            print("    " + " ".join(archive) + " | \\\n        " + " ".join(build) + "\n", flush=True)
             packed = subprocess.Popen(archive, stdout=subprocess.PIPE)
             try:
                 built = subprocess.run(build, stdin=packed.stdout)
@@ -566,7 +568,13 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
             if packed.returncode != 0 or built.returncode != 0:
                 raise Refused(f"{variant} did not build and push: {release_images.PATH} is left as it was")
             digest = json.loads(metadata.read_text(encoding="utf-8")).get("containerimage.digest", "")
-        sizes = image_sizes(Registry(registries[0], plain_http), digest, key, variant, platforms)
+        try:
+            sizes = image_sizes(Registry(registries[0], plain_http), digest, key, variant, platforms)
+        except Refused as e:
+            raise Refused(f"{variant} was pushed as {digest}, and is not read back: {str(e)[9:]}\n"
+                          "A package's FIRST push is private: make it public once (GitHub › the package › Package "
+                          f"settings › Change visibility) and run this again. {release_images.PATH} is left as it "
+                          "was") from None
         images[variant] = {"digest": digest, "bytes": sizes}
         print(f"    {variant}: {digest}  " + ", ".join(f"{a} {s / 1e6:.0f} MB" for a, s in sorted(sizes.items())) + "\n")
     written = {"format": release_images.FORMAT, "context": listed["context"], "dockerfile": listed["dockerfile"],
@@ -574,39 +582,53 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
     path.write_text(json.dumps(written, indent=1) + "\n", encoding="utf-8")
     release_images.parse(path.read_bytes())
     print(f"{release_images.PATH} names this tree's images. Commit it with the version's commit; `release.py tag` "
-          "then checks it against the tree and each digest against the registry.")
-    if registries[0].split("/")[0] == "ghcr.io":
-        print("A package's FIRST push is private: make it public once (GitHub › the package › Package settings › "
-              "Change visibility), or `tag` refuses it. Never delete a version of the package.")
+          "then checks it against the tree and each digest against the registry. Never delete a version of the "
+          "package: a clone at an older release must still find its digest.")
 
 
-def tag_images(commit: str, name: str, no_images: bool) -> None:
+def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False) -> None:
     """A release names images that are its own and served to anyone — or
     says in so many words that it names none."""
+    listed = images_at(commit)
+    key = tree_key(commit, listed) if listed is not None else None
     if no_images:
+        # Said of a release that names none. A list that names this tree's
+        # images is one a box WOULD pull from, whatever was said here
+        if listed is not None and key == listed["runtime"] and listed["images"]:
+            raise Refused(f"--no-images, and {release_images.PATH} at {commit[:12]} names this tree's images "
+                          f"({', '.join(sorted(listed['images']))}): boxes would pull them. Check them (run "
+                          "without --no-images), or commit the list with no entries (\"images\": {}) and tag "
+                          "that commit")
         print(f"\n--no-images: {name} names no image a box may pull. Boxes BUILD this release (most of an hour on "
               "a small board), and a board under 2.5 GB of memory cannot take it.")
         return
-    listed = images_at(commit)
     how = ("build and publish them (python scripts/release.py images build), commit the file and tag that commit "
            "— or run again with --no-images: boxes then build this release, and a board that cannot build does "
            "not take it")
+    emptied = ("build and publish them (python scripts/release.py images build), commit the file and tag that "
+               "commit — or commit the list with no entries (\"images\": {}) and tag that commit with "
+               "--no-images: boxes then build this release")
     if listed is None:
         raise Refused(f"{commit[:12]} has no {release_images.PATH}, so {name} names no image: {how}")
-    key = tree_key(commit, listed)
+    # A list no box can use: a registry on this machine, or one over plain
+    # HTTP — what `images build --registry` writes for a lab
+    local = [r for r in listed["registries"] if Registry(r).scheme != "https"]
+    if local and not plain_http:
+        raise Refused(f"{release_images.PATH} names a registry no box reaches over HTTPS ({', '.join(local)}): "
+                      "a list written against a lab's registry is never a release's")
     if key != listed["runtime"]:
         raise Refused(f"the images {release_images.PATH} names were built for other inputs than {commit[:12]}'s "
                       f"(the file's key {listed['runtime'][:12]}…, the tree's {key[:12]}…):\n"
                       + "\n".join(moved_inputs(commit, listed)) + f"\n{how}")
     missing = [v for v in release_images.VARIANTS if v not in listed["images"]]
     if missing:
-        raise Refused(f"{release_images.PATH} names no image for {', '.join(missing)}: {how}")
+        raise Refused(f"{release_images.PATH} names no image for {', '.join(missing)}: {emptied}")
     print(f"\nThe images {name} names, as an anonymous request finds them:")
-    online_check(listed)
+    online_check(listed, plain_http)
 
 
 def tag(version: str, rev: Optional[str], list_change: bool, new_root: bool = False,
-        no_images: bool = False) -> None:
+        no_images: bool = False, plain_http: bool = False) -> None:
     name, parsed = release_name(version)
     fetch()
     commit = git("rev-parse", "--verify", f"{rev or 'HEAD'}^{{commit}}")
@@ -692,7 +714,7 @@ def tag(version: str, rev: Optional[str], list_change: bool, new_root: bool = Fa
                           "then run again with --list-change")
     print(f"\nThe keys that may sign {name}:")
     print("\n".join(describe(held)))
-    tag_images(commit, name, no_images)
+    tag_images(commit, name, no_images, plain_http)
 
     if git("config", "--get", "gpg.format", check=False) != "ssh":
         raise Refused("gpg.format is not ssh in this checkout — see docs/RELEASING.md, one-time setup")
@@ -842,6 +864,8 @@ def main() -> None:
                                 help="every key of the list is lost: start a new chain with new keys")
             p.add_argument("--no-images", action="store_true",
                            help="the release names no image a box may pull: boxes build it")
+            p.add_argument("--plain-http", action="store_true",
+                           help="a lab's stand only: the list's registry is not reached over HTTPS")
     p = sub.add_parser("images")
     p.add_argument("action", choices=("check", "build"))
     p.add_argument("--commit", help="check: the commit (HEAD)")
@@ -860,7 +884,7 @@ def main() -> None:
     if args.command == "selftest":
         selftest()
     elif args.command == "tag":
-        tag(args.version, args.commit, args.list_change, args.new_root, args.no_images)
+        tag(args.version, args.commit, args.list_change, args.new_root, args.no_images, args.plain_http)
     elif args.command == "images" and args.action == "check":
         sys.exit(0 if images_check(args.commit, args.online, args.plain_http,
                                    tuple(args.platforms.split(","))) else 1)

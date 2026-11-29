@@ -252,7 +252,8 @@ docker compose -f docker-compose.pi.yml up -d --build
 
 On such a Linux machine `./sautium` does all of it from the clone (since
 2026-11-19; `scripts/setup.py`, standard-library Python, run as yourself):
-it checks the machine, writes `.env`, builds the image, installs the host
+it checks the machine, writes `.env`, downloads the image its release names
+(or builds it where the release names none), installs the host
 agent, starts the node and prints its address with the setup code and a QR.
 It reads how much the machine can carry and makes a small board a **Nano**
 node — nothing analysed there, sound features taken from other nodes. It
@@ -282,7 +283,8 @@ LAN reaches them through the host's own forward instead).
 With `docker-compose.pi.yml` (Linux; Docker Engine 25 and Compose 2.24 or later) the
 node can ask the machine to move it to a signed release through the host
 agent (`scripts/host_agent.py`): a few user-level systemd units that check
-the release with the installed tree's own verifier, build its image, move
+the release with the installed tree's own verifier, take the image it names
+by digest (or build it), move
 the node to it, and move it back — its database too — if the new one does
 not start. Install it as the user who cloned the folder (not root):
 
