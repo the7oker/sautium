@@ -446,6 +446,33 @@ def test_a_seek_while_paused_on_a_stream_is_owed_to_the_play_that_resumes_it(str
     assert [track for track, _ in _listened(writes)] == ["track-2"]
 
 
+def test_the_play_that_resumes_a_sought_pause_sends_no_stop_for_a_file_queued_twice(streamed, fake, music):
+    """Paused, HQPlayer moves on to no other entry by itself: the Stop that guards a twin's opening would only end
+    the listen."""
+    mgr, b, proxy = streamed
+    with fake._lock:
+        fake.track = 1                                                  # slot 1: the file slot 4 holds too
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 1)
+    assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    assert b.seek(7)
+    n = len(fake.commands)
+    assert b.play()
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {_token(proxy, music, "01"): 7.0}
+
+
+def test_a_sought_pause_is_resumed_from_its_second_off_the_mirror_too(streamed, fake, music):
+    """A playlist the queue's edits left no mirror: the Play is a press's — the entry opened anew all the same."""
+    mgr, b, proxy = streamed
+    assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    assert b.seek(7)
+    b._mirror = "drift"
+    n = len(fake.commands)
+    assert b.play()
+    assert _sent(fake, n)[:2] == ["SelectTrack", "Play"] and proxy._begin == {_token(proxy, music, "02"): 7.0}
+
+
 def test_a_pause_resumed_with_no_seek_made_is_a_plain_play(streamed, fake, music):
     mgr, b, proxy = streamed
     assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
@@ -635,6 +662,28 @@ def test_the_take_a_start_made_is_the_first_read_after_it_went_and_ends_with_the
     older.sent = True
     assert older.reads(_status(playing, 2, mine, None)) is True
     assert older.reads(_status(playing, 3, other, None)) is False
+
+
+def test_the_take_is_told_in_transit_at_its_place_as_the_playlist_stands_now():
+    """A slot removed before the playing one moves its entry up under the take: the answers in transit carry the
+    index it has now, not the one it was started at."""
+    mine, other = "http://h:1/stream/file/TOKEN", "http://h:1/stream/file/OTHER"
+    begun = hb._Begun("TOKEN", 3, 120.0, after=4)
+    begun.sent = True
+    assert begun.reads(_status(PlaybackState.PLAYING, 3, mine, 5, position=10.0)) is True
+    assert begun.reads(_status(PlaybackState.PLAYING, 2, mine, 5, position=11.0)) is True
+    assert begun.reads(_status(PlaybackState.PLAYING, 2, other, 6, position=11.5)) is True
+    assert begun.reads(_status(PlaybackState.PLAYING, 3, other, 6, position=0.5)) is False
+
+
+def test_a_stream_urls_token_is_cut_in_what_is_logged_and_sent_for_support():
+    from hqplayer_client import redact_uri
+    from playback import hqp_diagnostics as diag
+    url = stream_url("http://127.0.0.1:8830/file/AbCdEfGhIjKlMnOpQrSt")
+    assert "GhIjKlMnOpQrSt" not in redact_uri(url) and redact_uri(url).startswith("http://127.0.0.1:8830/stream/file/")
+    said = diag.redact_text(f'Failed to open "{url}"')
+    assert "GhIjKlMnOpQrSt" not in said and "/stream/file/" in said
+    assert redact_uri(url) != redact_uri(stream_url("http://127.0.0.1:8830/preview/AbCdEfGhIjKlMnOpQrSt"))
 
 
 @pytest.mark.parametrize("position, length", [(0.0, 5.0), (0.0, 9.0), (4.0, 9.0)])

@@ -7482,7 +7482,7 @@ def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatc
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
     proxy = streaming_service.get_proxy()
     # the stub's bytes are no audio: nothing to make of them for the second
-    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: None)
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: float(second))
     try:
         prov.go.clear()
         assert b.select(3, "stream-3")

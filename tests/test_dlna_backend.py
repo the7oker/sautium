@@ -1808,7 +1808,7 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     # back on HQPlayer the slot is a stream again: its second is the media
     # proxy's word for the entry's opening, no Seek (the stand-in's bytes are
     # no audio, so nothing is made of them for it)
-    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: None)
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: float(second))
     switch(type="hqplayer", hqplayer=hqplayer)
     _at(manager, fake, stage, 3, 3)
     assert any(second >= 1 for second in proxy._begin.values()), proxy._begin

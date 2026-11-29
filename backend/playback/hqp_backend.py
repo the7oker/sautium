@@ -578,7 +578,8 @@ def _under_contract(uri: str) -> bool:
 
 
 # From what difference between a stream's own length and the length HQPlayer
-# reports a take found playing is read as begun at a second (HqpBackend._found):
+# reports a take found playing is read as begun at a second
+# (HqpBackend._read_found):
 # past what the grain of Status's length — unknown below a second — could
 # make of a take that plays from its top.
 _FOUND_FROM = 1.5
@@ -603,13 +604,14 @@ class _Begun:
 
     def __init__(self, token: str, entry: int, second: float, after: Optional[int],
                  before: Optional["_Begun"] = None):
-        self.token, self.entry, self.second, self.after = token, entry, second, after
+        self.token, self.second, self.after = token, second, after
         self.before = before
         self.sent = False
         self.take: Optional[int] = None
         self.bound = False
-        # The take's last own reading, as HQPlayer gave it
-        self.length = self.position = 0.0
+        # The take's last own reading, as HQPlayer gave it: its place in the
+        # playlist (a queue edit moves it under the take), length, position
+        self.index, self.length, self.position = entry, 0.0, 0.0
 
     def reads(self, status) -> Optional[bool]:
         """Is `status` a reading of this take? None: not now — the start has
@@ -635,10 +637,12 @@ class _Begun:
             # In transit: the next entry's URI and take over this take's own
             # track index, length and position running on — nothing else is
             return (busy and serial == self.take + 1 and token != self.token
-                    and status.track_index == self.entry
+                    and status.track_index == self.index
                     and status.length == self.length > 0 and status.position >= self.position)
         elif not busy:
             return None
+        if status.track_index >= 1:
+            self.index = status.track_index
         if status.length > 0:
             self.length = status.length
         self.position = status.position
@@ -2500,7 +2504,7 @@ class HqpBackend(PlayerBackend):
     def _play_spending(self, h: HQPlayerClient, held: Optional[tuple]) -> bool:
         """A plain Play: a start taken spends the spot (a start owed before it
         and dropped by it puts none back under what plays)."""
-        self._aim = None                # the entry it rests on, no start _seek_on could move
+        self._aims(None)                # the entry it rests on, no start _seek_on could move
         if not h.play():
             return False
         self._spent(held)
@@ -2521,7 +2525,9 @@ class HqpBackend(PlayerBackend):
         it took it is judged at its next answer (_judge_start)."""
         if target is not None:
             with self._spot_lock:
-                self._unjudged = (target, self._spot_gen)
+                # ...and with it, the take that start waits for, if it was
+                # one at a second (_Begun)
+                self._unjudged = (target, self._spot_gen, self._begun)
 
     def _judge_start(self, status, playing: Optional[tuple]) -> None:
         """HQPlayer's first answer since a start it was given up on: playing
@@ -2536,8 +2542,10 @@ class HqpBackend(PlayerBackend):
             if (playing[1] is not unjudged[0]
                     or status.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED)):
                 stream = self._stream_token(unjudged[0])
-                if stream is not None:
-                    self._begins_not(stream)    # it did not take it: no opening meets its second
+                if stream is not None and unjudged[2] is not None:
+                    # It did not take it: no opening meets its second — unless
+                    # a start made since set the word anew
+                    self._begins_not(stream, only=unjudged[2])
                 return
             if self._spot_gen == unjudged[1]:
                 self._spot = None
@@ -5110,7 +5118,7 @@ class HqpBackend(PlayerBackend):
             # (_note_listen)
             self._stopped_at = max(self._stopped_at, outcome.sent or outcome.ts)
         if outcome.command in ("Stop", "Next", "Previous") and not outcome.failed:
-            self._aim = None            # no start of ours is the one HQPlayer opens now (_seek_on)
+            self._aims(None)            # no start of ours is the one HQPlayer opens now (_seek_on)
         if (outcome.command in diag.TRANSPORT or outcome.command == "Seek") and not outcome.failed:
             # So does a start or a Seek of ours HQPlayer took, whether its
             # entry then plays or stops at once on a refused rate (_ended) —
@@ -5893,11 +5901,11 @@ class HqpBackend(PlayerBackend):
                 owed = self._owed_on(h)
                 if owed is not None:
                     # Paused on a stream sought meanwhile: the entry, opened
-                    # anew from that second (_seek_on)
-                    if last is not None and last.item is not None:
-                        att.aim(last.item, owed[2])
-                    return self._started(owed[0], self._start_on(h, owed[0], owed[2], fallback=True,
-                                                                 stream=owed[1]))
+                    # anew from that second (_seek_on). Paused, HQPlayer
+                    # moves on to no other entry by itself: no Stop for a
+                    # stream that stands at two (it would end the listen)
+                    return self._started(owed[0], self._start_held(h, *owed, fallback=True, spends=held,
+                                                                   twinned=False))
                 if last is not None and last.state == "stopped" and last.item is not None:
                     # From a stop HQPlayer starts the entry it rests on, from 0
                     att.aim(last.item)
@@ -6373,6 +6381,9 @@ class HqpBackend(PlayerBackend):
                 if self._start_is_this_play(n):
                     return None                 # the start under way, as its turn came: this Play
                 self._goes(n)
+                owed = self._owed_on(h)
+                if owed is not None:
+                    return self._start_held(h, *owed, fallback=True, spends=None, twinned=False)
                 return None if h.play() else HQPlayerClient.refusal(h)
             refusal = self._local.refusal = _worded(self._cmd(play, item=word), None)
             if refusal is not None:
@@ -6798,7 +6809,7 @@ class HqpBackend(PlayerBackend):
 
     def _start_held(self, h: HQPlayerClient, entry: Entry, position: int,
                     target: QueueItem, *, fallback: bool,
-                    spends: Optional[tuple]) -> Optional[str]:
+                    spends: Optional[tuple], twinned: Optional[bool] = None) -> Optional[str]:
         """_start_on, judged in its own command sequence: taken, the
         spot it resumes is spent (_spent) — the one it read (`spends`), any
         when it read none — before a start dropped meanwhile could put one
@@ -6828,7 +6839,8 @@ class HqpBackend(PlayerBackend):
             att.aim(target, position)
         stream = self._stream_token(target)
         try:
-            refusal = self._start_on(h, entry, position, fallback=fallback, stream=stream)
+            refusal = self._start_on(h, entry, position, fallback=fallback, stream=stream,
+                                     twinned=twinned)
         except Building:
             if h.timed_out:
                 self._given_up(target)
@@ -6878,11 +6890,15 @@ class HqpBackend(PlayerBackend):
                     return refusal
             if not h.play():
                 return h.refusal()
-            self._aim = (entry, None, self._take_seen)
+            self._aims(entry, None)
             return refusal
         if position > 0 and (self._twinned(stream) if twinned is None else twinned):
             h.stop()
         made = self._begins(stream, entry, position)
+        # Whether HQPlayer kept silent is this SelectTrack's to say: a request
+        # that never goes (superseded, refused into a build) leaves the word
+        # of the one before it
+        h.timed_out = False
         try:
             selected = _select(h, entry)
         except BaseException:
@@ -6895,8 +6911,15 @@ class HqpBackend(PlayerBackend):
                 return refusal
             return refusal if h.play() else h.refusal()
         self._begins_over(stream, made, True)
-        self._aim = (entry, stream, self._take_seen)
+        self._aims(entry, stream)
         return None if h.play() else h.refusal()
+
+    def _aims(self, entry: Optional[Entry], stream: Optional[str] = None) -> None:
+        """This node's start HQPlayer took, kept until a status names its
+        entry playing (read) — `entry` None: no start a Seek could move
+        stands (a Stop, HQPlayer's own Next or Previous, a plain Play)."""
+        with self._begun_lock:
+            self._aim = (entry, stream, self._take_seen) if entry is not None else None
 
     def _seek_on(self, h: HQPlayerClient, seconds: int) -> bool:
         """A Seek on what HQPlayer plays, inside its command sequence: its
@@ -6937,22 +6960,25 @@ class HqpBackend(PlayerBackend):
             with self._begun_lock:
                 self._owed = (now.track_serial, token, float(seconds))
             return True
-        twinned = sum(_token_of(u) == token for u in uris) > 1
+        twinned = sum(_under_contract(u) and _token_of(u) == token for u in uris) > 1
         return self._start_on(h, Entry(at), seconds, fallback=False, stream=token,
                               twinned=twinned) is None
 
     def _owed_on(self, h: HQPlayerClient) -> Optional[tuple]:
         """The seek a paused stream owes, in the command sequence of the Play
-        that resumes it: (the entry, its token, the second) while HQPlayer
-        still rests paused on that take — read() drops one whose take it
-        left — else None."""
+        that resumes it: the start it is — (the entry, the second, the
+        queue's item) — while HQPlayer still rests paused on that take
+        (read() drops one whose take it left) and names a slot of the queue
+        that is that stream; else None, and the Play is a plain one."""
         if self._owed is None:
             return None
         now = h.get_status()
         owed, entry = self._owed, Entry.read(now) if now is not None else None
-        if owed is None or entry is None:
+        playing = self._playing(now) if entry is not None else None
+        if (owed is None or playing is None or playing[1] is None or playing[2]
+                or self._stream_token(playing[1]) != owed[1]):
             return None
-        return entry, owed[1], int(owed[2])
+        return entry, int(owed[2]), playing[1]
 
     def _started(self, entry: Optional[Entry], refusal: Optional[str]) -> bool:
         self._local.refusal = _worded(refusal, getattr(self._local, "attempt", None))
@@ -7298,7 +7324,7 @@ class HqpBackend(PlayerBackend):
             aim = self._aim
             if (aim is not None and busy and status.track_index >= 1
                     and (serial is None or aim[2] is None or serial > aim[2])):
-                self._aim = None
+                self._aim = None        # the start's entry is named playing: the Seek is HQPlayer's or a new start
             if serial is not None:
                 self._take_seen = serial
         if stale is not None:
@@ -7364,6 +7390,10 @@ class HqpBackend(PlayerBackend):
                 true = self._true_second
                 at = true[2] if true is not None and true[:2] == (token, second) else float(second)
                 made = _Begun(token, entry.n, at, self._take_seen, before)
+            elif before is not None and before.token == token and before.take is None:
+                # HQPlayer 5 names no take: nothing would tell this start of
+                # the same stream, from its top, from the take read so far
+                before = None
             self._begun = made or before
             self._owed = None
         return made
@@ -7379,14 +7409,17 @@ class HqpBackend(PlayerBackend):
             with self._begun_lock:
                 made.sent = True
 
-    def _begins_not(self, token: str) -> None:
+    def _begins_not(self, token: str, only: Optional[_Begun] = None) -> None:
         """A start at a second of the stream `token` names did not go: no
         opening meets the second set for it, and the take read before it is
-        read on."""
+        read on. `only`: that start's own waiting take — while another
+        stands (a start made since), nothing is taken back."""
         from streaming import service as streaming_service
-        streaming_service.get_proxy().begin_at(token, 0)
         with self._begun_lock:
             waiting = self._begun
+            if only is not None and waiting is not only:
+                return
+            streaming_service.get_proxy().begin_at(token, 0)
             if waiting is not None and not waiting.bound and waiting.token == token:
                 self._begun = waiting.before
 

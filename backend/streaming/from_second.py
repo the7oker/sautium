@@ -5,8 +5,8 @@ contract: streaming/proxy.py), so a start at a second is a stream that
 begins there. For the two formats whose layout allows it that stream is the
 file's own audio behind a header that says what is left:
 
-- FLAC: the metadata blocks (the SEEKTABLE and the PADDING left out — a seek
-  point is an offset into the whole file), STREAMINFO's sample count what is
+- FLAC: the metadata blocks (the SEEKTABLE, a CUESHEET and the PADDING left
+  out — their offsets are into the whole file), STREAMINFO's sample count what is
   left and its MD5 zero ("unknown": it is the whole file's), then the frames
   from the frame that holds the second, numbered again from zero. A frame
   carries its own number, covered by its two checksums, so each frame's
@@ -35,7 +35,7 @@ from typing import Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
-_STREAMINFO, _PADDING, _SEEKTABLE = 0, 1, 3
+_STREAMINFO, _PADDING, _SEEKTABLE, _CUESHEET = 0, 1, 3, 5
 _NO_POINT = 0xFFFFFFFFFFFFFFFF
 _POLY16 = 0x8005
 # A frame is at most a block of 65 535 samples, 8 channels of 32 bits, and its
@@ -52,15 +52,17 @@ _TRAILERS = (b"TAG", b"APETAGEX", b"ID3", b"LYRICSBEGIN")
 
 class Windowed:
     """A file's bytes, read a window at a time: what `flac_from` reads a
-    file through. Never a memory map — a file whose disk goes away under a
-    stream (a USB disk pulled, a share dropped) then fails a read with an
-    OSError the stream ends on; a map would end the process (SIGBUS)."""
+    file through — `f`, open for binary reading, this reader's alone. Never
+    a memory map: a file whose disk goes away under a stream (a USB disk
+    pulled, a share dropped) then fails a read with an OSError the stream
+    ends on; a map would end the process (SIGBUS). A file found shorter than
+    it was when opened (written over under the stream) is an OSError too."""
 
     _WINDOW = 1 << 18
 
     def __init__(self, f):
-        self._fd = f.fileno()
-        self._size = os.fstat(self._fd).st_size
+        self._f = f
+        self._size = os.fstat(f.fileno()).st_size
         self._at, self._win = 0, b""
 
     def __len__(self) -> int:
@@ -68,8 +70,10 @@ class Windowed:
 
     def _bytes(self, start: int, stop: int) -> bytes:
         if not (self._at <= start and stop <= self._at + len(self._win)):
-            self._at = start
-            self._win = os.pread(self._fd, max(stop - start, self._WINDOW), start)
+            self._f.seek(start)
+            self._at, self._win = start, self._f.read(max(stop - start, self._WINDOW))
+            if len(self._win) < stop - start:
+                raise OSError("the file is shorter than it was when the stream opened")
         return self._win[start - self._at:stop - self._at]
 
     def __getitem__(self, key):
@@ -381,7 +385,7 @@ def flac_from(data, second: float) -> tuple:
     left = max(flac.total - want * flac.blocksize, 0)
     kept = []
     for kind, body in flac.blocks:
-        if kind in (_PADDING, _SEEKTABLE):
+        if kind in (_PADDING, _SEEKTABLE, _CUESHEET):
             continue
         if kind == _STREAMINFO:
             packed = int.from_bytes(body[10:18], "big")

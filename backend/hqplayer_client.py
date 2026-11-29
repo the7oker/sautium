@@ -212,7 +212,7 @@ def open_connection(address: Tuple[str, int], timeout: float,
 # (the diagnostic bundle, a log line about a refused file) carries only its last
 # two components — the album folder and the file — never where the library lives.
 
-_TOKEN_URL = re.compile(r"^(https?://[^/]+/(?:file|preview)/)([^?/#]+)")
+_TOKEN_URL = re.compile(r"^(https?://[^/]+/(?:stream/)?(?:file|preview)/)([^?/#]+)")
 
 
 def redact_path(path: str) -> str:

@@ -83,7 +83,8 @@ _CONNECTIONS = 64
 _PER_ADDRESS = 32
 _REQUEST_READ_S = 10.0
 _REQUEST_HEAD_S = 15.0
-# The query word of the stream contract (see the module's docstring)
+# The stream contract's word, before the path it is about (see the module's
+# docstring)
 STREAM_PREFIX = "/stream/"
 _PIECE = 262144
 

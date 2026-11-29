@@ -193,3 +193,19 @@ def test_a_file_is_read_through_windows_as_its_bytes_are(noise, tmp_path):
         at, pieces = from_second.flac_from(data, 7)
         assert b"".join(pieces) == b"".join(from_second.flac_from(noise, 7)[1])
 
+
+def test_a_file_cut_short_under_its_stream_ends_it_with_an_error(noise, tmp_path):
+    """Written over while it is served: a read that comes back short is an error the stream ends on — never a
+    search that runs on for good, nor frames served cut."""
+    path = tmp_path / "noise.flac"
+    path.write_bytes(noise)
+    with open(path, "rb") as f:
+        data = from_second.Windowed(f)
+        at, pieces = from_second.flac_from(data, 1)
+        next(pieces)
+        with open(path, "r+b") as other:
+            other.truncate(len(noise) // 3)
+        with pytest.raises(OSError):
+            for _ in pieces:
+                pass
+
