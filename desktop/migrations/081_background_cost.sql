@@ -13,8 +13,8 @@
 -- latin_read_rev / alias_read_rev: the reading rule the Latin backfills last
 -- read a row under, so a name with no Latin reading is read once.
 -- idx_tracks_updated_at: the tracks written since a peer last had nothing new.
--- The triggers on artist_mbids: an MBID let go of asks the kept credit-head
--- decisions again.
+-- mbid_releases and the triggers on artist_mbids: an MBID let go of asks the
+-- kept credit-head decisions again.
 
 DO $$ BEGIN
     CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid ON mb_recording(gid);
@@ -35,14 +35,19 @@ CREATE INDEX IF NOT EXISTS idx_tracks_updated_at ON tracks(updated_at);
 -- An MBID let go of (a binding withdrawn, a merge's re-key, a collab split, a
 -- slice rebuild, its artist deleted) may be the one a credit head's anchor
 -- was refused for — the head keeps its digest (canon.phantom, "the same
--- inputs meet the same holder"), and who holds an MBID is no input of it:
--- every kept credit-head decision is asked again (BACKGROUND-COST-1).
+-- inputs meet the same holder"): every release moves this sequence, and the
+-- credit-head digest reads its last value, so every kept decision is asked
+-- again. A sequence, not a row the triggers update: no lock is taken inside
+-- the releasing transaction, and a release between the canon's read and its
+-- write is seen by the next read (BACKGROUND-COST-1).
+CREATE SEQUENCE IF NOT EXISTS mbid_releases;
+
 CREATE OR REPLACE FUNCTION credit_heads_ask_again() RETURNS trigger AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM released r
                 WHERE NOT EXISTS (SELECT 1 FROM kept k
                                    WHERE k.mbid = r.mbid AND k.artist_id = r.artist_id)) THEN
-        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+        PERFORM nextval('mbid_releases');
     END IF;
     RETURN NULL;
 END $$ LANGUAGE plpgsql;
@@ -50,7 +55,7 @@ END $$ LANGUAGE plpgsql;
 CREATE OR REPLACE FUNCTION credit_heads_ask_again_deleted() RETURNS trigger AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM released) THEN
-        UPDATE artists SET credit_head_asked = NULL WHERE credit_head_asked IS NOT NULL;
+        PERFORM nextval('mbid_releases');
     END IF;
     RETURN NULL;
 END $$ LANGUAGE plpgsql;

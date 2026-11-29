@@ -107,18 +107,21 @@ def backfill_aliases(limit: Optional[int] = None) -> int:
     (`alias_read_rev`, transliterate.alt_forms_rev) — an artist with no
     alternate reading is read once. Han names are few, so a single pass — no cursor.
     """
-    from transliterate import ALT_FORMS_REV, alt_forms_rev, latin_alt_forms
+    from transliterate import ALT_FORMS_REV, alt_forms_rev, japanese_reader_missing, latin_alt_forms
 
     # Read before the Japanese reader is built (~50 MB): a node whose Han
-    # artists are all read loads it for nothing. One read under the degraded
-    # rule (0) comes back here on such a node, and stays unread until the
-    # reader is there.
+    # artists are all read loads it for nothing. A row read under the
+    # degraded rule (0) is read again once a process may have the reader —
+    # not by one that already failed to build it — and after every row never
+    # read.
     rows = db_query(
         "SELECT a.id::text AS id, a.name AS nm, a.alias_read_rev AS rev FROM artists a "
         "WHERE a.name ~ '[一-鿿㐀-䶿]' "
         "AND NOT EXISTS (SELECT 1 FROM artist_name_aliases al WHERE al.artist_id = a.id) "
-        "AND (a.alias_read_rev IS NULL OR a.alias_read_rev < %(full)s)"
-        + (f" LIMIT {int(limit)}" if limit else ""), {"full": ALT_FORMS_REV}
+        "AND (a.alias_read_rev IS NULL OR (a.alias_read_rev < %(full)s AND NOT %(missing)s)) "
+        "ORDER BY a.alias_read_rev NULLS FIRST"
+        + (f" LIMIT {int(limit)}" if limit else ""),
+        {"full": ALT_FORMS_REV, "missing": japanese_reader_missing()}
     )
     if not rows:
         logger.info("backfilled 0 aliases from 0 Han artists")

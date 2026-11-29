@@ -446,9 +446,9 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     version, the slices' last change —, the name as compared, its slots'
     recordings and, on a node without the dump, MusicBrainz's answers for
     them and whether they are still fresh) and is asked again only when that
-    changes, or when an MBID is let go of anywhere (the triggers on
-    artist_mbids: an anchor refused because another row held its MBID keeps
-    its digest) — a name its credits
+    changes, or when an MBID is let go of anywhere (the sequence
+    mbid_releases the triggers on artist_mbids move: an anchor refused because
+    another row held its MBID keeps its digest) — a name its credits
     leave ambiguous or unresolved decides the same on the same inputs, and was
     read through every recording it holds on every pass. A head that waits
     for MusicBrainz's answers keeps none: their arrival wakes it. Every
@@ -480,7 +480,8 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     cand_sql = f"""
         WITH engaged AS MATERIALIZED (
             SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked,
-                   md5(concat_ws('|', %(rule)s, %(mb)s, lower(btrim(a.name)),
+                   md5(concat_ws('|', %(rule)s, %(mb)s, (SELECT last_value || ':' || is_called FROM mbid_releases),
+                                 lower(btrim(a.name)),
                                  (SELECT string_agg(DISTINCT r.recording_mbid::text, ','
                                                     ORDER BY r.recording_mbid::text)
                                     FROM ({slots}) r){answers})) AS asked

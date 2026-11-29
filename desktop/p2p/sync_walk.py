@@ -462,11 +462,9 @@ class _Plan:
 
     async def full(self) -> tuple[list[str], list[str]]:
         if self._gaps is None:
-            # Held while HQPlayer plays on this machine, before the gap set's
-            # SQL (LISTEN-YIELD-1): it is the walk's heaviest read, and the
-            # sources were looked for meanwhile
-            await load_meter.listening.hold_async()
-            if load_meter.listening.closed:
+            # The walk's heaviest read, after the sources were looked for:
+            # held while HQPlayer plays here
+            if not await self._walk.hold_for_reads():
                 return [], []                    # let go by the process's stop
             self.at = await self._walk.db(gaps_at)
             self._progress("Finding artists needing sync...")
@@ -1089,6 +1087,10 @@ class SyncWalk:
         note = self._empty_peers.get(peer_addr)
         same = False
         if note is not None and note.until > time.time():
+            if not await self.hold_for_reads():
+                return {"error": "stopping"}
+            peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
+                                            self._run_deadline)
             asked_since = await self.db(gaps_at)
             same = await self._holds_the_same(peer_api, capabilities, note, cache_key)
         if same:
@@ -1181,12 +1183,26 @@ class SyncWalk:
         if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
             return False
         if payload.get("unchanged") is True:
-            return note.version is not None and payload["version"] == note.version
+            if note.version is None or payload["version"] != note.version:
+                return False
+            cached = self._holdings_cache.get(cache_key)
+            if cached is not None and cached.get("version") == note.version:
+                cached["fetched_at"] = time.time()      # SyncClient's ask uses it, unfetched
+            return True
         try:
             self._holdings_cache[cache_key] = holdings_filters(payload)
         except (ValueError, KeyError, TypeError):
             return False
         return False
+
+    async def hold_for_reads(self) -> bool:
+        """Before a read of this node's gaps: wait while HQPlayer plays on
+        this machine (LISTEN-YIELD-1), the run's deadline moved by the wait as
+        `_hold_for_music` moves it. False when the process let go of it."""
+        began = time.monotonic()
+        await load_meter.listening.hold_async()
+        self._run_deadline += time.monotonic() - began
+        return not load_meter.listening.closed
 
     def _hold_for_music(self, peer_api) -> None:
         """Executor thread, between two requests to `peer_api`: wait while

@@ -5,6 +5,7 @@ only for a peer that may hold something new, once a run; the note of a peer
 that had nothing new — BACKGROUND-COST-1)."""
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -264,10 +265,15 @@ class _Run:
                 self.peer_capabilities = set()
 
             def run_sync(self, core, bulk):
+                # SyncClient's way with the filter: the cached one while it is
+                # fresh, else a download
+                from desktop.sync_client import HOLDINGS_MAX_AGE_S, holdings_filters
                 addr = self.api.base_url.split("//")[1]
                 run.asked.setdefault(addr, []).append((list(core), list(bulk)))
                 self.peer_capabilities = set(self.api.last_health.get("capabilities") or [])
-                self.cache[self.api.peer_pubkey] = {"version": self.api.version}
+                cached = self.cache.get(self.api.peer_pubkey)
+                if not cached or time.time() - cached["fetched_at"] >= HOLDINGS_MAX_AGE_S:
+                    self.cache[self.api.peer_pubkey] = holdings_filters(self.api.sync_holdings(None))
                 return {"segments": imports.get(addr, 0)}
 
         async def lookup():
@@ -341,7 +347,8 @@ def test_a_peer_whose_filter_moved_is_asked_in_full_though_its_health_says_the_s
     assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
     assert r.asked == {ADDR: [(["t1"], ["b1"])]}
     assert walk._empty_peers[ADDR].version == "v2"
-    assert walk._holdings_cache[moved.peer_pubkey]["version"] == "v2"
+    # One download: the filter the note's check fetched is the full ask's.
+    assert moved.holdings_asked == ["v1"]
 
 
 def test_a_note_lapses_into_the_full_ask(monkeypatch):

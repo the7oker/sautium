@@ -96,6 +96,11 @@ def _clean(s: str) -> str:
     return _NONWORD.sub(" ", s.lower().replace("'", "").replace("’", "")).strip()
 
 
+def japanese_reader_missing() -> bool:
+    """This process tried to build the Japanese reader and could not."""
+    return _cutlet_unavailable
+
+
 def alt_forms_rev() -> int:
     """The alternate-readings rule this process reads under: ALT_FORMS_REV
     with the Japanese reader, 0 without it (every Han name then has none) —

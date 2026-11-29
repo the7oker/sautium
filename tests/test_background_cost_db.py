@@ -317,17 +317,18 @@ def test_an_mbid_let_go_of_asks_the_kept_heads_again(node):
     rec = mbid()
     with conn.cursor() as cur:
         _namesakes(cur, "Luna", rec)
-        head = _head(cur, "Luna", rec)
+        _head(cur, "Luna", rec)
         other = Library(cur, "Someone Else")
         cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user')",
                     (held := mbid(), other.id))
     canonize_engaged_credit_heads()
     with conn.cursor() as cur:
         cur.execute("UPDATE artist_mbids SET confidence = 'name_exact' WHERE mbid = %s", (held,))
-        assert _asked(cur, head) is not None          # no MBID moved
+    assert canonize_engaged_credit_heads()["candidates"] == 0     # no MBID moved
+    with conn.cursor() as cur:
         cur.execute("DELETE FROM artist_mbids WHERE mbid = %s", (held,))
-        assert _asked(cur, head) is None
     assert canonize_engaged_credit_heads()["candidates"] == 1
+    assert canonize_engaged_credit_heads()["candidates"] == 0
 
 
 def test_without_the_dump_an_answer_growing_stale_asks_its_head_again(slice_node, monkeypatch):
@@ -372,8 +373,8 @@ def test_a_track_written_by_a_transaction_open_across_the_read_is_in_the_next_as
     assert tracks.get(late) is True
 
 
-def test_the_changed_since_split_is_core_and_bulk_s(node):
-    from desktop.p2p import sync_queries
+def test_the_changed_since_split_is_core_and_bulk_s(node, scratch_dsn):
+    from desktop.p2p import sync_queries, sync_walk
     conn, _fake = node
     with conn.cursor() as cur:
         cur.execute("SELECT now() - interval '1 second'")
@@ -389,6 +390,8 @@ def test_the_changed_since_split_is_core_and_bulk_s(node):
         owned = cur.fetchone()[0]
     on = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, True)}
     assert on == {owned: True, phantom_of_owned: True, phantom: False}
+    core, bulk = sync_walk.core_and_bulk(scratch_dsn, sync_walk.incomplete_artist_uuids(scratch_dsn))
+    assert {t for t, c in on.items() if c} == set(core) and {t for t, c in on.items() if not c} == set(bulk)
     off = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, False)}
     assert off[owned] is True and off[phantom_of_owned] is False
 

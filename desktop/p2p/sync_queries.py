@@ -1065,7 +1065,8 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
 # only widens the next ask.
 GAPS_AT_SQL = """
     SELECT least(now(), (SELECT min(xact_start) FROM pg_stat_activity
-                          WHERE datname = current_database() AND xact_start IS NOT NULL)) AS at"""
+                          WHERE datname = current_database() AND xact_start IS NOT NULL
+                            AND backend_type = 'client backend')) AS at"""
 
 
 def gaps_at(conn):
@@ -1083,18 +1084,22 @@ def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
     BACKGROUND-COST-1 R2)."""
     return db_query(
         conn,
-        f"""WITH gap AS (
+        f"""WITH gap AS MATERIALIZED (
                 SELECT DISTINCT ta.track_id, ta.artist_id
                   FROM tracks t
                   JOIN track_artists ta ON ta.track_id = t.id
                  WHERE t.updated_at >= %(since)s
-                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}))
+                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED})),
+            engaged AS (                                -- once an artist, not once a track
+                SELECT d.artist_id FROM (SELECT DISTINCT artist_id FROM gap) d
+                 WHERE EXISTS (SELECT 1 FROM track_artists x
+                                WHERE x.artist_id = d.artist_id
+                                  AND {_ENGAGED_TRACK.format(t="x.track_id")}))
             SELECT g.track_id::text AS track,
-                   bool_or(EXISTS (SELECT 1 FROM track_artists x
-                                    WHERE x.artist_id = g.artist_id
-                                      AND {_ENGAGED_TRACK.format(t="x.track_id")})
+                   bool_or(e.artist_id IS NOT NULL
                            AND (%(phantoms)s OR {_ENGAGED_TRACK.format(t="g.track_id")})) AS core
               FROM gap g
+              LEFT JOIN engaged e ON e.artist_id = g.artist_id
              GROUP BY g.track_id""",
         {"since": since, "phantoms": phantoms},
     )
