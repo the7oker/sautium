@@ -366,6 +366,7 @@ def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch
     from streaming import enrichment
     import provenance
     monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
+    caplog.set_level("INFO", logger="model_cache")         # the give-back's word is info
     enricher = enrichment.PreviewEnricher()
     started, go = threading.Event(), threading.Event()
 
