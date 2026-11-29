@@ -153,7 +153,9 @@ class UPnPService:
     """Manages UPnP port mappings for P2P connectivity."""
 
     def __init__(self, ports: list[int] = None, gate: Optional[Callable[[], bool]] = None,
-                 leads_here: Optional[Callable[[str, int], Optional[bool]]] = None):
+                 leads_here: Optional[Callable[[str, int], Optional[bool]]] = None,
+                 identity: Optional[Callable[[], Optional[str]]] = None,
+                 declared: Optional[Callable[[], Optional[int]]] = None):
         """
         Args:
             ports: list of internal TCP ports to map (sync server, Docker, etc.)
@@ -163,10 +165,25 @@ class UPnPService:
             leads_here: (external ip, external port) -> the module's
                 leads_here() check, asked of each mapping as it is made and again
                 at recheck().
+            identity: the node's key, None while it has none — a Docker
+                node's: a node with no identity maps no port. Its check from
+                inside is pinned to no key and learns nothing, so it kept
+                whatever the router gave it — a port the router's own forward
+                gives a neighbour (a lab node with no account took the 8801 a
+                static forward gave the master, MASTER-PI E0). recheck(), at
+                the key's appearance, makes the mapping.
+            declared: the external port this node states elsewhere, None
+                for a node that states none — the master's, which its
+                mailbox signs for every node's hint: that port alone is
+                asked for, and a port that is not this node's is an error
+                said, never the next port taken.
         """
         self._ports = ports or []
         self._gate = gate
         self._leads_here = leads_here
+        self._identity = identity
+        self._declared = declared
+        self._declared_wrong: Optional[str] = None   # what was last said to be wrong with the declared port
         self._gate_misses = 0
         self._upnp = None
         self._mapped: list[Tuple[int, int]] = []  # (external, internal)
@@ -205,6 +222,9 @@ class UPnPService:
 
         if not self._ports:
             return None
+        if self._identity is not None and not self._identity():
+            logger.info("UPnP: this node has no identity yet — %s is mapped once its account is made", self._ports)
+            return None
         if self._gate is not None and not self._gate():
             logger.warning("UPnP: %s does not answer as the peer surface — not mapped", self._ports)
             return None
@@ -224,6 +244,8 @@ class UPnPService:
             self._external_ip = external_ip
 
             for internal_port in self._ports:
+                if self.get_external_port(internal_port):
+                    continue                    # held already: a recheck made it before this open
                 ext = self._map_port(u, internal_port)
                 if ext:
                     self._mapped.append((ext, internal_port))
@@ -239,10 +261,66 @@ class UPnPService:
             logger.info(f"UPnP failed: {e}")
             return None
 
+    def _declared_not_mine(self, wrong: str, message: str, *args) -> None:
+        """Said as an error when it is found and when what is wrong changes;
+        a renewal that finds the same thing says it at info — the mapping is
+        asked again every 45 minutes for as long as it lasts."""
+        logger.log(logging.INFO if wrong == self._declared_wrong else logging.ERROR, message, *args)
+        self._declared_wrong = wrong
+
+    def _map_declared(self, u, declared: int, internal_port: int) -> Optional[int]:
+        """The one port a node that states its port elsewhere asks for. Where
+        the router gives it and no other node answers there, it is this
+        node's. Where it does not — held for another device, refused, or
+        another node answering — no other port is taken: the node's stated
+        port would name nobody, or a neighbour. That is an error said,
+        unless the check from inside shows the port leads here all the same
+        (a forward of the router's own to this node)."""
+        if add_mapping(u, declared, internal_port):
+            if self._leads_here is None or self._leads_here(self._external_ip, declared) is not False:
+                logger.info(f"UPnP: {self._external_ip}:{declared} -> {u.lanaddr}:{internal_port}")
+                self._declared_wrong = None
+                return declared
+            try:
+                u.deleteportmapping(declared, "TCP")
+            except Exception as e:      # miniupnpc raises bare Exception for a router's error
+                logger.info(f"UPnP: the mapping of {declared} could not be removed: {e}")
+            self._declared_not_mine(
+                "answered", "UPnP: the router mapped %d, the port this node declares, but another node answers "
+                "there (a forward of the router's own) — mapping removed, no other port taken: this node is "
+                "not reachable at the port it declares", declared)
+            return None
+        held = held_elsewhere(u, declared, internal_port)
+        leads = self._leads_here(self._external_ip, declared) if self._leads_here is not None else None
+        if leads is True:
+            logger.info("UPnP: %d, the port this node declares, is not mapped by it and leads here all the "
+                        "same — a forward of the router's own", declared)
+            self._declared_wrong = None
+        elif held:
+            self._declared_not_mine(
+                f"held {held[0]}:{held[1]}", "UPnP: %d, the port this node declares, is held on the router "
+                "for %s:%d — no other port taken: this node is not reachable at the port it declares",
+                declared, held[0], held[1])
+        elif leads is False:
+            self._declared_not_mine(
+                "refused, answered", "UPnP: the router refused a mapping of %d, the port this node declares, "
+                "and another node answers there — no other port taken: this node is not reachable at the "
+                "port it declares", declared)
+        else:
+            self._declared_not_mine(
+                "refused", "UPnP: the router refused a mapping of %d, the port this node declares, and the "
+                "check from inside learnt nothing — no other port taken: this node is reachable at the port "
+                "it declares only where a forward of the router's own leads here", declared)
+        return None
+
     def _map_port(self, u, internal_port: int) -> Optional[int]:
         """Map a single port, trying the same external port first. A port
         the router maps and another node answers on is given back: the
-        announce would name a neighbour."""
+        announce would name a neighbour. A node that declares its port asks
+        for that one alone (_map_declared)."""
+        declared = self._declared() if self._declared is not None else None
+        if declared:
+            return self._map_declared(u, declared, internal_port)
         port = internal_port
         for _ in range(5):
             if add_mapping(u, port, internal_port):
@@ -299,13 +377,15 @@ class UPnPService:
             return bool(self._mapped)
 
     def recheck(self) -> bool:
-        """Ask the check from inside again of every mapping held — for the
-        moment the key it is pinned to appears or changes after the mapping
-        was made (an account created under a running node: its first check
-        had no key and learnt nothing). A mapping another node answers on is
-        given back and the next port taken, as at the first map. True where
-        a mapping changed."""
+        """For the moment the node's key appears or changes. A node that had
+        none mapped nothing (identity): its mapping is made now. A mapping
+        held is asked the check from inside again — it is pinned to the key
+        — and one another node answers on is given back and the next port
+        taken, as at the first map. True where a mapping changed."""
         with self._lock:
+            if self._identity is not None and not self._mapped:
+                self._open_ports()
+                return bool(self._mapped)
             if not (self._upnp and self._mapped and self._leads_here):
                 return False
             changed = False
@@ -340,16 +420,17 @@ class UPnPService:
         None when the mapping is gone."""
         interval = LEASE_DURATION * 0.75
         loop = asyncio.get_running_loop()
-        last = self.get_external_port(internal_port)
         while True:
             await asyncio.sleep(interval)
             try:
+                # Read at each renewal: what a recheck() changed since the
+                # last one its own caller has told
+                before = self.get_external_port(internal_port)
                 if not await loop.run_in_executor(None, self.renew_ports):
                     logger.info("UPnP: no active mapping after renewal attempt")
                 ext_port = self.get_external_port(internal_port)
-                if ext_port != last:
+                if ext_port != before:
                     on_external(ext_port)
-                last = ext_port
             except Exception as e:
                 logger.warning(f"UPnP renewal loop error: {e}")
 

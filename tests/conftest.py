@@ -124,6 +124,18 @@ def _models_switch_never_touched(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _restores_take_the_servers_settings(monkeypatch):
+    """A restore gives its index builds what the machine carries
+    (machine_tier.restore_build, node_backup._build_session): on a machine
+    of 12 GiB a 2 GB build, asked of the test's PostgreSQL first. A test
+    runs as on a machine too small for more, so its restores do not follow
+    the memory of whatever machine runs the suite; the tests of that session
+    give the machine its row themselves."""
+    from desktop import machine_tier
+    monkeypatch.setattr(machine_tier, "restore_build", lambda ram_gib: None)
+
+
+@pytest.fixture(autouse=True)
 def _role_decided(monkeypatch):
     """Every process's start decides whether it is the master
     (desktop/p2p/master_node.decide) before anything reads it; a test runs as

@@ -299,21 +299,44 @@ def home_address(address: str) -> bool:
 
 # PostgreSQL's memory lines in a Docker node's .env, the keys every compose
 # file reads with a default beside each. The console setup and the host
-# agent's update own them at every size: written where the board is smaller
-# than the defaults were sized for, removed where the defaults fit — a board
-# that grows must not keep a small board's lines.
+# agent's update own them at every size: written where the board differs
+# from what the defaults were sized for, removed where the defaults fit — a
+# board that grows must not keep a small board's lines.
+#
+# PG_SHM_SIZE is the database container's /dev/shm, where PostgreSQL keeps
+# dynamic shared memory: a parallel index build of pgvector's takes its whole
+# graph there at the build's start, maintenance_work_mem of it, and is
+# refused at once where it does not fit (a 2 GB build in a 1 GB /dev/shm,
+# MASTER-PI E0). A row's size holds its `restore` beside what queries take:
+# the settings a restore gives pg_restore's own session for the dump's index
+# builds (node_backup.restore_database; maintenance_work_mem, parallel
+# maintenance workers) — the restore's longest step, 26 min at the server's
+# 512 MB and 11 min at 2 GB with three workers on a 16 GB Pi 5 for 512 000
+# segments. The session's, never the server's: every autovacuum worker may
+# take the server's maintenance_work_mem, at any hour.
 PG_KEYS = ("PG_SHARED_BUFFERS", "PG_EFFECTIVE_CACHE_SIZE", "PG_MAINTENANCE_WORK_MEM",
-           "PG_MAX_WAL_SIZE", "PG_WORK_MEM")
-_PG_BY_RAM = (            # (at least this many GiB, a value per key of PG_KEYS; None: the file's default)
-    (12, (None, None, None, None, None)),
-    (6, ("512MB", "3GB", "256MB", "2GB", None)),
-    (3, ("256MB", "1GB", "128MB", "1GB", None)),
-    (0, ("128MB", "512MB", "64MB", "512MB", "4MB")),
+           "PG_MAX_WAL_SIZE", "PG_WORK_MEM", "PG_SHM_SIZE")
+_PG_BY_RAM = (            # (at least this many GiB, a value per key of PG_KEYS — None: the file's default —, restore)
+    (12, (None, None, None, None, None, "3gb"), ("2GB", 3)),
+    (6, ("512MB", "3GB", "256MB", "2GB", None, None), ("768MB", 2)),
+    (3, ("256MB", "1GB", "128MB", "1GB", None, None), ("384MB", 2)),
+    (0, ("128MB", "512MB", "64MB", "512MB", "4MB", None), None),
 )
+
+
+def _pg_row(ram_gib: float) -> tuple:
+    return next(row for row in _PG_BY_RAM if ram_gib >= row[0])
 
 
 def pg_settings(ram_gib: float) -> Dict[str, Optional[str]]:
     """Every key of PG_KEYS for a board of `ram_gib`: its value, or None
-    where the compose file's own default (a 16 GB board's) fits and the key
-    has no line in .env."""
-    return dict(zip(PG_KEYS, next(values for floor, values in _PG_BY_RAM if ram_gib >= floor)))
+    where the compose file's own default fits and the key has no line in
+    .env."""
+    return dict(zip(PG_KEYS, _pg_row(ram_gib)[1]))
+
+
+def restore_build(ram_gib: float) -> Optional[Tuple[str, int]]:
+    """(maintenance_work_mem, parallel maintenance workers) for the session
+    that builds a restored dump's indexes on a machine of `ram_gib`; None
+    where the server's own settings are the most the machine carries."""
+    return _pg_row(ram_gib)[2]

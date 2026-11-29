@@ -1206,6 +1206,85 @@ def _create_database(admin_conn, dbname: str, owner: str, locale: Optional[dict]
                                str(e).strip().splitlines()[0], attempts[i + 1][1])
 
 
+_BUILD_PROBE = "sautium_restore_build_probe"
+_BUILD_SETTINGS = ("maintenance_work_mem", "max_parallel_maintenance_workers")
+
+
+def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> Dict[str, str]:
+    """The index builds' settings as this server takes them for one session:
+    `memory` and `workers` where they are MORE than the server's own (cut to
+    the most it allows; never a session below what the server gives every
+    session), and only where a parallel build under them starts. pgvector
+    keeps an HNSW build's graph in dynamic shared memory, takes
+    maintenance_work_mem of it whole at the build's start, and the server
+    refuses the build where that does not fit — in a container, /dev/shm,
+    whose size is the compose file's (PG_SHM_SIZE). pg_restore reads the dump
+    once and stops at the first error, so the server is asked before it: in
+    a transaction that is rolled back — nothing of the question outlives it,
+    a server that dies of it included — the settings set, and an index built
+    under them on an empty table: the server's own answer, whatever it keeps
+    shared memory in. Whatever the server refuses of it means its own
+    settings, said once: {}."""
+    conn = target.connect(dbname)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT name, setting::bigint, max_val::bigint FROM pg_settings WHERE name = ANY(%s)",
+                        (list(_BUILD_SETTINGS),))
+            held = {name: (setting, most) for name, setting, most in cur.fetchall()}
+            session: Dict[str, str] = {}
+            try:
+                cur.execute("SELECT pg_size_bytes(%s) / 1024", (memory,))
+                kb = min(cur.fetchone()[0], held["maintenance_work_mem"][1])
+                if kb > held["maintenance_work_mem"][0]:
+                    session["maintenance_work_mem"] = f"{kb}kB"
+                workers = min(workers, held["max_parallel_maintenance_workers"][1])
+                if workers > held["max_parallel_maintenance_workers"][0]:
+                    session["max_parallel_maintenance_workers"] = str(workers)
+                if not session:
+                    return {}
+                for name, value in session.items():
+                    cur.execute(sql.SQL("SET LOCAL {} = %s").format(sql.Identifier(name)), (value,))
+                cur.execute("SELECT current_setting('max_parallel_maintenance_workers')::int, "
+                            "EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
+                parallel, graphs = cur.fetchone()
+                if parallel > 0 and graphs:
+                    cur.execute(sql.SQL("CREATE UNLOGGED TABLE {} (v vector(3)) WITH (parallel_workers = {})").format(
+                        sql.Identifier(_BUILD_PROBE), sql.Literal(parallel)))
+                    cur.execute(sql.SQL("CREATE INDEX ON {} USING hnsw (v vector_cosine_ops)").format(
+                        sql.Identifier(_BUILD_PROBE)))
+            except psycopg2.Error as e:
+                # Class 53, insufficient resources — the shared memory, or memory itself — is an OperationalError
+                room = ("; a Docker node's database has the room such a build needs from PG_SHM_SIZE in .env"
+                        if isinstance(e, psycopg2.OperationalError) else "")
+                logger.warning("the database server takes no index build at %s (%s) — the restore builds its "
+                               "indexes at the server's own settings%s",
+                               ", ".join(f"{name} {value}" for name, value in session.items())
+                               or f"maintenance_work_mem {memory}", str(e).strip().splitlines()[0], room)
+                return {}
+            return session
+    finally:
+        conn.close()            # the open transaction goes with it: rolled back
+
+
+def _build_session(target: PgTarget, dbname: str) -> Dict[str, str]:
+    """The settings pg_restore's own session builds the dump's indexes
+    under — more memory and more parallel workers than the server gives
+    every session, by the machine's memory (machine_tier.restore_build) and
+    as far as the server takes them (_server_takes); {} keeps the server's
+    own. The index builds are the restore's longest step."""
+    from desktop import machine_tier
+    kib = machine_tier.machine_memory_kib()
+    build = machine_tier.restore_build(kib / 1024 ** 2) if kib else None
+    if build is None:
+        return {}
+    memory, workers = build
+    session = _server_takes(target, dbname, memory, min(workers, machine_tier.machine_cores() - 1))
+    if session:
+        logger.info("the restore's index builds run at %s (this session's own; the server keeps its settings)",
+                    ", ".join(f"{name} {value}" for name, value in session.items()))
+    return session
+
+
 def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Optional[dict] = None,
                      replace: bool = False, progress: Optional[ProgressFn] = None,
                      file_size: Optional[int] = None,
@@ -1272,8 +1351,12 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         cmd = [target.tool("pg_restore"), "-h", target.host, "-p", str(target.port),
                "-U", target.user, "-d", staging, "--no-owner", "--no-privileges",
                "--no-comments", "--exit-on-error"]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr,
-                                env=target.tool_env(), **_spawn_kwargs(False))
+        env = target.tool_env()
+        session = _build_session(target, staging)
+        if session:
+            env["PGOPTIONS"] = " ".join([env.get("PGOPTIONS", ""),
+                                         *(f"-c {name}={value}" for name, value in session.items())]).strip()
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr, env=env, **_spawn_kwargs(False))
         dump_seen = False
         identity_seen: List[str] = []
         try:

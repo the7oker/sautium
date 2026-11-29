@@ -622,6 +622,20 @@ the node announces what is left. A second node behind one router therefore
 announces the port it got (8802 beside a neighbour's 8801): the DHT
 announce and the probe have always carried the external port.
 
+Two rules stand beside that walk (since 2026-11-29). A host-networked
+Docker node with no identity maps no port at all: its check from inside is
+pinned to no key and learns nothing, so it kept whatever the router gave it
+— a lab node with no account held the 8801 a static forward gave the
+master; the mapping is made at the account's event (`UPnPService.recheck`).
+(A launcher maps its own random port as before.) And the master asks for
+the port it declares alone (`main._peer_port`, the one its mailbox signs
+for every node's `/master-hint`) and never the next: where the router holds
+it for another device, refuses it, or another node answers there, there is
+no mapping and an `error` line — once, and again when what is wrong changes
+— since a master at 8802 would be unreachable at the 8801 it states. Where
+the check from inside shows the port leads here all the same (a forward of
+the router's own to the master) it is no error.
+
 An unreachable node **suppresses its own DHT announces**
 (`set_announces_enabled`): a dead address in the DHT pollutes everyone's
 lookups. Lookups and the LAN beacon keep working.
