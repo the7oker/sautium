@@ -301,26 +301,28 @@ class DumpJob:
             "update":          update,
         }
 
-    def nightly_check(self, until: float) -> None:
+    def nightly_check(self, until: float) -> bool:
         """Ask the mirror once and queue a newer dump (or the first one) to
         begin before ``until``, the window's end; the answer is the row's
-        "last checked". Called on the nightly check's thread."""
+        "last checked". True when it queued one. Called on the nightly
+        check's thread."""
         try:
             loader = self.loader
             latest = loader.latest_version()
             if not latest:
                 self._record_check("unreachable")
-                return
+                return False
             version = latest[0] if isinstance(latest, tuple) else latest
             st = loader.stats()
             if (loader.loaded_version() == version and st.get("loaded")
                     and not st.get("missing_tables")):
                 self._record_check("current")
-                return
+                return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after
             self._record_check("newer")
             self.start(False, until=until)
+            return True
         except DumpBusy:
             self._record_check("busy")
         except InsufficientDisk as e:
@@ -329,6 +331,7 @@ class DumpJob:
         except Exception as e:
             logger.warning("%s nightly check failed: %s", self.family, e)
             self._record_check("failed")
+        return False
 
     def _record_check(self, outcome: str) -> None:
         logger.info("%s nightly check: %s", self.family, outcome)
@@ -418,8 +421,9 @@ class NightlyCheck:
         self._thread: Optional[threading.Thread] = None
         # The window a check last ran in, and the families it asked
         self._checked: Tuple[Optional[float], FrozenSet[str]] = (None, frozenset())
-        # The end of the window a check last queued a job to begin before
-        self._deadline: Optional[float] = None
+        # The ends of the windows jobs were queued to begin before, until each
+        # passes: a window moved meanwhile changes none of them
+        self._deadlines: set = set()
         self.next_at: Optional[float] = None
 
     def window(self) -> Window:
@@ -451,13 +455,15 @@ class NightlyCheck:
                 logger.error("the dumps' nightly check failed — tried again in %.0f s "
                              "or at the next change", self.RETRY_S, exc_info=True)
                 target = time.time() + self.RETRY_S
-            if self._deadline is not None:
-                target = self._deadline if target is None else min(target, self._deadline)
+            if self._deadlines:
+                first = min(self._deadlines)
+                target = first if target is None else min(target, first)
             self._changed.wait(timeout=None if target is None else max(0.0, target - time.time()))
-            if self._deadline is not None and time.time() >= self._deadline:
-                # The window's end: a job queued in it that has not begun
-                # looks at its deadline (DumpJob.run's hold)
-                self._deadline = None
+            passed = {d for d in self._deadlines if time.time() >= d}
+            if passed:
+                # A window's end: a job queued in it that has not begun looks
+                # at its deadline (DumpJob.run's hold)
+                self._deadlines -= passed
                 from desktop.p2p import load_meter
                 load_meter.listening.interrupt()
 
@@ -470,12 +476,14 @@ class NightlyCheck:
         on = [j for j in self._jobs if j.auto_update()]
         inside = start <= now < end
         if inside and on:
-            asked = self._checked[1] if self._checked[0] == start else frozenset()
+            if self._checked[0] != start:
+                self._checked = (start, frozenset())
             for job in on:
-                if job.family not in asked:
-                    job.nightly_check(until=end)
-                    self._deadline = end
-            self._checked = (start, frozenset(j.family for j in on) | asked)
+                if job.family not in self._checked[1]:
+                    if job.nightly_check(until=end):
+                        self._deadlines.add(end)
+                    # Asked: a pass that fails at the next family asks this one no more
+                    self._checked = (start, self._checked[1] | {job.family})
         self.next_at = (window.around(end)[0] if inside else start) if on else None
         for job in self._jobs:
             job._notify()

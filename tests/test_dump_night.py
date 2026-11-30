@@ -117,6 +117,7 @@ class _Job:
 
     def nightly_check(self, until):
         self.checks.append(until)
+        return False
 
     def _notify(self):
         pass
@@ -131,8 +132,10 @@ def _settings(start, hours, zone="UTC"):
 def nightly():
     made = []
 
-    def make(jobs, read):
+    def make(jobs, read, retry_s=None):
         n = dump_job.NightlyCheck(jobs, read)
+        if retry_s is not None:
+            n.RETRY_S = retry_s
         made.append(n)
         n.start()
         return n
@@ -200,15 +203,10 @@ def test_a_pass_the_database_failed_is_tried_again_and_the_thread_lives(nightly,
         return values(key)
 
     mb = _Job("musicbrainz")
-    monkey = dump_job.NightlyCheck.RETRY_S
-    dump_job.NightlyCheck.RETRY_S = 0.05
-    try:
-        with caplog.at_level("ERROR", logger="dump_job"):
-            nightly((mb,), read)
-            assert _until(lambda: mb.checks)
-        assert any("nightly check failed" in r.message for r in caplog.records)
-    finally:
-        dump_job.NightlyCheck.RETRY_S = monkey
+    with caplog.at_level("ERROR", logger="dump_job"):
+        nightly((mb,), read, retry_s=0.05)
+        assert _until(lambda: mb.checks)
+    assert any("nightly check failed" in r.message for r in caplog.records)
 
 
 def test_the_deadline_it_handed_out_is_kept_when_the_window_moves(monkeypatch):
@@ -217,7 +215,7 @@ def test_the_deadline_it_handed_out_is_kept_when_the_window_moves(monkeypatch):
     loader = _Loader("_night_loader_moved", latest="v2", loaded="v1")
     job, store = _job(monkeypatch, loader)
     store["test.auto_update"] = True
-    end = time.time() + 0.5
+    end = time.time() + 2.0
     windows = [(end - 3600, end)]
 
     class _Moving(dump_job.Window):
@@ -319,7 +317,7 @@ def test_the_windows_end_lets_go_of_a_job_waiting_for_the_music_to_begin(monkeyp
     n = dump_job.NightlyCheck((), _settings(3, 4))
     monkeypatch.setattr(n, "window", lambda: _Short(3, 1, "UTC"))
     n._jobs = (job,)
-    monkeypatch.setattr(job, "nightly_check", lambda until: None)   # checked already
+    monkeypatch.setattr(job, "nightly_check", lambda until: True)    # the job it queued
     n.start()
     try:
         t.join(WAIT)
@@ -570,6 +568,12 @@ def test_the_first_switch_on_reads_the_window_in_the_browsers_zone(routes):
     # A zone the person chose with the window is never written over by a switch
     s._dump_prefs(s.mb_job, s.DumpPrefs(auto_update=True, zone="America/New_York"))
     assert routes.store["dumps.window_zone"] == "Europe/Kyiv"
+
+
+def test_a_switch_turned_off_saves_no_zone(routes):
+    s = routes.s
+    s._dump_prefs(s.mb_job, s.DumpPrefs(auto_update=False, zone="Europe/Kyiv"))
+    assert routes.store == {"musicbrainz.auto_update": False}
 
 
 # ── the classes ──────────────────────────────────────────────────────────────
