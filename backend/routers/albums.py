@@ -508,45 +508,57 @@ def get_album(
     album["away_part"] = reach if out and not whole else None
     _composer_lines(album)
 
-    # Full variant list, always returned (UI hides the selector when
-    # len == 1), best first — the rank the default pick uses per track.
-    # The variants offered for picking follow the output: when the HQPlayer
-    # that is the output holds this album, its copies are the choice (one,
-    # usually — the pill then has nothing to pick); otherwise the local rips,
-    # never a copy at an HQPlayer that is not playing. Each says whether it
-    # is away (a Rescan found none of its files) and whether a file of it
-    # opens here now — the album's own rule over that copy alone.
+    # The variants offered for picking, always returned (UI hides the
+    # selector when len == 1), best first — the rank the default pick uses
+    # per track. They follow the output: when the HQPlayer that is the output
+    # holds this album, its copies are the choice (one, usually — the pill
+    # then has nothing to pick); otherwise the local rips, never a copy at an
+    # HQPlayer that is not playing. Each says whether it is away (a Rescan
+    # found none of its files) and whether a file of it opens here now — the
+    # album's own rule over that copy alone. A copy that does not open is no
+    # choice beside one that does (B-213, the owner's 2026-11-30: a copy on a
+    # disk that is out offered beside the SSD's); with none that opens, every
+    # copy stays and streams as before. The pinned one stays whatever it is,
+    # so the pill can always take the page back.
     album["variants"] = db_query(f"""
         WITH here AS (
             SELECT 1 FROM album_variants
             WHERE album_id = %(id)s::uuid AND location = 'hqplayer'
               AND hqp_endpoint_id = %(hqp_id)s
-            LIMIT 1)
-        SELECT av.id AS variant_id,
-               av.location::text AS location,
-               av.hqp_endpoint_id,
-               av.sample_rate,
-               av.bit_depth,
-               av.is_lossless,
-               av.directory_path,
-               av.arrived_at,
-               av.absent_since IS NOT NULL AS away,
-               {album_away('av.album_id', 'av.id')} IS NULL AS here,
-               (SELECT mf.id FROM media_files mf
-                WHERE mf.album_variant_id = av.id
-                ORDER BY mf.disc_number, mf.track_number
-                LIMIT 1) AS first_media_file_id,
-               COALESCE((SELECT mf.file_format::text FROM media_files mf
-                         WHERE mf.album_variant_id = av.id LIMIT 1),
-                        (SELECT hf.file_format::text FROM hqp_library_files hf
-                         WHERE hf.album_variant_id = av.id LIMIT 1)) AS file_format
-        FROM album_variants av
-        WHERE av.album_id = %(id)s::uuid
-          AND CASE WHEN EXISTS (SELECT 1 FROM here)
-                   THEN av.location = 'hqplayer'
-                        AND av.hqp_endpoint_id = %(hqp_id)s
-                   ELSE av.location = 'local' END
-        ORDER BY (av.absent_since IS NOT NULL), {best_rip_order('av')}
+            LIMIT 1),
+        offered AS (
+            SELECT av.id AS variant_id,
+                   av.location::text AS location,
+                   av.hqp_endpoint_id,
+                   av.sample_rate,
+                   av.bit_depth,
+                   av.is_lossless,
+                   av.directory_path,
+                   av.arrived_at,
+                   av.absent_since IS NOT NULL AS away,
+                   {album_away('av.album_id', 'av.id')} IS NULL AS here,
+                   (SELECT mf.id FROM media_files mf
+                    WHERE mf.album_variant_id = av.id
+                    ORDER BY mf.disc_number, mf.track_number
+                    LIMIT 1) AS first_media_file_id,
+                   COALESCE((SELECT mf.file_format::text FROM media_files mf
+                             WHERE mf.album_variant_id = av.id LIMIT 1),
+                            (SELECT hf.file_format::text FROM hqp_library_files hf
+                             WHERE hf.album_variant_id = av.id LIMIT 1)) AS file_format,
+                   ROW_NUMBER() OVER (ORDER BY (av.absent_since IS NOT NULL),
+                                               {best_rip_order('av')}) AS rank
+            FROM album_variants av
+            WHERE av.album_id = %(id)s::uuid
+              AND CASE WHEN EXISTS (SELECT 1 FROM here)
+                       THEN av.location = 'hqplayer'
+                            AND av.hqp_endpoint_id = %(hqp_id)s
+                       ELSE av.location = 'local' END)
+        SELECT variant_id, location, hqp_endpoint_id, sample_rate, bit_depth,
+               is_lossless, directory_path, arrived_at, away, here,
+               first_media_file_id, file_format
+        FROM (SELECT o.*, BOOL_OR(o.here) OVER () AS one_opens FROM offered o) v
+        WHERE here OR NOT one_opens OR variant_id = %(vid)s::int
+        ORDER BY rank
     """, params)
     # A copy held at an HQPlayer says whose: two rips on the same box read
     # alike otherwise, and one of them was taken for a stream (2026-09-28).
