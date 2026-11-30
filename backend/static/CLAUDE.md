@@ -276,6 +276,18 @@ architecture is **done**, and the legacy single-file prototype
   `window.togglePlayPause`, `window.fetchPlaylist`, `window.currentPlaylist`,
   `window.meterWanted` (the peak meter on the HQPlayer screen).
 
+**A screen opens no stream of its own.** A browser keeps six connections
+to a host over HTTP/1.1 — the Web UI's origin is plain HTTP (CLAUDE.md
+rule 8), so there is no HTTP/2 to share one — and every tab of the node's
+origin draws on the same six. A request made while they are all held by
+streams waits in the browser, signed as it was made, until one ends; the
+node then refuses it as stale (B-218: two tabs on the AI screen held eight,
+and the master's log read 542 s). A tab holds `/api/events` and the Library
+stream; a screen's word rides the Library stream by name
+(`libraryWake.onEvent`, the server's `_tell_library_streams(<name>)`); the
+browser output's channel and the Last.fm sign-in's are the only others, and
+`tests/test_ai_screen_js.py` lists them.
+
 Keep transport primitives in `player.js` and screen logic in
 `app-shell.js` — don't reintroduce a third catch-all module. The view
 layer proper is `index.html` + `style.css` (+ `tokens.css`). Older

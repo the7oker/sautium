@@ -469,3 +469,46 @@ def test_the_session_names_a_connection_and_a_scope_as_the_node_names_them():
             settings_router.StreamModels(stream="0" * 16, scope=scope, seq=1)
     with pytest.raises(ValueError):
         settings_router.StreamModels(stream="g" * 16, scope="bio", seq=1)
+
+
+# -- the AI screen's words ride it by name (WEB-FIXES-1, B-218) -------------------
+
+def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
+    """A CLI agent's sign-in moving and an AI canonization run are said on
+    this stream, payload-free, to every page; the screen reads its state
+    again. A run's events heard in one burst are one word."""
+    import types
+    run = types.ModuleType("canon.ai_canon")
+    run.ai_canonize_stream = lambda **kw: iter([
+        {"event": "start", "total": 2, "model": "m"},
+        {"event": "batch", "processed": 2, "canonized": 1, "skipped": 1, "guard_rejected": 0,
+         "errors": 0, "items": []},
+        {"event": "done"}])
+    monkeypatch.setitem(sys.modules, "canon.ai_canon", run)
+    monkeypatch.setattr(settings_router, "_aicanon", dict(settings_router._aicanon))
+
+    async def scenario():
+        pages = [await Page().open(), await Page().open()]
+        for page in pages:
+            await page.named("guidance")
+        settings_router._signin_changed("claude", {"running": True})
+        for page in pages:
+            assert await page.named("claude") == {}
+        settings_router._signin_changed("codex", {"running": True})
+        for page in pages:
+            assert await page.named("codex") == {}
+        await asyncio.to_thread(settings_router._aicanon_worker, None)
+        for page in pages:
+            assert await page.named("canonization") == {}
+            await page.nothing_more()
+            await page.close()
+    asyncio.run(scenario())
+
+
+def test_no_screen_of_the_ai_holds_a_stream_of_its_own():
+    """Each was a connection a page held beside its two (the master's log of
+    2026-11-30: two tabs on the screen, eight connections, every other
+    request held by the browser for nine minutes and refused as stale)."""
+    paths = {route.path for route in settings_router.router.routes}
+    assert "/api/settings/library/stream" in paths
+    assert {p for p in paths if p.endswith("/stream")} == {"/api/settings/library/stream"}
