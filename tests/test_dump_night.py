@@ -91,7 +91,7 @@ def test_a_start_the_clocks_repeat_is_its_first_time_and_the_length_is_elapsed()
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="the machine's zone is set by TZ on Unix")
 def test_no_zone_is_the_machines_own_local_time(monkeypatch):
-    monkeypatch.setenv("TZ", "Asia/Tokyo")               # UTC+9, no DST
+    monkeypatch.setenv("TZ", "JST-9")   # UTC+9, no DST; a POSIX rule needs no zone files (an image may have none)
     time.tzset()
     try:
         w = dump_job.Window(3, 4, None)

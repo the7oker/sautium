@@ -577,7 +577,7 @@ def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monke
     api_cooldown.arm(musicbrainz.COOLDOWN_SOURCE, "test")
     monkeypatch.setattr(mb_dump_load, "latest_version", lambda: "20261104-002222")
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
-    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
     monkeypatch.setattr(mb_dump_load, "stream_load", lambda archive, version, cb, **kw: None)
     monkeypatch.setattr(mb_dump_load, "load_genre_list", lambda cb: 0)
     monkeypatch.setattr(genres, "refresh_album_mb_genres", lambda cb: None)
