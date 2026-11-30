@@ -45,8 +45,10 @@ def _codex_installed() -> bool:
 
 
 def carried() -> list[str]:
-    """The providers this install can run, in the AI screen's order: what
-    its picker offers and the only picks PUT /ai/provider takes. A CLI agent
+    """The providers this install can run, in the AI screen's order: the
+    picker offers those of them it names (an OpenAI-compatible endpoint is
+    the environment's pick, never the picker's), and PUT /ai/provider takes
+    no other. A CLI agent
     is carried where its CLI is here, or where the launcher can install it;
     a container without it carries none — the CPU image (the Pi's, the
     Mac's) is built with Claude Code alone, and its state machine says
