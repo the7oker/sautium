@@ -177,7 +177,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 
 ## 7. Assistant and MCP tools
 
-- [UI] Two selectable agents, Claude Code and OpenAI Codex, each driving the same MCP servers; API providers (Anthropic, OpenAI, an OpenAI-compatible endpoint) as the alternative — `claude_code_runner.py`; `codex_runner.py`; `providers/__init__.py: _init_providers`
+- [UI] Two selectable agents, Claude Code and OpenAI Codex, each driving the same MCP servers; API providers (Anthropic, OpenAI, an OpenAI-compatible endpoint) as the alternative; the AI screen offers a CLI agent only where the install carries its CLI or the launcher can install it — the CPU image (the Pi's, the Mac's) carries Claude Code alone — and a pick restored from another node's settings says why it is not there (since 2026-11-30) — `claude_code_runner.py`; `codex_runner.py`; `providers/__init__.py: _init_providers`, `carried`
 - **48 MCP tools** — `mcp/assistant_server.py`: 42 functions (`grep -c '^@mcp.tool'` → 42) and the six rows of `hqp_assistant.TOOLS`, registered from that table:
 
 | Area | Tools |

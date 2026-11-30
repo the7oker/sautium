@@ -1,6 +1,7 @@
 """The AI assistant screen under Node (WEB-FIXES-1): backend/static/auth.js and
-app-shell.js's own `libraryWake` and `_hearAiWords`, run as written against a
-node that says what the backend says.
+app-shell.js's own `libraryWake`, `_hearAiWords`, `renderAI`, `_renderAi` and
+`_renderCodexBlock`, run as written against a node that says what the backend
+says.
 
 - B-218: the screen's words — a CLI agent's install, sign-in or verdict, the
   AI canonization's batches — ride the Library stream by name. They were
@@ -10,6 +11,9 @@ node that says what the backend says.
   signed as it was made, until a stream ended (the master's log of
   2026-11-30: 542 s). The page's persistent streams are the four below and no
   more.
+- B-220: the provider picker offers what this install carries (the node's
+  `providers`), a pick the node refused is said, and a pick the install does
+  not carry — restored from another node's settings — says why.
 
 Skipped where Node is not.
 """
@@ -35,8 +39,8 @@ def _object(name: str) -> str:
     return SHELL[start:SHELL.index("\n  };\n", start) + len("\n  };")]
 
 
-def _function(head: str) -> str:
-    start = SHELL.index(f"\n  function {head} {{\n") + 1
+def _function(head: str, prefix: str = "") -> str:
+    start = SHELL.index(f"\n  {prefix}function {head} {{\n") + 1
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
@@ -166,3 +170,117 @@ def test_the_screens_words_ride_the_library_stream_and_leave_with_the_screen():
     assert out["left"] == 4
     assert out["streams"] == ["GET /api/settings/library/stream"] * 3
 
+
+_SCREEN_DRIVER = r"""
+'use strict';
+const toasts = [], picked = [], put = [];
+let answer = { status: 200, headers: {}, body: '{}' };
+const fetch = async (path, init = {}) => {
+  if ((init.method || 'GET') === 'PUT') {
+    put.push([path, JSON.parse(init.body)]);
+    return new Response(answer.body, { status: answer.status, headers: answer.headers });
+  }
+  if (path === '/api/settings/ai') return new Response(JSON.stringify(state), { status: 200 });
+  return new Response('null', { status: 200 });
+};
+let state;
+const notices = { get: () => null, toast: (t) => toasts.push(t) };
+const escapeProfileHtml = s => String(s ?? '');
+const SETTINGS_ICONS = { chev: '' };
+const nodeHardware = async () => ({});
+const dumpsOffered = () => false;
+const _settingsHeader = () => '', _renderAiCanon = () => '', _wireBack = () => {};
+const _fetchClaudeState = async () => ({ state: 'ready', signin: null });
+const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null });
+const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';
+const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () => '';
+const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
+const refreshAiAvailability = () => {}, render = () => {}, _hearAiWords = () => {};
+const guide = { paint() {} };
+const openSettingsPicker = async ({ options }) => { picked.push(options.map(o => o.id)); return choose; };
+let choose = null;
+// a root whose buttons are the data-actions its markup names
+function screen() {
+  const handlers = {};
+  return {
+    handlers,
+    set innerHTML(html) { this.html = html; },
+    get innerHTML() { return this.html; },
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      const action = (sel.match(/data-action="([^"]+)"/) || [])[1];
+      if (!action || !this.html.includes(`data-action="${action}"`)) return [];
+      return [{ addEventListener: (_, fn) => { handlers[action] = fn; } }];
+    },
+  };
+}
+%(code)s
+(async () => {
+  const out = {};
+  const carried = ['claude_code', 'anthropic', 'openai'];
+  // the Pi's image: Claude Code is the pick and Codex is not offered
+  state = { provider: 'claude_code', providers: carried, model: 'sonnet', auth_state: 'oauth_signed_in',
+            canonization: {} };
+  let root = screen();
+  await renderAI(root, { look: false });
+  choose = 'anthropic';
+  answer = { status: 409, headers: {}, body: JSON.stringify({ detail: 'This install does not carry that assistant.' }) };
+  await root.handlers['pick-provider']({});
+  out.offered = picked[0];
+  out.put = put[0];
+  out.refused = toasts.map(t => [t.kind, t.title, t.text]);
+  // the node refused the pick as too old: said in the screen's words
+  toasts.length = 0;
+  answer = { status: 401, headers: { 'X-Sautium-Auth-Error': 'stale-ts' }, body: '{"detail":"stale timestamp"}' };
+  await root.handlers['pick-provider']({});
+  out.stale = toasts.map(t => [t.kind, t.title]);
+  toasts.length = 0;
+  answer = { status: 200, headers: {}, body: '{}' };
+  await root.handlers['pick-provider']({});
+  out.taken = toasts.length;
+  // a pick restored from a node whose image carried Codex
+  state = { provider: 'codex', providers: carried, model: null, auth_state: 'not_authenticated', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.restored = root.html;
+  state = { provider: 'claude_code', providers: carried, model: 'sonnet', auth_state: 'oauth_signed_in', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.carried = root.html;
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _screen() -> dict:
+    code = "\n".join([
+        "const " + SHELL[SHELL.index("PROVIDER_OPTIONS = ["):SHELL.index("];", SHELL.index("PROVIDER_OPTIONS = ["))] + "];",
+        "const " + SHELL[SHELL.index("MODEL_OPTIONS = {"):SHELL.index("\n  };", SHELL.index("MODEL_OPTIONS = {"))] + "\n};",
+        _function("_errorMessage(resp)", "async "),
+        _function("_renderAi(ai, claudeState, codexState)"),
+        _function("_renderCodexBlock(cx)"),
+        _function("renderAI(root, { look = true } = {})", "async "),
+    ])
+    proc = subprocess.run([NODE, "-e", _SCREEN_DRIVER % {"code": code}], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    return json.loads(proc.stdout)
+
+
+def test_the_provider_picker_offers_what_this_install_carries():
+    assert _screen()["offered"] == ["claude_code", "anthropic", "openai"]
+
+
+def test_a_pick_the_node_refused_is_said_and_one_it_took_is_not():
+    out = _screen()
+    assert out["put"] == ["/api/settings/ai/provider", {"provider": "anthropic"}]
+    assert out["refused"] == [["error", "Provider not changed", "This install does not carry that assistant."]]
+    assert out["stale"] == [["info", "Provider not changed"]]
+    assert out["taken"] == 0
+
+
+def test_a_pick_this_install_does_not_carry_stays_and_says_why():
+    out = _screen()
+    assert "OpenAI Codex (subscription)" in out["restored"]
+    assert "Not in this install" in out["restored"]
+    assert "set up without Codex" in out["restored"]
+    assert "Not in this install" not in out["carried"]

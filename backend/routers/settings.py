@@ -1108,7 +1108,11 @@ def _ai_state() -> Dict[str, Any]:
 
     Usage (balance, monthly spent, limit, days_left) is null when the
     provider doesn't expose a billing API for the current credential
-    type — UI hides the row in that case."""
+    type — UI hides the row in that case.
+
+    `providers` is what this install carries (providers.carried): the
+    picker offers those alone, and a pick outside them — one restored from
+    another node's settings — is shown with why it is not there."""
     provider = _read("ai.provider")
     model    = _read("ai.model")
     api_key  = _read("ai.api_key")
@@ -1181,8 +1185,10 @@ def _ai_state() -> Dict[str, Any]:
     with _aicanon_lock:
         canon_job = dict(_aicanon)
 
+    from providers import carried
     return {
         "provider":       provider,
+        "providers":      carried(),
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
@@ -2287,7 +2293,10 @@ def _select_provider(new_provider: str) -> None:
 
 @router.put("/ai/provider")
 def put_ai_provider(req: AiProviderUpdate) -> Dict[str, Any]:
+    from providers import carried
     new_provider = _canon_provider(req.provider)
+    if new_provider not in carried():
+        raise HTTPException(status_code=409, detail="This install does not carry that assistant.")
     _select_provider(new_provider)
     return {"provider": new_provider}
 

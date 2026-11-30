@@ -44,6 +44,20 @@ def _codex_installed() -> bool:
         return False
 
 
+def carried() -> list[str]:
+    """The providers this install can run, in the AI screen's order: what
+    its picker offers and the only picks PUT /ai/provider takes. A CLI agent
+    is carried where its CLI is here, or where the launcher can install it;
+    a container without it carries none — the CPU image (the Pi's, the
+    Mac's) is built with Claude Code alone, and its state machine says
+    'host_unsupported'. An API provider needs nothing but its key."""
+    from claude_code import is_launcher_mode
+    launcher = is_launcher_mode()
+    return ([pid for pid, here in (("claude_code", _claude_code_installed()),
+                                   ("codex", _codex_installed())) if launcher or here]
+            + ["anthropic", "openai"])
+
+
 def _maybe_reset_for_cli_agents() -> None:
     """If either CLI agent's registration would change since the cache was
     built, drop the cache so the next access re-detects. Cheap enough

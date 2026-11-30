@@ -16673,6 +16673,9 @@
     const modelLabel = ((MODEL_OPTIONS[provider] || []).find(m => m.id === model) || {}).label || model || '—';
     const auth = ai.auth_state || 'not_authenticated';
     const usage = ai.usage;
+    // A pick this install does not carry (restored from another node's
+    // settings): its row stays, and the agent's block says why
+    const outside = hasProvider && !(ai.providers || []).includes(provider);
 
     // An OAuth sign-in is a CLI agent's, and those render their own block
     // (cliBlock below): this row is the API providers' key or its absence.
@@ -16740,6 +16743,8 @@
           <span class="form-label">Model</span>
           ${!hasProvider
             ? '<span class="form-value muted">Select provider first</span>'
+            : outside
+            ? '<span class="form-value muted">Not in this install</span>'
             : cliBlocksAuth
               ? '<span class="form-value muted">Sign in to choose</span>'
               : (isCli && cliReady)
@@ -17096,7 +17101,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Codex is not installed in this container. Rebuild the Sautium image (it bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
+            This install was set up without Codex: its image does not carry it. Choose another provider above, or use the <b>Sautium Desktop Launcher</b>.
           </div>
         </div>`;
     }
@@ -20497,10 +20502,29 @@
     _wireBack(root);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
+    // A pick the node refused is said: the screen would otherwise show the
+    // one before it as though the tap had not been made
+    const putPick = async (what, path, body) => {
+      let r;
+      try {
+        r = await fetch(path, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      } catch (err) {
+        notices.toast({ kind: 'error', key: 'ai.pick', title: `${what} not changed`, text: escapeProfileHtml(String(err.message || err)) });
+        return;
+      }
+      if (r.status === 401 && r.headers.get('X-Sautium-Auth-Error') === 'stale-ts') {
+        notices.toast({ kind: 'info', key: 'ai.pick', title: `${what} not changed`,
+                        text: 'This browser held the choice and sent it only now, so the node refused it as '
+                          + 'too old. Pick it again if you still want it.' });
+      } else if (!r.ok) {
+        notices.toast({ kind: 'error', key: 'ai.pick', title: `${what} not changed`, text: escapeProfileHtml(await _errorMessage(r)) });
+      }
+    };
     onAction('[data-action="pick-provider"]', async () => {
-      const id = await openSettingsPicker({ title: 'Provider', options: PROVIDER_OPTIONS, currentId: ai.provider });
+      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id));
+      const id = await openSettingsPicker({ title: 'Provider', options, currentId: ai.provider });
       if (id && id !== ai.provider) {
-        await fetch('/api/settings/ai/provider', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id }) });
+        await putPick('Provider', '/api/settings/ai/provider', { provider: id });
         refreshAiAvailability();
         render();
       }
@@ -20509,7 +20533,7 @@
       const options = MODEL_OPTIONS[ai.provider] || [];
       const id = await openSettingsPicker({ title: 'Model', options, currentId: ai.model });
       if (id && id !== ai.model) {
-        await fetch('/api/settings/ai/model', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: id }) });
+        await putPick('Model', '/api/settings/ai/model', { model: id });
         render();
       }
     });
