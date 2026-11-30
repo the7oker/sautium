@@ -230,8 +230,15 @@ class _PoolSwappedUnderItsLock(type(sys)):
 
     @_pool.setter
     def _pool(self, pool):
-        with self.__dict__["_pool_lock"]:
+        lock = self.__dict__["_pool_lock"]
+        # Bounded: a pool being made against a host that never answers must
+        # not hold a test's end for good — past it the swap goes as it did
+        held = lock.acquire(timeout=30)
+        try:
             self.__dict__["_pool"] = pool
+        finally:
+            if held:
+                lock.release()
 
 
 @pytest.fixture(autouse=True)

@@ -88,13 +88,19 @@ def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(monkeypat
         def __init__(self, lock):
             self.lock = lock
 
-        def __enter__(self):
+        def acquire(self, timeout=-1):
             if threading.current_thread() is swap:
                 at_the_lock.set()
-            self.lock.acquire()
+            return self.lock.acquire(timeout=timeout)
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            self.acquire()
 
         def __exit__(self, *exc):
-            self.lock.release()
+            self.release()
 
     mine = object()
     swap = threading.Thread(target=monkeypatch.setattr, args=(db_pool, "_pool", mine), daemon=True)
