@@ -4538,8 +4538,9 @@ device on the network; none of them may hold for it more than a bound.
   shared libraries', the modules' that stay shared objects, the heap's and
   the stack's stay random. That is what deadsnakes' interpreter is (read
   off its binary: `EXEC`, partial RELRO), so what every node ran until
-  2026-11-26; this one's relocations are read-only once it has started
-  (`-z relro -z now`), which that one's were not. And the build got
+  2026-11-26; this one's relocations are all read-only once it has
+  started (`-z relro -z now`), where that one's were so only in part (its
+  PLT's table stayed writable). And the build got
   lighter, not heavier: CPython's `--with-lto` asks for one whole-program
   unit, which took 1.75 GB at the link; partitioned, the whole build takes
   about 1 GB (a static whole-unit build had left a 4 GB board 257 MB).

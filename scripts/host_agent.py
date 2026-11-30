@@ -721,6 +721,16 @@ def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
                                 f"({(free + kept) >> 20} MB free): nothing moved")
 
 
+def _there(ask, name: str) -> Optional[bool]:
+    """Whether Docker holds the image `name`: True, False — only on its own
+    word "No such image" —, or None where it did not say (no answer in
+    time, a daemon that is restarting: its exit code is the same 1)."""
+    code, _, err = ask(["image", "inspect", "--format", "{{.Id}}", name], 60)
+    if code == 0:
+        return True
+    return False if "no such image" in err.lower() else None
+
+
 def _drop_unused(state: dict, root: Path, only: Optional[str] = None) -> List[str]:
     """The images the state remembers pulling that no kept release runs on
     (`only`: that one), removed; the ones that are gone. An update cut
@@ -729,17 +739,21 @@ def _drop_unused(state: dict, root: Path, only: Optional[str] = None) -> List[st
     installed = state.get("installed") or {}
     ask, gone = docker(root), []
     # What a kept release runs on — and what the node runs on now, whoever
-    # named it (the setup pulls and names an image and keeps no such record)
+    # named it (the setup pulls and names an image and keeps no such record).
+    # Where Docker does not say what that image names, nothing is removed:
+    # a list read short would let its digest be taken for an unused one
     code, running, _ = ask(["image", "inspect", "--format", "{{json .RepoDigests}}", image_of(root)], 60)
+    if code != 0 and _there(ask, image_of(root)) is not False:
+        return []
     kept = {installed.get("reference"), installed.get("previous_reference"),
             *(json.loads(running) if code == 0 and running.strip().startswith("[") else [])}
     for reference in list(state.get("pulled") or []):
         if reference in kept or (only is not None and reference != only):
             continue
         ask(["image", "rm", reference], 300)
-        # Gone when Docker says there is no such image — not when it did
-        # not answer in time
-        if ask(["image", "inspect", "--format", "{{.Id}}", reference], 60)[0] == 1:
+        # Gone only on Docker's own word: an image it did not answer about
+        # stays remembered, so a later update or a removal still names it
+        if _there(ask, reference) is False:
             gone.append(reference)
     if gone:
         state["pulled"] = [reference for reference in state["pulled"] if reference not in gone]
@@ -1061,7 +1075,8 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         name, commit = found["offered"]["name"], found["offered"]["commit"]
         tried = state.get("update_failed") or {}
         if tried.get("commit") == commit and now - tried["at"] < UPDATE_NOOP_FLOOR:
-            return "floor", f"Sautium {name[1:]} did not start here less than a day ago", name, None
+            return "floor", (f"Sautium {name[1:]} was tried here less than a day ago and did not get in place "
+                             "(its build, its room or its start): a release is tried once a day"), name, None
         if git("status", "--porcelain", "--untracked-files=no", root=root):
             state["update_held_at"] = now
             return "refused", "the checkout has local changes: an update never moves a tree someone edits", name, None
@@ -1147,13 +1162,13 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 raise NoRoom("refused", f"{e.detail} — with the release's image here there was no room left "
                                         "for the copy, so the image was removed again", name) from e
             if not reference:
-                # Built by this run: its name goes, so the next request is
-                # not refused by an image nothing records (its layers stay
-                # in Docker's build cache, which is the person's to prune)
+                # Built by this run: its name goes, so no image stays that
+                # nothing records (its layers stay in Docker's build cache,
+                # which is the person's to prune)
                 docker(root)(["image", "rm", tag], 300)
-                raise NoRoom("refused", f"{e.detail} — the image built for {name} was removed again; what its "
-                                        "build left in Docker's cache is freed by `docker builder prune`",
-                             name) from e
+                left = "stays under its name" if _there(docker(root), tag) is not False else "was removed again"
+                raise NoRoom("refused", f"{e.detail} — the image built for {name} {left}; what its build left "
+                                        "in Docker's cache is freed by `docker builder prune`", name) from e
             raise
         _clear_copies(root, env)
         if reference:

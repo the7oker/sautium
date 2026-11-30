@@ -513,7 +513,7 @@ def test_both_images_build_the_same_interpreter_from_pythons_own_source():
     # Debian builds into the interpreter
     assert "--enable-shared" not in code and "rpath" not in code
     assert "CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs" in code
-    # its relocations read-only once it has started: nothing writable stays at an address every process shares
+    # its relocations all read-only once it has started: no table a call goes through stays writable
     assert 'LDFLAGS="-specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now"' in code
     # the flag must be there to take out — the build stops if configure ever spells it another way — and
     # gone from the Makefile the build runs

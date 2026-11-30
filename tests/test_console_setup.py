@@ -2362,6 +2362,10 @@ def test_a_missing_buildx_plugin_is_said_by_the_setup_and_by_status_and_refuses_
     monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
     assert setup.main(["status"]) == 0
     assert "buildx plugin is not installed" in capsys.readouterr().out
+    # a machine with no Docker is told that, not that a plugin of it is missing
+    monkeypatch.setattr(setup, "docker_state", lambda: ("absent", "Docker is not installed."))
+    assert setup.main(["status"]) == 0
+    assert "buildx plugin" not in capsys.readouterr().out
 
 
 def test_a_build_an_earlier_run_started_is_attached_to_not_raced_by_a_pull(checkout, monkeypatch):

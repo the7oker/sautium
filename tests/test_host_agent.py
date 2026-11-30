@@ -1236,15 +1236,92 @@ def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, 
 
 
 def test_an_image_built_here_that_took_the_copys_room_loses_its_name(checkout, monkeypatch):
+    tag = "sautium-backend:v0.3.0-cccccccccccc"
+
+    def docker_with(up, rm_code):
+        """The harness, with the built image there until its `rm` succeeds."""
+        removed, answer = [], up.run
+
+        def run(args, **kw):
+            if args[:3] == ["docker", "image", "rm"]:
+                removed.append((args[3], rm_code))
+                return subprocess.CompletedProcess(args, rm_code, b"", b"")
+            if args[:3] == ["docker", "image", "inspect"] and args[-1] == tag:
+                gone = (tag, 0) in removed
+                return subprocess.CompletedProcess(args, 1 if gone else 0, b"" if gone else b"sha256:abc\n",
+                                                   b"Error response from daemon: No such image: x\n" if gone else b"")
+            return answer(args, **kw)
+        monkeypatch.setattr(ha, "_run", run)
+        return removed
+
     up = _Update(checkout, monkeypatch, free=(20 << 30, 2 << 30))
-    removed = []
-    answer = up.run
-    monkeypatch.setattr(ha, "_run", lambda args, **kw: (removed.append(args[3]) if args[:3] == [
-        "docker", "image", "rm"] else None) or answer(args, **kw))
+    removed = docker_with(up, 0)
     with pytest.raises(ha.Refusal) as refused:
         ha.verb_update({}, 1000.0, checkout)
     assert "the image built for v0.3.0 was removed again" in refused.value.detail
-    assert removed == ["sautium-backend:v0.3.0-cccccccccccc"] and "stop" not in up.calls
+    assert removed == [(tag, 0)] and "stop" not in up.calls
+    # a removal that did not happen is not said to have
+    up = _Update(checkout, monkeypatch, free=(20 << 30, 2 << 30))
+    docker_with(up, 1)
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update({}, 1000.0, checkout)
+    assert "the image built for v0.3.0 stays under its name" in refused.value.detail
+
+
+@pytest.mark.parametrize("answer, remembered", [
+    ((1, b"Error response from daemon: No such image: x\n"), False),
+    ((1, b"failed to connect to the docker API at unix:///var/run/docker.sock\n"), True),
+    ((1, b"permission denied while trying to connect to the docker API\n"), True),
+    ("no answer in time", True),
+], ids=["no such image", "the daemon is restarting", "denied", "no answer in time"])
+def test_an_image_is_forgotten_only_on_dockers_own_word_that_it_is_gone(checkout, monkeypatch, answer, remembered):
+    """Docker's exit code is the same 1 for "no such image" and for a daemon
+    it cannot reach: an image taken for gone while it is still on the disk
+    would never be named again — by a later update or by a removal."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    harness = up.run
+
+    def run(args, **kw):
+        if args[:3] == ["docker", "image", "rm"]:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        if args[:3] == ["docker", "image", "inspect"] and args[-1] == left:
+            if answer == "no answer in time":
+                raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+            return subprocess.CompletedProcess(args, answer[0], b"", answer[1])
+        return harness(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert (left in state["pulled"]) is remembered
+
+
+@pytest.mark.parametrize("answer, removes", [
+    ((1, b"failed to connect to the docker API at unix:///var/run/docker.sock\n"), False),
+    ("no answer in time", False),
+    ((1, b"Error response from daemon: No such image: sautium-backend:v0.2.0-old\n"), True),
+], ids=["the daemon is restarting", "no answer in time", "the node's image is not there"])
+def test_nothing_is_removed_while_docker_does_not_say_what_the_running_image_names(checkout, monkeypatch, answer,
+                                                                                   removes):
+    """What the node runs on is read from Docker before anything is removed.
+    A list read short — Docker not answering — would let the running
+    image's digest be taken for an unused one."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    harness = up.run
+
+    def run(args, **kw):
+        if args[:3] == ["docker", "image", "inspect"] and args[-1] == "sautium-backend:v0.2.0-old":
+            if answer == "no answer in time":
+                raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+            return subprocess.CompletedProcess(args, answer[0], b"", answer[1])
+        return harness(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert (f"rm {left}" in up.calls) is removes and (left not in state["pulled"]) is removes
 
 
 def test_an_image_an_unfinished_update_left_is_removed_when_it_takes_the_copys_room(checkout, monkeypatch):

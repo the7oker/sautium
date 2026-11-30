@@ -64,8 +64,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #     state) and the modules built into it are at a fixed address in every
 #     process; the shared libraries', the modules' that stay shared
 #     objects, the heap's and the stack's are still random. Its relocations
-#     are read-only once it has started (-z relro -z now), which that
-#     package's were not.
+#     are all read-only once it has started (-z relro -z now); that
+#     package's were so only in part (its PLT's table stayed writable).
 # Built so, bytecode loops and floats run within 3 % of that package on
 # arm64 (the shared, whole-unit build was 7-13 % behind); sorting stays
 # 13 % behind, which the package's own recipe did not close either.

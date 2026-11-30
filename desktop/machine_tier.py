@@ -35,7 +35,7 @@ NANO_BELOW_FREE_GB = 25
 # Where a release names no image a machine can pull, the node's image is
 # built on the machine that runs it (the console setup, the host agent's
 # update), and its Python is compiled there. The floor was set when that
-# took 1.6-1.75 GB at its link (2026-11-26); since 2026-11-30 the build takes
+# took 1.6 GB in one process at its link (2026-11-26); since 2026-11-30 the build takes
 # about 1 GB at its peak, and the floor waits for a small board's own
 # measurement. Under this much memory (MemTotal, below a
 # board's nominal size: a 2 GB board reads ~1.8, a 3 GB machine ~2.8) the
