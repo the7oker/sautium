@@ -1,0 +1,9 @@
+# The configuration of the buildx builder that makes the node images a release
+# names (docs/RELEASING.md, "The node's images"; scripts/release.py images build).
+#
+# A layer keeps its digest only while the builder takes it from its cache: one
+# built again is new bytes, which every box then downloads. BuildKit's own
+# garbage collection drops cache by age and by a share of the disk, so it is
+# off here, and pruning the builder is the maintainer's own decision.
+[worker.oci]
+  gc = false

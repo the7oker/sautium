@@ -304,6 +304,27 @@ def docker_state() -> Tuple[str, str]:
     return "ok", f"Docker {out(server)}, Compose {out(compose)}"
 
 
+BUILDX_PACKAGES = ("docker-buildx-plugin from Docker's own repository, docker-buildx in Debian's and Ubuntu's")
+
+
+def buildx_missing() -> bool:
+    """Whether Docker here has no buildx plugin. The image's Dockerfile is
+    BuildKit's (COPY --link), which Docker's old builder does not read: a
+    machine without the plugin downloads its image and cannot build one."""
+    return run(["docker", "buildx", "version"]).returncode != 0
+
+
+def buildx_note() -> Optional[str]:
+    """What the setup and `status` say of a missing plugin — said, never a
+    refusal: a machine whose release names its image never builds. It is
+    the update to a release that names none for the install, or whose
+    image no registry serves, that would meet it."""
+    if not buildx_missing():
+        return None
+    return ("Docker's buildx plugin is not installed: this machine can download Sautium's image and cannot "
+            f"build one — an update that has to build would fail. Install it ({BUILDX_PACKAGES}).")
+
+
 def node_running() -> bool:
     return bool(out(run(agent.compose_cmd(ROOT) + ["ps", "-q", "--status", "running", "backend"])))
 
@@ -1060,34 +1081,111 @@ def image_built(state: dict, env: Dict[str, str]) -> bool:
     record), or by the host agent's update, which names its image
     `<release>-<commit12>` in .env and builds what .env's choices say."""
     image = agent.image_of(ROOT)
+    images = agent.release_images()
+    described = run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image])
+    if described.returncode != 0:
+        return False
+    # Docker prints null for an image with no labels
+    said = out(described)
+    said = (json.loads(said) if said.startswith("{") else {}).get(images.LABEL_VARIANT)
     by_setup = state.get("built") == image_key(env)
+    # An image says what it carries (a pulled one, and one this release's
+    # agent built); one an earlier agent built says nothing, and is taken by
+    # what .env held when it was read
     held = agent.read_env(ROOT / ".env")
-    by_agent = (image.endswith(f"-{agent.head(ROOT)[:12]}")
-                and all(held.get(key, "1") == env.get(key, "1") for _, key in agent.IMAGE_ARGS))
-    return (by_setup or by_agent) and bool(out(run(["docker", "image", "inspect", "--format", "{{.Id}}", image])))
+    carries = (said == images.variant(*(env.get(key, "") for _, key in agent.IMAGE_ARGS)) if said is not None
+               else all(held.get(key, "1") == env.get(key, "1") for _, key in agent.IMAGE_ARGS))
+    return by_setup or (image.endswith(f"-{agent.head(ROOT)[:12]}") and carries)
 
 
-def build_refusal(state: dict, env: Dict[str, str]) -> Optional[str]:
-    """Why this machine cannot build the image the run needs; None where it
-    can, or where nothing is to be built. Asked before the setup asks the
-    person anything of root's."""
+def image_plan(env: Dict[str, str]):
+    """How the image of this checkout and these choices reaches this
+    machine, by the checkout's own list of the release's images
+    (desktop/release_images.py): pulled by digest, or built here."""
+    return agent.image_plan(ROOT, "HEAD", env)
+
+
+def no_image_anywhere() -> Optional[str]:
+    """Why this machine can be set up from this checkout in no way — it
+    cannot build the image, and the release names none for any install on
+    its architecture; None otherwise. Needs no Docker, so it is asked before
+    the person is told to install it."""
     refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
-    if refusal is None or image_built(state, env):
+    if refusal is None:
         return None
-    return refusal + ": Sautium cannot be set up on it yet"
+    for preset in ("nano", None):
+        for assistant in ("none", "claude"):
+            if image_plan(image_choice({}, preset=preset, asked_preset=None, assistant=assistant)).kind == "pull":
+                return None
+    return (f"{refusal}, and this release has no ready image for this machine: Sautium cannot be set up on it "
+            "from this release")
 
 
-def build(state: dict, env: Dict[str, str]) -> None:
-    """The image, built detached with its log in ./host/: a dropped terminal
-    does not end it, and a second run attaches to the same build."""
+def build_refusal(state: dict, env: Dict[str, str], planned) -> Optional[str]:
+    """Why this machine cannot have the image the run needs — it cannot
+    build it, and the release names none for this install; None where the
+    image is here, is to be pulled, or can be built. Asked before the setup
+    asks the person anything of root's."""
+    refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
+    if refusal is None or planned.kind == "pull" or image_built(state, env):
+        return None
+    return (f"{refusal}, and this release has no ready image for this install ({planned.why}): Sautium cannot be "
+            "set up on it from this release")
+
+
+def pulled(state: dict, env: Dict[str, str], planned) -> bool:
+    """The image the release names, made this install's: already here or
+    downloaded, then tagged with the name .env gives the node's image. False
+    where no registry served it and this machine can build instead."""
+    images, docker = agent.release_images(), agent.docker(ROOT)
+    reference, why = images.held(planned, docker), ""
+    if reference is None:
+        short = agent.room_refusal(planned, ROOT)
+        if short:
+            raise Stop(f"{short}: free some space and run ./sautium again")
+        say("Downloading Sautium's image …")
+        reference, why = images.pull(planned, docker, agent.anonymous_config(ROOT),
+                                     lambda line: say("  " + printable(line)))
+    if reference is None:
+        refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
+        if refusal:
+            raise Stop(f"Sautium's image could not be downloaded ({printable(why)}), and {refusal}. Nothing is "
+                       "lost: run ./sautium again later")
+        say(f"Sautium's image could not be downloaded ({printable(why)}): it is built on this machine instead.")
+        return False
+    tagged = run(["docker", "tag", reference, agent.image_of(ROOT)])
+    if tagged.returncode != 0:
+        raise Stop("the downloaded image could not be named: "
+                   + printable(tagged.stderr.decode("utf-8", "replace").strip()[-300:]))
+    state["built"] = image_key(env)
+    save_state(state)
+    return True
+
+
+def build(state: dict, env: Dict[str, str], planned) -> None:
+    """The image: the one the release names, pulled by its digest — or,
+    where the release names none for this install or no registry serves it,
+    built detached with its log in ./host/: a dropped terminal does not end
+    a build, and a second run attaches to the same one."""
     key = image_key(env)
     if image_built(state, env):
         return
     host = agent.host_dir(ROOT)
     log, code = host / "setup-build.log", host / "setup-build.exit"
     running = state.get("build") or {}
-    if not (running.get("key") == key and running.get("pid") and running.get("born")
-            and born(running["pid"]) == running["born"]):
+    under_way = bool(running.get("key") == key and running.get("pid") and running.get("born")
+                     and born(running["pid"]) == running["born"])
+    # A build an earlier run started is attached to, never raced by a pull:
+    # when it ends it names the image, whatever was pulled meanwhile
+    if not under_way and planned.kind == "pull" and pulled(state, env, planned):
+        return
+    if not under_way:
+        # The image's Dockerfile is BuildKit's (COPY --link), which Docker's
+        # old builder does not read: asked for here, where a build starts —
+        # never of a machine that only downloads its image
+        if buildx_missing():
+            raise Stop(f"building Sautium's image needs Docker's buildx plugin: install it ({BUILDX_PACKAGES}) "
+                       "and run ./sautium again")
         code.unlink(missing_ok=True)
         command = " ".join(shlex.quote(part) for part in agent.compose_cmd(ROOT) + ["build", "backend"])
         # One retry: a build lost to a passing download failure is common
@@ -2025,6 +2123,12 @@ def cmd_setup(args) -> int:
     check_checkout()
     check_machine()
     kind, sentence = docker_state()
+    if kind != "ok":
+        # Before the person installs anything for a machine that could do
+        # nothing with it
+        nowhere = no_image_anywhere()
+        if nowhere:
+            raise Stop(nowhere)
     if kind == "denied":
         user = os.environ.get("USER") or str(os.getuid())
         block("Docker for this user", sentence + ". Membership of the docker group lets this user\n"
@@ -2035,6 +2139,9 @@ def cmd_setup(args) -> int:
     if kind != "ok":
         raise Stop(sentence)
     say(sentence)
+    note = buildx_note()
+    if note:
+        say(note)
     release_step()
 
     m = machine()
@@ -2081,8 +2188,8 @@ def cmd_setup(args) -> int:
 
     state = load_state()
     assistant = args.assistant or ("claude" if held.get("SAUTIUM_IMAGE_ASSISTANT_CLI") == "1" else "none")
-    refusal = build_refusal(state, {**held, **image_choice(held, preset=preset, asked_preset=args.preset,
-                                                            assistant=assistant)})
+    chosen = {**held, **image_choice(held, preset=preset, asked_preset=args.preset, assistant=assistant)}
+    refusal = build_refusal(state, chosen, image_plan(chosen))
     if refusal:
         raise Stop(refusal)
     host = agent.host_dir(ROOT)
@@ -2124,7 +2231,7 @@ def cmd_setup(args) -> int:
             + (" (and the database's password)" if "POSTGRES_PASSWORD" in changed else ""))
 
     env = agent.read_env(ROOT / ".env")
-    build(state, env)
+    build(state, env, image_plan(env))
     if agent.install(ROOT) != 0:
         raise Stop("the host agent could not be installed (its own lines above say why)")
     if not by_line and automount_renewed(state) and node_running():
@@ -2197,8 +2304,8 @@ def cmd_update(args) -> int:
         raise Stop(f"the request could not be left ({e.strerror}): run ./sautium")
     finally:
         os.close(fd)
-    say("Asked for the newest signed release; the host agent is working (an update takes minutes; most of an hour "
-        "when it compiles Python on a small board) …")
+    say("Asked for the newest signed release; the host agent is working (an update takes minutes — longer when "
+        "the release's image is downloaded, most of an hour where a small board has to build it) …")
     log = agent.host_dir(ROOT) / "agent.log"
     before = log.stat().st_size if log.exists() else 0
     # The agent's own unit, waited for: it takes the request just left
@@ -2233,7 +2340,23 @@ def cmd_status(args) -> int:
     refuse_root()
     kind, sentence = docker_state()
     say(sentence)
+    note = buildx_note() if kind == "ok" else None
+    if note:
+        say(note)
     say(f"Folder: {ROOT}  commit {agent.head(ROOT)[:12]}  image {agent.image_of(ROOT)}")
+    digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", agent.image_of(ROOT)]))
+    if digests:
+        # A digest of the release's own registry: a locally built image may
+        # list a digest of its own name too
+        named = image_plan(agent.read_env(ROOT / ".env")).references
+        say("Image: the release's own, downloaded" if any(f'"{reference}"' in digests for reference in named)
+            else "Image: built on this machine")
+    cache = [line.split("\t") for line in out(run(["docker", "system", "df", "--format",
+                                                    "{{.Type}}\t{{.Reclaimable}}"])).splitlines()]
+    kept = next((row[1] for row in cache if len(row) == 2 and row[0] == "Build Cache"), "")
+    if re.match(r"\d+(\.\d+)?GB", kept):
+        say(f"Docker keeps {printable(kept.split()[0])} from earlier builds of the image; `docker builder prune` "
+            "frees it (the next build on this machine then starts from nothing).")
     say("Containers:")
     for line in out(run(agent.compose_cmd(ROOT) + ["ps", "--format", "{{.Name}}\t{{.Status}}"])).splitlines():
         say("  " + line)
@@ -2375,8 +2498,24 @@ def cmd_remove(args) -> int:
         # The database is the volume: its files are not deleted beside a volume that stayed
         raise Stop("the database's volume was not removed, so nothing of the node's data was deleted. "
                    "Mend what docker compose said above and run this again")
-    for image in {env.get("SAUTIUM_BACKEND_IMAGE"), agent.DEFAULT_IMAGE} - {None, ""}:
+    # An image pulled by digest is not gone when its name is: its digest
+    # still names it. What the node's images and the agent's state name is
+    # removed by that too
+    # And the image of the release before, which the agent keeps under its
+    # own name until the next update
+    installed = agent.load_state(ROOT).get("installed") or {}
+    references = {installed.get("reference"), installed.get("previous_reference"),
+                  *(agent.load_state(ROOT).get("pulled") or [])}
+    named = {name for name in (installed.get("image"), installed.get("previous"))
+             if isinstance(name, str) and re.fullmatch(r"sautium-backend:[A-Za-z0-9._-]{1,120}", name)}
+    for image in ({env.get("SAUTIUM_BACKEND_IMAGE"), agent.DEFAULT_IMAGE} | named) - {None, ""}:
+        digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image]))
+        if digests.startswith("["):
+            references |= set(json.loads(digests))
         run(["docker", "image", "rm", image])
+    for reference in references:
+        if isinstance(reference, str) and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}", reference):
+            run(["docker", "image", "rm", reference], timeout=300)
     if (agent.host_dir(ROOT) / "agent.env").exists() or (agent.unit_dir() / "sautium-host-agent.path").exists():
         agent.uninstall(ROOT)
         done.append("the host agent's units and starter removed")

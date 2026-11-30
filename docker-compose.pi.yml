@@ -141,13 +141,20 @@ services:
       dockerfile: Dockerfile.mac
       # What the image carries (backend/Dockerfile.mac): the model stack, the
       # assistant's CLI, the demo channel's runtime. The console setup records
-      # its choice in .env, and the host agent's update builds with the same.
+      # its choice in .env; the setup and the host agent's update take the
+      # image the release names for that choice (desktop/release_images.json)
+      # and build with the same only where it names none or none is served.
       args:
         MODELS: ${SAUTIUM_IMAGE_MODELS:-1}
         ASSISTANT_CLI: ${SAUTIUM_IMAGE_ASSISTANT_CLI:-1}
         STREAMING: ${SAUTIUM_IMAGE_STREAMING:-1}
-    # The image the host agent's update built from a verified release, named
-    # in .env (scripts/host_agent.py); a build by hand tags this name too.
+      # A built image says what it carries, as a pulled one does (the setup
+      # reads it: scripts/setup.py image_built)
+      labels:
+        org.sautium.variant: m${SAUTIUM_IMAGE_MODELS:-1}-a${SAUTIUM_IMAGE_ASSISTANT_CLI:-1}-s${SAUTIUM_IMAGE_STREAMING:-1}
+    # The image of the release the node runs, named in .env by the host
+    # agent's update (scripts/host_agent.py): pulled by the digest the
+    # release names, or built from its tree; a build by hand tags this name too.
     image: ${SAUTIUM_BACKEND_IMAGE:-sautium-backend:local}
     container_name: sautium-backend
     # The host's network namespace (the header says why). No port is

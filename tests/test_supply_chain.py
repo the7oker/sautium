@@ -410,9 +410,9 @@ def test_nothing_in_the_image_updates_or_runs_a_cli_as_root_at_start():
     """The image's one entrypoint is root's own copy of node_user.py, run
     isolated: it drops root before the command — the backend — starts."""
     assert not (REPO / "backend" / "entrypoint.sh").exists()
-    for name in ("Dockerfile", "Dockerfile.mac"):
+    for name, copy in (("Dockerfile", "COPY"), ("Dockerfile.mac", "COPY --link --chown=0:0 --chmod=644")):
         text = _dockerfile(name)
-        assert "COPY node_user.py /usr/local/lib/sautium/node_user.py" in text
+        assert f"{copy} node_user.py /usr/local/lib/sautium/node_user.py" in text
         assert [line for line in text.splitlines() if line.startswith("ENTRYPOINT")] == [
             'ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]']
     for compose in COMPOSE_FILES:
@@ -435,8 +435,9 @@ def test_the_arm64_image_fingerprints_with_the_release_images_ffmpeg():
     assert bases(release) == [f"FROM {UBUNTU} AS os", "FROM os AS python", f"FROM {CUDA}"]
     # One base under every stage: the interpreter and the packages are built
     # on the FFmpeg and libraries the image runs them on
-    assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS base",
-                            "FROM base AS build", "FROM base"]
+    assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS system",
+                            "FROM system AS base", "FROM base AS build", "FROM build AS bytecode",
+                            "FROM system AS node", "FROM node AS cli", "FROM base AS deno", "FROM system"]
     for text in (release, arm64):
         for wanted in ("libchromaprint-tools", "lbzip2",
                        "unidic-lite==1.0.8 && touch /usr/local/etc/mecabrc", "jammy-pgdg main",
@@ -489,9 +490,11 @@ def test_no_build_of_an_image_rests_on_a_package_archive_without_a_pin():
 
 
 def test_both_images_build_the_same_interpreter_from_pythons_own_source():
-    """CPython from python.org, pinned by digest, at Debian's optimisation
-    (PGO + LTO), in a stage of its own both files share word for word; no
-    readline or gdbm headers, so the interpreter links no GPL library."""
+    """CPython from python.org, pinned by digest, in the distributions' own
+    shape — PGO + LTO, their built-in modules, linked statically and not
+    position-independent — in a stage of its own both files share word for
+    word; no readline or gdbm headers, so the interpreter links no GPL
+    library."""
     import re
     def stage(text):
         start = text.index(f"FROM {UBUNTU} AS os")
@@ -502,9 +505,32 @@ def test_both_images_build_the_same_interpreter_from_pythons_own_source():
     assert '"${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c -' in shared
     assert re.search(r"ARG CPYTHON_VERSION=3\.11\.\d+\nARG CPYTHON_SHA256=[0-9a-f]{64}\n", shared)
     assert "--enable-optimizations --with-lto" in shared and "--prefix=/usr/local" in shared
-    # One LTO link (libpython), not several at once: a statically linked
-    # interpreter's build left a 4 GB board 257 MB of memory
-    assert "--enable-shared" in _code(shared) and "LDFLAGS=-Wl,-rpath,/usr/local/lib" in _code(shared)
+    code = _code(shared)
+    # Measured on a Raspberry Pi 5 against Ubuntu's own python3.11: static
+    # and not position-independent (dpkg's spec files, which leave shared
+    # objects alone), with GCC's default LTO partitioning — the whole-unit
+    # link took 1.75 GB, the partitioned build about 1 GB — and the modules
+    # Debian builds into the interpreter
+    assert "--enable-shared" not in code and "rpath" not in code
+    assert "CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs" in code
+    # its relocations all read-only once it has started: no table a call goes through stays writable
+    assert 'LDFLAGS="-specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now"' in code
+    # the flag must be there to take out — the build stops if configure ever spells it another way — and
+    # gone from the Makefile the build runs
+    assert code.index("grep -q -- -flto-partition=none Makefile.pre") < code.index(
+        "sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile") < code.index(
+        "! grep -q -- -flto-partition=none Makefile \\")
+    builtins = re.search(r'ARG CPYTHON_BUILTINS="([^"]+)"\n', shared).group(1).split("|")
+    assert {"math", "_struct", "array", "_datetime", "itertools", "zlib"} <= set(builtins)
+    assert not {"pyexpat", "_elementtree"} & set(builtins)               # they would need the system's expat
+    assert 'grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup' in code
+    # what the interpreter records of its build names no spec file: a package compiled later needs no dpkg
+    assert "sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\\.specs||g'" in code
+    assert "/usr/local/bin/python3*-config \\" in code
+    # and the build checks what it made: the built-in modules, the record, the binary's kind
+    for checked in ("<= set(sys.builtin_module_names)", "'specs' not in repr(sysconfig.get_config_vars())",
+                    "read(18)[16:18])[0] == 2"):
+        assert checked in code, checked
     assert "readline" not in _code(shared) and "gdbm" not in _code(shared)
     # No Tk, so no tkinter package that would be found and fail to import
     assert "tk-dev" not in shared and "rm -rf /usr/local/lib/python3.11/tkinter " in shared
@@ -540,11 +566,51 @@ def test_the_cpu_image_leaves_its_compilers_in_the_build_stage():
     that have them, and the image takes what they wrote — Python's own
     headers (a few MB) ride along in /usr/local with the interpreter."""
     stages = _stages(_code(_dockerfile("Dockerfile.mac")))
+    image = "".join(stages[name] for name in ("os", "system", "node", "cli", "deno", ""))
     for package in ("build-essential", "-dev"):
         assert package in stages["build"] and package in stages["python"], package
-        assert package not in stages["os"] + stages["base"] + stages[""], package
-    assert "pip install" not in stages["base"] + stages[""]
-    assert "COPY --from=build /usr/local/lib/python3.11/site-packages" in stages[""]
+        assert package not in image + stages["base"], package
+    assert "pip install" not in image + stages["base"]
+    assert "COPY --link --from=build /usr/local/lib/python3.11/site-packages" in stages[""]
+
+
+def test_the_cpu_image_is_its_runtime_laid_in_pieces_that_do_not_rest_on_each_other():
+    """A box pulls this image by the digest its release names. The image
+    holds nothing of the node's code (every compose file mounts the checkout
+    over /app), so a release that moves only code names the same image; and
+    each piece is a layer made from a stage of its own (COPY --link), so the
+    builder that publishes the images takes it from its cache whatever moved
+    under it — a plain COPY gets a new digest whenever a layer under it was
+    built again, the same bytes or not (measured: the packages' 230 MB for an
+    edit of the entrypoint)."""
+    stages = _stages(_code(_dockerfile("Dockerfile.mac")))
+    final = stages[""]
+    assert final.startswith("FROM system\n")
+    copies = [line for line in final.splitlines() if line.startswith(("COPY", "ADD"))]
+    assert copies and all(line.startswith("COPY --link ") for line in copies), copies
+    # nothing is built on the image itself after its system layers: no RUN to rest on what lies under it
+    assert "\nRUN " not in final
+    assert "COPY . ." not in _dockerfile("Dockerfile.mac")
+    # what must be a RUN on the image's own filesystem comes first, the rarest to move lowest
+    system = stages["system"]
+    assert system.index("ffmpeg") < system.index("postgresql-client-18") < system.index("useradd -m -s /bin/bash agent")
+    # each piece from its own stage; the entrypoint, the smallest and the most often moved, from the context
+    for source in ("--from=python /usr/local/ /usr/local/",
+                   "--from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages",
+                   "--from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache",
+                   "--from=deno /deno/ /usr/local/bin/", "--from=node /usr/local/ /usr/local/",
+                   "--from=cli /opt/agents/claude-code/ /opt/agents/claude-code/",
+                   # root's, whoever owned it in the build's context: it runs as root before the node's user
+                   "--chown=0:0 --chmod=644 node_user.py /usr/local/lib/sautium/node_user.py"):
+        assert f"COPY --link {source}\n" in final, source
+    assert "COPY --chown=0:0 agents/claude-code/ /opt/agents/claude-code/\n" in stages["cli"]
+    # Node.js alone in its stage's /usr/local (it is copied whole): the stage sits on the system, not the interpreter
+    assert stages["node"].startswith("FROM system AS node\n")
+    # an argument is declared in the stage that uses it, so a variant splits the cache no earlier
+    for argument, stage in (("MODELS", "build"), ("ASSISTANT_CLI", "node"), ("ASSISTANT_CLI", "cli"),
+                            ("STREAMING", "deno")):
+        assert f"ARG {argument}=1\n" in stages[stage], (argument, stage)
+        assert f"ARG {argument}" not in stages["system"] + stages["base"] + final, argument
 
 
 def test_an_image_without_the_models_installs_the_nodes_packages_alone():
@@ -569,7 +635,8 @@ def test_an_image_without_the_models_installs_the_nodes_packages_alone():
 
 def test_the_cpu_image_names_a_digest_for_each_architecture_it_builds_on():
     import re
-    final = _stages(_dockerfile("Dockerfile.mac"))[""]
+    stages = _stages(_dockerfile("Dockerfile.mac"))
+    final = stages["node"] + stages["deno"]
     release = _dockerfile("Dockerfile")
     for tool in ("NODE", "DENO"):
         digests = dict(re.findall(rf"ARG {tool}_SHA256_(ARM64|AMD64)=([0-9a-f]{{64}})\n", final))
@@ -657,8 +724,17 @@ def test_the_node_reads_no_bytecode_it_cannot_write():
         text = _dockerfile(name)
         assert "ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache" in text
         assert "ENV PYTHONDONTWRITEBYTECODE=1" in text
-        assert text.index("PYTHONPYCACHEPREFIX") < text.index("COPY . .")
         assert "CMD curl -f http://127.0.0.1:${UVICORN_PORT:-8000}/healthz || exit 1" in text
+    release = _dockerfile("Dockerfile")
+    assert release.index("PYTHONPYCACHEPREFIX") < release.index("COPY . .")
+    # The CPU image holds no /app at all; its bytecode is compiled in a stage
+    # over the very files the image takes — a .pyc names its source's time
+    # and size, and the copy keeps both — and both set the prefix
+    stages = _stages(_code(_dockerfile("Dockerfile.mac")))
+    assert stages["bytecode"].startswith("FROM build AS bytecode\n")
+    for stage in (stages["bytecode"], stages[""]):
+        assert "ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache\n" in stage
+    assert "compileall" in stages["bytecode"] and "compileall" not in stages[""]
     ignored = (REPO / "backend" / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "**/__pycache__/" in ignored and "**/*.pyc" in ignored
 

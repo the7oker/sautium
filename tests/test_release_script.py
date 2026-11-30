@@ -63,7 +63,11 @@ class Stand:
             git(self.repo, "push", "-q", "-f", "origin", "HEAD:main")
         return git(self.repo, "rev-parse", "HEAD")
 
-    def run(self, *args, typed=None):
+    def run(self, *args, typed=None, images=False):
+        # The stand's tree names no image a box may pull, and says so as the
+        # maintainer would; the tests of what a release names pass images=True
+        if args[0] == "tag" and not images:
+            args = (*args, "--no-images")
         return subprocess.run([sys.executable, str(SCRIPT), *args, "--repo", str(self.repo)],
                               capture_output=True, text=True, input=typed)
 
@@ -356,7 +360,7 @@ def test_release_publish_accepts_a_new_roots_installers(stand, tmp_path):
     # launcher's verifier; here they stand beside the stand's tracked files.
     (stand.repo / "scripts").mkdir()
     shutil.copy2(SCRIPT, stand.repo / "scripts" / "release.py")
-    for name in ("__init__.py", "updater.py", "release_verify.py"):
+    for name in ("__init__.py", "updater.py", "release_verify.py", "release_images.py"):
         shutil.copy2(SCRIPT.parent.parent / "desktop" / name, stand.repo / "desktop" / name)
     publish = SCRIPT.parent / "release-publish.sh"
     result = subprocess.run(["bash", str(publish), "--tree", str(stand.repo), "--dry-run", str(installer)],
@@ -584,3 +588,289 @@ def test_a_floor_never_pushed_says_how_to_make_it_again(stand):
     git(stand.repo, "tag", "-d", "v0.2.0")
     result = stand.run("tag", "0.2.0")
     assert result.returncode != 0 and "git config --unset sautium.releaseFloor" in result.stderr
+
+
+# -- the node's images: what a release names, and what a registry is believed about ----------------
+
+import hashlib  # noqa: E402
+import http.server  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+
+from desktop import release_images  # noqa: E402
+
+INPUTS = ["Dockerfile.mac", "agents/claude-code", "node_user.py", "requirements-ml.txt", "requirements.txt"]
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location("sautium_release_script", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _blob(value) -> tuple:
+    raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+    return "sha256:" + hashlib.sha256(raw).hexdigest(), raw
+
+
+class _Served(http.server.BaseHTTPRequestHandler):
+    """A registry as release.py meets one: manifests and blobs by digest,
+    and whatever a hostile or broken one would answer instead."""
+    blobs: dict = {}
+    token = None            # a token an anonymous request must first fetch
+    realm = None            # where the challenge sends for it (None: this host)
+    moved: set = set()      # blobs answered with a redirect
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        cls = type(self)
+        cls.seen.append((self.path, self.headers.get("Authorization")))
+        host = self.headers["Host"]
+        if self.path.startswith("/token"):
+            return self._send(200, json.dumps({"token": cls.token}).encode())
+        if self.path.startswith("/elsewhere/"):
+            assert self.headers.get("Authorization") is None        # the token never follows a redirect
+            return self._send(200, cls.blobs.get(self.path.rsplit("/", 1)[1], b"?"))
+        kind, digest = self.path.split("/")[-2:]
+        if cls.token and self.headers.get("Authorization") != f"Bearer {cls.token}":
+            realm = cls.realm or f"http://{host}/token"
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Bearer realm="{realm}",service="{host}",scope="repository:x:pull"')
+            self.end_headers()
+            return None
+        if digest in cls.moved:
+            self.send_response(307)
+            self.send_header("Location", f"http://{host}/elsewhere/{digest}")
+            self.end_headers()
+            return None
+        if digest not in cls.blobs:
+            return self._send(404, b"{}")
+        return self._send(200, cls.blobs[digest])
+
+    def _send(self, code, body):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def registry():
+    _Served.blobs, _Served.token, _Served.realm, _Served.moved, _Served.seen = {}, None, None, set(), []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Served)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"127.0.0.1:{server.server_address[1]}/someone/sautium-node"
+    server.shutdown()
+    server.server_close()
+
+
+def _publish(runtime, variant="m0-a0-s0", platforms=("amd64", "arm64"), labels=None, said_arch=None) -> tuple:
+    """An index of one image per platform in the served registry: (its
+    digest, the sizes of each platform's layers)."""
+    entries, sizes = [], {}
+    for n, arch in enumerate(platforms, 1):
+        config, raw = _blob({"architecture": said_arch or arch, "os": "linux", "config": {"Labels": labels or {
+            release_images.LABEL_RUNTIME: runtime, release_images.LABEL_VARIANT: variant}}})
+        _Served.blobs[config] = raw
+        layers = [{"digest": "sha256:" + f"{n}{k}" * 32, "size": 1000 * n + k} for k in range(1, 4)]
+        manifest, raw = _blob({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                               "config": {"digest": config, "size": len(raw)}, "layers": layers})
+        _Served.blobs[manifest] = raw
+        entries.append({"digest": manifest, "platform": {"os": "linux", "architecture": arch}})
+        sizes[arch] = sum(layer["size"] for layer in layers)
+    index, raw = _blob({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+                        "manifests": entries})
+    _Served.blobs[index] = raw
+    return index, sizes
+
+
+KEY = "ab" * 32
+
+
+def test_a_named_digest_is_read_as_a_stranger_reads_it_and_its_sizes_are_its_layers(registry):
+    release = _script()
+    index, sizes = _publish(KEY)
+    assert release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0") == sizes
+    assert sizes == {"amd64": 3006, "arm64": 6006}
+    assert all(auth is None for _, auth in _Served.seen)             # nobody's credentials
+
+
+def test_a_public_packages_anonymous_token_comes_from_the_registrys_own_host_only(registry):
+    release = _script()
+    index, sizes = _publish(KEY)
+    _Served.token = "anonymous-123"
+    assert release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0") == sizes
+    _Served.realm = "http://127.0.0.1:1/token"                       # a challenge that points elsewhere
+    with pytest.raises(release.Refused, match="asks for a sign-in this script does not make"):
+        release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0")
+
+
+def test_a_blobs_one_redirect_is_followed_without_the_token_and_checked_like_the_rest(registry):
+    release = _script()
+    index, sizes = _publish(KEY)
+    _Served.token = "anonymous-123"
+    configs = {json.loads(_Served.blobs[entry["digest"]])["config"]["digest"]
+               for entry in json.loads(_Served.blobs[index])["manifests"]}
+    _Served.moved = set(configs)
+    assert release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0") == sizes
+    assert sum(path.startswith("/elsewhere/") for path, _ in _Served.seen) == 2
+    # what came from elsewhere is hashed like everything else
+    one = next(iter(configs))
+    _Served.blobs[one] = _Served.blobs[one] + b" "
+    with pytest.raises(release.Refused, match="served other bytes"):
+        release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0")
+    # a manifest that redirects is not followed at all
+    _Served.moved = {index}
+    with pytest.raises(release.Refused, match="does not serve"):
+        release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0")
+
+
+@pytest.mark.parametrize("break_it, why", [
+    (lambda index: _Served.blobs.__setitem__(index, _Served.blobs[index] + b"\n"), "served other bytes"),
+    (lambda index: _Served.blobs.pop(index), "does not serve"),
+    (lambda index: _Served.blobs.__setitem__(index, b"x" * (5 * 1024 * 1024)), "more than a manifest"),
+], ids=["other bytes", "not there", "too large"])
+def test_what_a_registry_serves_is_never_believed(registry, break_it, why):
+    release = _script()
+    index, _ = _publish(KEY)
+    break_it(index)
+    with pytest.raises(release.Refused, match=why):
+        release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0")
+
+
+@pytest.mark.parametrize("published, why", [
+    (dict(platforms=("amd64",)), r"holds \['amd64'\], not \['amd64', 'arm64'\]"),
+    (dict(platforms=("amd64", "arm64", "riscv64")), "holds"),
+    (dict(variant="m1-a1-s1"), "is labelled 'm1-a1-s1'"),
+    (dict(labels={"other": "label"}), "is labelled None"),
+    (dict(said_arch="amd64"), "says it is linux/amd64"),
+], ids=["one architecture", "a third", "another variant", "no labels", "the wrong architecture inside"])
+def test_an_index_that_is_not_what_the_file_says_is_refused(registry, published, why):
+    release = _script()
+    index, _ = _publish(published.pop("runtime", KEY), **published)
+    with pytest.raises(release.Refused, match=why):
+        release.image_sizes(release.Registry(registry), index, KEY, "m0-a0-s0")
+
+
+def test_an_attestation_in_the_index_is_not_an_image(registry):
+    release = _script()
+    index, _ = _publish(KEY)
+    listed = json.loads(_Served.blobs[index])
+    listed["manifests"].append({"digest": "sha256:" + "0" * 64, "platform": {"os": "unknown", "architecture": "unknown"}})
+    other, raw = _blob(listed)
+    _Served.blobs[other] = raw
+    with pytest.raises(release.Refused, match="build without attestations"):
+        release.image_sizes(release.Registry(registry), other, KEY, "m0-a0-s0")
+
+
+def _name_images(stand, registry, version, *, move=None, entries=None, publish=True, sizes_off=0):
+    """A commit of the stand whose tree has the image's inputs and a list
+    naming an image for each variant, published in the served registry."""
+    backend = stand.repo / "backend"
+    (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
+    for path in INPUTS:
+        target = backend / (path if "." in path else f"{path}/package.json")
+        if not target.exists():
+            target.write_text(path)
+    git(stand.repo, "add", "backend")
+
+    def object_id(path):
+        return git(stand.repo, "write-tree", f"--prefix={path}/") if (stand.repo / path).is_dir() \
+            else git(stand.repo, "rev-parse", f":{path}")
+    key = release_images.runtime_key("backend", INPUTS, object_id)
+    images = {}
+    for variant in release_images.VARIANTS:
+        index, sizes = _publish(key, variant) if publish else ("sha256:" + "9" * 64, {"amd64": 5, "arm64": 5})
+        images[variant] = {"digest": index, "bytes": {arch: size + sizes_off for arch, size in sizes.items()}}
+    listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
+              "registries": [registry], "images": images if entries is None else entries}
+    (stand.repo / "desktop").mkdir(exist_ok=True)
+    (stand.repo / "desktop" / "release_images.json").write_text(json.dumps(listed, indent=1) + "\n")
+    if move:
+        (backend / move).write_text("moved after the images were built")
+    return stand.commit(version)
+
+
+def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand, registry):
+    stand.commit("0.2.0")
+    stand.release("0.2.0")                                           # the floor, as the stand's tree is: no images
+    _name_images(stand, registry, "0.3.0")
+    # a registry on this machine is a lab's: a release's list is one every box reaches over HTTPS
+    lab = stand.run("tag", "0.3.0", images=True)
+    assert lab.returncode != 0 and "no box reaches over HTTPS" in lab.stderr
+    result = stand.run("tag", "0.3.0", "--plain-http", images=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "as an anonymous request finds them" in result.stdout and "m1-a1-s1" in result.stdout
+    checked = stand.run("images", "check", "--online")
+    assert checked.returncode == 0 and "The images are this tree's" in checked.stdout
+
+
+@pytest.mark.parametrize("how, why", [
+    (dict(move="node_user.py"), "built for other inputs"),
+    (dict(move="agents/claude-code/package-lock.json"), "built for other inputs"),
+    (dict(entries={}), "names no image for m0-a0-s0, m0-a1-s0, m1-a0-s1, m1-a1-s1"),
+    (dict(publish=False), "does not serve"),
+    (dict(sizes_off=1), "and the file says"),
+], ids=["an input moved", "a file added under an input", "no image named", "a digest nobody serves",
+        "other sizes than the file's"])
+def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    _name_images(stand, registry, "0.3.0", **how)
+    result = stand.run("tag", "0.3.0", "--plain-http", images=True)
+    assert result.returncode != 0 and why in result.stderr, result.stdout + result.stderr
+    assert "refs/tags/v0.3.0" not in git(stand.repo, "for-each-ref")           # no touch spent, no tag made
+    if "move" in how:
+        assert how["move"].split("/")[0] in result.stderr and "--no-images" in result.stderr
+        checked = stand.run("images", "check")
+        assert checked.returncode == 1 and "The key moved" in checked.stdout and "images build" in checked.stdout
+    said = stand.run("tag", "0.3.0")
+    if "move" in how or how.get("entries") == {}:
+        # a list that names no image a box would pull: said in so many words, the release is signed — its boxes build
+        assert said.returncode == 0 and "Boxes BUILD this release" in said.stdout
+    else:
+        # a list that names this tree's images is one a box WOULD pull from: saying "no images" does not make
+        # a digest nobody serves harmless
+        assert said.returncode != 0 and "names this tree's images" in said.stderr
+        assert "refs/tags/v0.3.0" not in git(stand.repo, "for-each-ref")
+
+
+def test_no_images_is_said_of_every_list_a_box_reads_as_naming_none(stand, registry):
+    """A list a box cannot read is, to the box, a release with no image: it
+    builds. Saying so signs it — the maintainer does not have to mend a list
+    he means to leave unused."""
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    _name_images(stand, registry, "0.3.0")
+    path = stand.repo / "desktop" / "release_images.json"
+    listed = json.loads(path.read_text())
+    listed["inputs"].append("gone.txt")                         # an input the tree does not have
+    path.write_text(json.dumps(listed))
+    stand.commit("0.3.0")
+    refused = stand.run("tag", "0.3.0", "--plain-http", images=True)
+    assert refused.returncode != 0 and "has no backend/gone.txt" in refused.stderr
+    said = stand.run("tag", "0.3.0")
+    assert said.returncode == 0 and "a box reads that as no image named" in said.stdout
+
+
+def test_a_tree_with_no_image_list_is_a_release_that_must_say_so(stand):
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    stand.commit("0.3.0")
+    result = stand.run("tag", "0.3.0", images=True)
+    assert result.returncode != 0 and "has no desktop/release_images.json" in result.stderr
+    assert stand.run("images", "check").returncode == 1
+
+
+def test_the_images_are_built_only_from_a_commit(stand, registry):
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    _name_images(stand, registry, "0.3.0")
+    (stand.repo / "backend" / "node_user.py").write_text("edited and not committed")
+    result = stand.run("images", "build")
+    assert result.returncode != 0 and "commit them first" in result.stderr

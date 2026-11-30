@@ -4,7 +4,8 @@
 # build's own (TARGETARCH: arm64 or amd64).
 #
 # Three build arguments say what the image carries (PI-NODE-2B; the console
-# setup records them in .env, and the host agent's update builds with the same):
+# setup records them in .env, and the host agent's update takes the image the
+# release names for them — or builds with the same):
 #   MODELS=0         no model stack (requirements-ml.txt): the node analyses
 #                    nothing and embeds no query, whatever its switches say
 #   ASSISTANT_CLI=0  no Node.js and no Claude Code CLI
@@ -44,27 +45,57 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Debian's level of optimisation (PGO + LTO): an interpreter as fast as the
-# distributions' (python-build-standalone's ran bytecode 30-45 % slower,
-# measured). --enable-shared stays, for the build's memory: one LTO link of
-# libpython takes 1.6 GB, while a statically linked interpreter links several
-# binaries that size at once -- on a 4 GB Raspberry Pi 5 the build then left
-# 257 MB available and took 678 MB of swap (1.5 GB left and no swap with the
-# shared library), and ran no faster there. No readline and
-# no gdbm headers: the interpreter links no GPL
+# The distributions' own shape of interpreter, measured on a Raspberry Pi 5
+# against Ubuntu's (deadsnakes') package until it ran as fast (2026-11-30;
+# python-build-standalone's had run bytecode 30-45 % slower):
+#   - PGO + LTO, with GCC's default LTO partitioning -- CPython's own
+#     --with-lto asks for one whole-program unit (-flto-partition=none),
+#     which took 1.75 GB at the link; partitioned, the build takes about
+#     1 GB;
+#   - the modules Debian builds INTO the interpreter (math, _struct, array,
+#     _datetime, itertools, zlib and the rest of its "minimal" list): a call
+#     into one is a call within the program;
+#   - linked statically and NOT position-independent, as that package's
+#     interpreter is -- the one every node ran until 2026-11-26 (dpkg's own
+#     spec files: they leave shared objects alone). That last step is the
+#     float arithmetic's 10 % -- a static but position-independent
+#     interpreter was no faster than the shared one -- and it has a price:
+#     the interpreter's own code AND data (its type objects, its runtime's
+#     state) and the modules built into it are at a fixed address in every
+#     process; the shared libraries', the modules' that stay shared
+#     objects, the heap's and the stack's are still random. Its relocations
+#     are all read-only once it has started (-z relro -z now); that
+#     package's were so only in part (its PLT's table stayed writable).
+# Built so, bytecode loops and floats run within 3 % of that package on
+# arm64 (the shared, whole-unit build was 7-13 % behind); sorting stays
+# 13 % behind, which the package's own recipe did not close either.
+# The spec files are taken out of what the interpreter records of its
+# build, as Debian does: a package compiled later needs no dpkg.
+# No readline and no gdbm headers: the interpreter links no GPL
 # library. The tests are left out of the install, and so is tkinter with
 # what needs it (no Tk headers, so no _tkinter: a package that cannot import
 # would read as present), as Debian's python3.11 is without python3.11-tk.
 ARG CPYTHON_VERSION=3.11.18
 ARG CPYTHON_SHA256=9120e0a653868f6e3698d36cdd99e5a58903ec9469e448f21d98f7b16d8fa290
+# The modules built into the interpreter: Debian's list for its python3.11
+# (its PVER-minimal.README.Debian), matched as its rules match it -- each a
+# prefix of a commented line of Modules/Setup -- less pyexpat and
+# _elementtree, which there link the system's expat
+ARG CPYTHON_BUILTINS="_abc|_ast|_bisect|_blake2|_collections|_csv|_datetime|_functools|_heapq|_locale|_md5|_opcode|_operator|_pickle|_posixsubprocess|_random|_sha1|_sha3|_sha256|_sha512|_socket|_stat|_stringio|_struct|_tracemalloc|array|atexit|binascii|cmath|fcntl|grp|itertools|math|select|spwd|syslog|time|unicodedata|zlib"
 RUN curl -fsSLo /tmp/python.tar.xz \
         https://www.python.org/ftp/python/${CPYTHON_VERSION}/Python-${CPYTHON_VERSION}.tar.xz \
     && echo "${CPYTHON_SHA256}  /tmp/python.tar.xz" | sha256sum -c - \
     && mkdir /tmp/python && tar -xJf /tmp/python.tar.xz -C /tmp/python --strip-components=1 \
     && cd /tmp/python \
-    && ./configure --prefix=/usr/local --enable-shared --enable-optimizations --with-lto \
+    && ./configure --prefix=/usr/local --enable-optimizations --with-lto \
         --enable-loadable-sqlite-extensions --without-ensurepip --enable-option-checking=fatal \
-        LDFLAGS=-Wl,-rpath,/usr/local/lib \
+        CFLAGS=-specs=/usr/share/dpkg/no-pie-compile.specs \
+        LDFLAGS="-specs=/usr/share/dpkg/no-pie-link.specs -Wl,-z,relro -Wl,-z,now" \
+    && grep -E "^#(${CPYTHON_BUILTINS})" Modules/Setup | sed 's/^#//' >> Modules/Setup.local \
+    && grep -q -- -flto-partition=none Makefile.pre \
+    && sed -i 's/ -flto-partition=none//g' Makefile.pre Makefile \
+    && make Makefile Modules/config.c \
+    && ! grep -q -- -flto-partition=none Makefile \
     && make -j"$(nproc)" \
     && make install \
     && cd / && rm -rf /tmp/python /tmp/python.tar.xz \
@@ -73,15 +104,22 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && find /usr/local/lib/python3.11 -name '*.opt-[12].pyc' -delete \
     && rm -rf /usr/local/lib/python3.11/tkinter /usr/local/lib/python3.11/idlelib \
         /usr/local/lib/python3.11/turtledemo /usr/local/bin/idle3* \
+    && sed -i 's|-specs=/usr/share/dpkg/no-pie-[a-z]*\.specs||g' \
+        /usr/local/lib/python3.11/_sysconfigdata_*.py /usr/local/lib/python3.11/config-3.11-*/Makefile \
+        /usr/local/bin/python3*-config \
     && find /usr/local/lib -name '*.so*' -type f -exec strip --strip-unneeded '{}' + \
+    && strip /usr/local/bin/python3.11 \
     && ln -s python3 /usr/local/bin/python \
-    && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib"
+    && /usr/local/bin/python3 -m py_compile /usr/local/lib/python3.11/_sysconfigdata_*.py \
+    && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib, math, struct, sys, sysconfig; assert {'math', '_struct', 'array', '_datetime', 'itertools', 'zlib'} <= set(sys.builtin_module_names), 'the built-in modules'; assert 'specs' not in repr(sysconfig.get_config_vars()), 'a spec file recorded'; assert struct.unpack('<H', open(sys.executable, 'rb').read(18)[16:18])[0] == 2, 'a position-independent interpreter'"
 
 
-# -- what the node runs on ----------------------------------------------------
-FROM os AS base
-
-ENV PYTHON_VERSION=3.11
+# -- the image's own filesystem -------------------------------------------------
+# Everything that has to be a RUN on the image itself, the rarest to move
+# first. What comes after it in the image is laid in from stages of its own
+# (below), so nothing here is built again because a package or the
+# entrypoint moved.
+FROM os AS system
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     # The interpreter's own libraries (the python stage built against them),
@@ -114,17 +152,47 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# After the packages: a pin's move rebuilds nothing above it
+# Every file fetched with curl in this file names its version and is checked
+# against its SHA-256 before it is unpacked or run; a version moves with its
+# digest, in a release. (The pip installs of the build stage resolve from
+# PyPI at build time.)
+
+# PostgreSQL 18 client — pg_dump / pg_restore for node backups (backup.py);
+# jammy's own client is the 14 series, which cannot dump an 18 server.
+# The repository's key is checked like any download (its fingerprint is
+# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8).
+ARG PGDG_SIGNER_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+RUN apt-get update && apt-get install -y --no-install-recommends gnupg ca-certificates curl \
+    && curl -fsSLo /tmp/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "${PGDG_SIGNER_SHA256}  /tmp/pgdg.asc" | sha256sum -c - \
+    && gpg --dearmor -o /usr/share/keyrings/postgresql.gpg /tmp/pgdg.asc && rm /tmp/pgdg.asc \
+    && echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" \
+         > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+ENV PG_BIN=/usr/lib/postgresql/18/bin
+
+# The node's user: the backend and the agent CLI run as it. The image's
+# entrypoint (node_user.py, root's, outside /app — which that user can write)
+# hands it the node's folders and drops root, then runs the command.
+RUN useradd -m -s /bin/bash agent \
+    && mkdir -p /home/agent/.claude/debug \
+    && mkdir -p /home/agent/.claude/projects \
+    && echo '{}' > /home/agent/.claude/settings.json \
+    && mkdir -p /home/agent/.cache \
+    && chown -R agent:agent /home/agent/.claude /home/agent/.cache \
+    && mkdir /app
+
+
+# -- what the stages below run on: the system and the interpreter --------------
+FROM system AS base
+
+ENV PYTHON_VERSION=3.11
 COPY --from=python /usr/local/ /usr/local/
 
 
 # -- the build stage: compilers and headers, left behind -----------------------
 FROM base AS build
-
-# Every file fetched with curl in this file names its version and is checked
-# against its SHA-256 before it is unpacked or run; a version moves with its
-# digest, in a release. (The pip installs of this stage resolve from PyPI at
-# build time.)
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsndfile1-dev \
@@ -174,16 +242,30 @@ RUN pip install --no-cache-dir unidic-lite==1.0.8 && touch /usr/local/etc/mecabr
 RUN pip install --no-cache-dir "libtorrent>=2.0.15"
 
 
-# -- the image -----------------------------------------------------------------
-FROM base
+# -- the libraries' bytecode ---------------------------------------------------
+# The node reads no bytecode it cannot write (PI-NODE-2A). /app is the
+# checkout's backend/, read-only to the node: a .pyc beside its sources — a
+# host interpreter's, or one a node left before that mount — would be read
+# for as long as its source keeps its mtime, an update included. Every
+# interpreter of the image but node_user.py's (isolated, -I) keeps its cache
+# under this prefix instead: the libraries' compiled here, root's, and the
+# node's own modules compiled as they are imported, written nowhere. A
+# library file that does not compile on 3.11 (torch ships 3.12 syntax among
+# its tests) is one nothing imports. Compiled over the build stage's own
+# files: the image's copy of them keeps their times, which a .pyc names.
+FROM build AS bytecode
+ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache
+RUN python -c "import compileall, sys; [compileall.compile_dir(p, quiet=1, workers=0) for p in sys.path if p.startswith('/usr/') and p.endswith(('python3.11', 'site-packages'))]" \
+    && test -d /usr/local/lib/sautium/pycache/usr/local/lib/python3.11/site-packages
 
+
+# -- Node.js 22, the official build (for the Claude Code CLI) ------------------
+# On the system alone, so its /usr/local holds Node.js and nothing else.
+FROM system AS node
 # BuildKit names the architecture; the classic builder leaves it empty, and
-# the two downloads below then ask dpkg
+# the downloads then ask dpkg
 ARG TARGETARCH
 ARG ASSISTANT_CLI=1
-ARG STREAMING=1
-
-# Node.js 22, the official build (for the Claude Code CLI)
 ARG NODE_VERSION=22.23.2
 ARG NODE_SHA256_ARM64=fff4078c5def658577f92c88db7db3bc0072924bfb93fe52c1e744a54e94abb8
 ARG NODE_SHA256_AMD64=d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307
@@ -200,43 +282,28 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
         && rm /tmp/node.tar.xz && node --version; \
     fi
 
-# The Claude Code CLI at the exact version and integrity hashes its lockfile
-# names (agents/claude-code/package-lock.json): it moves with a release, never
-# at a container's start, and its own updater stays off.
-COPY agents/claude-code/ /opt/agents/claude-code/
+
+# -- the Claude Code CLI ---------------------------------------------------------
+# At the exact version and integrity hashes its lockfile names
+# (agents/claude-code/package-lock.json): it moves with a release, never at a
+# container's start, and its own updater stays off.
+FROM node AS cli
+ARG ASSISTANT_CLI=1
+COPY --chown=0:0 agents/claude-code/ /opt/agents/claude-code/
 RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
         npm ci --prefix /opt/agents/claude-code --no-audit --no-fund && npm cache clean --force; \
     fi
-ENV PATH=/opt/agents/claude-code/node_modules/.bin:$PATH
-ENV DISABLE_AUTOUPDATER=1
 
-# The node's user: the backend and the agent CLI run as it. The image's
-# entrypoint (node_user.py, root's, outside /app — which that user can write)
-# hands it the node's folders and drops root, then runs the command.
-RUN useradd -m -s /bin/bash agent \
-    && mkdir -p /home/agent/.claude/debug \
-    && mkdir -p /home/agent/.claude/projects \
-    && echo '{}' > /home/agent/.claude/settings.json \
-    && mkdir -p /home/agent/.cache \
-    && chown -R agent:agent /home/agent/.claude /home/agent/.cache
-COPY node_user.py /usr/local/lib/sautium/node_user.py
-ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]
 
-# The packages the build stage installed (pip, the libraries, their scripts,
-# the dictionary's mecabrc): everything pip wrote lives under /usr/local
-COPY --from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
-COPY --from=build /usr/local/bin/ /usr/local/bin/
-COPY --from=build /usr/local/etc/mecabrc /usr/local/etc/mecabrc
-
-# Set working directory
-WORKDIR /app
-
-# deno: the sandboxed JS runtime yt-dlp solves YouTube's player challenges in
+# -- deno: the sandboxed JS runtime yt-dlp solves YouTube's player challenges in
 # (yt-dlp itself the node installs into its cache: streaming/ytdlp_release.py)
+FROM base AS deno
+ARG TARGETARCH
+ARG STREAMING=1
 ARG DENO_VERSION=2.9.8
 ARG DENO_SHA256_ARM64=d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905
 ARG DENO_SHA256_AMD64=e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609
-RUN if [ "${STREAMING}" = 1 ]; then \
+RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
         case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
             arm64) deno_arch=aarch64; deno_sha256="${DENO_SHA256_ARM64}" ;; \
             amd64) deno_arch=x86_64; deno_sha256="${DENO_SHA256_AMD64}" ;; \
@@ -245,47 +312,58 @@ RUN if [ "${STREAMING}" = 1 ]; then \
         && curl -fsSLo /tmp/deno.zip \
             https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${deno_arch}-unknown-linux-gnu.zip \
         && echo "${deno_sha256}  /tmp/deno.zip" | sha256sum -c - \
-        && python -c "import zipfile; zipfile.ZipFile('/tmp/deno.zip').extractall('/usr/local/bin')" \
-        && chmod +x /usr/local/bin/deno && rm /tmp/deno.zip \
-        && deno --version; \
+        && python -c "import zipfile; zipfile.ZipFile('/tmp/deno.zip').extractall('/deno')" \
+        && chmod +x /deno/deno && rm /tmp/deno.zip \
+        && /deno/deno --version; \
     fi
 
-# PostgreSQL 18 client — pg_dump / pg_restore for node backups (backup.py);
-# jammy's own client is the 14 series, which cannot dump an 18 server.
-# The repository's key is checked like any download (its fingerprint is
-# B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8).
-ARG PGDG_SIGNER_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
-RUN apt-get update && apt-get install -y --no-install-recommends gnupg ca-certificates curl \
-    && curl -fsSLo /tmp/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-    && echo "${PGDG_SIGNER_SHA256}  /tmp/pgdg.asc" | sha256sum -c - \
-    && gpg --dearmor -o /usr/share/keyrings/postgresql.gpg /tmp/pgdg.asc && rm /tmp/pgdg.asc \
-    && echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" \
-         > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
-ENV PG_BIN=/usr/lib/postgresql/18/bin
 
-# The node reads no bytecode it cannot write (PI-NODE-2A). /app is the
-# checkout's backend/, read-only to the node: a .pyc beside its sources — a
-# host interpreter's, or one a node left before that mount — would be read
-# for as long as its source keeps its mtime, an update included. Every
-# interpreter of the image but node_user.py's (isolated, -I) keeps its cache
-# under this prefix instead: the libraries' compiled here, root's, and the
-# node's own modules compiled as they are imported, written nowhere. A
-# library file that does not compile on 3.11 (torch ships 3.12 syntax among
-# its tests) is one nothing imports.
+# -- the image -----------------------------------------------------------------
+# The image is the node's RUNTIME and nothing of its code: every compose file
+# mounts the checkout's backend/ over /app, read-only. What it is made of is
+# this file and what its COPY lines name — the list a release states beside
+# its images (desktop/release_images.json), whose key says when the images a
+# release names are still its own.
+#
+# Each piece is laid in with --link: a layer made from its stage alone, not
+# from what lies under it, so the builder that publishes the release's
+# images takes it from its cache whatever else moved — and a box downloads
+# only the piece that changed (the entrypoint: kilobytes; a requirements
+# file: the packages and their bytecode). A plain COPY gets a new digest
+# whenever any layer under it was built again, the same bytes or not.
+FROM system
+
+COPY --link --from=python /usr/local/ /usr/local/
+
+# The packages the build stage installed (pip, the libraries, their scripts,
+# the dictionary's mecabrc): everything pip wrote lives under /usr/local
+COPY --link --from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
+COPY --link --from=build /usr/local/bin/ /usr/local/bin/
+COPY --link --from=build /usr/local/etc/mecabrc /usr/local/etc/mecabrc
+COPY --link --from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache
 ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache
-RUN python -c "import compileall, sys; [compileall.compile_dir(p, quiet=1, workers=0) for p in sys.path if p.startswith('/usr/') and p.endswith(('python3.11', 'site-packages'))]" \
-    && test -d /usr/local/lib/sautium/pycache/usr/local/lib/python3.11/site-packages
 
-# Copy application code
-COPY . .
+COPY --link --from=deno /deno/ /usr/local/bin/
+
+COPY --link --from=node /usr/local/ /usr/local/
+COPY --link --from=cli /opt/agents/claude-code/ /opt/agents/claude-code/
+ENV PATH=/opt/agents/claude-code/node_modules/.bin:$PATH
+ENV DISABLE_AUTOUPDATER=1
+
+# Root's, whoever owned the file in the build's context (a tar names its
+# owners, and the node's user must never be the one who can rewrite what
+# runs as root before it)
+COPY --link --chown=0:0 --chmod=644 node_user.py /usr/local/lib/sautium/node_user.py
+ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]
+
+WORKDIR /app
 
 # Expose FastAPI port and DHT UDP port
 EXPOSE 8000
 EXPOSE 19001/udp
 
 # Set environment variables
+ENV PYTHON_VERSION=3.11
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 

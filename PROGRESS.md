@@ -4518,6 +4518,76 @@ device on the network; none of them may hold for it more than a bound.
   (`machine_tier.image_build_refusal`),
   until a prebuilt image, named by digest in the signed release, takes the
   build off the boxes.
+- **The interpreter has the distributions' own shape** (since 2026-11-30,
+  IMAGE-PREBUILT). The stage above ran bytecode as fast as deadsnakes' on
+  amd64 and, measured later on a Raspberry Pi 5, 7–13 % slower on arm64
+  (loops and floats; sorting 22 %). Ubuntu's own build rules, read and
+  then rebuilt piece by piece on the Pi, gave the cause in three parts,
+  each seen apart: GCC's default LTO partitioning and the modules Debian
+  builds INTO the interpreter (`math`, `_struct`, `array`, `_datetime`,
+  `itertools`, `zlib` …) bring the loops level; the floats' 10 % is
+  position independence — a static interpreter that is still
+  position-independent is no faster than the shared one, the same build
+  made NOT position-independent (dpkg's spec files, which leave shared
+  objects alone) is within 0–3 % of deadsnakes' package on nine cases of
+  ten. Sorting stays 13 % behind, in deadsnakes' own recipe built here
+  too. The stage is that build: static, not position-independent, default
+  partitioning, Debian's built-in list. It has a price: the interpreter's
+  own code and data — its type objects, its runtime's state — and the
+  modules built into it sit at a fixed address in every process; the
+  shared libraries', the modules' that stay shared objects, the heap's and
+  the stack's stay random. That is what deadsnakes' interpreter is (read
+  off its binary: `EXEC`, partial RELRO), so what every node ran until
+  2026-11-26; this one's relocations are all read-only once it has
+  started (`-z relro -z now`), where that one's were so only in part (its
+  PLT's table stayed writable). And the build got
+  lighter, not heavier: CPython's `--with-lto` asks for one whole-program
+  unit, which took 1.75 GB at the link; partitioned, the whole build takes
+  about 1 GB (a static whole-unit build had left a 4 GB board 257 MB).
+- **A box pulls the image its release names** (since 2026-11-30,
+  IMAGE-PREBUILT). A Linux Docker node compiled CPython and resolved PyPI
+  at its setup and whenever a release moved the pin: 26 minutes and ~7 GB
+  of writes on a 4 GB Raspberry Pi 5's card, impossible under ~2.5 GB of
+  memory. Now `desktop/release_images.json` of the signed tree names one
+  multi-arch index per install variant by digest, and the setup and the
+  host agent's update pull it (`desktop/release_images.py`): by digest
+  only, under nobody's sign-in, taken only when Docker lists that digest
+  among the image's own — a registry is asked for bytes and never believed
+  about them. What decided the shape:
+  - *The image is the node's runtime and none of its code.* The CPU file's
+    `COPY . .` is gone (every compose file mounts the checkout over
+    `/app`), so the image is five paths of the tree, three arguments and
+    an architecture — and a release that moves only code names the same
+    image: nothing to download.
+  - *The key and its list.* The file states a key over git's object ids of
+    exactly those inputs at the commit the images were built from; a tree
+    that no longer matches names no image (the box builds), so a forgotten
+    rebuild cannot put a stale runtime under new code. The LIST is data in
+    the file, not code: an update is run by the installed agent, older
+    than the release it reads, and a list in code would make the first
+    release with a new input unreadable to every node.
+  - *Layers that do not rest on each other.* Measured: a layer gets a new
+    digest whenever any layer under it was built again, its bytes
+    unchanged — an edit of the entrypoint would have been 290 MB of a Nano
+    box's 506. Each piece is laid in with `COPY --link` from a stage of its
+    own, which the publishing builder (buildx, `docker-container`) takes
+    from its cache whatever moved below; Docker's own builder accepts the
+    flag and gains nothing, so a box's fallback build is as before.
+  - *The fallback and the small board.* Where a release names no image for
+    the install, or no registry serves it, the node builds as before and
+    says why — except on a machine that cannot build, which is refused
+    only there: after the survey, before anything dear, with no day's try
+    spent (a registry that does not answer is asked again ten minutes
+    later). The memory refusal is asked on every road into a build and
+    never before a pull.
+  - *The builder is the single point, and its cache part of the release*
+    (`docs/RELEASING.md`): the maintainer's machines, BuildKit pinned by
+    digest with its garbage collection off, the cache never taken from a
+    registry (an imported cache would let the registry choose a layer of
+    an image the tag signs); `release.py tag` refuses a release whose list
+    is not its tree's or whose digests do not answer an anonymous request.
+  Sizes (amd64, compressed): 506 MB without the models and the assistant,
+  1.39 GB with everything.
 - **Every process tests its fpcalc before it analyses.** It fingerprints a
   12 s synthetic signal shipped in the tree (`backend/fingerprint_probe/`,
   made by `scripts/make_fingerprint_probe.py`) and compares the print with
