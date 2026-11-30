@@ -40,7 +40,7 @@ from typing import Callable, Dict, Optional
 
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
-                         download_resumable, drop_indexes, noop as _noop,
+                         NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
                          rebuild_indexes, unlock_all, verify_sha256)
 
 logger = logging.getLogger("mb_dump_load")
@@ -291,7 +291,7 @@ def _discard_other_versions(archive: str, keep: str) -> None:
 
 
 def download(version: str, archive: str = _DEFAULT_ARCHIVE,
-             progress_cb: ProgressCb = _noop) -> str:
+             progress_cb: ProgressCb = _noop, hold: Hold = NO_HOLD) -> str:
     """Resumable streaming download of ``{archive}.tar.bz2`` for ``version``
     (dump_common.download_resumable: Range resume, stuck-slow reconnect),
     verified against the mirror's SHA-256 before anything reads it. The
@@ -304,12 +304,13 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     expected = expected_sha256(version, archive)   # before the 7 GB, not after
     _discard_other_versions(archive, path)
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
-                       progress_cb, label=f"MB {archive}")
+                       progress_cb, label=f"MB {archive}", hold=hold)
     size = os.path.getsize(path)
     progress_cb({"phase": "verifying", "pct": 0})
     try:
         verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
-            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}))
+            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
+            hold=hold)
     except RuntimeError:
         os.remove(path)
         raise
@@ -357,14 +358,19 @@ def _saved_ddl_path(archive: str) -> str:
 
 def stream_load(archive: str, version: str,
                 progress_cb: ProgressCb = _noop,
-                tables: Optional[list] = None, locked: bool = False) -> Dict[str, int]:
+                tables: Optional[list] = None, locked: bool = False,
+                hold: Hold = NO_HOLD) -> Dict[str, int]:
     """Decompress ``{archive}.tar.bz2`` of ``version`` once and pipe each
     member belonging to that archive straight into ``COPY`` — no extracted
     files, indexes dropped for the COPY and rebuilt per table. ``tables``
     narrows the pass to a subset of the archive's (table, member) pairs — how
     tables added to TABLES after a dump landed are loaded without redoing the
     rest. ``locked``: the caller holds MB_LOAD_LOCK_KEY already (a full load,
-    `_load_lock`), so this pass takes it no second time. Returns
+    `_load_lock`), so this pass takes it no second time. ``hold`` is asked
+    before each table, each index build and each ANALYZE — between
+    transactions, under the load lock: the readers back off while it is held
+    as they do for the whole load, and releasing it between tables would show
+    them a dump half one version and half the next. Returns
     ``{table: load_order}``."""
     from db_pool import get_conn
     path = _dump_path(archive, version)
@@ -406,6 +412,7 @@ def stream_load(archive: str, version: str,
 
                 def _load_table(table: str, fh, size: int) -> None:
                     nonlocal cum_w
+                    hold()
                     w = _LOAD_WEIGHT.get(table, 0.01) / total_w
                     # overall pct = (completed weight + this table's weight × byte frac)
                     def _on_bytes(read_bytes, _w=w, _c=cum_w, _s=size, _t=table):
@@ -435,7 +442,7 @@ def stream_load(archive: str, version: str,
                         part = _COPY_FRAC + (1 - _COPY_FRAC) * min(frac, 1.0)
                         progress_cb({"phase": "indexing", "table": _t,
                                      "pct": min(99, round((_c + _w * part) * 100))})
-                    rebuild_indexes(conn, ddl[table], _on_frac)
+                    rebuild_indexes(conn, ddl[table], _on_frac, hold)
                     cum_w += w
                     counts[table] = len(counts) + 1
                     progress_cb({"phase": "loading", "table": table,
@@ -453,6 +460,7 @@ def stream_load(archive: str, version: str,
                     if dep and dep in in_pass and dep not in counts:
                         # Its filter needs ids the archive has not delivered
                         # yet — park the raw member on disk, load it after.
+                        hold()
                         spath = os.path.join(_DATA, f"spool_{table}.tsv")
                         progress_cb({"phase": "loading", "table": table,
                                      "pct": min(99, round(cum_w * 100))})
@@ -504,6 +512,7 @@ def stream_load(archive: str, version: str,
             # Per table (not one statement) so multi-minute ANALYZE over 21 GB
             # moves the bar instead of freezing at the loading pct.
             for i, (t, _) in enumerate(tables):
+                hold()
                 progress_cb({"phase": "analyzing", "table": t,
                              "pct": round(i / len(tables) * 100)})
                 cur.execute(f"ANALYZE {t}")
@@ -543,9 +552,11 @@ def _load_lock():
             unlock_all(conn)
 
 
-def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> Dict:
+def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
+                      hold: Hold = NO_HOLD) -> Dict:
     """Full update: pick newest version, download if needed, stream-load, stamp
-    the VERSION marker. Returns ``{version, loaded, skipped_download}``."""
+    the VERSION marker; ``hold`` is where it gives way to the music. Returns
+    ``{version, loaded, skipped_download}``."""
     progress_cb({"phase": "checking"})
     version = latest_version()
     if not version:
@@ -570,8 +581,8 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> D
             subset = [(t, m) for t, m in _archive_tables(archive) if t in missing]
             if not subset:
                 continue
-            path = download(version, archive, progress_cb)
-            stream_load(archive, version, progress_cb, tables=subset)
+            path = download(version, archive, progress_cb, hold)
+            stream_load(archive, version, progress_cb, tables=subset, hold=hold)
             try:
                 os.remove(path)
             except OSError:
@@ -583,8 +594,8 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> D
         return {"version": version, "loaded": True, "up_to_date": False,
                 "added": missing}
 
-    with _load_lock() as hold:
-        _full_load(version, progress_cb, hold)
+    with _load_lock() as take_lock:
+        _full_load(version, progress_cb, take_lock, hold)
     # What the node learned while it asked MusicBrainz no longer binds a node
     # that holds its database: a pairing its answers refuted is the dump's to
     # judge now, and a cooldown on asking it would only keep the "waits for
@@ -624,13 +635,17 @@ def _rename_composers(why: str) -> None:
         logger.info("composer credits derived again for %d track(s) %s", renamed, why)
 
 
-def _full_load(version: str, progress_cb: ProgressCb, hold: Callable[[], None]) -> None:
+def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], None],
+               hold: Hold = NO_HOLD) -> None:
     """Every archive of `version` loaded, the post-load refreshes, and the
-    completion marker — under the load lock from the first COPY on."""
-    for archive in _archives():
-        path = download(version, archive, progress_cb)  # resumes this version's partial
-        hold()
-        stream_load(archive, version, progress_cb, locked=True)
+    completion marker — under the load lock from the first COPY on. Every
+    archive is downloaded and verified before the lock is taken: a wait for
+    the music there keeps nothing from the readers."""
+    paths = [download(version, archive, progress_cb, hold)   # resumes this version's partial
+             for archive in _archives()]
+    for archive, path in zip(_archives(), paths):
+        take_lock()
+        stream_load(archive, version, progress_cb, locked=True, hold=hold)
         # Reclaim the archive — the data now lives in the DB, and a future
         # update re-downloads the (newer) version anyway.
         try:
@@ -640,12 +655,14 @@ def _full_load(version: str, progress_cb: ProgressCb, hold: Callable[[], None]) 
     # Genres aren't in the dump archives — refresh the curated vocabulary too so a
     # full update keeps mb_genre in sync with the dumped tags. Non-fatal: a dump
     # reload shouldn't fail just because the MB API blipped.
+    hold()
     try:
         load_genre_list(progress_cb)
     except Exception as e:
         logger.warning("genre vocabulary refresh failed (kept previous): %s", e)
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync. Non-fatal, like the genre refresh.
+    hold()
     try:
         from canon.genres import refresh_album_mb_genres
         refresh_album_mb_genres(progress_cb)

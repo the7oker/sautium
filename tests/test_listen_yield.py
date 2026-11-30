@@ -397,7 +397,7 @@ def test_a_dump_job_waits_before_it_begins_and_says_so(monkeypatch):
     loads = []
     loader = types.ModuleType("_listen_yield_loader")
     loader.disk_budget = lambda: {"can_fit": True}
-    loader.download_and_load = lambda progress, force: loads.append(time.monotonic()) or {}
+    loader.download_and_load = lambda progress, force, hold: loads.append(time.monotonic()) or {}
     monkeypatch.setitem(sys.modules, "_listen_yield_loader", loader)
     said = []
     job = dump_job.DumpJob("test", "_listen_yield_loader", "test", read=lambda k: None,

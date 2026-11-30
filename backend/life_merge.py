@@ -76,6 +76,7 @@ SETTINGS_ALLOWLIST = frozenset({
     "enrichment.background_enabled",
     "lastfm.scrobbling_enabled", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
+    "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
 })
 
 ProgressFn = Callable[..., None]

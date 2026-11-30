@@ -18612,7 +18612,65 @@
     },
   };
 
-  function _dumpBlockHTML(family, d) {
+  // The automatic update's night window (dump_job.NightlyCheck), one for
+  // both families: its words, and what a family's last check found
+  const DUMP_WINDOW_NOTE = 'With Automatic update on, the node looks for a newer version once a night, '
+    + 'when this window opens, and begins a download only inside it — one still running when the window '
+    + 'closes goes on. While HQPlayer plays on this machine, a download or load waits and goes on when the music stops.';
+  const DUMP_CHECK_OUTCOMES = {
+    current: 'up to date',
+    newer: 'a newer version found',
+    unreachable: 'the server did not answer',
+    failed: 'the check failed',
+    no_room: 'not enough free space',
+    busy: 'an update was already running',
+    deferred: 'a newer version waits for the next night',
+  };
+  const DUMP_WINDOW_HOURS = [1, 2, 3, 4, 5, 6, 8, 10, 12];
+  const _hh = (h) => `${String(h).padStart(2, '0')}:00`;
+  const _browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (_) { return null; } };
+
+  // The hour the window opens, in the zone it was set in: named only where
+  // that is not this browser's (none set yet: the machine's own clock)
+  function _dumpWindowStartLabel(w) {
+    const zone = w.zone || w.machine_zone;
+    return zone && zone !== _browserZone() ? `${_hh(w.start)} ${zone}` : _hh(w.start);
+  }
+
+  function _dumpWindowHTML(w) {
+    return `
+      <div class="profile-group-label">Automatic update window</div>
+      <div class="form-group">
+        <div class="form-row">
+          <span class="form-label">Opens at</span>
+          <button class="select-trigger" data-action="dump-window-start">
+            ${escapeProfileHtml(_dumpWindowStartLabel(w))}
+            <span class="chev">${SETTINGS_ICONS.chev}</span>
+          </button>
+        </div>
+        <div class="form-row">
+          <span class="form-label">Stays open</span>
+          <button class="select-trigger" data-action="dump-window-hours">
+            ${escapeProfileHtml(w.hours === 1 ? '1 hour' : `${w.hours} hours`)}
+            <span class="chev">${SETTINGS_ICONS.chev}</span>
+          </button>
+        </div>
+        <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMP_WINDOW_NOTE)}</div></div>
+      </div>`;
+  }
+
+  // A family's "Nightly check" row: when the node looks next, and when it
+  // last did and what it found. Empty while its automatic update is off.
+  function _dumpCheckHTML(d, w) {
+    if (!d.auto_update) return '';
+    const next = w && w.next_check_at ? `next ${fmtUntil(w.next_check_at)}` : '';
+    const last = d.last_check && d.last_check.at
+      ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(DUMP_CHECK_OUTCOMES[d.last_check.outcome] || d.last_check.outcome)}`
+      : 'not checked yet';
+    return `<div class="form-row"><span class="form-label">Nightly check</span><span class="form-value">${[next, last].filter(Boolean).join(' · ')}</span></div>`;
+  }
+
+  function _dumpBlockHTML(family, d, w) {
     const copy = DUMP_FAMILIES[family];
     d = d || {};
     const running = !!(d.update && d.update.running);
@@ -18641,6 +18699,7 @@
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
+        <div data-${family}-check data-drawn="${escapeProfileHtml(_dumpCheckHTML(d, w))}">${_dumpCheckHTML(d, w)}</div>
       </div>
       <div data-${family}-actions>${actions}</div>`;
   }
@@ -18678,6 +18737,25 @@
       btn.setAttribute('aria-pressed', want ? 'true' : 'false');
       serialized(`${family}.auto`, () => fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want }) }));
     });
+  }
+
+  function _wireDumpWindow(root, w) {
+    const put = (change) => serialized('dumps.window', () => fetch('/api/settings/databases/window', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      // The hours are the person's, read in this browser's zone from now on
+      body: JSON.stringify({ start: w.start, hours: w.hours, zone: _browserZone(), ...change }),
+    }));
+    const onA = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
+    onA('[data-action="dump-window-start"]', (e) => onceInFlight(e.currentTarget, async () => {
+      const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) }));
+      const id = await openSettingsPicker({ title: 'Opens at', options, currentId: w.start });
+      if (id != null) await put({ start: Number(id) });
+    }));
+    onA('[data-action="dump-window-hours"]', (e) => onceInFlight(e.currentTarget, async () => {
+      const options = DUMP_WINDOW_HOURS.map(h => ({ id: h, label: h === 1 ? '1 hour' : `${h} hours` }));
+      const id = await openSettingsPicker({ title: 'Stays open', options, currentId: w.hours });
+      if (id != null) await put({ hours: Number(id) });
+    }));
   }
 
   async function _fetchDumps() {
@@ -18741,11 +18819,13 @@
     root.innerHTML = `
       <section class="screen screen-settings">
         ${_settingsHeader('Offline databases')}
-        ${families.map(f => `<div data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key])}</div>`).join('')}
+        ${families.map(f => `<div data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key], data.window)}</div>`).join('')}
+        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>
       </section>
     `;
     _wireBack(root);
     families.forEach(f => _wireDump(root, f));
+    _wireDumpWindow(root, data.window);
     _subscribeDumpStream(root);
   }
 
@@ -18778,13 +18858,28 @@
           if (pct == null) { bar.classList.add('indeterminate'); if (fill) fill.style.width = ''; }
           else { bar.classList.remove('indeterminate'); if (fill) fill.style.width = pct + '%'; }
         }
+        // The nightly check's row follows the node's wake (a check made, the
+        // next one computed, the switch turned) — only where its words moved
+        const check = root.querySelector(`[data-${family}-check]`);
+        const checkHTML = _dumpCheckHTML(d, data.window);
+        if (check && check.dataset.drawn !== checkHTML) {
+          check.innerHTML = checkHTML;
+          check.dataset.drawn = checkHTML;
+        }
         // A progress line on screen with the job gone = it just finished:
         // re-render the block so the counts and the action row catch up.
         const block = root.querySelector(`[data-${family}-block]`);
         if (block && line && !running) {
-          block.innerHTML = _dumpBlockHTML(family, d);
+          block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
         }
+      }
+      const win = root.querySelector('[data-dump-window]');
+      const winHTML = _dumpWindowHTML(data.window);
+      if (win && win.dataset.drawn !== winHTML) {
+        win.innerHTML = winHTML;
+        win.dataset.drawn = winHTML;
+        _wireDumpWindow(root, data.window);
       }
     }
 

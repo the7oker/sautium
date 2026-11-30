@@ -1,0 +1,465 @@
+"""A dump updates by night, in the window the person sets, and waits for the
+music (DUMP-NIGHT-1, B-205).
+
+- The window (dump_job.Window): a start hour and a length in the person's
+  time zone — across a day's turn and the clocks' changes.
+- The nightly check (dump_job.NightlyCheck): a start inside the window checks
+  at once, one outside it starts nothing; what it queues begins only inside
+  the window, and the window's end lets go of a job still waiting to begin.
+- The load gives way to the music at its item boundaries — a download's
+  chunk (the connection closed, resumed by Range, no attempt spent), a
+  staging batch, a table, an index build — never inside a transaction, and
+  its row says so; the fake HQPlayer here is a PlaybackManager told
+  "playing", as its status thread tells it.
+- The window's settings are the person's (RESTORE-FIT-1's classes)."""
+
+import hashlib
+import http.server
+import io
+import json
+import os
+import sys
+import tarfile
+import threading
+import time
+import types
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import dump_job  # noqa: E402
+from config import settings  # noqa: E402
+from desktop.p2p import load_meter  # noqa: E402
+
+WAIT = 5.0
+KYIV = "Europe/Kyiv"
+
+
+def _utc(*a) -> float:
+    return datetime(*a, tzinfo=timezone.utc).timestamp()
+
+
+def _until(pred, timeout=WAIT) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+# ── the window ───────────────────────────────────────────────────────────────
+
+def test_the_next_check_is_tonights_start_before_the_window_and_tomorrows_after_it():
+    w = dump_job.Window(3, 4, KYIV)                      # Kyiv is UTC+2 in December
+    assert w.around(_utc(2026, 12, 1, 12)) == (_utc(2026, 12, 2, 1), _utc(2026, 12, 2, 5))
+    assert w.around(_utc(2026, 12, 2, 3)) == (_utc(2026, 12, 2, 1), _utc(2026, 12, 2, 5))   # inside
+    assert w.around(_utc(2026, 12, 2, 5)) == (_utc(2026, 12, 3, 1), _utc(2026, 12, 3, 5))   # its end
+    assert w.around(_utc(2026, 12, 2, 0, 59)) == (_utc(2026, 12, 2, 1), _utc(2026, 12, 2, 5))
+
+
+def test_a_window_across_midnight_is_the_one_begun_yesterday():
+    w = dump_job.Window(23, 4, KYIV)
+    # 01:00 Kyiv on the 2nd is inside the window opened at 23:00 on the 1st
+    assert w.around(_utc(2026, 12, 1, 23)) == (_utc(2026, 12, 1, 21), _utc(2026, 12, 2, 1))
+    # 03:30 Kyiv: past it, the next opens at 23:00 that day
+    assert w.around(_utc(2026, 12, 2, 1, 30)) == (_utc(2026, 12, 2, 21), _utc(2026, 12, 3, 1))
+
+
+def test_a_start_the_clocks_skip_is_the_moment_they_skip_to():
+    """Kyiv springs forward on 2027-03-28 at 03:00 EET, to 04:00 EEST: that
+    night's 03:00 does not exist, and the window opens at the change."""
+    w = dump_job.Window(3, 4, KYIV)
+    assert w.around(_utc(2027, 3, 27, 12)) == (_utc(2027, 3, 28, 1), _utc(2027, 3, 28, 5))
+    # The night after, 03:00 is EEST: an hour earlier in UTC
+    assert w.around(_utc(2027, 3, 28, 12)) == (_utc(2027, 3, 29, 0), _utc(2027, 3, 29, 4))
+
+
+def test_a_start_the_clocks_repeat_is_its_first_time_and_the_length_is_elapsed():
+    """Kyiv falls back on 2026-10-25 at 04:00 EEST, to 03:00 EET: 03:00
+    comes twice, and the window opens at the first; it lasts four hours."""
+    w = dump_job.Window(3, 4, KYIV)
+    assert w.around(_utc(2026, 10, 24, 12)) == (_utc(2026, 10, 25, 0), _utc(2026, 10, 25, 4))
+    assert w.around(_utc(2026, 10, 25, 12)) == (_utc(2026, 10, 26, 1), _utc(2026, 10, 26, 5))
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the machine's zone is set by TZ on Unix")
+def test_no_zone_is_the_machines_own_local_time(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")               # UTC+9, no DST
+    time.tzset()
+    try:
+        w = dump_job.Window(3, 4, None)
+        assert w.around(_utc(2026, 12, 1, 12)) == (_utc(2026, 12, 1, 18), _utc(2026, 12, 1, 22))
+        # A zone this machine has no database for reads as its own time
+        assert dump_job.Window(3, 4, "Nowhere/Atlantis").around(_utc(2026, 12, 1, 12)) == \
+            w.around(_utc(2026, 12, 1, 12))
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+# ── the nightly check ────────────────────────────────────────────────────────
+
+class _Job:
+    """A family as the nightly check sees it: its switch and its check."""
+
+    def __init__(self, family, on=True):
+        self.family, self.on, self.checks = family, on, []
+
+    def auto_update(self):
+        return self.on
+
+    def nightly_check(self, until):
+        self.checks.append(until)
+
+    def _notify(self):
+        pass
+
+
+def _settings(start, hours, zone="UTC"):
+    values = {dump_job.WINDOW_START: start, dump_job.WINDOW_HOURS: hours, dump_job.WINDOW_ZONE: zone}
+    return values.get
+
+
+@pytest.fixture
+def nightly():
+    made = []
+
+    def make(jobs, read):
+        n = dump_job.NightlyCheck(jobs, read)
+        made.append(n)
+        n.start()
+        return n
+    yield make
+    for n in made:
+        n.stop()
+
+
+def test_a_start_inside_the_window_checks_every_family_on_at_once(nightly):
+    hour = datetime.now(timezone.utc).hour
+    mb, lb, off = _Job("musicbrainz"), _Job("listenbrainz"), _Job("other", on=False)
+    n = nightly((mb, lb, off), _settings((hour - 1) % 24, 3))
+    assert _until(lambda: mb.checks and lb.checks)
+    start, end = dump_job.Window((hour - 1) % 24, 3, "UTC").around(time.time())
+    assert mb.checks == [end] and lb.checks == [end] and off.checks == []
+    # The next check is the next night's, not this one's again
+    assert _until(lambda: n.next_at == start + 86400)
+
+
+def test_a_start_outside_the_window_starts_nothing_and_says_when_it_will(nightly):
+    hour = datetime.now(timezone.utc).hour
+    mb = _Job("musicbrainz")
+    n = nightly((mb,), _settings((hour + 2) % 24, 1))
+    start, _ = dump_job.Window((hour + 2) % 24, 1, "UTC").around(time.time())
+    assert _until(lambda: n.next_at == start)
+    assert mb.checks == []
+
+
+def test_a_family_turned_on_inside_a_checked_window_is_checked_then_and_no_other_again(nightly):
+    hour = datetime.now(timezone.utc).hour
+    mb, lb = _Job("musicbrainz"), _Job("listenbrainz", on=False)
+    n = nightly((mb, lb), _settings((hour - 1) % 24, 3))
+    assert _until(lambda: mb.checks)
+    lb.on = True
+    n.changed()
+    assert _until(lambda: lb.checks)
+    time.sleep(0.1)
+    assert len(mb.checks) == 1 and len(lb.checks) == 1
+
+
+def test_nothing_on_is_no_next_check_and_no_wake(nightly):
+    n = nightly((_Job("musicbrainz", on=False),), _settings(3, 4))
+    time.sleep(0.1)
+    assert n.next_at is None
+
+
+class _Loader(types.ModuleType):
+    """A loader as the job sees it, the mirror a stand-in: ``latest`` its
+    newest version, ``loaded`` this node's."""
+
+    def __init__(self, name, latest, loaded):
+        super().__init__(name)
+        self.latest, self.loaded, self.loads = latest, loaded, []
+
+    def disk_budget(self):
+        return {"can_fit": True, "required_gb": 1, "free_gb": 10}
+
+    def latest_version(self):
+        return self.latest
+
+    def loaded_version(self):
+        return self.loaded
+
+    def stats(self):
+        return {"loaded": self.loaded is not None}
+
+    def download_and_load(self, progress, force, hold):
+        self.loads.append(time.time())
+        return {"version": self.latest}
+
+
+def _job(monkeypatch, loader):
+    monkeypatch.setitem(sys.modules, loader.__name__, loader)
+    store = {}
+    job = dump_job.DumpJob("test", loader.__name__, "test", read=store.get,
+                           write=store.__setitem__, notify=lambda: None)
+    return job, store
+
+
+def test_a_newer_dump_found_in_the_window_begins_in_it(monkeypatch):
+    loader = _Loader("_night_loader_newer", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    job.nightly_check(until=time.time() + 60)
+    assert _until(lambda: loader.loads and not job.state["running"])
+    assert store["test.last_check"]["outcome"] == "newer"
+    assert store["test.last_update_at"]
+
+
+def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
+    loader = _Loader("_night_loader_current", latest="v2", loaded="v2")
+    job, store = _job(monkeypatch, loader)
+    job.nightly_check(until=time.time() + 60)
+    assert store["test.last_check"]["outcome"] == "current"
+    assert not job.state["running"] and loader.loads == []
+
+
+def test_a_job_whose_window_ended_before_it_began_does_not_begin(monkeypatch):
+    """Queued behind the other family's load past the window's end."""
+    loader = _Loader("_night_loader_late", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    store["test.last_check"] = {"at": "2026-12-01T01:00:00+00:00", "outcome": "newer"}
+    job.run(False, until=time.time() - 1)
+    assert loader.loads == [] and not job.state["running"] and not job.state["error"]
+    assert store["test.last_check"] == {"at": "2026-12-01T01:00:00+00:00", "outcome": "deferred"}
+
+
+def test_the_windows_end_lets_go_of_a_job_waiting_for_the_music_to_begin(monkeypatch):
+    """Queued at 06:59, the music on: at 07:00 the nightly check's thread
+    wakes at the window's end and the job leaves unbegun."""
+    loader = _Loader("_night_loader_music", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    store["test.auto_update"] = True
+    store["test.last_check"] = {"at": "x", "outcome": "newer"}
+    end = time.time() + 0.5
+
+    class _Short(dump_job.Window):
+        def around(self, now):
+            return (end - 3600, end) if now < end else (end + 86400, end + 86400 + 3600)
+
+    load_meter.listening.set(True)
+    t = threading.Thread(target=job.run, args=(False, end), daemon=True)
+    t.start()
+    assert _until(lambda: job.state["waiting"])
+    n = dump_job.NightlyCheck((), _settings(3, 4))
+    monkeypatch.setattr(n, "window", lambda: _Short(3, 1, "UTC"))
+    n._jobs = (job,)
+    monkeypatch.setattr(job, "nightly_check", lambda until: None)   # checked already
+    n.start()
+    try:
+        t.join(WAIT)
+        assert not t.is_alive() and loader.loads == []
+        assert store["test.last_check"]["outcome"] == "deferred"
+    finally:
+        n.stop()
+
+
+# ── the music ────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def hqplayer_here(monkeypatch):
+    """The fake HQPlayer here: the manager told what HQPlayer on this machine
+    does, as its status thread tells it; `play()` / `stop()`."""
+    from playback.manager import PlaybackManager
+    monkeypatch.setattr(PlaybackManager, "_schedule_persist", lambda self: None)
+    monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
+    mgr = PlaybackManager()
+    mgr._active = types.SimpleNamespace(id="hqplayer", label="hqplayer")
+
+    def say(state):
+        mgr._push_status({"output": {"type": "test"}, "state": state})
+    return SimpleNamespace(play=lambda: say("playing"), stop=lambda: say("stopped"))
+
+
+def _jsonl(docs) -> bytes:
+    return b"".join(json.dumps(d).encode() + b"\n" for d in docs)
+
+
+def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_path, monkeypatch,
+                                                                            hqplayer_here):
+    zstandard = pytest.importorskip("zstandard")
+    L = pytest.importorskip("lb_dump_load")
+    monkeypatch.setattr(L, "STAGE_BATCH_DOCS", 1)
+    docs = [{"user_id": i, "data": [{"recording_mbid": f"8a5f0f63-0d3b-4c4e-9b1d-1b2c3d4e5f6{i}",
+                                     "listen_count": 3, "artist_mbids": []}]} for i in range(3)]
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for name, payload in (("artists_all_time.jsonl", b""), ("recordings_all_time.jsonl", _jsonl(docs))):
+            info = tarfile.TarInfo(f"x/lbdump/statistics/{name}")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    path = tmp_path / "stats.tar.zst"
+    path.write_bytes(zstandard.ZstdCompressor().compress(raw.getvalue()))
+
+    copies = []
+
+    class Cur:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a): pass
+
+        def copy_expert(self, sql, fh):
+            fh.read(-1)
+            copies.append(time.monotonic())
+            if "recording" in sql and len(copies) == 2:
+                hqplayer_here.play()              # the first recordings batch is in
+
+    class Conn:
+        def cursor(self): return Cur()
+
+    loader = types.ModuleType("_night_lb_loader")
+    loader.disk_budget = lambda: {"can_fit": True}
+    loader.download_and_load = lambda progress, force, hold: L._stage(Conn(), str(path), progress, hold)
+    monkeypatch.setitem(sys.modules, loader.__name__, loader)
+    job = dump_job.DumpJob("test", loader.__name__, "test", read=lambda k: None,
+                           write=lambda k, v: None, notify=lambda: None)
+    t = threading.Thread(target=job.run, args=(False,), daemon=True)
+    t.start()
+    assert _until(lambda: job.state["waiting"])
+    assert job.state["progress"] == load_meter.LISTENING_WAIT
+    assert job.load_active()                     # half staged: the scan still defers
+    time.sleep(0.2)
+    assert len(copies) == 2
+    stopped = time.monotonic()
+    hqplayer_here.stop()
+    t.join(WAIT)
+    # The artists' member, then a recordings batch each, and the empty end
+    assert len(copies) == 5 and copies[2] >= stopped
+    assert not job.state["waiting"] and job.state["error"] is None
+
+
+# ── the download ─────────────────────────────────────────────────────────────
+
+BODY = os.urandom(3 << 20)
+
+
+@pytest.fixture
+def mirror():
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            seen.append(rng)
+            start = int(rng.removeprefix("bytes=").split("-")[0]) if rng else 0
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Length", str(len(BODY) - start))
+            self.end_headers()
+            self.wfile.write(BODY[start:])
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}/dump", seen=seen)
+    server.shutdown()
+    server.server_close()
+
+
+class _Hold:
+    """Music for the first `chunks` reads of the download, then none."""
+
+    def __init__(self, chunks):
+        self.left, self.waits = chunks, 0
+
+    def due(self):
+        self.left -= 1
+        return self.left == 0
+
+    def __call__(self):
+        self.waits += 1
+        return False
+
+
+def test_a_download_closes_its_connection_for_the_music_and_resumes_by_range(tmp_path, mirror):
+    import dump_common
+    hold = _Hold(chunks=1)
+    path = tmp_path / "dump.tar"
+    dump_common.download_resumable(mirror.url, str(path), label="test", attempts=1, hold=hold)
+    assert path.read_bytes() == BODY
+    assert mirror.seen[0] is None and mirror.seen[1] == f"bytes={1 << 20}-"
+    assert hold.waits == 2                       # before each connection; attempts=1 was not spent
+
+
+def test_a_checksum_is_held_between_its_blocks(tmp_path):
+    import dump_common
+    path = tmp_path / "f"
+    path.write_bytes(os.urandom(9 << 20))
+    hold = _Hold(chunks=0)
+    assert dump_common.sha256_file(str(path), hold=hold) == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert hold.waits == 4                       # three blocks and the end
+
+
+# ── a table, an index, an ANALYZE: between transactions ─────────────────────
+
+def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratch_dsn, tmp_path,
+                                                                           monkeypatch):
+    import db_pool
+    import psycopg2
+    import psycopg2.pool
+    mb = pytest.importorskip("mb_dump_load")
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path))
+    row = b"1\t7a0e6a7c-0000-4000-8000-000000000001\tUkraine\t1\t0\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\tf\t\n"
+    with tarfile.open(tmp_path / "mbdump-20261201-000000.tar.bz2", "w:bz2") as tar:
+        info = tarfile.TarInfo("mbdump/area")
+        info.size = len(row)
+        tar.addfile(info, io.BytesIO(row))
+    watcher = psycopg2.connect(scratch_dsn)
+    watcher.autocommit = True
+    states = []
+
+    class Hold:
+        def due(self): return False
+
+        def __call__(self):
+            with watcher.cursor() as cur:
+                cur.execute("SELECT a.state FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
+                            "WHERE l.locktype = 'advisory' AND l.objid = %s AND l.granted",
+                            (mb.MB_LOAD_LOCK_KEY,))
+                states.append([r[0] for r in cur.fetchall()])
+            return False
+
+    try:
+        mb.stream_load("mbdump", "20261201-000000", tables=[("mb_area", "area")], hold=Hold())
+        with watcher.cursor() as cur:
+            cur.execute("SELECT name FROM mb_area")
+            assert cur.fetchall() == [("Ukraine",)]
+    finally:
+        watcher.close()
+        pool.closeall()
+    # Before the table and each index build: the loader's session holds the
+    # lock idle, never idle in a transaction; before the ANALYZE the lock is
+    # given back
+    assert len(states) >= 3 and states[-1] == []
+    assert all(s == ["idle"] for s in states[:-1])
+
+
+# ── the classes ──────────────────────────────────────────────────────────────
+
+def test_the_window_is_the_persons_and_travels_with_the_node():
+    """The hours a person does not use the node, in their time zone: their
+    use, not the machine's — a restore onto another machine keeps them, and
+    the merge of their own life data takes them."""
+    from desktop import node_backup as nb
+    import life_merge
+    window = {dump_job.WINDOW_START, dump_job.WINDOW_HOURS, dump_job.WINDOW_ZONE}
+    assert window <= nb.PERSON_SETTINGS and window <= life_merge.SETTINGS_ALLOWLIST
+    assert {"musicbrainz.last_check", "listenbrainz.last_check"} <= nb.PERSON_SETTINGS

@@ -3306,6 +3306,19 @@ untouched: Valerii's call, track level only.
   says "Queued…"). The Offline databases screen (`#more/databases`, its own
   section since 2026-09-21) renders both blocks from one
   `_dumpBlockHTML(family)`.
+- **Automatic updates at night** (2026-11-30, DUMP-NIGHT-1, B-205). The
+  check ran once, at the backend's start: a node up for weeks never updated
+  (MetaBrainz publishes twice a week) and a restart by day loaded by day —
+  hours of four cores and the disk beside the music. Now one window for
+  both families, a start hour and a length in the person's zone (the
+  browser's, saved with the window: a Docker node's clock is UTC and nothing
+  on the node knew the person's zone), and a thread that sleeps to the
+  window's start; a job it queues begins only before the window's end. The
+  load waits for the music at its item boundaries, under its load lock past
+  the first COPY: releasing it between tables would show readers a dump half
+  one version and half the next, and they back off from it as for the whole
+  load — so everything that needs no lock (both MB archives' downloads and
+  checksums) is done before the lock is taken.
 - **The Worker deploys first.** `DIRECTORY_CAPS` gains `lbdump` /
   `lbslices`, and the registration cap `capabilities.length > 4` becomes
   `> DIRECTORY_CAPS.size` — a node advertising six caps against the old

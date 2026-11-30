@@ -1243,12 +1243,10 @@ async def lifespan(app: FastAPI):
         notary.start_witness_listener()
 
     # Dump auto-updates — MusicBrainz and ListenBrainz statistics (opt-in
-    # toggles in More → Offline databases).
-    try:
-        from routers.settings import maybe_auto_update
-        maybe_auto_update()
-    except Exception as e:
-        logger.warning(f"dump auto-update check failed: {e}")
+    # toggles in More → Offline databases), at night in the person's window:
+    # a start inside it checks at once, one outside it waits for the night.
+    from routers.settings import nightly
+    nightly.start()
 
     # New music appears by itself where the library's mount delivers events
     # (library_watch): armed, it queues the whole library once — what changed
