@@ -169,10 +169,10 @@ def opus_path_for_bytes(token: str, source_bytes: bytes, quality: str,
 
 
 def flac_from_second_for_bytes(token: str, source_bytes: bytes, second: float) -> str:
-    """Cached lossless FLAC of an in-memory buffer from `second` on, decoded
-    and encoded again — a buffer that is no FLAC begun at a second for the
-    stream contract (streaming/proxy.py; a FLAC buffer is cut by its own
-    frames: streaming/from_second.py). Keyed as the Opus of a buffer is."""
+    """Cached lossless FLAC of an in-memory FLAC buffer from `second` on,
+    decoded and encoded again — one streaming/from_second.py does not cut by
+    its own frames, begun at a second for the stream contract
+    (streaming/proxy.py). Keyed as the Opus of a buffer is."""
     key = hashlib.sha1(f"{token}|from|{second:.3f}".encode()).hexdigest()
     return _produce(key, suffix=".flac", label="flac from a second",
                     args_in=["-ss", f"{second:.3f}", "-i", "pipe:0"],
@@ -221,11 +221,11 @@ def flac_slice_cached(source_path: str, start: float, end: Optional[float]) -> b
 
 
 def flac_from_second_for_file(source_path: str, second: float, tags: dict) -> str:
-    """Cached lossless FLAC of an owned file from `second` on, decoded and
-    encoded again: a file that is no FLAC, begun at a second for the stream
-    contract (streaming/proxy.py). The cut a CUE slice is, to the file's end —
-    in the encode family of the buffers begun so, so a scrub through a long
-    file takes no turn of the CUE cuts'."""
+    """Cached lossless FLAC of an owned FLAC from `second` on, decoded and
+    encoded again: one streaming/from_second.py does not cut by its own
+    frames, begun at a second for the stream contract (streaming/proxy.py).
+    The cut a CUE slice is, to the file's end — in the encode family of the
+    buffers begun so, so a scrub takes no turn of the cuts'."""
     return flac_slice_path_for_file(source_path, second, None, tags, family="offset")
 
 

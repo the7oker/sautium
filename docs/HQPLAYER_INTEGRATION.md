@@ -1477,9 +1477,17 @@ second" and the resume after a DSP change. Which entry a seek opens anew is
 read off HQPlayer's own playlist in the same command sequence
 (`HqpBackend._seek_on`), and an entry of the node's handed before the
 contract — its length HQPlayer was told — gets HQPlayer's own Seek. Paused on
-a streamed entry, a seek sends nothing (a Stop would end the listen): the
-paused take reads at that second, and the Play that resumes it opens the
-entry there. A seek made while HQPlayer still opens a start of the node's
+a streamed entry, a seek sends nothing: the paused take reads at that second,
+and the Play that resumes it opens the entry there. **Before any start of a
+streamed entry HQPlayer is told Stop wherever it does not play** (since
+2026-11-30): resting paused on an entry it keeps the place it paused at, and
+started again on that entry it skips the new stream to that place — which a
+stream told no length cannot do (`clStreamReaderHTTP::Skip(): not seekable!`,
+`FLAC__STREAM_DECODER_SEEK_ERROR`, `Stop request (reset)`; the Pi's HQPlayer
+Desktop, 2026-11-30). Its own reset leaves the place; an explicit Stop clears
+it. That Stop is inside the node's own start: while HQPlayer rests stopped in
+it (a filter it builds), the slot reads as loading at its second, and the
+listen goes on — one row (`HqpBackend._restart`). A seek made while HQPlayer still opens a start of the node's
 moves the second that start begins at; while it opens an entry by itself and
 names no place yet, the one entry that holds the stream is opened anew —
 where two hold it, or it names nothing at all on an HQPlayer handed streams,
@@ -1489,17 +1497,31 @@ only with a start that went: one HQPlayer was never sent or refused takes it
 back, and one whose take never came — HQPlayer plays another entry by a
 newer take — is over at that reading.
 
-The proxy serves from the second by the source: a FLAC (an owned file, a CUE
+The proxy serves from the second by the source: a FLAC (an owned file, a
 cut, a buffer) and a DSF by their own bytes from the frame or block that
 holds it, nothing decoded (`streaming/from_second.py`) — the take is read
-from the second that frame or block truly begins at; every other source as a
-FLAC of its decoded audio from that second, made before the start
-(`MediaProxy.prepare_begin`), the `HEAD` before that opening naming the type
-its `GET` will carry; a DFF file does not begin at a second, and its seek is
-refused in words. The same file queued at two slots has one URL: there
-HQPlayer is stopped before the start, so its own advance onto the other slot
-cannot open that one from the second — not where it rests paused, which
-moves on to nothing (a Stop there would end the listen). After a node restart under such a
+from the second that frame or block truly begins at, and the `HEAD` before a
+DSF's opening from a second names that opening's size. Nothing else begins at
+a second: HQPlayer keeps the reader it picked for an entry at its add, and an
+MP3 entry fed a FLAC at a later opening ended in 8 ms ("MP3 stream format
+changed", 2026-11-30). So **a file that is no FLAC and no DSD is handed to an
+HQPlayer on another machine as a FLAC from its add on** (since 2026-11-30;
+`hqp_backend.as_handed`): the cut of all of it, by the road a CUE slice takes
+— made by the fetch lane before the slot is handed (a start of it waits, the
+slot loading, as a start waits for bytes still to come; a 5-minute MP3 is a
+second or two of ffmpeg on a laptop, several on a Pi; a long hi-res WAV is
+encoded whole first, tens of seconds on a Pi), kept in the transcode cache
+beside the CUE cuts under its one budget (1 GB, least recently used first; a
+cut evicted while HQPlayer still holds its URL is made again inside that
+entry's next opening, HQPlayer waiting for it). What it costs the sound: 16-
+and 24-bit WAV, AIFF, APE, WavPack and TTA lose nothing; a 32-bit one is cut
+to 24 bits; an MP3 or an Ogg is decoded once by ffmpeg instead of by
+HQPlayer, to 24 bits — a peak its decoder puts above full scale is clipped
+there; HQPlayer shows the track as FLAC. A DFF goes as it is and does not begin at a second: its seek is
+refused in words, as a seek in a buffer that is no FLAC (a 30 s excerpt) is.
+The same file queued at two slots has one URL: there a playing HQPlayer is
+stopped before a start at a second, so its own advance onto the other slot
+cannot open that one from the second. After a node restart under such a
 take, the second it began at is read back from HQPlayer's own word — the
 length the stream's header says from its top less the length HQPlayer
 reports, where the two differ by 1.5 s or more (the grain of that length
@@ -1516,7 +1538,9 @@ play press.
 
 CUE slices (a cached FLAC cut), m4a (transcoded to FLAC in memory — HQPlayer
 decodes neither AAC nor ALAC) and phantom previews are http URLs either
-way. The address inside a media URL is chosen for the machine HQPlayer runs
+way; for an HQPlayer on another machine so is every owned file — a FLAC, a
+DSF and a DFF as they are, any other format as a FLAC cut of the whole file
+("Streams go under the stream contract" above). The address inside a media URL is chosen for the machine HQPlayer runs
 on (`streaming/media_host.py`, shared with the DLNA output): a name for this
 machine keeps `MEDIA_PROXY_ADVERTISED_HOST`, any other host is resolved and
 handed the local address on its network. Owned-file tokens are an HMAC of the
