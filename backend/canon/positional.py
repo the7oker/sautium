@@ -54,6 +54,7 @@ import logging
 import psycopg2.extras
 
 import mb_answers
+import mb_backend
 from canon import confirm
 from db_pool import get_conn
 from discography import release_match_key
@@ -277,19 +278,6 @@ def named_releases(cur) -> dict:
 # decide asks every copy it abstained on again. Bump it with any such change.
 RULE_VERSION = 1
 
-# What MusicBrainz's rows here are: the dump's version, and what the slices
-# hold — a reload or a slice can change a release's lengths under its id, and
-# a slice of any name can bring a release credited to the copy's artists (a
-# release whose group credits only the composer arrives with the composer's).
-# The slices by their content (each one's payload, whether it is void), so a
-# re-ask that brings the same slice, or a name with no match, asks nothing
-# again; a dump node takes no slices.
-_MB_DATA_SQL = """
-SELECT coalesce((SELECT value::text FROM user_settings WHERE key = 'musicbrainz.db_version'), '')
-       || '/' || coalesce((SELECT md5(string_agg(name_key || ':' || coalesce(payload_sha256, '') || ':' || void,
-                                                ',' ORDER BY name_key))
-                             FROM mb_slice_fetches WHERE matched_ids > 0), '') AS v"""
-
 
 def _digest(copy: dict, mb_data: str, siblings: list) -> str:
     parts = [str(RULE_VERSION), mb_data, ",".join(copy["cands"]), ",".join(f"{d:.2f}" for d in copy["durs"]),
@@ -354,7 +342,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
                 if not copies:
                     conn.commit()
                     return st
-                cur.execute(_MB_DATA_SQL)
+                cur.execute(mb_backend.MB_DATA_MARK_SQL)
                 mb_data = cur.fetchone()["v"]
                 # the album's unbound copies are in each digest: one gone asks the rest again
                 siblings: dict = {}

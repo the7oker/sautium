@@ -980,6 +980,11 @@ def get_track_uuids_for_artist(conn, artist_uuid: str) -> list[str]:
 _ANALYSED = HOLDS_SEGMENTS.format(t="ta.track_id")
 _FEATURED = HOLDS_FEATURES.format(t="ta.track_id")
 _INSTRUMENTED = HOLDS_INSTRUMENTS.format(t="ta.track_id")
+# A track an owned file (here or at the HQPlayer) or a completed, unskipped
+# listen engages — split_engaged's rule, per track.
+_ENGAGED_TRACK = """(EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = {t})
+                    OR EXISTS (SELECT 1 FROM listening_history lh
+                                WHERE lh.track_id = {t} AND lh.completed AND NOT lh.skipped))"""
 
 
 RARE_SEARCH_SQL = f"""
@@ -1031,9 +1036,10 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
     (get_rare_search_uuids): a partial gap costs no DHT traffic. Inventory +
     _compute_needed at the peer/category level filter out anything we
     already have, the peers' instruments filters keep an instruments gap no
-    peer can fill a local test, and a peer that had nothing for us is left
-    alone for the walk's EMPTY_PEER_TTL, so even a wide set here is cheap
-    when there's nothing new to pull.
+    peer can fill a local test, and the walk reads this set only for a peer
+    that may hold something new — once a run, and again only after a peer
+    imported (sync_walk, BACKGROUND-COST-1): it costs ~10 s and ~0.3 GB of
+    temp files on a node with the phantom layer.
 
     Until 2026-09-19 a missing bio, tag list, similars or track stats was a
     trigger too; that layer is node-local now (Last.fm's API terms) and no
@@ -1046,3 +1052,54 @@ def get_incomplete_artist_uuids(conn) -> list[str]:
            WHERE NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}""",
     )
     return [r["artist_uuid"] for r in rows]
+
+
+# The instant a gap set is read at, as the changed-since test reads it: a
+# track's updated_at is the start of the transaction that wrote it last (its
+# insert, or the canon's re-key of its id, a rename), so a row a transaction
+# older than the read had not committed yet carries an earlier time than the
+# read's now() — the oldest open transaction's start (equal to that
+# transaction's now(), hence the test's >=) is the instant before which every
+# row the read could not see was begun. Read with the node's own role, which
+# sees its own sessions' xact_start; a long transaction (a dump, an idle one)
+# only widens the next ask.
+GAPS_AT_SQL = """
+    SELECT least(now(), (SELECT min(xact_start) FROM pg_stat_activity
+                          WHERE datname = current_database() AND xact_start IS NOT NULL
+                            AND backend_type = 'client backend')) AS at"""
+
+
+def gaps_at(conn):
+    return db_query(conn, GAPS_AT_SQL)[0]["at"]
+
+
+def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
+    """The tracks written here at or after `since` (gaps_at's instant: a mint,
+    the canon's re-key of an id, any change of the row) that miss analysis in
+    any category, as (track, core) rows — core_and_bulk's split read off those
+    tracks alone: a track of an engaged artist is the core (with the phantom
+    layer off, only one an owned file or a completed listen engages itself),
+    the rest the bulk. What a peer that had nothing new for us at `since`, and
+    still holds the same, was never asked about (sync_walk's note,
+    BACKGROUND-COST-1 R2)."""
+    return db_query(
+        conn,
+        f"""WITH gap AS MATERIALIZED (
+                SELECT DISTINCT ta.track_id, ta.artist_id
+                  FROM tracks t
+                  JOIN track_artists ta ON ta.track_id = t.id
+                 WHERE t.updated_at >= %(since)s
+                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED})),
+            engaged AS (                                -- once an artist, not once a track
+                SELECT d.artist_id FROM (SELECT DISTINCT artist_id FROM gap) d
+                 WHERE EXISTS (SELECT 1 FROM track_artists x
+                                WHERE x.artist_id = d.artist_id
+                                  AND {_ENGAGED_TRACK.format(t="x.track_id")}))
+            SELECT g.track_id::text AS track,
+                   bool_or(e.artist_id IS NOT NULL
+                           AND (%(phantoms)s OR {_ENGAGED_TRACK.format(t="g.track_id")})) AS core
+              FROM gap g
+              LEFT JOIN engaged e ON e.artist_id = g.artist_id
+             GROUP BY g.track_id""",
+        {"since": since, "phantoms": phantoms},
+    )

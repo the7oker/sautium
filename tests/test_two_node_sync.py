@@ -70,6 +70,7 @@ from desktop.p2p.sync_server import SyncServer  # noqa: E402
 from tests.p2p.sealed_records import pub, seal_track, vector  # noqa: E402
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
 from tests.p2p.test_witness_launcher import Served, _tls_context  # noqa: E402
+from tests.walk_plans import fixed_plan  # noqa: E402
 
 MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
 INSTRUMENTS = {"piano": 0.62, "drum kit": 0.45, "violin, fiddle": 0.011}
@@ -358,11 +359,11 @@ def test_two_nodes_witness_the_authors_of_what_they_pull_and_carry(world, scratc
 
     # The launcher's walk: its gap from the Docker node, then its own carried there.
     launcher_walk = _walk(launcher_dsn, w["manager"]._peer_identity, monkeypatch)
-    stats = asyncio.run(launcher_walk._sync_from_peer(w["docker"].url, ([t["C"]], []), say, None))
+    stats = asyncio.run(launcher_walk._sync_from_peer(w["docker"].url, fixed_plan(launcher_walk, [t["C"]], []), say, None))
     assert stats == {"segments": 1, "audio_features": 1, "instruments": 1}, stats
     # The Docker node's walk: its gap from the launcher, then its own carried there.
     docker_walk = _walk(scratch_dsn, lambda: p2p_identity.peer_identity(settings), monkeypatch)
-    stats = asyncio.run(docker_walk._sync_from_peer(w["launcher"].url, ([t["E"]], []), say, None))
+    stats = asyncio.run(docker_walk._sync_from_peer(w["launcher"].url, fixed_plan(docker_walk, [t["E"]], []), say, None))
     assert stats == {"segments": 1, "audio_features": 1, "instruments": 1}, stats
 
     ldb, ddb = w["launcher_db"], w["docker_db"]

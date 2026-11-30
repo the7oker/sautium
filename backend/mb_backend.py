@@ -23,8 +23,23 @@ from db_pool import db_query_one
 from mb_local import (artist_alt_names, fetch_album_release_groups,
                       fetch_release_tracklists, search_artist)
 
-__all__ = ["LOCAL_DUMP", "refresh", "artist_alt_names", "fetch_album_release_groups",
-           "fetch_release_tracklists", "search_artist"]
+__all__ = ["LOCAL_DUMP", "MB_DATA_MARK_SQL", "refresh", "artist_alt_names",
+           "fetch_album_release_groups", "fetch_release_tracklists", "search_artist"]
+
+# What MusicBrainz's rows here are, as one value (`v`) a decision that
+# abstained keeps beside what else it was asked with: the dump's version, and
+# what the slices hold — a reload or a slice can change a release's lengths
+# under its id, and a slice of any name can bring a release credited to the
+# copy's artists (a release whose group credits only the composer arrives with
+# the composer's). The slices by their content (each one's payload, whether it
+# is void), so a re-ask that brings the same slice, or a name with no match,
+# asks nothing again; a dump node takes no slices. Read by the positional pass
+# and the credit-head canon.
+MB_DATA_MARK_SQL = """
+SELECT coalesce((SELECT value::text FROM user_settings WHERE key = 'musicbrainz.db_version'), '')
+       || '/' || coalesce((SELECT md5(string_agg(name_key || ':' || coalesce(payload_sha256, '') || ':' || void,
+                                                ',' ORDER BY name_key))
+                             FROM mb_slice_fetches WHERE matched_ids > 0), '') AS v"""
 
 
 def _dump_loaded() -> bool:

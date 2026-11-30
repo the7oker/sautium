@@ -25,6 +25,7 @@ import pytest
 
 from desktop.p2p import lb_slice_cycle, mb_slice_cycle, sync_walk
 from desktop.p2p.sync_walk import DeadAddresses, SyncWalk
+from tests.walk_plans import fixed_plan  # noqa: E402
 
 
 
@@ -59,7 +60,7 @@ def test_a_peer_step_after_sharing_went_off_asks_and_carries_nothing(monkeypatch
     monkeypatch.setattr(sync_walk, "SyncClient", _refuse)
     api = SimpleNamespace(peer_pubkey="cd" * 32, last_health={"sharing": True},
                           carry_offer=_refuse, sync_inventory=_refuse)
-    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", (["t1"], []),
+    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", fixed_plan(walk, ["t1"], []),
                                            lambda msg: None, None, peer_api=api))
     assert out == {"error": "sharing_off"}
 
@@ -75,7 +76,7 @@ def test_a_peer_that_does_not_share_is_told_no_track(monkeypatch):
 
     walk.db = db
     api = SimpleNamespace(peer_pubkey="cd" * 32, last_health={"sharing": False})
-    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", (["t1"], []),
+    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", fixed_plan(walk, ["t1"], []),
                                            lambda msg: None, None, peer_api=api))
     assert out == {"error": "not_sharing"}
 
@@ -154,7 +155,7 @@ def test_turned_off_during_a_peer_s_pull_nothing_more_is_asked_and_nothing_carri
 
     walk.db = db
     tracks = [f"t{i}" for i in range(1200)]
-    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", (tracks, []),
+    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", fixed_plan(walk, tracks, []),
                                            lambda msg: None, None, peer_api=_Peer()))
     assert out == {"audio_features": 1, "error": "sharing_off"}     # what came before it counts
     assert len(pulled) == 1               # batches of 500: the second is never asked

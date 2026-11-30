@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 from desktop.p2p import lb_slice_cycle, load_meter, mb_slice_cycle, sync_walk
 from desktop.p2p.sync_walk import DeadAddresses, SyncWalk
+from tests.walk_plans import fixed_plan  # noqa: E402
 
 WAIT = 5.0
 
@@ -45,20 +46,18 @@ def _stop_after(seconds: float) -> list:
 
 # ---------------------------------------------------------------- the walk
 
-def test_a_walk_waits_before_its_gap_set_and_reads_it_at_the_stop():
+def test_a_walk_waits_before_it_looks_for_sources_and_looks_at_the_stop(monkeypatch):
+    from desktop.p2p import master_hint, node_hints
     walk = SyncWalk("postgresql://unused", identity=lambda: _Identity(),
                     sharing_enabled=lambda: True)
-    read = []
-
-    async def db(fn, *args):
-        read.append(time.monotonic())
-        return [] if fn.__name__ == "incomplete_artist_uuids" else None
-
-    walk.db = db
+    looked = []
+    monkeypatch.setattr(node_hints, "fetch", lambda cap: looked.append(time.monotonic()) or [])
+    monkeypatch.setattr(node_hints, "total", lambda cap: None)
+    monkeypatch.setattr(master_hint, "fetch", lambda: None)
     load_meter.listening.set(True)
     stopped = _stop_after(0.3)
-    assert asyncio.run(walk.run()) == {"status": "all_synced"}
-    assert stopped and read and read[0] >= stopped[0]
+    assert asyncio.run(walk.run()) == {}
+    assert stopped and looked and looked[0] >= stopped[0]
 
 
 def test_a_pull_waits_between_two_batches_while_hqplayer_plays_here(monkeypatch):
@@ -95,7 +94,7 @@ def test_a_pull_waits_between_two_batches_while_hqplayer_plays_here(monkeypatch)
 
     walk.db = db
     tracks = [f"t{i}" for i in range(1000)]
-    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", (tracks, []),
+    out = asyncio.run(walk._sync_from_peer("198.51.100.5:21000", fixed_plan(walk, tracks, []),
                                            lambda msg: None, None, peer_api=_Peer()))
     assert out["audio_features"] == 2
     assert len(pulled) == 2 and pulled[1] >= stopped["at"][0]
