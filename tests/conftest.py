@@ -41,6 +41,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# One module under both of its names. pytest loads this file as `conftest`;
+# a test that writes `from tests.conftest import …` would run it a second
+# time as another module — a second HQPlayer folder named in the environment
+# over the first, so config.settings read one or the other by which of the
+# process's files imported first (test_node_database_guard, red in a block
+# of files and green alone).
+sys.modules.setdefault("tests.conftest", sys.modules[__name__])
+
 PG = dict(host=os.environ.get("SAUTIUM_TEST_PGHOST", "postgres"),
           port=int(os.environ.get("SAUTIUM_TEST_PGPORT", "5432")),
           user=os.environ.get("SAUTIUM_TEST_PGUSER", "musicai"),
@@ -182,6 +190,59 @@ def _no_look_left_over():
     substitute = sys.modules.get("playback.substitute")
     if substitute is not None:
         substitute.observe(())
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _folders_looked_at_are_a_files_own():
+    """What the scanner recorded of each folder (scanner.gone_prefixes) is
+    process state too, and a test file's own: the next file starts with no
+    folder looked at, as it does run alone. A folder one file left "not
+    answering" made a later file's queue read its file slots' ways in from a
+    database that file never set up (test_queue_substitutes, red in a block
+    of files). A folder's worker ends as it does when its folder leaves the
+    library. Within a file the record stays, as in a process."""
+    yield
+    scanner = sys.modules.get("scanner")
+    if scanner is None:
+        return
+    with scanner._looks_lock:
+        looks = list(scanner._looks.values())
+        scanner._looks.clear()
+    for look in looks:
+        with look.cond:
+            look.dropped = True
+            look.cond.notify_all()
+
+
+class _PoolSwappedUnderItsLock(type(sys)):
+    """db_pool as a test swaps its pool: `db_pool._pool = …` — every
+    fixture's monkeypatch, and its undo — waits for the pool's own lock.
+    db_pool._get_pool makes the pool under that lock when it finds none, and
+    a thread that outlived its test may be inside it, opening the session's
+    connections, at the moment the next test's fixture puts its scratch pool
+    in place: without the lock the thread's pool then replaced the fixture's,
+    and the test read the session's empty database (`relation "user_settings"
+    does not exist`, once in thirty runs of a block)."""
+
+    @property
+    def _pool(self):
+        return self.__dict__["_pool"]
+
+    @_pool.setter
+    def _pool(self, pool):
+        with self.__dict__["_pool_lock"]:
+            self.__dict__["_pool"] = pool
+
+
+@pytest.fixture(autouse=True)
+def _pool_swapped_under_its_lock():
+    """Before a test's own fixtures: the pool module, once it is loaded,
+    takes every swap of its pool under the pool's lock. Read off the modules
+    loaded — a thread can only be making a pool in a module some test
+    loaded before."""
+    db_pool = sys.modules.get("db_pool")
+    if db_pool is not None and type(db_pool) is not _PoolSwappedUnderItsLock:
+        db_pool.__class__ = _PoolSwappedUnderItsLock
 
 
 def pytest_sessionstart(session):
