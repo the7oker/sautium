@@ -2124,7 +2124,11 @@ def test_a_wait_follows_its_track_and_ends_at_a_pause(tmp_path, proxy, renderers
     assert n.last.queue_index == 1 and n.last.state == "loading"
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(1)
-    wait_for(lambda: r.state == "PLAYING", what="the track that waited, at its new slot")
+    # The node's own word too: until it says "playing" its last status is this
+    # wait's "loading" at slot 1 — which the next wait's check below would take
+    # for its own, and the Pause would then meet a load not yet parked
+    wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing",
+             what="the track that waited, at its new slot")
     assert r.uri.endswith("/preview/stream2")
     # A Pause ends a wait
     other = track(tmp_path, 3, seconds=40.0)

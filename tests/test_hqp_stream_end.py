@@ -15,6 +15,7 @@ import logging
 import struct
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -293,7 +294,7 @@ def test_a_flac_this_proxy_cannot_cut_by_its_frames_is_decoded(proxy, music, tmp
 pytest.importorskip("sqlalchemy")
 
 from test_hqp_backend import (FakeHqp, _attach, _item, _listened, _queue_stays_in_memory,  # noqa: F401,E402
-                              _read_on, _wait, fake, listens)
+                              _read_on, _streams_on_hqplayer, _wait, fake, listens)
 from config import settings  # noqa: E402
 from hqplayer_client import PlaybackState, TrackStatus  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
@@ -423,6 +424,24 @@ def test_a_start_from_the_top_clears_a_second_set_before(streamed, fake, music):
                     and mgr._latest_status.get("position", 99) < 6)
 
 
+def test_on_hqplayer_5_a_start_from_the_top_of_the_stream_it_plays_ends_the_take_a_seek_made(
+        streamed, fake, music):
+    """HQPlayer 5 names no take: nothing in its answers tells the new take of the same stream from the one a
+    seek made — that one is over with the start itself, never read on at the old second (review round 2)."""
+    mgr, b, proxy = streamed
+    with fake._lock:
+        fake.track_serial = None
+    assert b.seek(7)
+    assert _read_on(fake, lambda: mgr._latest_status.get("position", 0) >= 8)
+    assert b._begun is not None and b._begun.bound and b._begun.take is None
+    n = len(fake.commands)
+    assert b.select(2, mgr.queue.item_at(2).track_id)
+    assert _wait(lambda: _sent(fake, n)[-2:] == ["SelectTrack", "Play"])
+    assert b._begun is None and proxy._begin == {}
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
+                    and mgr._latest_status.get("position", 99) < 6)
+
+
 def test_a_start_hqplayer_refuses_leaves_no_second_behind(streamed, fake, music):
     mgr, b, proxy = streamed
     fake.replies["SelectTrack"] = '<SelectTrack result="Error">Failed</SelectTrack>'
@@ -542,6 +561,53 @@ def test_a_sought_pause_is_resumed_from_its_second_off_the_mirror_too(streamed, 
     assert "loading" in said and "stopped" not in said, said
 
 
+def test_a_sought_pause_whose_bytes_are_away_is_resumed_by_one_start_once_they_land(
+        fake, listens, monkeypatch):
+    """The parked resume, which review round 3 named: paused on a stream and sought, its bytes dropped by the
+    RAM budget meanwhile. The Play waits for them in the node — nothing sent, the slot loading at the second
+    sought — and once they land the entry is opened anew from that second by one start: the Stop that clears
+    the pause's place inside it (step 2c), one where the stream is queued twice too, and never the end of the
+    listen."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4)
+    proxy = streaming_service.get_proxy()
+    # the stub's bytes are no audio: nothing to make of them for the second
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: float(second))
+    try:
+        assert mgr.append([replace(mgr.queue.item_at(3))]) == 1         # the same stream, queued again
+        assert fake.playlist[4] == fake.playlist[2]
+        assert b.select(3, "stream-3")
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
+                        and mgr._latest_status.get("track_index") == 3)
+        assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+        assert b.seek(120)
+        prov.go.clear()                                                 # the refetch, held
+        proxy.enforce_budget({toks[2]}, [toks[3]], 0)
+        assert proxy.bytes_away(toks[3])
+        said = []
+        push = mgr._push_status
+        mgr._push_status = lambda data: (said.append(data.get("state")), push(data))[1]
+        n = len(fake.commands)
+        assert b.play() and _sent(fake, n) == []
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"
+                     and mgr._latest_status.get("track_index") == 3
+                     and mgr._latest_status.get("position") == 120.0), mgr._latest_status
+        assert _sent(fake, n) == [] and proxy._begin == {}
+        with fake._lock:
+            fake.cuda_polls = 4                                         # HQPlayer builds, resting stopped
+        prov.go.set()
+        assert _wait(lambda: _sent(fake, n) == ["Stop", "SelectTrack", "Play"]), _sent(fake, n)
+        assert [a for c, a in fake.commands[n:] if c == "SelectTrack"] == [{"index": "3"}]
+        assert proxy._begin == {toks[3]: 120.0}
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing"
+                        and mgr._latest_status.get("track_index") == 3
+                        and mgr._latest_status.get("position", 0) >= 121), mgr._latest_status
+        assert "loading" in said and "stopped" not in said, said
+    finally:
+        prov.go.set()
+        b.shutdown()
+
+
 def test_a_pause_resumed_with_no_seek_made_is_a_plain_play(streamed, fake, music):
     mgr, b, proxy = streamed
     assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
@@ -583,6 +649,29 @@ def test_a_start_that_never_reached_hqplayer_leaves_no_second_and_the_take_befor
                     and mgr._latest_status.get("position", 0) >= 9)
 
 
+def test_a_start_that_never_went_is_not_judged_by_the_silence_of_the_request_before_it(
+        streamed, fake, music, monkeypatch):
+    """Whether HQPlayer kept silent is the SelectTrack's own to say (review round 2). The Stop before the start
+    of a file queued twice left unanswered, the SelectTrack is not sent: that silence is no word of a start
+    that never went — its second waits at the proxy for no later opening of the entry."""
+    mgr, b, proxy = streamed
+    with fake._lock:
+        fake.track = 1
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 1)
+    n = len(fake.commands)
+    release = fake.hold("Stop")
+    try:
+        with monkeypatch.context() as m:
+            m.setitem(b._link.client.waits, "Stop", 0.0)            # unanswered for as long as the node waits
+            with pytest.raises(hl.NotAnswering):
+                b.seek(7)
+    finally:
+        release()
+    assert _wait(lambda: b._link.silent_since is None)                  # its next answer ends the silence
+    assert _sent(fake, n) == ["Stop"]
+    assert proxy._begin == {} and b._begun is None
+
+
 def test_a_start_at_a_second_hqplayer_went_elsewhere_from_is_over(streamed, fake, music):
     """Its SelectTrack answered, its take never read: once HQPlayer plays another entry by a newer take, the
     second waits at the proxy for nothing."""
@@ -595,6 +684,23 @@ def test_a_start_at_a_second_hqplayer_went_elsewhere_from_is_over(streamed, fake
         fake.track, fake.position, fake.track_serial = 1, 0.0, (fake.track_serial or 0) + 1
     assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 1)
     assert proxy._begin == {} and b._begun is None
+
+
+def test_a_start_given_up_on_takes_back_only_its_own_second(streamed, fake, music):
+    """Left unanswered past the build limit and judged not taken at HQPlayer's next answer, with a newer start
+    of the same stream made in between: the second at the proxy and the take awaited are that start's, and
+    stay (review round 2)."""
+    mgr, b, proxy = streamed
+    tok = _token(proxy, music, "03")
+    with fake.world.stepping():                                         # no answer is read in between
+        given_up = b._begins(tok, hb.Entry(3), 5)
+        b._begins_over(tok, given_up, True)
+        b._given_up(mgr.queue.item_at(3))
+        newer = b._begins(tok, hb.Entry(3), 9)
+        b._begins_over(tok, newer, True)
+        fake.world.reads(1)                                             # it plays slot 2 still: not taken
+    assert b._unjudged is None
+    assert proxy._begin == {tok: 9.0} and b._begun is newer
 
 
 def test_a_seek_while_hqplayer_still_opens_a_start_moves_the_second_it_begins_at(streamed, fake, music):

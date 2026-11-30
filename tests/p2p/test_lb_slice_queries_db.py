@@ -17,10 +17,7 @@ import uuid
 from pathlib import Path
 
 import psycopg2
-import psycopg2.extras
 import pytest
-
-psycopg2.extras.register_uuid()
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
 
@@ -47,9 +44,12 @@ def _authority(monkeypatch):
     trust(monkeypatch)
 
 
-A_OWNED, A_ENGAGED, A_PHANTOM, A_ASKED = (uuid.UUID(int=n) for n in (1, 2, 3, 4))
+# Ids as text, as the node passes them: psycopg2's uuid adapter is registered for
+# the whole process, and every later file of a run then read uuid columns as UUID
+# objects (test_support_first_db and the chat client's envelope, red beside this file)
+A_OWNED, A_ENGAGED, A_PHANTOM, A_ASKED = (str(uuid.UUID(int=n)) for n in (1, 2, 3, 4))
 M_OWNED, M_ENGAGED, M_PHANTOM, M_ASKED = (str(uuid.UUID(int=n)) for n in (11, 12, 13, 14))
-T_OWNED, T_ENGAGED = uuid.UUID(int=21), uuid.UUID(int=22)
+T_OWNED, T_ENGAGED = str(uuid.UUID(int=21)), str(uuid.UUID(int=22))
 REC_1, REC_2 = str(uuid.UUID(int=31)), str(uuid.UUID(int=32))
 V1, V2 = "20260901-000002", "20260915-000002"
 
@@ -89,9 +89,9 @@ def _seed(c):
             cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, title))
             cur.execute("INSERT INTO track_artists (track_id, artist_id, role) "
                         "VALUES (%s, %s, 'primary')", (tid, aid))
-        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'LP')", (uuid.UUID(int=41),))
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'LP')", (str(uuid.UUID(int=41)),))
         cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/m/lp') "
-                    "RETURNING id", (uuid.UUID(int=41),))
+                    "RETURNING id", (str(uuid.UUID(int=41)),))
         variant = cur.fetchone()[0]
         cur.execute("""INSERT INTO media_files (track_id, album_variant_id, file_path)
                        VALUES (%s, %s, '/m/lp/one.flac')""", (T_OWNED, variant))
@@ -134,7 +134,7 @@ def test_owned_and_listened_artists_are_one_pool_drawn_at_random(conn):
 
 
 def test_an_artist_owned_at_the_hqplayer_alone_is_owned(conn):
-    artist, mbid, track = uuid.UUID(int=51), str(uuid.UUID(int=52)), uuid.UUID(int=53)
+    artist, mbid, track = (str(uuid.UUID(int=n)) for n in (51, 52, 53))
     with conn.cursor() as cur:
         cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'At The HQPlayer')", (artist,))
         cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'phantom')",
@@ -144,9 +144,9 @@ def test_an_artist_owned_at_the_hqplayer_alone_is_owned(conn):
                     (track, artist))
         cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
         endpoint = cur.fetchone()[0]
-        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'HQ')", (uuid.UUID(int=54),))
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'HQ')", (str(uuid.UUID(int=54)),))
         cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
-                    "VALUES (%s, '/hqp', 'hqplayer', %s) RETURNING id", (uuid.UUID(int=54), endpoint))
+                    "VALUES (%s, '/hqp', 'hqplayer', %s) RETURNING id", (str(uuid.UUID(int=54)), endpoint))
         cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path) "
                     "VALUES (%s, %s, '/hqp/three.flac')", (track, cur.fetchone()[0]))
     try:

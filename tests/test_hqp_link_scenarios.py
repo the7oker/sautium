@@ -67,6 +67,7 @@ values has a test of its own in test_hqp_backend.py.
 
 import os
 import random
+import re
 import threading
 import time
 import traceback
@@ -82,6 +83,7 @@ from test_hqp_backend import (FakeHqp, _held_by, _item, _picker,  # noqa: F401
                               _poked, _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
                               fake_b, listens)
 
+import hqplayer_client  # noqa: E402
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
@@ -91,6 +93,7 @@ from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback.manager import PlaybackManager, QueueRefused  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
 
+_TAG = re.compile(r"\s*<(\w+)")
 _QUESTIONS = {"Status", "State", "GetInfo", "PlaylistGet", "VolumeRange", "GetModes",
               "GetFilters", "GetShapers", "GetRates", "MatrixListProfiles", "MatrixGetProfile",
               "raw"}
@@ -233,6 +236,8 @@ class World:
         self.threads: list[threading.Thread] = []
         self.violations: list[str] = []
         self.unexpected: list[str] = []
+        # A re-bound slot's former copy, as HQPlayer names it -> the slot's item
+        self.rebound: dict = {}
         self.checked = 0
         self.foreign = 0
         # The tail step whose outcome the next settle judges at rest — its
@@ -297,8 +302,8 @@ class World:
         def on_wire(hqp, conn, what, command):
             entry = (hqp.playlist[hqp.track - 1]
                      if 1 <= hqp.track <= len(hqp.playlist) else None)
-            w.rec("wire", fake=hqp.name, conn=conn, what=what, command=command,
-                  state=hqp.state, entry=entry)
+            w.rec("wire", fake=hqp.name, conn=conn, port=getattr(hqp._peer, "port", None), what=what,
+                  command=command, state=hqp.state, entry=entry)
         for f in (self.a, self.b):
             f.on_wire = on_wire
 
@@ -379,6 +384,28 @@ class World:
                 finally:
                     w.rec("answered", link=lid(link), command=command, begun=begun)
         mp.setattr(hl.HqpLink, "request", logged)
+
+        # A request's bytes: logged before they go, so never after the fake's
+        # own word of reading them, with the connection they go on — the
+        # node's port, which the fake names its side of it by — and taken
+        # back when the write failed
+        write = hqplayer_client.HQPlayerClient._send_command
+
+        def written(client, xml_command):
+            if client.gate is None:
+                return write(client, xml_command)
+            named = _TAG.match(xml_command)
+            try:
+                port = client.socket.getsockname()[1] if client.socket is not None else None
+            except OSError:
+                port = None
+            went = dict(link=lid(client.gate), command=named.group(1) if named else xml_command, port=port)
+            w.rec("bytes", **went)
+            ok = write(client, xml_command)
+            if not ok:
+                w.rec("bytes-lost", **went)
+            return ok
+        mp.setattr(hqplayer_client.HQPlayerClient, "_send_command", written)
 
         begin, end, answered = hl.BuildWatch.begin, hl.BuildWatch._end, hl.BuildWatch.answered
 
@@ -726,6 +753,10 @@ class World:
         if item is not None and mgr.remove(k, item.track_id):
             self.removed.add(id(item))
             self.removed_heads[uri] = head
+            # ...and under the copy it had before a re-bind, which HQPlayer may be the one reading
+            for was, bound in self.rebound.items():
+                if bound is item:
+                    self.removed_heads[was] = head
 
     def dsp(self) -> None:
         hb.change_dsp(self.rng.choice([{"filter": "f57", "filter1x": "f57"}, {"shaper": "s2"},
@@ -876,10 +907,28 @@ class World:
         if files:
             self.next_id += 1
             new = self.next_id
-            out[self.rng.choice(files)] = {
+            at = self.rng.choice(files)
+            b = self.mgr.active
+            if isinstance(b, HqpBackend):
+                # The copy HQPlayer may be reading: its slot's, whatever the slot opens from now on
+                self.rebound[b._uri_of(items[at])[0]] = items[at]
+            out[at] = {
                 "media_file_id": new,
                 "source": {"kind": "file", "path": f"E:/Music/R/{new}.flac", "format": "FLAC"}}
         return out
+
+    def _read_as_its_slot(self, b, playlist: list, track: int, state: int) -> list:
+        """HQPlayer's playlist with the entry it reads named as its slot is
+        now: a slot re-bound under the entry HQPlayer plays or pauses keeps
+        that entry — never stopped or handed again (since 2026-11-24) — so
+        HQPlayer reads the copy the slot had, "its slot's by what it names",
+        until the entry ends or a person presses."""
+        if (state in (int(PlaybackState.PLAYING), int(PlaybackState.PAUSED))
+                and 1 <= track <= len(playlist)):
+            item = self.rebound.get(playlist[track - 1])
+            if item is not None and self.mgr.queue.index_of(item) is not None:
+                return playlist[:track - 1] + [b._uri_of(item)[0]] + playlist[track:]
+        return playlist
 
     def _refused(self, name: str, n: Optional[int], e: HTTPException) -> None:
         """A route's refusal — 409 busy, a 503 whose cause is the output
@@ -988,7 +1037,7 @@ class World:
             want = [b._uri_of(it)[0] for it in b._layout(snapshot).handed]
             if playlist == want:
                 return
-            holds = (_tail_holds(playlist, want, track, state)
+            holds = (_tail_holds(self._read_as_its_slot(b, playlist, track, state), want, track, state)
                      or _plays_out(playlist, track, state, self._out_want(b, snapshot, playlist, track)))
             if b._mirror == "tail" and not pressed and tail and not holds:
                 self.violate(f"I14: at rest after the tail step HQPlayer holds {playlist} and "
@@ -1213,9 +1262,19 @@ class World:
 
     def _one_at_a_time(self, log: list) -> None:
         """I1: per link one request open at a time; every request a fake got
-        came while one of its link's requests was open; none goes out while
-        a build is on, only questions while one is unfinished."""
+        was one whose bytes its link sent — or came while one of its link's
+        requests was open; none goes out while a build is on, only questions
+        while one is unfinished.
+
+        A fake logs a request as it reads it, which may be after the request
+        ended at the node: its link was closed with the bytes on their way
+        (the Status and the PlaylistGet of seeds 2 and 3, read after the
+        switch away had closed their link), or the node gave up waiting and
+        dialled again. Such a request is counted from its bytes going until
+        it is read **on the connection they went on** — or that connection
+        ends at the fake. Bytes whose write failed never went."""
         open_by: dict = {}
+        on_its_way: dict = {}       # (fake, the node's port): the commands gone on it and not read yet
         building: dict = {}
         unfinished: dict = {}
         for e in log:
@@ -1229,6 +1288,12 @@ class World:
                 if unfinished.get(link) and d["command"] not in _QUESTIONS:
                     self._once(e, f"I1: {d['command']} sent into an unfinished build")
                 open_by[hqp] = open_by.get(hqp, 0) + 1
+            elif e.kind == "bytes":
+                on_its_way.setdefault((d["link"][0], d["port"]), []).append(d["command"])
+            elif e.kind == "bytes-lost":
+                gone = on_its_way.get((d["link"][0], d["port"]), [])
+                if d["command"] in gone:
+                    gone.remove(d["command"])
             elif e.kind == "answered":
                 open_by[d["link"][0]] = max(open_by.get(d["link"][0], 0) - 1, 0)
             elif e.kind == "build-begin":
@@ -1239,8 +1304,13 @@ class World:
             elif e.kind == "build-answered":
                 unfinished[d["link"]] = False
             elif e.kind == "wire" and d["what"] == "in":
-                if not open_by.get(d["fake"]):
+                gone = on_its_way.get((d["fake"], d.get("port")), [])
+                if d["command"] in gone:
+                    gone.remove(d["command"])
+                elif not open_by.get(d["fake"]):
                     self._once(e, f"I1: {d['command']} reached {d['fake']} from no request of its link")
+            elif e.kind == "wire" and d["what"] == "close":
+                on_its_way.pop((d["fake"], d.get("port")), None)
 
     def _own_address(self, log: list) -> None:
         """I2: an item goes only on the link it was made on; of what began
@@ -1592,6 +1662,50 @@ def test_two_radios_on_threads_of_one_name_keep_their_own_marks(fake, fake_b, li
         assert not world.violations, world.violations
 
 
+def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks_invariant_1():
+    """I1 on a log of its own. A request on its way when its link is closed
+    ends at the node before HQPlayer reads it: read then, it is still the
+    request its link sent (seed 2 under load: a PlaylistGet's bytes gone,
+    the switch away closing its link, "answered", then the fake's "in").
+    What reaches a fake with no bytes on their way to it on that connection
+    and no request open is the violation — a request that was let into its
+    context and never written leaves nothing behind that a stray one could
+    pass for."""
+    world = World.__new__(World)
+    world.log, world.violations, world.checked = [], [], 0
+    world._lock, world._t0 = threading.Lock(), time.monotonic()
+
+    def judged(*events) -> list:
+        world.violations.clear()
+        world._one_at_a_time([_Event(n, 0.0, "t", kind, data) for n, (kind, data) in enumerate(events)])
+        return [v.partition(" (event")[0] for v in world.violations]
+
+    def of(link, command, port=50001):
+        asked = {"link": link, "command": command, "begun": 0}
+        went = {"link": link, "command": command, "port": port}
+        return ("send", asked), ("bytes", went), ("answered", asked), ("bytes-lost", went)
+
+    def wire(what, command=None, port=50001, fake="B"):
+        return ("wire", {"fake": fake, "conn": 4, "port": port, "what": what, "command": command})
+
+    sent, gone, ended, lost = of("B2", "PlaylistGet")
+    read, stray = wire("in", "PlaylistGet"), "I1: PlaylistGet reached B from no request of its link"
+    assert judged(sent, gone, ("close", {"link": "B2", "state": "closed"}), ended, read) == []
+    assert judged(sent, gone, read, ended) == []
+    assert judged(sent, gone, ended, read, read) == [stray]                 # one write, one read
+    assert judged(*of("A3", "PlaylistGet")[:3], read) == [stray]            # the other HQPlayer's link's
+    # Let into its request and never written (dropped as its turn came), or the write failed: nothing went
+    assert judged(sent, ended, read) == [stray]
+    assert judged(sent, gone, lost, ended, read) == [stray]
+    # By its command and its connection, until the fake ends that connection
+    assert judged(sent, gone, ended, wire("in", "Stop")) == ["I1: Stop reached B from no request of its link"]
+    assert judged(sent, gone, ended, wire("in", "PlaylistGet", port=50002)) == [stray]
+    assert judged(sent, gone, ended, wire("close"), read) == [stray]
+    # The node gave up waiting and dialled again: what it wrote before is read late on the old connection
+    again = of("B2", "Status", port=50002)
+    assert judged(sent, gone, ended, *again[:2], wire("in", "Status", port=50002), again[2], read) == []
+
+
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):
     """I12's radio half judges a radio step's own clear: one sent before its
     rotation breaks it; the clear an empty queue taken afresh sends — another
@@ -1639,6 +1753,33 @@ def test_the_tail_step_is_judged_at_rest(fake, fake_b, listens, monkeypatch):
         assert [(e.kind, e.data) for e in rest] == [
             ("rest", {"tail": True}), ("step", {"name": "press (at rest)"})], rest
         assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 5)]
+
+
+def test_a_slot_re_bound_under_the_entry_hqplayer_plays_is_a_tail_that_holds(fake, fake_b, listens,
+                                                                            monkeypatch):
+    """The file of the slot HQPlayer plays leaves the library: the slot takes
+    another copy, and HQPlayer goes on playing the one it reads — a re-bind
+    never touches that entry (since 2026-11-24; the oracle is older and read
+    it as no slot of the queue's, seed 15 once: I13 after its 8 s). It is
+    its slot's: a tail mirror that holds, and the press after it hands
+    HQPlayer the queue as it is now."""
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        world.player.jump(world.player.JumpRequest(index=2))
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
+        monkeypatch.setattr(world.rng, "choice", lambda files: 1)     # the slot it plays
+        world.run_step("rebind", world.rebind)
+        world.settle(full=True)
+        b = world.mgr.active
+        assert _wait(lambda: b._mirror == "tail"), b._mirror
+        assert fake.playlist[1] == "file:///E:/Music/A/02.flac" and fake.track == 2
+        n = len(world.log)
+        world.at_rest(press_first=False, tail=False)
+        assert not world.violations, world.violations
+        rest = [e for e in world.log[n:] if e.kind in ("rest", "step")]
+        assert [(e.kind, e.data) for e in rest] == [
+            ("rest", {"tail": True}), ("step", {"name": "press (at rest)"})], rest
+        assert fake.playlist == [b._uri_of(it)[0] for it in world.mgr.queue.snapshot()]
+        assert "/R/" in fake.playlist[1]
 
 
 def _a_tail_that_does_not_hold(world, fake) -> None:

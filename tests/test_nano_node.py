@@ -59,6 +59,13 @@ def db(scratch_dsn, monkeypatch):
         monkeypatch.setattr(settings, key, value)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
+    # The sessions too: database's engine is bound when the module is first
+    # imported — to this scratch database only where this file's test is the
+    # process's first to import it
+    import database
+    from sqlalchemy.orm import sessionmaker
+    engine = database.make_engine(scratch_dsn)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(autocommit=False, autoflush=False, bind=engine))
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
@@ -67,6 +74,7 @@ def db(scratch_dsn, monkeypatch):
         yield c
     conn.close()
     pool.closeall()
+    engine.dispose()
 
 
 def _settings(c) -> dict:
@@ -323,8 +331,9 @@ def test_the_radio_does_not_promise_an_analysis_this_node_never_makes():
 @pytest.fixture
 def streaming(monkeypatch):
     service = pytest.importorskip("streaming.service")
-    for name, value in dict(_registry=None, _enricher=None, _lyrics_enricher=None, _loop=None,
-                            _refresh_task=None, _wired=False).items():
+    # _proxy with them: _start keeps the stand-in below as the module's proxy
+    for name, value in dict(_proxy=None, _registry=None, _enricher=None, _lyrics_enricher=None,
+                            _loop=None, _refresh_task=None, _wired=False).items():
         monkeypatch.setattr(service, name, value)
     proxy = types.SimpleNamespace(track_ready_hooks=[], track_failed_hooks=[], link_admissible=None)
     monkeypatch.setattr(service, "ensure_proxy", lambda: proxy)

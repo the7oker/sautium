@@ -111,7 +111,11 @@ def world(worker, scratch_dsn, sender_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path / "master"))
     monkeypatch.setattr(p2p_identity, "_signing_key_cache", MASTER.key)
     monkeypatch.setattr(p2p_identity, "_witness", None)
-    monkeypatch.setattr(p2p_identity, "resolve_identity", lambda s: MASTER.info)
+    # The identity as the module keeps it, never its function swapped: the peer
+    # routes bound resolve_identity by name when they were first imported — by
+    # this test alone, by an earlier file's in a longer run (the wake stream
+    # then answered 503, "relay not available")
+    monkeypatch.setattr(p2p_identity, "_identity_cache", MASTER.info)
     monkeypatch.setattr(p2p_chat, "_service", None)
     master_db, sender_db = _connect(scratch_dsn), _connect(sender_dsn)
     for conn in (master_db, sender_db):
