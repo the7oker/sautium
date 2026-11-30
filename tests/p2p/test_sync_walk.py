@@ -271,9 +271,12 @@ class _Run:
                 addr = self.api.base_url.split("//")[1]
                 run.asked.setdefault(addr, []).append((list(core), list(bulk)))
                 self.peer_capabilities = set(self.api.last_health.get("capabilities") or [])
-                cached = self.cache.get(self.api.peer_pubkey)
+                from desktop.sync_client import holdings_key
+                key = holdings_key(self.api)
+                cached = self.cache.get(key)
                 if not cached or time.time() - cached["fetched_at"] >= HOLDINGS_MAX_AGE_S:
-                    self.cache[self.api.peer_pubkey] = holdings_filters(self.api.sync_holdings(None))
+                    self.cache[key] = cached = holdings_filters(self.api.sync_holdings(None))
+                self.tested_version = cached["version"]
                 return {"segments": imports.get(addr, 0)}
 
         async def lookup():
@@ -367,15 +370,15 @@ def test_a_peer_with_no_filter_is_noted_by_the_lapse_alone(monkeypatch):
     assert r.reads == [] and r.asked == {} and peer.holdings_asked == []
 
 
-def test_a_note_tested_against_no_filter_fetches_one_and_names_it_next(monkeypatch):
+def test_a_note_tested_against_no_filter_is_bounded_by_its_lapse_alone(monkeypatch):
+    """The exact inventory (a small ask) names no filter: the peer is not made
+    to send one only to name the note."""
     walk = _walk()
     _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
-    walk._empty_peers[ADDR].version = None          # the exact inventory was asked
-    walk._holdings_cache.clear()
+    walk._empty_peers[ADDR].version = None
     peer = _Peer(ADDR)
     r = _Run(monkeypatch, walk, reachable={ADDR: peer})
-    assert peer.holdings_asked == [None] and r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
-    assert walk._empty_peers[ADDR].version == "v1"
+    assert peer.holdings_asked == [] and r.reads == [] and r.asked == {}
 
 
 def test_a_peer_not_asked_is_still_offered_what_is_new_here(monkeypatch):
@@ -471,3 +474,47 @@ def test_a_wait_for_the_music_before_the_gap_set_moves_the_runs_deadline():
     finally:
         load_meter.listening.set(False)
     assert walk._run_deadline >= before + 0.25
+
+
+def test_an_unchanged_answer_refreshes_a_stale_cached_filter_for_the_ask(monkeypatch):
+    """A noted peer that holds the same, asked about tracks written since: its
+    "unchanged" answer vouches for the filter cached long ago, which the ask
+    then uses — no second download (round 3's O3)."""
+    from desktop.sync_client import HOLDINGS_MAX_AGE_S
+    walk = _walk()
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    from desktop.sync_client import holdings_key
+    walk._holdings_cache[holdings_key(_Peer(ADDR))]["fetched_at"] -= HOLDINGS_MAX_AGE_S + 1
+    peer = _Peer(ADDR)
+    r = _Run(monkeypatch, walk, reachable={ADDR: peer}, minted=(["t9"], []))
+    assert r.asked == {ADDR: [(["t9"], [])]}
+    assert peer.holdings_asked == ["v1"]
+
+
+def test_a_peer_that_gives_no_word_on_its_holdings_keeps_its_note_and_is_not_asked(monkeypatch):
+    """A refused, failed or unreadable holdings answer is no reason to read the
+    whole gap set on the peer's account."""
+    walk = _walk()
+    _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
+    note = walk._empty_peers[ADDR]
+    for answer in (None, {"detail": "HTTP 429", "retry_after": 30}, {"version": "v2", "tracks": "garbage"}):
+        peer = _Peer(ADDR)
+        peer.sync_holdings = lambda have, answer=answer: answer
+        r = _Run(monkeypatch, walk, reachable={ADDR: peer})
+        assert r.reads == [] and r.asked == {} and walk._empty_peers[ADDR] is note
+
+
+def test_two_nodes_of_one_key_keep_their_filters_apart(monkeypatch):
+    """Nodes of one account share a key and hold different things: each one's
+    note is checked against its own filter."""
+    walk = _walk()
+    other = "198.51.100.21:21000"
+    a, b = _Peer(ADDR, version="va"), _Peer(other, version="vb")
+    _Run(monkeypatch, walk, reachable={ADDR: a, other: b})
+    reads = []
+    for _ in range(3):
+        r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR, version="va"),
+                                                other: _Peer(other, version="vb")}, minted=(["t9"], []))
+        reads.append(len(r.reads))
+    assert reads == [0, 0, 0]
+    assert {walk._empty_peers[ADDR].version, walk._empty_peers[other].version} == {"va", "vb"}

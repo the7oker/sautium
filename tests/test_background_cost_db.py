@@ -459,16 +459,80 @@ def test_the_japanese_reader_is_not_built_for_artists_all_read(node, monkeypatch
     assert backfill_aliases() == 0
 
 
-def test_a_process_without_the_japanese_reader_does_not_read_its_rule_0_rows_again(node, monkeypatch):
+def test_a_process_without_the_japanese_reader_reads_the_never_read_rows_past_its_rule_0_ones(
+        node, monkeypatch):
+    """The background step reads a batch (`limit`): rows read under the
+    degraded rule (0) must neither take it nor be read again by a process
+    that already failed to build the reader."""
     import transliterate
     from backfill_name_latin import backfill_aliases
     conn, _fake = node
     read = []
     monkeypatch.setattr(transliterate, "_cutlet_unavailable", True)
     monkeypatch.setattr(transliterate, "latin_alt_forms", lambda s: read.append(s) or [])
+    fresh = str(uuid.uuid4())
     with conn.cursor() as cur:
-        cur.execute("INSERT INTO artists (id, name, alias_read_rev) VALUES (%s, '王菲', 0), (%s, '邓丽君', NULL)",
-                    (str(uuid.uuid4()), str(uuid.uuid4())))
-    backfill_aliases()
-    backfill_aliases()
+        cur.execute("INSERT INTO artists (id, name, alias_read_rev) VALUES (%s, '王菲', 0)", (str(uuid.uuid4()),))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, '邓丽君')", (fresh,))
+    backfill_aliases(limit=1)
+    backfill_aliases(limit=1)
     assert read == ["邓丽君"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT alias_read_rev FROM artists WHERE id = %s", (fresh,))
+        assert cur.fetchone() == (0,)
+
+
+# ------------------------------------------------------- what lets an MBID go
+
+def _epoch(cur):
+    cur.execute("SELECT last_value, is_called FROM mbid_releases")
+    return cur.fetchone()
+
+
+def test_the_release_epoch_moves_when_no_row_holds_an_mbid_any_more_and_only_then(node):
+    conn, _fake = node
+    with conn.cursor() as cur:
+        a, b = Library(cur, "A One"), Library(cur, "B Two")
+        m1, m2 = mbid(), mbid()
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user')", (m1, a.id))
+
+        def moved(sql, params):
+            before = _epoch(cur)
+            cur.execute(sql, params)
+            return _epoch(cur) != before
+
+        assert not moved("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user') "
+                         "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id", (m1, a.id))
+        assert not moved("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user') "
+                         "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id", (m1, b.id))
+        assert not moved("UPDATE artist_mbids SET artist_id = %s WHERE mbid = %s", (a.id, m1))
+        assert not moved("UPDATE artist_mbids SET confidence = 'name_exact' WHERE mbid = %s", (m1,))
+        assert moved("UPDATE artist_mbids SET mbid = %s WHERE mbid = %s", (m2, m1))
+        assert not moved("DELETE FROM artists WHERE id = %s", (b.id,))          # it held nothing
+        assert moved("DELETE FROM artists WHERE id = %s", (a.id,))              # its binding cascades
+
+
+# ------------------------------------------------------------------ R4
+
+@pytest.mark.parametrize("batch, notified", [
+    ({"similar": {"stored": 3}}, ["NOTIFY sautium_enrich_done"]),
+    ({"discography": {"new_albums": 2}}, ["NOTIFY sautium_sync_request"]),
+])
+def test_the_pass_asks_for_a_sync_only_for_tracks_it_minted(monkeypatch, batch, notified):
+    """A similar-artist stub has no track: no peer could answer for it."""
+    import background_enrichment as be
+    import db_pool
+    import notary
+    from routers import host, settings as settings_router
+    sent = []
+    monkeypatch.setattr(be, "_state", {**be._state, "running": True, "cancel": False, "waiting": None})
+    monkeypatch.setattr(host, "check_if_due", lambda: None)
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: None)
+    monkeypatch.setattr(notary, "wake", lambda *a, **k: None)
+    monkeypatch.setattr(db_pool, "db_execute", lambda sql, *a: sent.append(sql))
+    monkeypatch.setattr(be, "_run_network_steps", lambda: ({k: v for k, v in batch.items() if k == "similar"}, False))
+    monkeypatch.setattr(be, "_run_local_model_steps", lambda: ({}, False))
+    monkeypatch.setattr(be, "_run_db_steps", lambda: {k: v for k, v in batch.items() if k == "discography"})
+    monkeypatch.setattr(be, "_sleep_until", lambda s: be._state.__setitem__("cancel", True))
+    be._loop()
+    assert sent == notified

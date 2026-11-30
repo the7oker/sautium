@@ -195,7 +195,8 @@ re-keyed by the canon), and not at all when there are none, until 6 h pass
 analysis dropped here, a methodology moved (since 2026-11-29; before, a
 request or a grown gap set wiped every note, and the master asked its two
 peers about 3.4 M tracks on every enrichment pass). A peer that publishes no
-filter is noted by the lapse alone. A peer
+filter, or was asked without one, is noted by the lapse alone; one that gives no
+word on its holdings is asked next run. A peer
 whose channel-proved key is refused here (a ban row, or a proof that failed
 here) is probed like any other — only the channel names the key, and its
 `/health` counts towards the network's size — but nothing is pulled from it

@@ -431,6 +431,8 @@ def test_the_walk_pulls_nothing_from_and_carries_nothing_to_a_peer_banned_here(
     pulled = []
 
     class _Client:
+        tested_version = None
+
         def __init__(self, api_client, **_kw):
             self.peer_capabilities = set()
             pulled.append(api_client.peer_pubkey)

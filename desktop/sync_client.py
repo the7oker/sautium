@@ -364,6 +364,12 @@ class SharingOff(Exception):
     asked of the peer."""
 
 
+def holdings_key(api) -> tuple:
+    """Whose filter a cached holdings entry is: the node's key AND its
+    address — nodes of one account share a key and hold different things."""
+    return (api.peer_pubkey, api.base_url)
+
+
 def holdings_filters(payload: dict) -> dict:
     """A peer's /api/sync/holdings answer (not the "unchanged" stub) as the
     cached form `holdings_cache` keeps: its version, when it was fetched, the
@@ -407,10 +413,13 @@ class SyncClient:
         self.batch_size = batch_size
         self.progress_cb = progress_cb
         self._delivered_by = (deliverer.lower(), carried) if deliverer and carried else None
-        # peer pubkey -> {"version", "tracks": BloomFilter}: the peers'
-        # published holdings, kept by the manager across runs (process
+        # holdings_key(peer) -> {"version", "tracks": BloomFilter}: the
+        # peers' published holdings, kept by the manager across runs (process
         # lifetime) and refreshed by version.
         self.holdings_cache = holdings_cache if holdings_cache is not None else {}
+        # The version of the filter this sync's inventory was tested against;
+        # None when it asked the peer directly (no filter, or a smaller ask).
+        self.tested_version: Optional[str] = None
         # What a walk run reads of this node's holdings once for all the
         # peers it asks (the walk passes one per run): the peers are asked
         # one at a time, and a read gone stale meanwhile only routes a track
@@ -654,7 +663,7 @@ class SyncClient:
                 f"{len(tracks)} tracks directly")
             return self._fetch_inventory(tracks)
 
-        key = self.api.peer_pubkey or self.api.base_url
+        key = holdings_key(self.api)
         cached = self.holdings_cache.get(key)
         summary = health.get("holdings")
         if not (isinstance(summary, dict)
@@ -697,6 +706,7 @@ class SyncClient:
                     f"held by the peer"
                     + (f", {instruments.n} with instruments" if instruments else ""))
 
+        self.tested_version = filters["version"]
         only_instruments = self._lacking_only_instruments()
         hits = filters["tracks"].hits([t for t in tracks if t not in only_instruments])
         if filters.get("instruments") is not None:

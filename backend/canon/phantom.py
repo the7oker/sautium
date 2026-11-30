@@ -465,13 +465,17 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     slots = """SELECT at2.recording_mbid FROM track_artists ta
                  JOIN album_tracks at2 ON at2.track_id = ta.track_id
                 WHERE ta.artist_id = a.id AND at2.recording_mbid IS NOT NULL"""
-    # An answer past its freshness is asked again when its head is
-    # (mb_answers.FRESH), so its ageing is an input too.
+    # The answers _credited_heads reads — its slots' lowest recordings (uuid
+    # order is the text's) — and their ageing past mb_answers.FRESH, when it
+    # asks them again.
     answers = (f""", (SELECT string_agg(w.mbid::text || '@' || w.answered_at::text || '@'
                                         || (w.answered_at > now() - interval '{mb_answers.FRESH.days} days')::text,
                                         ',' ORDER BY w.mbid)
                        FROM mbws_answers w
-                      WHERE w.kind = 'recording' AND w.mbid IN ({slots}))""" if checked else "")
+                      WHERE w.kind = 'recording'
+                        AND w.mbid IN (SELECT DISTINCT r.recording_mbid FROM ({slots}) r
+                                        ORDER BY r.recording_mbid LIMIT {_HEAD_RECORDINGS}))"""
+               if checked else "")
     lim = "LIMIT %(lim)s" if limit else ""
     # A head that waits for MusicBrainz's answers is taken again when they wake it.
     # MATERIALIZED: the digest is computed for the heads the gates leave, not

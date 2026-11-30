@@ -364,29 +364,22 @@ DO $$ BEGIN CREATE TRIGGER fill_artist_mbid_meta_trg
     FOR EACH ROW EXECUTE FUNCTION fill_artist_mbid_meta();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- An MBID let go of (a binding withdrawn, a merge's re-key, a collab split, a
--- slice rebuild, its artist deleted) may be the one a credit head's anchor
--- was refused for — the head keeps its digest (canon.phantom, "the same
--- inputs meet the same holder"): every release moves this sequence, and the
--- credit-head digest reads its last value, so every kept decision is asked
--- again. A sequence, not a row the triggers update: no lock is taken inside
--- the releasing transaction, and a release between the canon's read and its
--- write is seen by the next read (BACKGROUND-COST-1).
+-- An MBID let go of — no row holds it any more (a binding withdrawn, a
+-- collab split, a slice rebuild, its artist deleted, its row re-keyed to
+-- another MBID) — may be the one a credit head's anchor was refused for: the
+-- head keeps its digest (canon.phantom, "the same inputs meet the same
+-- holder"), so every release moves this sequence, and the credit-head digest
+-- reads its last value — every kept decision is asked again. A binding that
+-- moves to another artist still holds its MBID and moves nothing. A sequence,
+-- not a row the triggers update: no lock is taken inside the releasing
+-- transaction, and a release between the canon's read and its write is seen
+-- by the next read (BACKGROUND-COST-1).
 CREATE SEQUENCE IF NOT EXISTS mbid_releases;
 
 CREATE OR REPLACE FUNCTION credit_heads_ask_again() RETURNS trigger AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM released r
-                WHERE NOT EXISTS (SELECT 1 FROM kept k
-                                   WHERE k.mbid = r.mbid AND k.artist_id = r.artist_id)) THEN
-        PERFORM nextval('mbid_releases');
-    END IF;
-    RETURN NULL;
-END $$ LANGUAGE plpgsql;
-
-CREATE OR REPLACE FUNCTION credit_heads_ask_again_deleted() RETURNS trigger AS $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM released) THEN
+                WHERE NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.mbid = r.mbid)) THEN
         PERFORM nextval('mbid_releases');
     END IF;
     RETURN NULL;
@@ -396,12 +389,12 @@ DROP TRIGGER IF EXISTS trg_artist_mbids_released_del ON artist_mbids;
 CREATE TRIGGER trg_artist_mbids_released_del
 AFTER DELETE ON artist_mbids
 REFERENCING OLD TABLE AS released
-FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again_deleted();
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();
 
 DROP TRIGGER IF EXISTS trg_artist_mbids_released_upd ON artist_mbids;
 CREATE TRIGGER trg_artist_mbids_released_upd
 AFTER UPDATE ON artist_mbids
-REFERENCING OLD TABLE AS released NEW TABLE AS kept
+REFERENCING OLD TABLE AS released
 FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();
 
 -- The numbers a title carries that tell one work or movement from another

@@ -65,7 +65,7 @@ from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
 from desktop.sync_client import (SEGMENT_PULL_BATCH, SyncClient, batch_roots, holdings_filters,
-                                 seal_authors)
+                                 holdings_key, seal_authors)
 
 logger = logging.getLogger(__name__)
 
@@ -434,8 +434,9 @@ class DeadAddresses:
 @dataclass
 class _EmptyNote:
     """A peer that answered with nothing for us: the version of its holdings
-    filter the ask was tested against (None when it was asked without one —
-    no filter, or the exact inventory), the instant the gaps it was asked
+    filter the ask was tested against (SyncClient.tested_version: None when it
+    was asked without one — no filter, or the exact inventory), the instant
+    the gaps it was asked
     about were read at — every track changed before it was in them —, and when
     the note lapses (time.time())."""
     version: Optional[str]
@@ -1083,22 +1084,30 @@ class SyncWalk:
             return {"error": "not_sharing"}
 
         capabilities = _capabilities(peer_api.last_health)
-        cache_key = peer_api.peer_pubkey or peer_api.base_url
+        cache_key = holdings_key(peer_api)
         note = self._empty_peers.get(peer_addr)
         same = False
         if note is not None and note.until > time.time():
             if not await self.hold_for_reads():
                 return {"error": "stopping"}
+            if not self._sharing_enabled():
+                return {"error": "sharing_off"}
             peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
                                             self._run_deadline)
             asked_since = await self.db(gaps_at)
-            same = await self._holds_the_same(peer_api, capabilities, note, cache_key)
+            same = await self._holds_the_same(peer_api, capabilities, note, cache_key, _progress)
+            if same is None:
+                # No word on what it holds: its note stands, and it is asked
+                # next run — not the whole gap set on a busy peer's account
+                return {"error": "holdings_unanswered"}
         if same:
             core_tracks, bulk_tracks = await self.db(gaps_since, note.since)
         else:
             core_tracks, bulk_tracks = await plan.full()
             if load_meter.listening.closed:
                 return {"error": "stopping"}          # let go by the process's stop
+            if not self._sharing_enabled():
+                return {"error": "sharing_off"}       # turned off while the music held it
             asked_since, note = plan.at, None
 
         sync_client = None
@@ -1141,9 +1150,8 @@ class SyncWalk:
                 # about what changes here from now, while it holds the same:
                 # the filter the ask was tested against names it. A full ask
                 # starts the note's lapse.
-                tested = (self._holdings_cache.get(cache_key) or {}).get("version")
                 self._empty_peers[peer_addr] = _EmptyNote(
-                    version=tested, since=asked_since,
+                    version=sync_client.tested_version, since=asked_since,
                     until=note.until if note is not None else time.time() + EMPTY_PEER_TTL)
 
         # It answered on a verified channel, so it accepts inbound
@@ -1166,26 +1174,26 @@ class SyncWalk:
         return stats
 
     async def _holds_the_same(self, peer_api, capabilities: set, note: _EmptyNote,
-                              cache_key: str) -> bool:
+                              cache_key: tuple, _progress) -> Optional[bool]:
         """Whether a peer noted as having nothing new still holds what its
-        note was tested against. Its /health is no witness: the version there
-        is what its last holdings request built, and a peer nobody asks keeps
-        announcing it. So the peer is asked — `/api/sync/holdings` with the
-        note's version, a stub when unchanged, which makes it read its own
-        state again; a filter it sends instead is cached for the full ask.
-        A peer that publishes no filter can name nothing: the note's lapse
-        alone bounds it, as before. A failed or refused answer is no answer:
-        the full ask."""
-        if "holdings" not in capabilities:
+        note was tested against; None when it gave no word. Its /health is no
+        witness: the version there is what its last holdings request built,
+        and a peer nobody asks keeps announcing it. So the peer is asked —
+        `/api/sync/holdings` with the note's version, a stub when unchanged,
+        which makes it read its own state again; a filter it sends instead is
+        cached for the full ask. A note tested against no filter (no filter,
+        or the exact inventory a small ask takes) can name nothing, as a peer
+        that publishes none: the note's lapse alone bounds it."""
+        if "holdings" not in capabilities or note.version is None:
             return True
-        # A note tested against no filter (the exact inventory) fetches one:
-        # the next note names its version.
         payload = await asyncio.get_event_loop().run_in_executor(
             None, peer_api.sync_holdings, note.version)
         if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
-            return False
+            _progress(f"  {peer_api.base_url} gave no word on its holdings "
+                      f"({'refused' if isinstance(payload, dict) else 'no answer'}) — asked next run")
+            return None
         if payload.get("unchanged") is True:
-            if note.version is None or payload["version"] != note.version:
+            if payload["version"] != note.version:
                 return False
             cached = self._holdings_cache.get(cache_key)
             if cached is not None and cached.get("version") == note.version:
@@ -1193,8 +1201,10 @@ class SyncWalk:
             return True
         try:
             self._holdings_cache[cache_key] = holdings_filters(payload)
-        except (ValueError, KeyError, TypeError):
-            return False
+        except (ValueError, KeyError, TypeError) as e:
+            _progress(f"  {peer_api.base_url} sent a holdings filter that does not read ({e}) "
+                      f"— asked next run")
+            return None
         return False
 
     async def hold_for_reads(self) -> bool:

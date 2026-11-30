@@ -320,6 +320,8 @@ def test_each_peer_session_ends_by_its_deadline_and_by_the_runs(monkeypatch):
     seen = []
 
     class _Sync:
+        tested_version = None
+
         def __init__(self, api_client, **kwargs):
             self.api, self.peer_capabilities = api_client, set()
 
