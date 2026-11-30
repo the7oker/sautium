@@ -528,10 +528,18 @@ def test_a_sought_pause_is_resumed_from_its_second_off_the_mirror_too(streamed, 
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
     assert b.seek(7)
     b._mirror = "drift"
+    with fake._lock:
+        fake.cuda_polls = 4                                             # HQPlayer builds, resting stopped
+    said = []
+    push = mgr._push_status
+    mgr._push_status = lambda data: (said.append(data.get("state")), push(data))[1]
     n = len(fake.commands)
     assert b.play()
     assert _sent(fake, n)[:3] == ["Stop", "SelectTrack", "Play"]
     assert proxy._begin == {_token(proxy, music, "02"): 7.0}
+    # ...a start an attempt watches: the slot loads inside it, the listen is not ended
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
+    assert "loading" in said and "stopped" not in said, said
 
 
 def test_a_pause_resumed_with_no_seek_made_is_a_plain_play(streamed, fake, music):
@@ -743,21 +751,35 @@ def test_a_seek_in_a_file_handed_as_it_is_where_its_cut_failed_is_refused_in_wor
     b = _attach(mgr)
     try:
         raw = proxy.file_token(str(music / "a.mp3"))
-        assert fake.playlist == [stream_url(proxy.file_url(raw))] and not proxy.begins(raw)
+        assert fake.playlist == [stream_url(proxy.file_url(raw))] and proxy.begins(raw) is False
+        # the slot is that stream to every word about it: the mirror stands, its token is the file's
+        assert b._first_divergence([{"uri": fake.playlist[0]}], b._layout().handed) is None
+        assert b._stream_token(mgr.queue.item_at(1)) == raw
         with fake._lock:
             fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 2.0
         assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
         n = len(fake.commands)
         assert not b.seek(7)
         assert _sent(fake, n) == [] and proxy._begin == {} and "cannot be played from a second" in b.refusal()
+        # ...and in the command sequence itself, of what HQPlayer holds — the road a seek takes while HQPlayer
+        # still opens the node's start, too
+        b._local.unsought = None
+        assert b._begins_nowhere(raw, 7) and b._local.unsought == "this stream cannot be played from a second"
+        b._aims(hb.Entry(1), raw, None)
+        with fake._lock:
+            fake.opening = 10 ** 6
+        b._watch("play", slot=1)
+        n = len(fake.commands)
+        assert not b._cmd(lambda h: None if b._seek_on(h, 7) else "refused") is None
+        assert _sent(fake, n) == [] and proxy._begin == {}
     finally:
         fake.world.settle()
         b.shutdown()
 
 
 def test_the_loading_slot_is_the_newest_starts(streamed, fake, music):
-    """A sought pause resumed while HQPlayer builds, then a tap on another track: the slot that loads is the
-    tap's — and a start HQPlayer refuses leaves none loading."""
+    """A sought pause resumed while HQPlayer builds, then a tap on another track: the slot of the pause loads no
+    more."""
     mgr, b, proxy = streamed
     assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
@@ -769,11 +791,23 @@ def test_the_loading_slot_is_the_newest_starts(streamed, fake, music):
                     and mgr._latest_status.get("track_index") == 2)
     assert b.select(3, mgr.queue.item_at(3).track_id)
     assert b._restart is None                                           # HQPlayer rested stopped, not paused
-    with fake._lock:
-        fake.cuda_polls = 0
-    fake.replies["SelectTrack"] = '<SelectTrack result="Error">Failed</SelectTrack>'
-    b._restart = (mgr.queue.item_at(2), 7)
-    assert not b.select(2, mgr.queue.item_at(2).track_id) and b._restart is None
+
+
+def test_a_start_hqplayer_refuses_from_a_pause_leaves_no_slot_loading(streamed, fake, music):
+    mgr, b, proxy = streamed
+    assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    seen = []
+    plain = fake._dispatch
+
+    def answers(cmd, attrs):
+        if cmd == "SelectTrack":
+            seen.append(b._restart)
+            return '<SelectTrack result="Error">Failed</SelectTrack>'
+        return plain(cmd, attrs)
+    fake._dispatch = answers
+    assert not b.select(3, mgr.queue.item_at(3).track_id)
+    assert seen == [(mgr.queue.item_at(3), 0)] and b._restart is None
 
 
 def test_a_seek_while_hqplayer_builds_a_start_sends_no_second_stop(streamed, fake, music):

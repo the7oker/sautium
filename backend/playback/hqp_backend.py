@@ -5836,8 +5836,11 @@ class HqpBackend(PlayerBackend):
                 if not self._from_here(t.get("uri") or ""):
                     return i
                 continue
-            if (_slot_identity(t.get("uri") or "", proxy)
-                    != (src["path"], src.get("cue_start"))):
+            held = _slot_identity(t.get("uri") or "", proxy)
+            if held != (src["path"], src.get("cue_start")) and not (
+                    src.get("cue_start") is not None and held == (src["path"], None)):
+                # (a cut's slot handed the whole file is its own: the cut
+                # could not be made — _owned_play_uri, _reads_item)
                 return i
         return None
 
@@ -7042,6 +7045,8 @@ class HqpBackend(PlayerBackend):
                                        and now.track_serial <= aim[2]))):
             if aim[1] is None:
                 return h.seek(seconds)
+            if self._begins_nowhere(aim[1], seconds):
+                return False
             return self._start_on(h, aim[0], seconds, fallback=False, stream=aim[1], opening=True) is None
         uri = (now.uri or "") if busy else ""
         if busy and entry is None and not uri:
@@ -7054,12 +7059,7 @@ class HqpBackend(PlayerBackend):
         token = _token_of(uri) if _under_contract(uri) and self._from_here(uri) else None
         if token is None:
             return h.seek(seconds)
-        from streaming import service as streaming_service
-        if seconds > 0 and not streaming_service.get_proxy().begins(token):
-            # What HQPlayer holds for the slot is no stream that begins at a
-            # second (a file handed as it is where its cut could not be
-            # made, a DFF): opened there, it would be answered an error
-            self._local.unsought = "this stream cannot be played from a second"
+        if self._begins_nowhere(token, seconds):
             return False
         entries = h.get_playlist()
         uris = [t.get("uri") or "" for t in entries] if h.last_error is None else []
@@ -7081,6 +7081,18 @@ class HqpBackend(PlayerBackend):
             return True
         return self._start_on(h, Entry(at), seconds, fallback=False, stream=token,
                               twinned=len(holds) > 1) is None
+
+    def _begins_nowhere(self, token: str, seconds: int) -> bool:
+        """Is the stream `token` names one that does not begin at a second (a
+        file handed as it is where its cut could not be made, a DFF, a buffer
+        that is no FLAC)? Then no word is set for it — its opening there
+        would be answered an error — and the Seek is refused in words. Asked
+        in the Seek's own command sequence, of what HQPlayer holds."""
+        from streaming import service as streaming_service
+        if seconds <= 0 or streaming_service.get_proxy().begins(token) is not False:
+            return False
+        self._local.unsought = "this stream cannot be played from a second"
+        return True
 
     def _owed_on(self, h: HQPlayerClient) -> Optional[tuple]:
         """The seek a paused stream owes, in the command sequence of the Play
@@ -7376,8 +7388,11 @@ class HqpBackend(PlayerBackend):
             return src["token"]
         if src["kind"] != "file" or (src.get("cue_start") is None and not _stream_mode()):
             return None
-        token = proxy.file_token(settings.translate_to_local_path(src["path"]),
-                                 src.get("cue_start"), src.get("cue_end"))
+        path = settings.translate_to_local_path(src["path"])
+        token = proxy.file_token(path, src.get("cue_start"), src.get("cue_end"))
+        if proxy.file_entry(token) is None and src.get("cue_start") is not None and _stream_mode():
+            # Its cut could not be made: handed the whole file (_owned_play_uri)
+            token = proxy.file_token(path)
         return token if proxy.file_entry(token) is not None else None
 
     def _twinned(self, token: str) -> bool:
