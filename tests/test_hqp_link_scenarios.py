@@ -236,6 +236,8 @@ class World:
         self.threads: list[threading.Thread] = []
         self.violations: list[str] = []
         self.unexpected: list[str] = []
+        # A re-bound slot's former copy, as HQPlayer names it -> the slot's item
+        self.rebound: dict = {}
         self.checked = 0
         self.foreign = 0
         # The tail step whose outcome the next settle judges at rest — its
@@ -895,10 +897,28 @@ class World:
         if files:
             self.next_id += 1
             new = self.next_id
-            out[self.rng.choice(files)] = {
+            at = self.rng.choice(files)
+            b = self.mgr.active
+            if isinstance(b, HqpBackend):
+                # The copy HQPlayer may be reading: its slot's, whatever the slot opens from now on
+                self.rebound[b._uri_of(items[at])[0]] = items[at]
+            out[at] = {
                 "media_file_id": new,
                 "source": {"kind": "file", "path": f"E:/Music/R/{new}.flac", "format": "FLAC"}}
         return out
+
+    def _read_as_its_slot(self, b, playlist: list, track: int, state: int) -> list:
+        """HQPlayer's playlist with the entry it reads named as its slot is
+        now: a slot re-bound under the entry HQPlayer plays or pauses keeps
+        that entry — never stopped or handed again (since 2026-11-24) — so
+        HQPlayer reads the copy the slot had, "its slot's by what it names",
+        until the entry ends or a person presses."""
+        if (state in (int(PlaybackState.PLAYING), int(PlaybackState.PAUSED))
+                and 1 <= track <= len(playlist)):
+            item = self.rebound.get(playlist[track - 1])
+            if item is not None and self.mgr.queue.index_of(item) is not None:
+                return playlist[:track - 1] + [b._uri_of(item)[0]] + playlist[track:]
+        return playlist
 
     def _refused(self, name: str, n: Optional[int], e: HTTPException) -> None:
         """A route's refusal — 409 busy, a 503 whose cause is the output
@@ -1007,7 +1027,7 @@ class World:
             want = [b._uri_of(it)[0] for it in b._layout(snapshot).handed]
             if playlist == want:
                 return
-            holds = (_tail_holds(playlist, want, track, state)
+            holds = (_tail_holds(self._read_as_its_slot(b, playlist, track, state), want, track, state)
                      or _plays_out(playlist, track, state, self._out_want(b, snapshot, playlist, track)))
             if b._mirror == "tail" and not pressed and tail and not holds:
                 self.violate(f"I14: at rest after the tail step HQPlayer holds {playlist} and "
@@ -1732,6 +1752,33 @@ def test_the_tail_step_is_judged_at_rest(fake, fake_b, listens, monkeypatch):
         assert [(e.kind, e.data) for e in rest] == [
             ("rest", {"tail": True}), ("step", {"name": "press (at rest)"})], rest
         assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 5)]
+
+
+def test_a_slot_re_bound_under_the_entry_hqplayer_plays_is_a_tail_that_holds(fake, fake_b, listens,
+                                                                            monkeypatch):
+    """The file of the slot HQPlayer plays leaves the library: the slot takes
+    another copy, and HQPlayer goes on playing the one it reads — a re-bind
+    never touches that entry (since 2026-11-24; the oracle is older and read
+    it as no slot of the queue's, seed 15 once: I13 after its 8 s). It is
+    its slot's: a tail mirror that holds, and the press after it hands
+    HQPlayer the queue as it is now."""
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        world.player.jump(world.player.JumpRequest(index=2))
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
+        monkeypatch.setattr(world.rng, "choice", lambda files: 1)     # the slot it plays
+        world.run_step("rebind", world.rebind)
+        world.settle(full=True)
+        b = world.mgr.active
+        assert _wait(lambda: b._mirror == "tail"), b._mirror
+        assert fake.playlist[1] == "file:///E:/Music/A/02.flac" and fake.track == 2
+        n = len(world.log)
+        world.at_rest(press_first=False, tail=False)
+        assert not world.violations, world.violations
+        rest = [e for e in world.log[n:] if e.kind in ("rest", "step")]
+        assert [(e.kind, e.data) for e in rest] == [
+            ("rest", {"tail": True}), ("step", {"name": "press (at rest)"})], rest
+        assert fake.playlist == [b._uri_of(it)[0] for it in world.mgr.queue.snapshot()]
+        assert "/R/" in fake.playlist[1]
 
 
 def _a_tail_that_does_not_hold(world, fake) -> None:
