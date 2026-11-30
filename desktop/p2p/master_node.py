@@ -22,10 +22,10 @@ below is this copy's alone: one decision per process, both runtimes.
 from typing import Optional
 
 MASTER_USERNAME = "Sautium"
-MASTER_INVITE_CODE = "Sautium#FBE3-7BA9-57CE"
+MASTER_INVITE_CODE = "Sautium#BB68-296D-469B"
 # Full 64-hex pin; the 48-bit invite hash alone is guessable.
-MASTER_PUBKEY_HEX = ("3aa2ae91bc41863468ea4df3346811bc"
-                     "b0f7e0d6a9644b931cfd628d81247042")
+MASTER_PUBKEY_HEX = ("15f8ab78a15f899da53f77f0f9799747"
+                     "14bc9961f41ba95cf30f1e45619a45a2")
 # Fixed UUID of the public support token (minted on the master with
 # require_birth_cert=TRUE — the anti-sybil gate).
 MASTER_TOKEN_ID = "95f7c9f1-6b74-4f98-824d-faf7a1030d3b"
