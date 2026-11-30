@@ -493,8 +493,9 @@ def _step_backfill_name_latin(limit: int) -> Dict[str, int]:
     """Backfill name_latin/title_latin for phantom rows minted before Phase 0a.
 
     Pure-Python transliteration + DB write (no external API), so it runs in
-    large batches. NULL-gated and id-cursored, so it's idempotent and never
-    re-scans. Owned rows are handled once by the backfill_name_latin CLI;
+    large batches. NULL-gated, and a row read under the current reading rule
+    is never read again (`latin_read_rev`), so it's idempotent and a name with
+    no Latin form costs one read. Owned rows are handled once by the backfill_name_latin CLI;
     new rows are filled at write time (models event + raw choke-points)."""
     from backfill_name_latin import backfill_phantom, backfill_aliases, backfill_filetag_aliases
 
@@ -792,7 +793,7 @@ def _loop() -> None:
     load_meter.listening.subscribe(_on_listening)
     db_due_at = 0.0        # the first pass runs the DB steps too
     minted = False         # canon work created since the last NOTIFY
-    grew = False           # new phantom gaps created since the last sync request
+    grew = False           # new phantom tracks minted since the last sync request
     try:
         while not _cancel_flag():
             backlog = False
@@ -852,13 +853,14 @@ def _loop() -> None:
             # fetch has no dedupe of its own.
             minted = minted or bool((batch.get("artists") or {}).get("success")
                                     or (batch.get("similar") or {}).get("stored"))
-            # New phantom albums (discography reconcile on the MB dump) and
-            # new similar-artist stubs are gaps the P2P sync has never asked
-            # about — on a fresh node a seed's 500 tracks become 20k within
-            # minutes. Ask for a sync now rather than at the interval; the
-            # launcher merges and serialises concurrent requests.
-            grew = grew or bool((batch.get("discography") or {}).get("new_albums")
-                                or (batch.get("similar") or {}).get("stored"))
+            # New phantom albums (discography reconcile on the MB dump) mint
+            # tracklists: tracks the P2P sync has never asked about — on a
+            # fresh node a seed's 500 tracks become 20k within minutes. Ask
+            # for a sync now rather than at the interval; the launcher merges
+            # and serialises concurrent requests. A similar-artist stub has no
+            # track: nothing of it is in a gap set, and no peer could answer
+            # for it (its canon work wakes the slice cycle above).
+            grew = grew or bool((batch.get("discography") or {}).get("new_albums"))
             if (minted or grew) and (db_ran or not backlog):
                 try:
                     from db_pool import db_execute

@@ -37,6 +37,14 @@ _NONWORD = re.compile(r"[^a-z0-9]+")
 _cutlet = None
 _cutlet_unavailable = False
 
+# The revisions of the reading rules the backfills stamp on what they read
+# (backfill_name_latin): a row whose name yields no Latin form — a title of
+# punctuation alone — or a Han artist with no alternate reading is read once
+# under a rule, and again only when the rule's revision moves. Bump with any
+# change to latinize() or latin_alt_forms().
+LATIN_RULE_REV = 1
+ALT_FORMS_REV = 1
+
 
 def _has(s: str, lo: int, hi: int) -> bool:
     return any(lo <= ord(c) <= hi for c in s)
@@ -86,6 +94,19 @@ def latinize(s: str | None) -> str | None:
 
 def _clean(s: str) -> str:
     return _NONWORD.sub(" ", s.lower().replace("'", "").replace("’", "")).strip()
+
+
+def japanese_reader_missing() -> bool:
+    """This process tried to build the Japanese reader and could not."""
+    return _cutlet_unavailable
+
+
+def alt_forms_rev() -> int:
+    """The alternate-readings rule this process reads under: ALT_FORMS_REV
+    with the Japanese reader, 0 without it (every Han name then has none) —
+    so a node that gains the dictionary reads its Han artists again."""
+    _japanese("")
+    return 0 if _cutlet_unavailable else ALT_FORMS_REV
 
 
 def latin_alt_forms(s: str | None) -> list[str]:

@@ -39,7 +39,7 @@ import logging
 from collections import defaultdict
 from typing import Optional, Set, Tuple
 
-from db_pool import db_execute, db_query, get_conn
+from db_pool import db_query, get_conn
 
 logger = logging.getLogger(__name__)
 
@@ -412,6 +412,11 @@ def _confirmed_choices(ph_ids: list, ph_name: dict, candidates: dict, stats: dic
     return chosen, waiting
 
 
+# The credit-head rule's version: an input of every abstention it keeps, so a
+# change to how a head is read asks every one of them again.
+CREDIT_HEAD_RULE = 1
+
+
 def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     """Anchor the credit heads of MB-minted tracklists once the listener has
     engaged with them.
@@ -434,22 +439,56 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     namesake collision the mint's name-keyed rows cannot express; it is left
     for the namesake split. Nothing is discarded: a head whose recordings
     are not in the local mb_* tables yet (a slice replica ahead of its slice)
-    keeps its tracks and is retried in turn: every attempt stamps
-    last_mb_sync (but one that waits for MusicBrainz's answers, on a node
-    without the dump: those wake it) and the queue takes the never-tried, then
-    the longest-waiting first — an imported listening history engages hundreds of heads at once,
-    and unresolvable ones at the front of a name-ordered queue starved the
-    rest."""
+    keeps its tracks.
+
+    A head it decided keeps what it was asked with (`artists.credit_head_asked`,
+    a digest of the rule's version, MusicBrainz's data here — the dump's
+    version, the slices' last change —, the name as compared, its slots'
+    recordings and, on a node without the dump, MusicBrainz's answers for
+    them and whether they are still fresh) and is asked again only when that
+    changes, or when an MBID is let go of anywhere (the sequence
+    mbid_releases the triggers on artist_mbids move: an anchor refused because
+    another row held its MBID keeps its digest) — a name its credits
+    leave ambiguous or unresolved decides the same on the same inputs, and was
+    read through every recording it holds on every pass. A head that waits
+    for MusicBrainz's answers keeps none: their arrival wakes it. Every
+    attempt that is not a wait stamps last_mb_sync, and the queue takes the
+    never-tried, then the longest-waiting first — an imported listening
+    history engages hundreds of heads at once."""
     import mb_answers
+    import mb_backend
     from canon import confirm
     from sql_queries import ARTIST_ENGAGED
     checked = confirm.required()
     stats = {"candidates": 0, "canonized": 0, "ambiguous": 0, "unresolved": 0}
+    mb_data = db_query(mb_backend.MB_DATA_MARK_SQL)[0]["v"]
+    slots = """SELECT at2.recording_mbid FROM track_artists ta
+                 JOIN album_tracks at2 ON at2.track_id = ta.track_id
+                WHERE ta.artist_id = a.id AND at2.recording_mbid IS NOT NULL"""
+    # The answers _credited_heads reads — its slots' lowest recordings (uuid
+    # order is the text's) — and their ageing past mb_answers.FRESH, when it
+    # asks them again.
+    answers = (f""", (SELECT string_agg(w.mbid::text || '@' || w.answered_at::text || '@'
+                                        || (w.answered_at > now() - interval '{mb_answers.FRESH.days} days')::text,
+                                        ',' ORDER BY w.mbid)
+                       FROM mbws_answers w
+                      WHERE w.kind = 'recording'
+                        AND w.mbid IN (SELECT DISTINCT r.recording_mbid FROM ({slots}) r
+                                        ORDER BY r.recording_mbid LIMIT {_HEAD_RECORDINGS}))"""
+               if checked else "")
     lim = "LIMIT %(lim)s" if limit else ""
     # A head that waits for MusicBrainz's answers is taken again when they wake it.
+    # MATERIALIZED: the digest is computed for the heads the gates leave, not
+    # pushed down as a filter into the scan of every engaged artist (5 332 on
+    # the master's copy, 3 M buffer reads a pass).
     cand_sql = f"""
-        WITH cand AS (
-            SELECT a.id, a.name
+        WITH engaged AS MATERIALIZED (
+            SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked,
+                   md5(concat_ws('|', %(rule)s, %(mb)s, (SELECT last_value || ':' || is_called FROM mbid_releases),
+                                 lower(btrim(a.name)),
+                                 (SELECT string_agg(DISTINCT r.recording_mbid::text, ','
+                                                    ORDER BY r.recording_mbid::text)
+                                    FROM ({slots}) r){answers})) AS asked
             FROM artists a
             WHERE NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
               AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
@@ -458,22 +497,26 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                               WHERE ta.artist_id = a.id)
               AND {ARTIST_ENGAGED}
               AND NOT {mb_answers.WAITING_SQL.format(subject='credit_head', key='a.id::text')}
-            ORDER BY a.last_mb_sync NULLS FIRST, a.name
+        ), cand AS (
+            SELECT id, name, asked FROM engaged
+            WHERE credit_head_asked IS DISTINCT FROM asked
+            ORDER BY last_mb_sync NULLS FIRST, name
             {lim}
         )"""
+    params = {"rule": str(CREDIT_HEAD_RULE), "mb": mb_data, **({"lim": limit} if limit else {})}
     if checked:
         rows = db_query(cand_sql + """
-            SELECT c.id::text AS artist_id, c.name,
+            SELECT c.id::text AS artist_id, c.name, c.asked,
                    array_remove(array_agg(DISTINCT at2.recording_mbid::text), NULL) AS recs
             FROM cand c
             LEFT JOIN track_artists ta ON ta.artist_id = c.id
             LEFT JOIN album_tracks at2 ON at2.track_id = ta.track_id
                                       AND at2.recording_mbid IS NOT NULL
-            GROUP BY c.id, c.name
-        """, {"lim": limit} if limit else {})
+            GROUP BY c.id, c.name, c.asked
+        """, params)
     else:
         rows = db_query(cand_sql + """
-            SELECT c.id::text AS artist_id,
+            SELECT c.id::text AS artist_id, c.asked,
                    array_remove(array_agg(DISTINCT ma.gid::text), NULL) AS gids
             FROM cand c
             LEFT JOIN track_artists ta ON ta.artist_id = c.id
@@ -484,8 +527,8 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
             LEFT JOIN mb_artist ma ON ma.id = acn.artist
                                   AND (lower(btrim(acn.name)) = lower(btrim(c.name))
                                        OR lower(btrim(ma.name)) = lower(btrim(c.name)))
-            GROUP BY c.id
-        """, {"lim": limit} if limit else {})
+            GROUP BY c.id, c.asked
+        """, params)
     stats["candidates"] = len(rows)
     anchors = []
     waiting = set()
@@ -516,10 +559,18 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                     SELECT COUNT(*) FROM artist_mbids
                     WHERE artist_id = ANY(%s::uuid[])""", ([a for _, a in anchors],))
                 stats["canonized"] = cur.fetchone()[0]
-    tried = [r["artist_id"] for r in rows if r["artist_id"] not in waiting]
+    # An anchor refused by ON CONFLICT (its MBID is another row's) keeps its
+    # digest too: the same inputs meet the same holder.
+    tried = [(r["artist_id"], r["asked"]) for r in rows if r["artist_id"] not in waiting]
     if tried:
-        db_execute("UPDATE artists SET last_mb_sync = now() WHERE id = ANY(%(ids)s::uuid[])",
-                   {"ids": tried})
+        from psycopg2.extras import execute_values
+        with get_conn() as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                execute_values(cur,
+                    "UPDATE artists a SET last_mb_sync = now(), credit_head_asked = v.asked "
+                    "FROM (VALUES %s) AS v(id, asked) WHERE a.id = v.id::uuid",
+                    tried, template="(%s, %s)")
     if waiting:
         stats["waiting"] = len(waiting)
     if stats["candidates"]:

@@ -147,9 +147,12 @@ latency-bound, nothing to meter.
 ```
 Trigger — the first SOURCE after start (a LAN beacon or the DHT bootstrap,
 60 s cap), NOTIFY sautium_sync_request when the gap set grew (a scan that
-added files, new phantom albums or similars, imported scrobbles placed on
-tracks — since 2026-09-24), a LAN peer appearing, the interval timer
-(sync.auto_interval_min). No buttons.
+added files, new phantom albums, imported scrobbles placed on tracks — since
+2026-09-24; new similars no longer since 2026-11-29: a stub has no track), a
+LAN peer appearing, the interval timer (sync.auto_interval_min). No buttons.
+The gap set is read once a peer that may hold something new is reached, once
+a run, and again only after a peer imported (since 2026-11-29,
+BACKGROUND-COST-1).
      │
      ├── the node-key DHT lookup and the Worker directory fetch start NOW,
      │   in the background — their windows overlap the LAN work
@@ -163,8 +166,9 @@ Internet tiers, only for what the LAN left behind:
       library) about every gap of any kind — since 2026-11-10 a features-
       or instruments-only gap too, which before reached only manual and
       LAN peers; the master hint when no other node answered (seen
-      addresses that never answer do not count). Each peer pulled from is
-      offered this node's own analysis (carry), internet peers included
+      addresses that never answer do not count). Each peer reached is
+      offered this node's own analysis (carry), internet peers included —
+      one with nothing new to pull too (since 2026-11-29)
    B. only past the network-size threshold: ENGAGED artists (an owned file
       or a completed listen) with a track holding neither segments nor
       features — a partial gap costs no DHT traffic — rarest first → their
@@ -183,8 +187,16 @@ outlives its node by up to 30 min, so every lookup keeps returning it; one
 record since 2026-10-07, `sync_walk.DeadAddresses`, fed by the walk's connect
 and skipped by the walk and both slice finders — a node that refused, a 429
 or a 503, is busy, not dead), and a reachable peer that answered with nothing
-for us is left alone until our gap set grows (a scan, a LAN peer) or 6 h pass
-(`EMPTY_PEER_TTL`) — what bounds a gap no peer fills. A peer
+for us keeps a note of the version of its holdings filter the ask was tested
+against: while the peer answers `/api/sync/holdings?have=<that version>` with
+"unchanged" it is asked only about the tracks written here since (minted, or
+re-keyed by the canon), and not at all when there are none, until 6 h pass
+(`EMPTY_PEER_TTL`) — what bounds a gap that is not a changed track: an
+analysis dropped here, a methodology moved (since 2026-11-29; before, a
+request or a grown gap set wiped every note, and the master asked its two
+peers about 3.4 M tracks on every enrichment pass). A peer that publishes no
+filter, or was asked without one, is noted by the lapse alone; one that gives no
+word on its holdings is asked next run. A peer
 whose channel-proved key is refused here (a ban row, or a proof that failed
 here) is probed like any other — only the channel names the key, and its
 `/health` counts towards the network's size — but nothing is pulled from it

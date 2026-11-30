@@ -203,6 +203,16 @@ CREATE TABLE IF NOT EXISTS artists (
     last_mb_sync TIMESTAMPTZ,              -- freshness gate for MB canonicalization pass
     last_similar_sync TIMESTAMPTZ,         -- freshness gate for Last.fm similar-artists backfill (incl. out-of-catalog phantoms)
     lastfm_mbid UUID,                      -- MB artist Last.fm treats as canonical for this name; disambiguates namesakes (gates photo/similar to the matching artist_mbids row)
+    -- The credit-head canon's last abstention on this name, as the digest of
+    -- what it was asked with (canon.phantom.canonize_engaged_credit_heads):
+    -- asked again only when that changes.
+    credit_head_asked TEXT,
+    -- The revision of the reading rule the name_latin backfill last read this
+    -- row under (transliterate.LATIN_RULE_REV) — a name with no Latin reading
+    -- keeps name_latin NULL and is read once; and the alternate-readings
+    -- backfill's (transliterate.ALT_FORMS_REV) for artist_name_aliases.
+    latin_read_rev SMALLINT,
+    alias_read_rev SMALLINT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -211,6 +221,7 @@ CREATE TABLE IF NOT EXISTS albums (
     id UUID PRIMARY KEY,
     title VARCHAR(500) NOT NULL,
     title_latin TEXT,                       -- Latin transliteration of title for cross-script fuzzy search (Phase 0a); TEXT not VARCHAR(500) — transliteration can exceed the source length
+    latin_read_rev SMALLINT,                -- the name_latin backfill's reading rule this row was last read under (artists.latin_read_rev)
     release_year INTEGER,
     label VARCHAR(200),
     catalog_number VARCHAR(100),
@@ -227,6 +238,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     id UUID PRIMARY KEY,
     title VARCHAR(500) NOT NULL,
     title_latin TEXT,                       -- Latin transliteration of title for cross-script fuzzy search (Phase 0a); TEXT not VARCHAR(500) — transliteration can exceed the source length
+    latin_read_rev SMALLINT,                -- the name_latin backfill's reading rule this row was last read under (artists.latin_read_rev)
     -- The place of this title among the positions of one tracklist that
     -- carry it (CANON-TRACKS-1 §2): an input of the id as the title is
     -- (uuid_utils.track_uuid — the k-th is `song:…#k`), so a rule that
@@ -351,6 +363,39 @@ DO $$ BEGIN CREATE TRIGGER fill_artist_mbid_meta_trg
     BEFORE INSERT OR UPDATE OF mbid ON artist_mbids
     FOR EACH ROW EXECUTE FUNCTION fill_artist_mbid_meta();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- An MBID let go of — no row holds it any more (a binding withdrawn, a
+-- collab split, a slice rebuild, its artist deleted, its row re-keyed to
+-- another MBID) — may be the one a credit head's anchor was refused for: the
+-- head keeps its digest (canon.phantom, "the same inputs meet the same
+-- holder"), so every release moves this sequence, and the credit-head digest
+-- reads its last value — every kept decision is asked again. A binding that
+-- moves to another artist still holds its MBID and moves nothing. A sequence,
+-- not a row the triggers update: no lock is taken inside the releasing
+-- transaction, and a release between the canon's read and its write is seen
+-- by the next read (BACKGROUND-COST-1).
+CREATE SEQUENCE IF NOT EXISTS mbid_releases;
+
+CREATE OR REPLACE FUNCTION credit_heads_ask_again() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM released r
+                WHERE NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.mbid = r.mbid)) THEN
+        PERFORM nextval('mbid_releases');
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_del ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_del
+AFTER DELETE ON artist_mbids
+REFERENCING OLD TABLE AS released
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();
+
+DROP TRIGGER IF EXISTS trg_artist_mbids_released_upd ON artist_mbids;
+CREATE TRIGGER trg_artist_mbids_released_upd
+AFTER UPDATE ON artist_mbids
+REFERENCING OLD TABLE AS released
+FOR EACH STATEMENT EXECUTE FUNCTION credit_heads_ask_again();
 
 -- The numbers a title carries that tell one work or movement from another
 -- (CANON-CLASSICAL-DESIGN §2.2), read from the raw title: 'c:<system>:<n>' a
@@ -2179,6 +2224,9 @@ CREATE INDEX IF NOT EXISTS idx_albums_release_year ON albums(release_year);
 -- owned checks key on it (~70k phantom rows carry one)
 CREATE INDEX IF NOT EXISTS idx_albums_mbid ON albums(musicbrainz_id) WHERE musicbrainz_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
+-- The sync walk asks a peer that had nothing new for the tracks written since
+-- (sync_queries.get_incomplete_since).
+CREATE INDEX IF NOT EXISTS idx_tracks_updated_at ON tracks(updated_at);
 CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_trgm_ops);
 
 -- Latin transliteration indexes for cross-script fuzzy search (Phase 0a).
@@ -3656,6 +3704,10 @@ CREATE INDEX IF NOT EXISTS idx_mb_track_medium          ON mb_track(medium);
 CREATE INDEX IF NOT EXISTS idx_mb_medium_release        ON mb_medium(release);
 CREATE INDEX IF NOT EXISTS idx_mb_release_label_rel     ON mb_release_label(release);
 CREATE INDEX IF NOT EXISTS idx_mb_recording_ac          ON mb_recording(artist_credit);
+-- A recording is looked up by its MBID from the files and slots bound to it
+-- (the credit-head canon, the content path's credit, the fold's keeper, the
+-- occurrence completion): one MBID is one row (BACKGROUND-COST-1).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid      ON mb_recording(gid);
 CREATE INDEX IF NOT EXISTS idx_mb_track_recording       ON mb_track(recording);
 CREATE INDEX IF NOT EXISTS idx_mb_artist_tag_artist     ON mb_artist_tag(artist);
 CREATE INDEX IF NOT EXISTS idx_mb_tag_id                ON mb_tag(id);

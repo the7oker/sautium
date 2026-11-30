@@ -17,7 +17,7 @@ The artist's candidate recordings are materialised ONCE into a session TEMP TABL
 (`_recs`) so the cascade's passes reuse them instead of re-scanning mb_recording
 (39M) each time. Heavy matching runs in SQL, never Python (CLAUDE.md). Local-only.
 Read-only `resolve_artist`; apply is separate. Indexes: `mb_recording(artist_credit)`,
-`mb_track(recording)`, `mb_artist(lower(name))`.
+`mb_recording(gid)`, `mb_track(recording)`, `mb_artist(lower(name))`.
 """
 import logging
 import re
@@ -1224,9 +1224,8 @@ def fold_credit_duplicates(dry_run: bool = True, artist_ids: list = None) -> dic
 
 def _recording_names(track_ids) -> dict:
     """{track: MusicBrainz's names of the recordings its files are bound to}
-    (the dump's rows or a slice's): what the keeper rule reads. One read for
-    a whole pass — mb_recording has no index on its gid, so a dump node scans
-    it once per call."""
+    (the dump's rows or a slice's): what the keeper rule reads, by the
+    recordings' MBIDs (uq_mb_recording_gid)."""
     out: dict = {}
     if not track_ids:
         return out
@@ -2556,17 +2555,26 @@ def promote_name_exact() -> dict:
     with get_conn() as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
+            # From the artists' own files to their recordings by MBID
+            # (uq_mb_recording_gid), never from the MBID to every recording its
+            # credits name: read that way a pass walked every name_exact
+            # artist's whole MusicBrainz catalogue (14 s, 1 GB on a dump node)
+            # to promote nothing.
             cur.execute("""
+                WITH owned AS MATERIALIZED (
+                    SELECT DISTINCT am.artist_id, am.mbid, mf.recording_mbid
+                      FROM artist_mbids am
+                      JOIN track_artists ta ON ta.artist_id = am.artist_id
+                      JOIN owned_files mf ON mf.track_id = ta.track_id
+                     WHERE am.confidence = 'name_exact' AND mf.recording_mbid IS NOT NULL)
                 UPDATE artist_mbids am SET confidence = 'overlap_verified'
-                WHERE am.confidence = 'name_exact'
-                  AND EXISTS (
-                    SELECT 1 FROM track_artists ta
-                    JOIN owned_files mf ON mf.track_id = ta.track_id
-                        AND mf.recording_mbid IS NOT NULL
-                    JOIN mb_recording rec ON rec.gid = mf.recording_mbid
-                    JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
-                    JOIN mb_artist m ON m.id = acn.artist AND m.gid = am.mbid
-                    WHERE ta.artist_id = am.artist_id)
+                  FROM (SELECT DISTINCT o.artist_id, o.mbid
+                          FROM owned o
+                          JOIN mb_recording rec ON rec.gid = o.recording_mbid
+                          JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+                          JOIN mb_artist m ON m.id = acn.artist AND m.gid = o.mbid) p
+                 WHERE am.artist_id = p.artist_id AND am.mbid = p.mbid
+                   AND am.confidence = 'name_exact'
             """)
             return {"promoted": cur.rowcount}
 
@@ -2587,7 +2595,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     answers just woke); `woken` adds such artists to a whole pass. Every
     other condition still holds.
 
-    `take_arriving` False (a scan a folder watcher started) leaves the
+    `take_arriving` False (a scan a folder watcher started, the canon
+    trigger, the background distill) leaves the
     albums still arriving by their own files' words to a later pass; True
     (an explicit scan, the node's start) takes them as they are — with the
     artists that hold them, whose watermark the earlier pass stamped."""
