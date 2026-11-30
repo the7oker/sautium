@@ -1213,9 +1213,15 @@ class World:
 
     def _one_at_a_time(self, log: list) -> None:
         """I1: per link one request open at a time; every request a fake got
-        came while one of its link's requests was open; none goes out while
-        a build is on, only questions while one is unfinished."""
+        was one its link sent — or came while one of its link's requests was
+        open; none goes out while a build is on, only questions while one is
+        unfinished. A request is logged as sent before its bytes go, and a
+        fake logs it as it reads it — which may be after the request ended:
+        its link was closed with it on its way (the Status and the
+        PlaylistGet of seeds 2 and 3, read after the switch away had closed
+        their link). Such a request was sent: it is counted until read."""
         open_by: dict = {}
+        on_its_way: dict = {}
         building: dict = {}
         unfinished: dict = {}
         for e in log:
@@ -1229,6 +1235,7 @@ class World:
                 if unfinished.get(link) and d["command"] not in _QUESTIONS:
                     self._once(e, f"I1: {d['command']} sent into an unfinished build")
                 open_by[hqp] = open_by.get(hqp, 0) + 1
+                on_its_way[hqp] = on_its_way.get(hqp, 0) + 1
             elif e.kind == "answered":
                 open_by[d["link"][0]] = max(open_by.get(d["link"][0], 0) - 1, 0)
             elif e.kind == "build-begin":
@@ -1239,7 +1246,9 @@ class World:
             elif e.kind == "build-answered":
                 unfinished[d["link"]] = False
             elif e.kind == "wire" and d["what"] == "in":
-                if not open_by.get(d["fake"]):
+                if on_its_way.get(d["fake"]):
+                    on_its_way[d["fake"]] -= 1
+                elif not open_by.get(d["fake"]):
                     self._once(e, f"I1: {d['command']} reached {d['fake']} from no request of its link")
 
     def _own_address(self, log: list) -> None:
@@ -1590,6 +1599,31 @@ def test_two_radios_on_threads_of_one_name_keep_their_own_marks(fake, fake_b, li
         fake.service.pop("Status", None)
         world.check()
         assert not world.violations, world.violations
+
+
+def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks_invariant_1():
+    """I1 on a log of its own. A request on its way when its link is closed
+    ends at the node before HQPlayer reads it: read then, it is still the
+    request its link sent (seed 2 under load: a PlaylistGet sent, the switch
+    away closing its link, "answered", then the fake's "in"). What reaches a
+    fake with nothing sent to it and no request open is the violation."""
+    world = World.__new__(World)
+    world.log, world.violations, world.checked = [], [], 0
+    world._lock, world._t0 = threading.Lock(), time.monotonic()
+
+    def judged(*events) -> list:
+        world.violations.clear()
+        world._one_at_a_time([_Event(n, 0.0, "t", kind, data) for n, (kind, data) in enumerate(events)])
+        return list(world.violations)
+
+    sent = ("send", {"link": "B2", "command": "PlaylistGet", "begun": 0})
+    ended = ("answered", {"link": "B2", "command": "PlaylistGet", "begun": 0})
+    read = ("wire", {"fake": "B", "what": "in", "command": "PlaylistGet"})
+    assert judged(sent, ("close", {"link": "B2", "state": "closed"}), ended, read) == []
+    assert judged(sent, read, ended) == []
+    assert judged(sent, ended, read, read) == ["I1: PlaylistGet reached B from no request of its link (event 3)"]
+    assert judged(("send", {"link": "A3", "command": "Status", "begun": 0}), read) == [
+        "I1: PlaylistGet reached B from no request of its link (event 1)"]
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):
