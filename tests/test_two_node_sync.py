@@ -268,7 +268,8 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(p2p_identity, "_served", (None, None))
     monkeypatch.setattr(p2p_identity, "_signing_key_cache", D.key)
     monkeypatch.setattr(p2p_identity, "_witness", None)
-    monkeypatch.setattr(p2p_identity, "resolve_identity", lambda s: D.info)
+    # As the module keeps it: the peer routes hold resolve_identity by name
+    monkeypatch.setattr(p2p_identity, "_identity_cache", D.info)
 
     # The launcher node: its identity in its config folder, as an account
     # leaves it; its sync server and its manager's client identity.
