@@ -173,10 +173,70 @@ def test_a_family_turned_on_inside_a_checked_window_is_checked_then_and_no_other
     assert len(mb.checks) == 1 and len(lb.checks) == 1
 
 
-def test_nothing_on_is_no_next_check_and_no_wake(nightly):
-    n = nightly((_Job("musicbrainz", on=False),), _settings(3, 4))
+def test_nothing_on_is_no_next_check_until_a_family_is_turned_on(nightly):
+    hour = datetime.now(timezone.utc).hour
+    mb = _Job("musicbrainz", on=False)
+    n = nightly((mb,), _settings((hour + 2) % 24, 1))
     time.sleep(0.1)
     assert n.next_at is None
+    mb.on = True
+    n.changed()
+    start, _ = dump_job.Window((hour + 2) % 24, 1, "UTC").around(time.time())
+    assert _until(lambda: n.next_at == start)
+    mb.on = False
+    n.changed()
+    assert _until(lambda: n.next_at is None) and mb.checks == []
+
+
+def test_a_pass_the_database_failed_is_tried_again_and_the_thread_lives(nightly, caplog):
+    """PostgreSQL restarting at 03:00: the pass is logged and tried again."""
+    hour = datetime.now(timezone.utc).hour
+    values = _settings((hour - 1) % 24, 3)
+    fails = [True]
+
+    def read(key):
+        if fails and fails.pop():
+            raise RuntimeError("the database is restarting")
+        return values(key)
+
+    mb = _Job("musicbrainz")
+    monkey = dump_job.NightlyCheck.RETRY_S
+    dump_job.NightlyCheck.RETRY_S = 0.05
+    try:
+        with caplog.at_level("ERROR", logger="dump_job"):
+            nightly((mb,), read)
+            assert _until(lambda: mb.checks)
+        assert any("nightly check failed" in r.message for r in caplog.records)
+    finally:
+        dump_job.NightlyCheck.RETRY_S = monkey
+
+
+def test_the_deadline_it_handed_out_is_kept_when_the_window_moves(monkeypatch):
+    """A job queued at 03:10 and held by the music: the person moves the
+    window to the evening at 03:20 — the job still leaves at 07:00."""
+    loader = _Loader("_night_loader_moved", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    store["test.auto_update"] = True
+    end = time.time() + 0.5
+    windows = [(end - 3600, end)]
+
+    class _Moving(dump_job.Window):
+        def around(self, now):
+            s, e = windows[-1]
+            return (s, e) if now < e else (s + 86400, e + 86400)
+
+    load_meter.listening.set(True)
+    n = dump_job.NightlyCheck((job,), lambda k: None)
+    monkeypatch.setattr(n, "window", lambda: _Moving(3, 1, "UTC"))
+    n.start()
+    try:
+        assert _until(lambda: job.state["waiting"])
+        windows.append((end + 3600, end + 7200))        # moved past now: outside
+        n.changed()
+        assert _until(lambda: not job.state["running"])
+        assert loader.loads == [] and store["test.last_check"]["outcome"] == "deferred"
+    finally:
+        n.stop()
 
 
 class _Loader(types.ModuleType):
@@ -324,7 +384,10 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
 
     loader = types.ModuleType("_night_lb_loader")
     loader.disk_budget = lambda: {"can_fit": True}
-    loader.download_and_load = lambda progress, force, hold: L._stage(Conn(), str(path), progress, hold)
+    def load(progress, force, hold):
+        progress({"phase": "loading", "pct": 0})
+        return L._stage(Conn(), str(path), progress, hold)
+    loader.download_and_load = load
     monkeypatch.setitem(sys.modules, loader.__name__, loader)
     job = dump_job.DumpJob("test", loader.__name__, "test", read=lambda k: None,
                            write=lambda k, v: None, notify=lambda: None)
@@ -332,7 +395,7 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
     t.start()
     assert _until(lambda: job.state["waiting"])
     assert job.state["progress"] == load_meter.LISTENING_WAIT
-    assert job.load_active()                     # half staged: the scan still defers
+    assert job.state["phase"] == "loading" and job.load_active()   # half staged: the scan still defers
     time.sleep(0.2)
     assert len(copies) == 2
     stopped = time.monotonic()
@@ -450,6 +513,63 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     # given back
     assert len(states) >= 3 and states[-1] == []
     assert all(s == ["idle"] for s in states[:-1])
+
+
+def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch):
+    mb = pytest.importorskip("mb_dump_load")
+    steps = []
+    monkeypatch.setattr(mb, "download", lambda v, a, cb, hold: steps.append(("download", a)) or a)
+    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "load_genre_list", lambda cb: 0)
+    genres = types.ModuleType("canon.genres")
+    genres.refresh_album_mb_genres = lambda cb: None
+    if "canon" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "canon", types.ModuleType("canon"))
+    monkeypatch.setitem(sys.modules, "canon.genres", genres)
+    monkeypatch.setattr("db_pool.db_execute", lambda *a, **k: None)
+    monkeypatch.setattr(mb, "VERSION_PATH", os.devnull)
+    mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
+    archives = mb._archives()
+    assert steps[:len(archives)] == [("download", a) for a in archives]
+    assert steps[len(archives)] == ("lock",)
+
+
+def dump_common_hold():
+    import dump_common
+    return dump_common.NO_HOLD
+
+
+# ── the routes ───────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def routes(monkeypatch):
+    s = pytest.importorskip("routers.settings")
+    store, woke = {}, []
+    monkeypatch.setattr(s, "_write", store.__setitem__)
+    monkeypatch.setattr(s, "_read", lambda k: store.get(k, s._DEFAULTS.get(k)))
+    monkeypatch.setattr(s.nightly, "changed", lambda: woke.append(True))
+    monkeypatch.setattr(s.mb_job, "section", lambda: {})
+    return SimpleNamespace(s=s, store=store, woke=woke)
+
+
+def test_the_window_is_saved_with_the_browsers_zone_and_wakes_the_check(routes):
+    s = routes.s
+    assert s.put_dump_window(s.DumpWindow(start=1, hours=6, zone="Europe/Kyiv")) == {"success": True}
+    assert routes.store == {"dumps.window_start": 1, "dumps.window_hours": 6,
+                            "dumps.window_zone": "Europe/Kyiv"} and routes.woke
+    for bad in ({"start": 24, "hours": 4}, {"start": 3, "hours": 0}, {"start": 3, "hours": 13},
+                {"start": 3, "hours": 4, "zone": "../etc/passwd"}, {"start": 3, "hours": 4, "zone": "a b"}):
+        with pytest.raises(Exception):
+            s.DumpWindow(**bad)
+
+
+def test_the_first_switch_on_reads_the_window_in_the_browsers_zone(routes):
+    s = routes.s
+    s._dump_prefs(s.mb_job, s.DumpPrefs(auto_update=True, zone="Europe/Kyiv"))
+    assert routes.store["dumps.window_zone"] == "Europe/Kyiv" and routes.woke
+    # A zone the person chose with the window is never written over by a switch
+    s._dump_prefs(s.mb_job, s.DumpPrefs(auto_update=True, zone="America/New_York"))
+    assert routes.store["dumps.window_zone"] == "Europe/Kyiv"
 
 
 # ── the classes ──────────────────────────────────────────────────────────────

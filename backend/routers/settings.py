@@ -3455,13 +3455,23 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
     return _sync_state()
 
 
+# An IANA name as a browser's Intl API gives it (`Europe/Kyiv`, `UTC`,
+# `America/Argentina/Buenos_Aires`, `Etc/GMT+3`)
+_ZONE_PATTERN = r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$"
+
+
 class DumpPrefs(BaseModel):
     auto_update: Optional[bool] = None
+    # The browser's zone, sent with the switch: the night's window is read in
+    # it from the first switch on, not only once the person moves the window
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
 
 
 def _dump_prefs(job: DumpJob, req: DumpPrefs) -> Dict[str, Any]:
     if req.auto_update is not None:
         _write(f"{job.prefix}.auto_update", bool(req.auto_update))
+        if req.auto_update and req.zone and not _read("dumps.window_zone"):
+            _write("dumps.window_zone", req.zone)
         nightly.changed()
     return job.section()
 
@@ -3469,10 +3479,7 @@ def _dump_prefs(job: DumpJob, req: DumpPrefs) -> Dict[str, Any]:
 class DumpWindow(BaseModel):
     start: int = Field(..., ge=0, le=23)
     hours: int = Field(..., ge=1, le=12)
-    # An IANA name as a browser's Intl API gives it (`Europe/Kyiv`, `UTC`,
-    # `America/Argentina/Buenos_Aires`, `Etc/GMT+3`)
-    zone: Optional[str] = Field(None, max_length=64,
-                                pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
 
 
 def _window_state() -> Dict[str, Any]:
@@ -3492,8 +3499,10 @@ def put_dump_window(req: DumpWindow) -> Dict[str, Any]:
     _write("dumps.window_start", req.start)
     _write("dumps.window_hours", req.hours)
     _write("dumps.window_zone", req.zone)
+    # The next check is the thread's to compute: the screen hears it on the
+    # library wake that follows
     nightly.changed()
-    return _window_state()
+    return {"success": True}
 
 
 def _dump_delete(job: DumpJob) -> Dict[str, Any]:

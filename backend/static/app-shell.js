@@ -18735,7 +18735,8 @@
       const want = !btn.classList.contains('on');
       btn.classList.toggle('on', want);                 // optimistic flip, no render
       btn.setAttribute('aria-pressed', want ? 'true' : 'false');
-      serialized(`${family}.auto`, () => fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want }) }));
+      // The browser's zone rides along: a window never set is read in it
+      serialized(`${family}.auto`, () => fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want, zone: _browserZone() }) }));
     });
   }
 

@@ -5535,7 +5535,9 @@ Background enrichment off took the node to ~1 %.
   lock another party needs: the canon holds before `algo_canon` (inside it the
   wait would hold the canon's lock and the dump's across the listen), the
   scrobble canon before its pass lock (an import session waits on it), a dump
-  job before it begins (its load lock is the one the slice server reads), the
+  job before it begins (its load lock is the one the slice server reads — and,
+  since DUMP-NIGHT-1, between its items too: past the first COPY under that
+  lock, which a half-loaded dump needs held; the downloads before it), the
   analysis run at its batch seam (it keeps the accelerator lane; whatever else
   takes the lane waits the same). An item in flight when the play begins runs
   to its end — the latency from Play to a quiet node is the longest item.

@@ -563,8 +563,9 @@ See:
   2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
   connection closed and resumed by Range —, a checksum's block, a table, an
   index build, a staging batch; `dump_common.Hold`): those past the first
-  COPY under its own load lock, whose readers back off as for the whole
-  load, and the downloads before it is taken. What never
+  COPY under its own load lock — its try-lock readers back off as for the
+  whole load, its blocking takers (a slice import, a slice rebuild) wait the
+  listen too — and the downloads before it is taken. What never
   waits: playback, the queue, the tracker and scrobbles, the Web UI and the
   assistant, a person's Scan, an artist page's LB request, serving peers (a
   carry push included), chat and Support, the DHT's key re-announce.

@@ -256,9 +256,11 @@ class DumpJob:
         self._notify()
 
     def _paused(self, held: bool) -> None:
-        """The load waits for the music at an item boundary: its phase stays
-        (load_active() is still True — the tables may be half one version),
-        the row says why it does not move, and says what it did at the stop."""
+        """The job waits for the music at an item boundary: its phase stays —
+        load_active() is still True, as for the whole job once it began (in
+        the load the tables may be half one version; before it, the readers'
+        deferral is the job's as it always was) —, the row says why it does
+        not move, and says what it did at the stop."""
         from desktop.p2p import load_meter
         with self.lock:
             if held:
@@ -401,7 +403,12 @@ class NightlyCheck:
     the other family's load: jobs run one at a time) — then to the next
     start. A backend started inside the window checks at once, one started
     outside it waits for the night. A change of the window or of a family's
-    switch wakes it (``changed``); nothing else does."""
+    switch wakes it (``changed``); nothing else does but the deadline it
+    handed a job, which it wakes at whatever the window became since."""
+
+    # A pass that failed (the database restarting at 03:00) is tried again
+    # after this, or at the next change — never left for the next restart
+    RETRY_S = 600.0
 
     def __init__(self, jobs: Iterable[DumpJob], read: Callable[[str], Any]):
         self._jobs = tuple(jobs)
@@ -411,6 +418,8 @@ class NightlyCheck:
         self._thread: Optional[threading.Thread] = None
         # The window a check last ran in, and the families it asked
         self._checked: Tuple[Optional[float], FrozenSet[str]] = (None, frozenset())
+        # The end of the window a check last queued a job to begin before
+        self._deadline: Optional[float] = None
         self.next_at: Optional[float] = None
 
     def window(self) -> Window:
@@ -434,32 +443,42 @@ class NightlyCheck:
         self._changed.set()
 
     def _run(self) -> None:
-        try:
-            self._loop()
-        except Exception:
-            logger.exception("the dumps' nightly check stopped")
-            raise
-
-    def _loop(self) -> None:
         while not self._stopped:
             self._changed.clear()
-            now = time.time()
-            start, end = self.window().around(now)
-            on = [j for j in self._jobs if j.auto_update()]
-            inside = start <= now < end
-            if inside and on:
-                asked = self._checked[1] if self._checked[0] == start else frozenset()
-                for job in on:
-                    if job.family not in asked:
-                        job.nightly_check(until=end)
-                self._checked = (start, frozenset(j.family for j in on) | asked)
-            target = end if inside else start
-            self.next_at = (self.window().around(end)[0] if inside else start) if on else None
-            for job in self._jobs:
-                job._notify()
-            woke = self._changed.wait(timeout=max(0.0, target - time.time()) if on else None)
-            if not woke and inside:
+            try:
+                target = self._pass()
+            except Exception:
+                logger.error("the dumps' nightly check failed — tried again in %.0f s "
+                             "or at the next change", self.RETRY_S, exc_info=True)
+                target = time.time() + self.RETRY_S
+            if self._deadline is not None:
+                target = self._deadline if target is None else min(target, self._deadline)
+            self._changed.wait(timeout=None if target is None else max(0.0, target - time.time()))
+            if self._deadline is not None and time.time() >= self._deadline:
                 # The window's end: a job queued in it that has not begun
                 # looks at its deadline (DumpJob.run's hold)
+                self._deadline = None
                 from desktop.p2p import load_meter
                 load_meter.listening.interrupt()
+
+    def _pass(self) -> Optional[float]:
+        """One look at the window and the switches: the checks it owes, and
+        the time to wake at (None: nothing on, only a change wakes it)."""
+        now = time.time()
+        window = self.window()
+        start, end = window.around(now)
+        on = [j for j in self._jobs if j.auto_update()]
+        inside = start <= now < end
+        if inside and on:
+            asked = self._checked[1] if self._checked[0] == start else frozenset()
+            for job in on:
+                if job.family not in asked:
+                    job.nightly_check(until=end)
+                    self._deadline = end
+            self._checked = (start, frozenset(j.family for j in on) | asked)
+        self.next_at = (window.around(end)[0] if inside else start) if on else None
+        for job in self._jobs:
+            job._notify()
+        if not on:
+            return None
+        return end if inside else start
