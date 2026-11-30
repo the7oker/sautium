@@ -674,6 +674,14 @@ def test_a_file_that_is_no_flac_is_handed_to_an_hqplayer_elsewhere_as_a_flac_fro
         began = proxy.hits(cut)[-1]["begin"]
         assert headers["Content-Type"] == "audio/flac" and began <= 7 < began + 4608 / RATE
         assert _pcm(body) == _pcm(whole)[round(began * RATE) * 4:]
+        # Every word about the slot is about the cut it was handed as: the playlist is the queue's mirror (no
+        # drift at the canary's read), HQPlayer's entry reads as the slot, the ledger's key names the cut
+        kept = [{"uri": uri} for uri in fake.playlist]
+        assert b._first_divergence(kept, b._layout().handed) is None
+        slot = mgr.queue.item_at(1)
+        readings = b._readings(fake.playlist[0])
+        assert readings and any(hb._reads_item(r, slot) for r in readings) and hb._slot_key(slot)[3] == 0.0
+        assert b._uri_of(slot)[1] == "cut"
     finally:
         fake.world.settle()
         b.shutdown()
@@ -708,9 +716,77 @@ def test_the_lane_makes_the_cut_before_such_a_file_is_handed(fake, monkeypatch, 
         "kind": "pending", "prepare": "cut", "file": {**item.source, "cue_start": 0.0, "cue_end": None}}
     assert substitute._prepared(_item("E:/Music/a.flac", 3), None) is None
     transcode.flac_slice_path_for_file(str(music / "a.mp3"), 0.0, None, {})
-    assert substitute._prepared(item, None) is None
+    assert substitute._prepared(item, None) is None                     # on disk: handed at once, as the cut
+    assert hb._way_in(item)["cue_start"] == 0.0
     monkeypatch.setattr(hb, "_stream_mode", lambda: False)
     assert substitute._prepared(_item("E:/Music/a.wav", 2, fmt="WAV"), None) is None
+
+
+def test_a_seek_in_a_file_handed_as_it_is_where_its_cut_failed_is_refused_in_words(
+        fake, listens, monkeypatch, music, proxy):
+    """The cut could not be made: HQPlayer holds the MP3 itself, under the contract — a stream that does not
+    begin at a second. No word is set for it (its opening would be answered an error): the seek is refused."""
+    from playback import manager as manager_mod
+    from streaming import transcode
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)
+    monkeypatch.setattr(settings, "music_library_path", str(music))
+    monkeypatch.setattr(streaming_service, "_proxy", proxy)
+    fake.world.parked.add("media-proxy")
+
+    def no_cut(*a, **k):
+        raise OSError("no cut")
+    monkeypatch.setattr(transcode, "flac_slice_path_for_file", no_cut)
+    mgr = PlaybackManager()
+    mgr.queue.replace([_item("E:/Music/a.mp3", 1, fmt="MP3")])
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    fake.length = 12
+    b = _attach(mgr)
+    try:
+        raw = proxy.file_token(str(music / "a.mp3"))
+        assert fake.playlist == [stream_url(proxy.file_url(raw))] and not proxy.begins(raw)
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 2.0
+        assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")
+        n = len(fake.commands)
+        assert not b.seek(7)
+        assert _sent(fake, n) == [] and proxy._begin == {} and "cannot be played from a second" in b.refusal()
+    finally:
+        fake.world.settle()
+        b.shutdown()
+
+
+def test_the_loading_slot_is_the_newest_starts(streamed, fake, music):
+    """A sought pause resumed while HQPlayer builds, then a tap on another track: the slot that loads is the
+    tap's — and a start HQPlayer refuses leaves none loading."""
+    mgr, b, proxy = streamed
+    assert b.pause() and _wait(lambda: fake.state == int(PlaybackState.PAUSED))
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    assert b.seek(7)
+    with fake._lock:
+        fake.cuda_polls = 10 ** 6                                       # it builds for as long as the test looks
+    assert b.play() and b._restart == (mgr.queue.item_at(2), 7)
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "loading"
+                    and mgr._latest_status.get("track_index") == 2)
+    assert b.select(3, mgr.queue.item_at(3).track_id)
+    assert b._restart is None                                           # HQPlayer rested stopped, not paused
+    with fake._lock:
+        fake.cuda_polls = 0
+    fake.replies["SelectTrack"] = '<SelectTrack result="Error">Failed</SelectTrack>'
+    b._restart = (mgr.queue.item_at(2), 7)
+    assert not b.select(2, mgr.queue.item_at(2).track_id) and b._restart is None
+
+
+def test_a_seek_while_hqplayer_builds_a_start_sends_no_second_stop(streamed, fake, music):
+    """Resting stopped inside the node's own start (a build): the seek moves that start's second — SelectTrack
+    and Play again, no Stop, which would end the start's attempt as the owner's word."""
+    mgr, b, proxy = streamed
+    assert b.stop() and _wait(lambda: fake.state == int(PlaybackState.STOPPED))
+    with fake._lock:
+        fake.cuda_polls = 10 ** 6
+    assert b.select(3, mgr.queue.item_at(3).track_id)
+    n = len(fake.commands)
+    assert b.seek(5)
+    assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {_token(proxy, music, "03"): 5.0}
 
 
 def test_a_file_hqplayer_opens_by_path_is_sought_as_before(fake, listens, monkeypatch):

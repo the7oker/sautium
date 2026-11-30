@@ -1509,12 +1509,15 @@ HQPlayer on another machine as a FLAC from its add on** (since 2026-11-30;
 `hqp_backend.as_handed`): the cut of all of it, by the road a CUE slice takes
 — made by the fetch lane before the slot is handed (a start of it waits, the
 slot loading, as a start waits for bytes still to come; a 5-minute MP3 is a
-second or two of ffmpeg on a laptop, several on a Pi), kept in the transcode
-cache beside the CUE cuts under its one budget (1 GB, least recently used
-first; one evicted is made again at its next hand-over). WAV, AIFF, APE,
-WavPack and TTA lose nothing; an MP3 or an Ogg is decoded once by ffmpeg
-instead of by HQPlayer (24 bits, nothing truncated), and HQPlayer shows it
-as FLAC. A DFF goes as it is and does not begin at a second: its seek is
+second or two of ffmpeg on a laptop, several on a Pi; a long hi-res WAV is
+encoded whole first, tens of seconds on a Pi), kept in the transcode cache
+beside the CUE cuts under its one budget (1 GB, least recently used first; a
+cut evicted while HQPlayer still holds its URL is made again inside that
+entry's next opening, HQPlayer waiting for it). What it costs the sound: 16-
+and 24-bit WAV, AIFF, APE, WavPack and TTA lose nothing; a 32-bit one is cut
+to 24 bits; an MP3 or an Ogg is decoded once by ffmpeg instead of by
+HQPlayer, to 24 bits — a peak its decoder puts above full scale is clipped
+there; HQPlayer shows the track as FLAC. A DFF goes as it is and does not begin at a second: its seek is
 refused in words, as a seek in a buffer that is no FLAC (a 30 s excerpt) is.
 The same file queued at two slots has one URL: there a playing HQPlayer is
 stopped before a start at a second, so its own advance onto the other slot

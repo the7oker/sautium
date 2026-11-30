@@ -739,6 +739,18 @@ class MediaProxy:
         with self._stream(token, second) as (_mime, at, _pieces):
             return at
 
+    def begins(self, token: str) -> bool:
+        """Can a stream of `token` begin at a second at all (_stream): a
+        FLAC — a file, a cut, a buffer — or a DSF file? Told from what is
+        registered, nothing opened: for the output's command sequence, which
+        sets no word for a source that would answer its opening an error."""
+        with self._lock:
+            fe = self._files.get(token)
+            e = self._entries.get(token)
+        if fe is not None:
+            return fe.start is not None or fe.mime in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
+        return e is not None and e.audio is not None and e.audio.mime == transcode.FLAC_MIME
+
     def opening_size(self, token: str) -> Optional[int]:
         """The size of the next opening of `token` under the stream contract
         where it begins at a second and is known without making it — a DSF's:
