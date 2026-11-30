@@ -567,7 +567,10 @@ See:
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start
   and when the switch moves; `STREAMING_PREVIEW_ENABLED=false` is a
-  deployment's own off, never a second switch for a person.
+  deployment's own off, never a second switch for a person, and so is
+  `STREAMING_PREVIEW_ANALYZE=false` (a line of every compose file since
+  2026-11-30): a stream still plays, and the node neither analyses its
+  audio nor fetches and embeds its lyrics.
 - **Streaming is a demo channel, and an excerpt is nothing.** The core
   provider (YouTube, `manifest.demo_limited`) streams a track in full at
   most ONCE — the listen is spent past 90 % (`demo_plays`, life data;

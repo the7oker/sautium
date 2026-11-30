@@ -128,6 +128,10 @@ services:
       # advertised_host is what HQPlayer puts in the URL — 127.0.0.1 = the published
       # port on this host).
       STREAMING_PREVIEW_ENABLED: ${STREAMING_PREVIEW_ENABLED:-true}
+      # false: a stream still plays, and the node neither analyses its audio
+      # nor fetches and embeds its lyrics — a small board that plays beside
+      # an audio player keeps its CPU for that.
+      STREAMING_PREVIEW_ANALYZE: ${STREAMING_PREVIEW_ANALYZE:-true}
       MEDIA_PROXY_PORT: ${MEDIA_PROXY_PORT:-8830}
       # Explicit for the same reason as MEDIA_PROXY_PORT. Historically the
       # launcher's backend/.env leaked into the container and won for anything
