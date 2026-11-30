@@ -700,6 +700,33 @@ def _uri_file_path(uri: str) -> Optional[str]:
     return uri_to_file_path(uri).replace("\\", "/")
 
 
+# The owned formats an HQPlayer elsewhere is handed as they are. Any other
+# (MP3, WAV, AIFF, APE, WavPack, TTA, Ogg) goes as a FLAC of the whole file
+# (as_handed); an m4a has a road of its own (streaming.local).
+_RAW_STREAMS = frozenset({"FLAC", "DSF", "DFF"})
+
+
+def as_handed(src: dict) -> dict:
+    """An owned file's way in (kind "file") as an HQPlayer is handed it. For
+    an HQPlayer on another machine — every file a stream — a file that is no
+    FLAC and no DSD is the cut of all of it, [0, its end): a FLAC from its
+    add on, by the road a CUE slice takes (the lane's cut, the transcode
+    cache). HQPlayer keeps the reader it picked for an entry at its add
+    (read 2026-11-30: an MP3 entry fed a FLAC at a later opening ends in 8
+    ms, "MP3 stream format changed"), and cannot seek in a stream told no
+    length — so a start at a second is the FLAC cut by its own frames, which
+    only a FLAC entry can be fed. Lossless sources lose nothing; a lossy one
+    is decoded once by ffmpeg instead of by HQPlayer. DSD is never made PCM
+    for it: a DFF goes as it is and does not begin at a second (B-192)."""
+    if src.get("kind") != "file" or src.get("cue_start") is not None or not _stream_mode():
+        return src
+    from streaming.local import TRANSCODE_FORMATS
+    fmt = (src.get("format") or "").upper()
+    if not fmt or fmt in _RAW_STREAMS or fmt in TRANSCODE_FORMATS:
+        return src
+    return {**src, "cue_start": 0.0, "cue_end": None}
+
+
 def _http_served(item: QueueItem) -> bool:
     """Does this slot reach HQPlayer as an http URL rather than a file it
     opens itself? Then HQPlayer's own tags for it are not authoritative (it
@@ -730,7 +757,7 @@ def _register_owned(item: QueueItem, proxy) -> str:
     from streaming.proxy import MIME_BY_FORMAT
     # What this HQPlayer opens: the slot's own file, or the copy its way in
     # names (a streamed track whose copy here is a CUE slice)
-    src = item.opener()
+    src = as_handed(item.opener())
     container_path = settings.translate_to_local_path(src["path"])
     if src.get("cue_start") is not None:
         return proxy.register_file(
@@ -847,9 +874,10 @@ def _owned_play_uri(item: QueueItem, host: str) -> str:
     proxy for one anywhere else. `host` is the proxy address HQPlayer
     reaches. Every URL of the media proxy goes under its stream contract:
     told a length, HQPlayer's HTTP reader breaks the stream's end
-    (streaming.proxy)."""
+    (streaming.proxy). A file an HQPlayer elsewhere is not handed as it is
+    goes as the cut of all of it (as_handed)."""
     from streaming.proxy import stream_url
-    src = item.opener()
+    src = as_handed(item.opener())
     db_path, file_format = src["path"], src.get("format")
 
     def whole_file_uri() -> str:
@@ -1413,9 +1441,9 @@ class HqpBackend(PlayerBackend):
         self._begun_lock = threading.Lock()
         self._take_seen: Optional[int] = None
         # A seek made while HQPlayer rests paused on a streamed entry: (the
-        # take, its token, the second). Nothing is sent — a Stop would end
-        # the listen — and the Play that resumes opens the entry anew from
-        # that second (_owed_on); till then the paused take reads there
+        # take, its token, the second). Nothing is sent while it rests, and
+        # the Play that resumes opens the entry anew from that second
+        # (_owed_on); till then the paused take reads there
         self._owed: Optional[tuple] = None
         # This node's last start HQPlayer took, until a status names its
         # entry playing: (the entry, its stream's token or None, the take
@@ -1425,6 +1453,10 @@ class HqpBackend(PlayerBackend):
         # What the media proxy answered a start's preparation: (token, the
         # second asked, the second its stream truly begins at)
         self._true_second: Optional[tuple] = None
+        # A start of a streamed slot that stopped a paused HQPlayer first
+        # (_start_on): (the slot's item, its second) until HQPlayer plays it
+        # or the start is over — stopped inside it, the slot is loading
+        self._restart: Optional[tuple] = None
         # A start of a streamed slot whose bytes are out of the media proxy's
         # RAM, or whose stream is still to come: it waits here for them,
         # never on HQPlayer's control thread (_park, _land)
@@ -2344,12 +2376,7 @@ class HqpBackend(PlayerBackend):
                 # Aimed as it is watched: the window keeps the bytes for it
                 # until HQPlayer reads them (_start_slot)
                 att.aim(park.item, park.second)
-                # Paused (a sought pause whose bytes were away), HQPlayer
-                # moves on to no entry by itself: no Stop for a file queued
-                # twice (_start_on)
-                rests = self._last_tick
-                self._start_entry(*start, fallback=False, item=park.start,
-                                  twinned=False if rests is not None and rests.state == "paused" else None)
+                self._start_entry(*start, fallback=False, item=park.start)
         background(f"HQPlayer: the start of slot {self._queue.index_of(park.item)} that "
                    "waited for its stream did not go", go,
                    needed=lambda: link.superseded(park.start)
@@ -4599,6 +4626,20 @@ class HqpBackend(PlayerBackend):
             return PlaybackStatus(state="loading", position=float(parked.second),
                                   length=parked.item.duration_seconds or 0.0, queue_index=slot,
                                   volume=status.volume, extra=extra, item=parked.item)
+        restart = self._restart
+        if restart is not None and status.state == PlaybackState.STOPPED:
+            slot = self._queue.index_of(restart[0])
+            if slot is not None and self._start_under_way():
+                # Stopped inside the node's own start of a slot it rested
+                # paused before (_start_on): the slot loads at its second —
+                # for the play tracker an interruption of the listen that
+                # goes on, never its end
+                for key in ("artist", "album", "song", "source", "resume", "diagnosis", "output_event"):
+                    extra.pop(key, None)
+                return PlaybackStatus(state="loading", position=float(restart[1]),
+                                      length=restart[0].duration_seconds or 0.0, queue_index=slot,
+                                      volume=status.volume, extra=extra, item=restart[0])
+            self._restart = None            # the start is over: HQPlayer rests stopped by itself
         held = self._queue.item_at(spot[0]) if foreign and spot is not None else None
         if held is not None:
             # Another controller holds HQPlayer and the spot stands: Now
@@ -5915,11 +5956,8 @@ class HqpBackend(PlayerBackend):
                 owed = self._owed_on(h)
                 if owed is not None:
                     # Paused on a stream sought meanwhile: the entry, opened
-                    # anew from that second (_seek_on). Paused, HQPlayer
-                    # moves on to no other entry by itself: no Stop for a
-                    # stream that stands at two (it would end the listen)
-                    return self._started(owed[0], self._start_held(h, *owed, fallback=True, spends=held,
-                                                                   twinned=False))
+                    # anew from that second (_seek_on)
+                    return self._started(owed[0], self._start_held(h, *owed, fallback=True, spends=held))
                 if last is not None and last.state == "stopped" and last.item is not None:
                     # From a stop HQPlayer starts the entry it rests on, from 0
                     att.aim(last.item)
@@ -6397,7 +6435,7 @@ class HqpBackend(PlayerBackend):
                 self._goes(n)
                 owed = self._owed_on(h)
                 if owed is not None:
-                    return self._start_held(h, *owed, fallback=True, spends=None, twinned=False)
+                    return self._start_held(h, *owed, fallback=True, spends=None)
                 return None if h.play() else HQPlayerClient.refusal(h)
             refusal = self._local.refusal = _worded(self._cmd(play, item=word), None)
             if refusal is not None:
@@ -6813,18 +6851,17 @@ class HqpBackend(PlayerBackend):
         return self._start_entry(*start, fallback=fallback, item=item, spends=spends)
 
     def _start_entry(self, entry: Entry, position: int, target: QueueItem, *, fallback: bool,
-                     item: Any = None, spends: Optional[tuple] = None,
-                     twinned: Optional[bool] = None) -> bool:
+                     item: Any = None, spends: Optional[tuple] = None) -> bool:
         """The start at HQPlayer's `entry` — the queue's `target` — as one
         command sequence (_start_held) serving `item`."""
         return self._started(entry, self._cmd(
             lambda h: self._start_held(h, entry, position, target, fallback=fallback,
-                                       spends=spends, twinned=twinned),
+                                       spends=spends),
             item=item))
 
     def _start_held(self, h: HQPlayerClient, entry: Entry, position: int,
                     target: QueueItem, *, fallback: bool,
-                    spends: Optional[tuple], twinned: Optional[bool] = None) -> Optional[str]:
+                    spends: Optional[tuple]) -> Optional[str]:
         """_start_on, judged in its own command sequence: taken, the
         spot it resumes is spent (_spent) — the one it read (`spends`), any
         when it read none — before a start dropped meanwhile could put one
@@ -6855,7 +6892,7 @@ class HqpBackend(PlayerBackend):
         stream = self._stream_token(target)
         try:
             refusal = self._start_on(h, entry, position, fallback=fallback, stream=stream,
-                                     twinned=twinned)
+                                     target=target)
         except Building:
             if h.timed_out:
                 self._given_up(target)
@@ -6868,7 +6905,7 @@ class HqpBackend(PlayerBackend):
 
     def _start_on(self, h: HQPlayerClient, entry: Entry, position: int, *,
                   fallback: bool, stream: Optional[str] = None,
-                  twinned: Optional[bool] = None) -> Optional[str]:
+                  twinned: Optional[bool] = None, target: Optional[QueueItem] = None) -> Optional[str]:
         """The start as one command sequence, under its command lock:
         SelectTrack starts a stopped HQPlayer, the Seek lands in the start's
         opening run of silent frames before anything is heard, and the Play
@@ -6887,12 +6924,20 @@ class HqpBackend(PlayerBackend):
         stands only with a start that went: one HQPlayer was never sent, or
         refused, takes it back (_begins_not) — a SelectTrack it answered, or
         left unanswered past the build limit, may have opened the entry, and
-        the word then waits with its take (_Begun). The same file queued at
-        two slots HQPlayer holds has one URL (`twinned`; read off the layout
-        when not given): its own advance onto the other, between the word and
-        this start, would open that one from the second — so there HQPlayer
-        is stopped first, and opens nothing by itself until the
-        SelectTrack."""
+        the word then waits with its take (_Begun).
+
+        Before it, HQPlayer is told Stop wherever it does not play. Resting
+        paused on an entry it keeps the place it paused at, and started again
+        on that entry it skips the new stream to that place — which a stream
+        told no length cannot do: "not seekable", a reset (read 2026-11-30);
+        its own reset leaves the place, an explicit Stop clears it. That
+        Stop is inside this start: while HQPlayer rests stopped in it, the
+        slot it starts (`target`) is loading — never the end of a listen
+        that goes on (_restart, _status_of). Playing, it is stopped first
+        only where the same file is queued at two slots it holds (one URL;
+        `twinned`, read off the layout when not given) and the start is at a
+        second: its own advance onto the other, between the word and this
+        start, would open that one from the second."""
         seen = self._take_seen
         if stream is None:
             if _select(h, entry):
@@ -6908,7 +6953,11 @@ class HqpBackend(PlayerBackend):
                 return h.refusal()
             self._aims(entry, None, seen)
             return refusal
-        if position > 0 and (self._twinned(stream) if twinned is None else twinned):
+        now = h.get_status()
+        plays = now is not None and now.state == PlaybackState.PLAYING
+        if not plays or (position > 0 and (self._twinned(stream) if twinned is None else twinned)):
+            if now is not None and now.state == PlaybackState.PAUSED and target is not None:
+                self._restart = (target, position)
             h.stop()
         made = self._begins(stream, entry, position)
         # Whether HQPlayer kept silent is this SelectTrack's to say: a request
@@ -7286,7 +7335,7 @@ class HqpBackend(PlayerBackend):
         proxy = streaming_service.get_proxy()
         if proxy is None:
             return None
-        src = item.opener()
+        src = as_handed(item.opener())
         if src["kind"] == "proxy":
             return src["token"]
         if src["kind"] != "file" or (src.get("cue_start") is None and not _stream_mode()):
@@ -7369,6 +7418,7 @@ class HqpBackend(PlayerBackend):
             if (aim is not None and busy and status.track_index >= 1
                     and (serial is None or aim[2] is None or serial > aim[2])):
                 self._aim = None        # the start's entry is named playing: the Seek is HQPlayer's or a new start
+                self._restart = None
             if serial is not None:
                 self._take_seen = serial
         if stale is not None:

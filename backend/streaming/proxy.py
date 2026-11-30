@@ -673,12 +673,16 @@ class MediaProxy:
         """What an opening of `token` under the stream contract serves from
         `second`: (mime, the second it truly begins at, its bytes as an
         iterator of pieces), open while the block runs. A FLAC — an owned
-        file, a CUE cut, a buffer — and a DSF begin at a second by their own
-        bytes (streaming/from_second.py); a FLAC that module does not take
-        and every other format, by a FLAC of the decoded audio from that
-        second, made here when not cached (transcode); a DSD file that is no
-        DSF of the plain layout does not begin at a second (NoBegin).
-        KeyError for a token unknown here or a buffer out of RAM."""
+        file, a cut, a buffer — and a DSF begin at a second by their own
+        bytes (streaming/from_second.py); a FLAC that module does not take,
+        by a FLAC of its decoded audio from that second, made here when not
+        cached (transcode). Nothing else begins at a second (NoBegin): the
+        consumer keeps the reader it picked for the entry at its add, so a
+        stream of another type than the source's is not played (HQPlayer,
+        read 2026-11-30: "MP3 stream format changed", the track over in 8
+        ms) — a file of such a format is handed to HQPlayer as a FLAC cut
+        from its add on (playback.hqp_backend.as_handed). KeyError for a
+        token unknown here or a buffer out of RAM."""
         fe = self.file_entry(token)
         if fe is not None:
             path, mime, _size = self.materialize_file(token, None)
@@ -717,15 +721,15 @@ class MediaProxy:
             yield mime, at, (piece for part in ((header,), _file_pieces(path, offset, count))
                              for piece in part)
             return
-        elif mime in (MIME_BY_FORMAT["DSF"], MIME_BY_FORMAT["DFF"]):
-            raise NoBegin("a DSD stream that is no DSF file is not begun at a second")
+        else:
+            raise NoBegin("a stream of this format is not begun at a second")
         cut = (transcode.flac_from_second_for_file(path, second, fe.tags or {}) if data is None
                else transcode.flac_from_second_for_bytes(token, data, second))
         yield transcode.FLAC_MIME, float(second), _file_pieces(cut)
 
     def prepare_begin(self, token: str, second: float) -> float:
         """Whatever an opening of `token` at `second` needs that takes time
-        — the decoded cut of a source not begun by its own bytes — made now,
+        — the decoded cut of a FLAC not begun by its own frames — made now,
         off every command sequence: HQPlayer opens an entry on its control
         thread and would wait the encode out there. Returns the second that
         opening truly begins at (the frame's or the block's that holds
@@ -735,15 +739,23 @@ class MediaProxy:
         with self._stream(token, second) as (_mime, at, _pieces):
             return at
 
-    def opening_mime(self, token: str, mime: str) -> str:
-        """The type the next opening of `token` under the stream contract
-        carries, `mime` being its source's: a source not begun at a second by
-        its own bytes is then a FLAC of its decoded audio (_stream). What the
-        HEAD before that opening's GET says — the two name one stream."""
+    def opening_size(self, token: str) -> Optional[int]:
+        """The size of the next opening of `token` under the stream contract
+        where it begins at a second and is known without making it — a DSF's:
+        its header and the blocks left. What the HEAD before that opening's
+        GET says: HQPlayer did not take a DSF's length from the header's
+        sample count (read 2026-11-30: 30 s reported for a stream of 15)."""
         with self._lock:
-            begins = token in self._begin
-        return (transcode.FLAC_MIME if begins and mime not in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
-                else mime)
+            second = self._begin.get(token)
+            fe = self._files.get(token)
+        if not second or fe is None or fe.mime != MIME_BY_FORMAT["DSF"] or fe.start is not None:
+            return None
+        try:
+            with open(fe.path, "rb") as f:
+                _at, header, _offset, count = from_second.dsf_from(f.read(92), second)
+        except (OSError, ValueError):
+            return None
+        return len(header) + count
 
     @contextmanager
     def open_stream(self, token: str):
@@ -1175,11 +1187,6 @@ def _make_handler(proxy: MediaProxy):
             """Whether the URL names the stream contract (_answering)."""
             return self.streams
 
-        def _says(self, token: str, mime: str) -> str:
-            """The type a HEAD names: under the stream contract, the one the
-            opening it comes before will carry."""
-            return proxy.opening_mime(token, mime) if self.streams and self.command == "HEAD" else mime
-
         def _serve_stream(self, token: str):
             """A GET under the stream contract: the body, and nothing that
             says its length or that a range of it could be asked."""
@@ -1269,7 +1276,10 @@ def _make_handler(proxy: MediaProxy):
                 logger.error("file token %s not servable: %s", shown(token), e)
                 self.send_error(500)
                 return
-            self._serve_disk_file(path, self._says(token, mime), size, body=body)
+            if not body and self.streams:
+                # The HEAD before an opening from a second names that opening's size
+                size = proxy.opening_size(token) or size
+            self._serve_disk_file(path, mime, size, body=body)
 
         def _serve_disk_file(self, path: str, mime: str, size: int, *, body: bool):
             span = self._parse_range(size)
@@ -1360,7 +1370,7 @@ def _make_handler(proxy: MediaProxy):
             if (held is not None and held.audio is None and held.error is None
                     and held.held is not None and not transcode.wants_opus(self._q())):
                 self.send_response(200)
-                self.send_header("Content-Type", self._says(tok, held.held[1]))
+                self.send_header("Content-Type", held.held[1])
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(held.held[0]))
                 self._dlna_headers()
@@ -1384,7 +1394,7 @@ def _make_handler(proxy: MediaProxy):
                                       os.path.getsize(opus), body=False)
                 return
             self.send_response(200)
-            self.send_header("Content-Type", self._says(tok, e.audio.mime))
+            self.send_header("Content-Type", e.audio.mime)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(len(e.audio.data)))
             self._dlna_headers()
