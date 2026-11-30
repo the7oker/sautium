@@ -9,10 +9,11 @@ pubkey check. It authors catalogue slices like any other dump holder
 (since 2026-11-07): what a slice says counts only once MusicBrainz's answers
 confirm it (desktop/p2p/slice_trust.py).
 
-The master account is deterministic (Argon2id over its username+password),
-so rotating that password rotates the identity and REQUIRES shipping new
-constants. Empty values mean "no master configured" — dev builds before
-activation simply skip the auto-add.
+The master's key is a random one (since release 0.3.1, 2026-11-30; before
+it the key was derived from a username and password): it lives in the
+master's identity folder and moves by its identity file, and a new key
+REQUIRES shipping new constants. Empty values mean "no master configured" —
+dev builds before activation simply skip the auto-add.
 
 MIRRORED: backend/master_node.py <-> desktop/p2p/master_node.py (the
 Docker image builds from backend/ only, the launcher build cannot import

@@ -978,12 +978,14 @@ below bind with or without it.
    (`172.x.0.1`), not the real client — `request.client.host`
    loopback checks silently allow everything. If app-level auth
    ever lands, do it with a shared secret (HMAC or signed token),
-   not source-IP filtering. The master's peer surface runs behind
-   a **trusted front** (`P2P_TRUSTED_FRONT`, `scripts/master-front/`)
-   that rewrites `scope["client"]` from its own X-Forwarded-For, so
-   there the address IS the real peer — still signals only (contact
-   log, identity registry, pricing, backstops, similarity), never
-   auth; the rule stands.
+   not source-IP filtering. A peer surface behind Docker Desktop's
+   forwarders runs behind a **trusted front** (`P2P_TRUSTED_FRONT`,
+   `scripts/master-front/`) that rewrites `scope["client"]` from its
+   own X-Forwarded-For, so there the address IS the real peer — as it
+   is, with no front, on a host-networked Linux node, where the master
+   runs since 2026-11-30 — still signals only (contact log, identity
+   registry, pricing, backstops, similarity), never auth; the rule
+   stands.
 6. **Web UI lives at the same origin as the API.** CSRF is blocked
    by where the key lives: the device token is in `localStorage`,
    which is per-origin, so a foreign page cannot read it and cannot

@@ -1518,6 +1518,12 @@ back the gateway and always answered `reachable:false`. Native-Linux Docker
 (iptables DNAT) and launcher nodes (aiohttp natively) see real addresses and
 are untouched by all of this.
 
+**Since 2026-11-30 the master itself runs without the front:** it moved to a
+host-networked Linux Docker node (`docker-compose.pi.yml`), which is the
+native case above — the peer surface binds its port on the host's own stack
+and maps it at the router itself. The front stays shipped for a peer surface
+behind Docker Desktop, a master kept in reserve on such a host among them.
+
 **The fix — a front on the host, a knob in the container.** Topology:
 
 ```

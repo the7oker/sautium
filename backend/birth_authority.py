@@ -10,14 +10,15 @@ never immunity; a method:pow certificate is worth nothing until its holder
 also presents the proof mined over its signature (desktop/p2p/identity_pow.py).
 
 ISSUANCE LIVES ON THE CLOUDFLARE WORKER (worker/verify.js): the master node
-is a laptop with laptop uptime and a home IP, so it cannot be the network's
-issuance endpoint. The Worker holds the signing key as a secret
+sits on a home connection — a home's uptime and a home IP — so it cannot be
+the network's issuance endpoint. The Worker holds the signing key as a secret
 (BIRTH_SIGNING_KEY) and the registry in KV (`born:{pubkey}`); issuance is
 idempotent — the first request anchors born_at, every later request returns
 the same certificate, so recreating an account on another device (Argon2id
 login+password → same keypair) never changes the birth date. The offline
-backup of the signing key is data/authority/master_signing.key on the
-master host (gitignored).
+backup of the signing key is the maintainer's, kept off the machine that
+runs the master since 2026-11-30 (a checkout's data/authority/ is
+gitignored).
 
 This module keeps the OFFLINE VERIFICATION side: any node (this backend
 included) checks certificates against the committed authority keys without
