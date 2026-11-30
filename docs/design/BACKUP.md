@@ -487,7 +487,16 @@ from the sketch above, each for a reason found while building:
   its whole graph of shared memory at its start (in a container, `/dev/shm`
   — `PG_SHM_SIZE`), so the restore first sets that session and builds an
   index under it on an empty table, in a transaction it rolls back, and at
-  any refusal of the server's keeps the server's own settings. A
+  any refusal of the server's keeps the server's own settings. It says
+  what it does as it does it (since 2026-11-30, CONSOLE-WORDS-1): before
+  its first byte, up to how many minutes it may take on that machine
+  (`machine_tier.restore_minutes`, by the memory row and the file's size)
+  and not to stop it; the data's counter ends at its total; then every item
+  `pg_restore --verbose` starts after the data — keys, indexes, triggers,
+  references — by its kind, its number among the items of that kind in the
+  dump's own table of contents (`pg_restore -l`, fed the stream's head
+  beside the restore) and the time since the start, an event a line. The
+  terminal and the launcher's row read the one driver. A
   database holding own data (owned files, listens, friends, chat, gear,
   witness records) is
   replaced only on an explicit confirm / `--replace` and is kept as

@@ -101,13 +101,20 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
     total = path.stat().st_size
 
     def show(phase: str, **f) -> None:
-        if phase == "restoring":
-            done = f.get("bytes") or 0
-            progress(f"Restoring database… {done * 100 // max(total, 1)}%")
+        when = f" · {nb.said_duration(f['elapsed'])}" if f.get("elapsed") is not None else ""
+        if phase == "preparing":
+            minutes = f.get("up_to_minutes")
+            progress((f"Restoring: up to about {minutes} minutes on this machine." if minutes
+                      else "Restoring.") + " Keep Sautium open until it ends.")
+        elif phase == "restoring":
+            done = total if f.get("done") else (f.get("bytes") or 0)
+            progress(f"Loading the data… {done * 100 // max(total, 1)}%{when}")
+        elif phase == "building":
+            of = f" of {f['of']:,}" if f.get("of") else ""
+            progress(f"{nb.restore_step(f['kind']).capitalize()}… {f['n']:,}{of}{when}")
         else:
-            progress({"preparing": "Preparing a fresh database…",
-                      "migrating": "Applying newer migrations…",
-                      "swapping": "Switching to the restored database…"}.get(phase, phase))
+            progress({"migrating": "Bringing the database to this version and this machine…",
+                      "swapping": "Putting the restored database in place…"}.get(phase, phase) + when)
 
     seeds = held_seeds()
     identity_files: Dict[str, bytes] = {}

@@ -318,13 +318,20 @@ def home_address(address: str) -> bool:
 # 512 MB and 11 min at 2 GB with three workers on a 16 GB Pi 5 for 512 000
 # segments. The session's, never the server's: every autovacuum worker may
 # take the server's maintenance_work_mem, at any hour.
+#
+# A row's last value is how long a restore may take on it, in minutes per GB
+# of the backup file: the bound a person reads before its first byte. Set from
+# the one whole restore measured, the master's 3.56 GB backup in 12 minutes on
+# a 16 GB Pi 5 at the ≥ 12 row's settings (MASTER-PI §23.6: 3.4 a GB), with
+# half again for the margin; a smaller row builds its indexes at less memory
+# (2.4 times slower at 512 MB on that Pi, E0) and on a smaller board.
 PG_KEYS = ("PG_SHARED_BUFFERS", "PG_EFFECTIVE_CACHE_SIZE", "PG_MAINTENANCE_WORK_MEM",
            "PG_MAX_WAL_SIZE", "PG_WORK_MEM", "PG_SHM_SIZE")
-_PG_BY_RAM = (            # (at least this many GiB, a value per key of PG_KEYS — None: the file's default —, restore)
-    (12, (None, None, None, None, None, "3gb"), ("2GB", 3)),
-    (6, ("512MB", "3GB", "256MB", "2GB", None, None), ("768MB", 2)),
-    (3, ("256MB", "1GB", "128MB", "1GB", None, None), ("384MB", 2)),
-    (0, ("128MB", "512MB", "64MB", "512MB", "4MB", None), None),
+_PG_BY_RAM = (   # (at least this many GiB, a value per key of PG_KEYS — None: the file's default —, restore, its minutes a GB)
+    (12, (None, None, None, None, None, "3gb"), ("2GB", 3), 5),
+    (6, ("512MB", "3GB", "256MB", "2GB", None, None), ("768MB", 2), 12),
+    (3, ("256MB", "1GB", "128MB", "1GB", None, None), ("384MB", 2), 16),
+    (0, ("128MB", "512MB", "64MB", "512MB", "4MB", None), None, 25),
 )
 
 
@@ -344,3 +351,10 @@ def restore_build(ram_gib: float) -> Optional[Tuple[str, int]]:
     that builds a restored dump's indexes on a machine of `ram_gib`; None
     where the server's own settings are the most the machine carries."""
     return _pg_row(ram_gib)[2]
+
+
+def restore_minutes(ram_gib: float, file_bytes: int) -> int:
+    """Up to how many minutes a restore of a backup file of `file_bytes` may
+    take on a machine of `ram_gib`, rounded up to five."""
+    minutes = _pg_row(ram_gib)[3] * file_bytes / 1e9
+    return max(5, 5 * math.ceil(minutes / 5))
