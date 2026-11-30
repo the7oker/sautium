@@ -73,8 +73,8 @@ def _rows(cur):
     cur.execute("""SELECT mf.id, mf.file_path, t.title, al.title, av.directory_path, al.id::text
                      FROM media_files mf JOIN tracks t ON t.id = mf.track_id
                      JOIN album_variants av ON av.id = mf.album_variant_id
-                     JOIN albums al ON al.id = av.album_id ORDER BY mf.file_path""")
-    return cur.fetchall()
+                     JOIN albums al ON al.id = av.album_id ORDER BY mf.file_path, mf.id""")
+    return cur.fetchall()            # a cue image's rows share its path: the id orders them
 
 
 def _albums(cur):

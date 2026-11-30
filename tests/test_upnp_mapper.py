@@ -150,6 +150,23 @@ def _free_port():
         return s.getsockname()[1]
 
 
+def _neighbour(ctx) -> "Answering":
+    """A listener on a port whose next one nothing answers on (no hairpin is
+    told there). The kernel gives the listener's port; the one after it may be
+    any socket's of this process — a server an earlier file of the run left
+    listening, a connection of this one — so a listener beside a taken port
+    is closed and another made."""
+    while True:
+        neighbour = Answering(ctx)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", neighbour.port + 1))
+            except OSError:
+                neighbour.close()
+                continue
+        return neighbour
+
+
 # -- the look ----------------------------------------------------------------------
 
 def test_a_port_another_device_holds_is_never_asked_for(igd):
@@ -240,10 +257,8 @@ def test_a_yes_over_the_routers_own_forward_is_given_back_for_the_next_port(igd,
     key answers on the public address."""
     mine, mine_pub = _key()
     other, _ = _key()
-    neighbour = Answering(_bound_context(tmp_path, other))
+    neighbour = _neighbour(_bound_context(tmp_path, other))
     port = neighbour.port
-    with socket.socket() as probe:              # nothing answers on the next port: no hairpin told
-        probe.bind(("127.0.0.1", port + 1))
     igd.static.add(port)
     try:
         upnp = UPnPService(ports=[port], leads_here=leads_here(lambda: mine_pub))
@@ -347,10 +362,8 @@ def test_a_port_taken_before_the_node_had_a_key_is_given_back_when_it_has_one(ig
     check learns nothing and the mapping stands — until the key appears."""
     mine, mine_pub = _key()
     other, _ = _key()
-    neighbour = Answering(_bound_context(tmp_path, other))
+    neighbour = _neighbour(_bound_context(tmp_path, other))
     port = neighbour.port
-    with socket.socket() as probe:              # nothing answers on the next port: no hairpin told
-        probe.bind(("127.0.0.1", port + 1))
     igd.static.add(port)
     held = []
     try:
