@@ -150,6 +150,11 @@ vm.runInContext(`
   say('claude', {}); say('canonization', {}); drop();
   await sleep(1400);
   out.left = g.reads;
+  // a render that finished after the person left: it subscribes to nothing
+  g._hearAiWords();
+  say('canonization', {}); drop();
+  await sleep(1400);
+  out.lateRender = g.reads;
   out.streams = log.filter(l => l.includes('stream'));
   process.stdout.write(JSON.stringify(out));
   process.exit(0);
@@ -168,7 +173,8 @@ def test_the_screens_words_ride_the_library_stream_and_leave_with_the_screen():
     assert out["otherWords"] == 3
     assert out["reconnected"] == 4
     assert out["left"] == 4
-    assert out["streams"] == ["GET /api/settings/library/stream"] * 3
+    assert out["lateRender"] == 4
+    assert out["streams"] == ["GET /api/settings/library/stream"] * 4
 
 
 _SCREEN_DRIVER = r"""

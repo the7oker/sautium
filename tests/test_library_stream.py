@@ -474,8 +474,8 @@ def test_the_session_names_a_connection_and_a_scope_as_the_node_names_them():
 # -- the AI screen's words ride it by name (WEB-FIXES-1, B-218) -------------------
 
 def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
-    """A CLI agent's sign-in moving and an AI canonization run are said on
-    this stream, payload-free, to every page; the screen reads its state
+    """A CLI agent's sign-in moving — and ending — and an AI canonization
+    run are said on this stream, payload-free, to every page; the screen reads its state
     again. A run's events heard in one burst are one word."""
     import types
     run = types.ModuleType("canon.ai_canon")
@@ -486,6 +486,9 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
         {"event": "done"}])
     monkeypatch.setitem(sys.modules, "canon.ai_canon", run)
     monkeypatch.setattr(settings_router, "_aicanon", dict(settings_router._aicanon))
+    import claude_code
+    monkeypatch.setattr(claude_code, "get_state", lambda fresh=False: "not_authed")
+    monkeypatch.setattr(settings_router, "_diag_observe_agent", lambda agent, state: None)
 
     async def scenario():
         pages = [await Page().open(), await Page().open()]
@@ -497,6 +500,10 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
         settings_router._signin_changed("codex", {"running": True})
         for page in pages:
             assert await page.named("codex") == {}
+        # the sign-in's exit (completed, failed, timed out): said too, the verdict read
+        settings_router._signin_changed("claude", {"running": False})
+        for page in pages:
+            assert await page.named("claude") == {}
         await asyncio.to_thread(settings_router._aicanon_worker, None)
         for page in pages:
             assert await page.named("canonization") == {}

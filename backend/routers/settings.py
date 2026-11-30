@@ -1384,7 +1384,7 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
                 "agent": agent, "flow": snap.get("flow"),
                 "error": (snap.get("error") or "")[:300], "source": "settings",
             })
-    notify()
+    _tell_library_streams(agent)
 
 
 def _gate_snapshot() -> Optional[Dict[str, Any]]:

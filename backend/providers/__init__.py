@@ -50,12 +50,23 @@ def carried() -> list[str]:
     is carried where its CLI is here, or where the launcher can install it;
     a container without it carries none — the CPU image (the Pi's, the
     Mac's) is built with Claude Code alone, and its state machine says
-    'host_unsupported'. An API provider needs nothing but its key."""
+    'host_unsupported' (CLAUDE_CODE_ENABLED / CODEX_CLI_ENABLED register an
+    agent for chat, but run no CLI that is not here). An API provider needs
+    nothing but its key; the OpenAI-compatible endpoint is carried where the
+    environment configures it."""
     from claude_code import is_launcher_mode
     launcher = is_launcher_mode()
     return ([pid for pid, here in (("claude_code", _claude_code_installed()),
                                    ("codex", _codex_installed())) if launcher or here]
-            + ["anthropic", "openai"])
+            + ["anthropic", "openai"] + (["openai_compat"] if _compat_configured() else []))
+
+
+def _compat_configured() -> bool:
+    """An OpenAI-compatible endpoint is the environment's alone: its URL and
+    model name it."""
+    from config import settings
+    return bool(getattr(settings, "openai_compat_base_url", None)
+                and getattr(settings, "openai_compat_model", None))
 
 
 def _maybe_reset_for_cli_agents() -> None:
@@ -115,10 +126,10 @@ def _init_providers():
         _providers["openai"] = OpenAIProvider(api_key=openai_key)
 
     # OpenAI-compatible custom endpoint
-    compat_url = getattr(settings, "openai_compat_base_url", None)
-    compat_key = getattr(settings, "openai_compat_api_key", None)
-    compat_model = getattr(settings, "openai_compat_model", None)
-    if compat_url and compat_model:
+    if _compat_configured():
+        compat_url = settings.openai_compat_base_url
+        compat_key = getattr(settings, "openai_compat_api_key", None)
+        compat_model = settings.openai_compat_model
         from providers.openai_compat import OpenAICompatProvider
         compat_name = getattr(settings, "openai_compat_name", None) or "Custom API"
         _providers["openai_compat"] = OpenAICompatProvider(

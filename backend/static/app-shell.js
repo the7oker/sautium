@@ -20344,10 +20344,13 @@
   // two tabs on this screen held eight connections, and the browser — six
   // to a host over HTTP/1.1 — held every other request of both tabs, signed
   // as it was made, until a stream ended; the node then refused them as
-  // stale. The subscription leaves with the screen.
+  // stale. The subscription leaves with the screen — and is never made by a
+  // render that finished after the person left it: the root a word reads is
+  // the screen's at that moment, so a subscription made then would draw this
+  // screen over the next one.
   let _aiWords = null;
   function _hearAiWords() {
-    if (_aiWords) return;
+    if (_aiWords || !parseHash().startsWith('more/ai')) return;
     const again = () => renderAI(screenRoot(), { look: false });
     _aiWords = ['claude', 'codex', 'canonization', 'stream'].map(name => libraryWake.onEvent(name, again));
     const left = () => {

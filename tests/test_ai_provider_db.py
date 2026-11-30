@@ -38,7 +38,7 @@ def node(scratch_dsn, monkeypatch):
     for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
         monkeypatch.setattr(settings, key, value)
-    for key in ("anthropic_api_key", "openai_api_key"):
+    for key in ("anthropic_api_key", "openai_api_key", "openai_compat_base_url", "openai_compat_model"):
         monkeypatch.setattr(settings, key, None)
     db_pool.close_pool()
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
@@ -72,6 +72,15 @@ def node(scratch_dsn, monkeypatch):
 def test_the_screen_is_told_what_this_install_carries(node, clis, launcher, carried):
     node.carries(*clis, launcher=launcher)
     assert settings_router._ai_state()["providers"] == carried
+
+
+def test_an_openai_compatible_endpoint_is_carried_where_the_environment_configures_it(node, monkeypatch):
+    node.carries("claude")
+    monkeypatch.setattr(settings, "openai_compat_base_url", "http://llm.test/v1")
+    monkeypatch.setattr(settings, "openai_compat_model", "local-model")
+    assert settings_router._ai_state()["providers"][-1] == "openai_compat"
+    monkeypatch.setattr(settings, "openai_compat_model", None)
+    assert "openai_compat" not in settings_router._ai_state()["providers"]
 
 
 def test_a_pick_this_install_does_not_carry_is_refused_and_changes_nothing(node):
