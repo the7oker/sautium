@@ -321,7 +321,7 @@ def machine_ready(checkout, monkeypatch):
     built_here = setup.agent.release_images().Plan("build", "the release names no images")
     for name, value in (
             ("check_checkout", lambda: None), ("check_machine", lambda: None), ("release_step", lambda: None),
-            ("docker_state", lambda: ("ok", "Docker 29.1 with Compose 2.40.")),
+            ("docker_state", lambda: ("ok", "Docker 29.1 with Compose 2.40.")), ("buildx_note", lambda: None),
             ("machine", lambda: {"ram_gib": 3.7, "docker_root": "/var/lib/docker", "docker_root_free_gb": 100.0,
                                  "docker_root_medium": "nvme", "swaps": []}),
             ("machine_line", lambda m, preset: "a small board"),
@@ -2338,6 +2338,30 @@ def test_a_disk_with_no_room_for_the_image_stops_the_setup_before_the_pull(check
     with pytest.raises(setup.Stop, match="GB free where Docker keeps its images"):
         setup.build({}, NANO, PULL)
     assert registry.calls == []
+
+
+def test_a_missing_buildx_plugin_has_its_sentence(monkeypatch):
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 1 if args[:2] == ["docker", "buildx"] else 0, b"", b""))
+    note = setup.buildx_note()
+    assert "cannot build one" in note and "docker-buildx-plugin" in note and "docker-buildx in Debian" in note
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, b"", b""))
+    assert setup.buildx_note() is None
+
+
+def test_a_missing_buildx_plugin_is_said_by_the_setup_and_by_status_and_refuses_nobody(machine_ready, monkeypatch,
+                                                                                       capsys):
+    """A machine whose release names its image never builds, so the plugin
+    is no condition of a setup — but an update that has to build would fail
+    without it, and the person learns that here, not from a failed update."""
+    monkeypatch.setattr(setup, "buildx_note", lambda: "Docker's buildx plugin is not installed: it cannot build one")
+    assert setup.main(["--yes"]) == 0                               # said, and the setup goes on to its end
+    assert "buildx plugin is not installed" in capsys.readouterr().out and "start" in machine_ready.ran
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, b"", b""))
+    monkeypatch.setattr(setup, "say_roots", lambda: [])
+    monkeypatch.setattr(setup.agent, "head", lambda root: "c" * 40)
+    assert setup.main(["status"]) == 0
+    assert "buildx plugin is not installed" in capsys.readouterr().out
 
 
 def test_a_build_an_earlier_run_started_is_attached_to_not_raced_by_a_pull(checkout, monkeypatch):

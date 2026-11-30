@@ -304,6 +304,27 @@ def docker_state() -> Tuple[str, str]:
     return "ok", f"Docker {out(server)}, Compose {out(compose)}"
 
 
+BUILDX_PACKAGES = ("docker-buildx-plugin from Docker's own repository, docker-buildx in Debian's and Ubuntu's")
+
+
+def buildx_missing() -> bool:
+    """Whether Docker here has no buildx plugin. The image's Dockerfile is
+    BuildKit's (COPY --link), which Docker's old builder does not read: a
+    machine without the plugin downloads its image and cannot build one."""
+    return run(["docker", "buildx", "version"]).returncode != 0
+
+
+def buildx_note() -> Optional[str]:
+    """What the setup and `status` say of a missing plugin — said, never a
+    refusal: a machine whose release names its image never builds. It is
+    the update to a release that names none for the install, or whose
+    image no registry serves, that would meet it."""
+    if not buildx_missing():
+        return None
+    return ("Docker's buildx plugin is not installed: this machine can download Sautium's image and cannot "
+            f"build one — an update that has to build would fail. Install it ({BUILDX_PACKAGES}).")
+
+
 def node_running() -> bool:
     return bool(out(run(agent.compose_cmd(ROOT) + ["ps", "-q", "--status", "running", "backend"])))
 
@@ -1162,10 +1183,9 @@ def build(state: dict, env: Dict[str, str], planned) -> None:
         # The image's Dockerfile is BuildKit's (COPY --link), which Docker's
         # old builder does not read: asked for here, where a build starts —
         # never of a machine that only downloads its image
-        if run(["docker", "buildx", "version"]).returncode != 0:
-            raise Stop("building Sautium's image needs Docker's buildx plugin: install it (docker-buildx-plugin "
-                       "from Docker's own repository, docker-buildx in Debian's and Ubuntu's) and run ./sautium "
-                       "again")
+        if buildx_missing():
+            raise Stop(f"building Sautium's image needs Docker's buildx plugin: install it ({BUILDX_PACKAGES}) "
+                       "and run ./sautium again")
         code.unlink(missing_ok=True)
         command = " ".join(shlex.quote(part) for part in agent.compose_cmd(ROOT) + ["build", "backend"])
         # One retry: a build lost to a passing download failure is common
@@ -2119,6 +2139,9 @@ def cmd_setup(args) -> int:
     if kind != "ok":
         raise Stop(sentence)
     say(sentence)
+    note = buildx_note()
+    if note:
+        say(note)
     release_step()
 
     m = machine()
@@ -2317,6 +2340,9 @@ def cmd_status(args) -> int:
     refuse_root()
     kind, sentence = docker_state()
     say(sentence)
+    note = buildx_note() if kind == "ok" else None
+    if note:
+        say(note)
     say(f"Folder: {ROOT}  commit {agent.head(ROOT)[:12]}  image {agent.image_of(ROOT)}")
     digests = out(run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", agent.image_of(ROOT)]))
     if digests:
