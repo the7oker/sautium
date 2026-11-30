@@ -90,7 +90,9 @@ swapped = swapped2.replace("const MAIL_PER_SENDER_DAY = 30;",
 const previousMaster = previousMasterAt >= 0 ? await keyFromSeed(harnessArgs[previousMasterAt + 1]) : await newKey();
 if (previousMasterAt >= 0) {
   const before = swapped;
-  swapped = before.replace("const MASTER_VOUCHER_KEYS = [MASTER_PUBKEY];",
+  // Whatever the shipped list holds (a real rotation keeps its own previous key there for a voucher life),
+  // the test's previous master is the one beside the test's master
+  swapped = before.replace(/const MASTER_VOUCHER_KEYS = \[[^\]]*\];/,
                            `const MASTER_VOUCHER_KEYS = [MASTER_PUBKEY, "${previousMaster.pubHex}"];`);
   if (swapped === before) throw new Error("MASTER_VOUCHER_KEYS pattern not found");
 }

@@ -795,7 +795,9 @@ def _fresh(world, name):
     return app, signers
 
 
-def test_a_first_install_checks_out_the_newest_verified_release(world):
+def test_a_first_install_checks_out_the_newest_verified_release(world, monkeypatch):
+    # The installer stated 0.2.0: what it may take starts there, whatever the tree states now
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
     first = world.commit("v2\n")
     world.tag("v0.2.0", first)
     second = world.commit("v3\n")

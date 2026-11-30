@@ -235,7 +235,7 @@ const LEDGER_RETENTION_MS = 90 * 24 * 3600 * 1000;
 // ciphertext only (NaCl Box to the master's chat key — the Worker cannot
 // read it), and drained when the master is back. Blocking the master
 // achieves nothing; the master being offline costs nothing.
-const MASTER_PUBKEY = "3aa2ae91bc41863468ea4df3346811bcb0f7e0d6a9644b931cfd628d81247042";
+const MASTER_PUBKEY = "15f8ab78a15f899da53f77f0f979974714bc9961f41ba95cf30f1e45619a45a2";
 const MAIL_MAX_CHARS = 8192;             // encrypted payload (chat caps are far below)
 // Drops stored in a day (24 h from a counter's first use), drained or not,
 // per sender, per address (volumeToken) and in all; a refused drop counts
@@ -257,7 +257,9 @@ const MAIL_SIG_SKEW_S = 300;
 // vouchers count: the master's; a planned rotation adds the previous key
 // here for one voucher life (a key that may be known to someone else is
 // never kept — whoever holds it would mint vouchers into the main share).
-const MASTER_VOUCHER_KEYS = [MASTER_PUBKEY];
+// The key before release 0.3.1's rotation (SEC-S5, 2026-11-30): its vouchers count for one
+// voucher life (sixty days); it comes out of this list at the first Worker deploy after 2027-01-29.
+const MASTER_VOUCHER_KEYS = [MASTER_PUBKEY, "3aa2ae91bc41863468ea4df3346811bcb0f7e0d6a9644b931cfd628d81247042"];
 const MAIL_VOUCHER_CONTEXT = "sautium-mail-voucher-v1";
 const MAIL_VOUCHER_MAX_LIFE_S = 90 * 86400;
 // Unvouched drops a day: per address, and in all. Zero once no released
