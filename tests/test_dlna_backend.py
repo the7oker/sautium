@@ -1805,9 +1805,14 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     _at(manager, fake, stage, 3, 1)              # the renderer walked into the stream
     assert renderer.uri.split("?")[0].endswith("/preview/stream3")
     n = len(fake.commands)
+    # back on HQPlayer the slot is a stream again: its second is the media
+    # proxy's word for the entry's opening, no Seek (the stand-in's bytes are
+    # no audio, so nothing is made of them for it)
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: float(second))
     switch(type="hqplayer", hqplayer=hqplayer)
     _at(manager, fake, stage, 3, 3)
-    assert any(c == "Seek" and float(a["position"]) >= 1 for c, a in fake.commands[n:])
+    assert any(second >= 1 for second in proxy._begin.values()), proxy._begin
+    assert not any(c == "Seek" for c, a in fake.commands[n:])
     assert [t for t, _ in listened] == ["00000000-0000-0000-0000-000000000001",
                                         "00000000-0000-0000-0000-000000000002"], listened
     assert [title for call, title in lastfm if call == "update_now_playing"] == \

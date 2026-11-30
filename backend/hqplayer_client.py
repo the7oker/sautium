@@ -212,7 +212,7 @@ def open_connection(address: Tuple[str, int], timeout: float,
 # (the diagnostic bundle, a log line about a refused file) carries only its last
 # two components — the album folder and the file — never where the library lives.
 
-_TOKEN_URL = re.compile(r"^(https?://[^/]+/(?:file|preview)/)([^?/#]+)")
+_TOKEN_URL = re.compile(r"^(https?://[^/]+/(?:stream/)?(?:file|preview)/)([^?/#]+)")
 
 
 def redact_path(path: str) -> str:
@@ -594,6 +594,10 @@ class HQPlayerClient:
         self.late = late
         self.owed = owed
         self.gate = gate
+        # Told of every status as it is read, before anyone sees it: the
+        # HQPlayer link's backend reads a stream begun at a second from its
+        # track's top (playback.hqp_backend.HqpBackend.read)
+        self.reads: Optional[Callable[["TrackStatus"], None]] = None
         self.socket: Optional[socket.socket] = None
         self.buffer = bytearray()
         # Connections made so far, and the ones HQPlayer ended — closed,
@@ -1312,11 +1316,13 @@ class HQPlayerClient:
                     status.src_channels = int(metadata.get("channels") or 0) or None
                     status.src_sdm = metadata.get("sdm") == "1"
 
-            return status
         except Exception as e:
             logger.error(f"Failed to parse status: {e}")
             self._outcome("Status", None, "unparsed", str(e))
             return None
+        if self.reads is not None:
+            self.reads(status)
+        return status
 
     def get_state(self) -> Optional[Dict[str, Any]]:
         """

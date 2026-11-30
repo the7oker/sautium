@@ -1448,7 +1448,7 @@ def _v(code: str, f: dict, **detail) -> dict:
 
 # -- Redaction ------------------------------------------------------------------------
 
-_TEXT_TOKEN = re.compile(r'(https?://[^\s/"]+/(?:file|preview)/)([A-Za-z0-9_-]{7,})')
+_TEXT_TOKEN = re.compile(r'(https?://[^\s/"]+/(?:stream/)?(?:file|preview)/)([A-Za-z0-9_-]{7,})')
 # A path as HQPlayer prints one: a file:// URI, a UNC share, a drive path, or
 # any absolute POSIX path two folders deep — running to a quote or the end of
 # the line. Not inside a word or a URL (`…:8830/file/…`, `-1/0`).

@@ -212,13 +212,17 @@ def _stream_play(item, fill_streams: Callable[[], bool] = _fill_streams) -> dict
 def _prepared(item, play: Optional[dict]) -> Optional[dict]:
     """On HQPlayer: an owned file it cannot open as it is — an m4a (it reads
     no MP4 container) when streaming is up to transcode it, a CUE slice whose
-    cut is not on disk yet — is pending a preparation of the lane, in the
+    cut is not on disk yet, and, for an HQPlayer elsewhere, a file that is
+    no FLAC and no DSD, handed as the cut of all of it
+    (hqp_backend.as_handed) — is pending a preparation of the lane, in the
     queue's order; the one the lane made is kept. Any other way in as
     `play` says (None: as `source`)."""
     src = play if play is not None else item.source
     if src.get("kind") != "file":
         return play
+    from playback.hqp_backend import as_handed
     from streaming.local import TRANSCODE_FORMATS
+    src = as_handed(src)
     held = item.play or {}
     same = held.get("file", held).get("path") == src.get("path")
     if (src.get("format") or "").upper() in TRANSCODE_FORMATS:
@@ -517,9 +521,10 @@ class Lane:
         return tok
 
     def _cut(self, item, play: dict) -> None:
-        """Make a CUE slice's cut for HQPlayer, in the lane (a whole album's
-        cuts never hold a mirror up): handed as the file once it is on disk —
-        or as the whole image, said, where it cannot be made
+        """Make a cut for HQPlayer — a CUE slice's, or all of a file that is
+        handed as a FLAC (hqp_backend.as_handed) — in the lane (a whole
+        album's cuts never hold a mirror up): handed as the file once it is
+        on disk — or as the whole file, said, where it cannot be made
         (hqp_backend._owned_play_uri)."""
         from config import settings
         from streaming import transcode
@@ -530,8 +535,8 @@ class Lane:
                 {"title": item.title, "artist": item.artist, "album": item.album,
                  "track": item.track_number})
         except Exception as e:
-            logger.error("cue slice for %s [%s, %s) not made — HQPlayer gets the whole image: %s",
-                         src["path"], src.get("cue_start"), src.get("cue_end"), e)
+            logger.error("the cut [%s, %s) of %s not made — HQPlayer gets the whole file: %s",
+                         src.get("cue_start"), src.get("cue_end"), src["path"], e)
         self._settle(item, play, {**src, "cut": True, "lane": True})
 
     # -- the window's resolve ------------------------------------------------

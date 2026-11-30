@@ -5482,8 +5482,10 @@ node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
   the provider downloads and transcodes a whole track before the proxy serves
   a byte. Below ~2.5 s means a progressive pipeline (yt-dlp → ffmpeg → proxy
   with a growing buffer), which the HTTP layer, the pre-buffer policy and the
-  CLAP hook are all written against — and whose real unknown is HQPlayer's
-  HEAD/Range behaviour without a Content-Length.
+  CLAP hook are all written against. HQPlayer's side of it is known since
+  2026-11-29: told no `Content-Length` it reads a stream in one request to
+  the connection's end, and cannot seek in it (docs/HQPLAYER_INTEGRATION.md,
+  "Streams go under the stream contract").
 - **A BYO plugin's fetch tool writes its tracebacks to STDOUT.** Every failure
   on the Windows launcher surfaced as a bare `rc=1`; the lossless plugin now
   runs its tool with a per-process config and reads stdout for the real error.
