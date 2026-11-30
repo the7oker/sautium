@@ -32,9 +32,12 @@ NANO_BELOW_RAM_GIB = 7.5
 # Docker's data root must hold the full image (5.5 GB), the models (4 GB) and
 # a database that grows: less free than this, and the node is born small
 NANO_BELOW_FREE_GB = 25
-# The node's image is built on the machine that runs it (the console setup,
-# the host agent's update), and the optimised link of its Python takes 1.6 GB
-# in one process (2026-11-26): under this much memory (MemTotal, below a
+# Where a release names no image a machine can pull, the node's image is
+# built on the machine that runs it (the console setup, the host agent's
+# update), and its Python is compiled there. The floor was set when that
+# took 1.6 GB in one process at its link (2026-11-26); since 2026-11-30 the build takes
+# about 1 GB at its peak, and the floor waits for a small board's own
+# measurement. Under this much memory (MemTotal, below a
 # board's nominal size: a 2 GB board reads ~1.8, a 3 GB machine ~2.8) the
 # build is refused before it starts
 IMAGE_BUILD_RAM_GIB = 2.5
@@ -47,7 +50,8 @@ def image_build_refusal(ram_kib: Optional[int]) -> Optional[str]:
     if ram_kib is None or ram_kib >= IMAGE_BUILD_RAM_GIB * 1024 ** 2:
         return None
     return (f"this machine has {ram_kib / 1024 ** 2:.1f} GB of memory, and building Sautium's image needs "
-            f"{IMAGE_BUILD_RAM_GIB} GB (compiling its Python takes 1.6 GB at once)")
+            f"{IMAGE_BUILD_RAM_GIB} GB (compiling its Python takes about 1 GB at once, beside everything "
+            "else the machine runs)")
 
 
 def auto_tier(device: str, accel_gb: float, ram_gb: float) -> str:

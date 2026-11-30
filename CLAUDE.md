@@ -567,7 +567,10 @@ See:
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start
   and when the switch moves; `STREAMING_PREVIEW_ENABLED=false` is a
-  deployment's own off, never a second switch for a person.
+  deployment's own off, never a second switch for a person, and so is
+  `STREAMING_PREVIEW_ANALYZE=false` (a line of every compose file since
+  2026-11-30): a stream still plays, and the node neither analyses its
+  audio nor fetches and embeds its lyrics.
 - **Streaming is a demo channel, and an excerpt is nothing.** The core
   provider (YouTube, `manifest.demo_limited`) streams a track in full at
   most ONCE — the listen is spent past 90 % (`demo_plays`, life data;
@@ -664,7 +667,9 @@ See:
 - **The host agent** (Linux, since 2026-11-15; `scripts/host_agent.py`,
   `backend/host_channel.py`): what a container cannot do for itself —
   `check`, `update` (a release the installed tree's own chain walk verifies,
-  in a container with no network; the image built from a tree git made;
+  in a container with no network; the image the release names by digest,
+  pulled — or built from a tree git made, where it names none for the
+  install or no registry serves it (the bullet below);
   a copy of the database beside it, in its own container, and the way back
   — after any failure past the node's stop, and at the next start for an
   update a run did not finish; a release that did not start is not tried
@@ -824,6 +829,38 @@ See:
   that stays when its card is pulled keeps its device at size 0, and the rule
   says that device is not there (`SYSTEMD_READY=0`), so what was mounted or
   said of the card goes with it and the next card starts the unit afresh.
+- **The node's image is its runtime, and a release names it** (since
+  2026-11-30, IMAGE-PREBUILT; `desktop/release_images.py`,
+  `desktop/release_images.json`, `docs/RELEASING.md` § "The node's images").
+  The CPU image (`backend/Dockerfile.mac`) holds nothing of the node's
+  code — no `COPY . .`; every compose file mounts the checkout over `/app` —
+  so it is exactly the paths the file lists as `inputs` (the Dockerfile and
+  what its `COPY` lines take), three arguments and an architecture. The
+  file names one multi-arch index per variant the setup makes
+  (`m<MODELS>-a<ASSISTANT_CLI>-s<STREAMING>`) by digest, with a key over
+  git's object ids of the inputs at the commit the images were built from:
+  a tree that no longer matches its key names no image. The setup and the
+  host agent's update pull by digest only, under an empty Docker
+  configuration of their own (nobody's sign-in), and take an image only
+  when Docker lists the named digest among its own — **a registry is
+  trusted for availability, never integrity**. Where the release names no
+  image for the install, or no registry serves it, the node builds from
+  the tree as before and says why; a machine that cannot build (under
+  2.5 GB of memory) is refused only where it can also not pull — after the
+  survey, before anything dear, never as the day's try. The list of inputs
+  is DATA in the file: the agent that reads a release is the installed
+  one, older than it. An input added to the Dockerfile goes into the list
+  in the same commit (a test holds them together). Each piece of the image
+  is laid in with `COPY --link` from a stage of its own, so the publishing
+  builder keeps an unchanged piece's digest whatever moved under it and a
+  box downloads only what changed; what must be a `RUN` on the image
+  itself comes first, rarest first. The images are built and pushed by the
+  owner alone (`scripts/release.py images build`, his builder, his
+  registry sign-in): no agent signs in to a registry, makes or reads a
+  token, or pushes an image; `release.py tag` refuses a release whose list
+  is not its tree's or whose digests do not answer an anonymous request.
+  The CUDA release image (`backend/Dockerfile`) is built where it runs and
+  is none of this.
 - Build identity: `./.git` → `/checkout/.git:ro` in every compose file
   (since 2026-09-21; at `/app/.git` until 2026-11-15, `SAUTIUM_CHECKOUT`
   names it). `config.build_identity()` is the one reader — `/config`,
@@ -1125,6 +1162,7 @@ toast takes no pointer events and never blocks the user (see
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | New music appears by itself (since 2026-11-17): the folder watcher over the OS's calls (inotify, ReadDirectoryChangesW, FSEvents) where the mount delivers events, feeding the one scan queue (`main.request_scan`); a file read again when its stat moves (`file_stat`: the change time no tag editor sets back, the birth time that is a file's arrival), in place; the folder rule of album identity |
 | `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` | The zero-shot values as readers see them: the release's label embeddings (made once by `scripts/make_zero_shot_labels.py`, loaded only under the pinned digest), the read-time thresholds (`MOOD_MIN`, `DANCEABLE_MIN`) and the SQL fragments the gates share. The derivation itself is SQL — `zero_shot_derive` and the two triggers on `embedding_segments` in `001_initial.sql`; `db_migrate`'s `zero_shot_labels_v1` loads the labels and scores what a node already held |
 | `backend/streaming/demo.py` | The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer |
+| `desktop/release_images.py` + `desktop/release_images.json` | The node image a release names (since 2026-11-30): the file's parser, the runtime key over the image's inputs, the plan (pull by digest, or build with the reason), the pull under nobody's sign-in and the check that an image carries the named digest — one module the console setup, the host agent and `scripts/release.py` share, standard library only; the file is written whole by `release.py images build` |
 | `desktop/release_verify.py` + `desktop/updater.py` + `scripts/release.py` | Updates are signed releases: SSHSIG over git tag objects verified in Python (`ssh-ed25519`, `sk-ssh-ed25519@openssh.com` with a touch AND the PIN), the release chain (`walk_chain`, one implementation for launchers and `release.py`: each release against the list of the one before it, a fork takes nothing above it), the offer the installed list also verifies (a rewrite refused), the bootstraps' first checkout from the payload's release (`install-release`), and the maintainer's tag/verify/selftest/sign-file steps (`tag --new-root` when every key is lost) |
 | `backend/streaming/deezer_catalog.py` + `deezer_preview.py` | Deezer public API in core: the catalog resolve (barcode → album tracklist → track gate, one pacer + memo per process) shared as `DeezerCatalogProvider` by the BYO lossless module and the core 30 s excerpt provider (`deezer_preview`, `manifest.excerpt`, always last in `providers_preferred()`) |
 

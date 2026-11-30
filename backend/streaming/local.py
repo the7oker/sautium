@@ -21,7 +21,9 @@ from .base import (FetchCancelled, FetchedAudio, ProviderError, ProviderManifest
 logger = logging.getLogger(__name__)
 
 # Owned formats HQPlayer can't decode → transcode on play. APE / WV / DSF / MP3
-# play natively, so they stay file://.
+# play natively, so on this machine they stay file:// (an HQPlayer elsewhere
+# is handed the ones that are no FLAC and no DSD as a FLAC cut:
+# playback.hqp_backend.as_handed).
 TRANSCODE_FORMATS = {"M4A"}
 
 

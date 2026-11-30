@@ -53,7 +53,7 @@ from playback.queue import CanonicalQueue, QueueItem  # noqa: E402
 from routers import hqplayer as _hqp_router  # noqa: E402,F401
 from routers import player as _player_router  # noqa: E402,F401
 from streaming import service as streaming_service  # noqa: E402
-from streaming.proxy import MediaProxy  # noqa: E402
+from streaming.proxy import MediaProxy, stream_url  # noqa: E402
 
 _CMD_RE = re.compile(r'<(\w+)((?:\s+[\w:]+="[^"]*")*)\s*/>')
 # What only asks: answered after a build, it changes nothing
@@ -139,6 +139,14 @@ class FakeHqp:
         # A Seek moves the position to its second, as HQPlayer does; unset,
         # the fake takes none (the tests that need one set it by hand)
         self.takes_seek = False
+        # The entry it keeps a paused place of. Started again on that entry,
+        # it skips the stream to the place — and a stream told no length (a
+        # URL under the media proxy's stream contract) is not seekable: it
+        # resets, stopped, the place kept; an explicit Stop clears the place
+        # (Desktop 6.2.1 on Linux, 2026-11-30: "Skip(): not seekable!",
+        # FLAC__STREAM_DECODER_SEEK_ERROR, "Stop request (reset)")
+        self.place = None
+        self._gone_to = False               # an entry selected since the pause
         # Status polls after a start from stopped during which it builds on
         # CUDA first, answering: stopped on no entry, its track_serial not one
         # more yet — then playing the entry, the serial one more (Desktop
@@ -436,6 +444,21 @@ class FakeHqp:
         return (f'<State mode="1" filter="{sl["running"]}" filter1x="{sl["x1"]}" filterNx="{sl["nx"]}" '
                 f'shaper="0" rate="0" volume="-3"/>')
 
+    def _skips_to_its_place(self, index=None) -> bool:
+        """Is the entry it is about to start (`index`; the one it stands on)
+        the one it keeps a paused place of, selected anew since, and a stream
+        told no length? Then it resets: stopped on that entry, the place
+        kept. Under the lock."""
+        n = self.track if index is None else index
+        if not (self._gone_to and self.place == n and 1 <= n <= len(self.playlist)
+                and "/stream/" in self.playlist[n - 1]):
+            return False
+        if index is not None and self.state == int(PlaybackState.PAUSED):
+            self.track = n                      # selected, still paused: its Play resets it
+            return True
+        self.state, self.track, self.position, self._cuda = int(PlaybackState.STOPPED), n, 0.0, None
+        return True
+
     def _end_of_track(self) -> None:
         """The entry it plays ran out: its own Next — track_serial one more,
         stopped on no entry (track 0) for `advance_polls` status reads, then
@@ -639,7 +662,11 @@ class FakeHqp:
                         self.state = int(PlaybackState.STOPPED)
                         self.track = min(self.track, len(self.playlist))
                 return '<PlaylistRemove result="OK"/>'
+            if cmd == "Play" and self._skips_to_its_place():
+                return '<Play result="OK"/>'
             if cmd == "Play":
+                if self.state == int(PlaybackState.PAUSED):
+                    self.place = None           # it plays on from the place
                 if self.playlist and self.state == int(PlaybackState.STOPPED) and self.cuda_polls:
                     if self._cuda is None:
                         self._cuda, self.track = [self.track or 1, self.cuda_polls], 0
@@ -656,6 +683,7 @@ class FakeHqp:
                 return '<Play result="OK"/>'
             if cmd == "Stop":
                 self.state, self._cuda = int(PlaybackState.STOPPED), None
+                self.place = None
                 return '<Stop result="OK"/>'
             if cmd == "Seek" and self.takes_seek:
                 self.position = float(attrs["position"])
@@ -663,7 +691,12 @@ class FakeHqp:
             if cmd == "Pause":
                 if self.state == int(PlaybackState.PLAYING):
                     self.state = int(PlaybackState.PAUSED)
+                    self.place, self._gone_to = self.track, False
                 return '<Pause result="OK"/>'
+            if cmd == "SelectTrack":
+                self._gone_to = True
+                if int(attrs["index"]) == self.place and self._skips_to_its_place(int(attrs["index"])):
+                    return '<SelectTrack result="OK"/>'
             if cmd == "SelectTrack" and self.state == int(PlaybackState.STOPPED) and self.cuda_polls:
                 if self.playlist:
                     self._cuda, self.track, self.position = [int(attrs["index"]), self.cuda_polls], 0, 0.0
@@ -979,8 +1012,10 @@ def test_attach_mirrors_the_queue_in_path_mode(fake, monkeypatch):
     try:
         proxy = streaming_service.get_proxy()
         tok = proxy.file_token("/music/A/img.flac", 12.5, 200.0)
+        # a CUE slice rides the media proxy wherever HQPlayer runs — under the
+        # stream contract, as every URL of the proxy it is handed
         assert fake.playlist == ["file:///E:/Music/A/01.flac",
-                                 f"http://127.0.0.1:0/file/{tok}"]
+                                 stream_url(f"http://127.0.0.1:0/file/{tok}")]
         assert [c for c, _ in fake.commands if c == "Stop"]   # replace stops first
     finally:
         b.shutdown()
@@ -993,7 +1028,7 @@ def test_attach_streams_in_stream_mode(fake, monkeypatch):
     b = _attach(mgr)
     try:
         tok = streaming_service.get_proxy().file_token("/music/A/01.flac")
-        assert fake.playlist == [f"http://127.0.0.1:0/file/{tok}"]
+        assert fake.playlist == [stream_url(f"http://127.0.0.1:0/file/{tok}")]
     finally:
         b.shutdown()
 
@@ -1002,7 +1037,7 @@ def test_busy_attach_registers_tokens_without_touching_the_playlist(fake, monkey
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)   # HQPlayer elsewhere: streams
     proxy = streaming_service.get_proxy()
     tok = proxy.file_token("/music/A/01.flac")
-    fake.playlist = [f"http://127.0.0.1:0/file/{tok}"]
+    fake.playlist = [stream_url(f"http://127.0.0.1:0/file/{tok}")]
     fake.state = int(PlaybackState.PLAYING)
     fake.track = 1
     mgr = PlaybackManager()
@@ -7474,10 +7509,14 @@ def test_a_waiting_start_whose_track_leaves_the_queue_leaves_play_its_own(fake, 
 
 def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatch):
     """A Seek while a tap waits for its stream: the start goes at that
-    second — what HQPlayer plays meanwhile is not sought."""
+    second — what HQPlayer plays meanwhile is not sought. The slot is a
+    stream: the second is the media proxy's word for the entry's opening,
+    never a Seek, and the node reads the take from the track's top."""
     mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=3)
+    proxy = streaming_service.get_proxy()
+    # the stub's bytes are no audio: nothing to make of them for the second
+    monkeypatch.setattr(proxy, "prepare_begin", lambda token, second: float(second))
     try:
-        fake.takes_seek = True
         prov.go.clear()
         assert b.select(3, "stream-3")
         assert _wait(lambda: mgr._latest_status.get("state") == "loading")
@@ -7487,7 +7526,10 @@ def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatc
         assert fake.track == 1 and fake.position < 120 and _starts(fake, n) == []
         assert _wait(lambda: mgr._latest_status.get("position") == 120.0), mgr._latest_status
         prov.go.set()
-        assert _wait(lambda: fake.track == 3 and fake.position >= 120), (fake.track, fake.position)
+        assert _wait(lambda: fake.track == 3 and proxy._begin.get(toks[3]) == 120.0), (fake.track, proxy._begin)
+        assert not [c for c, _ in fake.commands[n:] if c == "Seek"]
+        assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                        and mgr._latest_status.get("position", 0) >= 120), mgr._latest_status
     finally:
         prov.go.set()
         b.shutdown()

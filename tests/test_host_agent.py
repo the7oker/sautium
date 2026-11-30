@@ -424,7 +424,8 @@ def _install_copy(root: Path, body_text: str = None) -> None:
     (root / "scripts").mkdir(exist_ok=True)
     (root / "scripts" / "host_agent.py").write_text(body_text or BODY.read_text())
     (root / "desktop").mkdir(exist_ok=True)
-    shutil.copy(REPO / "desktop" / "machine_tier.py", root / "desktop" / "machine_tier.py")
+    for name in ("machine_tier.py", "release_images.py"):
+        shutil.copy(REPO / "desktop" / name, root / "desktop" / name)
 
 
 def _start(root: Path, starter: Path = None, env: dict = None) -> subprocess.CompletedProcess:
@@ -870,15 +871,42 @@ def test_the_body_answers_its_selftest(checkout):
                           env={**env, "SAUTIUM_HOST_STARTER_API": "1"}).returncode != 0
 
 
+IMAGE_INPUTS = ["Dockerfile.mac", "agents/claude-code", "node_user.py", "requirements-ml.txt", "requirements.txt"]
+IMAGE_DIGEST = "sha256:" + "cd" * 32
+REGISTRY, MIRROR = "ghcr.io/someone/sautium-node", "registry.example/mirror/sautium-node"
+NAMED, NAMED_AT_MIRROR = f"{REGISTRY}@{IMAGE_DIGEST}", f"{MIRROR}@{IMAGE_DIGEST}"
+
+
+def _image_list(**changed) -> bytes:
+    """A release's image list for the tree _Update answers for, naming the
+    image of the install _Update is (.env holds no choice: m1-a1-s1)."""
+    images = ha.release_images()
+    ids = {f"backend/{path}": f"{n:040x}" for n, path in enumerate(IMAGE_INPUTS, 1)}
+    listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": IMAGE_INPUTS,
+              "runtime": images.runtime_key("backend", IMAGE_INPUTS, ids.get), "registries": [REGISTRY, MIRROR],
+              "images": {"m1-a1-s1": {"digest": IMAGE_DIGEST, "bytes": {"amd64": 1_400_000_000,
+                                                                         "arm64": 1_450_000_000}}}}
+    listed.update(changed)
+    return json.dumps(listed).encode()
+
+
 class _Update:
     """verb_update with git, docker and the survey replaced by a record of
     what they were asked: the order of the steps, and what a failure at each
     one leaves."""
 
     def __init__(self, checkout, monkeypatch, *, fail_at=None, healthy=(True,), body_ok=True, logs=None,
-                 ram_gib=16, database="up", free=(1 << 40,), left=0):
+                 ram_gib=16, database="up", free=(1 << 40,), left=0, images=None, here=(), served=(),
+                 wrong=None, docker_free=1 << 40):
         self.calls, self.fail_at, self.healthy, self.root = [], fail_at, list(healthy), checkout
         self.logs = logs
+        # The offered release's image list (None: it has none), the tree it
+        # is read against, and the registry's side: the references this
+        # machine holds, the ones a pull is served, and what Docker says of
+        # one where that is not what the list names
+        self.images, self.here, self.served, self.wrong = images, set(here), set(served), wrong or {}
+        self.ids = {f"backend/{path}": f"{n:040x}" for n, path in enumerate(IMAGE_INPUTS, 1)}
+        monkeypatch.setattr(ha, "docker_free", lambda root=None: docker_free)
         # The database's container as the update finds it — "up", "stopped"
         # (it starts when asked) or "down" (it does not) —, what its volume
         # has free at each asking (the last one from then on), and the size
@@ -909,8 +937,50 @@ class _Update:
         if name == self.fail_at:
             raise ha.Refusal("failed", f"{name} failed")
 
+    def image(self, args):
+        """Docker and git as the image's road asks them."""
+        words = [word for word in args[1:] if not word.startswith("--")]
+        if args[:2] == ["git", "show"] and args[2].endswith(":desktop/release_images.json"):
+            return subprocess.CompletedProcess(args, 0 if self.images is not None else 128, self.images or b"", b"")
+        if args[:2] == ["git", "rev-parse"] and ":" in args[-1] and args[-1].split(":")[0] == "c" * 40:
+            found = self.ids.get(args[-1].split(":", 1)[1])
+            return subprocess.CompletedProcess(args, 0 if found else 1, (found or "").encode(), b"")
+        if args[0] != "docker":
+            return None
+        if words[:2] == ["context", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, b"unix:///var/run/docker.sock\n", b"")
+        if "pull" in words:
+            # nobody's sign-in, the person's own daemon
+            assert args[1:5] == ["--config", str(self.root / "host" / "docker"), "--host",
+                                 "unix:///var/run/docker.sock"]
+            reference = words[-1]
+            self.step("pull " + reference.split("@")[0])
+            if reference in self.served:
+                self.here.add(reference)
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            return subprocess.CompletedProcess(args, 1, b"", b"Error response from daemon: no such host\n")
+        if words[:2] == ["image", "inspect"] and "@" in words[-1]:
+            reference = words[-1]
+            if reference not in self.here:
+                return subprocess.CompletedProcess(args, 1, b"", b"No such image")
+            said = self.wrong.get(reference) or json.dumps([{
+                "RepoDigests": [reference], "Config": {"Labels": {
+                    "org.sautium.runtime": json.loads(self.images)["runtime"], "org.sautium.variant": "m1-a1-s1"}}}])
+            return subprocess.CompletedProcess(args, 0, said.encode(), b"")
+        if words[:2] == ["image", "rm"] and "@" in words[2]:
+            self.calls.append("rm " + words[2])
+            self.here.discard(words[2])
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        if words[0] == "tag":
+            self.calls.append(f"tag {words[1].split('@')[0]} {words[2]}")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        return None
+
     def run(self, args, **kw):
         joined = " ".join(args)
+        answered = self.image(list(args))
+        if answered is not None:
+            return answered
         if self.logs is not None:
             if "logs --no-color" in joined:
                 assert kw.get("stderr") == subprocess.STDOUT     # one stream, in the order it was printed
@@ -1004,20 +1074,365 @@ def test_a_release_that_did_not_start_is_not_tried_again_for_a_day(checkout, mon
     assert ha.verb_update(state, 1000.0 + ha.UPDATE_NOOP_FLOOR, checkout)[0] == "updated"
 
 
-def test_a_board_too_small_to_build_the_image_takes_no_update_and_says_why(checkout, monkeypatch):
-    """Compiling the image's Python takes 1.6 GB at once: on a 2 GB board an
-    update would spend an hour beside the running node and fail, every day.
-    It is refused before the survey, so a forged loop costs no fetch."""
-    up = _Update(checkout, monkeypatch, ram_gib=1.8)
-    surveyed = []
-    monkeypatch.setattr(ha, "survey", lambda root=None: surveyed.append(root) or pytest.fail("surveyed"))
+def test_an_update_pulls_the_image_its_release_names_and_builds_nothing(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
     state = {}
     outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
-    assert (outcome, release) == ("refused", None)
+    assert (outcome, release) == ("updated", "v0.3.0")
+    # the database's room and the survey first; the image's room and the copy's together; the pull by
+    # digest; the copy's room once more with the image here; and only then the name every later step uses
+    assert up.calls == ["room", "status", "room", f"pull {REGISTRY}", "room", "clear",
+                        f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc", "stop", "copy", "move"]
+    assert state["installed"]["reference"] == NAMED and "update_failed" not in state
+    assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
+
+
+def test_a_release_on_an_image_this_machine_has_downloads_nothing(checkout, monkeypatch, capfd):
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], docker_free=0)   # no room is needed
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert not [call for call in up.calls if call.startswith(("pull", "build"))]
+    assert f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc" in up.calls
+    assert "nothing to download" in capfd.readouterr().err
+
+
+def test_the_next_registry_serves_the_image_when_the_first_does_not(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED_AT_MIRROR])
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert [call for call in up.calls if call.startswith(("pull", "tag", "build"))] == [
+        f"pull {REGISTRY}", f"pull {MIRROR}", f"tag {MIRROR} sautium-backend:v0.3.0-cccccccccccc"]
+    assert state["installed"]["reference"] == NAMED_AT_MIRROR
+
+
+@pytest.mark.parametrize("wrong, why", [
+    (json.dumps([{"RepoDigests": [f"{REGISTRY}@sha256:{'ef' * 32}"], "Config": {"Labels": {}}}]),
+     "does not carry the digest the release names"),
+    (json.dumps([{"RepoDigests": [NAMED], "Config": {"Labels": {"org.sautium.runtime": "0" * 64,
+                                                                "org.sautium.variant": "m1-a1-s1"}}}]),
+     "another runtime or variant"),
+])
+def test_an_image_that_is_not_the_one_the_release_names_is_never_run(checkout, monkeypatch, capfd, wrong, why):
+    """A registry is asked for bytes and never believed about them: an image
+    that arrives without the named digest is removed, and the update builds."""
+    up = _Update(checkout, monkeypatch, images=_image_list(registries=[REGISTRY]), served=[NAMED],
+                 wrong={NAMED: wrong})
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert f"rm {NAMED}" in up.calls and "build" in up.calls
+    assert not [call for call in up.calls if call.startswith("tag")]
+    said = capfd.readouterr().err
+    assert why in said and "building sautium-backend:v0.3.0-cccccccccccc" in said
+
+
+@pytest.mark.parametrize("images, why, pulls", [
+    (None, "names no images", 0),
+    (_image_list(runtime="0" * 64), "built for other inputs", 0),
+    (_image_list(images={}), "no image for this install (m1-a1-s1)", 0),
+    (_image_list(format=2), "format this version does not read", 0),
+    (_image_list(), "no such host", 2),
+], ids=["no list", "another key", "no variant", "another format", "no registry answers"])
+def test_whatever_stops_the_pull_ends_in_the_build_on_a_machine_that_can_build(checkout, monkeypatch, capfd, images,
+                                                                              why, pulls):
+    up = _Update(checkout, monkeypatch, images=images, fail_at="build")
+    state = {}
+    with pytest.raises(ha.Refusal, match="did not build"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert len([call for call in up.calls if call.startswith("pull")]) == pulls
+    # the day's try is the build's, written as it starts — never a pull's
+    assert state["update_failed"] == {"commit": "c" * 40, "at": 1000.0}
+    assert why in capfd.readouterr().err
+
+
+def test_a_board_that_cannot_build_takes_the_release_it_can_download(checkout, monkeypatch):
+    """Compiling the image's Python takes about 1 GB at once, so a 2 GB board
+    cannot build — and is refused only where it can also not pull."""
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=_image_list(), served=[NAMED])
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert "build" not in up.calls
+
+
+def test_a_board_that_cannot_build_is_refused_when_no_registry_answers_and_that_is_not_the_days_try(
+        checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=_image_list())
+    state = {}
+    outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
+    assert (outcome, release) == ("refused", "v0.3.0")
+    assert "could not be downloaded" in detail and "no such host" in detail and "nothing moved" in detail
     assert "1.8 GB of memory" in detail and "needs 2.5 GB" in detail
-    assert up.calls == [] and surveyed == [] and state == {}
-    up = _Update(checkout, monkeypatch, ram_gib=2.8)          # a 3 GB machine's MemTotal builds
+    # never a build that ends in the out-of-memory killer, nothing stopped, nothing dropped
+    assert not [call for call in up.calls if call in ("build", "stop", "clear", "copy")]
+    assert "update_failed" not in state and "moving" not in state
+    up.calls.clear()
+    # asked again within minutes: a floor, with no fetch and no pull
+    assert ha.verb_update(state, 1001.0, checkout)[0] == "floor" and up.calls == []
+    # and after it the registry answers
+    up.served.add(NAMED)
+    assert ha.verb_update(state, 1000.0 + ha.HELD_FLOOR, checkout)[0] == "updated"
+    assert "update_unpulled_at" not in state
+
+
+@pytest.mark.parametrize("images", [None, _image_list(images={}), _image_list(runtime="0" * 64)],
+                         ids=["no list", "no variant", "another key"])
+def test_a_board_that_cannot_build_waits_for_a_release_that_names_its_image(checkout, monkeypatch, images):
+    up = _Update(checkout, monkeypatch, ram_gib=1.8, images=images)
+    state = {}
+    outcome, detail, release, _ = ha.verb_update(state, 1000.0, checkout)
+    assert (outcome, release) == ("refused", "v0.3.0")
+    assert "has no ready image for this install" in detail and "takes the next release that has one" in detail
+    assert "1.8 GB of memory" in detail
+    assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
+    # nothing is remembered: the next release is asked for as soon as it is there
+    assert state == {"check_at": 1000.0}
+    up = _Update(checkout, monkeypatch, ram_gib=2.8, images=images)          # a 3 GB machine's MemTotal builds
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated" and "build" in up.calls
+
+
+def test_a_disk_with_no_room_for_the_image_is_said_before_anything_is_pulled(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=2 << 30)
+    state = {}
+    outcome, detail, _, _ = ha.verb_update(state, 1000.0, checkout)
+    # the image and the database's copy sized together: one disk holds both
+    assert outcome == "refused" and re.search(r"the release's image and the database's copy need \d+\.\d GB free "
+                                              r"where Docker keeps its images, and 2\.1 GB is", detail), detail
+    assert "Nothing moved" in detail
+    # no pull, and no build either (it would need more); not the day's try
+    assert not [call for call in up.calls if call.startswith(("pull", "build", "stop"))]
+    assert "update_failed" not in state and "update_unpulled_at" not in state
+    # room for the image alone, not for the image and the copy: still refused before the pull — the sum
+    # is asked, the database's size in it (10 GiB here: 12.9 GB of the copy beside ~7 GB of the image)
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=int(12e9))
+    outcome, detail, _, _ = ha.verb_update({}, 1000.0, checkout)
+    assert outcome == "refused" and "the database's copy need" in detail
+    assert not [call for call in up.calls if call.startswith("pull")]
+    # what an earlier update left beside the database counts as room: it is dropped before the copy
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], docker_free=int(12e9), left=8 << 30)
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+
+
+def test_an_image_whose_download_took_the_copys_room_is_removed_again(checkout, monkeypatch):
+    """One disk holds Docker's images and the database: each fits alone,
+    not both. Left there, the image would refuse every later request at the
+    first question — before the agent could say what took the room."""
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(20 << 30, 20 << 30, 2 << 30))
+    state = {}
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update(state, 1000.0, checkout)
+    assert (refused.value.outcome, refused.value.release) == ("refused", "v0.3.0")
+    assert "no room for its copy" in refused.value.detail and "the image was removed again" in refused.value.detail
+    assert up.calls == ["room", "status", "room", f"pull {REGISTRY}", "room", f"rm {NAMED}"]
+    # no name was given to it, nothing is remembered, nothing stopped; not the day's try — and not a
+    # download at every asking either
+    assert state == {"check_at": 1000.0, "pulled": [], "update_unpulled_at": 1000.0} and NAMED not in up.here
+    up.calls.clear()
+    assert ha.verb_update(state, 1001.0, checkout)[0] == "floor" and up.calls == []
+    # the room made: the same request goes through
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    assert ha.verb_update(state, 1000.0 + ha.HELD_FLOOR, checkout)[0] == "updated"
+    # the image a kept release runs on is never the one removed
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], free=(20 << 30, 2 << 30))
+    running = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": NAMED}}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(running, 1000.0, checkout)
+    assert f"rm {NAMED}" not in up.calls and NAMED in up.here
+
+
+def test_an_image_built_here_that_took_the_copys_room_loses_its_name(checkout, monkeypatch):
+    tag = "sautium-backend:v0.3.0-cccccccccccc"
+
+    def docker_with(up, rm_code):
+        """The harness, with the built image there until its `rm` succeeds."""
+        removed, answer = [], up.run
+
+        def run(args, **kw):
+            if args[:3] == ["docker", "image", "rm"]:
+                removed.append((args[3], rm_code))
+                return subprocess.CompletedProcess(args, rm_code, b"", b"")
+            if args[:3] == ["docker", "image", "inspect"] and args[-1] == tag:
+                gone = (tag, 0) in removed
+                return subprocess.CompletedProcess(args, 1 if gone else 0, b"" if gone else b"sha256:abc\n",
+                                                   b"Error response from daemon: No such image: x\n" if gone else b"")
+            return answer(args, **kw)
+        monkeypatch.setattr(ha, "_run", run)
+        return removed
+
+    up = _Update(checkout, monkeypatch, free=(20 << 30, 2 << 30))
+    removed = docker_with(up, 0)
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update({}, 1000.0, checkout)
+    assert "the image built for v0.3.0 was removed again" in refused.value.detail
+    assert removed == [(tag, 0)] and "stop" not in up.calls
+    # a removal that did not happen is not said to have
+    up = _Update(checkout, monkeypatch, free=(20 << 30, 2 << 30))
+    docker_with(up, 1)
+    with pytest.raises(ha.Refusal) as refused:
+        ha.verb_update({}, 1000.0, checkout)
+    assert "the image built for v0.3.0 stays under its name" in refused.value.detail
+
+
+@pytest.mark.parametrize("answer, remembered", [
+    ((1, b"Error response from daemon: No such image: x\n"), False),
+    ((1, b"failed to connect to the docker API at unix:///var/run/docker.sock\n"), True),
+    ((1, b"permission denied while trying to connect to the docker API\n"), True),
+    ("no answer in time", True),
+], ids=["no such image", "the daemon is restarting", "denied", "no answer in time"])
+def test_an_image_is_forgotten_only_on_dockers_own_word_that_it_is_gone(checkout, monkeypatch, answer, remembered):
+    """Docker's exit code is the same 1 for "no such image" and for a daemon
+    it cannot reach: an image taken for gone while it is still on the disk
+    would never be named again — by a later update or by a removal."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    harness = up.run
+
+    def run(args, **kw):
+        if args[:3] == ["docker", "image", "rm"]:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        if args[:3] == ["docker", "image", "inspect"] and args[-1] == left:
+            if answer == "no answer in time":
+                raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+            return subprocess.CompletedProcess(args, answer[0], b"", answer[1])
+        return harness(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert (left in state["pulled"]) is remembered
+
+
+@pytest.mark.parametrize("answer, removes", [
+    ((1, b"failed to connect to the docker API at unix:///var/run/docker.sock\n"), False),
+    ("no answer in time", False),
+    ((1, b"Error response from daemon: No such image: sautium-backend:v0.2.0-old\n"), True),
+], ids=["the daemon is restarting", "no answer in time", "the node's image is not there"])
+def test_nothing_is_removed_while_docker_does_not_say_what_the_running_image_names(checkout, monkeypatch, answer,
+                                                                                   removes):
+    """What the node runs on is read from Docker before anything is removed.
+    A list read short — Docker not answering — would let the running
+    image's digest be taken for an unused one."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    harness = up.run
+
+    def run(args, **kw):
+        if args[:3] == ["docker", "image", "inspect"] and args[-1] == "sautium-backend:v0.2.0-old":
+            if answer == "no answer in time":
+                raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+            return subprocess.CompletedProcess(args, answer[0], b"", answer[1])
+        return harness(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert (f"rm {left}" in up.calls) is removes and (left not in state["pulled"]) is removes
+
+
+def test_an_image_an_unfinished_update_left_is_removed_when_it_takes_the_copys_room(checkout, monkeypatch):
+    """An update killed between its pull and its move leaves the image with
+    nothing to undo. On a disk the database shares it would refuse every
+    later request at the first question."""
+    left = f"{REGISTRY}@sha256:{'07' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], here=[left],
+                 free=(2 << 30, 20 << 30))
+    state = {"pulled": [left]}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert up.calls[:3] == ["room", f"rm {left}", "room"] and left not in up.here
+    # with nothing of its own to remove, the refusal stands
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], free=(2 << 30,))
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update({}, 1000.0, checkout)
+    assert up.calls == ["room"]
+    # the image the node runs on is never one to remove, whoever named it: the setup pulls and names
+    # an image and leaves no record of it with the agent
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    answer = up.run
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, json.dumps([left]).encode(), b"") if args[-1] == "sautium-backend:v0.2.0-old" else answer(args, **kw))
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert f"rm {left}" not in up.calls and state["pulled"] == [left]
+    # an image that could not be removed stays remembered
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[left], free=(2 << 30,))
+    answer = up.run
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"in use")
+                        if args[:3] == ["docker", "image", "rm"] else answer(args, **kw))
+    state = {"pulled": [left]}
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update(state, 1000.0, checkout)
+    assert state["pulled"] == [left]
+
+
+def test_a_removal_that_fails_after_a_kept_update_is_not_the_updates_failure(checkout, monkeypatch):
+    before_last = f"{REGISTRY}@sha256:{'01' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    answer = up.run
+
+    def slow(args, **kw):
+        if args[:3] == ["docker", "image", "rm"]:
+            raise subprocess.TimeoutExpired(args, kw.get("timeout"))
+        return answer(args, **kw)
+    monkeypatch.setattr(ha, "_run", slow)
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": None,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": before_last}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert state["installed"]["name"] == "v0.3.0"
+
+
+def test_a_built_image_says_what_it_carries_and_is_built_by_buildkit(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch)
+    seen = []
+    answer = up.run
+
+    def run(args, **kw):
+        if args[:2] == ["docker", "build"]:
+            seen.append((args, kw.get("env") or {}))
+        return answer(args, **kw)
+    monkeypatch.setattr(ha, "_run", run)
+    (checkout / ".env").write_text("SAUTIUM_IMAGE_MODELS=0\nSAUTIUM_IMAGE_ASSISTANT_CLI=0\nSAUTIUM_IMAGE_STREAMING=0\n")
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    (args, env), = seen
+    assert args[args.index("--label") + 1] == "org.sautium.variant=m0-a0-s0"
+    assert env["DOCKER_BUILDKIT"] == "1"              # COPY --link is BuildKit's: the old builder is never fallen to
+
+
+def test_the_selftest_loads_what_the_next_update_reads_a_releases_images_with(checkout, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    assert ha.selftest(checkout) == 0
+    monkeypatch.setattr(ha, "release_images", lambda: (_ for _ in ()).throw(SyntaxError("a newer python's")))
+    with pytest.raises(SyntaxError):
+        ha.selftest(checkout)
+
+
+def test_the_image_before_last_goes_by_its_digest_too_unless_a_kept_release_runs_on_it(checkout, monkeypatch):
+    """An image pulled by digest is not gone when its tag is."""
+    before_last, last = f"{REGISTRY}@sha256:{'01' * 32}", f"{REGISTRY}@sha256:{'02' * 32}"
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": last,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": before_last}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert f"rm {before_last}" in up.calls and f"rm {last}" not in up.calls
+    assert (state["installed"]["reference"], state["installed"]["previous_reference"]) == (NAMED, last)
+    # three releases on one image: its digest is never removed from under the running node
+    up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED])
+    state = {"installed": {"name": "v0.2.0", "image": "sautium-backend:v0.2.0-old", "reference": NAMED,
+                           "previous": "sautium-backend:v0.1.9-older", "previous_reference": NAMED}}
+    assert ha.verb_update(state, 1000.0, checkout)[0] == "updated"
+    assert not [call for call in up.calls if call.startswith("rm sha") or call == f"rm {NAMED}"]
+
+
+def test_the_way_back_from_a_pulled_release_pulls_nothing(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED], fail_at="move")
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout)[0] in ("undone", "failed")
+    assert len([call for call in up.calls if call.startswith("pull")]) == 1
+    assert up.calls.index(f"pull {REGISTRY}") < up.calls.index("stop") < up.calls.index("back")
+    assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.2.0-old"
+    assert state["update_failed"]["commit"] == "c" * 40          # a release that did not start: the day's
+    # its image stays for the next try, remembered: a later release that starts removes it
+    assert state["pulled"] == [NAMED] and NAMED in up.here
+    later, digest = f"{REGISTRY}@sha256:{'aa' * 32}", "sha256:" + "aa" * 32
+    up = _Update(checkout, monkeypatch, served=[later], images=_image_list(images={"m1-a1-s1": {
+        "digest": digest, "bytes": {"amd64": 5, "arm64": 5}}}))
+    assert ha.verb_update(state, 1000.0 + ha.UPDATE_NOOP_FLOOR, checkout)[0] == "updated"
+    assert f"rm {NAMED}" in up.calls and f"rm {later}" not in up.calls and "pulled" not in state
 
 
 def test_an_update_a_run_did_not_finish_is_undone_at_the_next_start(checkout, node, monkeypatch):
@@ -1109,8 +1524,10 @@ def test_an_update_builds_what_env_says_the_image_carries(checkout, monkeypatch)
     with open(checkout / ".env", "a") as f:
         f.write("SAUTIUM_IMAGE_MODELS=0\nSAUTIUM_IMAGE_STREAMING=0\n")
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    # and the image says what it carries (a choice .env does not hold is the Dockerfile's own: 1)
     assert built == [["docker", "build", "-f", "Dockerfile.mac", "--build-arg", "MODELS=0",
-                      "--build-arg", "STREAMING=0", "-t", "sautium-backend:v0.3.0-cccccccccccc", "-"]]
+                      "--build-arg", "STREAMING=0", "--label", "org.sautium.variant=m0-a1-s0",
+                      "-t", "sautium-backend:v0.3.0-cccccccccccc", "-"]]
 
 
 def test_a_value_that_is_no_choice_stops_the_update_before_a_build(checkout, monkeypatch):

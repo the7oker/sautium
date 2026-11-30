@@ -1,6 +1,9 @@
 # Docker Compose for macOS on Apple Silicon (M1–M5)
 #   docker compose -f docker-compose.mac.yml up -d --build
 #
+# This file builds its image. A Linux box pulls the same runtime ready-made:
+# a release names it by digest in desktop/release_images.json (`m1-a1-s1`).
+#
 # docker-compose.yml with only what the Mac needs changed — keep them in step:
 #   - Dockerfile.mac, the arm64 CPU image (no CUDA): no CUDA variables, no GPU
 #     reservation — Apple's GPU (MPS) does not reach a container;
@@ -176,6 +179,10 @@ services:
       # Parity with docker-compose.wsl.yml — this block was missing here, so a
       # container recreated from this file silently lost streaming (2026-07-10).
       STREAMING_PREVIEW_ENABLED: ${STREAMING_PREVIEW_ENABLED:-true}
+      # false: a stream still plays, and the node neither analyses its audio
+      # nor fetches and embeds its lyrics — a small board that plays beside
+      # an audio player keeps its CPU for that.
+      STREAMING_PREVIEW_ANALYZE: ${STREAMING_PREVIEW_ANALYZE:-true}
       MEDIA_PROXY_PORT: ${MEDIA_PROXY_PORT:-8830}
       # Stated explicitly even though config.py defaults to 8831. It used to
       # be load-bearing: the launcher wrote its own config into backend/.env,

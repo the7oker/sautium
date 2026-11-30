@@ -178,6 +178,10 @@ class Refusal(Exception):
         self.outcome, self.detail, self.release = outcome, detail, release
 
 
+class NoRoom(Refusal):
+    """The database's copy does not fit beside it."""
+
+
 # -- the agent's own folder ----------------------------------------------------
 
 def host_dir(root: Path = None) -> Path:
@@ -304,6 +308,16 @@ def machine_tier():
     the agent runs isolated (-I), with nothing of the checkout importable."""
     path = Path(__file__).resolve().parent.parent / "desktop" / "machine_tier.py"
     spec = importlib.util.spec_from_file_location("sautium_machine_tier", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def release_images():
+    """desktop/release_images.py of the tree this body is in, loaded as
+    machine_tier is."""
+    path = Path(__file__).resolve().parent.parent / "desktop" / "release_images.py"
+    spec = importlib.util.spec_from_file_location("sautium_release_images", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -450,6 +464,72 @@ def head(root: Path = None) -> str:
 
 def image_of(root: Path = None) -> str:
     return read_env((root or ROOT) / ".env").get("SAUTIUM_BACKEND_IMAGE") or DEFAULT_IMAGE
+
+
+# -- the release's image ---------------------------------------------------------
+
+def docker(root: Path = None):
+    """Docker as desktop/release_images.py calls it: (exit code, stdout,
+    stderr), a call over its time ended and counted as failed."""
+    def call(args: List[str], timeout: int) -> Tuple[int, str, str]:
+        try:
+            result = _run(["docker", *args], cwd=root, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return 124, "", f"no answer in {timeout} s"
+        return (result.returncode, result.stdout.decode("utf-8", "replace"),
+                (result.stderr or b"").decode("utf-8", "replace"))
+    return call
+
+
+def anonymous_config(root: Path = None) -> str:
+    """An empty Docker configuration folder of the agent's own, for a pull
+    that uses nobody's sign-in (release_images.pull)."""
+    folder = host_dir(root) / "docker"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return str(folder)
+
+
+def image_plan(root: Path, commit: str, env: Dict[str, str]):
+    """How the image of `commit` reaches this machine, by that commit's own
+    list (desktop/release_images.json) — read from git, never from the
+    working tree, which is still the release before."""
+    images = release_images()
+    shown = _run(["git", "show", f"{commit}:{images.PATH}"], cwd=root, check=False)
+    raw = shown.stdout if shown.returncode == 0 else None
+
+    def object_id(path: str) -> Optional[str]:
+        found = _run(["git", "rev-parse", "--verify", "--quiet", f"{commit}:{path}"], cwd=root, check=False)
+        return found.stdout.decode("ascii", "replace").strip() if found.returncode == 0 else None
+
+    return images.plan(raw, object_id, images.variant(*(env.get(key, "") for _, key in IMAGE_ARGS)),
+                       images.architecture())
+
+
+def docker_free(root: Path = None) -> Optional[int]:
+    """The bytes free where Docker keeps its images; None when it cannot be
+    read."""
+    code, out, _ = docker(root)(["info", "--format", "{{.DockerRootDir}}"], 60)
+    where = out.strip() if code == 0 and out.strip().startswith("/") else "/var/lib/docker"
+    try:
+        found = os.statvfs(where if os.path.isdir(where) else os.path.dirname(where) or "/")
+    except OSError:
+        return None
+    return found.f_bavail * found.f_frsize
+
+
+def room_refusal(planned, root: Path = None, beside: int = 0) -> Optional[str]:
+    """Why Docker's disk cannot take the image `planned` names — and, beside
+    it, `beside` bytes more (the database's copy: its volume is a named one
+    of Docker's own, under Docker's data root); None where it can, or where
+    the disk cannot be read (the pull then answers for itself). Docker's
+    data root is where the images are taken to be: a machine that keeps
+    them on another disk than its volumes is asked too much or too little
+    here, and the pull and the copy's own check then answer."""
+    free, need = docker_free(root), release_images().room_needed(planned) + beside
+    if free is None or free >= need:
+        return None
+    what = "the release's image and the database's copy need" if beside else "the release's image needs"
+    return f"{what} {need / 1e9:.1f} GB free where Docker keeps its images, and {free / 1e9:.1f} GB is"
 
 
 def fetch_releases(root: Path = None) -> None:
@@ -617,21 +697,69 @@ def _clear_copies(root: Path, env: Dict[str, str]) -> None:
     _psql(root, env, *[f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)' for name in _copies(env)])
 
 
+def _copy_room(root: Path, env: Dict[str, str]) -> Tuple[int, int, int]:
+    """(the database's size, the size of what earlier updates left beside
+    it, the bytes its volume has free)."""
+    name = _database(env)
+    left = ", ".join(f"'{copy}'" for copy in _copies(env))
+    size, kept = _psql(root, env, f"SELECT pg_database_size('{name}'), (SELECT coalesce(sum(pg_database_size("
+                                  f"datname)), 0)::bigint FROM pg_database WHERE datname IN ({left}))").split("|")
+    free = int(_run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
+                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1])
+    return int(size), int(kept), free
+
+
 def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
     """The copy needs the database's size again on the volume, with room to
     spare: a full disk would stop PostgreSQL, the node's and the way back's.
     What earlier updates left beside the database counts as room: the update
     drops it before its copy. Asked before the build, where a refusal costs
     none, and again after it: the image lands on the same disk."""
-    name = _database(env)
-    left = ", ".join(f"'{copy}'" for copy in _copies(env))
-    size, kept = _psql(root, env, f"SELECT pg_database_size('{name}'), (SELECT coalesce(sum(pg_database_size("
-                                  f"datname)), 0)::bigint FROM pg_database WHERE datname IN ({left}))").split("|")
-    free = int(_run([*compose_cmd(root), "exec", "-T", "postgres", "df", "-B1", "--output=avail",
-                     "/var/lib/postgresql"], cwd=root).stdout.decode().split()[-1]) + int(kept)
-    if free < int(size) * 1.2 + (1 << 30):
-        raise Refusal("refused", f"the database ({int(size) >> 20} MB) has no room for its copy beside it "
-                                 f"({free >> 20} MB free): nothing moved")
+    size, kept, free = _copy_room(root, env)
+    if free + kept < size * 1.2 + (1 << 30):
+        raise NoRoom("refused", f"the database ({size >> 20} MB) has no room for its copy beside it "
+                                f"({(free + kept) >> 20} MB free): nothing moved")
+
+
+def _there(ask, name: str) -> Optional[bool]:
+    """Whether Docker holds the image `name`: True, False — only on its own
+    word "No such image" —, or None where it did not say (no answer in
+    time, a daemon that is restarting: its exit code is the same 1)."""
+    code, _, err = ask(["image", "inspect", "--format", "{{.Id}}", name], 60)
+    if code == 0:
+        return True
+    return False if "no such image" in err.lower() else None
+
+
+def _drop_unused(state: dict, root: Path, only: Optional[str] = None) -> List[str]:
+    """The images the state remembers pulling that no kept release runs on
+    (`only`: that one), removed; the ones that are gone. An update cut
+    between its pull and its move leaves such an image, and on a disk the
+    database shares it can take the room the next update's copy needs."""
+    installed = state.get("installed") or {}
+    ask, gone = docker(root), []
+    # What a kept release runs on — and what the node runs on now, whoever
+    # named it (the setup pulls and names an image and keeps no such record).
+    # Where Docker does not say what that image names, nothing is removed:
+    # a list read short would let its digest be taken for an unused one
+    code, running, _ = ask(["image", "inspect", "--format", "{{json .RepoDigests}}", image_of(root)], 60)
+    if code != 0 and _there(ask, image_of(root)) is not False:
+        return []
+    kept = {installed.get("reference"), installed.get("previous_reference"),
+            *(json.loads(running) if code == 0 and running.strip().startswith("[") else [])}
+    for reference in list(state.get("pulled") or []):
+        if reference in kept or (only is not None and reference != only):
+            continue
+        ask(["image", "rm", reference], 300)
+        # Gone only on Docker's own word: an image it did not answer about
+        # stays remembered, so a later update or a removal still names it
+        if _there(ask, reference) is False:
+            gone.append(reference)
+    if gone:
+        state["pulled"] = [reference for reference in state["pulled"] if reference not in gone]
+        save_state(state, root)
+        log("removed, to make room: " + ", ".join(gone))
+    return gone
 
 
 def _snapshot(root: Path, env: Dict[str, str]) -> str:
@@ -852,10 +980,14 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
 def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: float) -> str:
     """The release kept: the state saved first — a cut after this point
     leaves nothing to undo — then the copy and the image before dropped."""
-    former = (state.get("installed") or {}).get("previous")
+    installed = state.get("installed") or {}
+    former, former_reference = installed.get("previous"), installed.get("previous_reference")
     state["installed"] = {"name": moving["name"], "commit": moving["to"], "at": now, "image": moving["tag"],
-                          "previous": moving["image"], "runs_ok": 0}
-    for key in ("update_noop_at", "update_held_at", "failed_since_installed", "update_failed", "moving"):
+                          "previous": moving["image"], "runs_ok": 0, "reference": moving.get("reference"),
+                          "previous_reference": installed.get("reference")}
+    pulled = state.get("pulled") or []
+    for key in ("update_noop_at", "update_held_at", "update_unpulled_at", "failed_since_installed",
+                "update_failed", "moving", "pulled"):
         state.pop(key, None)
     save_state(state, root)
     try:
@@ -863,7 +995,17 @@ def _finished(state: dict, root: Path, env: Dict[str, str], moving: dict, now: f
     except Refusal as e:
         log(f"the database's copy stays beside it until the next update: {e.detail}")
     if former and former not in (moving["tag"], moving["image"]) and former.startswith("sautium-backend:v"):
-        _run(["docker", "image", "rm", former], cwd=root, check=False)
+        docker(root)(["image", "rm", former], 300)
+    # An image pulled by digest is not gone when its tag is: its digest
+    # still names it. Removed by that too — the release before last's, and
+    # any a release that never started here left — unless a kept release
+    # runs on it
+    kept = (state["installed"]["reference"], state["installed"]["previous_reference"])
+    for stale in dict.fromkeys([former_reference, *pulled]):
+        if isinstance(stale, str) and "@sha256:" in stale and stale not in kept:
+            # A removal that fails or runs out of its time leaves an image
+            # behind, never a kept update unanswered
+            docker(root)(["image", "rm", stale], 300)
     front = _front_restarted(root, moving["from"], moving["to"])
     return f"moved to Sautium {moving['name'][1:]}" + (f"; {front}" if front else "")
 
@@ -884,15 +1026,19 @@ def _go_back(state: dict, root: Path, env: Dict[str, str], moving: dict, now: fl
 
 
 def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
-    """C4's update, unattended once the person asked: verify, build from a
-    tree git made of the verified commit, stop, copy the database, move,
-    start; the way back when the new node or its agent does not come up, and
-    whatever stops the update after the node stopped. What needs no build is
-    asked before it (_database_ready): a refusal there costs no fetch and no
-    build, is not the day's try, drops nothing, and leaves the database of a
-    node that was stopped as it was found. A release that did not
-    start or build here is not tried again for a day, nor is an update that
-    found nothing to do. The outgoing container's log is kept before the
+    """C4's update, unattended once the person asked: verify, take the
+    image the verified release names by digest — pulled, or already here —
+    or build it from a tree git made of that commit where the release names
+    none for this install or no registry serves it; stop, copy the
+    database, move, start; the way back when the new node or its agent does
+    not come up, and whatever stops the update after the node stopped. What
+    needs no build is asked before it (_database_ready): a refusal there
+    costs no fetch and no build, is not the day's try, drops nothing, and
+    leaves the database of a node that was stopped as it was found. A
+    machine that cannot build is refused only where it can also not pull —
+    after the survey, before anything dear, and that is not the day's try
+    either. A release that did not start or build here is not tried again
+    for a day, nor is an update that found nothing to do. The outgoing container's log is kept before the
     container goes, and PostgreSQL's lines of .env follow the machine's
     memory — by this body's own table, read before the checkout moves; the
     way back leaves them: they are the machine's, not a release's."""
@@ -905,17 +1051,21 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     held = state.get("update_held_at")
     if held is not None and now - held < HELD_FLOOR:
         return "floor", "an update was refused for the checkout's own files minutes ago", None, None
-    # Before the survey: on a machine that cannot build, a request costs
-    # nothing, not a fetch
-    tier = machine_tier()
-    refusal = tier.image_build_refusal(tier.machine_memory_kib())
-    if refusal:
-        return "refused", f"{refusal}: an update builds it here, so this machine takes none", None, None
+    unpulled = state.get("update_unpulled_at")
+    if unpulled is not None and now - unpulled < HELD_FLOOR:
+        return "floor", "the release's image could not be taken minutes ago", None, None
     env = read_env(root / ".env")
     was_up = _database_running(root)
     moving = None
     try:
-        _database_ready(root, env)
+        try:
+            _database_ready(root, env)
+        except NoRoom:
+            # An image an update that did not finish left may be what took
+            # the room: without it, asked once more
+            if not _drop_unused(state, root):
+                raise
+            _database_ready(root, env)
         found = survey(root)
         state["check_at"] = now
         if not found["offered"]:
@@ -925,7 +1075,8 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         name, commit = found["offered"]["name"], found["offered"]["commit"]
         tried = state.get("update_failed") or {}
         if tried.get("commit") == commit and now - tried["at"] < UPDATE_NOOP_FLOOR:
-            return "floor", f"Sautium {name[1:]} did not start here less than a day ago", name, None
+            return "floor", (f"Sautium {name[1:]} was tried here less than a day ago and did not get in place "
+                             "(its build, its room or its start): a release is tried once a day"), name, None
         if git("status", "--porcelain", "--untracked-files=no", root=root):
             state["update_held_at"] = now
             return "refused", "the checkout has local changes: an update never moves a tree someone edits", name, None
@@ -941,30 +1092,93 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             return "refused", f"{e}: an update builds what .env says the image carries", name, None
         postgres = pg_plan()
         tag = f"sautium-backend:{name}-{commit[:12]}"
-        log(f"building {tag} from {name} ({commit})")
-        # A build is the heaviest thing a forged request asks for: once a day,
-        # whatever ends it
-        state["update_failed"] = {"commit": commit, "at": now}
-        save_state(state, root)
-        archive = subprocess.Popen(["git", "archive", "--format=tar", f"{commit}:backend"], cwd=str(root),
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        images, planned = release_images(), image_plan(root, commit, env)
+        reference, unpulled = None, planned.why
+        if planned.kind == "pull":
+            reference = images.held(planned, docker(root))
+            if reference:
+                log(f"{name} runs on an image this machine has: nothing to download")
+            else:
+                # The image and the copy together, before anything is
+                # downloaded: what earlier updates left counts as room
+                size, kept, _ = _copy_room(root, env)
+                short = room_refusal(planned, root, max(0, int(size * 1.2) - kept))
+                if short:
+                    return "refused", f"{short}: free some space and ask again. Nothing moved", name, None
+                reference, unpulled = images.pull(planned, docker(root), anonymous_config(root), log)
+        if reference:
+            # Remembered before anything can stop the update: an image whose
+            # release never starts here is removed when a later one does
+            state["pulled"] = [*[held for held in (state.get("pulled") or []) if held != reference][-7:], reference]
+            save_state(state, root)
+        else:
+            # Asked on every road into a build, and never before a pull: a
+            # machine that cannot build takes the releases it can download
+            tier = machine_tier()
+            refusal = tier.image_build_refusal(tier.machine_memory_kib())
+            if refusal and planned.kind == "pull":
+                state["update_unpulled_at"] = now
+                return "refused", (f"Sautium {name[1:]}'s image could not be downloaded ({unpulled}), and "
+                                   f"{refusal}: nothing moved. Ask again later"), name, None
+            if refusal:
+                return "refused", (f"Sautium {name[1:]} has no ready image for this install ({unpulled}), and "
+                                   f"{refusal}: this machine takes the next release that has one. Nothing "
+                                   "moved"), name, None
+            log(f"building {tag} from {name} ({commit}) on this machine: {unpulled}")
+            # A build is the heaviest thing a forged request asks for: once a day,
+            # whatever ends it
+            state["update_failed"] = {"commit": commit, "at": now}
+            save_state(state, root)
+            archive = subprocess.Popen(["git", "archive", "--format=tar", f"{commit}:backend"], cwd=str(root),
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                # BuildKit, said: the image is laid with COPY --link, which
+                # Docker's old builder does not read — a machine without the
+                # buildx plugin then fails here in Docker's own words. The
+                # label says what the image carries (the setup reads it)
+                _run(["docker", "build", "-f", DOCKERFILE, *carried, "--label",
+                      f"{images.LABEL_VARIANT}={planned.variant or images.variant(*(env.get(key, '') for _, key in IMAGE_ARGS))}",
+                      "-t", tag, "-"], cwd=root, stdin=archive.stdout, timeout=3 * 3600,
+                     env={**os.environ, "DOCKER_BUILDKIT": "1"})
+            except Exception as e:
+                raise Refusal("failed", f"the image of {name} did not build "
+                                        f"({getattr(e, 'detail', None) or type(e).__name__}): nothing moved",
+                              name) from e
+            finally:
+                archive.stdout.close()
+                archive.wait()
+            if archive.returncode != 0:
+                return "failed", f"git archive of {name} failed: nothing moved", name, None
         try:
-            _run(["docker", "build", "-f", DOCKERFILE, *carried, "-t", tag, "-"], cwd=root,
-                 stdin=archive.stdout, timeout=3 * 3600)
-        except Exception as e:
-            raise Refusal("failed", f"the image of {name} did not build "
-                                    f"({getattr(e, 'detail', None) or type(e).__name__}): nothing moved", name) from e
-        finally:
-            archive.stdout.close()
-            archive.wait()
-        if archive.returncode != 0:
-            return "failed", f"git archive of {name} failed: nothing moved", name, None
-        _room_for_copy(root, env)
+            _room_for_copy(root, env)
+        except NoRoom as e:
+            # The image took the room the copy needs (the two were sized
+            # together before the pull; the sizes are estimates). Left there
+            # it would refuse every later request at its first question: it
+            # goes again, unless a kept release runs on it — and the same
+            # request is not a download every time it is asked
+            if reference and _drop_unused(state, root, only=reference):
+                state["update_unpulled_at"] = now
+                raise NoRoom("refused", f"{e.detail} — with the release's image here there was no room left "
+                                        "for the copy, so the image was removed again", name) from e
+            if not reference:
+                # Built by this run: its name goes, so no image stays that
+                # nothing records (its layers stay in Docker's build cache,
+                # which is the person's to prune)
+                docker(root)(["image", "rm", tag], 300)
+                left = "stays under its name" if _there(docker(root), tag) is not False else "was removed again"
+                raise NoRoom("refused", f"{e.detail} — the image built for {name} {left}; what its build left "
+                                        "in Docker's cache is freed by `docker builder prune`", name) from e
+            raise
         _clear_copies(root, env)
+        if reference:
+            # The name every later step uses — given last, so nothing that
+            # stops the update before this point leaves a name on the image
+            _run(["docker", "tag", reference, tag], cwd=root)
         # Kept before the node stops: a run that dies past this point (power,
         # a kill) is finished or undone by the next start of the agent
         moving = state["moving"] = {"from": head(root), "image": image_of(root), "to": commit, "name": name,
-                                    "tag": tag, "copy": None}
+                                    "tag": tag, "copy": None, "reference": reference}
         save_state(state, root)
     finally:
         if moving is None and not was_up:
@@ -1286,8 +1500,9 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
 
 def selftest(root: Path = None) -> int:
     """What an update asks of a release's body before it keeps the release:
-    it starts, under a starter's interface, reads its own folder, and has
-    the table its own next update sizes PostgreSQL by."""
+    it starts, under a starter's interface, reads its own folder, has the
+    table its own next update sizes PostgreSQL by, and loads the module it
+    reads the next release's image list with."""
     root = root or ROOT
     api_version = os.environ.get("SAUTIUM_HOST_STARTER_API", "")
     if not api_version.isdigit() or int(api_version) < 1:
@@ -1296,6 +1511,7 @@ def selftest(root: Path = None) -> int:
     load_state(root)
     units(root)
     machine_tier().pg_settings(4.0)
+    release_images().plan(None, lambda path: None, "m1-a1-s1", None)
     return 0
 
 
@@ -1320,11 +1536,13 @@ def units(root: Path) -> Dict[str, str]:
     # The agent's own log, beside its files: a person's user journal is not
     # always kept, nor readable by them
     log_file = host_dir(root) / "agent.log"
-    # A start's steps are bounded each (the build 3 h, each database step an
-    # hour, the waits for health 40 min): the unit's bound is above their sum
-    # at worst, about 13 h, so a run ends by its own steps
+    # A start's steps are bounded each (the image: a pull of six hours at
+    # the longest for every registry together and ten minutes for each
+    # after the time is spent — release_images.pull — then the build 3 h;
+    # each database step an hour, the waits for health 40 min): the unit's
+    # bound is above their sum at worst, so a run ends by its own steps
     service = (f"[Unit]\nDescription=Sautium host agent: %s\nOnFailure={UNIT}-restore.service\n%s\n"
-               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=14h\n"
+               f"[Service]\nType=oneshot\nExecStart={starter}\nTimeoutStartSec=20h\n"
                f"StandardOutput=append:{log_file}\nStandardError=append:{log_file}\n"
                "NoNewPrivileges=yes\n%s")
     return {

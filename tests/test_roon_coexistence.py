@@ -2573,12 +2573,22 @@ def test_a_stream_of_the_nodes_own_is_its_mirror_before_the_media_proxy_started(
                          title="s", preview=True)])
     b = hb.HqpBackend(emit=lambda *_: None, queue=q)
     b._mirror = "lost"
-    url = proxy.url_for("earlier", host=b._url_host)
+    from streaming.proxy import stream_url
+    url = stream_url(proxy.url_for("earlier", host=b._url_host))
     monkeypatch.setattr(streaming_service, "_proxy", None)
     playlist = [{"uri": "file:///E:/Music/A/01.flac"}, {"uri": url}]
     assert b._judge_mirror(playlist, _st(PlaybackState.PLAYING, 1, 30.0, uri=playlist[0]["uri"], serial=3),
                            expect=b._mirror_moves)
     assert b._mirror == "step" and not b._edited
+    # ...and one handed before the stream contract (a playlist HQPlayer kept from
+    # an earlier release) is the node's own all the same — no other app's
+    # edit — and no mirror: HQPlayer would be told its length, so the queue
+    # is handed again at the next press
+    b._mirror = "lost"
+    older = [playlist[0], {"uri": proxy.url_for("earlier", host=b._url_host)}]
+    b._judge_mirror(older, _st(PlaybackState.PLAYING, 1, 30.0, uri=older[0]["uri"], serial=3),
+                    expect=b._mirror_moves)
+    assert b._mirror != "step" and not b._edited
 
 
 def test_f6_on_a_renderer_a_takeover_taken_back_is_one_listen(tmp_path, proxy, renderers, manager, heard,
