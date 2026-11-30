@@ -7271,7 +7271,13 @@ def test_a_reconverge_hqplayer_refuses_its_playlist_asks_no_faster_than_the_poll
     go = _owed_add(fake, mgr, b, monkeypatch)
     fake.replies["PlaylistGet"] = _PLAYLIST_REFUSED
     with world.stepping():
+        n = len(fake.commands)
         go.set()
+        # The held add is carried out by the fake's own thread, which no rest of
+        # the world waits for: read before it, the passes below were counted a
+        # read or two early, and the one the add's answer then landed in held
+        # three Status
+        assert _wait(lambda: any(c == "PlaylistAdd" for c, _ in fake.commands[n:]))
         world.reads(1)                  # the read it is due at, the add's answer behind it: refused
         assert b._mirror == "lost" and b._reconverge_due, (b._mirror, b._reconverge_due)
         for _ in range(5):
