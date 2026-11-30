@@ -67,6 +67,7 @@ values has a test of its own in test_hqp_backend.py.
 
 import os
 import random
+import re
 import threading
 import time
 import traceback
@@ -82,6 +83,7 @@ from test_hqp_backend import (FakeHqp, _held_by, _item, _picker,  # noqa: F401
                               _poked, _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
                               fake_b, listens)
 
+import hqplayer_client  # noqa: E402
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
@@ -91,6 +93,7 @@ from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback.manager import PlaybackManager, QueueRefused  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
 
+_TAG = re.compile(r"\s*<(\w+)")
 _QUESTIONS = {"Status", "State", "GetInfo", "PlaylistGet", "VolumeRange", "GetModes",
               "GetFilters", "GetShapers", "GetRates", "MatrixListProfiles", "MatrixGetProfile",
               "raw"}
@@ -379,6 +382,22 @@ class World:
                 finally:
                     w.rec("answered", link=lid(link), command=command, begun=begun)
         mp.setattr(hl.HqpLink, "request", logged)
+
+        # A request's bytes: logged before they go, so never after the fake's
+        # own word of reading them, and taken back when the write failed
+        write = hqplayer_client.HQPlayerClient._send_command
+
+        def written(client, xml_command):
+            if client.gate is None:
+                return write(client, xml_command)
+            named = _TAG.match(xml_command)
+            went = dict(link=lid(client.gate), command=named.group(1) if named else xml_command)
+            w.rec("bytes", **went)
+            ok = write(client, xml_command)
+            if not ok:
+                w.rec("bytes-lost", **went)
+            return ok
+        mp.setattr(hqplayer_client.HQPlayerClient, "_send_command", written)
 
         begin, end, answered = hl.BuildWatch.begin, hl.BuildWatch._end, hl.BuildWatch.answered
 
@@ -1213,15 +1232,24 @@ class World:
 
     def _one_at_a_time(self, log: list) -> None:
         """I1: per link one request open at a time; every request a fake got
-        was one its link sent — or came while one of its link's requests was
-        open; none goes out while a build is on, only questions while one is
-        unfinished. A request is logged as sent before its bytes go, and a
-        fake logs it as it reads it — which may be after the request ended:
-        its link was closed with it on its way (the Status and the
-        PlaylistGet of seeds 2 and 3, read after the switch away had closed
-        their link). Such a request was sent: it is counted until read."""
+        was one whose bytes its link sent — or came while one of its link's
+        requests was open; none goes out while a build is on, only questions
+        while one is unfinished.
+
+        A fake logs a request as it reads it, which may be after the request
+        ended at the node: its link was closed with the bytes on their way
+        (the Status and the PlaylistGet of seeds 2 and 3, read after the
+        switch away had closed their link). Such a request is counted from
+        its bytes going until it is read — by its command, and no longer than
+        it can still be read: bytes whose write failed never went, a link's
+        newer bytes follow whatever it sent before, and a connection the fake
+        closed takes with it what its link had on it. What is left uncounted:
+        the last bytes of a link on a connection the fake dropped with
+        nothing read from it — one request, which a stray one of the same
+        command at that HQPlayer would pass for."""
         open_by: dict = {}
-        on_its_way: dict = {}
+        on_its_way: dict = {}       # per fake: [(link, command)] gone and not read yet
+        conn_of: dict = {}          # (fake, its connection) -> the link read on it
         building: dict = {}
         unfinished: dict = {}
         for e in log:
@@ -1235,7 +1263,13 @@ class World:
                 if unfinished.get(link) and d["command"] not in _QUESTIONS:
                     self._once(e, f"I1: {d['command']} sent into an unfinished build")
                 open_by[hqp] = open_by.get(hqp, 0) + 1
-                on_its_way[hqp] = on_its_way.get(hqp, 0) + 1
+            elif e.kind == "bytes":
+                hqp = d["link"][0]
+                on_its_way[hqp] = ([x for x in on_its_way.get(hqp, []) if x[0] != d["link"]]
+                                   + [(d["link"], d["command"])])
+            elif e.kind == "bytes-lost":
+                hqp = d["link"][0]
+                on_its_way[hqp] = [x for x in on_its_way.get(hqp, []) if x != (d["link"], d["command"])]
             elif e.kind == "answered":
                 open_by[d["link"][0]] = max(open_by.get(d["link"][0], 0) - 1, 0)
             elif e.kind == "build-begin":
@@ -1246,10 +1280,17 @@ class World:
             elif e.kind == "build-answered":
                 unfinished[d["link"]] = False
             elif e.kind == "wire" and d["what"] == "in":
-                if on_its_way.get(d["fake"]):
-                    on_its_way[d["fake"]] -= 1
+                gone = on_its_way.get(d["fake"], [])
+                its = next((x for x in gone if x[1] == d["command"]), None)
+                if its is not None:
+                    gone.remove(its)
+                    conn_of[(d["fake"], d.get("conn"))] = its[0]
                 elif not open_by.get(d["fake"]):
                     self._once(e, f"I1: {d['command']} reached {d['fake']} from no request of its link")
+            elif e.kind == "wire" and d["what"] == "close":
+                link = conn_of.pop((d["fake"], d.get("conn")), None)
+                if link is not None:
+                    on_its_way[d["fake"]] = [x for x in on_its_way.get(d["fake"], []) if x[0] != link]
 
     def _own_address(self, log: list) -> None:
         """I2: an item goes only on the link it was made on; of what began
@@ -1604,9 +1645,12 @@ def test_two_radios_on_threads_of_one_name_keep_their_own_marks(fake, fake_b, li
 def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks_invariant_1():
     """I1 on a log of its own. A request on its way when its link is closed
     ends at the node before HQPlayer reads it: read then, it is still the
-    request its link sent (seed 2 under load: a PlaylistGet sent, the switch
-    away closing its link, "answered", then the fake's "in"). What reaches a
-    fake with nothing sent to it and no request open is the violation."""
+    request its link sent (seed 2 under load: a PlaylistGet's bytes gone,
+    the switch away closing its link, "answered", then the fake's "in").
+    What reaches a fake with no bytes of its link's on their way to it and
+    no request open is the violation — a request that was let into its
+    context and never written leaves nothing behind that a stray one could
+    pass for."""
     world = World.__new__(World)
     world.log, world.violations, world.checked = [], [], 0
     world._lock, world._t0 = threading.Lock(), time.monotonic()
@@ -1614,16 +1658,31 @@ def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks
     def judged(*events) -> list:
         world.violations.clear()
         world._one_at_a_time([_Event(n, 0.0, "t", kind, data) for n, (kind, data) in enumerate(events)])
-        return list(world.violations)
+        return [v.partition(" (event")[0] for v in world.violations]
 
-    sent = ("send", {"link": "B2", "command": "PlaylistGet", "begun": 0})
-    ended = ("answered", {"link": "B2", "command": "PlaylistGet", "begun": 0})
-    read = ("wire", {"fake": "B", "what": "in", "command": "PlaylistGet"})
-    assert judged(sent, ("close", {"link": "B2", "state": "closed"}), ended, read) == []
-    assert judged(sent, read, ended) == []
-    assert judged(sent, ended, read, read) == ["I1: PlaylistGet reached B from no request of its link (event 3)"]
-    assert judged(("send", {"link": "A3", "command": "Status", "begun": 0}), read) == [
-        "I1: PlaylistGet reached B from no request of its link (event 1)"]
+    def of(link, command):
+        asked = {"link": link, "command": command, "begun": 0}
+        return ("send", asked), ("bytes", asked), ("answered", asked), ("bytes-lost", asked)
+
+    def wire(what, command=None, conn=4, fake="B"):
+        return ("wire", {"fake": fake, "conn": conn, "what": what, "command": command})
+
+    sent, gone, ended, lost = of("B2", "PlaylistGet")
+    read, stray = wire("in", "PlaylistGet"), "I1: PlaylistGet reached B from no request of its link"
+    assert judged(sent, gone, ("close", {"link": "B2", "state": "closed"}), ended, read) == []
+    assert judged(sent, gone, read, ended) == []
+    assert judged(sent, gone, ended, read, read) == [stray]                 # one write, one read
+    assert judged(*of("A3", "PlaylistGet")[:3], read) == [stray]            # the other HQPlayer's link's
+    # Let into its request and never written (dropped as its turn came), or the write failed: nothing went
+    assert judged(sent, ended, read) == [stray]
+    assert judged(sent, gone, lost, ended, read) == [stray]
+    # By its command, and only until its link writes again or the fake closes its connection
+    assert judged(sent, gone, ended, wire("in", "Stop")) == ["I1: Stop reached B from no request of its link"]
+    again = of("B2", "Status")
+    assert judged(sent, gone, ended, *again[:2], wire("in", "Status"), again[2], read) == [stray]
+    status = of("B2", "Status")
+    assert judged(*status[:2], wire("in", "Status"), status[2], sent, gone, ended, wire("close"),
+                  wire("in", "PlaylistGet", conn=5)) == [stray]
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):

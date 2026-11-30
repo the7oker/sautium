@@ -7,6 +7,7 @@ HQPlayer folder: its settings and its log are the run's own, empty."""
 import os
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -73,15 +74,18 @@ def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(monkeypat
     if db_pool is None:
         pytest.skip("no psycopg2")
     making, made, at_the_lock = threading.Event(), threading.Event(), threading.Event()
+    real = db_pool.psycopg2.pool.ThreadedConnectionPool
+    pools = []
 
-    class Slow:
-        """The pool the leftover thread makes: opening its connections takes
-        until the test says."""
-        closed = False
-
+    class Slow(real):
+        """The pool the leftover thread makes — a real one, for any other
+        thread that asks meanwhile: opening its connections takes until the
+        test says."""
         def __init__(self, *args, **kwargs):
             making.set()
             made.wait(10)
+            super().__init__(*args, **kwargs)
+            pools.append(self)
 
     class Watched:
         """The pool's lock, saying when the swap came to it."""
@@ -102,12 +106,19 @@ def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(monkeypat
         def __exit__(self, *exc):
             self.release()
 
-    mine = object()
+    def makes_one():
+        try:
+            db_pool._get_pool()
+        except db_pool.psycopg2.OperationalError:
+            pass                    # no cluster here: the lock was held and given back all the same
+
+    # Closed, as a pool left behind reads: should it outlive this test, the next reader makes its own
+    mine = types.SimpleNamespace(closed=True)
     swap = threading.Thread(target=monkeypatch.setattr, args=(db_pool, "_pool", mine), daemon=True)
     monkeypatch.setattr(db_pool, "_pool", None)
     monkeypatch.setattr(db_pool, "_pool_lock", Watched(db_pool._pool_lock))
     monkeypatch.setattr(db_pool.psycopg2.pool, "ThreadedConnectionPool", Slow)
-    leftover = threading.Thread(target=db_pool._get_pool, daemon=True)
+    leftover = threading.Thread(target=makes_one, daemon=True)
     leftover.start()
     try:
         assert making.wait(10)
@@ -117,5 +128,7 @@ def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(monkeypat
         made.set()
         leftover.join(10)
         if swap.ident is not None:
-            swap.join(10)
+            swap.join(40)
+        for pool in pools:
+            pool.closeall()
     assert db_pool._pool is mine

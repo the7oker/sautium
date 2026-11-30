@@ -156,7 +156,7 @@ def _neighbour(ctx) -> "Answering":
     any socket's of this process — a server an earlier file of the run left
     listening, a connection of this one — so a listener beside a taken port
     is closed and another made."""
-    while True:
+    for _ in range(50):
         neighbour = Answering(ctx)
         with socket.socket() as probe:
             try:
@@ -165,6 +165,7 @@ def _neighbour(ctx) -> "Answering":
                 neighbour.close()
                 continue
         return neighbour
+    raise AssertionError("no listener's next port was free in 50 tries")
 
 
 # -- the look ----------------------------------------------------------------------

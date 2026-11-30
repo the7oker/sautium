@@ -234,6 +234,10 @@ class _PoolSwappedUnderItsLock(type(sys)):
         # Bounded: a pool being made against a host that never answers must
         # not hold a test's end for good — past it the swap goes as it did
         held = lock.acquire(timeout=30)
+        if not held:
+            import logging
+            logging.getLogger(__name__).warning(
+                "db_pool's pool swapped without its lock: a pool has been in the making for 30 s")
         try:
             self.__dict__["_pool"] = pool
         finally:
