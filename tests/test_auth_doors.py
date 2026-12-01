@@ -1528,13 +1528,14 @@ vm.runInContext(fs.readFileSync(authPath, 'utf8'), ctx);
 ctx.window.Sautium.auth.showLoginGate();
 setTimeout(async () => {
   const title = made['.confirm-title'].textContent, msg = made['auth-gate-msg'].innerHTML;
+  const fields = (made['auth-gate-fields'] || {}).innerHTML || '';
   const button = made['auth-gate-submit'].textContent;
   for (const [id, typed] of [['auth-user', 'owner'], ['auth-pass', 'a password'],
                              ['auth-setup', 'AAAA-BBBB-CCCC']]) {
     (made[id] = made[id] || el('input')).value = typed;
   }
   await made['auth-gate-submit'].listeners.click();
-  process.stdout.write(JSON.stringify({ title, msg, button, sent, reloaded,
+  process.stdout.write(JSON.stringify({ title, msg, fields, button, sent, reloaded,
                                         confirms: confirms.map((o) => ({ ...o })),
                                         after: made['auth-gate-msg'].textContent,
                                         after_title: made['.confirm-title'].textContent,
@@ -1564,13 +1565,15 @@ def test_the_gate_brings_an_identity_back_and_asks_nothing_before_its_key():
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": True}, confirm=False)
     assert out["title"] == "Bring this node's identity back" and out["button"] == "Bring it back"
     assert "the same pair makes the same identity" in out["msg"]
-    assert "Sautium's window names" in out["msg"] and "docker logs" not in out["msg"]
+    # where the setup code is: behind the ⓘ of the sentence under its field
+    assert "The setup code proves you run this node." in out["fields"]
+    assert "Sautium&#39;s window names" in out["fields"] and "docker logs" not in out["fields"]
     assert out["confirms"] == [] and out["reloaded"] is True
     assert [{k: v for k, v in body.items() if k != "_pad"} for body in out["sent"]] == [
         {"username": "owner", "password": "a password", "setup_code": "AAAA-BBBB-CCCC",
          "keep": False, "email": ""}]
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": False}, confirm=True)
-    assert "docker logs" in out["msg"]
+    assert "docker logs" in out["fields"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
