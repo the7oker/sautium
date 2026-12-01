@@ -79,9 +79,13 @@ BODY_VERSION = 1
 # The interface a starter speaks: `<body> run` with this in the environment.
 # A body takes every version from 1 on; a new version may add, never remove.
 STARTER_API = 1
-VERBS = ("check", "update", "diagnostics")
-# The order a run takes them in: the update last, since it restarts the node
-ORDER = ("check", "diagnostics", "update")
+VERBS = ("check", "update", "diagnostics",
+         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
+# The order a run takes them in: the update last, since it restarts the node.
+# A stop before a setting, a setting before a start: what each leaves is the
+# next one's ground (_hqplayer_asked says which of them one run answers)
+ORDER = ("check", "diagnostics", "hqplayer", "hqplayer-stop", "hqplayer-set", "hqplayer-start",
+         "hqplayer-restart", "update")
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = "docker-compose.pi.yml"
@@ -391,10 +395,12 @@ def _remove_tree(dir_fd: int, name: str, depth: int, budget: List[int]) -> bool:
     return True
 
 
-def drain(root: Path = None) -> Tuple[List[str], int]:
+def drain(root: Path = None, settings: Optional[List[str]] = None) -> Tuple[List[str], int]:
     """(the verbs asked, entries left): the requests folder emptied by
     handles, every entry's name read and nothing else. A name of no verb is
-    removed all the same. The folder is reached from the checkout by
+    removed all the same. A setting of HQPlayer's is asked by a name of its
+    own grammar (HQP_SET_NAME), the value in the name: such names are the
+    verb `hqplayer-set`, and go into `settings` as they are. The folder is reached from the checkout by
     handles, each component a real folder: ./run itself is no container's,
     and ./run/requests is the bind's own mount point, which no container can
     swap; the walk holds even if one were."""
@@ -413,8 +419,12 @@ def drain(root: Path = None) -> Tuple[List[str], int]:
         with os.scandir(folder) as entries:          # names read up to the bound: memory stays bounded
             names = [entry.name for _, entry in zip(range(DRAIN_MAX), entries)]
         for name in names:
-            if name in VERBS:
+            if name in VERBS and name != "hqplayer-set":
                 asked.add(name)
+            elif HQP_SET_NAME.fullmatch(name):
+                asked.add("hqplayer-set")
+                if settings is not None:
+                    settings.append(name)
             _remove_tree(folder, name, DRAIN_DEPTH, budget)
         with os.scandir(folder) as entries:
             left = sum(1 for _ in zip(range(DRAIN_MAX), entries))
@@ -1325,7 +1335,481 @@ def verb_diagnostics(state: dict, now: float, root: Path = None) -> Tuple[str, s
     return "done", "diagnostics made on the machine", None, report_json(sections, now)
 
 
-VERB = {"check": verb_check, "update": verb_update, "diagnostics": verb_diagnostics}
+# -- HQPlayer on this machine (HQP-SERVICE-1) ------------------------------------
+#
+# One unit the HOST names, never the node: ./host/hqplayer.json, written by the
+# console setup (`./sautium hqplayer`) — the unit it made or the person's own
+# it adopted, HQPlayer's binary, its folder and its .conf. Every verb reads
+# the record, asks systemd whether that unit still runs that binary, and only
+# then acts. The settings HQPlayer's control does not reach are written to its
+# files with HQPlayer stopped, from an allowlist of keys and values — the
+# value carried in the request's own name, so the node still says names alone.
+
+HQP_RECORD = "hqplayer.json"
+HQP_RECORD_MAX = 4096
+HQP_PORT = 4321
+HQP_BINARY = re.compile(r"/[A-Za-z0-9._/+-]*/hqplayer[56]desktop")
+HQP_UNIT = re.compile(r"[A-Za-z0-9@._-]{1,120}\.service")
+# A stop, a restart or a setting is a restart of the person's HQPlayer: not
+# again within this of the last one (a node that floods them restarts
+# HQPlayer twice a minute at most)
+HQP_ACT_FLOOR = 30
+HQP_LOOK_FLOOR = 5
+# HQPlayer opens its control port some seconds after its start (PI-HQP-1
+# §11.5) and says nothing when it is up: the one bounded wait of the agent's,
+# a connect tried at a growing interval until this
+HQP_ANSWER_WAIT = 20
+HQP_SETTINGS_MAX = 1024 * 1024
+HQP_COPIES = 3
+# `hqplayer-set.<key>.<value>`: one fixed grammar, at most 64 bytes, a value
+# of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2)
+HQP_SET_NAME = re.compile(r"hqplayer-set\.([a-z][a-z-]{0,23})\.([A-Za-z0-9_-]{1,32})")
+HQP_SET_MAX = 64
+ALSA_CARDS = Path("/proc/asound/cards")
+ALSA_CARD_LINE = re.compile(r"\s*(\d+)\s+\[([A-Za-z0-9_]{1,15})\s*\]:\s*(.*)")
+ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
+
+
+class _Edit:
+    """One attribute of one element of settings.xml, or one key of a section
+    of the .conf, as the file holds it."""
+
+    def __init__(self, file: str, element: str, attribute: str, value: str):
+        self.file, self.element, self.attribute, self.value = file, element, attribute, value
+
+
+def _flag(file: str, element: str, attribute: str, on: str = "1", off: str = "0"):
+    return {"on": [_Edit(file, element, attribute, on)], "off": [_Edit(file, element, attribute, off)]}
+
+
+# The allowlist: a key → its values → what each writes. Nothing of volume
+# (its ceiling raised could hurt ears or speakers — §9 Q7); the device only
+# among the cards this machine has (_device_edits). The node's own copy of
+# the keys and values is host_channel.HQP_SETTINGS (a test holds the two
+# together).
+HQP_SETTINGS = {
+    "auto-family": {"on": [_Edit("xml", "engine", "adaptive_rate", "1"), _Edit("xml", "engine", "auto_family", "1")],
+                    "off": [_Edit("xml", "engine", "adaptive_rate", "0"), _Edit("xml", "engine", "auto_family", "0")]},
+    "direct-sdm": _flag("xml", "engine", "direct_sdm"),
+    "log": _flag("xml", "log", "enabled"),
+    "network": _flag("conf", "MainWindow", "network", "true", "false"),
+    "dac-bits": {bits: [_Edit("xml", "alsa", "dac_bits", bits)] for bits in ("0", "16", "24", "32")},
+    "alsa-device": None,            # a card of this machine's: _device_edits
+}
+
+
+def hqp_record(root: Path = None) -> Optional[dict]:
+    """The host's record of HQPlayer here, or None where the setup made none.
+    Its fields as the setup wrote them, checked for form: a unit's name, an
+    absolute binary of HQPlayer's, absolute folders."""
+    raw = _read_bounded(host_dir(root) / HQP_RECORD, HQP_RECORD_MAX)
+    if raw is None:
+        return None
+    try:
+        record = json.loads(raw)
+    except ValueError:
+        raise Refusal("refused", "host/hqplayer.json is not the setup's: run ./sautium hqplayer again")
+    if (not isinstance(record, dict) or not HQP_UNIT.fullmatch(str(record.get("unit", "")))
+            or not HQP_BINARY.fullmatch(str(record.get("binary", "")))
+            or not str(record.get("folder", "")).startswith("/")
+            or not str(record.get("conf", "")).startswith("/")):
+        raise Refusal("refused", "host/hqplayer.json is not the setup's: run ./sautium hqplayer again")
+    return record
+
+
+def _systemctl(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return _run(["systemctl", "--user", *args], timeout=timeout, check=False)
+
+
+def hqp_show(unit: str) -> Dict[str, str]:
+    """systemd's word on the unit: the properties a verb reads."""
+    out = _systemctl("show", unit, "--property=LoadState,FragmentPath,ExecStart,ActiveState,SubState,"
+                                   "Result,ExecMainStatus,UnitFileState").stdout.decode("utf-8", "replace")
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def _exec_path(show: Dict[str, str]) -> Optional[str]:
+    """The program the unit's ExecStart runs (`{ path=… ; argv[]=… }`)."""
+    m = re.search(r"\bpath=(\S+)", show.get("ExecStart", ""))
+    return m.group(1) if m else None
+
+
+def _checked_unit(record: dict) -> Dict[str, str]:
+    """The recorded unit as systemd has it — refused unless it is loaded in
+    this user's manager and runs the recorded HQPlayer."""
+    show = hqp_show(record["unit"])
+    if show.get("LoadState") != "loaded":
+        raise Refusal("refused", f"the unit {record['unit']} is not there any more: run ./sautium hqplayer again")
+    if _exec_path(show) != record["binary"]:
+        raise Refusal("refused", f"the unit {record['unit']} no longer runs {record['binary']}: "
+                                 "run ./sautium hqplayer again")
+    if not Path(record["binary"]).is_file():
+        raise Refusal("refused", f"HQPlayer is not installed any more ({record['binary']} is gone)")
+    return show
+
+
+def alsa_cards(path: Optional[Path] = None) -> List[Dict[str, str]]:
+    """This machine's sound cards, by the kernel's list: id and name."""
+    path = path or ALSA_CARDS
+    raw = _read_bounded(path, 64 * 1024) if path.exists() else None
+    cards = []
+    for line in (raw or b"").decode("utf-8", "replace").splitlines():
+        m = ALSA_CARD_LINE.match(line)
+        if m:
+            cards.append({"id": m.group(2), "name": m.group(3).strip()[:80]})
+    return cards
+
+
+def _start_tag(text: str, element: str) -> Optional[re.Match]:
+    """The one start tag of `element` in settings.xml, or None when there is
+    not exactly one."""
+    found = list(re.finditer(rf"<{re.escape(element)}(?=[\s/>])[^>]*>", text))
+    return found[0] if len(found) == 1 else None
+
+
+def _xml_value(text: str, element: str, attribute: str) -> Optional[str]:
+    tag = _start_tag(text, element)
+    if tag is None:
+        return None
+    found = re.findall(rf'\s{re.escape(attribute)}="([^"<>&]*)"', tag.group(0))
+    return found[0] if len(found) == 1 else None
+
+
+def _conf_span(text: str, section: str, key: str) -> Optional[Tuple[int, int]]:
+    """Where the value of `key` in `[section]` of the .conf lies, or None
+    unless it is there exactly once."""
+    spans, current = [], None
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+        elif current == section and line.split("=", 1)[0].strip() == key and "=" in line:
+            start = pos + line.index("=") + 1
+            end = pos + len(line.rstrip("\r\n"))
+            spans.append((start, end))
+        pos += len(line)
+    return spans[0] if len(spans) == 1 else None
+
+
+def _conf_value(text: str, section: str, key: str) -> Optional[str]:
+    span = _conf_span(text, section, key)
+    return text[span[0]:span[1]].strip() if span else None
+
+
+def _read_text(path: Path) -> Optional[str]:
+    raw = _read_bounded(path, HQP_SETTINGS_MAX)
+    return None if raw is None else raw.decode("utf-8", "surrogateescape")
+
+
+def hqp_settings(record: dict) -> Dict[str, Optional[str]]:
+    """Each allowlisted key as HQPlayer's files hold it now, by the
+    allowlist's own words (`on`, `off`, a value), None where the files do
+    not say it in one of them."""
+    xml = _read_text(Path(record["folder"]) / "settings.xml") or ""
+    conf = _read_text(Path(record["conf"])) or ""
+    found: Dict[str, Optional[str]] = {}
+    for key, values in HQP_SETTINGS.items():
+        if values is None:
+            continue
+        found[key] = None
+        for value, edits in values.items():
+            held = [(_xml_value(xml, e.element, e.attribute) if e.file == "xml"
+                     else _conf_value(conf, e.element, e.attribute)) for e in edits]
+            if all(h == e.value for h, e in zip(held, edits)):
+                found[key] = value
+                break
+    device = _xml_value(xml, "alsa", "device")
+    m = ALSA_DEVICE.fullmatch(device or "")
+    found["alsa-device"] = f"{m.group(1)}-{m.group(2)}" if m else None
+    found["output"] = _xml_value(xml, "engine", "type")
+    return found
+
+
+def hqp_answers(port: int = HQP_PORT, wait: float = 4.0) -> bool:
+    """HQPlayer on this machine answers a GetInfo naming a product within
+    `wait` seconds — on loopback, the agent's own socket."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=min(wait, 2.0)) as sock:
+            sock.settimeout(wait)
+            sock.sendall(b"<GetInfo />")
+            data = b""
+            deadline = time.monotonic() + wait
+            while b"\n" not in data and len(data) < 4096 and time.monotonic() < deadline:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        return False
+    return b"<GetInfo" in data and b'product="' in data
+
+
+def hqp_wait_answering(port: int = HQP_PORT, limit: float = HQP_ANSWER_WAIT, sleep=time.sleep) -> bool:
+    """After a start: HQPlayer answers within `limit` seconds. It says
+    nothing when its port opens, so a connect is tried again at a growing
+    interval — bounded, and only here."""
+    deadline, gap = time.monotonic() + limit, 0.25
+    while True:
+        if hqp_answers(port, wait=min(4.0, max(0.5, deadline - time.monotonic()))):
+            return True
+        if time.monotonic() + gap > deadline:
+            return False
+        sleep(gap)
+        gap = min(gap * 2, 4.0)
+
+
+def hqp_state(root: Path = None, answering: Optional[bool] = None) -> str:
+    """What the node is told of HQPlayer here, as the answer's report (JSON,
+    bounded — host_channel.read_hqplayer reads it): the package, the unit
+    and its state, whether it answered (when the verb asked), the cards, the
+    allowlisted settings."""
+    state: Dict[str, object] = {"v": 1, "answering": answering, "cards": alsa_cards()[:16]}
+    record = hqp_record(root)
+    state["binary"] = next((str(p) for p in (Path("/usr/bin/hqplayer6desktop"), Path("/usr/bin/hqplayer5desktop"))
+                            if p.is_file()), None)
+    if record is None:
+        state["unit"] = None
+        return json.dumps(state)
+    show = hqp_show(record["unit"])
+    state["unit"] = {"name": record["unit"], "made": bool(record.get("made")),
+                     "loaded": show.get("LoadState") == "loaded",
+                     "runs_hqplayer": _exec_path(show) == record["binary"],
+                     "active": show.get("ActiveState", ""), "sub": show.get("SubState", ""),
+                     "result": show.get("Result", ""), "boot": show.get("UnitFileState", "")}
+    state["settings"] = hqp_settings(record)
+    return json.dumps(state)
+
+
+def _hqp_floor(state: dict, now: float) -> Optional[str]:
+    last = state.get("hqplayer_act_at")
+    if last is not None and now - last < HQP_ACT_FLOOR:
+        return f"HQPlayer was stopped or restarted {int(now - last)} s ago; at most once in {HQP_ACT_FLOOR} s"
+    return None
+
+
+def _hqp_unit_or_refuse(root: Path) -> Tuple[dict, Dict[str, str]]:
+    record = hqp_record(root)
+    if record is None:
+        raise Refusal("refused", "Sautium does not know how HQPlayer runs here: run ./sautium hqplayer")
+    return record, _checked_unit(record)
+
+
+def _hqp_said(show: Dict[str, str]) -> str:
+    return (f"{show.get('ActiveState', '?')} ({show.get('SubState', '?')}, "
+            f"result {show.get('Result', '?')}, exit {show.get('ExecMainStatus', '?')})")
+
+
+def verb_hqplayer(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """A look: HQPlayer's state as the host sees it, nothing done."""
+    last = state.get("hqplayer_look_at")
+    if last is not None and now - last < HQP_LOOK_FLOOR:
+        return "floor", f"looked {int(now - last)} s ago", None, None
+    state["hqplayer_look_at"] = now
+    return "done", "HQPlayer here, as the host sees it", None, hqp_state(root)
+
+
+def _hqp_act(action: str, state: dict, now: float, root: Path) -> Tuple[str, str, Optional[str], Optional[str]]:
+    root = root or ROOT
+    record, show = _hqp_unit_or_refuse(root)
+    if action != "start":
+        floor = _hqp_floor(state, now)
+        if floor:
+            return "floor", floor, None, hqp_state(root)
+        state["hqplayer_act_at"] = now
+    done = _systemctl(action, record["unit"], timeout=300)
+    after = hqp_show(record["unit"])
+    if done.returncode != 0:
+        err = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        return "failed", (f"systemctl {action} {record['unit']}: {err[-1] if err else 'exit ' + str(done.returncode)}"
+                          f"; now {_hqp_said(after)}")[:DETAIL_MAX], None, hqp_state(root)
+    answering = None
+    if action in ("start", "restart") and after.get("ActiveState") == "active":
+        answering = hqp_wait_answering()
+    said = f"{action}: {record['unit']} {_hqp_said(after)}"
+    if answering is not None:
+        said += "; HQPlayer answers" if answering else f"; HQPlayer did not answer within {HQP_ANSWER_WAIT} s"
+    return "done", said[:DETAIL_MAX], None, hqp_state(root, answering)
+
+
+def verb_hqplayer_start(state: dict, now: float, root: Path = None):
+    return _hqp_act("start", state, now, root)
+
+
+def verb_hqplayer_stop(state: dict, now: float, root: Path = None):
+    return _hqp_act("stop", state, now, root)
+
+
+def verb_hqplayer_restart(state: dict, now: float, root: Path = None):
+    return _hqp_act("restart", state, now, root)
+
+
+def _device_edits(value: str) -> List[_Edit]:
+    """`alsa-device.<id>-<dev>`: a card this machine has, by its id — the
+    output made ALSA's and its device that card's by NAME, which survives
+    the card's number moving."""
+    m = re.fullmatch(r"([A-Za-z0-9_]{1,15})-(\d{1,2})", value)
+    if m is None or m.group(1) not in {card["id"] for card in alsa_cards()}:
+        raise Refusal("refused", f"no sound card {value.rsplit('-', 1)[0]!r} on this machine")
+    return [_Edit("xml", "engine", "type", "alsa"),
+            _Edit("xml", "alsa", "device", f"hw:CARD={m.group(1)},DEV={m.group(2)}")]
+
+
+def hqp_edits(names: List[str]) -> List[Tuple[str, str, List[_Edit]]]:
+    """The asked names as edits — the whole batch refused on any name the
+    allowlist does not know, a value it does not take, or one key asked
+    twice."""
+    out, seen = [], set()
+    for name in sorted(names):
+        m = HQP_SET_NAME.fullmatch(name) if len(name.encode()) <= HQP_SET_MAX else None
+        if m is None or m.group(1) not in HQP_SETTINGS:
+            raise Refusal("refused", f"no such setting of HQPlayer's: {name[:HQP_SET_MAX]!r}")
+        key, value = m.group(1), m.group(2)
+        if key in seen:
+            raise Refusal("refused", f"{key} asked twice at once")
+        seen.add(key)
+        if key == "alsa-device":
+            edits = _device_edits(value)
+        else:
+            edits = (HQP_SETTINGS[key] or {}).get(value)
+            if edits is None:
+                raise Refusal("refused", f"{key} takes {', '.join(HQP_SETTINGS[key])}, not {value!r}")
+        out.append((key, value, edits))
+    return out
+
+
+def _apply(text: str, file: str, edits: List[_Edit]) -> str:
+    """`text` with each edit of `file` made in place — every other byte as it
+    was. An element or attribute not found exactly once is a refusal: this
+    HQPlayer keeps that setting elsewhere, or not at all."""
+    for e in (e for e in edits if e.file == file):
+        if file == "xml":
+            tag = _start_tag(text, e.element)
+            found = list(re.finditer(rf'(\s{re.escape(e.attribute)}=")([^"<>&]*)(")', tag.group(0))) if tag else []
+            if len(found) != 1:
+                raise Refusal("refused", f"this HQPlayer does not keep {e.element}@{e.attribute} in settings.xml")
+            start = tag.start() + found[0].start(2)
+            text = text[:start] + e.value + text[tag.start() + found[0].end(2):]
+        else:
+            span = _conf_span(text, e.element, e.attribute)
+            if span is None:
+                raise Refusal("refused", f"this HQPlayer does not keep [{e.element}] {e.attribute} in its .conf")
+            text = text[:span[0]] + e.value + text[span[1]:]
+    return text
+
+
+def _replace_keeping_mode(path: Path, text: str) -> None:
+    """HQPlayer's file replaced whole by one rename, its own mode kept (the
+    person's unit makes them private: UMask 0077)."""
+    mode = stat.S_IMODE(os.lstat(path).st_mode)
+    tmp = path.with_name(f".{path.name}.sautium-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _keep_copy(path: Path, stamp: str) -> None:
+    """A copy of HQPlayer's file beside it before an edit, the newest
+    HQP_COPIES kept."""
+    copy = path.with_name(f"{path.name}.sautium-{stamp}")
+    _write_private(copy, _read_bounded(path, HQP_SETTINGS_MAX) or b"", stat.S_IMODE(os.lstat(path).st_mode))
+    copies = sorted(path.parent.glob(f"{glob_escape(path.name)}.sautium-*"))
+    for old in copies[:-HQP_COPIES]:
+        old.unlink()
+
+
+def glob_escape(name: str) -> str:
+    return re.sub(r"([*?\[])", r"[\1]", name)
+
+
+def verb_hqplayer_set(state: dict, now: float, root: Path = None,
+                      names: Optional[List[str]] = None) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """The asked settings written to HQPlayer's files, HQPlayer stopped first
+    (so no exit of its writes over them), a copy of each file kept, started
+    again and read back; a start that fails or does not answer puts the
+    copies back and starts it again."""
+    root = root or ROOT
+    edits = hqp_edits(names or [])
+    if not edits:
+        raise Refusal("refused", "no setting asked")
+    record, _show = _hqp_unit_or_refuse(root)
+    floor = _hqp_floor(state, now)
+    if floor:
+        return "floor", floor, None, hqp_state(root)
+    files = {"xml": Path(record["folder"]) / "settings.xml", "conf": Path(record["conf"])}
+    wanted = [e for _, _, es in edits for e in es]
+    texts = {}
+    for file in {e.file for e in wanted}:
+        text = _read_text(files[file])
+        if text is None:
+            raise Refusal("refused", f"{files[file]} is not there")
+        texts[file] = (text, _apply(text, file, wanted))      # every refusal before anything stops
+    state["hqplayer_act_at"] = now
+    stopped = _systemctl("stop", record["unit"], timeout=300)
+    if stopped.returncode != 0 or hqp_show(record["unit"]).get("ActiveState") not in ("inactive", "failed"):
+        return "failed", f"HQPlayer did not stop ({_hqp_said(hqp_show(record['unit']))}): nothing written", \
+            None, hqp_state(root)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    for file, (before, after) in texts.items():
+        if before != after:
+            _keep_copy(files[file], stamp)
+            _replace_keeping_mode(files[file], after)
+    said = ", ".join(f"{key} {value}" for key, value, _ in edits)
+    started = _systemctl("start", record["unit"], timeout=300)
+    answering = started.returncode == 0 and hqp_show(record["unit"]).get("ActiveState") == "active" \
+        and hqp_wait_answering()
+    held = hqp_settings(record)
+    if answering and all(held.get(key) == value for key, value, _ in edits):
+        return "done", f"HQPlayer took {said}", None, hqp_state(root, True)
+    _systemctl("stop", record["unit"], timeout=300)
+    for file, (before, after) in texts.items():
+        if before != after:
+            _replace_keeping_mode(files[file], before)
+    _systemctl("start", record["unit"], timeout=300)
+    back = hqp_wait_answering()
+    why = "did not start" if not answering else "did not keep it"
+    return "failed", (f"HQPlayer {why} with {said}: the previous settings are back"
+                      f"{'' if back else f', and HQPlayer did not answer within {HQP_ANSWER_WAIT} s'}"), \
+        None, hqp_state(root, back)
+
+
+def _hqp_state_or_none(verb: str, root: Path) -> Optional[str]:
+    """The state a refused or failed HQPlayer verb still says — the node's
+    screen reads it from any of them — or None for another verb, or where
+    the record itself is refused."""
+    if not verb.startswith("hqplayer"):
+        return None
+    try:
+        return hqp_state(root)
+    except Refusal:
+        return None
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log(f"HQPlayer's state not read: {e}")
+        return None
+
+
+def _hqplayer_asked(asked: List[str]) -> Dict[str, str]:
+    """Which HQPlayer verbs of one run act, and which are answered by
+    another's act: a stop asked with anything else is the person's last word
+    — the rest are refused; a setting restarts HQPlayer, so a start or a
+    restart asked with it is answered by it; a restart covers a start."""
+    hq = [v for v in asked if v.startswith("hqplayer-")]
+    if "hqplayer-stop" in hq:
+        return {v: "hqplayer-stop" for v in hq}
+    for lead in ("hqplayer-set", "hqplayer-restart", "hqplayer-start"):
+        if lead in hq:
+            return {v: lead for v in hq}
+    return {}
+
+
+VERB = {"check": verb_check, "update": verb_update, "diagnostics": verb_diagnostics,
+        "hqplayer": verb_hqplayer, "hqplayer-start": verb_hqplayer_start, "hqplayer-stop": verb_hqplayer_stop,
+        "hqplayer-restart": verb_hqplayer_restart, "hqplayer-set": verb_hqplayer_set}
 
 
 # -- the answer ----------------------------------------------------------------
@@ -1463,7 +1947,8 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
 
         for verb, (outcome, detail, release) in list((state.get("unsent") or {}).items()):
             said(verb, outcome, detail, release, None, replayed=True)
-        asked, _left = drain(root)
+        settings: List[str] = []
+        asked, _left = drain(root, settings)
         try:
             resumed = resume(state, time.time() if now is None else now, root)
         except NotReady as e:
@@ -1474,15 +1959,34 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             return 3
         if resumed:
             said("update", *resumed)
+        hqplayer = _hqplayer_asked(asked)
+        acted: Dict[str, tuple] = {}
         for verb in asked:
+            lead = hqplayer.get(verb)
+            if lead is not None and lead != verb:
+                continue                    # answered with its lead's act, below
             moment = time.time() if now is None else now
+            table = verbs or VERB
+            act = table[verb] if verb != "hqplayer-set" else (
+                lambda s, m, r: table["hqplayer-set"](s, m, r, names=settings))
             try:
-                outcome, detail, release, report = (verbs or VERB)[verb](state, moment, root)
+                outcome, detail, release, report = act(state, moment, root)
             except Refusal as r:
-                outcome, detail, release, report = r.outcome, r.detail, r.release, None
+                outcome, detail, release, report = r.outcome, r.detail, r.release, _hqp_state_or_none(verb, root)
             except Exception as e:        # the verb's failure is its answer; the log keeps the trace
                 log(traceback.format_exc().rstrip())
-                outcome, detail, release, report = "failed", f"{type(e).__name__}: {e}", None, None
+                outcome, detail, release, report = ("failed", f"{type(e).__name__}: {e}", None,
+                                                    _hqp_state_or_none(verb, root))
+            said(verb, outcome, detail, release, report)
+            acted[verb] = (outcome, detail, release, report)
+        for verb, lead in hqplayer.items():
+            if lead == verb or lead not in acted:
+                continue
+            outcome, detail, release, report = acted[lead]
+            if lead == "hqplayer-stop":
+                outcome, detail = "refused", "asked together with a stop: HQPlayer was stopped"
+            else:
+                detail = f"done by the {lead[len('hqplayer-'):]} asked with it: {detail}"[:DETAIL_MAX]
             said(verb, outcome, detail, release, report)
         installed = state.get("installed")
         if failed:

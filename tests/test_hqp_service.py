@@ -1,0 +1,398 @@
+"""HQP-SERVICE-1: HQPlayer on the node's own machine — the host agent's
+verbs on the one unit the host recorded, HQPlayer's settings written to its
+files from an allowlist, the console setup's `./sautium hqplayer`, and the
+node's ear for the DAC. No real unit and no real HQPlayer: systemctl is a
+recorder, HQPlayer's control a socket of the test's."""
+
+import importlib.util
+import json
+import socket
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "backend"))
+
+
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ha = _load(REPO / "scripts" / "host_agent.py", "host_agent_hqp")
+
+# The two files as read on 2026-12-01 (HQP-SERVICE-1 §6.1): their shapes, values of the test's own
+PI_XML = ('<?xml version="1.0" encoding="UTF-8"?>\n<hqplayer>\n'
+          ' <engine adaptive_rate="1" auto_family="1" cd_drive="/dev/cdrom" channels="2" cuda="0" '
+          'direct_sdm="0" type="alsa" volume_limit="0.00000000000000000">\n'
+          '  <defaults bitrate="49152000" filter="40" mode="-1" samplerate="768000"/>\n'
+          '  <alsa any_dsd="1" channel_offset="0" dac_bits="0" device="hw:CARD=Standa,DEV=0" dualwire="0" '
+          'pack_sdm="0" period_time="0"/>\n'
+          ' </engine>\n <log enabled="0"/>\n <upnp configid="1" freewheel="1"/>\n</hqplayer>\n')
+CONF = "[MainWindow]\nnetwork=true\nvolume=-3\n\n[Other]\nnetwork=false\n"
+CARDS = (" 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0\n"
+         "                      vc4-hdmi-0\n"
+         " 3 [Standa         ]: USB-Audio - Cyan 2\n"
+         "                      Holo Audio Cyan 2 at usb-xhci-hcd.1-1, high speed\n")
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    root = tmp_path / "sautium"
+    (root / "host" / "bin").mkdir(parents=True)
+    (root / "run" / "requests").mkdir(parents=True)
+    (root / "host" / "agent.env").write_text("SAUTIUM_HOST_CHANNEL_KEY=" + "ab" * 32 + "\n")
+    return root
+
+
+@pytest.fixture
+def hqp(tmp_path, checkout, monkeypatch):
+    """HQPlayer's two files, its record, the machine's cards, and systemd as
+    a recorder whose unit runs the recorded binary."""
+    folder = tmp_path / "home" / ".hqplayer"
+    folder.mkdir(parents=True)
+    (folder / "settings.xml").write_text(PI_XML)
+    (folder / "settings.xml").chmod(0o600)
+    conf = tmp_path / "home" / ".config" / "Signalyst" / "HQPlayer 5 Desktop.conf"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(CONF)
+    binary = tmp_path / "usr" / "bin" / "hqplayer6desktop"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    record = {"unit": "hqplayer-desktop.service", "made": False, "binary": str(binary),
+              "folder": str(folder), "conf": str(conf)}
+    (checkout / "host" / "hqplayer.json").write_text(json.dumps(record))
+    cards = tmp_path / "cards"
+    cards.write_text(CARDS)
+    monkeypatch.setattr(ha, "ALSA_CARDS", cards)
+    unit = {"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "Result": "success",
+            "ExecStart": f"{{ path={binary} ; argv[]={binary} ; }}", "UnitFileState": "disabled"}
+    calls = []
+
+    class Done:
+        def __init__(self, code=0):
+            self.returncode, self.stdout, self.stderr = code, b"", b""
+
+    def systemctl(*args, timeout=120):
+        calls.append((args, (folder / "settings.xml").read_text(), conf.read_text()))
+        if args[0] == "stop":
+            unit["ActiveState"], unit["SubState"] = "inactive", "dead"
+        elif args[0] in ("start", "restart"):
+            unit["ActiveState"], unit["SubState"] = "active", "running"
+        return Done(0)
+
+    monkeypatch.setattr(ha, "_systemctl", systemctl)
+    monkeypatch.setattr(ha, "hqp_show", lambda name: dict(unit))
+    monkeypatch.setattr(ha, "hqp_wait_answering", lambda *a, **k: True)
+    return {"folder": folder, "conf": conf, "record": record, "unit": unit, "calls": calls,
+            "binary": binary}
+
+
+# -- the allowlist ---------------------------------------------------------------
+
+def test_the_agent_and_the_node_agree_on_the_settings():
+    import host_channel
+    assert set(ha.HQP_SETTINGS) == set(host_channel.HQP_SETTINGS)
+    for key, values in ha.HQP_SETTINGS.items():
+        assert (values is None) == (host_channel.HQP_SETTINGS[key] is None)
+        if values is not None:
+            assert set(values) == set(host_channel.HQP_SETTINGS[key]), key
+    assert set(host_channel.HQP_VERBS) <= set(host_channel.VERBS)
+    assert not any("volume" in e.attribute for values in ha.HQP_SETTINGS.values() if values
+                   for edits in values.values() for e in edits)
+
+
+@pytest.mark.parametrize("name", [
+    "hqplayer-set.volume-limit.0", "hqplayer-set.log.maybe", "hqplayer-set.log.on.x", "hqplayer-set..on",
+    "hqplayer-set.LOG.on", "hqplayer-set.log." + "a" * 33, "hqplayer-set.dac-bits.20",
+])
+def test_a_name_the_allowlist_does_not_know_refuses_the_whole_batch(hqp, name):
+    with pytest.raises(ha.Refusal):
+        ha.hqp_edits(["hqplayer-set.log.on", name])
+
+
+def test_one_key_asked_twice_is_refused(hqp):
+    with pytest.raises(ha.Refusal, match="twice"):
+        ha.hqp_edits(["hqplayer-set.log.on", "hqplayer-set.log.off"])
+
+
+def test_the_device_is_a_card_this_machine_has_by_its_name(hqp):
+    (_, _, edits), = ha.hqp_edits(["hqplayer-set.alsa-device.Standa-0"])
+    assert [(e.element, e.attribute, e.value) for e in edits] == [
+        ("engine", "type", "alsa"), ("alsa", "device", "hw:CARD=Standa,DEV=0")]
+    with pytest.raises(ha.Refusal, match="no sound card"):
+        ha.hqp_edits(["hqplayer-set.alsa-device.Loopback-0"])
+
+
+def test_the_kernels_list_of_cards_is_read_by_id_and_name(hqp):
+    assert ha.alsa_cards() == [{"id": "vc4hdmi0", "name": "vc4-hdmi - vc4-hdmi-0"},
+                               {"id": "Standa", "name": "USB-Audio - Cyan 2"}]
+
+
+# -- the files -------------------------------------------------------------------
+
+def test_an_edit_changes_the_one_attribute_and_every_other_byte_stays():
+    edits = ha.hqp_edits.__globals__["HQP_SETTINGS"]["log"]["on"]
+    after = ha._apply(PI_XML, "xml", edits)
+    assert after == PI_XML.replace('<log enabled="0"/>', '<log enabled="1"/>')
+    after = ha._apply(PI_XML, "xml", ha.HQP_SETTINGS["auto-family"]["off"])
+    assert after == PI_XML.replace('adaptive_rate="1" auto_family="1"', 'adaptive_rate="0" auto_family="0"')
+    conf = ha._apply(CONF, "conf", ha.HQP_SETTINGS["network"]["off"])
+    assert conf == CONF.replace("[MainWindow]\nnetwork=true", "[MainWindow]\nnetwork=false")
+
+
+def test_a_setting_this_hqplayer_does_not_keep_there_is_refused():
+    with pytest.raises(ha.Refusal, match="does not keep"):
+        ha._apply(PI_XML.replace(' direct_sdm="0"', ""), "xml", ha.HQP_SETTINGS["direct-sdm"]["on"])
+    with pytest.raises(ha.Refusal, match="does not keep"):
+        ha._apply("[MainWindow]\nvolume=1\n", "conf", ha.HQP_SETTINGS["network"]["on"])
+    two = PI_XML.replace("<log enabled=\"0\"/>", "<log enabled=\"0\"/><log enabled=\"1\"/>")
+    with pytest.raises(ha.Refusal):
+        ha._apply(two, "xml", ha.HQP_SETTINGS["log"]["on"])
+
+
+def test_the_settings_are_read_in_the_allowlists_words(hqp):
+    found = ha.hqp_settings(hqp["record"])
+    assert found == {"auto-family": "on", "direct-sdm": "off", "log": "off", "network": "on",
+                     "dac-bits": "0", "alsa-device": "Standa-0", "output": "alsa"}
+
+
+# -- the verbs -------------------------------------------------------------------
+
+def test_a_setting_is_written_with_hqplayer_stopped_a_copy_kept_and_read_back(checkout, hqp):
+    outcome, detail, _, report = ha.verb_hqplayer_set({}, 100.0, checkout,
+                                                      names=["hqplayer-set.log.on", "hqplayer-set.network.off"])
+    assert outcome == "done", detail
+    calls = hqp["calls"]
+    assert [c[0][0] for c in calls] == ["stop", "start"]
+    # Untouched while HQPlayer ran; written before the start
+    assert '<log enabled="0"/>' in calls[0][1] and '<log enabled="1"/>' in calls[1][1]
+    assert "network=true" in calls[0][2] and "[MainWindow]\nnetwork=false" in calls[1][2]
+    assert (hqp["folder"] / "settings.xml").read_text() == PI_XML.replace('enabled="0"', 'enabled="1"')
+    assert oct((hqp["folder"] / "settings.xml").stat().st_mode & 0o777) == "0o600"
+    copies = sorted(hqp["folder"].glob("settings.xml.sautium-*"))
+    assert len(copies) == 1 and copies[0].read_text() == PI_XML
+    assert json.loads(report)["settings"]["log"] == "on"
+
+
+def test_a_start_that_does_not_answer_puts_the_copies_back(checkout, hqp, monkeypatch):
+    answers = iter([False, True])
+    monkeypatch.setattr(ha, "hqp_wait_answering", lambda *a, **k: next(answers))
+    outcome, detail, _, _ = ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.dac-bits.24"])
+    assert outcome == "failed" and "previous settings are back" in detail
+    assert (hqp["folder"] / "settings.xml").read_text() == PI_XML
+    # Stopped before its files went back, started after
+    assert [c[0][0] for c in hqp["calls"]] == ["stop", "start", "stop", "start"]
+    assert 'dac_bits="24"' in hqp["calls"][2][1] and 'dac_bits="0"' in hqp["calls"][3][1]
+
+
+def test_a_refused_setting_stops_nothing(checkout, hqp):
+    with pytest.raises(ha.Refusal):
+        ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.alsa-device.Nope-0"])
+    assert hqp["calls"] == []
+
+
+def test_the_unit_is_the_hosts_record_checked_against_systemd(checkout, hqp, tmp_path):
+    hqp["unit"]["ExecStart"] = "{ path=/usr/bin/sh ; argv[]=/usr/bin/sh -c x ; }"
+    with pytest.raises(ha.Refusal, match="no longer runs"):
+        ha.verb_hqplayer_stop({}, 100.0, checkout)
+    hqp["unit"]["LoadState"] = "not-found"
+    with pytest.raises(ha.Refusal, match="not there any more"):
+        ha.verb_hqplayer_restart({}, 100.0, checkout)
+    assert hqp["calls"] == []
+    (checkout / "host" / "hqplayer.json").unlink()
+    with pytest.raises(ha.Refusal, match="./sautium hqplayer"):
+        ha.verb_hqplayer_start({}, 100.0, checkout)
+
+
+@pytest.mark.parametrize("record", [
+    {"unit": "../x.service"}, {"unit": "a.service; rm -rf /"}, {"binary": "/usr/bin/sh"},
+    {"folder": "relative"}, {"unit": "hqplayer-desktop.timer"},
+])
+def test_a_record_not_of_the_setups_form_is_refused(checkout, hqp, record):
+    (checkout / "host" / "hqplayer.json").write_text(json.dumps({**hqp["record"], **record}))
+    with pytest.raises(ha.Refusal, match="not the setup's"):
+        ha.hqp_record(checkout)
+
+
+def test_a_stop_or_a_restart_has_a_floor_a_start_none(checkout, hqp):
+    state = {}
+    assert ha.verb_hqplayer_restart(state, 100.0, checkout)[0] == "done"
+    assert ha.verb_hqplayer_stop(state, 110.0, checkout)[0] == "floor"
+    assert ha.verb_hqplayer_start(state, 111.0, checkout)[0] == "done"
+    assert ha.verb_hqplayer_stop(state, 131.0, checkout)[0] == "done"
+    assert [c[0][0] for c in hqp["calls"]] == ["restart", "start", "stop"]
+
+
+def test_a_stop_asked_with_a_start_is_the_last_word(checkout, hqp, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    for name in ("hqplayer-start", "hqplayer-stop", "hqplayer-set.log.on"):
+        (checkout / "run" / "requests" / name).write_text("")
+    said = []
+    monkeypatch.setattr(ha, "answer", lambda verb, outcome, detail, *a, **k: said.append((verb, outcome)) or True)
+    assert ha.run(checkout, "http://127.0.0.1:9", now=100.0, start_probe=lambda: None) == 0
+    assert [c[0][0] for c in hqp["calls"]] == ["stop"]
+    assert dict(said) == {"hqplayer-stop": "done", "hqplayer-start": "refused", "hqplayer-set": "refused"}
+
+
+def test_a_setting_answers_a_start_asked_with_it(checkout, hqp, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    for name in ("hqplayer-restart", "hqplayer-set.log.on"):
+        (checkout / "run" / "requests" / name).write_text("")
+    said = []
+    monkeypatch.setattr(ha, "answer", lambda verb, outcome, detail, *a, **k: said.append((verb, outcome)) or True)
+    ha.run(checkout, "http://127.0.0.1:9", now=100.0, start_probe=lambda: None)
+    assert [c[0][0] for c in hqp["calls"]] == ["stop", "start"]
+    assert dict(said) == {"hqplayer-set": "done", "hqplayer-restart": "done"}
+
+
+def test_a_refused_verb_still_says_what_the_host_sees(checkout, hqp, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    hqp["unit"]["LoadState"] = "not-found"
+    (checkout / "run" / "requests" / "hqplayer-stop").write_text("")
+    said = []
+    monkeypatch.setattr(ha, "answer", lambda verb, outcome, detail, release, report, *a, **k:
+                        said.append((verb, outcome, report)) or True)
+    ha.run(checkout, "http://127.0.0.1:9", now=100.0, start_probe=lambda: None)
+    (verb, outcome, report), = said
+    assert outcome == "refused" and json.loads(report)["unit"]["loaded"] is False
+
+
+def test_the_drain_takes_a_settings_name_as_its_verb(checkout):
+    for name in ("hqplayer-set.log.on", "hqplayer-set", "hqplayer-set.x"):
+        (checkout / "run" / "requests" / name).write_text("")
+    settings = []
+    asked, left = ha.drain(checkout, settings)
+    assert asked == ["hqplayer-set"] and settings == ["hqplayer-set.log.on"] and left == 0
+
+
+# -- HQPlayer's own word -------------------------------------------------------------
+
+def _listener(reply):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            conn.recv(1024)
+            if reply is not None:
+                conn.sendall(reply)
+            threading.Event().wait(1.5) if reply is None else None
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server
+
+
+def test_hqplayer_answers_by_naming_a_product_on_loopback():
+    server = _listener(b'<GetInfo name="pi" product="Signalyst HQPlayer Desktop" version="6.2.1"/>\n')
+    try:
+        assert ha.hqp_answers(server.getsockname()[1], wait=1.0)
+    finally:
+        server.close()
+    silent = _listener(None)
+    try:
+        assert not ha.hqp_answers(silent.getsockname()[1], wait=0.5)
+    finally:
+        silent.close()
+
+
+def test_after_a_start_the_wait_is_bounded():
+    slept = []
+    assert not ha.hqp_wait_answering(port=9, limit=1.0, sleep=slept.append)
+    assert sum(slept) <= 1.0 and slept == sorted(slept)
+
+
+# -- the node's ear for the DAC -----------------------------------------------------
+
+def test_a_sound_card_event_is_read_the_cards_devices_are_not():
+    import hqp_here
+    add = b"add@/devices/platform/usb/sound/card3\0ACTION=add\0DEVPATH=/devices/platform/usb/sound/card3\0" \
+          b"SUBSYSTEM=sound\0SEQNUM=1\0"
+    assert hqp_here.parse_uevent(add) == ("add", "card3", "/devices/platform/usb/sound/card3")
+    pcm = add.replace(b"card3", b"card3/pcmC3D0p")
+    assert hqp_here.parse_uevent(pcm) is None
+    usb = add.replace(b"SUBSYSTEM=sound", b"SUBSYSTEM=usb")
+    assert hqp_here.parse_uevent(usb) is None
+
+
+def test_hqplayers_dac_leaving_and_coming_back_is_said_and_another_card_is_not(tmp_path, monkeypatch):
+    import hqp_here
+    sysfs = tmp_path / "sys"
+    (sysfs / "devices" / "usb" / "sound" / "card3").mkdir(parents=True)
+    (sysfs / "devices" / "usb" / "sound" / "card3" / "id").write_text("Standa\n")
+    (sysfs / "devices" / "hdmi" / "sound" / "card0").mkdir(parents=True)
+    (sysfs / "devices" / "hdmi" / "sound" / "card0" / "id").write_text("vc4hdmi0\n")
+    monkeypatch.setattr(hqp_here, "SYS", sysfs)
+    monkeypatch.setattr(hqp_here, "hqplayer_device", lambda: "Standa")
+    said, returned = [], []
+    monkeypatch.setattr(hqp_here, "_said", lambda: said.append(1))
+    monkeypatch.setattr(hqp_here, "_at_return", lambda: returned.append(1))
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    hqp_here._dac.heard = True
+    hqp_here.heard("add", "card0", "/devices/hdmi/sound/card0")
+    assert said == []
+    hqp_here.heard("add", "card3", "/devices/usb/sound/card3")     # plugged in: the screen's row
+    assert said == [1] and hqp_here.dac_state()["present"] is True and returned == []
+    hqp_here.heard("remove", "card0", "/devices/hdmi/sound/card0")
+    assert said == [1]
+    hqp_here.heard("remove", "card3", "/devices/usb/sound/card3")
+    assert said == [1, 1] and hqp_here.dac_gone() is not None and hqp_here.dac_state()["present"] is False
+    hqp_here.heard("add", "card3", "/devices/usb/sound/card3")
+    threading.Event().wait(0.1)
+    assert said == [1, 1, 1] and hqp_here.dac_gone() is None and returned == [1]
+
+
+def test_at_the_return_a_silent_hqplayer_is_restarted_once(monkeypatch):
+    import hqp_here
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    asked = []
+    monkeypatch.setattr(hqp_here, "ask_restart", lambda by_node: asked.append(by_node))
+    monkeypatch.setattr(hqp_here.host_channel, "available", lambda: True)
+    monkeypatch.setattr(hqp_here, "host_view", lambda: {"unit": {"loaded": True, "runs_hqplayer": True}})
+    monkeypatch.setattr(hqp_here, "look", lambda: "running")
+    hqp_here._at_return()
+    assert asked == []
+    monkeypatch.setattr(hqp_here, "look", lambda: "not_answering")
+    hqp_here._at_return()
+    hqp_here._at_return()               # the floor: once a return
+    assert asked == [True]
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    monkeypatch.setattr(hqp_here, "host_view", lambda: {"unit": None})
+    hqp_here._at_return()
+    assert asked == [True]
+
+
+# -- the console setup ------------------------------------------------------------
+
+def test_the_unit_the_setup_makes_runs_hqplayer_with_no_display_and_its_cap():
+    setup = _load(REPO / "scripts" / "setup.py", "sautium_setup_hqp")
+    text = setup.hqp_unit_text("/usr/bin/hqplayer6desktop", "10G")
+    assert "Environment=QT_QPA_PLATFORM=offscreen" in text and "UMask=0077" in text
+    assert "ExecStart=/usr/bin/hqplayer6desktop\n" in text and "MemoryMax=10G\nMemorySwapMax=0\n" in text
+    assert "Restart=on-failure" in text and "WantedBy=default.target" in text
+    assert "MemoryMax" not in setup.hqp_unit_text("/usr/bin/hqplayer6desktop", None)
+    machine_tier = _load(REPO / "desktop" / "machine_tier.py", "machine_tier_hqp")
+    assert [machine_tier.hqplayer_memory(g) for g in (15.8, 7.6, 3.7)] == ["10G", "4G", None]
+
+
+def test_the_setup_finds_the_users_units_that_run_hqplayer():
+    setup = _load(REPO / "scripts" / "setup.py", "sautium_setup_hqp2")
+    shown = setup.parse_show("Id=hqplayer-desktop.service\nExecStart={ path=/usr/bin/hqplayer6desktop ; "
+                             "argv[]=/usr/bin/hqplayer6desktop ; }\nUnitFileState=disabled\nActiveState=active\n\n"
+                             "Id=other.service\nExecStart={ path=/usr/bin/python3 ; }\n")
+    assert [u["Id"] for u in shown] == ["hqplayer-desktop.service", "other.service"]
+    assert setup.HQP_RUNS.search(shown[0]["ExecStart"]).group(1) == "/usr/bin/hqplayer6desktop"
+    assert setup.HQP_RUNS.search(shown[1]["ExecStart"]) is None
+    # The agent takes what the setup records
+    assert ha.HQP_BINARY.fullmatch("/usr/bin/hqplayer6desktop") and ha.HQP_UNIT.fullmatch(setup.HQP_UNIT_MADE)

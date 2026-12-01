@@ -335,6 +335,21 @@ _PG_BY_RAM = (   # (at least this many GiB, a value per key of PG_KEYS — None:
 )
 
 
+# HQPlayer Desktop beside a node, as a user unit `./sautium hqplayer` makes:
+# its memory cap, so that a filter too heavy for the machine ends HQPlayer
+# alone and never the node (a fixed rate across rate families built past
+# 15 GiB on a 16 GB Pi, PI-HQP-1 E1). 10G on 16 GB is MASTER-PI's interim
+# value (its E1 sets the lasting one); 4G on 8 GB is not measured; under that
+# HQPlayer Desktop beside a node is not offered a unit (HQP-SERVICE-1 Q5).
+_HQP_BY_RAM = ((12, "10G"), (6, "4G"))
+
+
+def hqplayer_memory(ram_gib: float) -> Optional[str]:
+    """HQPlayer's MemoryMax= on a board of `ram_gib`, or None where the
+    setup offers it no unit."""
+    return next((cap for floor, cap in _HQP_BY_RAM if ram_gib >= floor), None)
+
+
 def _pg_row(ram_gib: float) -> tuple:
     return next(row for row in _PG_BY_RAM if ram_gib >= row[0])
 

@@ -4553,6 +4553,10 @@ a.am-kind { text-decoration: none; }
 }
 
 .hqp-row-hint.is-left { text-align: left; }
+/* HQPlayer on this computer: the command that records how it runs, and the
+   Output picker's one-tap Start / Restart at the size of its line */
+.hqp-here-intro code { font-family: var(--font-mono); color: var(--color-text); }
+.output-hqp-here .btn-link { font-size: inherit; }
 .hqp-fav-strip {
   padding: calc(8 * var(--px)) calc(14 * var(--px)) calc(14 * var(--px));
   display: flex;

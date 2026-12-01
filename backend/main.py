@@ -858,6 +858,18 @@ async def lifespan(app: FastAPI):
     import mount_watch
     mount_watch.start()
 
+    # HQPlayer on this machine (HQP-SERVICE-1): its DAC heard coming and
+    # going, and what the host sees of it asked once — the screen then has
+    # the host's view before anyone acts
+    import hqp_here
+    hqp_here.start()
+    import host_channel
+    if host_channel.available():
+        try:
+            host_router.leave_request("hqplayer")
+        except (host_channel.NoChannel, OSError) as e:
+            logger.warning("HQPlayer's state was not asked of the host agent: %s", e)
+
     # A Raspberry Pi's weak supply, said once (no thread anywhere else)
     import power_watch
     power_watch.start()
