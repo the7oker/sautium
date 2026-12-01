@@ -76,16 +76,44 @@ def test_a_bridged_container_offers_the_addresses_it_was_told_never_its_bridge(l
     assert links.links(8800) == []
 
 
-def test_the_links_route_is_signed_and_uses_the_port_the_page_came_by(links, monkeypatch):
+def _device_links(port, pair=""):
     import asyncio
 
-    import auth_hmac
     from routers import auth
+    request = types.SimpleNamespace(url=types.SimpleNamespace(port=port))
+    return asyncio.run(auth.device_links(request, opened=(auth.DeviceLinksRequest(pair=pair),
+                                                          lambda answer: answer)))
+
+
+def test_the_links_route_is_signed_and_uses_the_port_the_page_came_by(links, monkeypatch):
+    import auth_hmac
     assert "/api/auth/device-links" not in auth_hmac.WHITELIST_EXACT
     assert not any("/api/auth/device-links".startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
-    request = types.SimpleNamespace(url=types.SimpleNamespace(port=18800))
-    answer = asyncio.run(auth.device_links(request))
+    answer = _device_links(18800)
     assert [l["url"] for l in answer["links"]][0] == "http://10.1.2.3:18800/"
+    assert answer["pair_seconds"] == 0
+
+
+def test_a_code_that_pairs_rides_the_links_and_no_other_does(links, monkeypatch):
+    """B-204: a node with no password has no password to sign in with. A page
+    opened from its host holds the host's pairing code; while that code still
+    pairs, every link carries it (`#pair=`, as the host's own QR), and its QR
+    with it; a code that does not pair, or none, gives the plain address and
+    records no refusal (it is read, not redeemed). Nothing is minted."""
+    import device_auth
+    monkeypatch.setattr(device_auth, "_pin", None)
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    refused = []
+    monkeypatch.setattr(device_auth, "pin_refused", lambda: refused.append(1))
+    code = device_auth.issue_pin()
+    answer = _device_links(8800, code.lower())
+    assert [l["url"] for l in answer["links"]] == [f"http://10.1.2.3:8800/#pair={code}",
+                                                  f"http://100.64.0.10:8800/#pair={code}"]
+    assert 0 < answer["pair_seconds"] <= device_auth.PIN_TTL_SECONDS
+    assert answer["links"][0]["qr"] != _device_links(8800)["links"][0]["qr"]
+    stale = _device_links(8800, "AAAA-BBBB-CCCC")
+    assert stale["pair_seconds"] == 0 and all("#" not in l["url"] for l in stale["links"])
+    assert refused == [] and device_auth.pin_state()["code"] == code
 
 
 # -- the page's own functions ----------------------------------------------------------------
@@ -156,8 +184,11 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
     """The email is optional, validated before anything is made, and sent
     with the account: it is kept there until the key is made (SEC-S5), and
     its code goes from Profile then — no grant rides to the next page."""
-    assert 'input("auth-email", "email", "email (optional)")' in AUTH
-    assert "This machine is too small to earn its network identity by computing." in AUTH
+    assert 'input("auth-email", "email", "email (optional)", "", true)' in AUTH
+    # its sentence the node's (desktop/setup_words): on a node that never
+    # computes its identity, the way to one — a warning, in sight
+    assert "const [email, emailMore] = (emailRoad ? w.email_road : w.email) || [\"\", \"\"];" in AUTH
+    assert 'said(say(email, emailMore, { warn: emailRoad, about: "the email" }))' in AUTH
     assert AUTH.index("That email does not look right") < AUTH.index(
         "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH

@@ -20,9 +20,11 @@ import threading
 import webbrowser
 from typing import Optional
 
+import tkinter
+
 import customtkinter as ctk
 
-from desktop import password_strength
+from desktop import password_strength, setup_words
 from desktop.agent_login import (
     AgentLogin,
     claude_login_command,
@@ -47,6 +49,15 @@ from desktop.utils import (
 
 logger = logging.getLogger(__name__)
 
+# The text colours the steps share: a hint, a warning a person must not miss,
+# a refusal
+DIM = "gray"
+WARN = "#E8B06F"
+REFUSED = "#C1564E"
+# The prose column of a step's fields: the 600 px content frame less its
+# scrollbar and the column's margins (Tk wraps at a pixel column)
+WRAP = 480
+
 
 def _link_button(parent, text: str, url: str) -> ctk.CTkButton:
     return ctk.CTkButton(
@@ -56,16 +67,101 @@ def _link_button(parent, text: str, url: str) -> ctk.CTkButton:
     )
 
 
-# What the password field makes, in its two states (SEC-S5 §20; draft words
-# for the owner's words review — the page's are auth.js's for its two hosts)
-RANDOM_IDENTITY = (
-    "No password: your identity is a random key. Nobody can guess it or make it again — not even "
-    "you. It lives on this machine and in the identity file you export (Settings › Backup & "
-    "Restore); keep that file safe. Other browsers sign in with the pairing code this computer "
-    "shows.")
-PASSWORD_MAKES = (
-    "Your nickname and this password make your identity again on any machine — and so does anyone "
-    "who guesses it. The time above is how long one GPU would need. " + password_strength.PASSWORD_NOTE)
+class Info:
+    """ⓘ at the end of a sentence: the rest of what it says, unfolded under
+    it by a click (or Space / Return once it has the focus) and folded back by
+    the next (WIZARD-WORDS-1 §4). `place(more)` puts the unfolded text where
+    the sentence's container lays it out — pack or grid — and `reveal(more)`
+    scrolls the step to it."""
+
+    def __init__(self, button_master, more_master, text: str, place, reveal, wraplength: int = WRAP):
+        self.more = ctk.CTkLabel(more_master, text=text, text_color=DIM, anchor="w", justify="left",
+                                 height=0, wraplength=wraplength, font=ctk.CTkFont(size=12))
+        self.button = ctk.CTkButton(button_master, text="ⓘ", width=24, height=22, fg_color="transparent",
+                                    hover_color=("gray80", "gray25"), text_color=("gray30", "gray70"),
+                                    border_width=0, border_color=("gray40", "gray60"),
+                                    font=ctk.CTkFont(size=15), command=self.toggle)
+        self.button.pack(side="left", padx=(4, 0), anchor="n")
+        self._place, self._reveal = place, reveal
+        self.shown = False
+        # A customtkinter button is a canvas in a frame and takes no focus:
+        # the frame takes it, shows that it has it, and answers a button's keys
+        tkinter.Frame.configure(self.button, takefocus=1)
+        for key in ("<space>", "<Return>"):
+            tkinter.Misc.bind(self.button, key, lambda _e: self.toggle())
+        # The second click of a double-click repeats the wish to open: a
+        # double-click binding is the more specific one, so that press is its
+        # and not the button's (Tk picks one binding per event and tag)
+        self.button.bind("<Double-Button-1>", lambda _e: "break")
+        tkinter.Misc.bind(self.button, "<FocusIn>", lambda _e: self.button.configure(border_width=1))
+        tkinter.Misc.bind(self.button, "<FocusOut>", lambda _e: self.button.configure(border_width=0))
+
+    def toggle(self):
+        self.shown = not self.shown
+        if self.shown:
+            self._place(self.more)
+            self._reveal(self.more)
+        else:
+            self._fold()
+
+    def offer(self, on: bool, text: Optional[str] = None):
+        """The ⓘ shown, or not where its sentence has nothing more now — then
+        folded; `text` replaces what it unfolds."""
+        if text is not None:
+            self.more.configure(text=text)
+        if on and not self.button.winfo_manager():
+            self.button.pack(side="left", padx=(4, 0), anchor="n")
+        elif not on:
+            self.button.pack_forget()
+            if self.shown:
+                self.shown = False
+                self._fold()
+
+    def _fold(self):
+        if self.more.winfo_manager() == "grid":
+            self.more.grid_remove()
+        else:
+            self.more.pack_forget()
+
+
+class _StepFrame(ctk.CTkScrollableFrame):
+    """A step's content. It scrolls when it is taller than the window, so
+    nothing a step says can push the navigation out (B-202), and its bar is
+    drawn only then — customtkinter 5 draws it always. The canvas and the bar
+    are the pinned customtkinter's own (desktop/requirements.txt, < 6)."""
+
+    def __init__(self, master, **kw):
+        super().__init__(master, **kw)
+        # Hidden from the start and judged only once the canvas is on screen:
+        # a bar gridded and removed again before its window was first mapped
+        # stayed drawn (Tk 8.6 under X)
+        self._scrollbar.grid_remove()
+        self.bind("<Configure>", self._fit, add="+")
+        self._parent_canvas.bind("<Configure>", self._fit, add="+")
+
+    def _fit(self, _event=None):
+        if not self._parent_canvas.winfo_ismapped():
+            return
+        if self.winfo_reqheight() > self._parent_canvas.winfo_height():
+            self._scrollbar.grid()
+        else:
+            self._scrollbar.grid_remove()
+
+    def top(self):
+        self._parent_canvas.yview_moveto(0)
+
+    def reveal(self, widget):
+        """Scroll so that `widget`, just unfolded, is in view."""
+        self.update_idletasks()
+        total = max(self.winfo_height(), 1)
+        seen = self._parent_canvas.winfo_height()
+        first = self._parent_canvas.yview()[0] * total
+        y = widget.winfo_rooty() - self.winfo_rooty()
+        bottom = y + widget.winfo_height()
+        if bottom > first + seen:
+            self._parent_canvas.yview_moveto(min(y, bottom - seen) / total)
+        elif y < first:
+            self._parent_canvas.yview_moveto(y / total)
 
 
 class SetupWizard(ctk.CTkToplevel):
@@ -133,13 +229,10 @@ class SetupWizard(ctk.CTkToplevel):
         self.container = ctk.CTkFrame(self, fg_color="transparent")
         self.container.pack(fill="both", expand=True, padx=20, pady=20)
 
-        # Step content frame
-        self.content_frame = ctk.CTkFrame(self.container, fg_color="transparent")
-        self.content_frame.pack(fill="both", expand=True)
-
-        # Navigation buttons
+        # The navigation first, at the bottom: pack hands out the room in the
+        # order it is asked, so the buttons are never what gives way (B-202)
         self.nav_frame = ctk.CTkFrame(self.container, fg_color="transparent")
-        self.nav_frame.pack(fill="x", pady=(10, 0))
+        self.nav_frame.pack(side="bottom", fill="x", pady=(10, 0))
 
         self.btn_back = ctk.CTkButton(
             self.nav_frame, text="Back", width=100,
@@ -159,6 +252,31 @@ class SetupWizard(ctk.CTkToplevel):
         )
         self.step_label.pack(side="right", padx=20)
 
+        # The step's content, which scrolls when it is taller than the window
+        self.body = ctk.CTkFrame(self.container, fg_color="transparent")
+        self.body.pack(fill="both", expand=True)
+        self.content_frame = _StepFrame(self.body, fg_color="transparent")
+        self.content_frame.pack(fill="both", expand=True)
+
+        # Above the navigation and out of the scroll, packed only while it
+        # says something: a step's error, the installation's progress, its
+        # failure and the report for support — never scrolled out of sight
+        self.status_frame = ctk.CTkFrame(self.container, fg_color="transparent")
+        self._error = ctk.CTkLabel(self.status_frame, text="", text_color="red", height=0,
+                                   wraplength=560, justify="left")
+        self._progress_label = ctk.CTkLabel(self.status_frame, text="", text_color="gray", height=0,
+                                            wraplength=560, justify="left")
+        self._progress_bar = ctk.CTkProgressBar(self.status_frame, width=400)
+        self._progress_bar.set(0)
+        self._report_row = ctk.CTkFrame(self.status_frame, fg_color="transparent")
+        self._report_button = ctk.CTkButton(
+            self._report_row, text="Save Report for Support", width=220)
+        self._report_button.pack(side="left")
+        self._report_note = ctk.CTkLabel(
+            self._report_row, text="", text_color="gray", font=ctk.CTkFont(size=12),
+            wraplength=330, justify="left")
+        self._report_note.pack(side="left", padx=(12, 0))
+
         # Show first step
         self._show_step()
 
@@ -169,10 +287,35 @@ class SetupWizard(ctk.CTkToplevel):
         for widget in self.content_frame.winfo_children():
             widget.destroy()
 
+    def _status(self, widget, shown: bool, **pack):
+        """A line of the status row shown or not; the row is packed while
+        any of its lines is, between the step and the navigation."""
+        if shown:
+            if not widget.winfo_manager():
+                widget.pack(**pack)
+        else:
+            widget.pack_forget()
+        # its own lines: a CTkFrame's children include the canvas it paints on
+        any_shown = any(w.winfo_manager() for w in (self._error, self._progress_label,
+                                                     self._progress_bar, self._report_row))
+        if any_shown and not self.status_frame.winfo_manager():
+            self.status_frame.pack(side="bottom", fill="x", pady=(8, 0), before=self.body)
+        elif not any_shown:
+            self.status_frame.pack_forget()
+
+    def _say_error(self, text: str):
+        self._error.configure(text=text)
+        self._status(self._error, bool(text), anchor="w")
+
     def _show_step(self):
         self._cancel_claude_login()
         self._cancel_codex_login()
         self._clear_content()
+        self._say_error("")
+        self._progress_label.configure(text="", text_color="gray")
+        for line in (self._progress_label, self._progress_bar, self._report_row):
+            self._status(line, False)
+        self.content_frame.top()
         self.steps[self.current_step]()
         self.step_label.configure(
             text=f"Step {self.current_step + 1} of {len(self.steps)}"
@@ -183,6 +326,37 @@ class SetupWizard(ctk.CTkToplevel):
 
         is_last = self.current_step == len(self.steps) - 1
         self.btn_next.configure(text="Start" if is_last else "Next")
+
+    def _sentence(self, parent, text: str, more: Optional[str] = None, color=DIM, size: int = 12,
+                  wraplength: int = WRAP, **pack) -> tuple:
+        """One sentence a person needs to act, packed in `parent`, and its ⓘ
+        when there is more: the rest unfolds under it. → (label, Info|None)"""
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", **pack)
+        label = ctk.CTkLabel(row, text=text, text_color=color, anchor="w", justify="left", height=0,
+                             wraplength=wraplength, font=ctk.CTkFont(size=size))
+        label.pack(side="left")
+        info = None
+        if more:
+            info = Info(row, parent, more, lambda m: m.pack(fill="x", pady=(2, 6), after=row),
+                        self.content_frame.reveal, wraplength=wraplength + 20)
+        return label, info
+
+    def _grid_sentence(self, fields, row: int, text: str, more: Optional[str] = None, color=DIM,
+                       wraplength: int = WRAP, pady=(0, 8)) -> tuple:
+        """As _sentence, in a grid column: the sentence at `row`, what its ⓘ
+        unfolds at `row + 1`."""
+        line = ctk.CTkFrame(fields, fg_color="transparent")
+        line.grid(row=row, column=0, sticky="ew", pady=pady)
+        label = ctk.CTkLabel(line, text=text, text_color=color, anchor="w", justify="left", height=0,
+                             wraplength=wraplength, font=ctk.CTkFont(size=12))
+        label.pack(side="left")
+        info = None
+        if more is not None:
+            info = Info(line, fields, more,
+                        lambda m: m.grid(row=row + 1, column=0, sticky="ew", pady=(0, 8)),
+                        self.content_frame.reveal, wraplength=wraplength + 20)
+        return label, info
 
     def _go_back(self):
         if self.current_step > 0:
@@ -245,7 +419,7 @@ class SetupWizard(ctk.CTkToplevel):
             self._account_keep_val = self._account_keep.get()
 
             if email and "@" not in email:
-                self._account_error.configure(text="Invalid email address")
+                self._say_error("Invalid email address")
                 return False
 
             if username:
@@ -253,7 +427,7 @@ class SetupWizard(ctk.CTkToplevel):
                 try:
                     validate_new_username(username)
                 except ValueError as e:
-                    self._account_error.configure(text=str(e))
+                    self._say_error(str(e))
                     return False
 
             if password:
@@ -261,8 +435,7 @@ class SetupWizard(ctk.CTkToplevel):
                     # A minted name is half of a pair nobody could ever
                     # retype on another device — the password would buy
                     # nothing.
-                    self._account_error.configure(
-                        text="Choose a nickname to go with the password")
+                    self._say_error("Choose a nickname to go with the password")
                     return False
                 # The edge every door holds (desktop/password_strength):
                 # under an hour of one GPU refused, under a year kept only
@@ -272,15 +445,13 @@ class SetupWizard(ctk.CTkToplevel):
                 # now (the email may have been typed after the password)
                 self._account_measure()
                 if verdict["zone"] == "refused":
-                    self._account_error.configure(
-                        text=verdict["door"] + " Use the phrase above, or another.")
+                    self._say_error(verdict["door"] + " Use the phrase above, or another.")
                     return False
                 if verdict["zone"] == "word" and not self._account_keep.get():
-                    self._account_error.configure(
-                        text=verdict["door"] + " Tick “I understand, keep it” to keep it, or choose another.")
+                    self._say_error(verdict["door"] + " Tick “I understand, keep it” to keep it, or choose another.")
                     return False
                 if password != password2:
-                    self._account_error.configure(text="Passwords don't match")
+                    self._say_error("Passwords don't match")
                     return False
 
             # Every path yields a real account: without one `_get_identity()`
@@ -293,8 +464,8 @@ class SetupWizard(ctk.CTkToplevel):
                 "username": username or self._minted_username(),
                 "password": password,
                 "anonymous": not password,
-                # Kept on the account until its key is made: its code is
-                # sent then (Profile's Email row; SEC-S5 Q6)
+                # Kept on the account, unverified: nothing here sends its
+                # code — Profile's Verify does, and the summary says so (B-203)
                 "email": email,
             }
             return True
@@ -306,33 +477,27 @@ class SetupWizard(ctk.CTkToplevel):
             if provider == "anthropic":
                 key = self._anthropic_key_var.get().strip()
                 if not key:
-                    self._provider_error.configure(text="API key is required")
+                    self._say_error("API key is required")
                     return False
                 self.config["api_keys"]["anthropic"] = key
             elif provider == "openai":
                 key = self._openai_key_var.get().strip()
                 if not key:
-                    self._provider_error.configure(text="API key is required")
+                    self._say_error("API key is required")
                     return False
                 self.config["api_keys"]["openai"] = key
             elif provider == "claude_code":
                 if self._claude_state() != "ready" or self._claude_verified is not True:
-                    self._provider_error.configure(
-                        text=("Verifying Claude sign-in — give it a few seconds."
-                              if self._claude_state() == "ready"
-                              and self._claude_verified is None
-                              else "Finish Claude setup above (or pick another provider)."),
-                    )
+                    self._say_error("Verifying Claude sign-in — give it a few seconds."
+                                    if self._claude_state() == "ready" and self._claude_verified is None
+                                    else "Finish Claude setup above (or pick another provider).")
                     return False
                 self.config["claude_code_available"] = True
             elif provider == "codex":
                 if self._codex_state() != "ready" or self._codex_verified is not True:
-                    self._provider_error.configure(
-                        text=("Verifying Codex sign-in — give it a few seconds."
-                              if self._codex_state() == "ready"
-                              and self._codex_verified is None
-                              else "Finish Codex setup above (or pick another provider)."),
-                    )
+                    self._say_error("Verifying Codex sign-in — give it a few seconds."
+                                    if self._codex_state() == "ready" and self._codex_verified is None
+                                    else "Finish Codex setup above (or pick another provider).")
                     return False
                 self.config["codex_available"] = True
 
@@ -364,9 +529,9 @@ class SetupWizard(ctk.CTkToplevel):
                 "instruments come from the network unless you switch them on. "
                 "Library, player, search and streaming are unaffected.",
     }
-    _NO_ML_DETAIL = ("PyTorch has no build for this Mac, so audio analysis and "
-                     "sound search stay off. Library, player, streaming and "
-                     "text search work.")
+    # A Mac PyTorch has no build for: the loss in sight, the why behind ⓘ
+    _NO_ML = "Audio analysis and sound search stay off on this Mac."
+    _NO_ML_DETAIL = "PyTorch has no build for this Mac. Library, player, streaming and text search work."
 
     # Fresh-install footprint, from the reference node's own caches and the
     # pinned wheel set: BGE-M3 4.3 + CLAP 1.2 + MiniLM 0.6 on every tier, plus
@@ -387,24 +552,16 @@ class SetupWizard(ctk.CTkToplevel):
             text="Sautium",
             font=ctk.CTkFont(size=28, weight="bold"),
         ).pack(pady=(16, 6))
-
-        # Tk wraps at a pixel column: 560 is the 600 px content frame less a
-        # margin, so the blurb takes four lines and leaves the guides button
-        # room above the info rows in the fixed 680 px window.
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "Sautium is a self-hosted music companion for the collection "
-                "you own. Search it by sound, mood or lyrics, ask the assistant "
-                "about it, and play from your phone — through HQPlayer, a DLNA "
-                "renderer or this machine. Everything runs here, and it is "
-                "free for personal use."
-            ),
-            font=ctk.CTkFont(size=14),
-            justify="center", wraplength=560,
-        ).pack(pady=(0, 6))
+        head = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        head.pack(fill="x", padx=24)
+        self._sentence(
+            head, "A music companion for the collection you own. It runs on this computer, free for "
+                  "personal use.",
+            "Search your music by sound, mood or lyrics, ask the assistant about it, and play from your "
+            "phone — through HQPlayer, a DLNA renderer or this computer.",
+            color=("gray10", "gray90"), size=14, wraplength=500)
         _link_button(self.content_frame, "Read the guides",
-                     f"{SITE_URL}/guides/").pack()
+                     f"{SITE_URL}/guides/").pack(pady=(8, 0))
 
         hw = self._hw
         install = self._install_gb()
@@ -416,56 +573,52 @@ class SetupWizard(ctk.CTkToplevel):
         accel = (f"{hw.accel_name} · {hw.accel_gb:.0f} GB VRAM"
                  if hw.device == "cuda" else hw.accel_name or "CPU only")
 
+        # (label, value, its colour, a warning in sight, what ⓘ unfolds)
         items = [
             ("Hardware profile", PROFILE_DISPLAY_NAMES[hw.name], None,
-             f"Auto-selected from this machine: {accel} · {hw.ram_gb:.0f} GB "
-             f"RAM · {hw.cores} cores. "
-             + (self._PROFILE_DETAIL[hw.name] if hw.ml_available
-                else self._NO_ML_DETAIL)),
+             None if hw.ml_available else self._NO_ML,
+             f"Chosen from this machine: {accel} · {hw.ram_gb:.0f} GB RAM · {hw.cores} cores. "
+             + (self._PROFILE_DETAIL[hw.name] if hw.ml_available else self._NO_ML_DETAIL)),
             ("Disk space", f"~{install} GB to install · {free:.0f} GB free",
              None if room else "#C86450",
-             "Runtime, AI models and the database. Your own library adds "
-             "roughly 2 GB per 10,000 tracks"
-             + (", and the music catalogue is priced at its own step."
-                if room else
-                f" — this drive is tight for that, ~{install + 10} GB is "
-                "comfortable.")),
+             None if room else f"This drive is tight: ~{install + 10} GB is comfortable.",
+             "The runtime, the AI models and the database. Your own library adds about 2 GB per "
+             "10,000 tracks; the music catalogue is priced at its own step."),
             ("First run",
-             "20–40 min on broadband" if hw.ml_available else "A few minutes",
-             None,
+             "20–40 min on broadband" if hw.ml_available else "A few minutes", None, None,
              ("PostgreSQL, the Python runtime and the AI models"
               if hw.ml_available else "PostgreSQL and the Python runtime")
              + " download once, right after setup. The app opens as they land."),
-            ("Music folder", "Optional", None,
-             "Home, streaming and friends work without one. To add your own "
-             "files, choose the folder in the launcher — they are only ever "
-             "read, never moved, renamed or re-tagged."),
-            ("Network", "Peer-to-peer, on", None,
-             "Nodes trade audio analysis and catalogue facts, so a fresh "
-             "library doesn't start from zero. Your files and what you play "
-             "never leave this machine. Switch it off in Settings."),
+            ("Music folder", "Optional — add it in the launcher", None, None,
+             "Home, streaming and friends work without one. Your files are only read: never moved, "
+             "renamed or re-tagged."),
+            ("Network", "Peer-to-peer, on", None, None,
+             "Nodes trade audio analysis and catalogue facts, so a fresh library does not start from "
+             "zero. Peers learn which music this computer has analysis of; your files and your "
+             "listening stay here (unless you connect Last.fm). Switch the network off in Settings."),
         ]
 
         info_frame = ctk.CTkFrame(self.content_frame)
-        info_frame.pack(fill="x", pady=(12, 0), padx=30)
-        for index, (label, value, value_color, detail) in enumerate(items):
+        info_frame.pack(fill="x", pady=(12, 0), padx=24)
+        for label, value, value_color, warning, detail in items:
             row = ctk.CTkFrame(info_frame, fg_color="transparent")
             row.pack(fill="x", padx=12, pady=(8, 0))
             ctk.CTkLabel(row, text=f"{label}:", width=130, anchor="w",
                          font=ctk.CTkFont(weight="bold")).pack(side="left")
             ctk.CTkLabel(row, text=value, anchor="w",
                          text_color=value_color).pack(side="left", padx=5)
-            # 492 = the 540 px info_frame less this label's own padding:
-            # Tk wraps at a pixel column, so a smaller number would leave a
-            # right margin wider than the left one.
-            ctk.CTkLabel(
-                info_frame, text=detail, text_color="gray", anchor="w",
-                font=ctk.CTkFont(size=12), justify="left", wraplength=492,
-            # The last row's detail carries the frame's bottom margin — at the
-            # shared 6 px it sat tighter against the edge than the first row's
-            # 8 px does against the top.
-            ).pack(fill="x", padx=24,
-                   pady=(1, 14 if index == len(items) - 1 else 6))
+            # The detail unfolds under its row; a warning stays in sight
+            # under it whatever ⓘ says
+            after = row
+            if warning:
+                after = ctk.CTkLabel(info_frame, text=warning, text_color="#C86450", anchor="w",
+                                     justify="left", height=0, wraplength=470, font=ctk.CTkFont(size=12))
+                after.pack(fill="x", padx=24)
+            Info(row, info_frame, detail,
+                 lambda m, a=after: m.pack(fill="x", padx=24, pady=(1, 4), after=a),
+                 self.content_frame.reveal, wraplength=470)
+        # The frame's bottom margin
+        ctk.CTkFrame(info_frame, height=10, fg_color="transparent").pack()
 
     def _minted_username(self) -> str:
         """The name this node gets when the human types none — its key is a
@@ -520,22 +673,19 @@ class SetupWizard(ctk.CTkToplevel):
         # it are the same act, so the crypto never says "new" or "returning"
         # — the copy has to, or four fields read as a sign-up wall to the
         # newcomer and as a login to a stranger's account to everyone else.
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "Nothing is signed up anywhere: the nickname and password themselves\n"
-                "are the identity. The same pair on any device is the same you."
-            ),
-            justify="center",
-        ).pack(pady=(0, 6))
+        head = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        head.pack(fill="x", padx=40)
+        self._sentence(head, "Your nickname and password are your identity — nothing is signed up anywhere.",
+                       "Typing the same pair on another device is not a login to a server: it makes the "
+                       "same identity again.", color=("gray10", "gray90"), size=13, pady=(0, 6))
 
         fields = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         fields.pack(fill="x", padx=40, pady=6)
         fields.grid_columnconfigure(0, weight=1)
 
         def label(row, text):
-            widget = ctk.CTkLabel(fields, text=text)
-            widget.grid(row=row, column=0, sticky="w")
+            widget = ctk.CTkLabel(fields, text=text, height=0)
+            widget.grid(row=row, column=0, sticky="w", pady=(6, 2))
             return widget
 
         # No textvariable: CTkEntry never shows a placeholder on an entry
@@ -544,20 +694,10 @@ class SetupWizard(ctk.CTkToplevel):
         # `_account_*_val` copies that survive a re-render.
         def entry(row, saved, **kw):
             widget = ctk.CTkEntry(fields, **kw)
-            widget.grid(row=row, column=0, sticky="ew", pady=(0, 4))
+            widget.grid(row=row, column=0, sticky="ew", pady=(0, 2))
             if saved:
                 widget.insert(0, saved)
             return widget
-
-        def hint(row, text):
-            # height=0: a CTkLabel is otherwise 28 px tall with the text
-            # centred, so a hint that fits one line sits ~6 px lower than
-            # one that wraps and the gaps around it drift with the font.
-            # 520 = the 600 px content frame less this frame's padding.
-            ctk.CTkLabel(
-                fields, text=text, text_color="gray", anchor="w", height=0,
-                font=ctk.CTkFont(size=12), justify="left", wraplength=520,
-            ).grid(row=row, column=0, sticky="ew", pady=(0, 10))
 
         # An empty field invites a name; one pre-filled with the minted
         # value invites accepting it — and an anonymous friend is a cost
@@ -569,26 +709,24 @@ class SetupWizard(ctk.CTkToplevel):
         # The alphabet is stated where the typing happens: a human name in
         # Cyrillic is the natural thing to try, and "letters" in an error
         # afterwards reads as a contradiction.
-        hint(2, "Latin letters, digits, - or _ — it sits inside your invite code.")
+        nick, nick_more = setup_words.NICKNAME
+        self._grid_sentence(fields, 2, nick, f"{nick_more} {setup_words.NICKNAME_MINTED}")
 
-        label(3, "Password — optional")
+        label(4, "Password — optional")
         # A phrase drawn for the person first (desktop/password_strength:
-        # four words of EFF's list by `secrets`), with the draw's own count
-        offer = ctk.CTkFrame(fields, fg_color="transparent")
-        offer.grid(row=4, column=0, sticky="ew", pady=(0, 4))
+        # four words of EFF's list by `secrets`), the draw's own count behind ⓘ
         self._phrase = getattr(self, "_phrase", None) or password_strength.phrase_offer()
-        offer_text = ctk.CTkLabel(offer, anchor="w", height=0, justify="left", wraplength=360,
-                                  font=ctk.CTkFont(size=12), text="")
-        offer_text.pack(side="left", fill="x", expand=True)
-
-        def show_offer():
-            offer_text.configure(
-                text=f"A phrase is drawn for you: {self._phrase['phrase']} — {self._phrase['count']} "
-                     "Keep it, write it down, or type your own.")
+        _, phrase_info = self._grid_sentence(fields, 5, setup_words.PHRASE, self._phrase["count"], pady=(0, 2))
+        offer = ctk.CTkFrame(fields, fg_color="transparent")
+        offer.grid(row=7, column=0, sticky="ew", pady=(0, 6))
+        offer_text = ctk.CTkLabel(offer, anchor="w", height=0, text=self._phrase["phrase"],
+                                  font=ctk.CTkFont(size=13, weight="bold"))
+        offer_text.pack(side="left")
 
         def another():
             self._phrase = password_strength.phrase_offer()
-            show_offer()
+            offer_text.configure(text=self._phrase["phrase"])
+            phrase_info.offer(True, self._phrase["count"])
             measure()
 
         def use_phrase():
@@ -604,10 +742,9 @@ class SetupWizard(ctk.CTkToplevel):
                       fg_color="transparent", border_width=1).pack(side="right", padx=(4, 0))
         ctk.CTkButton(offer, text="Use it", width=60, command=use_phrase,
                       fg_color="transparent", border_width=1).pack(side="right")
-        show_offer()
 
         pass_row = ctk.CTkFrame(fields, fg_color="transparent")
-        pass_row.grid(row=5, column=0, sticky="ew", pady=(0, 4))
+        pass_row.grid(row=8, column=0, sticky="ew", pady=(0, 2))
         pass_row.grid_columnconfigure(0, weight=1)
         self._account_pass = ctk.CTkEntry(pass_row, show="*", placeholder_text="password")
         self._account_pass.grid(row=0, column=0, sticky="ew")
@@ -624,70 +761,69 @@ class SetupWizard(ctk.CTkToplevel):
                         width=60).grid(row=0, column=1, padx=(8, 0))
 
         # The time one GPU would take, as every door reads it — on each key
-        # released: an event, a few milliseconds of zxcvbn
-        meter = ctk.CTkLabel(fields, text="", anchor="w", height=0, justify="left",
-                             wraplength=520, font=ctk.CTkFont(size=12))
-        meter.grid(row=6, column=0, sticky="ew", pady=(0, 2))
+        # released: an event, a few milliseconds of zxcvbn. Its sentence is
+        # the time and the door's word; how it is counted is behind ⓘ
+        meter, meter_info = self._grid_sentence(fields, 9, "", password_strength.METER_MORE, pady=(2, 2))
         self._account_keep = ctk.BooleanVar(value=getattr(self, "_account_keep_val", False))
         keep_box = ctk.CTkCheckBox(fields, text="I understand, keep it", variable=self._account_keep)
-        keep_box.grid(row=7, column=0, sticky="w", pady=(0, 4))
+        keep_box.grid(row=11, column=0, sticky="w", pady=(0, 4))
+
+        # Which identity the field makes (SEC-S5 §20), said under it as typed
+        random_says, random_more = setup_words.random_key(setup_words.WIZARD)
+        what, what_info = self._grid_sentence(fields, 12, "", random_more)
 
         def measure(_event=None):
             text = self._account_pass.get()
-            what.configure(text=PASSWORD_MAKES if text else RANDOM_IDENTITY)
+            what.configure(text=setup_words.PASSWORD_MAKES if text else random_says,
+                           text_color=DIM if text else WARN)
+            what_info.offer(not text)
             zone = ""
             if not text:
                 meter.configure(text="")
             elif text == self._phrase["phrase"]:
                 zone = "clear"
-                meter.configure(text=self._phrase["meter"], text_color="gray")
+                meter.configure(text=self._phrase["meter"], text_color=DIM)
             else:
                 v = password_strength.verdict(text, (self._account_user.get().strip(),
                                                      self._account_email.get().strip()))
                 zone = v["zone"]
-                meter.configure(text=v["meter"],
-                                text_color={"refused": "#C1564E", "word": "#E8B06F"}.get(zone, "gray"))
+                meter.configure(text=v["meter"], text_color={"refused": REFUSED, "word": WARN}.get(zone, DIM))
+            meter_info.offer(bool(text))
             if zone == "word":
                 keep_box.grid()
             else:
                 self._account_keep.set(False)
                 keep_box.grid_remove()
 
-        # Which identity the field makes (SEC-S5 §20), said under it as typed
-        what = ctk.CTkLabel(fields, text="", text_color="gray", anchor="w", height=0,
-                            font=ctk.CTkFont(size=12), justify="left", wraplength=520)
-        what.grid(row=8, column=0, sticky="ew", pady=(0, 10))
-
-        confirm_label = label(9, "Confirm password")
+        confirm_label = label(14, "Confirm password")
         self._account_pass2 = entry(
-            10, getattr(self, "_account_pass2_val", ""), show="*")
-        self._account_pass2.grid_configure(pady=(0, 10))
+            15, getattr(self, "_account_pass2_val", ""), show="*")
 
-        label(11, "Email — optional")
+        label(16, "Email — optional")
         self._account_email = entry(
-            12, getattr(self, "_account_email_val", ""),
+            17, getattr(self, "_account_email_val", ""),
             placeholder_text="you@example.com")
-        hint(13, "Friends find you by it, and the network admits you at once "
-                "— no proof of work to mine — with priority access when it "
-                "is busy. If this machine is ever lost, the mailbox carries "
-                "your standing to the next identity.")
+        self._grid_sentence(fields, 18, setup_words.EMAIL_WIZARD, setup_words.email_more(setup_words.WIZARD))
 
         # The other way in: an existing identity, by its identity file, and a
         # backup of it if there is one. It replaces whatever the fields above
         # would have created.
         restore_row = ctk.CTkFrame(fields, fg_color="transparent")
-        restore_row.grid(row=14, column=0, sticky="ew", pady=(4, 0))
-        self._restore_status = ctk.CTkLabel(
-            restore_row, anchor="w", height=0, font=ctk.CTkFont(size=12),
-            justify="left", wraplength=330,
-            text=self._restore_text() if self._restore
-            else "Already have a Sautium identity? Bring its identity file.",
-            text_color="#22c55e" if self._restore else "gray")
-        self._restore_status.pack(side="left", fill="x", expand=True)
+        restore_row.grid(row=20, column=0, sticky="ew", pady=(8, 0))
+        if self._restore:
+            ctk.CTkLabel(restore_row, anchor="w", height=0, font=ctk.CTkFont(size=12), justify="left",
+                         wraplength=300, text=self._restore_text(),
+                         text_color="#22c55e").pack(side="left", fill="x", expand=True)
+        else:
+            ctk.CTkLabel(restore_row, text="Already have a Sautium identity?", text_color=DIM, height=0,
+                         font=ctk.CTkFont(size=12)).pack(side="left")
+            Info(restore_row, fields, "Bring its identity file instead of making one here; a backup of it "
+                                      "can follow. It replaces what the fields above would make.",
+                 lambda m: m.grid(row=21, column=0, sticky="ew", pady=(4, 0)), self.content_frame.reveal)
         ctk.CTkButton(
             restore_row, width=170,
             text=("Choose another backup…" if self._restore.get("manifest") else "Add a backup…")
-            if self._restore else "Bring an identity file…",
+            if self._restore else "Bring its identity file…",
             command=self._pick_backup if self._restore else self._pick_identity,
             fg_color="transparent", border_width=1,
         ).pack(side="right")
@@ -710,22 +846,19 @@ class SetupWizard(ctk.CTkToplevel):
         sync_confirm()
         measure()
 
-        self._account_error = ctk.CTkLabel(
-            self.content_frame, text="", text_color="red",
-        )
-        self._account_error.pack()
-
     def _step_provider(self):
         ctk.CTkLabel(
             self.content_frame,
-            text="AI Provider",
+            text="AI assistant",
             font=ctk.CTkFont(size=22, weight="bold"),
         ).pack(pady=(20, 5))
 
-        ctk.CTkLabel(
-            self.content_frame,
-            text="Choose how the AI assistant will generate recommendations.",
-        ).pack(pady=5)
+        head = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        head.pack(fill="x", padx=40, pady=(0, 4))
+        self._sentence(head, "Choose the AI agent the assistant runs on, or none.",
+                       "Claude Code and Codex use your subscription, signed in through your browser; an API "
+                       "key is billed by its provider for each use. You can change it later in Settings.",
+                       color=("gray10", "gray90"), size=13)
 
         self._provider_var = ctk.StringVar(
             value=self.config.get("provider", "none")
@@ -737,7 +870,7 @@ class SetupWizard(ctk.CTkToplevel):
         # No AI — use built-in semantic search
         ctk.CTkRadioButton(
             providers_frame,
-            text="No AI agent (built-in semantic search)",
+            text="No AI agent (built-in search)",
             variable=self._provider_var,
             value="none",
             command=self._update_provider_fields,
@@ -747,7 +880,7 @@ class SetupWizard(ctk.CTkToplevel):
         # if not already set up.
         ctk.CTkRadioButton(
             providers_frame,
-            text="Claude Code (subscription — recommended)",
+            text="Claude Code (Claude subscription — recommended)",
             variable=self._provider_var,
             value="claude_code",
             command=self._update_provider_fields,
@@ -765,7 +898,7 @@ class SetupWizard(ctk.CTkToplevel):
         # Anthropic
         ctk.CTkRadioButton(
             providers_frame,
-            text="Anthropic API (Claude)",
+            text="Anthropic API (key)",
             variable=self._provider_var,
             value="anthropic",
             command=self._update_provider_fields,
@@ -774,7 +907,7 @@ class SetupWizard(ctk.CTkToplevel):
         # OpenAI
         ctk.CTkRadioButton(
             providers_frame,
-            text="OpenAI API (GPT-4)",
+            text="OpenAI API (key)",
             variable=self._provider_var,
             value="openai",
             command=self._update_provider_fields,
@@ -792,11 +925,6 @@ class SetupWizard(ctk.CTkToplevel):
             value=self.config.get("api_keys", {}).get("openai") or ""
         )
 
-        self._provider_error = ctk.CTkLabel(
-            self.content_frame, text="", text_color="red",
-        )
-        self._provider_error.pack()
-
         self._update_provider_fields()
 
     def _update_provider_fields(self):
@@ -804,19 +932,13 @@ class SetupWizard(ctk.CTkToplevel):
             widget.destroy()
 
         provider = self._provider_var.get()
-        self._provider_error.configure(text="")
+        self._say_error("")
 
         if provider == "none":
-            ctk.CTkLabel(
-                self._provider_fields_frame,
-                text=(
-                    "Search by sound, lyrics, artist bio, album description,\n"
-                    "genre, and audio features — all powered by local embeddings.\n"
-                    "You can add an AI provider later in Settings."
-                ),
-                text_color="gray",
-                justify="left",
-            ).pack(anchor="w")
+            self._sentence(self._provider_fields_frame,
+                           "Search by sound, lyrics, bios and genres works without one.",
+                           "All of it runs on local embeddings. Add an agent later in Settings.",
+                           wraplength=460)
 
         elif provider == "claude_code":
             self._render_claude_state_ui()
@@ -866,7 +988,7 @@ class SetupWizard(ctk.CTkToplevel):
         for widget in self._provider_fields_frame.winfo_children():
             widget.destroy()
         # Stale validation error from a previous state is no longer relevant.
-        self._provider_error.configure(text="")
+        self._say_error("")
 
         state = self._claude_state()
 
@@ -947,8 +1069,7 @@ class SetupWizard(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             self._provider_fields_frame,
-            text=("Sign in with your Claude subscription: a browser tab opens,\n"
-                  "you authorize there, and Sautium finishes on its own."),
+            text="A browser tab opens; authorize there and Sautium finishes by itself.",
             text_color="gray", justify="left",
             font=ctk.CTkFont(size=12),
         ).pack(anchor="w", pady=(2, 6))
@@ -1029,9 +1150,9 @@ class SetupWizard(ctk.CTkToplevel):
         ).pack(anchor="w")
         ctk.CTkLabel(
             self._provider_fields_frame,
-            text=("Sautium installs it through Homebrew - about a minute."
+            text=("Sautium installs it through Homebrew — about a minute."
                   if sys.platform == "darwin" else
-                  "Sautium downloads it from nodejs.org - about 35 MB."),
+                  "Sautium downloads it from nodejs.org — about 35 MB."),
             text_color="gray",
         ).pack(anchor="w", pady=(2, 5))
         self._node_install_status = ctk.CTkLabel(
@@ -1267,7 +1388,7 @@ class SetupWizard(ctk.CTkToplevel):
     def _render_codex_state_ui(self):
         for widget in self._provider_fields_frame.winfo_children():
             widget.destroy()
-        self._provider_error.configure(text="")
+        self._say_error("")
 
         state = self._codex_state()
 
@@ -1345,8 +1466,7 @@ class SetupWizard(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             self._provider_fields_frame,
-            text=("Sign in with your ChatGPT account: a browser tab opens,\n"
-                  "you authorize there, and Sautium finishes on its own."),
+            text="A browser tab opens; authorize there and Sautium finishes by itself.",
             text_color="gray", justify="left",
             font=ctk.CTkFont(size=12),
         ).pack(anchor="w", pady=(2, 6))
@@ -1536,15 +1656,17 @@ class SetupWizard(ctk.CTkToplevel):
     def _step_lastfm(self):
         ctk.CTkLabel(
             self.content_frame,
-            text="Last.fm Scrobbling",
+            text="Last.fm",
             font=ctk.CTkFont(size=22, weight="bold"),
         ).pack(pady=(20, 5))
 
-        ctk.CTkLabel(
-            self.content_frame,
-            text="Scrobble what you play to Last.fm, and bring your Last.fm\n"
-                 "listening history in, so Home knows your taste from day one.",
-        ).pack(pady=5)
+        head = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        head.pack(fill="x", padx=40)
+        self._sentence(head, "Send what you play to Last.fm, and bring your history in so Home knows your "
+                             "taste from day one.",
+                       "After setup Last.fm opens in your browser to authorize. Your imported history stays "
+                       "on this computer. You can also connect later in Profile › Last.fm.",
+                       color=("gray10", "gray90"), size=13)
 
         lastfm = self.config.get("lastfm", {})
         # `pending_auth` is the wizard's own marker — `username` is filled
@@ -1557,20 +1679,7 @@ class SetupWizard(ctk.CTkToplevel):
             self.content_frame,
             text="Connect Last.fm",
             variable=self._lastfm_enabled_var,
-        ).pack(pady=10)
-
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "After setup, the app will open Last.fm in your browser\n"
-                "to authorize access. Your listening history is imported once\n"
-                "you allow it and stays on this node. You can also do this\n"
-                "later in Profile › Last.fm."
-            ),
-            text_color="gray",
-            font=ctk.CTkFont(size=12),
-            justify="center",
-        ).pack(pady=5)
+        ).pack(pady=14)
 
     # MIRRORS backend/mb_dump_load (ARCHIVE_GB 7.5 + TABLES_GB 21 +
     # MARGIN_GB 2): what disk_budget() gates a fresh load on, measured
@@ -1608,62 +1717,27 @@ class SetupWizard(ctk.CTkToplevel):
             font=ctk.CTkFont(size=22, weight="bold"),
         ).pack(pady=(20, 6))
 
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "Sautium can download the open MusicBrainz catalogue — the\n"
-                "same database Picard uses — and keep it on this machine."
-            ),
-            justify="left", text_color="gray",
-        ).pack(pady=(0, 12))
-
-        for line in (
-            "• Discovery beyond your shelf — every album an artist made, not"
-            " only the ones you own, ready to stream and recommend.",
-            "• Precise identity — releases, editions and recordings matched"
-            " exactly, so search, radio and duplicates behave.",
-            "• Better P2P coverage — canonized music is what peers can"
-            " actually exchange analysis about; yours becomes shareable too.",
-        ):
-            # 544 = the 600 px content frame less this label's own padding,
-            # so the bullets wrap at the margin instead of well short of it.
-            ctk.CTkLabel(self.content_frame, text=line, justify="left",
-                         wraplength=544, anchor="w").pack(
-                             fill="x", padx=28, pady=2)
+        f = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        f.pack(fill="x", padx=40)
+        self._sentence(f, "The open MusicBrainz catalogue on this computer: every album an artist made, ready "
+                          "to stream and recommend.",
+                       "It is the database Picard uses. With it releases, editions and recordings are matched "
+                       "exactly — search, radio and duplicates behave — and what you own becomes music peers "
+                       "can exchange analysis about.", color=("gray10", "gray90"), size=13)
 
         self._mb_dump_var = ctk.BooleanVar(value=enough)
         chk = ctk.CTkCheckBox(
-            self.content_frame,
-            text=f"Download the catalogue after setup (~{self._MB_ARCHIVE_GB:g} GB download)",
+            f, text=f"Download the catalogue after setup (~{self._MB_ARCHIVE_GB:g} GB)",
             variable=self._mb_dump_var,
         )
-        chk.pack(pady=(16, 6))
+        chk.pack(anchor="w", pady=(16, 4))
         if not enough:
             chk.configure(state="disabled")
-
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                f"Free space: {free:.0f} GB — enough. Needs "
-                f"~{self._MB_NEEDED_GB} GB: ~21 GB in the database once "
-                f"loaded, plus the archive while it installs (deleted "
-                f"afterwards)."
-                if enough else
-                f"Free space: {free:.0f} GB — not enough (needs "
-                f"~{self._MB_NEEDED_GB} GB: ~21 GB in the database, plus the "
-                f"archive while it installs). You can enable this later in "
-                f"More → Offline databases."
-            ),
-            text_color="gray" if enough else "#C86450",
-            wraplength=470, justify="left",
-        ).pack(pady=(0, 4))
-
-        ctk.CTkLabel(
-            self.content_frame,
-            text=("Runs in the background after start, and can be removed at "
-                  "any time from More → Offline databases."),
-            text_color="gray", wraplength=470, justify="left",
-        ).pack(pady=(6, 0))
+        self._sentence(
+            f, f"Needs ~{self._MB_NEEDED_GB} GB while it installs, ~21 GB kept · {free:.0f} GB free.",
+            "It runs in the background after start, and can be removed any time in More › Offline databases."
+            if enough else "You can download it later in More › Offline databases.",
+            color=DIM if enough else "#C86450")
 
         # The listening statistics are a second, independent dump (a node
         # may hold either). Pre-ticked only when the disk takes BOTH — the
@@ -1672,27 +1746,19 @@ class SetupWizard(ctk.CTkToplevel):
         self._lb_dump_var = ctk.BooleanVar(
             value=enough and free >= self._MB_NEEDED_GB + self._LB_NEEDED_GB)
         lb_chk = ctk.CTkCheckBox(
-            self.content_frame,
-            text=(f"Also download ListenBrainz listening statistics "
-                  f"(~{self._LB_ARCHIVE_GB:g} GB download, ~1 GB kept)"),
+            f, text=f"Also ListenBrainz listening statistics (~{self._LB_ARCHIVE_GB:g} GB)",
             variable=self._lb_dump_var,
         )
-        lb_chk.pack(pady=(14, 4))
+        lb_chk.pack(anchor="w", pady=(16, 4))
         if not lb_enough:
             lb_chk.configure(state="disabled")
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "What ranks an artist's popular tracks — open data (CC0). "
-                "Optional: a node without it receives per-artist statistics "
-                "from the nodes that hold it."
-                if lb_enough else
-                f"Needs ~{self._LB_NEEDED_GB} GB free while it installs — you "
-                f"can enable it later in More → Offline databases."
-            ),
-            text_color="gray" if lb_enough else "#C86450",
-            wraplength=470, justify="left",
-        ).pack(pady=(0, 4))
+        if lb_enough:
+            self._sentence(f, "What ranks an artist's popular tracks — open data (CC0), ~1 GB kept.",
+                           "Optional: a node without it receives per-artist statistics from the nodes that "
+                           f"hold it. Needs ~{self._LB_NEEDED_GB} GB free while it installs.")
+        else:
+            self._sentence(f, f"Needs ~{self._LB_NEEDED_GB} GB free while it installs.",
+                           "You can download it later in More › Offline databases.", color="#C86450")
 
     def _step_summary(self):
         ctk.CTkLabel(
@@ -1709,23 +1775,21 @@ class SetupWizard(ctk.CTkToplevel):
             account_text = f"{account['username']} — restored from backup ({self._restore_text()})"
         else:
             account_text = account["username"] + (
-                " — this machine only" if account["anonymous"]
+                " — this computer only" if account["anonymous"]
                 else " — any device with the password")
-        if account.get("email"):
-            account_text += (" · email verified" if account.get("email_verified")
-                             else " · email unverified")
         lastfm_cfg = self.config.get("lastfm", {})
-        items = [
-            ("Identity", account_text),
-            ("AI Provider", {
-                "none": "None (semantic search only)",
-                "claude_code": "Claude Code",
-                "anthropic": "Anthropic API",
-                "openai": "OpenAI API",
-            }.get(self.config.get("provider", "none"), self.config.get("provider", "none"))),
+        provider = self.config.get("provider", "none")
+        # (label, value, what is said under it, in sight)
+        items = [("Identity", account_text, None)]
+        # The wizard verifies no address: one typed is not verified yet, and
+        # where and why to verify it is said here (B-203)
+        if account.get("email"):
+            items.append(("Email", f"{account['email']} — not verified yet", setup_words.EMAIL_SUMMARY))
+        items += [
+            ("AI assistant", setup_words.PROVIDERS.get(provider, provider), None),
             # No HQPlayer line: setup no longer asks about it. Output is chosen
             # in Settings → Audio output, where the alternatives are visible.
-            ("Audio output", "This device (change in Settings)"),
+            ("Audio output", "This device (change in Settings)", None),
             (
                 "Last.fm",
                 f"{lastfm_cfg['username']} (connected)"
@@ -1733,73 +1797,39 @@ class SetupWizard(ctk.CTkToplevel):
                 else "Will authorize after start"
                 if lastfm_cfg.get("pending_auth")
                 else "Disabled",
+                None,
             ),
-            ("Accelerator", self._hw.accel_name or "CPU mode"),
+            ("Accelerator", self._hw.accel_name or "CPU mode", None),
             ("Music catalogue",
              f"Download after start (~{self._MB_ARCHIVE_GB:g} GB)"
              if getattr(self, "_mb_dump_var", None)
-             and self._mb_dump_var.get() else "Skip for now"),
+             and self._mb_dump_var.get() else "Skip for now", None),
             ("Listening statistics",
              f"Download after start (~{self._LB_ARCHIVE_GB:g} GB)"
              if getattr(self, "_lb_dump_var", None)
-             and self._lb_dump_var.get() else "Skip for now"),
+             and self._lb_dump_var.get() else "Skip for now", None),
         ]
 
-        for label, value in items:
+        for label, value, said in items:
             row = ctk.CTkFrame(summary_frame, fg_color="transparent")
             row.pack(fill="x", padx=10, pady=3)
-            ctk.CTkLabel(row, text=f"{label}:", width=120, anchor="w",
+            ctk.CTkLabel(row, text=f"{label}:", width=130, anchor="w",
                          font=ctk.CTkFont(weight="bold")).pack(side="left")
-            ctk.CTkLabel(row, text=str(value), anchor="w", wraplength=350).pack(
+            ctk.CTkLabel(row, text=str(value), anchor="w", justify="left", wraplength=350).pack(
                 side="left", padx=5
             )
+            if said:
+                ctk.CTkLabel(summary_frame, text=said, text_color=DIM, anchor="w", justify="left", height=0,
+                             wraplength=370, font=ctk.CTkFont(size=12)).pack(fill="x", padx=(155, 10))
 
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                "Click 'Start' to initialize the database and start services.\n"
-                "This may take a minute on first run."
-            ),
-            text_color="gray",
-            font=ctk.CTkFont(size=12),
-            justify="center",
-        ).pack(pady=(15, 6))
-
+        foot = ctk.CTkFrame(self.content_frame, fg_color="transparent")
+        foot.pack(fill="x", padx=24, pady=(12, 0))
         site = SITE_URL.removeprefix("https://")
-        ctk.CTkLabel(
-            self.content_frame,
-            text=(
-                f"Where to find help: {site}/guides · the \"Sautium\" contact "
-                "in Friends (in-app chat) · github.com/the7oker/sautium/issues"
-            ),
-            text_color="gray",
-            font=ctk.CTkFont(size=12),
-            justify="center", wraplength=560,
-        ).pack(pady=(0, 6))
+        self._sentence(foot, "Start sets up the database and the services — about a minute.",
+                       f"Help: {site}/guides · the “Sautium” contact in Friends (in-app chat) · "
+                       "github.com/the7oker/sautium/issues", wraplength=520)
         _link_button(self.content_frame, "Open the guides",
-                     f"{SITE_URL}/guides/").pack(pady=(0, 10))
-
-        self._progress_label = ctk.CTkLabel(
-            self.content_frame, text="", text_color="gray",
-        )
-        self._progress_label.pack()
-
-        self._progress_bar = ctk.CTkProgressBar(self.content_frame, width=400)
-        self._progress_bar.pack(pady=5)
-        self._progress_bar.set(0)
-        self._progress_bar.pack_forget()  # Hidden until start
-
-        # Packed by _offer_report when initialization fails. The outcome
-        # stands beside the button, not in the progress line: that line keeps
-        # the error it is about, and the window has no height to spare.
-        self._report_row = ctk.CTkFrame(self.content_frame, fg_color="transparent")
-        self._report_button = ctk.CTkButton(
-            self._report_row, text="Save Report for Support", width=220)
-        self._report_button.pack(side="left")
-        self._report_note = ctk.CTkLabel(
-            self._report_row, text="", text_color="gray", font=ctk.CTkFont(size=12),
-            wraplength=330, justify="left")
-        self._report_note.pack(side="left", padx=(12, 0))
+                     f"{SITE_URL}/guides/").pack(pady=(8, 10))
 
     def _check_macos_homebrew(self) -> bool:
         """On macOS, check if Homebrew is installed. Show dialog if not."""
@@ -1925,8 +1955,10 @@ class SetupWizard(ctk.CTkToplevel):
         self.config["first_run_complete"] = True
         save_config(self.config)
 
-        # Show progress
-        self._progress_bar.pack(pady=5)
+        # Show progress, in the status row: never scrolled out of sight
+        self._say_error("")
+        self._status(self._progress_label, True, anchor="w")
+        self._status(self._progress_bar, True, pady=5)
         self._progress_bar.configure(mode="indeterminate")
         self._progress_bar.start()
         self.btn_next.configure(state="disabled")
@@ -2054,11 +2086,12 @@ class SetupWizard(ctk.CTkToplevel):
         """Initialization failed before anything listens — no backend, no
         P2P — so neither the in-app chat named above nor a support warrant
         can reach this machine. What is left is a report sent by hand. It
-        takes the progress bar's place: the window is a fixed size."""
+        takes the progress bar's place in the status row."""
         self._progress_bar.stop()
-        self._progress_bar.pack_forget()
+        self._status(self._progress_bar, False)
+        self._report_note.configure(text="")
         self._report_button.configure(command=lambda: self._save_report(error))
-        self._report_row.pack(pady=5)
+        self._status(self._report_row, True, pady=5)
 
     def _save_report(self, error: str):
         """Off the Tk thread (the system facts probe the tools), then shown
@@ -2079,8 +2112,8 @@ class SetupWizard(ctk.CTkToplevel):
                 line = f"Report not saved: {e}"
 
             def show():
-                # Back rebuilds the page: a report that finishes after that
-                # has no line of its own to land on.
+                # The window may have gone meanwhile (closed): nothing to
+                # land on. A Back only hid the row; the line lands there.
                 if note.winfo_exists():
                     note.configure(text=line)
                     button.configure(state="normal")

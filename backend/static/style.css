@@ -6549,14 +6549,14 @@ a.am-kind { text-decoration: none; }
   background: none; border: 0; color: var(--color-text-muted); cursor: pointer;
 }
 .pw-show[aria-pressed="true"] { color: var(--color-text); }
-.pw-offer, .pw-meter, .pw-what, .pw-note {
+.pw-offer, .pw-meter, .pw-what, .pw-phrase-row {
   margin: calc(6 * var(--px)) 0 0;
   font-size: calc(12 * var(--px)); line-height: 1.5;
   color: var(--color-text-muted);
 }
-.pw-note, .pw-what { color: var(--color-text-dim); }
-.pw-phrase { color: var(--color-text); font-weight: 600; }
-.pw-meter:empty { display: none; }
+.pw-what { color: var(--color-text-dim); margin-bottom: calc(12 * var(--px)); }
+.pw-phrase-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 calc(6 * var(--px)); }
+.pw-phrase { flex: 1 1 auto; color: var(--color-text); font-weight: 600; overflow-wrap: anywhere; }
 .pw-meter[data-zone="refused"] { color: var(--color-negative); }
 .pw-meter[data-zone="word"] { color: var(--color-amber); }
 .pw-link {
@@ -6569,6 +6569,37 @@ a.am-kind { text-decoration: none; }
   font-size: calc(13 * var(--px)); color: var(--color-text);
 }
 .pw-keep[hidden] { display: none; }
+/* One sentence a field, and ⓘ at its end for the rest (auth.js `say`,
+   WIZARD-WORDS-1 §4): the rest unfolds under it, in place. A warning is the
+   amber sentence itself, never behind ⓘ. The ⓘ is a 22 design-px glyph with
+   a 44 px wide target, 28 tall: a field stands 6 px above its sentence, and a
+   taller target took the field's bottom edge. */
+.say, .info-more { display: block; }
+.info-more + .say { margin-top: calc(8 * var(--px)); }
+.say.warn, .pw-what.warn { color: var(--color-amber); }
+.info-btn {
+  position: relative;
+  display: inline-grid; place-items: center; vertical-align: -0.2em;
+  width: calc(22 * var(--px)); height: calc(22 * var(--px));
+  margin-left: calc(4 * var(--px)); padding: 0;
+  border: 0; border-radius: 50%; background: none;
+  color: var(--color-text-dim); font: inherit; font-size: calc(15 * var(--px)); line-height: 1;
+  cursor: pointer;
+}
+.info-btn::after { content: ""; position: absolute; inset: calc(-3 * var(--px)) calc(-11 * var(--px)); }
+.info-btn[aria-expanded="true"] { color: var(--color-text); }
+.info-btn:focus-visible { outline: 1px solid var(--color-blue); }
+.info-more {
+  margin: calc(4 * var(--px)) 0 calc(6 * var(--px));
+  font-size: calc(12 * var(--px)); line-height: 1.5;
+  color: var(--color-text-dim);
+}
+/* A field's own sentence, under it (the first-run setup's fields) */
+.field-say {
+  margin: calc(6 * var(--px)) 0 calc(12 * var(--px));
+  font-size: calc(12 * var(--px)); line-height: 1.5;
+  color: var(--color-text-dim);
+}
 /* <select class="add-gear-input"> matches the HQPlayer dropdown chevron
    pattern so country / future dropdowns read as the same component
    family as the HQP settings selects. Native UA chevron is suppressed. */
@@ -6956,6 +6987,13 @@ select.add-gear-input {
 /* The element itself paints the ground over the whole viewport — the UA
    backdrop must not darken it a second time. */
 .confirm-overlay::backdrop { background: transparent; }
+/* Centred by its auto margins, not by the overlay's alignment: a sheet that
+   fits sits in the middle as before, and one taller than the screen (the
+   first-run setup on a phone) overflows downward only, its top in reach and
+   the dialog's own scroll taking the rest. Centred by align-items it
+   overflowed upward as well, past where any scroll reaches (WIZARD-WORDS-1
+   F2). */
+.confirm-overlay[open] > .confirm-sheet { margin: auto; }
 .confirm-sheet {
   width: 100%;
   max-width: calc(320 * var(--px));

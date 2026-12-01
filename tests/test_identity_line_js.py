@@ -119,7 +119,15 @@ def test_the_line_the_toasts_and_the_identity_rows_states():
         "Not verified. Needed to invite friends by email."]
     # … and only of a node that waits for the email: a mining one says its own line
     assert lines["mining_support"].startswith("Your node is proving it is a real new node")
-    assert out["emails"]["mining_support"] == out["emails"]["needs_email"]
+    # Profile's line beside the address says what verifying still gives: while
+    # the node computes its identity, sparing it that (WIZARD-WORDS-1 Q10);
+    # once it has one, the invites alone
+    skip = "Not verified. Verify it to skip the identity calculation and to invite friends by email."
+    nano = out["emails"]["needs_email"][0]
+    for computing in ("mining", "mining_support", "mining_verified", "paused_memory", "paused_playback"):
+        assert out["emails"][computing] == [nano, skip], computing
+    for done in ("none", "ready", "checking", "stopped"):
+        assert out["emails"][done] == out["emails"]["needs_email"], done
     assert out["offers"] == {"none": False, "ready": False, "checking": False, "mining": True,
                              "mining_verified": False, "paused_memory": True,
                              "paused_playback": False, "needs_email": True,
