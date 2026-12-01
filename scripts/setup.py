@@ -2357,6 +2357,10 @@ def signed_get(path: str) -> Optional[dict]:
 # The pairing code the node mints (backend/device_auth.PIN_GROUPS: 7 groups
 # of 4, 140 bits — nobody types it, so it is long; held to it by a test)
 PAIRING_CODE = re.compile(r"[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){6}")
+# What pairing gives: backend/pairing.PAIRED_DEVICE's words (this file runs
+# no backend code on the host; tests/test_pairing_words.py holds them equal)
+PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
+                 "and those of people you trust as yourself.")
 
 
 def cmd_pair(args) -> int:
@@ -2371,6 +2375,8 @@ def cmd_pair(args) -> int:
     say("Open on the other device within a few minutes:")
     say()
     say((qr(url) or url).rstrip("\n"))
+    say()
+    say(PAIRED_DEVICE)
     return 0
 
 

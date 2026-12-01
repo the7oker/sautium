@@ -40,7 +40,7 @@ from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn
 from desktop.p2p import load_meter
 from serving import EventStream
-from routers.auth import StepUp, boxed, step_up
+from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED
 
 logger = logging.getLogger(__name__)
@@ -1206,6 +1206,7 @@ def _ai_state() -> Dict[str, Any]:
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
+        "key_changed_at": changed_at("change.ai_key") if masked_key else None,
         "usage":          usage,
         "canonization": {
             "enabled":   canon_enabled,
@@ -1389,6 +1390,9 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
     if state == "ready":
         from providers import reset as _reset_providers
         _reset_providers()
+    if snap.get("completed"):
+        started = _signin_started.pop(agent, {})
+        report_change(f"change.signin.{agent}", started.get("address"), act=started.get("act", ""))
     _diag_observe_agent(agent, state)
     if snap.get("timed_out") or snap.get("error"):
         from desktop.p2p import diag_events
@@ -1666,8 +1670,68 @@ def _end_reached(at) -> None:
     db_execute("NOTIFY sautium_notices")
 
 
+# A paired browser is the owner (STEP-UP-PIN-1 §7, the owner's decision of
+# 2026-12-01): the changes it makes that act outside the node and outlast
+# "Sign out everywhere" ask for nothing, and each is said instead — a report
+# on every page until seen, its action opening where it is undone. Its
+# notice's domain is the screen that undoes it.
+CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
+                  "change.signin.codex": "assistant", "change.email": "account",
+                  "change.invite_link": "account"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "auth.login_failures",
-            "auth.pin_failures", "power.undervoltage", "update.result")
+            "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
+_change_lock = threading.Lock()
+
+
+def _said_address(request: Optional[Request]) -> Optional[str]:
+    """The address a change came from, where the node sees the real one: a
+    launcher, or a container on the host's network. Behind a Docker bridge
+    every request comes from its gateway, and a front on this machine (a
+    Tailscale Serve, a reverse proxy) from loopback — neither is the device,
+    so nothing is said. A signal for the owner's eye, never auth (CLAUDE.md
+    Security Posture rule 5)."""
+    import ipaddress
+
+    from claude_code_runner import IN_DOCKER
+    if request is None or request.client is None or (IN_DOCKER and not app_settings.sautium_host_network):
+        return None
+    try:
+        address = ipaddress.ip_address(request.client.host)
+    except ValueError:
+        return None
+    return None if address.is_loopback else str(address)
+
+
+def report_change(key: str, address: Optional[str], **facts: Any) -> None:
+    """One more change `key` (CHANGE_REPORTS) in its report: when, from where
+    (`address`, _said_address's), the facts of the latest — `act`, the name
+    the page that made it gave it, among them: that page does not tell the
+    person his own act as news — and how many since the owner last saw it;
+    a change after his look starts the count again. Wakes the notices
+    channel."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _change_lock:
+        record = _read(key) or {}
+        seen = (_read("notice.seen") or {}).get(key)
+        count = 0 if not record or seen == record.get("at") else record["count"]
+        _write(key, {**facts, "count": count + 1, "first": record["first"] if count else now,
+                     "at": now, "address": address})
+    db_execute("NOTIFY sautium_notices")
+
+
+def changed_at(key: str) -> Optional[str]:
+    """When the change `key` (CHANGE_REPORTS) was last made here, for the
+    screen that holds what it changed — the report's own time, seen or not;
+    None before the first."""
+    return (_read(key) or {}).get("at")
+
+
+def _change_notice(key: str) -> Optional[Dict[str, Any]]:
+    record = _read(key)
+    if not record:
+        return None
+    return {"key": key, "kind": "info", "domain": CHANGE_REPORTS[key], "since": record["at"],
+            "until": None, "data": record}
 # MusicBrainz's web service is asked to confirm what other nodes' slices
 # propose (mb_answers): its pause is the network's line. Last.fm's and
 # Deezer's are the background enrichment's state.
@@ -1941,6 +2005,10 @@ def _notice_items() -> List[Dict[str, Any]]:
         failures = _failures_notice(key)
         if failures is not None:
             items.append(failures)
+    for key in CHANGE_REPORTS:
+        change = _change_notice(key)
+        if change is not None:
+            items.append(change)
     # A signed release newer than the one this node runs, as the host
     # agent's last check found it (routers/host.py): the Update is one tap,
     # in Profile's Hardware profile block
@@ -2259,9 +2327,12 @@ class AiModelUpdate(BaseModel):
     model: str = Field(..., max_length=80)
 
 
-class AiKeySubmit(StepUp):
-    # Clearing is DELETE /ai/key, on the token: a deletion lets nobody in
+# `act`: the page's own name for the change it makes, carried into the
+# change's report (report_change) — the page that made it does not tell it
+# back to the person as news (app-shell.js notices.ownChange)
+class AiKeySubmit(BaseModel):
     api_key: str = Field(min_length=1, max_length=300)
+    act: str = Field(default="", max_length=64)
 
 
 def _canon_provider(p: Optional[str]) -> Optional[str]:
@@ -2360,21 +2431,23 @@ def _store_ai_key(key: Optional[str]) -> Dict[str, Any]:
 
 
 @router.put("/ai/key")
-async def put_ai_key(opened=boxed(AiKeySubmit)) -> Dict[str, Any]:
+async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, Any]:
     """Set the user-supplied API key. It rides the credential box — the Web
-    UI is plain HTTP on the LAN — and takes the account's password
-    (routers/auth.step_up): the owner's assistant traffic through another
-    account outlasts "Sign out everywhere". The answer, sealed, shows the
-    key masked. Validation against the provider's API is deferred — the
-    UI's chat surface will surface auth errors on first call. Also stored
-    under `ai.<provider>.api_key` so the next provider switch preserves it
-    for restoration."""
+    UI is plain HTTP on the LAN. The owner's assistant traffic goes through
+    that account from now on, after "Sign out everywhere" too: the change is
+    said on every page (report_change), set back on the AI screen. The
+    answer, sealed, shows the key masked. Validation against the provider's
+    API is deferred — the UI's chat surface will surface auth errors on
+    first call. Also stored under `ai.<provider>.api_key` so the next
+    provider switch preserves it for restoration."""
     req, reply = opened
     key = req.api_key.strip()
     if not key:
         raise HTTPException(status_code=422, detail="Paste a key first")
-    await step_up(req)
-    return reply(await asyncio.to_thread(_store_ai_key, key))
+    state = await asyncio.to_thread(_store_ai_key, key)
+    await asyncio.to_thread(report_change, "change.ai_key", _said_address(request), act=req.act,
+                            provider=_canon_provider(_read("ai.provider")))
+    return reply(state)
 
 
 @router.delete("/ai/key")
@@ -2499,6 +2572,7 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
         "claude_path":    str(claude) if claude else None,
         "install":        dict(_claude_install_state),
         "signin":         signin_snapshot(),
+        "signed_in_at":   changed_at("change.signin.claude") if state == "ready" else None,
         "auth":           auth.verdict() if claude else None,
     }
 
@@ -2552,34 +2626,21 @@ def post_claude_install() -> Dict[str, Any]:
 
 
 # An agent's sign-in is the owner's assistant traffic through whichever
-# account it signs into, and it outlasts "Sign out everywhere": it starts on
-# the account's password (routers/auth.step_up), and the start's sealed reply
-# carries the grant (device_auth "grants") the rest of that sign-in quotes —
-# the Claude code pasted in, the Codex device code read out — for as long as
-# the CLI waits.
-def _signin_grant(agent: str) -> str:
-    from desktop.agent_login import DEADLINE_SECONDS
-    return device_auth.grant(f"signin.{agent}", DEADLINE_SECONDS)
+# account it signs into, and it outlasts "Sign out everywhere": a sign-in
+# that ends signed in is said on every page (report_change, from
+# _signin_changed), with the address and the page's `act` its start came
+# with — one sign-in per agent runs at a time, so its start's are its end's.
+_signin_started: Dict[str, Dict[str, Any]] = {}
 
 
-def _signin_granted(agent: str, grant: str) -> None:
-    if not device_auth.grant_holds(f"signin.{agent}", grant):
-        raise HTTPException(status_code=403,
-                            detail="This sign-in was started elsewhere, or has ended: start it again here",
-                            headers={"X-Sautium-Auth-Error": "grant"})
-
-
-class SigninStart(StepUp):
+class SigninStart(BaseModel):
     # Codex's device-code flow: for a browser that cannot reach this host's
     # localhost:1455 (a phone). Forced inside a container.
     device: bool = False
+    act: str = Field(default="", max_length=64)
 
 
-class SigninGrant(BaseModel):
-    grant: str = Field(max_length=64)
-
-
-class SigninCode(SigninGrant):
+class SigninCode(BaseModel):
     code: str = Field(max_length=512)
 
 
@@ -2592,25 +2653,24 @@ def _start_claude_signin() -> Dict[str, Any]:
 
 
 @router.post("/ai/claude/signin")
-async def post_claude_signin(opened=boxed(StepUp)) -> Dict[str, Any]:
-    """Start the headless `claude auth login` (desktop/agent_login.py), on
-    the account's password. Returns, sealed, the sign-in snapshot and the
-    grant its pasted code is quoted with; every later change — the link and
+async def post_claude_signin(request: Request, opened=boxed(SigninStart)) -> Dict[str, Any]:
+    """Start the headless `claude auth login` (desktop/agent_login.py).
+    Returns, sealed, the sign-in snapshot; every later change — the link and
     the paste prompt, the exit — is said as the Library stream's `claude`.
-    Idempotent while a sign-in runs (a new grant replaces the one before)."""
+    Idempotent while a sign-in runs (the latest start's page is the one its
+    end is told to as its own)."""
     req, reply = opened
-    await step_up(req)
+    _signin_started["claude"] = {"act": req.act, "address": _said_address(request)}
     snap = await asyncio.to_thread(_start_claude_signin)
-    return reply({**snap, "grant": _signin_grant("claude")})
+    return reply(snap)
 
 
 @router.post("/ai/claude/signin/code")
 async def post_claude_signin_code(opened=boxed(SigninCode)) -> Dict[str, Any]:
     """The code the platform page showed (a browser that could not reach
-    the CLI's localhost callback), into the CLI's stdin — sealed, with the
-    grant the start handed this browser."""
+    the CLI's localhost callback), into the CLI's stdin — sealed: it is a
+    way into the account being signed into."""
     req, reply = opened
-    _signin_granted("claude", req.grant)
     try:
         snap = await asyncio.to_thread(claude_code.submit_signin_code, req.code)
     except ValueError as e:
@@ -2659,6 +2719,7 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
         "auth_method":    codex_cli.codex_auth_method(),
         "install":        dict(_codex_install_state),
         "signin":         _public_signin(codex_cli.signin_snapshot()),
+        "signed_in_at":   changed_at("change.signin.codex") if state == "ready" else None,
         "auth":           codex_cli.auth.verdict() if codex else None,
     }
 
@@ -2728,21 +2789,20 @@ def _start_codex_signin(device: bool) -> Dict[str, Any]:
 
 
 @router.post("/ai/codex/signin")
-async def post_codex_signin(opened=boxed(SigninStart)) -> Dict[str, Any]:
-    """Start the headless `codex login` — mirror of /ai/claude/signin: on the
-    account's password, the snapshot and the grant sealed in the reply."""
+async def post_codex_signin(request: Request, opened=boxed(SigninStart)) -> Dict[str, Any]:
+    """Start the headless `codex login` — mirror of /ai/claude/signin: the
+    snapshot sealed in the reply."""
     req, reply = opened
-    await step_up(req)
+    _signin_started["codex"] = {"act": req.act, "address": _said_address(request)}
     snap = await asyncio.to_thread(_start_codex_signin, req.device)
-    return reply({**snap, "grant": _signin_grant("codex")})
+    return reply(snap)
 
 
 @router.post("/ai/codex/signin/code")
-async def post_codex_signin_code(opened=boxed(SigninGrant)) -> Dict[str, Any]:
-    """The device code of the sign-in this browser started, sealed to it —
-    the code the public state leaves out (_public_signin)."""
-    req, reply = opened
-    _signin_granted("codex", req.grant)
+async def post_codex_signin_code(opened=boxed(EmptyPayload)) -> Dict[str, Any]:
+    """The device code of the sign-in that runs, sealed — the code the
+    public state leaves out (_public_signin): it travels only in a box."""
+    _, reply = opened
     snap = codex_cli.signin_snapshot()
     return reply({"code": snap.get("code") if snap and snap["running"] else None})
 

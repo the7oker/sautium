@@ -23,6 +23,16 @@ import io
 # listens on behind a bridge
 PUBLISHED_WEB_PORT = 8800
 
+# What pairing gives, said wherever a device is paired (STEP-UP-PIN-1 §7.3:
+# a paired browser is the owner — the node cannot tell paired browsers apart,
+# and nothing it does asks again but a change of who the node is). The same
+# words in the console's `./sautium pair` (scripts/setup.py), the launcher's
+# window (desktop/launcher.py) and the Web UI's "Add a device"
+# (app-shell.js); tests/test_pairing_words.py holds them to this one.
+# Draft words for the owner's words review.
+PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
+                 "and those of people you trust as yourself.")
+
 
 def present(text: str) -> str:
     """`text` as a QR of block characters, then `text` itself on a line of
@@ -76,7 +86,8 @@ def main() -> int:
     addresses = device_links._own_addresses()
     host = addresses[0]["address"] if addresses else "127.0.0.1"
     print("Open on the other device within a few minutes:\n")
-    print(present(f"http://{host}:{PUBLISHED_WEB_PORT}/#pair={code}"), end="")
+    print(present(f"http://{host}:{PUBLISHED_WEB_PORT}/#pair={code}"))
+    print(PAIRED_DEVICE)
     return 0
 
 

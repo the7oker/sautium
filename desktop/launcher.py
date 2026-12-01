@@ -30,8 +30,9 @@ from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
 logger = logging.getLogger(__name__)
 
 # 636 = the 606 the buttons and QR block needed, plus the folder caption
-# (11 px label + 14 px gap) under "Choose Music Folder…".
-WINDOW_WIDTH, WINDOW_HEIGHT = 480, 636
+# (11 px label + 14 px gap) under "Choose Music Folder…"; + 36 for the two
+# lines under the QR that say what pairing gives (PAIRED_DEVICE).
+WINDOW_WIDTH, WINDOW_HEIGHT = 480, 672
 # 150, not 180: the window is a fixed height and the Quit button is the
 # thing that falls off the bottom. Horizontal room is what we have to
 # spend, and a ~30-module code at 150px is still 5px per module — well
@@ -41,6 +42,11 @@ QR_SIZE = 150
 # place keeps its height, or every button below it moves.
 QR_BLOCK_HEIGHT = QR_SIZE + 28
 WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
+# What pairing gives, under the QR codes: backend/pairing.PAIRED_DEVICE's
+# words (tests/test_pairing_words.py holds them equal). Draft words for the
+# owner's words review.
+PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
+                 "and those of people you trust as yourself.")
 
 # What the identity notice says: the identity folder holds none while the
 # database says this node had one (node_identity.ensure_identity). Draft
@@ -276,6 +282,10 @@ class LauncherApp(ctk.CTk):
         placeholder.pack(side="left", padx=8)
         ctk.CTkLabel(placeholder, text="", width=QR_SIZE, height=QR_SIZE).pack()
         ctk.CTkLabel(placeholder, text="", font=ctk.CTkFont(size=11)).pack()
+        # Whoever scans a code here is this node's owner to it (STEP-UP-PIN-1
+        # §7.3): said once, under the codes, whatever their count
+        ctk.CTkLabel(self, text=PAIRED_DEVICE, text_color="gray", font=ctk.CTkFont(size=11),
+                     wraplength=WINDOW_WIDTH - 60, justify="center").pack(padx=20, pady=(0, 4))
 
         # Buttons
         btn_frame = ctk.CTkFrame(self, fg_color="transparent")

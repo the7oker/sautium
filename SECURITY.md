@@ -74,10 +74,14 @@ whitelist (DNS rebinding); no credential crosses the network in the clear —
 the token never travels, and the exchange that earns it is boxed, as is,
 since 2026-11-18, every other secret typed in the Web UI (an AI provider's
 key, a sign-in's code, the email's code, a friend's invite link pasted to
-add them); the changes that act outside the
-node and outlast "Sign out everywhere" (the account email, an invite link
-with rights, the AI key, an agent's sign-in) take the account's password
-through the same box; the peer
+add them); a paired browser is the owner (since 2026-12-01): only a change
+of who the node is asks again — the account's password, or the host's
+pairing code on an account with no password — and the changes that act
+outside the node and outlast "Sign out everywhere" (the account email, an
+invite link with rights, the AI key, an agent's sign-in) ask for nothing
+more, but each is said on every open page, with its time and, where the
+node sees it, the address it came from, and is undone where it is said;
+the peer
 surface writes to P2P tables only and never reveals configuration or
 secrets; a source address is a signal, never an authentication input.
 
@@ -133,7 +137,10 @@ Personal facts — a pet's name, a date — are not in its dictionaries.
 
 Accepted, out of scope: a targeted attacker on the LAN who holds the account
 password, or who is answering in the node's place on a browser's very first
-sign-in; what the API and the music say, which a device on the same network
+sign-in; whoever holds a paired browser, or a script running in the page —
+they can do what the owner can, the four outward changes above included,
+which the owner learns of and reverses, so pair only devices you would trust
+as yourself (the device's own lock protects the token); what the API and the music say, which a device on the same network
 can read off the plain-HTTP traffic; a malicious process or browser
 extension on the host (any process running as the user can read the signing
 secret); a compromised build of the client. Exposure beyond the LAN — a

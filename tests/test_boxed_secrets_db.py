@@ -1,21 +1,24 @@
-"""B-93: every secret typed in the Web UI rides the credential box, and the
-rare changes that act outside the node and outlast "Sign out everywhere" take
-the account's password (routers/auth.boxed / step_up, device_auth.step_up and
-its grants). Through the routes themselves, on a real PostgreSQL built from
-the migrations, the password checked by a real (cheap) derivation at the
-signed door, and the email flow through the REAL Worker code
-(tests/p2p/worker_harness.mjs in serve mode):
+"""B-93: every secret typed in the Web UI rides the credential box; and since
+STEP-UP-PIN-1 §7 (the owner's decision of 2026-12-01) a paired browser is the
+owner — the changes that act outside the node and outlast "Sign out
+everywhere" ask for nothing more than the device token and are said instead
+(routers/settings.report_change), while a change of who the node is still
+takes the password or the host's code (routers/auth.vouch_identity). Through
+the routes themselves, on a real PostgreSQL built from the migrations, the
+password checked by a real (cheap) derivation at the signed door, and the
+email flow through the REAL Worker code (tests/p2p/worker_harness.mjs in
+serve mode):
 
 - a submit with the box lands the value; the same body unboxed is refused and
   stores nothing, echoing nothing; a replayed box is refused;
-- the AI key, the email, an invite token with rights and both agents'
-  sign-ins refuse a valid box without the password, and with a wrong one
-  store nothing; an anonymous account vouches by its host's code instead;
-- the later steps of a flow (the email's code, a sign-in's code) take the
-  grant the first step sealed to its browser, and nothing else; the Codex
-  device code leaves the state every browser reads in the clear;
-- a token patch that widens what a token with rights grants asks the
-  password, decided again under the row's lock;
+- the AI key, the email, an invite link with rights or widened, and both
+  agents' sign-ins land on a box with no password and no host's code, on an
+  account with a password and on one without; change-identity still refuses
+  both kinds without their word;
+- each such change writes its report — what, when, the page's own `act`, the
+  address only where the node sees the real one — counted until the owner
+  has seen it; a link without rights and a narrowing are not said;
+- the Codex device code leaves the state every browser reads in the clear;
 - no secret appears in a log line at any level."""
 
 import asyncio
@@ -115,12 +118,13 @@ def worker():
     proc.wait(10)
 
 
-@pytest.fixture
-def node(scratch_dsn, tmp_path, monkeypatch, caplog):
+@pytest.fixture(params=["password", "anonymous"])
+def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     """The auth, settings and P2P routes over this module's database; an
-    account "owner" whose password is PASSWORD, checked by its sign-in hash
-    (Argon2 made cheap) at the signed door; a node_info.json in a tmp
-    identity folder; every log line kept at DEBUG."""
+    account "owner" — with the password PASSWORD, checked by its sign-in hash
+    (Argon2 made cheap) at the signed door, or with none, its host's code its
+    word — whose key is in place; a node_info.json in a tmp identity folder;
+    no change reported yet; every log line kept at DEBUG."""
     url = urlparse(scratch_dsn)
     for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
@@ -128,21 +132,25 @@ def node(scratch_dsn, tmp_path, monkeypatch, caplog):
     db_pool.close_pool()
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
         cur.execute("TRUNCATE invite_tokens CASCADE")
-        cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%' OR key = %s",
-                    (device_auth.LOGIN_FAILURES_KEY,))
+        cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%' OR key LIKE 'change.%%' "
+                    "OR key IN (%s, 'notice.seen')", (device_auth.LOGIN_FAILURES_KEY,))
         cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
         cur.execute("""INSERT INTO user_settings (key, value) VALUES ('ai.provider', '"anthropic"')""")
     # PUT /ai/key overlays the key on the process's settings, as a node does
     monkeypatch.setattr(settings, "anthropic_api_key", None)
     from desktop import node_identity
     pubkey = "ab" * 32
-    node_identity.write_account(tmp_path, {**node_identity.new_account("owner", PASSWORD, source="form"),
+    anonymous = request.param == "anonymous"
+    node_identity.write_account(tmp_path, {**node_identity.new_account("owner", PASSWORD, source="form",
+                                                                       anonymous=anonymous),
                                            "pubkey": pubkey})
     monkeypatch.setattr(device_auth, "_expected_pubkey", lambda: pubkey)
     monkeypatch.setattr(device_auth, "_doors", {name: {"failures": 0, "shut_until": 0.0, "in_flight": 0}
                                               for name in ("login", "signed")})
     monkeypatch.setattr(device_auth, "_derive_in_flight", 0)
-    monkeypatch.setattr(device_auth, "_grants", {})
+    monkeypatch.setattr(device_auth, "_pin", None)
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    monkeypatch.setattr(settings_router, "_signin_started", {})
     monkeypatch.setattr(p2p_identity, "load_signing_key", lambda settings: None)
     monkeypatch.setattr(p2p, "_get_identity", lambda: None)
     device_auth._channels.clear()
@@ -153,7 +161,7 @@ def node(scratch_dsn, tmp_path, monkeypatch, caplog):
     for module in (auth_router, settings_router, p2p):
         app.include_router(module.router)
     client = TestClient(app)
-    yield SimpleNamespace(client=client, dsn=scratch_dsn, dir=tmp_path, caplog=caplog)
+    yield SimpleNamespace(client=client, dsn=scratch_dsn, dir=tmp_path, caplog=caplog, anonymous=anonymous)
     db_pool.close_pool()
 
 
@@ -173,6 +181,12 @@ def _tokens(dsn):
         return cur.fetchall()
 
 
+def _report(node, key):
+    """The change `key`'s report as the notices channel serves it, or None."""
+    items = [it for it in node.client.get("/api/settings/notices").json()["items"] if it["key"] == key]
+    return items[0] if items else None
+
+
 def _no_secret_in(node, *texts):
     for secret in (API_KEY, PASSWORD, CLAUDE_CODE, DEVICE_CODE):
         assert secret not in node.caplog.text
@@ -182,8 +196,9 @@ def _no_secret_in(node, *texts):
 
 # -- the AI key ----------------------------------------------------------------
 
-def test_the_key_lands_through_the_box_with_the_password_and_comes_back_masked(node):
-    r, answer = _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "password": PASSWORD})
+def test_the_key_lands_through_the_box_alone_and_comes_back_masked(node):
+    """No password, no host's code: a paired browser is the owner."""
+    r, answer = _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-1"})
     assert r.status_code == 200
     assert _setting(node.dsn, "ai.api_key") == API_KEY
     assert answer["masked_key"].endswith(API_KEY[-4:]) and API_KEY not in json.dumps(answer)
@@ -191,23 +206,14 @@ def test_the_key_lands_through_the_box_with_the_password_and_comes_back_masked(n
 
 
 def test_the_key_unboxed_is_refused_and_stores_nothing_echoing_nothing(node):
-    r = node.client.put("/api/settings/ai/key", json={"api_key": API_KEY, "password": PASSWORD})
+    r = node.client.put("/api/settings/ai/key", json={"api_key": API_KEY})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     assert _setting(node.dsn, "ai.api_key") is None
     _no_secret_in(node, r.text)
 
 
-@pytest.mark.parametrize("password", ["", "the wrong one"])
-def test_the_key_without_the_password_or_with_a_wrong_one_stores_nothing(node, password):
-    r, _ = _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "password": password})
-    assert r.status_code == 403 and r.headers["x-sautium-auth-error"] == "step-up"
-    assert _setting(node.dsn, "ai.api_key") is None
-    assert device_auth._doors["signed"]["failures"] == (1 if password else 0)
-    _no_secret_in(node, r.text)
-
-
 def test_a_replayed_box_is_refused(node):
-    envelope, _ = _seal(node.client, {"api_key": API_KEY, "password": PASSWORD})
+    envelope, _ = _seal(node.client, {"api_key": API_KEY})
     assert node.client.put("/api/settings/ai/key", json=envelope).status_code == 200
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%'")
@@ -216,17 +222,51 @@ def test_a_replayed_box_is_refused(node):
     assert _setting(node.dsn, "ai.api_key") is None
 
 
-def test_an_account_without_a_password_vouches_by_its_hosts_code(node, monkeypatch):
-    monkeypatch.setattr(device_auth, "account_anonymous", lambda: True)
-    monkeypatch.setattr(device_auth, "_pin", None)
-    monkeypatch.setattr(device_auth, "_pin_prev", None)
-    code = device_auth.issue_pin()
-    for pin in ("", "WRNG-CODE"):
-        r, _ = _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "pin": pin})
-        assert r.status_code == 403 and "computer that runs Sautium" in r.json()["detail"]
-        assert _setting(node.dsn, "ai.api_key") is None
-    r, _ = _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "pin": code})
-    assert r.status_code == 200 and _setting(node.dsn, "ai.api_key") == API_KEY
+def test_a_key_set_is_said_until_seen_and_its_time_stands_on_the_ai_screen(node):
+    _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-1"})
+    said = _report(node, "change.ai_key")
+    assert said["report"] and said["domain"] == "assistant"
+    assert said["data"]["act"] == "page-1" and said["data"]["provider"] == "anthropic"
+    assert said["data"]["count"] == 1 and said["data"]["first"] == said["since"] == said["data"]["at"]
+    assert node.client.get("/api/settings/ai").json()["key_changed_at"] == said["since"]
+    _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY + "x", "act": "page-2"})
+    again = _report(node, "change.ai_key")
+    assert again["data"]["count"] == 2 and again["data"]["act"] == "page-2"
+    assert again["data"]["first"] == said["since"] and again["since"] > said["since"]
+    # Seen on any of the person's pages: gone everywhere, and the next is news
+    r = node.client.post("/api/settings/notices/change.ai_key/seen", json={"since": again["since"]})
+    assert r.json()["seen"] is True and _report(node, "change.ai_key") is None
+    _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-3"})
+    news = _report(node, "change.ai_key")
+    assert news["data"]["count"] == 1 and news["data"]["first"] == news["since"] > again["since"]
+    _no_secret_in(node, json.dumps(news))
+
+
+def test_the_address_is_said_only_where_the_node_sees_the_real_one(monkeypatch):
+    """A launcher or a host-networked container sees the device; behind a
+    Docker bridge every request is the gateway's, and a front on this machine
+    is loopback — neither is said."""
+    import claude_code_runner
+
+    def asking(host):
+        return SimpleNamespace(client=SimpleNamespace(host=host))
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    assert settings_router._said_address(asking("192.168.1.47")) == "192.168.1.47"
+    assert settings_router._said_address(asking("100.101.102.103")) == "100.101.102.103"
+    for host in ("127.0.0.1", "::1", "testclient"):
+        assert settings_router._said_address(asking(host)) is None
+    assert settings_router._said_address(None) is None
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    monkeypatch.setattr(settings, "sautium_host_network", False)
+    assert settings_router._said_address(asking("172.18.0.1")) is None
+    monkeypatch.setattr(settings, "sautium_host_network", True)
+    assert settings_router._said_address(asking("192.168.1.47")) == "192.168.1.47"
+
+
+def test_the_report_carries_the_address_it_was_given(node, monkeypatch):
+    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.168.1.47")
+    _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY})
+    assert _report(node, "change.ai_key")["data"]["address"] == "192.168.1.47"
 
 
 @pytest.mark.parametrize("method,path", [
@@ -235,12 +275,35 @@ def test_an_account_without_a_password_vouches_by_its_hosts_code(node, monkeypat
     ("POST", "/api/settings/ai/codex/signin/code"), ("PUT", "/api/p2p/account/email"),
     ("POST", "/api/p2p/email/send-code"), ("POST", "/api/p2p/email/verify-code"),
     ("POST", "/api/p2p/tokens"), ("PATCH", "/api/p2p/tokens/00000000-0000-0000-0000-000000000000"),
-    ("POST", "/api/p2p/friends/add"),
+    ("POST", "/api/p2p/friends/add"), ("POST", "/api/auth/change-identity"),
 ])
 def test_every_boxed_route_refuses_the_plain_body_before_reading_it(node, method, path):
     r = node.client.request(method, path, json={"code": CLAUDE_CODE, "api_key": API_KEY, "password": PASSWORD})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     _no_secret_in(node, r.text)
+
+
+# -- who the node is: still asked ------------------------------------------------
+
+def test_a_change_of_identity_still_takes_the_password_or_the_hosts_code(node, monkeypatch):
+    monkeypatch.setattr(device_auth, "key_state", lambda: "ready")
+    monkeypatch.setattr(device_auth, "_create_lock", asyncio.Lock())
+    monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: pytest.fail("rotated without the word"))
+    monkeypatch.setattr(device_auth, "_start_birth", lambda *a: pytest.fail("a key started without the word"))
+    for word in ({}, {"current_password": "the wrong one"}, {"pin": "WRNG-CODE"}):
+        r, _ = _send(node.client, "POST", "/api/auth/change-identity",
+                     {"username": "renamed", "password": "", **word})
+        assert r.status_code == 403, word
+    if node.anonymous:
+        code = device_auth.issue_pin()
+        rotated = []
+        monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: rotated.append(a[1]) or {
+            "username": a[1], "invite_code": "renamed#AAAA-BBBB-CCCC", "public_key_hex": "cd" * 32,
+            "anonymous": True})
+        monkeypatch.setattr(device_auth, "_after_rotation", lambda pubkey: None)
+        r, _ = _send(node.client, "POST", "/api/auth/change-identity",
+                     {"username": "renamed", "password": "", "pin": code})
+        assert r.status_code == 200 and rotated == ["renamed"]
 
 
 # -- the agents' sign-ins ------------------------------------------------------
@@ -249,55 +312,68 @@ def test_every_boxed_route_refuses_the_plain_body_before_reading_it(node, method
 def agents(monkeypatch):
     """Both CLIs installed, their sign-in drivers recorded: the Claude one
     accepting a pasted code, the Codex one in the device flow with its code
-    parsed."""
-    started, pasted = [], []
+    parsed; `end(agent, snap)` is the driver's exit, said to the route's
+    callback as the CLI's reader thread says it."""
+    started, pasted, callbacks = [], [], {}
     snap = {"running": True, "flow": "browser", "url": "https://example.test/authorize", "code": None,
             "accepts_code": True, "started_at": 1.0, "error": None}
     monkeypatch.setattr(claude_code, "get_claude_executable", lambda: Path("/bin/claude"))
     monkeypatch.setattr(claude_code, "get_state", lambda fresh=False: "not_authed")
-    monkeypatch.setattr(claude_code, "start_signin", lambda cb: started.append("claude") or dict(snap))
+    monkeypatch.setattr(claude_code, "start_signin",
+                        lambda cb: callbacks.update(claude=cb) or started.append("claude") or dict(snap))
     monkeypatch.setattr(claude_code, "submit_signin_code", lambda code: pasted.append(code) or dict(snap))
     codex = {**snap, "flow": "device", "code": DEVICE_CODE, "accepts_code": False, "started_at": 2.0}
     monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: Path("/bin/codex"))
     monkeypatch.setattr(codex_cli, "get_state", lambda fresh=False: "not_authed")
     monkeypatch.setattr(codex_cli, "start_signin",
-                        lambda cb, device: started.append(("codex", device)) or dict(codex))
+                        lambda cb, device: callbacks.update(codex=cb) or started.append(("codex", device))
+                        or dict(codex))
     monkeypatch.setattr(codex_cli, "signin_snapshot", lambda: dict(codex))
     monkeypatch.setattr(codex_cli, "codex_auth_method", lambda: None)
     monkeypatch.setattr(codex_cli.auth, "verdict", lambda: None)
-    return SimpleNamespace(started=started, pasted=pasted)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda agent: None)
+
+    def end(agent, ended):
+        callbacks[agent]({**snap, "accepts_code": False, **ended})
+    return SimpleNamespace(started=started, pasted=pasted, end=end)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-@pytest.mark.parametrize("password", ["", "the wrong one"])
-def test_a_sign_in_starts_only_on_the_password(node, agents, agent, password):
-    r, _ = _send(node.client, "POST", f"/api/settings/ai/{agent}/signin", {"password": password})
-    assert r.status_code == 403 and r.headers["x-sautium-auth-error"] == "step-up"
-    assert agents.started == []
+def test_a_sign_in_starts_on_the_box_alone_and_its_end_is_said(node, agents, agent, monkeypatch):
+    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.168.1.47")
+    payload = {"act": "page-1", **({"device": True} if agent == "codex" else {})}
+    r, started = _send(node.client, "POST", f"/api/settings/ai/{agent}/signin", payload)
+    assert r.status_code == 200 and agents.started and "grant" not in started
+    assert _report(node, f"change.signin.{agent}") is None          # nothing changed yet
+    agents.end(agent, {"running": False, "completed": True, "error": None})
+    said = _report(node, f"change.signin.{agent}")
+    assert said["data"]["act"] == "page-1" and said["data"]["address"] == "192.168.1.47"
+    assert said["domain"] == "assistant" and said["report"]
 
 
-def test_the_claude_code_goes_in_only_with_the_grant_its_start_sealed(node, agents):
-    r, started = _send(node.client, "POST", "/api/settings/ai/claude/signin", {"password": PASSWORD})
-    assert r.status_code == 200 and agents.started == ["claude"] and started["grant"]
-    for grant in ("", "a grant of nobody's"):
-        r, _ = _send(node.client, "POST", "/api/settings/ai/claude/signin/code", {"code": CLAUDE_CODE, "grant": grant})
-        assert r.status_code == 403 and r.headers["x-sautium-auth-error"] == "grant"
-    assert agents.pasted == []
-    r, _ = _send(node.client, "POST", "/api/settings/ai/claude/signin/code",
-                 {"code": CLAUDE_CODE, "grant": started["grant"]})
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_sign_in_that_did_not_sign_in_is_not_said(node, agents, agent):
+    _send(node.client, "POST", f"/api/settings/ai/{agent}/signin", {"device": True} if agent == "codex" else {})
+    for ended in ({"completed": False, "cancelled": True, "error": None},
+                  {"completed": False, "timed_out": True, "error": "Sign-in timed out"}):
+        agents.end(agent, {"running": False, **ended})
+    assert _report(node, f"change.signin.{agent}") is None
+
+
+def test_the_claude_code_goes_in_sealed(node, agents):
+    _send(node.client, "POST", "/api/settings/ai/claude/signin", {})
+    r, _ = _send(node.client, "POST", "/api/settings/ai/claude/signin/code", {"code": CLAUDE_CODE})
     assert r.status_code == 200 and agents.pasted == [CLAUDE_CODE]
     _no_secret_in(node, r.text)
 
 
-def test_the_codex_device_code_is_read_sealed_with_the_grant_and_never_in_the_clear(node, agents):
+def test_the_codex_device_code_is_read_sealed_and_never_in_the_clear(node, agents):
     state = node.client.get("/api/settings/ai/codex/state").json()
     assert state["signin"]["code"] is None and state["signin"]["code_ready"] is True
     assert DEVICE_CODE not in json.dumps(state)
-    r, started = _send(node.client, "POST", "/api/settings/ai/codex/signin", {"password": PASSWORD, "device": True})
+    r, _ = _send(node.client, "POST", "/api/settings/ai/codex/signin", {"device": True})
     assert r.status_code == 200 and agents.started == [("codex", True)]
-    r, _ = _send(node.client, "POST", "/api/settings/ai/codex/signin/code", {"grant": "a grant of nobody's"})
-    assert r.status_code == 403
-    r, answer = _send(node.client, "POST", "/api/settings/ai/codex/signin/code", {"grant": started["grant"]})
+    r, answer = _send(node.client, "POST", "/api/settings/ai/codex/signin/code", {})
     assert r.status_code == 200 and answer == {"code": DEVICE_CODE}
     _no_secret_in(node, r.text, json.dumps(state))
 
@@ -346,116 +422,61 @@ def _email(node):
     return json.loads((node.dir / "node_info.json").read_text())["email"]
 
 
-def test_the_email_moves_only_on_the_password_and_its_code_only_on_the_grant(node, mailbox):
+def test_the_email_moves_on_the_box_alone_is_said_and_its_code_needs_no_grant(node, mailbox):
     address = "owner-b93@example.org"
-    for password in ("", "the wrong one"):
-        r, _ = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "password": password})
-        assert r.status_code == 403 and _email(node) == ""
-    r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "password": PASSWORD})
-    assert r.status_code == 200 and _email(node) == address and saved["grant"]
+    r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
+    assert r.status_code == 200 and _email(node) == address and "grant" not in saved
+    said = _report(node, "change.email")
+    assert said["data"]["email"] == address and said["data"]["act"] == "page-1" and said["domain"] == "account"
+    assert node.client.get("/api/p2p/email/status").json()["changed_at"] == said["since"]
 
-    r, _ = _send(node.client, "POST", "/api/p2p/email/send-code", {"grant": "a grant of nobody's"})
-    assert r.status_code == 403 and mailbox.code(address) is None
-    r, sent = _send(node.client, "POST", "/api/p2p/email/send-code", {"grant": saved["grant"]})
-    assert r.status_code == 200 and sent["grant"]
+    r, sent = _send(node.client, "POST", "/api/p2p/email/send-code", {})
+    assert r.status_code == 200 and "grant" not in sent
     code = mailbox.code(address)
     assert code
-
-    r, _ = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": code, "grant": saved["grant"]})
-    assert r.status_code == 403                       # the send's grant replaced the setting's
-    r, verified = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": code, "grant": sent["grant"]})
+    r, verified = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": code})
     assert r.status_code == 200 and verified["verified"] is True
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("SELECT email_verified FROM user_profile WHERE id = 1")
         assert cur.fetchone()[0] is True
-    r, _ = _send(node.client, "POST", "/api/p2p/email/verify-code", {"code": code, "grant": sent["grant"]})
-    assert r.status_code == 403                       # a verified address spent it
     assert code not in node.caplog.text
 
 
-def test_the_code_of_an_address_set_earlier_is_sent_on_the_password(node, mailbox):
-    address = "earlier-b93@example.org"
-    (node.dir / "node_info.json").write_text(json.dumps({"email": address, "email_verified": False}))
-    r, _ = _send(node.client, "POST", "/api/p2p/email/send-code", {"password": "the wrong one"})
-    assert r.status_code == 403 and mailbox.code(address) is None
-    r, sent = _send(node.client, "POST", "/api/p2p/email/send-code", {"password": PASSWORD})
-    assert r.status_code == 200 and sent["grant"] and mailbox.code(address)
+# -- invite links ----------------------------------------------------------------
+
+def test_a_link_with_rights_is_minted_on_the_box_alone_and_said(node):
+    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message"],
+                                                               "act": "page-1"})
+    assert r.status_code == 200 and _tokens(node.dsn) == [("club", None, ["can_message"])]
+    said = _report(node, "change.invite_link")
+    assert said["data"]["change"] == "made" and said["data"]["label"] == "club"
+    assert said["data"]["rights"] == ["can_message"] and said["data"]["act"] == "page-1"
 
 
-# -- invite tokens -------------------------------------------------------------
-
-@pytest.mark.parametrize("password", ["", "the wrong one"])
-def test_a_token_with_rights_is_minted_only_on_the_password(node, password):
-    r, _ = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message"],
-                                                          "password": password})
-    assert r.status_code == 403 and _tokens(node.dsn) == []
-
-
-def test_a_token_without_rights_is_a_friends_add_and_takes_the_token_alone(node):
+def test_a_link_without_rights_is_a_friends_add_and_is_not_said(node):
     r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "plain", "rights": []})
     assert r.status_code == 200 and minted["share_string"].endswith(minted["id"])
     assert _tokens(node.dsn) == [("plain", None, [])]
+    assert _report(node, "change.invite_link") is None
 
 
-def test_a_patch_asks_the_password_only_where_it_widens_a_link(node):
-    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message"],
-                                                               "max_uses": 2, "expires_at": "2030-01-01T00:00:00Z",
-                                                               "password": PASSWORD})
-    assert r.status_code == 200
-    path = f"/api/p2p/tokens/{minted['id']}"
-    for widening in ({"rights": ["can_message", "can_search"]}, {"max_uses": 10},
-                     {"expires_at": ""}, {"expires_at": "2031-01-01T00:00:00Z"}):
-        r, _ = _send(node.client, "PATCH", path, widening)
-        assert r.status_code == 403, widening
-    assert _tokens(node.dsn) == [("club", 2, ["can_message"])]
-    r, _ = _send(node.client, "PATCH", path, {"label": "vinyl club", "max_uses": 1})
-    assert r.status_code == 200
-    r, _ = _send(node.client, "PATCH", path, {"max_uses": 5, "password": PASSWORD})
-    assert r.status_code == 200 and _tokens(node.dsn) == [("vinyl club", 5, ["can_message"])]
-
-
-def test_a_link_without_rights_is_not_widened_on_the_token_alone(node):
-    """Its reach widened now would ride into the rights its owner adds
-    later on his password: more uses and a later expiry ask it too."""
-    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "plain", "rights": [], "max_uses": 1,
+def test_a_patch_lands_on_the_box_alone_and_only_a_widening_is_said(node):
+    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "plain", "rights": [], "max_uses": 2,
                                                                "expires_at": "2030-01-01T00:00:00Z"})
-    for widening in ({"max_uses": 50}, {"expires_at": ""}, {"rights": [], "expires_at": "2031-01-01T00:00:00Z"}):
-        r, _ = _send(node.client, "PATCH", f"/api/p2p/tokens/{minted['id']}", widening)
-        assert r.status_code == 403, widening
-    assert _tokens(node.dsn) == [("plain", 1, [])]
-
-
-def test_an_unvouched_patch_is_judged_again_under_the_rows_lock(node, monkeypatch):
-    """A patch read the token after a right it now adds was already there
-    (a stale read): judged again with the row locked, it asks the password
-    and changes nothing."""
-    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "plain", "rights": [], "max_uses": 1})
-    monkeypatch.setattr(p2p, "_db_query_one", lambda sql, args: {
-        "max_uses": 1, "expires_at": None, "rights": ["can_message"], "extends": False})
-    r, _ = _send(node.client, "PATCH", f"/api/p2p/tokens/{minted['id']}", {"rights": ["can_message"]})
-    assert r.status_code == 403 and r.headers["x-sautium-auth-error"] == "step-up"
-    assert _tokens(node.dsn) == [("plain", 1, [])]
-
-
-def test_a_vouched_patch_lands_only_on_the_terms_the_password_was_asked_for(node, monkeypatch):
-    """Another edit lands while the password is derived (its rights taken
-    away and its expiry cleared): the vouched patch finds other terms under
-    the lock, changes nothing and says so."""
-    r, minted = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message"],
-                                                               "max_uses": 1, "expires_at": "2030-01-01T00:00:00Z",
-                                                               "password": PASSWORD})
-    real_step_up = p2p.step_up
-
-    async def meanwhile(req):
-        await real_step_up(req)
-        with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
-            cur.execute("DELETE FROM invite_token_rights WHERE token_id = %s", (minted["id"],))
-            cur.execute("UPDATE invite_tokens SET expires_at = NULL WHERE id = %s", (minted["id"],))
-    monkeypatch.setattr(p2p, "step_up", meanwhile)
-    r, _ = _send(node.client, "PATCH", f"/api/p2p/tokens/{minted['id']}",
-                 {"rights": ["can_message"], "max_uses": 5, "password": PASSWORD})
-    assert r.status_code == 409
-    assert _tokens(node.dsn) == [("club", 1, [])]
+    path = f"/api/p2p/tokens/{minted['id']}"
+    r, _ = _send(node.client, "PATCH", path, {"label": "vinyl club", "max_uses": 1})
+    assert r.status_code == 200 and _report(node, "change.invite_link") is None
+    for n, widening in enumerate(({"rights": ["can_message", "can_search"]}, {"max_uses": 10},
+                                  {"expires_at": ""}), start=1):
+        r, _ = _send(node.client, "PATCH", path, {**widening, "act": f"page-{n}"})
+        assert r.status_code == 200, widening
+        said = _report(node, "change.invite_link")
+        assert said["data"]["change"] == "widened" and said["data"]["count"] == n
+        assert said["data"]["label"] == "vinyl club" and said["data"]["act"] == f"page-{n}"
+    assert said["data"]["rights"] == ["can_message", "can_search"]
+    assert _tokens(node.dsn) == [("vinyl club", 10, ["can_message", "can_search"])]
+    r, _ = _send(node.client, "PATCH", "/api/p2p/tokens/00000000-0000-0000-0000-000000000000", {"label": "x"})
+    assert r.status_code == 404
 
 
 def test_a_re_accept_signs_only_the_snapshot_and_a_token_the_node_knows_the_friend_by(node):
@@ -471,14 +492,13 @@ def test_a_re_accept_signs_only_the_snapshot_and_a_token_the_node_knows_the_frie
     own_pub = own.public_key().public_bytes_raw().hex()
     guest = "ab" * 32
     _, plain = _send(node.client, "POST", "/api/p2p/tokens", {"label": "plain", "rights": []})
-    _, club = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message", "can_search"],
-                                                             "password": PASSWORD})
+    _, club = _send(node.client, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message", "can_search"]})
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("""INSERT INTO friends (username, public_key_hex, invite_code, source, source_token_id)
                        VALUES ('guest', %s, 'guest#AAAA-BBBB-CCCC', 'token', %s) RETURNING id""",
                     (guest, plain["id"]))
         fid = cur.fetchone()[0]
-        # the link it joined through widened since, on the owner's password
+        # the link it joined through widened since, by the owner
         cur.execute("INSERT INTO invite_token_rights (token_id, p2p_right) VALUES (%s, 'can_message')",
                     (plain["id"],))
         forged = {"token_id": club["id"], "rights": ["can_message", "can_search"], "guest_pubkey": guest}
