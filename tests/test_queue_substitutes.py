@@ -388,7 +388,7 @@ def test_a_cue_slice_to_cut_for_hqplayer_starts_the_media_proxy_it_is_cut_on(mon
     from streaming import service as streaming_service
     from streaming import transcode
     started = []
-    monkeypatch.setattr(transcode, "flac_slice_cached", lambda path, start, end: False)
+    monkeypatch.setattr(transcode, "cut_cached", lambda path, start, end: False)
     monkeypatch.setattr(streaming_service, "ensure_proxy", lambda: started.append(1))
     cue = QueueItem(track_id="c", media_file_id=5,
                     source={"kind": "file", "path": "E:/Music/disc.flac", "format": "FLAC",

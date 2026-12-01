@@ -15,6 +15,10 @@ file's own audio behind a header that says what is left:
   prove where each frame ends, and never changed.
 - DSF: the three chunks with their sizes and sample count rewritten, then
   the data from the block that holds the second.
+- WAV of the plain layout (`fmt ` of 16 bytes, then `data` — the cuts made
+  for HQPlayer, transcode.plain_wav_cut): its header with its sizes
+  rewritten, then the data from the frame that holds the second, to the
+  sample.
 
 Read against HQPlayer Desktop 6.2.1 (engine 6.3.3), 2026-11-29: both play;
 the position counts from the stream's first sample and the length is the
@@ -265,10 +269,17 @@ def _flac(data) -> _Flac:
 
 
 def own_seconds(read) -> Optional[float]:
-    """The length a FLAC's or a DSF's own header says — what a stream of it
-    from its top is long, to the sample. `read(offset, count)` gives bytes of
-    the source. None where the header says none, or the source is neither."""
+    """The length a FLAC's, a DSF's or a plain WAV's own header says — what a
+    stream of it from its top is long, to the sample. `read(offset, count)`
+    gives bytes of the source. None where the header says none, or the
+    source is none of them."""
     head = read(0, _DSF_HEAD)
+    if head[:4] == b"RIFF":
+        try:
+            _tag, channels, rate, bits, size = _wav(head)
+        except (ValueError, struct.error):
+            return None
+        return size / (rate * channels * bits // 8)
     if head[:4] == b"DSD ":
         try:
             _channels, rate, _bits, samples, _block, _audio = _dsf(head)
@@ -460,3 +471,81 @@ def dsf_from(head: bytes, second: float) -> tuple:
     out[64:72] = struct.pack("<Q", samples - skip * per_block)
     out[84:92] = struct.pack("<Q", 12 + left)
     return skip * per_block / rate, bytes(out), _DSF_HEAD + start, left
+
+
+_WAV_HEAD = 44                  # RIFF (12) + 'fmt ' of 16 bytes (24) + 'data' and its size (8)
+
+
+def _wav(head: bytes) -> tuple:
+    """(format tag, channels, rate, bits a sample, bytes of data) of a plain
+    WAV's first 44 bytes: `fmt ` of 16 bytes and `data` right after it,
+    nothing between — the layout HQPlayer opens as a stream it cannot seek
+    in (read 2026-12-01: a `fact` or `LIST` chunk before the data makes it
+    skip them by a seek, "not seekable")."""
+    if (len(head) < _WAV_HEAD or head[:4] != b"RIFF" or head[8:12] != b"WAVE" or head[12:16] != b"fmt "
+            or struct.unpack("<I", head[16:20])[0] != 16 or head[36:40] != b"data"):
+        raise ValueError("not a WAV of the plain layout")
+    tag, channels, rate = struct.unpack("<HHI", head[20:28])
+    bits = struct.unpack("<H", head[34:36])[0]
+    if tag not in (1, 3) or not (channels and rate and bits in (16, 24, 32)):
+        raise ValueError("a WAV header that names no plain PCM")
+    return tag, channels, rate, bits, struct.unpack("<I", head[40:44])[0]
+
+
+def wav_header(tag: int, channels: int, rate: int, bits: int, data_bytes: int) -> bytes:
+    """The plain layout's 44 bytes for `data_bytes` of samples — tag 1
+    integer PCM, 3 IEEE float."""
+    frame = channels * bits // 8
+    return (b"RIFF" + struct.pack("<I", 36 + data_bytes) + b"WAVE" + b"fmt "
+            + struct.pack("<IHHIIHH", 16, tag, channels, rate, rate * frame, frame, bits)
+            + b"data" + struct.pack("<I", data_bytes))
+
+
+def wav_from(head: bytes, second: float) -> tuple:
+    """(the second the stream truly begins at, its 44 header bytes, the file
+    offset its data begins at, how many bytes of it): a plain WAV from the
+    frame that holds `second` — every frame its own, so to the sample."""
+    tag, channels, rate, bits, size = _wav(head)
+    frame = channels * bits // 8
+    skip = int(second * rate)
+    if skip * frame >= size:
+        raise ValueError("the second lies past the stream's end")
+    left = size - skip * frame
+    return skip / rate, wav_header(tag, channels, rate, bits, left), _WAV_HEAD + skip * frame, left
+
+
+def stream_format(head: bytes) -> Optional[tuple]:
+    """What a stream is to the reader that decodes it, from its first bytes:
+    ("flac", rate, channels, bits a sample), ("wav", rate, channels, bits) —
+    the plain layout —, ("dsf", rate, channels), ("mp3",); None for any other
+    or a head too short to say."""
+    at = 0
+    if head[:3] == b"ID3" and len(head) >= 10:
+        for b in head[6:10]:
+            at = (at << 7) | (b & 0x7F)
+        at += 10
+        if len(head) < at + 4:
+            return None                     # a tag longer than the head: nothing to say from it
+        if head[at:at + 4] != b"fLaC":
+            return ("mp3",)                 # an ID3 tag before anything but a FLAC: an MP3's
+    if head[at:at + 4] == b"fLaC":
+        if len(head) < at + 26 or head[at + 4] & 0x7F != _STREAMINFO:
+            return None
+        packed = int.from_bytes(head[at + 18:at + 26], "big")
+        return "flac", packed >> 44, ((packed >> 41) & 7) + 1, ((packed >> 36) & 0x1F) + 1
+    if head[:4] == b"RIFF":
+        try:
+            _tag, channels, rate, bits, _size = _wav(head)
+        except (ValueError, struct.error):
+            return None
+        return "wav", rate, channels, bits
+    if head[:4] == b"DSD ":
+        try:
+            channels, rate, _bits, _samples, _block, _audio = _dsf(head)
+        except (ValueError, struct.error):
+            return None
+        return "dsf", rate, channels
+    if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
+        return ("mp3",)
+    return None
+

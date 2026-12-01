@@ -304,7 +304,7 @@ def test_an_owned_m4a_and_a_cue_slice_are_prepared_by_the_lane_in_the_queues_ord
     monkeypatch.setattr(substitute, "_local_transcoder", lambda: xcode)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
         substitute._prepared(it, None) for it in items])
-    monkeypatch.setattr(transcode, "flac_slice_cached", lambda path, start, end: made["cut"].is_set())
+    monkeypatch.setattr(transcode, "cut_cached", lambda path, start, end: made["cut"].is_set())
 
     def cut(path, start, end, tags):
         made["cut"].wait(20)
