@@ -223,6 +223,9 @@ def quiet_scan(monkeypatch):
     monkeypatch.setattr(player, "_hqplayer_entries", lambda: [])
     monkeypatch.setattr(player, "_hqp_discovered", {})
     monkeypatch.setattr(player, "_dlna_discovered", {})
+    monkeypatch.setattr(player, "_dlna_reached", None)
+    monkeypatch.setattr(player, "_hqp_scanned", False)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     monkeypatch.setattr(settings_router, "_read", lambda key, *a, **k: None)
     return search
 
@@ -468,6 +471,7 @@ def test_a_probe_that_fails_is_its_addresss_failure_alone(monkeypatch):
     monkeypatch.setattr(player, "_lan_subnets", lambda: [ipaddress.ip_network("192.0.2.0/30")])
     monkeypatch.setattr(player, "_tailnet_peers", lambda: [])
     monkeypatch.setattr(player, "_sweep_probe", probe)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     found, found_hqp = {}, {}
     asyncio.run(player._unicast_sweep(found, found_hqp, player._ScanCourse()))
     assert list(found.values()) == ["http://192.0.2.2:80/d.xml"] and list(found_hqp) == ["192.0.2.2"]

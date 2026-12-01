@@ -281,6 +281,11 @@ _dlna_discovered: dict[str, dict] = {}
 # The renderers the last finished scan reached, or an address added by hand
 # answered since; None until a scan has finished
 _dlna_reached: Optional[frozenset] = None
+# When each renderer added by hand last answered its add (time.monotonic): one
+# added while a scan runs is reached all the same at that scan's end
+_dlna_added: dict = {}
+# How many renderers an earlier scan reached and the last did not stay listed
+_UNREACHED_KEPT = 32
 
 
 def udn_key(udn: Optional[str]) -> Optional[str]:
@@ -561,6 +566,12 @@ def _msearch_location(ip: str, timeout: float = 3.0) -> Optional[str]:
 # attach's business. Its size and encoding are the attach's own rule
 # (dlna_backend.read_answer).
 _DESCRIBE_TIMEOUT_S = 5.0
+# An address the node remembers a renderer at and that did not answer the
+# search is asked within this: a renderer awake answers its description in a
+# fraction of it, and one asleep (refused, or no answer at all) must not hold
+# every scan — the picker's, and a play press's whose renderer just failed
+# there — for the whole describe timeout
+_REMEMBERED_TIMEOUT_S = 2.0
 _LOCATIONS_PER_HOST = 4
 _LOCATIONS = 64
 _DESCRIBE_DEADLINE_S = 20.0
@@ -640,11 +651,15 @@ def _scan_locations(found: dict, remembered: set) -> list:
     there now."""
     from urllib.parse import urlparse
     answered = set(found.values())
-    hosts = {urlparse(loc).hostname for loc in remembered if loc}
+    remembered = {loc for loc in remembered if loc}
+    hosts = {urlparse(loc).hostname for loc in remembered}
     per_host: dict = {}
     out = []
-    for loc in sorted(answered | {loc for loc in remembered if loc},
-                      key=lambda loc: (loc not in answered, urlparse(loc).hostname not in hosts, loc)):
+    # what the node knows first — a flood of other answers cannot push a
+    # known renderer's own address past the bound, and dim it for that
+    for loc in sorted(answered | remembered,
+                      key=lambda loc: (urlparse(loc).hostname not in hosts, loc not in answered,
+                                       loc not in remembered, loc)):
         host = urlparse(loc).hostname
         if urlparse(loc).scheme != "http" or per_host.get(host, 0) >= _LOCATIONS_PER_HOST:
             continue
@@ -655,13 +670,20 @@ def _scan_locations(found: dict, remembered: set) -> list:
     return out
 
 
-def _describe_all(locations: list) -> dict:
+def _describe_all(locations: list, remembered: frozenset = frozenset()) -> dict:
     """Each location's renderer (_dlna_describe), described at once in an
     event loop of this thread's own — a description is parsed off the
-    server's loop — within _DESCRIBE_DEADLINE_S: what has not answered by
-    then is left out, as is one that fails."""
+    server's loop — within _DESCRIBE_DEADLINE_S, and those in `remembered`
+    (asked only because the node remembers a renderer there) within
+    _REMEMBERED_TIMEOUT_S: what has not answered by then is left out, as is
+    one that fails."""
+    def described(loc: str):
+        if loc in remembered:
+            return asyncio.wait_for(_dlna_describe(loc), _REMEMBERED_TIMEOUT_S)
+        return _dlna_describe(loc)
+
     async def run() -> dict:
-        tasks = {loc: asyncio.ensure_future(_dlna_describe(loc)) for loc in locations}
+        tasks = {loc: asyncio.ensure_future(described(loc)) for loc in locations}
         if tasks:
             await asyncio.wait(tasks.values(), timeout=_DESCRIBE_DEADLINE_S)
         out = {}
@@ -930,6 +952,7 @@ class _ScanCourse:
                         "phase": "listening", "asked": 0, "total": None, "answered": 0,
                         "subnets": [], "peers": 0}
         self._step = 0
+        self.began = time.monotonic()
         _say_scan(running=self.running)
 
     def _tell(self, **change) -> None:
@@ -1141,7 +1164,8 @@ async def _scan_look(course: _ScanCourse):
     chosen = udn_key(active.get("udn"))
     remembered = {loc for record in (*known.values(), active) for loc in known_locations(record)}
     locations = _scan_locations(found, remembered)
-    described = await asyncio.to_thread(_describe_all, locations)
+    described = await asyncio.to_thread(_describe_all, locations,
+                                        frozenset(locations) - set(found.values()))
     # Where the node knows each renderer it holds — pinned, or the output
     held = {key: set(known_locations(record)) for key, record in pins.items()}
     if chosen:
@@ -1180,9 +1204,15 @@ async def _scan_look(course: _ScanCourse):
                 row = {**row, "locations": [*row["locations"], info["location"]][:4]}
         fresh[key] = row
     # The renderers reached now, beside those an earlier scan reached and
-    # this one did not: listed, as not answering now (_dlna_rows)
-    _dlna_discovered = {**_dlna_discovered, **fresh}
-    _dlna_reached = frozenset(fresh)
+    # this one did not: listed, as not answering now (_dlna_rows) — the
+    # _UNREACHED_KEPT most lately reached of them (each scan puts what it
+    # reached last, so the order is the last reach's): a renderer whose UDN
+    # changes (an app set up again) must not add a row at every scan for the
+    # process's life. Reached = this scan's, and an address added by hand
+    # that answered since the scan began.
+    unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
+    _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
+    _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}
     if fresh:
         for key, info in fresh.items():
             if key in pins or key == chosen:
@@ -1254,6 +1284,7 @@ async def add_device(req: AddDeviceRequest):
     is driven as the HQPlayer. A bare IP or name is probed on both ports; a
     full device-description URL is a renderer by definition (unicast
     M-SEARCH resolves one from an IP otherwise)."""
+    global _dlna_reached, _dlna_discovered, _dlna_added
     raw = req.address.strip()
     if not raw:
         raise HTTPException(status_code=400, detail="an address is required")
@@ -1287,10 +1318,13 @@ async def add_device(req: AddDeviceRequest):
     info = {**(remember_location(prior, info) if prior else remember_location(info)), "udn": key}
     pins[key] = info
     _dlna_save_pins(pins)
-    global _dlna_reached
+    # It answered just now, here: not "not answering" until the next scan, and
+    # an earlier scan's record of it (an older address first) not its row's
+    _dlna_added = {**_dlna_added, key: time.monotonic()}
     if _dlna_reached is not None:
-        # it answered just now: not "not answering" until the next scan
         _dlna_reached = _dlna_reached | {key}
+    if key in _dlna_discovered:
+        _dlna_discovered = {**_dlna_discovered, key: info}
     return {"kind": "dlna", **info}
 
 

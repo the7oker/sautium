@@ -5138,13 +5138,17 @@ nothing (B-222, OUTPUT-SCAN-1).
   list waits.
 - **A known device the last scan did not reach stays, dimmed, "not
   answering now"** — a renderer an earlier scan in this process found,
-  pinned or chosen; a registered HQPlayer. The discovered set accumulates
-  (forgotten by Forget, or a restart); `_dlna_reached` and `_hqp_scanned`
-  say what the last scan reached. For that to be true on a node behind the
-  docker bridge — which passes no SSDP reply from an ephemeral port — the
-  scan also asks every address it remembers a renderer at directly (its
-  description, as the attach would): a renderer there is answering whether
-  or not its search answer arrived.
+  pinned or chosen; a registered HQPlayer. The discovered set keeps the
+  `_UNREACHED_KEPT` (32) most lately reached of those the last scan missed
+  (Forget or a restart takes one out sooner: a renderer whose UDN changes
+  must not add a row at every scan); `_dlna_reached` and `_hqp_scanned` say
+  what the last scan reached, an address added by hand counting as reached.
+  For that to be true on a node behind the docker bridge — which passes no
+  SSDP reply from an ephemeral port — the scan also asks every address it
+  remembers a renderer at directly (its description, as the attach would,
+  within 2 s: one asleep must not hold the scan for the 5 s describe
+  timeout), those addresses ahead of other answers within the bounds: a
+  renderer there is answering whether or not its search answer arrived.
 
 ## Known Gotchas
 

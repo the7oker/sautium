@@ -17966,6 +17966,9 @@
   // 'soft' = re-render only (a scan's end, a wake); falsy = initial mount.
   async function renderOutputSettings(root, rescan) {
     const fresh = claimFresh('output.render');
+    // heard before the read: a word that comes while it is in flight is kept
+    // (_takeOutputScan orders it against the read's own)
+    _hearOutputScan();
     let data = null;
     try {
       const r = await fetch('/api/player/outputs' + (rescan === true ? '?rescan=1' : ''));
@@ -17993,7 +17996,6 @@
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
     _drawOutputScan(root);
-    _hearOutputScan();
     guide.seen('audio_output');
     // Opening the picker IS the discovery intent: a network scan starts
     // (renderers and HQPlayers, multi-interface, ~10 s) — or the one under
@@ -18073,6 +18075,14 @@
 
   const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+  // An HQPlayer row's dot and its word
+  function _hqpDot(state) {
+    const cls = state === 'online' ? 'green' : 'dim';
+    const text = { online: 'Online', offline: 'Offline', silent: 'Not answering',
+                   asleep: 'Not answering now', checking: 'checking…' }[state];
+    return `<span class="status-dot ${cls}"></span>${text}`;
+  }
+
   // What the scan looked through, in a few words: the LAN's /24s and the
   // tailnet's peers
   function _scanCovered(s) {
@@ -18118,6 +18128,10 @@
     }
     root.querySelectorAll('[data-scan-empty]').forEach(el => {
       el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
+    });
+    // an HQPlayer no scan has reached or missed yet: looked for while one runs
+    root.querySelectorAll('[data-scan-unknown]').forEach(el => {
+      el.innerHTML = _hqpDot(running ? 'checking' : 'offline');
     });
     if (running) {
       if (block.dataset.state !== 'running') {
@@ -18171,6 +18185,7 @@
     // Whether a device the node knows did not answer the last scan: the
     // scan's block then says why a device is often missed
     let quiet = false;
+    const scanning = !!(_outputScan || data.scan || {}).running;
     const mark = (sel) => sel
       ? `<span style="color:var(--color-amber);display:inline-flex;">${SETTINGS_ICONS.check}</span>`
       : `<span style="color:var(--color-text-dim);display:inline-flex;">${SETTINGS_ICONS.rightCh}</span>`;
@@ -18184,12 +18199,6 @@
     // answers); the others carry the last scan's word — a registered one
     // the last scan did not reach is dimmed, "Not answering now" — or
     // "checking…" before any scan has ended (opening the picker starts one).
-    const hqpDot = (state) => {
-      const cls = state === 'online' ? 'green' : 'dim';
-      const text = { online: 'Online', offline: 'Offline', silent: 'Not answering',
-                     asleep: 'Not answering now', checking: 'checking…' }[state];
-      return `<span class="status-dot ${cls}"></span>${text}`;
-    };
     const hqpRows = (hqp.hqplayers || []).map(h => {
       const sel = active.type === 'hqplayer' && h.configured;
       const where = h.here ? 'this computer' : `${h.host}${h.port && h.port !== 4321 ? ':' + h.port : ''}`;
@@ -18201,9 +18210,12 @@
       // seconds to give up on, and "checking…" that long reads as broken.
       const scanned = h.seen ? (h.control === false ? 'silent' : 'online') : null;
       const asleep = !scanned && h.answering === false;
-      if (asleep) quiet = true;
+      // the selected one is asked live: its own check says whether it is quiet
+      if (asleep && !sel) quiet = true;
+      // not yet looked for: being looked for while a scan runs, else unknown
+      const unknown = !sel && !scanned && !asleep;
       const state = sel ? (scanned || 'checking')
-        : scanned || (asleep ? 'asleep' : scannable ? 'checking' : 'offline');
+        : scanned || (asleep ? 'asleep' : scanning && scannable ? 'checking' : 'offline');
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"
@@ -18223,7 +18235,7 @@
           <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${forget}${mark(sel)}</span>
         </div>
         <div class="row-stack-value">
-          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : ''}>${hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
+          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
       </div>`;
     }).join('');

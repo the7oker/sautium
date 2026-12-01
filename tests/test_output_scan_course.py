@@ -147,6 +147,7 @@ def lan(monkeypatch):
     monkeypatch.setattr(player, "_hqp_scanned", False)
     monkeypatch.setattr(player, "_dlna_discovered", {})
     monkeypatch.setattr(player, "_dlna_reached", None)
+    monkeypatch.setattr(player, "_dlna_added", {})
     return net
 
 
@@ -194,8 +195,10 @@ def test_a_renderer_found_late_is_counted_as_it_answers_and_listed_at_the_end(la
     assert _rows() == []
     lan.held["192.0.2.200"].set()
     scan.result(30)
+    # told as it answered: the first state that says so says one, past every
+    # count told while it was held
     first = next(s["running"] for s in lan.told if s["running"] and s["running"]["answered"])
-    assert (first["asked"], first["answered"]) == (255, 1)
+    assert first["answered"] == 1 and first["asked"] >= 250
     assert lan.told[-1]["last"]["renderers"] == 1
     (row,) = _rows()
     assert (row["name"], row["location"], row["answering"]) == ("Shelf", shelf.location, True)
@@ -260,6 +263,35 @@ def test_a_pinned_renderer_whose_search_answer_never_arrives_is_asked_where_it_i
     asyncio.run(player._scan_run())
     (row,) = _rows()
     assert (row["pinned"], row["answering"]) == (True, False)
+
+
+def test_so_many_renderers_no_scan_reaches_now_stay_the_most_lately_reached_first(lan, monkeypatch):
+    """A renderer whose UDN changes (an app set up again) must not add a row
+    at every scan for the process's life: of those an earlier scan reached
+    and the last did not, the _UNREACHED_KEPT most lately reached stay."""
+    gone = {f"uuid:gone-{i:02d}": {"udn": f"uuid:gone-{i:02d}", "name": f"Gone {i}",
+                                   "location": f"http://127.0.0.1:1/gone-{i}.xml"}
+            for i in range(player._UNREACHED_KEPT + 8)}
+    monkeypatch.setattr(player, "_dlna_discovered", gone)
+    asyncio.run(player._scan_run())
+    kept = list(player._dlna_discovered)
+    assert kept == list(gone)[-player._UNREACHED_KEPT:]
+    assert {r["answering"] for r in _rows()} == {False}
+
+
+def test_a_renderer_added_by_hand_while_a_scan_runs_is_answering_at_its_end(lan, renderers):
+    """It answered its add: the scan under way, which did not reach it, does
+    not call it not answering at its end."""
+    shelf = renderers()
+    lan.held["192.0.2.9"] = threading.Event()
+    scan = player._scan()
+    lan.wait_for(lambda s: s["running"] and s["running"]["phase"] == "asking", "the sweep under way")
+    added = asyncio.run(player.add_device(player.AddDeviceRequest(address=shelf.location)))
+    assert added["kind"] == "dlna"
+    lan.held["192.0.2.9"].set()
+    scan.result(30)
+    (row,) = _rows()
+    assert (row["pinned"], row["answering"]) == (True, True)
 
 
 def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(lan, monkeypatch):

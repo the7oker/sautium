@@ -46,7 +46,20 @@ const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/<
 const SETTINGS_ICONS = { check: '', rightCh: '', gear: '' };
 const notices = { toast() {} };
 let repaints = 0;
-const renderOutputSettings = () => { repaints += 1; };
+// renderOutputSettings as far as the scan is concerned: by default counted;
+// in `emulate` it reads the node's answer (`getAnswers`, in turn) as the real
+// one does and draws the block again from it on a fresh root
+let emulate = false;
+const getAnswers = [];
+const renderOutputSettings = () => {
+  repaints += 1;
+  if (!emulate) return;
+  const scan = getAnswers.shift();
+  _takeOutputScan(scan);
+  _outputListScan = scan.last ? scan.last.id : null;
+  _drawOutputScan(lastRoot = picker(false, []));
+};
+let lastRoot = null;
 let _outputScan = null, _outputListScan = null;
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
@@ -148,8 +161,21 @@ _drawOutputScan(root);
 out.failed = view(root);
 
 // -- the list's rows, by what the node says of each ------------------------------
-const outputs = (renderers, hqplayers, scan) => _renderOutputs({
-  active: { type: 'hqplayer' }, scan,
+// -- the end converges: a read older than a word heard reads again, once ----------
+repaints = 0;
+emulate = true;
+_outputScan = { boot: 'b', seq: 50, running: run(9, 'reading', 256, 256, 0), last: ended(8, 0, 0) };
+_outputListScan = 8;
+root = picker(false, []);
+getAnswers.push({ boot: 'b', seq: 51, running: run(9, 'reading', 256, 256, 0), last: ended(8, 0, 0) },
+                { boot: 'b', seq: 52, running: null, last: ended(9, 1, 0) });
+_takeOutputScan({ boot: 'b', seq: 52, running: null, last: ended(9, 1, 0) });
+_drawOutputScan(root);
+out.converged = { repaints, left: getAnswers.length, list: _outputListScan, view: view(lastRoot) };
+emulate = false;
+
+const outputs = (renderers, hqplayers, scan, active = { type: 'hqplayer' }) => _renderOutputs({
+  active, scan,
   outputs: [{ type: 'hqplayer', hqplayers }, { type: 'dlna', available: true, renderers }, { type: 'browser' }] });
 const hqp = (answering, seen = false) => ({ host: '192.0.2.7', port: 4321, label: 'HQPlayer Embedded',
   known: true, seen, control: seen ? true : null, answering, configured: false, endpoint_id: 7 });
@@ -159,7 +185,9 @@ const last = { boot: 'b', seq: 30, running: null, last: ended(6, 1, 0) };
 out.rows = {
   asleep: outputs([phone(false)], [hqp(false)], last),
   awake: outputs([phone(true)], [hqp(true, true)], last),
-  unknown: outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null }),
+  unknown: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: run(1, 'listening', 0, null, 0), last: null })),
+  unknownIdle: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null })),
+  selectedAsleep: outputs([phone(true)], [{ ...hqp(false), configured: true }], last),
   none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
 };
@@ -172,6 +200,7 @@ def out() -> dict:
     code = "\n".join([
         _function("_takeOutputScan(scan)"),
         _const("_plural"),
+        _function("_hqpDot(state)"),
         _function("_scanCovered(s)"),
         _function("_outputEmptyWords(kind, scan)"),
         _function("_drawOutputScan(root)"),
@@ -207,6 +236,15 @@ def test_the_end_reads_the_list_again_once(out):
     assert out["end"]["repaints"] == 1
 
 
+def test_a_read_older_than_a_word_heard_reads_again_and_then_rests(out):
+    """The node's answer read while the scan's end was on its way says the
+    scan before it: the list is read once more, and the second read — as new
+    as the word — ends it, the button free."""
+    c = out["converged"]
+    assert (c["repaints"], c["left"], c["list"]) == (2, 0, 9)
+    assert not c["view"]["busy"] and "— 1 renderer answered." in c["view"]["html"]
+
+
 def test_the_end_says_what_it_looked_through_and_why_a_device_is_missed(out):
     none = out["none"]
     assert not none["busy"] and none["button"] == "Rescan network"
@@ -230,8 +268,13 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     assert 'data-quiet="1"' in rows["asleep"]
     assert "is-quiet" not in rows["awake"] and 'data-quiet="0"' in rows["awake"]
     assert "not answering now" not in rows["awake"].lower()
-    # before any scan has ended, nothing is said of a known box but that it is looked for
+    # before any scan has ended, a known box is looked for while one runs, and
+    # no more than "Offline" while none does
     assert "checking…" in rows["unknown"] and "is-quiet" not in rows["unknown"]
+    assert "data-scan-unknown" in rows["unknown"]
+    assert "Offline" in rows["unknownIdle"] and "checking…" not in rows["unknownIdle"]
+    # the selected HQPlayer is asked live: the scan's miss alone says no "why"
+    assert 'data-quiet="0"' in rows["selectedAsleep"] and 'data-asleep="1"' in rows["selectedAsleep"]
     assert 'data-quiet="1"' in rows["none"]
     assert "None answered this scan." in rows["none"]
     assert "None so far — the scan is still looking." in rows["running"]

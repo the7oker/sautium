@@ -1332,6 +1332,10 @@ def picker(manager, monkeypatch):
     monkeypatch.setattr(player_router, "_hqplayer_entries", lambda: [])
     monkeypatch.setattr(devices, "list_devices", lambda: [])
     monkeypatch.setattr(player_router, "_dlna_discovered", {})
+    monkeypatch.setattr(player_router, "_dlna_reached", None)
+    monkeypatch.setattr(player_router, "_dlna_added", {})
+    monkeypatch.setattr(player_router, "_hqp_scanned", False)
+    monkeypatch.setattr(player_router, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     monkeypatch.setattr(player_router, "manager", manager)
     player_router.found = found
     return player_router
