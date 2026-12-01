@@ -43,7 +43,10 @@ See:
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
-- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`)
+- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
+  (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
+  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed; its compose line `CODEX_CLI_ENABLED` is off unless
+  `.env` says so, the image's CLI found by itself)
 - **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
 - **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
 
@@ -665,8 +668,9 @@ See:
   `0.0.0.0`) and its firewall, and a publish on `0.0.0.0` takes the
   forward's address and the backend does not start.
 - **The node's agent sign-ins are its own** (since 2026-11-16, B-94): every
-  compose file mounts `./data/claude` → `/home/agent/.claude`, and those
-  whose image has Codex `./data/codex` → `/home/agent/.codex` (the bridge files keep
+  compose file mounts `./data/claude` → `/home/agent/.claude` and
+  `./data/codex` → `/home/agent/.codex` (the CPU image's files since
+  2026-12-01, CODEX-PI-1; the bridge files keep
   `./data/claude_sessions` over `projects/`, the chat history's old place),
   never a host user's `~/.claude`/`~/.codex`: a node that could write those
   could leave a hook or an MCP command that runs on the host at the

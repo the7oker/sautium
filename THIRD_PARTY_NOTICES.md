@@ -30,7 +30,8 @@ Optional, not redistributed: Claude Code CLI (`@anthropic-ai/claude-code`,
 Anthropic's commercial terms) and OpenAI Codex CLI (Apache-2.0) — the two
 selectable assistant agents, installed by the launcher when one is picked
 and, on Docker, by the image's own build from the pinned lockfiles in
-`backend/agents/` (the arm64 image: Claude Code only).
+`backend/agents/` (the CPU image's since 2026-12-01 too, both
+behind its `ASSISTANT_CLI` variant).
 
 Build tooling (not shipped): Inno Setup (Inno Setup License), rcedit (MIT,
 edits the resources of the copied `pythonw.exe`).

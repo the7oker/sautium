@@ -137,7 +137,7 @@ def test_the_trees_list_is_the_published_one_and_names_the_variants_the_setup_ma
     spec.loader.exec_module(setup)
     made = {ri.variant(*(setup.image_choice({}, preset=preset, asked_preset=None, assistant=assistant)[key]
                          for _, key in setup.agent.IMAGE_ARGS))
-            for preset in ("nano", None) for assistant in ("none", "claude")}
+            for preset in ("nano", None) for assistant in ("none", "claude", "codex")}
     assert made == set(ri.VARIANTS)
     assert tuple(arg for arg, _ in setup.agent.IMAGE_ARGS) == ri.ARGS
 

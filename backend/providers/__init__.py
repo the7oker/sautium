@@ -50,9 +50,9 @@ def carried() -> list[str]:
     the environment's pick, never the picker's), and PUT /ai/provider takes
     no other. A CLI agent
     is carried where its CLI is here, or where the launcher can install it;
-    a container without it carries none — the CPU image (the Pi's, the
-    Mac's) is built with Claude Code alone, and its state machine says
-    'host_unsupported' (CLAUDE_CODE_ENABLED / CODEX_CLI_ENABLED register an
+    a container without it carries none — the CPU image's variant without
+    the assistant (ASSISTANT_CLI=0) carries neither, and its state machine
+    says 'host_unsupported' (CLAUDE_CODE_ENABLED / CODEX_CLI_ENABLED register an
     agent for chat, but run no CLI that is not here). An API provider needs
     nothing but its key; the OpenAI-compatible endpoint is carried where the
     environment configures it."""

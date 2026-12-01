@@ -982,7 +982,11 @@ def env_plan(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optio
     if not volume_exists and (preset or "SAUTIUM_BIRTH_PRESET" in held):
         plan["SAUTIUM_BIRTH_PRESET"] = preset or ""
     plan.update(image_choice(held, preset=preset, asked_preset=asked_preset, assistant=assistant))
-    plan["CLAUDE_CODE_ENABLED"] = "true" if assistant == "claude" else "false"
+    # One variant carries both agents' CLIs, so either name says the same of
+    # the image; which agent answers is the Web UI's pick
+    carried = "true" if assistant != "none" else "false"
+    plan["CLAUDE_CODE_ENABLED"] = carried
+    plan["CODEX_CLI_ENABLED"] = carried
     if "DEFAULT_PROVIDER" not in held:
         plan["DEFAULT_PROVIDER"] = "none"
     if roots:
@@ -1006,7 +1010,7 @@ def image_choice(held: Dict[str, str], *, preset: Optional[str], asked_preset: O
     else:
         small = preset == "nano"
     return {"SAUTIUM_IMAGE_MODELS": "0" if small else "1", "SAUTIUM_IMAGE_STREAMING": "0" if small else "1",
-            "SAUTIUM_IMAGE_ASSISTANT_CLI": "1" if assistant == "claude" else "0"}
+            "SAUTIUM_IMAGE_ASSISTANT_CLI": "0" if assistant == "none" else "1"}
 
 
 def write_env(plan: Dict[str, Optional[str]]) -> List[str]:
@@ -2767,7 +2771,9 @@ def main(argv: List[str]) -> int:
     def setup_flags(p):
         p.add_argument("--music", metavar="FOLDER", help="a folder of music this node may read")
         p.add_argument("--preset", choices=("nano", "full"), help="how much this machine does (default: read off the machine)")
-        p.add_argument("--assistant", choices=("none", "claude"), help="what the image carries for the assistant")
+        p.add_argument("--assistant", choices=("none", "claude", "codex"),
+                       help="what the image carries for the assistant: claude or codex carries both agents' "
+                            "CLIs (the Web UI picks which answers), none neither")
         p.add_argument("--yes", action="store_true", help="never stop at a root step: print it and go on")
     setup_flags(parser)
     setup_flags(sub.add_parser("setup", help="set the node up (the default); the host agent, once installed, updates it"))

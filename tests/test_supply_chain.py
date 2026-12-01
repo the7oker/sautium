@@ -379,7 +379,7 @@ def _dockerfile(name: str) -> str:
 
 def test_the_image_installs_its_agent_clis_from_their_lockfiles_only():
     import json
-    for name, clis in (("Dockerfile", ("claude-code", "codex")), ("Dockerfile.mac", ("claude-code",))):
+    for name, clis in (("Dockerfile", ("claude-code", "codex")), ("Dockerfile.mac", ("claude-code", "codex"))):
         text = _dockerfile(name)
         assert "npm install" not in text and "@latest" not in text and "nodesource" not in text
         for cli in clis:
@@ -437,7 +437,8 @@ def test_the_arm64_image_fingerprints_with_the_release_images_ffmpeg():
     # on the FFmpeg and libraries the image runs them on
     assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS system",
                             "FROM system AS base", "FROM base AS build", "FROM build AS bytecode",
-                            "FROM system AS node", "FROM node AS cli", "FROM base AS deno", "FROM system"]
+                            "FROM system AS node", "FROM node AS cli", "FROM node AS codex", "FROM base AS deno",
+                            "FROM system"]
     for text in (release, arm64):
         for wanted in ("libchromaprint-tools", "lbzip2",
                        "unidic-lite==1.0.8 && touch /usr/local/etc/mecabrc", "jammy-pgdg main",
@@ -566,7 +567,7 @@ def test_the_cpu_image_leaves_its_compilers_in_the_build_stage():
     that have them, and the image takes what they wrote — Python's own
     headers (a few MB) ride along in /usr/local with the interpreter."""
     stages = _stages(_code(_dockerfile("Dockerfile.mac")))
-    image = "".join(stages[name] for name in ("os", "system", "node", "cli", "deno", ""))
+    image = "".join(stages[name] for name in ("os", "system", "node", "cli", "codex", "deno", ""))
     for package in ("build-essential", "-dev"):
         assert package in stages["build"] and package in stages["python"], package
         assert package not in image + stages["base"], package
@@ -600,15 +601,20 @@ def test_the_cpu_image_is_its_runtime_laid_in_pieces_that_do_not_rest_on_each_ot
                    "--from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache",
                    "--from=deno /deno/ /usr/local/bin/", "--from=node /usr/local/ /usr/local/",
                    "--from=cli /opt/agents/claude-code/ /opt/agents/claude-code/",
+                   "--from=codex /opt/agents/codex/ /opt/agents/codex/",
                    # root's, whoever owned it in the build's context: it runs as root before the node's user
                    "--chown=0:0 --chmod=644 node_user.py /usr/local/lib/sautium/node_user.py"):
         assert f"COPY --link {source}\n" in final, source
     assert "COPY --chown=0:0 agents/claude-code/ /opt/agents/claude-code/\n" in stages["cli"]
+    # each agent's CLI in a stage of its own on Node.js: one lockfile's move moves its own layer alone
+    assert "COPY --chown=0:0 agents/codex/ /opt/agents/codex/\n" in stages["codex"]
+    assert stages["codex"].startswith("FROM node AS codex\n") and "codex" not in stages["cli"]
+    assert "/opt/agents/codex/node_modules/.bin" in final.split("ENV PATH=", 1)[1].splitlines()[0]
     # Node.js alone in its stage's /usr/local (it is copied whole): the stage sits on the system, not the interpreter
     assert stages["node"].startswith("FROM system AS node\n")
     # an argument is declared in the stage that uses it, so a variant splits the cache no earlier
     for argument, stage in (("MODELS", "build"), ("ASSISTANT_CLI", "node"), ("ASSISTANT_CLI", "cli"),
-                            ("STREAMING", "deno")):
+                            ("ASSISTANT_CLI", "codex"), ("STREAMING", "deno")):
         assert f"ARG {argument}=1\n" in stages[stage], (argument, stage)
         assert f"ARG {argument}" not in stages["system"] + stages["base"] + final, argument
 
@@ -671,14 +677,16 @@ def _backend(name: str) -> tuple:
 def test_the_arm64_compose_files_are_the_release_file_but_for_what_their_host_needs():
     """docker-compose.mac.yml lacked the release's WAL lines, its peer and
     media ports and its identity mounts; the arm64 files follow the release
-    file, short only of what their image or host has none of: CUDA, the
-    Codex CLI and, on Linux, the sessions' own folder."""
+    file, short only of what their image or host has none of: CUDA and, on
+    Linux, the sessions' own folder. The Codex CLI rides in the CPU image
+    too (CODEX-PI-1), behind the agents' variant: its line is off unless
+    .env says so, as an image made without it must list no Codex."""
     env, mounts, ports, flags = _backend("docker-compose.yml")
     # The Windows host's file publishes with no address (its portproxy holds
     # 0.0.0.0, e82fa9e3); every other file publishes the same ports on IPv4
     lan_only = {"8800:8000", "${MEDIA_PROXY_PORT:-8830}:${MEDIA_PROXY_PORT:-8830}", "8831:8831"}
     ports = {"0.0.0.0:" + p if p in lan_only else p for p in ports}
-    cuda_and_codex = {"CUDA_VISIBLE_DEVICES", "PYTORCH_CUDA_ALLOC_CONF", "CODEX_CLI_ENABLED"}
+    cuda = {"CUDA_VISIBLE_DEVICES", "PYTORCH_CUDA_ALLOC_CONF"}
     # The Linux file runs the backend on the host's network (its own ports,
     # its own port for the Web UI, nothing published) and mounts the host
     # agent's requests folder
@@ -688,8 +696,10 @@ def test_the_arm64_compose_files_are_the_release_file_but_for_what_their_host_ne
             ("docker-compose.mac.yml", set(), (set(), set(), ports)),
             ("docker-compose.pi.yml", {"/home/agent/.claude/projects"}, host_network)):
         their_env, their_mounts, their_ports, their_flags = _backend(name)
-        assert their_env == (env - cuda_and_codex) | more_env, name
-        assert their_mounts == (mounts - {"/home/agent/.codex"} - other_mounts) | more_mounts, name
+        assert their_env == (env - cuda) | more_env, name
+        assert their_mounts == (mounts - other_mounts) | more_mounts, name
+        assert _compose(name)["services"]["backend"]["environment"]["CODEX_CLI_ENABLED"] \
+            == "${CODEX_CLI_ENABLED:-false}", name
         assert their_ports == their_published, name
         assert {"wal_level=minimal", "max_wal_senders=0", "jit=off"} <= their_flags, name
         backend = _compose(name)["services"]["backend"]
@@ -749,8 +759,8 @@ def test_no_compose_file_mounts_a_host_users_home():
     import node_user
     agents = {"docker-compose.yml": {"./data/claude", "./data/claude_sessions", "./data/codex"},
               "docker-compose.wsl.yml": {"./data/claude", "./data/claude_sessions", "./data/codex"},
-              "docker-compose.mac.yml": {"./data/claude", "./data/claude_sessions"},
-              "docker-compose.pi.yml": {"./data/claude"}}
+              "docker-compose.mac.yml": {"./data/claude", "./data/claude_sessions", "./data/codex"},
+              "docker-compose.pi.yml": {"./data/claude", "./data/codex"}}
     for name in COMPOSE_FILES:
         backend = _compose(name)["services"]["backend"]
         writable = {}

@@ -270,7 +270,9 @@ The CPU image (`backend/Dockerfile.mac`) takes three build arguments, read
 from `.env` by `docker-compose.pi.yml` and by the host agent's update:
 `SAUTIUM_IMAGE_MODELS=0` leaves the model stack out (the node then analyses
 nothing itself and takes sound features from other nodes),
-`SAUTIUM_IMAGE_ASSISTANT_CLI=0` Node.js and the Claude Code CLI,
+`SAUTIUM_IMAGE_ASSISTANT_CLI=0` Node.js and the assistant's two CLIs (Claude
+Code and Codex: `./sautium setup --assistant claude` or `codex` carries
+both, and the Web UI picks which answers),
 `SAUTIUM_IMAGE_STREAMING=0` the demo channel's runtime. Each defaults to 1.
 
 This starts PostgreSQL and the FastAPI backend; on its first start the
