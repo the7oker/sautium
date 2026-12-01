@@ -495,6 +495,52 @@ def test_a_forgotten_hqplayer_copy_leaves_a_pick_its_album(cur, library):
     assert _slots(cur) == [("Movements", "Sol", 1, "tag"), ("Movements", "Circles of Motion", 2, "tag")]
 
 
+# B-151: a pick owned before the seed and never given a tracklist — no slot of
+# any writer — went with its copy, its seed_picks row with it by the cascade:
+# the one road that did not spare a pick. The album beside it, held by
+# nothing, goes as before.
+
+def test_a_pick_with_no_slot_at_all_stays_when_its_copy_is_removed(cur, library):
+    _scan(library, "Solar Fields", "Movements", ["Sol", "Circles of Motion"])
+    _scan(library, "Carbon Based Lifeforms", "Hydroponic Garden", ["Central Plains", "Tensor"])
+    _pick(cur, "Movements")
+    assert _slots(cur) == []
+
+    cur.execute("UPDATE album_variants SET absent_since = now()")
+    asked, removed = _remove_away()
+
+    assert _titles(cur, "albums") == ["Movements"] and _picks(cur) == ["Movements"]
+    assert asked == removed and (asked["copies"], asked["albums"]) == (1, 1)
+
+
+def test_a_forgotten_hqplayer_copy_leaves_a_pick_with_no_slot_its_album(cur, library):
+    import hqp_library
+    from database import get_db_context
+    _scan(library, "Solar Fields", "Movements", ["Sol", "Circles of Motion"])
+    _scan(library, "Carbon Based Lifeforms", "Hydroponic Garden", ["Central Plains", "Tensor"])
+    _pick(cur, "Movements")
+    cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
+    endpoint = cur.fetchone()["id"]
+    cur.execute("""INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id)
+                   SELECT id, '/smb/' || title, 'hqplayer', %s FROM albums""", (endpoint,))
+    cur.execute("""INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, track_number)
+                   SELECT mf.track_id, hv.id, hv.directory_path || '/' || mf.track_number, mf.track_number
+                     FROM media_files mf JOIN album_variants lv ON lv.id = mf.album_variant_id
+                     JOIN album_variants hv ON hv.album_id = lv.album_id AND hv.location = 'hqplayer'
+                   RETURNING id""")
+    held = [r["id"] for r in cur.fetchall()]
+    cur.execute("UPDATE album_variants SET absent_since = now() WHERE location = 'local'")
+    _remove_away()
+    assert _slots(cur) == []
+
+    with get_db_context() as db:
+        stats = hqp_library._forget(db, held)
+        db.commit()
+
+    assert (stats["orphan_variants"], stats["orphan_albums"]) == (2, 1)
+    assert _titles(cur, "albums") == ["Movements"] and _picks(cur) == ["Movements"]
+
+
 def _objects(conn):
     """The catalogue's own text of what the delta makes."""
     with conn.cursor() as c:

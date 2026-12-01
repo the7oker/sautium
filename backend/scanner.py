@@ -1371,9 +1371,8 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                                          AND NOT EXISTS (SELECT 1 FROM media_files WHERE album_variant_id = :v)
                                          AND NOT EXISTS (SELECT 1 FROM hqp_library_files
                                                           WHERE album_variant_id = :v)"""), {"v": vid})
-                    db.execute(text("""DELETE FROM albums a WHERE a.id = :a
-                                         AND NOT EXISTS (SELECT 1 FROM album_variants WHERE album_id = :a)
-                                         AND NOT EXISTS (SELECT 1 FROM album_tracks WHERE album_id = :a)"""),
+                    db.execute(text(f"""DELETE FROM albums a WHERE a.id = :a
+                                          AND {ALBUM_HELD_BY_NOTHING.format(al='a')}"""),
                                {"a": v.album_id})
                 if table == "media_files":
                     db.execute(text("UPDATE media_files SET content_at = now() WHERE id = ANY(:f)"),
@@ -2292,12 +2291,9 @@ class LibraryScanner:
                                       WHERE mf.album_variant_id = album_variants.id)
                 """), {"vids": vids})
                 if affected_albums:
-                    db.execute(text("""
-                        DELETE FROM albums WHERE id = ANY(CAST(:aids AS uuid[]))
-                          AND NOT EXISTS (SELECT 1 FROM album_variants av
-                                          WHERE av.album_id = albums.id)
-                          AND NOT EXISTS (SELECT 1 FROM album_tracks at
-                                          WHERE at.album_id = albums.id)
+                    db.execute(text(f"""
+                        DELETE FROM albums al WHERE al.id = ANY(CAST(:aids AS uuid[]))
+                          AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
                     """), {"aids": [str(a) for a in affected_albums]})
 
                 db.commit()
@@ -2837,6 +2833,17 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
 OWN_SLOT = """{at}.source = 'tag' AND NOT {at}.imported
            AND NOT EXISTS (SELECT 1 FROM seed_picks o_sp WHERE o_sp.album_id = {at}.album_id)"""
 
+# An album a removal of its copy leaves held by nothing — no copy, no
+# tracklist slot, not a pick of the seed's — goes with that copy, correlated
+# against an `albums` row aliased {al}. Every removal of a copy reads this one
+# rule: the Rescan's prune, a move of files out of an album, the CUE
+# supersede, an HQPlayer library's forget. A pick stays even with no slot at
+# all (owned before the seed, never bound, then removed), as it stays
+# everywhere else.
+ALBUM_HELD_BY_NOTHING = """NOT EXISTS (SELECT 1 FROM album_variants h_av WHERE h_av.album_id = {al}.id)
+           AND NOT EXISTS (SELECT 1 FROM album_tracks h_at WHERE h_at.album_id = {al}.id)
+           AND NOT EXISTS (SELECT 1 FROM seed_picks h_sp WHERE h_sp.album_id = {al}.id)"""
+
 
 def drop_tag_slots(db: Session, album_ids: Sequence[Any], track_ids: Sequence[Any]) -> int:
     """The tracklist slots that are their copy's own (OWN_SLOT) for
@@ -2949,10 +2956,9 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": variant_ids}).fetchall()
         stats["orphan_variants"] = len(gone_variants)
 
-        gone_albums = set(db.execute(text("""
+        gone_albums = set(db.execute(text(f"""
             DELETE FROM albums a WHERE a.id = ANY(CAST(:ids AS uuid[]))
-              AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
-              AND NOT EXISTS (SELECT 1 FROM album_tracks at WHERE at.album_id = a.id)
+              AND {ALBUM_HELD_BY_NOTHING.format(al='a')}
             RETURNING a.id
         """), {"ids": [str(a) for a in album_ids]}).scalars())
         stats["orphan_albums"] = len(gone_albums)
