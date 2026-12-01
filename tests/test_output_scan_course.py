@@ -40,6 +40,8 @@ class Renderer:
 
     def __init__(self, udn: str, name: str, slow: float = 0.0) -> None:
         self.udn, self.name, self.slow = udn, name, slow
+        self.asked = threading.Event()              # its description was asked for
+        self.gate: threading.Event | None = None    # set: it answers only once this is
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.runner = None
@@ -50,6 +52,9 @@ class Renderer:
 
     async def _listen(self, port: int) -> int:
         async def described(_request):
+            self.asked.set()
+            if self.gate is not None:
+                await asyncio.get_running_loop().run_in_executor(None, self.gate.wait, 15)
             await asyncio.sleep(self.slow)          # a radio waking from power-save
             return web.Response(content_type="text/xml", text=(
                 '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
@@ -331,6 +336,45 @@ def test_a_renderer_added_by_hand_while_a_scan_runs_is_answering_at_its_end(lan,
     scan.result(30)
     (row,) = _rows()
     assert (row["pinned"], row["answering"]) == (True, True)
+
+
+def test_an_address_forgotten_while_the_scan_describes_stays_forgotten_at_its_end(lan, renderers):
+    """B-234: another device answers where a renderer was known, and its
+    address is forgotten while a scan describes the renderer — the scan's
+    end built its row from what it read before describing and put the
+    address back, to be probed at every press again."""
+    shelf = renderers()
+    taken = "http://127.0.0.1:9/d.xml"
+    lan.store["output.dlna_pinned"] = [{"udn": shelf.udn, "name": "Shelf", "location": shelf.location,
+                                        "locations": [shelf.location, taken]}]
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    assert shelf.asked.wait(15), "the scan never described the renderer"
+    player.forget_renderer_location(shelf.udn, taken)
+    shelf.gate.set()
+    scan.result(30)
+    assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location]
+    assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location]
+
+
+def test_a_renderer_added_by_hand_while_the_scan_describes_it_keeps_the_address_it_was_added_at(
+        lan, renderers):
+    """B-234: the hand-add's record of a renderer the scan reaches, made while
+    it describes, was replaced at its end by the record read before."""
+    shelf = renderers()
+    lan.answers["192.0.2.40"] = ([(f"{shelf.udn}::urn:x", shelf.location)], None)
+    asyncio.run(player._scan_run())
+    tunnel = renderers(udn=shelf.udn, name="Shelf")     # the same renderer at a second address
+    shelf.asked.clear()
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    assert shelf.asked.wait(15), "the scan never described the renderer"
+    assert asyncio.run(player.add_device(player.AddDeviceRequest(address=tunnel.location)))["kind"] == "dlna"
+    shelf.gate.set()
+    scan.result(30)
+    assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location, tunnel.location]
+    # pinned by the add, its pin is moved to where the scan reached it too
+    assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location, tunnel.location]
 
 
 def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(lan, monkeypatch):

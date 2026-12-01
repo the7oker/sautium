@@ -140,7 +140,6 @@ def test_load_env_file_skips_comments_and_blanks(tmp_path):
 
 def test_describe_event_and_latest_backup(tmp_path):
     assert backup_task.describe_event({"phase": "dumping", "bytes": 2 * 1024 ** 3}).startswith("Backup: 2.0 GB")
-    assert "paused" in backup_task.describe_event({"phase": "paused", "reason": "playback"})
     assert backup_task.describe_event({"phase": "done", "name": "a.sbk", "size": 5 * 1024 ** 2}) == "Backup done: a.sbk (5 MB)"
     assert backup_task.describe_event({"phase": "error", "message": "x"}) == "Backup failed: x"
     assert backup_task.describe_event({"phase": "plan", "scopes": {"analysed": 5000, "engaged": 4237, "owned": 3757}},
@@ -310,3 +309,62 @@ def test_one_backup_of_a_node_is_made_at_a_time_whoever_makes_it(backup_mod, scr
     again = backup_mod.PlaybackHold(scratch_dsn)
     again.sole_maker()
     again.close()
+
+
+def test_a_backup_a_person_starts_runs_beside_the_music_and_the_weekly_one_waits(
+        backup_mod, scratch_dsn, tmp_path, monkeypatch):
+    """B-214, his decision of 2026-12-01: the backend's session holds the
+    playback lock while HQPlayer plays on this machine. A backup a person
+    starts (`--now`: the Web UI's "Back up now", the launcher's "Create
+    backup…", a hand-run CLI that says so) is made at once beside it; the
+    weekly task's `backup create`, no flag, pauses and goes on at the stop."""
+    import psycopg2
+    import p2p_identity
+    import backup_job
+    key = _key()
+    monkeypatch.setattr(p2p_identity, "load_signing_key", lambda _settings: key)
+    monkeypatch.setattr(backup_mod, "node", lambda: {"username": "owner", "pubkey": "ab" * 32})
+    monkeypatch.setattr(type(backup_mod.settings), "database_url", property(lambda self: scratch_dsn))
+    monkeypatch.setattr(backup_mod, "build_identity", lambda: {"commit": "c" * 40, "build": "test"})
+    monkeypatch.setattr(backup_mod, "pg_target", lambda: None)
+    monkeypatch.setattr(backup_mod, "identity_dir", lambda: tmp_path)
+
+    def made(out, *, wait_ok, **_kw):
+        wait_ok()                       # between reads, as the writer asks
+        return {"name": "x.sbk"}
+    monkeypatch.setattr(backup_mod.nb, "create_backup", made)
+
+    assert "--now" in backup_job._command()
+    assert backup_task.CliRun.backup(None, None)._args == ["create", "--now"]
+    assert backup_mod.parser().parse_args(["create", "--now"]).now
+    assert not backup_mod.parser().parse_args(["create"]).now
+
+    playing = psycopg2.connect(scratch_dsn)
+    playing.autocommit = True
+    playing.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+    said: list = []
+    weekly: dict = {}
+    try:
+        assert backup_mod.create(out_dir=tmp_path, beside_music=True,
+                                 progress=lambda phase, **_f: said.append(phase)) == {"name": "x.sbk"}
+        assert said == []
+        paused = threading.Event()
+
+        def progress(phase, **_f):
+            if phase == "paused":
+                paused.set()
+        def run():
+            try:
+                weekly["r"] = backup_mod.create(out_dir=tmp_path, progress=progress)
+            except BaseException as e:      # said by the assertions below, never lost with the thread
+                weekly["e"] = e
+                paused.set()
+        job = threading.Thread(target=run)
+        job.start()
+        assert paused.wait(15) and "e" not in weekly, weekly
+        job.join(0.5)
+        assert job.is_alive() and weekly == {}
+    finally:
+        playing.close()                 # the music stops: the backend's session lets go
+    job.join(15)
+    assert weekly == {"r": {"name": "x.sbk"}}

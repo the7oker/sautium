@@ -1174,6 +1174,7 @@ async def _scan_look(course: _ScanCourse):
 
     fresh: dict[str, dict] = {}
     reached: dict[str, list] = {}      # every address this scan described each renderer at
+    kept: dict[str, list] = {}         # and its descriptions there, the claims refused
     pins = _dlna_pins()
     known = {**_dlna_discovered, **pins}
     from playback.dlna_backend import known_locations
@@ -1215,26 +1216,42 @@ async def _scan_look(course: _ScanCourse):
                 logger.debug("%s not taken at %s", key, ", ".join(elsewhere))
             infos = [info for info in infos if info["location"] in mine]
         reached[key] = [info["location"] for info in infos]
-        # A scan finds the device where it is TODAY; whatever we knew about
-        # where it used to be stays attached to it, so a phone found on the
-        # LAN keeps its tunnel address as a fallback and vice versa. The
-        # same renderer at another address in the same scan (a phone
-        # answering on the LAN and through the tunnel): one record, the
-        # address found first its own, the others behind it
-        first, *rest = infos
-        row = {**remember_location(known.get(key, {}), first), "udn": key}
-        for info in rest:
-            if info["location"] not in row["locations"]:
-                row = {**row, "locations": [*row["locations"], info["location"]][:4]}
-        fresh[key] = row
-    # The renderers reached now, beside those an earlier scan reached and
-    # this one did not: listed, as not answering now (_dlna_rows) — the
-    # _UNREACHED_KEPT most lately reached of them (each scan puts what it
-    # reached last, so the order is the last reach's): a renderer whose UDN
-    # changes (an app set up again) must not add a row at every scan for the
-    # process's life. Reached = this scan's, and an address added by hand
-    # that answered since the scan began.
+        kept[key] = infos
+    # A scan finds the device where it is TODAY; whatever we knew about
+    # where it used to be stays attached to it, so a phone found on the LAN
+    # keeps its tunnel address as a fallback and vice versa. The same
+    # renderer at another address in the same scan (a phone answering on
+    # the LAN and through the tunnel): one record, the address found first
+    # its own, the others behind it. What the node knows is read here, at
+    # the end, never the `known` read before describing: an address
+    # forgotten while the scan described (forget_renderer_location) or a
+    # renderer added by hand meanwhile (add_device) was put back by that
+    # older record (B-234). The pins are read under the lock too: each of
+    # those writes its pin first and its cache entry under this lock, so a
+    # pin written after this read is followed by its entry's own step.
     with _dlna_lock:
+        pins = _dlna_pins()
+        now = {**_dlna_discovered, **pins}
+        for key, infos in kept.items():
+            if key in pins and key not in held:
+                # pinned while the scan described (add_device): held now, so
+                # the UDN-claim rule above is its as well
+                mine = set(known_locations(pins[key]))
+                if any(info["location"] in mine for info in infos):
+                    infos = [info for info in infos if info["location"] in mine]
+            first, *rest = infos
+            row = {**remember_location(now.get(key, {}), first), "udn": key}
+            for info in rest:
+                if info["location"] not in row["locations"]:
+                    row = {**row, "locations": [*row["locations"], info["location"]][:4]}
+            fresh[key] = row
+        # The renderers reached now, beside those an earlier scan reached and
+        # this one did not: listed, as not answering now (_dlna_rows) — the
+        # _UNREACHED_KEPT most lately reached of them (each scan puts what it
+        # reached last, so the order is the last reach's): a renderer whose
+        # UDN changes (an app set up again) must not add a row at every scan
+        # for the process's life. Reached = this scan's, and an address added
+        # by hand that answered since the scan began.
         unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
         _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
         _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}

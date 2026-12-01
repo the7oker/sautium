@@ -53,7 +53,7 @@ from credits import derive_composers, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query
 from hqplayer_client import connect_address
-from scanner import (AUDIO_EXTENSIONS, FileSink, drop_tag_slots, import_metadata,
+from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, drop_tag_slots, import_metadata,
                      without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import is_lossless
@@ -714,11 +714,9 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
         credited += [str(r[0]) for r in db.execute(text("""
             SELECT DISTINCT artist_id FROM album_artists WHERE album_id = ANY(CAST(:aids AS uuid[]))
         """), {"aids": album_ids}).fetchall()]
-        stats["orphan_albums"] = db.execute(text("""
-            DELETE FROM albums
-            WHERE id = ANY(CAST(:aids AS uuid[]))
-              AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = albums.id)
-              AND NOT EXISTS (SELECT 1 FROM album_tracks at WHERE at.album_id = albums.id)
+        stats["orphan_albums"] = db.execute(text(f"""
+            DELETE FROM albums al
+            WHERE al.id = ANY(CAST(:aids AS uuid[])) AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
         """), {"aids": album_ids}).rowcount
     stats["orphan_tracks"] = db.execute(text(f"""
         DELETE FROM tracks t

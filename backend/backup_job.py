@@ -58,7 +58,8 @@ def _child_env() -> Dict[str, str]:
 
 
 def _command() -> list:
-    return [sys.executable, "-m", "backup", "create", "--progress-json", "--cancel-on-stdin"]
+    # a person's "Back up now": made at once, beside the music (B-214)
+    return [sys.executable, "-m", "backup", "create", "--now", "--progress-json", "--cancel-on-stdin"]
 
 
 def start() -> bool:

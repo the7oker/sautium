@@ -11,11 +11,14 @@ tools — and is the ONE implementation of "make a backup" for every caller:
     2026-11-26 (SEC-S5: the backup is keyed on the node's own seed). Entry
     point, subcommand, the default output dir (BACKUP_DIR,
     `/app/data/backup`) and the `.sbk` suffix are a contract that script
-    relies on; a non-zero exit is its failure signal;
+    relies on; a non-zero exit is its failure signal; with no flag it waits
+    while HQPlayer plays on this machine (below);
   * the launcher's Settings & Tools › Backup & Restore › "Create backup…", which runs
     this same CLI on the backend interpreter (desktop/backup_task.py) with
-    `--progress-json --cancel-on-stdin`;
-  * a hand-run CLI on either interpreter.
+    `--now --progress-json --cancel-on-stdin`, and the Web UI's "Back up
+    now" (backend/backup_job.py), the same;
+  * a hand-run CLI on either interpreter — `--now` when the person wants it
+    beside the music.
 
 Two runtimes, one module. Under the launcher the backend's configuration is
 `<data_dir>/backend.env` — service_manager hands it to the backend process,
@@ -29,7 +32,10 @@ The policy is the same everywhere. The file is keyed on the node's own seed
 derived here), so nothing is typed: a backup is made by whoever may run this
 CLI on the node, and opened — restore, inspect, merge — by a node that holds
 that key or keeps it among the keys it retired. pg_dump runs at below-normal
-priority, and the job pauses while HQPlayer plays on this machine. That is known to the backend process
+priority, and the job pauses while HQPlayer plays on this machine — unless a
+person started it (`--now`, since 2026-12-01: the Web UI's and the launcher's
+button, and a hand-run CLI that says so, run beside the music; the weekly
+task waits as before). That is known to the backend process
 and the job runs in another, so the signal crosses through PostgreSQL: the
 backend holds a session advisory lock (PLAYBACK_LOCK_KEY) for as long as
 HQPlayer plays on this machine (PlaybackSignal, moved at the edge of the one
@@ -367,11 +373,15 @@ class CancelToken:
 
 def create(*, out_dir: Optional[Path] = None,
            progress: Optional[nb.ProgressFn] = None,
-           cancel: Optional[CancelToken] = None) -> dict:
+           cancel: Optional[CancelToken] = None,
+           beside_music: bool = False) -> dict:
     """Write this node's backup, keyed on its own seed — an anonymous
     account's too (SEC-S5 §16: its identity file opens it on another
-    machine). Raises node_backup errors (Refused, Cancelled, BackupError);
-    returns node_backup.create_backup's result."""
+    machine). It waits between reads while HQPlayer plays on this machine
+    (PlaybackHold) — the weekly task's way — unless `beside_music`: a person
+    started it and it runs at once (B-214). Raises node_backup errors
+    (Refused, Cancelled, BackupError); returns node_backup.create_backup's
+    result."""
     from p2p_identity import load_signing_key
 
     progress = progress or (lambda *_a, **_k: None)
@@ -384,8 +394,8 @@ def create(*, out_dir: Optional[Path] = None,
     hold = PlaybackHold(settings.database_url)
 
     def wait_ok() -> None:
-        if cancel.event.is_set():
-            return                                   # create_backup raises Cancelled next
+        if cancel.event.is_set() or beside_music:
+            return                                   # Cancelled is create_backup's to raise
         hold.wait(on_pause=lambda: progress("paused", reason="playback"))
 
     try:
@@ -524,7 +534,7 @@ class HumanProgress:
             TERMINAL.say(f"merging {f['what']}…")
         elif phase == "paused":
             TERMINAL.say("paused while playing: HQPlayer plays on this machine, and the backup goes on by itself when "
-                         "the music stops…")
+                         "the music stops — or stop it and run `backup create --now` to make it beside the music…")
         else:
             TERMINAL.say(f"{phase}…")
 
@@ -582,7 +592,7 @@ def _cmd_create(args) -> int:
         watch_stdin_for_cancel(token)
     try:
         result = create(out_dir=Path(args.out) if args.out else None,
-                        progress=printer, cancel=token)
+                        progress=printer, cancel=token, beside_music=args.now)
     except nb.Cancelled:
         printer.cancelled()
         return 1
@@ -847,6 +857,9 @@ def parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="write a backup of this node, keyed on its own key")
     c.add_argument("--out", help="directory (default: the node's backup dir)")
+    c.add_argument("--now", action="store_true",
+                   help="a person's own backup: made at once, beside the music (without it the backup "
+                        "waits while HQPlayer plays on this machine, as the weekly task does)")
     c.add_argument("--progress-json", action="store_true",
                    help="one JSON object per line on stdout instead of the terminal counter")
     c.add_argument("--cancel-on-stdin", action="store_true",

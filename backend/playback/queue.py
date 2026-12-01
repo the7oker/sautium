@@ -141,6 +141,11 @@ class CanonicalQueue:
         self._version = 0
         self._generation = 0
         self._pending = 0
+        # Every read of the slots' ways in takes the next number (_ticket);
+        # what each slot was last read by: an older read, slower to land,
+        # is never applied over it (reread)
+        self._reads = 0
+        self._read_by: dict[int, int] = {}
 
     def __len__(self) -> int:
         with self._lock:
@@ -255,6 +260,9 @@ class CanonicalQueue:
         with self._lock:
             plays = [it.play if it is hold else play
                      for it, play in zip(self._items, resolve(list(self._items)))]
+            # the held slot keeps its way in unread: a read begun before
+            # this one may still say what it owes
+            self._read_now([it for it in self._items if it is not hold])
             for it, play in zip(self._items, plays):
                 _set_play(it, play)
             self._version += 1
@@ -307,26 +315,79 @@ class CanonicalQueue:
                     moved.append(it)
             if moved:
                 new_plays = plays(moved) if plays is not None else [None] * len(moved)
+                self._read_now(moved)
                 for it, play in zip(moved, new_plays):
                     _set_play(it, play)
                 self._version += 1
             return moved
 
-    def reread(self, pick, plays, hold: Optional[QueueItem] = None) -> tuple[list[QueueItem], bool]:
+    def read_ways_in(self, pick, plays, among: Optional[list] = None) -> tuple[int, list[tuple]]:
         """What opens here changed under the queue (PlaybackManager.
-        reach_changed): the way in of every slot `pick` names is read again
-        through `plays` (the active output's native_plays), the origin
-        untouched. A slot whose way in is a file again keeps nothing the
-        stream told of its length (an excerpt's 30 s). `hold` — the slot the
-        output sounds — keeps its way in whatever was read. Returns the
-        items whose way in changed, and whether `hold`'s would have; the
-        version is bumped when any did."""
+        reach_changed): the way in of every slot `pick` names — of `among`
+        alone where given — read through `plays` (the active output's
+        native_plays) OUTSIDE the queue's lock, for it asks the database and
+        the file system (a CUE image's source is stat'ed for its cut, B-150):
+        the queue's readers and the presses do not wait on a disk for it (an
+        HQPlayer's own mirroring, an output's attach and a rebind's moved
+        slots still read under the lock: hqp_backend._ways_in, reresolve,
+        rebind). Each read is kept with its number and
+        what it read of each slot (_as_read), for reread to apply under the
+        lock."""
         with self._lock:
-            chosen = [it for it in self._items if pick(it)]
-            if not chosen:
-                return [], False
-            changed, owed = [], False
-            for it, play in zip(chosen, plays(chosen)):
+            ticket = self._ticket()
+            chosen = [(it, _as_read(it)) for it in self._items
+                      if pick(it) and (among is None or any(it is x for x in among))]
+        if not chosen:
+            return ticket, []
+        return ticket, [(it, seen, play) for (it, seen), play in zip(chosen, plays([it for it, _ in chosen]))]
+
+    def _ticket(self) -> int:
+        """The next read's number. Caller holds the queue's lock."""
+        self._reads += 1
+        return self._reads
+
+    def _read_now(self, items: list) -> None:
+        """`items` were read just now, under the queue's lock (an output's
+        re-read of every slot, a rebind's): no read begun before it lands
+        on them. Caller holds the queue's lock."""
+        ticket = self._ticket()
+        queued = {id(it) for it in self._items}
+        self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
+        for it in items:
+            self._read_by[id(it)] = ticket
+
+    def reread(self, read: tuple, hold: Optional[QueueItem] = None) -> tuple[list, Optional[bool], list]:
+        """A read_ways_in applied under the queue's lock, the origin
+        untouched: each slot still queued and still what was read of it
+        takes its way in. A slot whose way in is a file again keeps nothing
+        the stream told of its length (an excerpt's 30 s). `hold` — the slot
+        the output sounds — keeps its way in whatever was read. A slot that
+        changed since its read (the lane settled it, a rebind moved it) is
+        not written over: it is returned to be read again (`raced`). A slot
+        a later read has landed on already is left as that read left it:
+        reads run side by side outside the lock (a folder gone and back
+        again, a start's look, the files' wake), and the last to land is not
+        always the last begun — an older one, its disk slow to answer,
+        would write back what the newer found gone.
+        Returns the items whose way in changed, whether `hold`'s would have
+        (None: no word of it — a later read landed on it, and said), and the
+        raced; the version is bumped when any changed."""
+        ticket, rows = read
+        with self._lock:
+            queued = {id(it) for it in self._items}
+            self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
+            changed, raced, owed = [], [], False
+            for it, seen, play in rows:
+                if id(it) not in queued:
+                    continue
+                if self._read_by.get(id(it), 0) > ticket:
+                    if it is hold:
+                        owed = None
+                    continue
+                if not _still(it, seen):
+                    raced.append(it)
+                    continue
+                self._read_by[id(it)] = ticket
                 if play == it.play:
                     continue
                 if it is hold:
@@ -337,7 +398,7 @@ class CanonicalQueue:
             if changed:
                 _file_lengths(changed)
                 self._version += 1
-            return changed, owed
+            return changed, owed, raced
 
     def swap_play(self, item: "QueueItem", expected: Optional[dict], play: Optional[dict], *,
                   bump: bool = True, before=None) -> bool:
@@ -489,6 +550,20 @@ def _set_play(item: QueueItem, play: Optional[dict]) -> None:
     item.play = play
     if not item.preview and (play is None or play.get("kind") != "proxy" or play.get("transcode")):
         item.provider, item.excerpt = None, False
+
+
+def _as_read(item: QueueItem) -> tuple:
+    """What a read of a slot's way in reads of it (native_plays): its way in
+    and its origin by identity — every writer replaces them, never edits
+    them in place (_set_play, rebind) — and its file and track. Held by the
+    read, so no object of it is reused while the read is out."""
+    return (item.play, item.source, item.media_file_id, item.track_id)
+
+
+def _still(item: QueueItem, seen: tuple) -> bool:
+    play, source, media_file_id, track_id = seen
+    return (item.play is play and item.source is source
+            and item.media_file_id == media_file_id and item.track_id == track_id)
 
 
 def _file_lengths(items: list[QueueItem]) -> None:
