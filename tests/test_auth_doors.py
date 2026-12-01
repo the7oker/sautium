@@ -1529,13 +1529,14 @@ vm.runInContext(fs.readFileSync(authPath, 'utf8'), ctx);
 ctx.window.Sautium.auth.showLoginGate();
 setTimeout(async () => {
   const title = made['.confirm-title'].textContent, msg = made['auth-gate-msg'].innerHTML;
+  const fields = (made['auth-gate-fields'] || {}).innerHTML || '';
   const button = made['auth-gate-submit'].textContent;
   for (const [id, typed] of [['auth-user', 'owner'], ['auth-pass', 'a password'],
                              ['auth-setup', 'AAAA-BBBB-CCCC']]) {
     (made[id] = made[id] || el('input')).value = typed;
   }
   await made['auth-gate-submit'].listeners.click();
-  process.stdout.write(JSON.stringify({ title, msg, button, sent, reloaded,
+  process.stdout.write(JSON.stringify({ title, msg, fields, button, sent, reloaded,
                                         confirms: confirms.map((o) => ({ ...o })),
                                         after: made['auth-gate-msg'].textContent,
                                         after_title: made['.confirm-title'].textContent,
@@ -1565,13 +1566,15 @@ def test_the_gate_brings_an_identity_back_and_asks_nothing_before_its_key():
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": True}, confirm=False)
     assert out["title"] == "Bring this node's identity back" and out["button"] == "Bring it back"
     assert "the same pair makes the same identity" in out["msg"]
-    assert "Sautium's window names" in out["msg"] and "docker logs" not in out["msg"]
+    # where the setup code is: behind the ⓘ of the sentence under its field
+    assert "The setup code proves you run this node." in out["fields"]
+    assert "Sautium&#39;s window names" in out["fields"] and "docker logs" not in out["fields"]
     assert out["confirms"] == [] and out["reloaded"] is True
     assert [{k: v for k, v in body.items() if k != "_pad"} for body in out["sent"]] == [
         {"username": "owner", "password": "a password", "setup_code": "AAAA-BBBB-CCCC",
          "keep": False, "email": ""}]
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": False}, confirm=True)
-    assert "docker logs" in out["msg"]
+    assert "docker logs" in out["fields"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1642,17 +1645,41 @@ def test_the_setup_takes_an_empty_password_as_a_random_key_at_once(fresh_node, b
     assert device_auth.password_door() is False and device_auth.account_anonymous() is True
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_the_new_password_field_says_which_identity_it_makes():
-    """Empty: the random identity and where it lives, in its host's words;
-    typed: what a password makes, and its price."""
+    """Empty: the random identity, a warning in sight and where it lives
+    behind ⓘ, in its host's words; typed: what a password makes, and its
+    price. One source for the wizard and the page (desktop/setup_words): the
+    page reads the node's words from the status and holds no copy of them."""
+    from desktop import setup_words
     js = (ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
-    assert 'what.textContent = field.value ? PASSWORD_MAKES : randomIdentityWords();' in js
-    assert "make your identity again on any machine" in js
-    assert "./sautium pair, or python -m pairing in its container" in js
-    assert "in the identity file you export" in js
+    assert "PASSWORD_MAKES" not in js and "randomIdentityWords" not in js
+    assert "make your identity on any machine" not in js and "./sautium pair, or python -m pairing" not in js
+    assert 'sayAgain(what, field.value ? w.password_makes || "" : randomSays, field.value ? "" : randomMore);' in js
+    docker = setup_words.page_words(launcher=False)
+    assert docker["random_key"][0] == setup_words.RANDOM_KEY
+    assert "./sautium pair, or python -m pairing in its container" in docker["random_key"][1]
+    launcher = setup_words.page_words(launcher=True)
+    assert "in the identity file you export there" in launcher["random_key"][1]
+    assert launcher["password_makes"] == setup_words.PASSWORD_MAKES
     wizard = (ROOT / "desktop" / "wizard.py").read_text(encoding="utf-8")
-    assert "what.configure(text=PASSWORD_MAKES if text else RANDOM_IDENTITY)" in wizard
+    assert "setup_words.PASSWORD_MAKES if text else random_says" in wizard
+    assert "setup_words.random_key(setup_words.WIZARD)" in wizard
+
+
+@pytest.mark.parametrize("launcher", [True, False])
+def test_the_status_carries_the_forms_words_before_any_sealed_exchange(fresh_node, monkeypatch, launcher):
+    """The page draws its forms after the status, and a node it has not
+    accepted answers no boxed request: the words a person must not miss (the
+    random key's warning, the email's) come with the status, for the node's
+    own host (WIZARD-WORDS-1 D7)."""
+    from desktop import setup_words
+    from routers import auth
+    monkeypatch.setattr(auth, "_runs_no_model", lambda: False)
+    monkeypatch.setattr(device_auth, "launcher_mode", lambda: launcher)
+    st = asyncio.run(auth.auth_status())
+    assert st["onboarding"] is True
+    assert st["words"] == setup_words.page_words(launcher)
+    assert st["words"]["random_key"][0].startswith("No password: a random key nobody can make again")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

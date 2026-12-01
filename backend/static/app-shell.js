@@ -13308,11 +13308,18 @@
       return 'Not verified. Support works; connections from outside your network and invites by email '
         + 'wait for a verified email.';
     }
-    return nano
-      ? 'Not verified. This node has no network identity yet: no Support, no connections from '
-        + 'outside your network, no invites by email.'
-      // (a second sentence, of small nodes that cannot check an identity
-      // earned by computing, waits for the measurement that names their size)
+    if (nano) {
+      return 'Not verified. This node has no network identity yet: no Support, no connections from '
+        + 'outside your network, no invites by email.';
+    }
+    // While the node is still computing its identity a verified address
+    // spares it that; once the calculation is done, only the invites are
+    // left to say (WIZARD-WORDS-1 Q10). (A second sentence, of small nodes
+    // that cannot check an identity earned by computing, waits for the
+    // measurement that names their size.)
+    const s = nodeIdentity.state;
+    return s && (s.status === 'mining' || s.status === 'paused')
+      ? 'Not verified. Verify it to skip the identity calculation and to invite friends by email.'
       : 'Not verified. Needed to invite friends by email.';
   }
 
@@ -15248,6 +15255,8 @@
       return;
     }
     const sentTo = sent.data.email || '';
+    // Who sends it, by the node's own word (desktop/setup_words)
+    const sender = (window.Sautium.auth.words() || {}).email_sender || 'Sautium';
 
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
@@ -15260,11 +15269,14 @@
         </div>
         <div class="add-gear-row">
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
-            We sent a 6-character code to <b style="color:var(--color-text);">${escapeProfileHtml(sentTo)}</b>. Enter it below to confirm the address.
+            Enter the 6-character code ${escapeProfileHtml(sender)} sent to <b style="color:var(--color-text);">${escapeProfileHtml(sentTo)}</b>.
           </p>
           <input class="add-gear-input" id="verifyCode" placeholder="ABC123" maxlength="6"
                  style="text-transform:uppercase;letter-spacing:0.2em;font-family:var(--font-mono);text-align:center;">
           <button class="profile-btn primary" data-confirm>Confirm</button>
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
+            No email? <button type="button" class="pw-link" data-resend>Send it again</button>
+          </p>
           <div id="verifyMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>
@@ -15309,6 +15321,27 @@
     };
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    // The mail did not come: one tap sends another code (the code before it
+    // stops working — the Worker keeps the latest)
+    const resend = overlay.querySelector('[data-resend]');
+    resend.addEventListener('click', () => onceInFlight(resend, async () => {
+      msg.style.color = 'var(--color-text-muted)';
+      msg.textContent = 'Sending…';
+      let r;
+      try {
+        r = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
+      } catch (err) {
+        r = { ok: false, error: String(err) };
+      }
+      if (!r.ok) {
+        msg.style.color = 'var(--color-negative)';
+        msg.textContent = r.error;
+        return;
+      }
+      msg.textContent = 'Sent again — the code before it no longer works.';
+      codeInput.value = '';
+      codeInput.focus();
+    }));
   }
 
   // `changedAt`: when the address was last set from a page here — said
@@ -15420,7 +15453,7 @@
             <input class="add-gear-input" id="idName" type="text" maxlength="32" autocomplete="username" value="${escapeProfileHtml(current)}">
           </label>
           <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
-            Latin letters, digits, - or _ — it sits inside your invite code.
+            ${window.Sautium.say(...((window.Sautium.auth.words() || {}).nickname || ['', '']).slice(0, 2), { about: 'the nickname' })}
           </p>
           <div style="display:flex;flex-direction:column;gap:calc(4*var(--px));">
             <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">Password — optional</span>
@@ -17644,10 +17677,14 @@
   /* Profile's "Add a device" (backend/device_links.py) — named apart from
      the Output picker's openAddDeviceSheet, which a second declaration of
      one name had made the one both rows opened (B-204): this node's own
-     addresses as QR codes — the other device opens one and signs in with the account's
-     nickname and password. Nothing is minted here. The codes are drawn as
-     inline SVG from the matrix the node sends: no image is fetched. Draft
-     words for the owner's words review. */
+     addresses as QR codes — the other device opens one and signs in with
+     the account's nickname and password. On a node with no password there
+     is no password to sign in with: a page opened from the host draws the
+     links with the pairing code it holds (while that still pairs), and any
+     other page says where that code is shown (WIZARD-WORDS-1 §7.3). Nothing
+     is minted here. The codes are drawn as inline SVG from the matrix the
+     node sends: no image is fetched. Draft words for the owner's words
+     sitting. */
   // What pairing gives: backend/pairing.PAIRED_DEVICE's words, said wherever
   // a device is paired (STEP-UP-PIN-1 §7.3; tests/test_pairing_words.py)
   const PAIRED_DEVICE = 'A paired device can do everything you can here. Pair your own devices, ' +
@@ -17685,26 +17722,65 @@
     const close = () => overlay.remove();
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
-    const p = text => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${text}</p>`;
-    fetch('/api/auth/device-links').then(r => r.ok ? r.json() : { links: [] }).then(data => {
+    const p = html => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${html}</p>`;
+    const say = (text, more, about) => p(window.Sautium.say(text, more, { about }));
+    const shown = overlay.querySelector('[data-links]');
+    (async () => {
+      // Which words fit depends on the account: with no answer, none is said
+      const st = await window.Sautium.auth.status();
+      const noPassword = st.password_login === false;
+      const r = await window.Sautium.auth.deviceLinks(noPassword);
+      if (!r.ok) {
+        shown.innerHTML = p(`Could not read this node's addresses: ${escapeProfileHtml(r.error)}`);
+        return;
+      }
+      const data = r.data;
       const links = data.links || [];
       const block = (link, label) => `
         <div style="font-size:calc(13*var(--px));color:var(--color-text);">${label}</div>
         ${qrSvg(link.qr)}
-        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);">${escapeProfileHtml(link.url)}</div>`;
+        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);overflow-wrap:anywhere;">${escapeProfileHtml(link.url)}</div>`;
       const lan = links.filter(l => l.kind === 'lan');
       const tailnet = links.filter(l => l.kind === 'tailnet');
-      overlay.querySelector('[data-links]').innerHTML = !links.length
-        ? p('This node does not know an address another device could open. Use the address this page was opened at.')
-        : lan.map(l => block(l, 'In this network')).join('')
-          + (lan.length ? p('Open the address on the other device and sign in with your nickname and password. '
-              + 'If the page does not open: the device must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.') : '')
-          + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
-          + (tailnet.length ? p('Tailscale must be on on that device; a phone runs one VPN at a time. '
-              + 'It is a separate address: sign in there once more.') : '')
+      if (noPassword && !data.pair_seconds) {
+        // No password to sign in with, and no code this page holds that
+        // still pairs: the other device takes the host's own
+        shown.innerHTML = p(st.launcher
+          ? 'This node has no password: the other device signs in with a pairing code from the computer '
+            + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
+          : 'This node has no password: the other device signs in with a pairing code from the machine that '
+            + 'runs it — run ./sautium pair (or python -m pairing in its container) and scan its QR code.')
           + p(PAIRED_DEVICE);
-    }).catch(() => {
-      overlay.querySelector('[data-links]').innerHTML = p('Could not read this node\'s addresses.');
+        return;
+      }
+      if (!links.length) {
+        shown.innerHTML = p('This node does not know an address another device could open. Use the address this page was opened at.');
+        return;
+      }
+      // The code's time is an upper bound: its life, or the grace of one just
+      // replaced — the host replaces a code past half its life when it draws
+      // its own again, and the one before lives 30 s more
+      const minutes = Math.floor(data.pair_seconds / 60);
+      const lasts = minutes >= 2 ? `at most ${minutes} more minutes` : minutes === 1 ? 'at most 1 more minute'
+        : 'under a minute';
+      const lanSays = noPassword
+        ? say('Scan this on the other device — it signs in at once.',
+              `The code is good for ${lasts}; anyone who can read it in that time can sign in, so show it `
+              + 'only to your own devices. It must be on the same Wi-Fi, and a VPN on it must allow local '
+              + 'network access or be off.', 'the code')
+        : say('Open this address on the other device and sign in with your nickname and password.',
+              'It must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.',
+              'the address');
+      shown.innerHTML = lan.map(l => block(l, 'In this network')).join('')
+        + (lan.length ? lanSays : '')
+        + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
+        + (tailnet.length ? say('Tailscale must be on on that device.',
+                                noPassword ? 'A phone runs one VPN at a time.'
+                                  : 'A phone runs one VPN at a time. It is a separate address: sign in there once more.',
+                                'Tailscale') : '')
+        + p(PAIRED_DEVICE);
+    })().catch(() => {
+      shown.innerHTML = p('Could not read this node\'s addresses.');
     });
   }
 
@@ -21127,13 +21203,19 @@
     // of one GPU, the first time it was estimated (device_auth.told_once):
     // said once, here, and kept nowhere
     // The account made in the Web UI on a launcher's node: its window makes
-    // the key (draft words for the owner's words review)
+    // the key. The act is the person's, on that computer — a launcher's node
+    // is not restartable from here — so the title names it and the button
+    // only closes (WIZARD-WORDS-1 §7.1; draft words for his words sitting)
     if (window.Sautium.auth.takeKeyInLauncher()) {
       window.notifyDialog({
-        title: 'Restart Sautium to finish',
+        title: 'One step left, on the computer that runs Sautium',
         kind: 'info',
-        message: "Your account is made. Restart Sautium on the computer that runs it: its window " +
-          'makes the key — it asks for the password once — and sharing, chat and friends start then.',
+        message: window.Sautium.say(
+          'Quit Sautium there and open it again — its window asks for this password once and makes ' +
+          'your key.',
+          'Until then music plays as usual; sharing, chat and friends start once the key is made.',
+          { about: 'what waits for the key' }),
+        dismissText: 'Got it',
       });
     }
     const told = window.Sautium.auth.takePasswordTold();
@@ -21150,6 +21232,12 @@
     // Registered before any screen's own listener: Friends and a chat
     // header repaint from the state this one has already taken
     window.addEventListener('sautium:identity', e => nodeIdentity.apply(e.detail || {}));
+    // Profile's line beside an unverified email says what verifying still
+    // gives, which the identity's state decides: told again as it moves
+    window.addEventListener('sautium:identity', () => {
+      const line = document.querySelector('[data-email-line]');
+      if (line && !line.hidden) paintEmailLine(document, { verified: false });
+    });
     window.addEventListener('sautium:link', e => {
       notices.strip('link', e.detail && e.detail.up ? null
         : 'Connection to the node lost — reconnecting…');
