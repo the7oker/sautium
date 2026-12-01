@@ -314,9 +314,11 @@ class _GuidanceTrail:
 
     One thread computes it, once for every stream, whenever something it
     reads moved — a Library wake, the node's identity, the notices — and the
-    streams are told only when the set of tasks changed. The routes that
-    answer with the trail and a stream's connect compute it through here
-    too, under the same lock: computations never overlap, so a later one
+    streams are told only when the set of tasks changed. With no page open
+    nothing is computed; the first connection after such a gap moves it
+    (open_library_stream), and a connect is told what it said last (a
+    process's first page computes). The routes that answer with the trail
+    compute it through here too, under the same lock: computations never overlap, so a later one
     read later state, and `seq` orders every answer a page gets — on its
     stream, to its first read, to a "seen" — whichever arrives first. `run`
     names this process: a node started again counts from one."""
@@ -371,7 +373,7 @@ class _GuidanceTrail:
             self._moved.clear()
             with _library_sse_lock:
                 listened = bool(_library_streams)
-            # With no page open nobody is told: a stream's connect computes
+            # With no page open nobody is told: the next connection moves it
             if listened:
                 try:
                     self.compute()
@@ -2188,7 +2190,12 @@ def open_library_stream(loop: asyncio.AbstractEventLoop) -> _LibraryStream:
     module's top): owed from now on whatever any thread tells the streams."""
     stream = _LibraryStream(loop)
     with _library_sse_lock:
+        alone = not _library_streams
         _library_streams.append(stream)
+    if alone:
+        # What moved while no page was open was computed for nobody: the
+        # trail's thread computes it now and tells this connection a change
+        _guidance.moved()
     return stream
 
 

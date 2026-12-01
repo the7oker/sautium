@@ -19142,6 +19142,9 @@
       .map(el => ({ id: el.id, value: el.value, focused: el === document.activeElement,
                     start: el.selectionStart, end: el.selectionEnd }));
     body.innerHTML = html;
+    // A puck whose target this paint removed goes now, a refusal's paint
+    // included (the frame's rail outlives its body)
+    guide.paint();
     if (!typed.length) return;
     const fields = [...body.querySelectorAll(_TYPED)];
     for (const t of typed) {

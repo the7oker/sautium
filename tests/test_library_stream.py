@@ -166,6 +166,8 @@ def test_a_connection_that_did_not_ask_is_sent_no_load(trail, stored):
         page = await Page().open()
         assert (await page.named("guidance"))["tasks"] == ["audio_output"]
         computed = trail.computed
+        assert trail._moved.is_set()        # the first connection's own move (open_library_stream)
+        trail._moved.clear()
         for headroom in (0.9, 0.7, 0.5):
             settings_router._on_sync_notify([Note("sautium_load", _load(headroom))])
         await page.nothing_more()
@@ -387,6 +389,33 @@ def test_with_no_page_open_nothing_is_computed(trail):
     _settled(trail)
     trail.stop()
     assert trail.computed == 0
+
+
+def test_what_moved_while_no_page_was_open_reaches_the_next_page(trail, monkeypatch):
+    """The only page leaves (a phone put away), the trail moves meanwhile and
+    is computed for nobody; the page that connects next is told the change
+    — its connect says what the trail said last, and the first connection
+    after the gap has the trail's thread compute it (review round 2, M1)."""
+    monkeypatch.setattr(trail, "PACE_S", 0.01)
+    trail.start()
+
+    async def scenario():
+        first = await Page().open()
+        assert (await first.named("guidance"))["tasks"] == ["audio_output"]
+        await first.close()
+        trail.rules.append("update")                     # a release offered overnight
+        trail.moved()
+        await asyncio.to_thread(_settled, trail)
+        computed = trail.computed
+        back = await Page().open()
+        assert (await back.named("guidance"))["tasks"] == ["audio_output"]     # what it said last
+        assert (await back.named("guidance"))["tasks"] == ["audio_output", "update"]
+        assert trail.computed == computed + 1
+        await back.close()
+    try:
+        asyncio.run(scenario())
+    finally:
+        trail.stop()
 
 
 def test_a_computation_that_fails_is_said_and_the_next_wake_computes(trail, monkeypatch, caplog):

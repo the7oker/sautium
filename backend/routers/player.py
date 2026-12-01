@@ -1592,6 +1592,11 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
             # the same to the person, but may say it before the look has
             last_reach = reach_key()
             yield "data: " + json.dumps({"t": "reach", "d": {"key": last_reach}}) + "\n\n"
+            # The Library's: before the notices' and the identity's
+            # derivations, which wait for the music folder's look — the
+            # connection's name is what the page's words about it wait for
+            for word in await library_connect_words(library):
+                yield said(*word)
             # Notices travel as the whole active set, never as single
             # events: the client diffs it, so a tab that was asleep learns
             # what is true now rather than replaying what happened. The
@@ -1610,8 +1615,6 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                                  "d": {**await asyncio.to_thread(identity_event),
                                        "initial": True}})
                    + "\n\n")
-            for word in await library_connect_words(library):
-                yield said(*word)
             while True:
                 waiters = {
                     asyncio.create_task(status_evt.wait()): "status",
@@ -1686,6 +1689,10 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     # open artist page re-fetches its own snapshot.
                     artist_evt.clear()
                     yield 'data: {"t": "artist"}\n\n'
+                # before the derivations below, which wait on threads
+                if "library" in kinds:
+                    for word in library_owed_words(library):
+                        yield said(*word)
                 if "notice" in kinds:
                     notice_evt.clear()
                     notices = await asyncio.to_thread(_notices_state)
@@ -1698,9 +1705,6 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                            + json.dumps({"t": "identity",
                                          "d": await asyncio.to_thread(identity_event)})
                            + "\n\n")
-                if "library" in kinds:
-                    for word in library_owed_words(library):
-                        yield said(*word)
                 if "meter" in kinds:
                     # Every reading the page has not had yet, in order: the
                     # meter offers them on this loop, so none slips between
