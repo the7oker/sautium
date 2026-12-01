@@ -145,6 +145,37 @@ def test_an_accepted_passphrase_is_told_its_strength_as_the_web_ui_tells_it(
     assert lines[told + 2].startswith("Locking the file:")
 
 
+def test_a_kept_passphrase_is_told_its_time_once_by_the_door(checkout, monkeypatch, tmp_path, capsys):
+    """B-201: under a year the door says the time and asks the word; the
+    meter's line is not said again after it — the note is, then the lock."""
+    asked = []
+
+    def fake(args, **kw):
+        command = args[args.index("desktop.identity_file") + 1:]
+        asked.append(command)
+        if command[0] == "phrase":
+            reply = {"phrase": "tundra-maple-orbit-kettle", "count": "4 words", "meter": "M", "words": "W",
+                     "plain": "P"}
+        elif command[0] == "check":
+            reply = {"zone": "word", "door": "One GPU would find this password in about 1 day.",
+                     "meter": "One GPU would find it in about 1 day.", "note": "N.", "expected_s": 300,
+                     "expected_words": "about 5 minutes"}
+        else:
+            return subprocess.CompletedProcess(args, 0, FILE, b"")
+        return subprocess.CompletedProcess(args, 0, json.dumps(reply).encode(), b"")
+    monkeypatch.setattr(setup, "run", fake)
+    answers = iter(["Sunshine1!", "Sunshine1!"])
+    monkeypatch.setattr(setup.getpass, "getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr(builtins, "input", lambda prompt="": "keep")
+    out = tmp_path / ("mine" + setup.IDENTITY_SUFFIX)
+    assert setup.cmd_identity(setup.argparse.Namespace(action="export", no_passphrase=False, out=str(out))) == 0
+    lines = capsys.readouterr().out.splitlines()
+    told = lines.index("One GPU would find this password in about 1 day.")
+    assert "One GPU would find it in about 1 day." not in lines
+    assert lines[told + 1] == "N." and lines[told + 2].startswith("Locking the file:")
+    assert asked[-1] == ["export", "--keep"]
+
+
 def test_two_different_passphrases_write_nothing(checkout, monkeypatch, tmp_path):
     monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
         args, 0, b'{"phrase": "a", "count": "", "words": "", "plain": ""}', b""))

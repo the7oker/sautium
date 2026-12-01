@@ -1859,8 +1859,7 @@ CREATE TABLE IF NOT EXISTS host_requests (
 -- code that expired says nothing of the code that pairs now.
 CREATE TABLE IF NOT EXISTS pairing_codes (
     digest BYTEA PRIMARY KEY,
-    seq BIGINT GENERATED ALWAYS AS IDENTITY,
-    minted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    seq BIGINT GENERATED ALWAYS AS IDENTITY
 );
 
 -- The library's folders (LIBRARY-FOLDERS-1, 2026-11-26): every folder the
