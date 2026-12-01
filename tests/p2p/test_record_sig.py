@@ -33,7 +33,7 @@ def test_copies_are_byte_identical():
 def test_each_kind_has_a_version_of_its_own():
     assert (rs.SEGMENT_RECORD_VERSION, rs.FEATURES_RECORD_VERSION,
             rs.INSTRUMENTS_RECORD_VERSION, rs.ENRICHMENT_RECORD_VERSION,
-            rs.TRACK_MBID_RECORD_VERSION, rs.MATCHER_VERSION) == (3, 4, 1, 2, 3, 2)
+            rs.TRACK_MBID_RECORD_VERSION, rs.MATCHER_VERSION) == (3, 4, 1, 2, 3, 3)
     assert not hasattr(rs, "AUDIO_RECORD_VERSION")
 
 

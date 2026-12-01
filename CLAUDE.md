@@ -386,7 +386,12 @@ See:
   (`record_sig.MATCHER_VERSION`, 2 — the matcher that reads a classical
   album: the numbers in a title, the timed cascade — a track's length
   beside its recording's, the album's own group before timed over
-  lengthless —, the positional pass).
+  lengthless —, the positional pass; 3 since 2026-12-01, CANON-COST-2: a
+  candidate's MB track whose recording another credit names is a
+  candidate, and a grouped album's own tracks come first — in the
+  cascade's re-pick, the one at the file's position first, and in the
+  track layer's stamp, now per file — always under the length gate;
+  `db_migrate`'s `canon_cost2_v1` woke the owned canon).
   The gate refuses a binding without one or above this release's; an
   imported binding of a newer matcher replaces an imported one of an older,
   never this node's own, and the sync asks for no binding of a track that

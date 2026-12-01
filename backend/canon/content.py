@@ -129,7 +129,10 @@ UNION
 -- §12.7: Polarity's "The Elder", 405 s as a track and 396.5 s as a recording),
 -- so a file fits by either. The differs-filter keeps just the rows that add
 -- information: most tracks carry the recording's name, and a length within a
--- second of it changes no pass's verdict
+-- second of it changes no pass's verdict. A recording credited to none of the
+-- candidates is information however alike the names: the first arm never
+-- holds it (CANON-COST-2 §2.3: Nonesuch's "Music for 18 Musicians", its
+-- tracks credited to Steve Reich, its recordings to Steve Reich and Musicians)
 SELECT rec.id, rec.gid::text, cc.artist_mbid,
        {_norm('mt.name')}, coalesce(mt.length, rec.length), title_numbers(mt.name)
 FROM mb_track mt
@@ -137,7 +140,47 @@ JOIN cand_credit cc ON cc.artist_credit = mt.artist_credit
 JOIN mb_recording rec ON rec.id = mt.recording
 WHERE {_norm('mt.name')} <> {_norm('rec.name')}
    OR (mt.length IS NOT NULL AND (rec.length IS NULL OR abs(mt.length - rec.length) >= 1000))
+   OR NOT EXISTS (SELECT 1 FROM cand_credit c2 WHERE c2.artist_credit = rec.artist_credit)
 """
+
+# The album group's own tracks for one owned track — the rule "a copy MusicBrainz
+# grouped takes its group's recordings before any other" (CANON-COST-2 §3.2–§3.3),
+# whatever the recording's credit, under the length gate of the layer that asks:
+# an exact title within {tol}, a close one within {ftol} whose numbers agree. One
+# fragment for the cascade's re-pick and the track layer's stamp. `{o}` names a
+# row with album_id, track_id (text), ntitle, nums, dur; `{rg}` the group's MBID.
+# `at_pos`: a file of the track on this album sits at the group track's own
+# position (two "Pulses" of one title, CANON-TRACKS-1's occurrences).
+_GROUP_TRACKS_SQL = """
+    SELECT rec.id AS rid, rec.gid::text AS rec_mbid,
+           {nt} = {o}.ntitle AS exact,
+           abs(coalesce(mt.length, rec.length) / 1000.0 - {o}.dur) AS dd,
+           similarity({nt}, {o}.ntitle) AS sim,
+           EXISTS (SELECT 1 FROM media_files pf JOIN album_variants pv ON pv.id = pf.album_variant_id
+                    WHERE pv.album_id = {o}.album_id::uuid AND pf.track_id = {o}.track_id::uuid
+                      AND coalesce(pf.disc_number, 1) = md.position AND pf.track_number = mt.position)
+           OR EXISTS (SELECT 1 FROM hqp_library_files pf JOIN album_variants pv ON pv.id = pf.album_variant_id
+                       WHERE pv.album_id = {o}.album_id::uuid AND pf.track_id = {o}.track_id::uuid
+                         AND coalesce(pf.disc_number, 1) = md.position AND pf.track_number = mt.position)
+           AS at_pos
+      FROM mb_release_group g
+      JOIN mb_release rl ON rl.release_group = g.id
+       AND (rl.status IS NULL OR rl.status NOT IN (3, 4))   -- no Bootleg, no Pseudo-Release
+      JOIN mb_medium md ON md.release = rl.id
+      JOIN mb_track mt ON mt.medium = md.id
+      JOIN mb_recording rec ON rec.id = mt.recording
+     WHERE g.gid = {rg}
+       AND (({nt} = {o}.ntitle
+             AND (coalesce(mt.length, rec.length) IS NULL
+                  OR abs(coalesce(mt.length, rec.length) / 1000.0 - {o}.dur) <= {tol}))
+         OR ({nt} %% {o}.ntitle
+             AND (coalesce(mt.length, rec.length) IS NULL
+                  OR abs(coalesce(mt.length, rec.length) / 1000.0 - {o}.dur) <= {ftol})
+             AND NOT title_numbers_disagree(title_numbers(mt.name), {o}.nums)))"""
+
+
+def _group_tracks(o: str, rg: str, tol: str, ftol: str) -> str:
+    return _GROUP_TRACKS_SQL.format(nt=_norm("mt.name"), o=o, rg=rg, tol=tol, ftol=ftol)
 
 # Match owned tracks (scoped to %(albums)s) against the temp _recs.
 # ta2: only the artist's own tracks — a mixed directory must not dilute coverage.
@@ -146,7 +189,10 @@ WHERE {_norm('mt.name')} <> {_norm('rec.name')}
 # tells the cascade's duration-anchored passes not to count it. The album's
 # own group ranks before that (§12.7): a recording on a release of the group in
 # _agroup — the one the resolve bound the album to, when it picks again — is
-# never replaced by a timed one off it. A candidate
+# never replaced by a timed one off it; the group's own tracks are candidates
+# there whatever their recording's credit (_GROUP_TRACKS_SQL: a group that is
+# right supplies what _recs does not hold — CANON-COST-2 §3.2), and between two
+# of the group's, the one at the file's own position first. A candidate
 # whose title disagrees with the file's on a catalogue number, a No. or a
 # movement numeral is no candidate in any arm (§2.2: a fuzzy "Spring: I." is
 # not "… No. 1: II. Largo"); among fuzzy hits the closer title wins first.
@@ -171,12 +217,12 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
             -- index. `matched` collapses to the single best pick per track (recording-norm
             -- + coverage gate); RG resolution is a SEPARATE concern (see _RG_SQL).
     SELECT o.album_id, o.track_id, r.id AS rid, r.rec_mbid, r.artist_mbid, TRUE AS exact,
-           abs(r.length/1000.0 - o.dur) AS dd, 1.0::real AS sim
+           abs(r.length/1000.0 - o.dur) AS dd, 1.0::real AS sim, FALSE AS at_pos
     FROM owned o JOIN _recs r ON r.rname = o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(durtol)s)
     UNION ALL
     SELECT o.album_id, o.track_id, r.id, r.rec_mbid, r.artist_mbid, FALSE,
-           abs(r.length/1000.0 - o.dur), similarity(r.rname, o.ntitle)
+           abs(r.length/1000.0 - o.dur), similarity(r.rname, o.ntitle), FALSE
     FROM owned o JOIN _recs r ON r.rname %% o.ntitle
         AND (r.length IS NULL OR abs(r.length/1000.0 - o.dur) <= %(fdurtol)s)
         AND NOT title_numbers_disagree(r.nums, o.nums)
@@ -188,13 +234,22 @@ cand AS (   -- recording candidates per owned track within the pass's duration t
     -- name evidence, so duration corroboration is REQUIRED and tight (never
     -- loosened by the pass durtol — on drifted vinyl rips the arm stays silent)
     SELECT o.album_id, o.track_id, r.id, r.rec_mbid, r.artist_mbid, FALSE,
-           abs(r.length/1000.0 - o.dur), 0.0::real
+           abs(r.length/1000.0 - o.dur), 0.0::real, FALSE
     FROM owned o JOIN _recs r ON r.rname <> o.ntitle
         AND ((length(r.rname) >= 10 AND position(r.rname in o.ntitle) > 0)
              OR (length(o.ntitle) >= 10 AND position(o.ntitle in r.rname) > 0))
         AND r.length IS NOT NULL AND o.dur IS NOT NULL
         AND abs(r.length/1000.0 - o.dur) <= 5
         AND NOT title_numbers_disagree(r.nums, o.nums)
+    UNION ALL
+    -- the album group's own tracks (empty while the cascade verifies: _agroup is
+    -- filled for the re-pick alone); the artist a pick votes for is the candidate
+    -- its recording reached _recs under, none when it reached none
+    SELECT o.album_id, o.track_id, gt.rid, gt.rec_mbid,
+           (SELECT min(r.artist_mbid) FROM _recs r WHERE r.id = gt.rid),
+           gt.exact, gt.dd, gt.sim, gt.at_pos
+    FROM owned o JOIN _agroup ag ON ag.album_id = o.album_id
+    CROSS JOIN LATERAL ({_group_tracks("o", "ag.rg", "%(durtol)s", "%(fdurtol)s")}) gt
 ),
 grp AS (    -- the recordings of each album's group in _agroup
     SELECT DISTINCT ag.album_id, mt.recording
@@ -208,7 +263,8 @@ grp AS (    -- the recordings of each album's group in _agroup
 SELECT DISTINCT ON (c.album_id, c.track_id) c.album_id, c.track_id, c.rec_mbid, c.artist_mbid,
        c.dd IS NOT NULL AS timed
 FROM cand c LEFT JOIN grp ON grp.album_id = c.album_id AND grp.recording = c.rid
-ORDER BY c.album_id, c.track_id, c.exact DESC, (grp.recording IS NULL), (c.dd IS NULL), c.sim DESC, c.dd,
+ORDER BY c.album_id, c.track_id, c.exact DESC, (grp.recording IS NULL), c.at_pos DESC, (c.dd IS NULL),
+         c.sim DESC, c.dd,
          c.rec_mbid   -- equal on every key (MusicBrainz's duplicates, lengthless twins): the MBID, not the plan
 """
 
@@ -226,6 +282,7 @@ _NOT_POSITIONAL = """
 # candidates → content verification) and the same _recs scoping; grouping is per
 # track instead of per album. Single-edit suffixes that MB recordings never
 # carry ("(Original Mix)", "(Radio Edit)") are stripped before normalization.
+_TRACK_DURTOL = 10     # seconds, exact or close title alike
 _TRACK_STRIP = (r"\s*[\(\[](original mix|extended mix|radio edit|club mix|"
                 r"original version|album version|original|"
                 r"remaster(ed)?( \d{4})?)[\)\]]\s*$")
@@ -266,6 +323,27 @@ cand AS (
 SELECT DISTINCT ON (track_id) track_id, rec_mbid, artist_mbid, exact, dd IS NOT NULL AS timed
 FROM cand ORDER BY track_id, exact DESC, (dd IS NULL), sim DESC, dd, rec_mbid
 """
+
+
+# The track layer stamps per file (CANON-COST-2 §3.3): a file of a copy whose
+# album MusicBrainz grouped takes the group's own recording for its track's title
+# and its own length (_GROUP_TRACKS_SQL, the layer's 10 s), the one at its
+# position first; any other file the hit's recording. A best-of's file is the
+# best-of's recording, not whichever take of the title came closest.
+_TRACK_STAMP_SQL = {table: f"""
+UPDATE {table} f SET recording_mbid = coalesce((
+    SELECT gt.rec_mbid::uuid
+      FROM (SELECT al.id::text AS album_id, t.id::text AS track_id, al.musicbrainz_id AS rg,
+                   {_norm("regexp_replace(t.title, %(strip)s, '', 'i')")} AS ntitle,
+                   title_numbers(t.title) AS nums, f.duration_seconds::float AS dur
+              FROM album_variants av
+              JOIN albums al ON al.id = av.album_id
+              JOIN tracks t ON t.id = f.track_id
+             WHERE av.id = f.album_variant_id AND al.musicbrainz_id IS NOT NULL) o
+     CROSS JOIN LATERAL ({_group_tracks("o", "o.rg", "%(durtol)s", "%(durtol)s")}) gt
+     ORDER BY gt.exact DESC, gt.at_pos DESC, (gt.dd IS NULL), gt.sim DESC, gt.dd, gt.rec_mbid
+     LIMIT 1), %(rec)s::uuid)
+ WHERE f.track_id = %(track)s::uuid{_NOT_POSITIONAL.format(f="f")}""" for table in ("media_files", "hqp_library_files")}
 
 
 # RG resolution, run ONCE post-cascade over the verified albums — decoupled from which pass
@@ -645,6 +723,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             cur.execute(_RECS_SQL, {"cands": cands})
             cur.execute("CREATE INDEX ON _recs (rname)")                       # exact (=)
             cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")  # fuzzy (%)
+            cur.execute("CREATE INDEX ON _recs (id)")    # the re-pick's group arm: whose vote
             cur.execute("ANALYZE _recs")
             cur.execute("DROP TABLE IF EXISTS _agroup")
             cur.execute(_AGROUP_SQL)
@@ -820,7 +899,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                 cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
                 cur.execute("SET pg_trgm.similarity_threshold = 0.55")
                 cur.execute(_TRACK_MATCH_SQL,
-                            {"artist": aid, "strip": _TRACK_STRIP, "durtol": 10})
+                            {"artist": aid, "strip": _TRACK_STRIP, "durtol": _TRACK_DURTOL})
                 hits = cur.fetchall()
                 cur.execute("""
                     SELECT count(DISTINCT ta.track_id) AS n FROM track_artists ta
@@ -850,12 +929,13 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                     # rides the file row (here or at the HQPlayer), which
                     # survives a track-UUID move.
                     # never a file of a copy the positional pass bound: its
-                    # position chose that recording (canon.positional)
+                    # position chose that recording (canon.positional); a file
+                    # of a grouped album its group's own (_TRACK_STAMP_SQL)
                     for h in dom_hits:
                         for table in ("media_files", "hqp_library_files"):
-                            cur.execute(
-                                f"UPDATE {table} f SET recording_mbid = %s WHERE f.track_id = %s::uuid"
-                                + _NOT_POSITIONAL.format(f="f"), (h["rec_mbid"], h["track_id"]))
+                            cur.execute(_TRACK_STAMP_SQL[table],
+                                        {"rec": h["rec_mbid"], "track": h["track_id"],
+                                         "strip": _TRACK_STRIP, "durtol": _TRACK_DURTOL})
                             st["files"] += cur.rowcount
                 # inside the txn on purpose: commit clears them; a rollback
                 # reverts the SET and the temp table along with the work
