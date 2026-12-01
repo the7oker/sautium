@@ -2579,6 +2579,14 @@ def promote_name_exact() -> dict:
             return {"promoted": cur.rowcount}
 
 
+# Every owned artist due again (its watermark cleared): what a change of the
+# MB facts the canon decided on asks of the whole library — a dump arrived
+# (mb_dump_load), the matcher changed (db_migrate's canon_classical_v1).
+WAKE_OWNED_SQL = """UPDATE artists ar SET last_mb_sync = NULL
+                     WHERE ar.last_mb_sync IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                            WHERE ta.artist_id = ar.id AND ta.role = 'primary')"""
+
 def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                          take_arriving: bool = True) -> dict:
     """Incremental canon stage — the post-scan / post-import entry point. For every OWNED
@@ -2588,7 +2596,13 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
 
     MB-OPTIONAL — a NO-OP without the local dump (sync/enrich proceed on tier-3 deterministic
     names; MB never blocks). Idempotent: bumps last_mb_sync so a stable re-scan is free, and a
-    crash mid-run leaves un-bumped artists to retry. Album renames are reversible (raw_title)
+    crash mid-run leaves un-bumped artists to retry. On a node fed by slices, an artist the
+    MB rows here name no candidate for, and whose name no slice has answered yet
+    (mb_slice_queries.unanswered_artists), is decided by its files alone (the credit and copy
+    folds) and by nothing of MusicBrainz's, and is left due — its watermark cleared if a wake
+    took it stamped — so the slice pool asks its name; a pass with one artist's rows decides
+    nothing for the others (until 2026-12-01 the first slice's pass stamped every due artist, and they left
+    the slice pool). Album renames are reversible (raw_title)
     and local (albums are not synced), so this auto-applies without a review gate.
 
     `artist_ids` scopes the pass to those artists (the ones MusicBrainz's
@@ -2646,6 +2660,10 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
           "va": va, "errors": 0}
     done = []
     waiting: set = set()
+    from desktop.p2p import mb_slice_queries
+    with get_conn() as conn:
+        unanswered = mb_slice_queries.unanswered_artists(conn, [a["id"] for a in pending])
+    skipped = []
     # Worklist (not a flat for): a collaboration is split into its members, and the
     # primary member is re-queued so its albums resolve under the now-split identity.
     worklist = [(a["id"], a["name"]) for a in pending]
@@ -2656,6 +2674,9 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
             continue
         seen.add(aid)
         try:
+            if aid in unanswered and not _unrefuted(aid, _candidates(aname)):
+                skipped.append(aid)         # its facts are not here yet
+                continue
             plan = resolve_artist(aid, aname, take_arriving=take_arriving)
             members = _collab_members(aid, aname, plan)
             if members is confirm.WAIT:
@@ -2692,15 +2713,24 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         # scoped edition split + RG rename, the positional pass's albums' credit too
         apply_editions(dry_run=False, artist_ids=editions_for, waiting=waiting,
                        take_arriving=take_arriving)
-    if done:
-        fold_credit_duplicates(dry_run=False, artist_ids=done)   # one track read from two copies
+    st["unanswered"] = len(skipped)
+    if skipped:
+        # A skipped artist woken while stamped (its candidates refuted since)
+        # is due again, so the slice pool asks its name
+        db_execute("UPDATE artists SET last_mb_sync = NULL "
+                   "WHERE id::text = ANY(%(ids)s) AND last_mb_sync IS NOT NULL", {"ids": skipped})
+    # What the files alone decide is decided for the skipped artists too
+    folded = done + skipped
+    if folded:
+        fold_credit_duplicates(dry_run=False, artist_ids=folded)   # one track read from two copies
         # one performance in two copies (CANON-TRACKS-1 §3): its failure is
         # the pass's, logged and counted, as the positional pass's is
         try:
-            st["copy_twins"] = fold_copy_twins(dry_run=False, artist_ids=done)
+            st["copy_twins"] = fold_copy_twins(dry_run=False, artist_ids=folded)
         except Exception as e:
             st["errors"] += 1
             logger.error("canon: the copy twins' fold failed: %s", e)
+    if done:
         # the done artists' copies, read before a rename re-ids an artist
         copies = [r["v"] for r in db_query("""
             SELECT DISTINCT mf.album_variant_id AS v FROM owned_files mf

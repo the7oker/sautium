@@ -1364,3 +1364,99 @@ def test_a_new_model_record_is_committed_at_once(db, scratch_dsn, kind):
             assert conn.execute(text("SELECT count(*) FROM embedding_models")).scalar() == 1
     finally:
         other.dispose()
+
+
+def _merge_away(dsn: str, kind: str, i: int, into: int) -> None:
+    """What the canon does to the i-th row's owner, committed: a track merged
+    into the into-th (canon.identity._update_track_uuid, the one track merge);
+    an artist or a genre removed, as its merge removes the loser's row."""
+    import database
+    from sqlalchemy import text
+    from sqlalchemy.orm import sessionmaker
+    engine = database.make_engine(dsn)
+    session = sessionmaker(bind=engine)()
+    try:
+        if kind in ("track metadata", "lyrics"):
+            from canon.identity import _update_track_uuid
+            assert _update_track_uuid(session, _id(i), _id(into)) == str(_id(into))
+        else:
+            table = "artists" if kind == "artist bios" else "genres"
+            session.execute(text(f"DELETE FROM {table} WHERE id = :id"), {"id": _id(i)})
+        session.commit()
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize("kind", PASSES)
+def test_an_owner_merged_while_its_batch_is_encoded_leaves_the_rest_written(db, caplog, kind,
+                                                                            scratch_dsn):
+    """The canon merges the second row's owner while the pass encodes its
+    batch (MASTER-PI F23, B-210): that row is not written — its survivor holds
+    its own —, the rest of the batch and the batches after it are, and nothing
+    fails: until 2026-12-01 its failed flush took the session with it, and the
+    eleven saves after it failed, or rolled the first row of the batch back
+    while counting it written."""
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    caplog.set_level(logging.INFO)
+    merged = []
+
+    def merge_once(texts, batch_size):
+        if not merged:
+            _merge_away(scratch_dsn, kind, 1, 5)
+            merged.append(texts)
+        return False
+
+    stats = _run(db, kind, Encoder(merge_once))
+    assert (stats["success"], stats["failed"], "stopped" in stats) == (9, 0, False), stats
+    assert _embedded(db, kind) == set(range(10)) - {1}
+    assert not _lines(caplog, kind, logging.ERROR)
+    assert any("merged, removed or embedded while" in m for m in _lines(caplog, kind, logging.INFO))
+
+
+def test_a_merge_that_commits_while_the_batch_is_written_is_waited_for_and_skipped(db, caplog,
+                                                                                    scratch_dsn):
+    """The merge is still open when the batch is written: the write waits
+    for it on the track's row, which it takes FOR KEY SHARE, and skips the
+    track the merge removed — never a row whose owner went under it."""
+    import psycopg2
+    PASSES["track metadata"][0](db, _texts())
+    db.commit()
+    merge = psycopg2.connect(scratch_dsn)
+    watch = psycopg2.connect(scratch_dsn)
+    watch.autocommit = True
+    done = threading.Event()
+
+    def commit_once_the_write_waits():
+        # PostgreSQL says no word when a backend begins to wait for a lock:
+        # its activity row is read until it does (bounded)
+        with watch.cursor() as cur:
+            for _ in range(400):
+                cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND datname = current_database()")
+                if cur.fetchone()[0]:
+                    break
+                done.wait(0.05)
+        merge.commit()
+        done.set()
+
+    opened = []
+
+    def open_merge(texts, batch_size):
+        if not opened:
+            opened.append(texts)
+            with merge.cursor() as cur:
+                cur.execute("DELETE FROM tracks WHERE id = %s", (str(_id(1)),))
+            threading.Thread(target=commit_once_the_write_waits, daemon=True).start()
+        return False
+
+    try:
+        stats = _run(db, "track metadata", Encoder(open_merge))
+        assert done.wait(20)
+    finally:
+        merge.close()
+        watch.close()
+    assert (stats["success"], stats["failed"]) == (9, 0), stats
+    assert _embedded(db, "track metadata") == set(range(10)) - {1}
+    assert not _lines(caplog, "track metadata", logging.ERROR)

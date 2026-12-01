@@ -18,7 +18,9 @@ import os
 import secrets
 import shutil
 import threading
+import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -71,6 +73,15 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     every load's start and end and every give-back. The same word is the
 #     page's search session: the scope's models are held from it to the
 #     page's next word or the connection's end (MODELS-ON-DEMAND-1).
+#   `event: claude`, `event: codex`, `event: canonization` — the AI
+#     assistant screen's words: a CLI agent's install, sign-in or verdict
+#     moved, a batch of the AI canonization ran. Payload-free; the screen
+#     reads GET /ai and the agent's state again. Each was a stream of its own
+#     until 2026-11-30 (WEB-FIXES-1, B-218): with the two every page holds,
+#     two tabs on that screen held eight connections, and the browser — six
+#     to a host over HTTP/1.1 — held every other request of both tabs, signed,
+#     until a stream ended; the node then refused them as stale. A page opens
+#     no stream of its own for a screen's wake: it rides this one by name.
 #
 # A named event is no wake: a page acts on one only where it subscribed to
 # it by name. Until 2026-11-24 every NOTIFY on sautium_identity and
@@ -125,37 +136,16 @@ def _tell_library_streams(kind: str) -> None:
             # finally block.
             continue
 
-# Mirror channel for the AI > Claude Code screen. Wake events fire
-# from the install worker thread when state transitions (running →
-# done / error) so the Web UI re-fetches /api/settings/ai/claude/state
-# without polling. Same wake-event pattern as the library channel.
-_claude_sse_clients: List[Tuple[asyncio.Event, asyncio.AbstractEventLoop]] = []
-_claude_sse_lock = threading.Lock()
-
-# Same channel for the AI > Codex screen (install/sign-in state).
-_codex_sse_clients: List[Tuple[asyncio.Event, asyncio.AbstractEventLoop]] = []
-_codex_sse_lock = threading.Lock()
-
-# AI-canonization run: a background thread resolves the residue, pushing batch
-# progress + the AI's reasoning to the More→AI screen over the same wake-event
-# SSE pattern. Single-flight (one run at a time); state is read via GET /ai.
-_aicanon_sse_clients: List[Tuple[asyncio.Event, asyncio.AbstractEventLoop]] = []
-_aicanon_sse_lock = threading.Lock()
+# AI-canonization run: a background thread resolves the residue, its batch
+# progress and the AI's reasoning said to the More→AI screen as the Library
+# stream's `canonization`. Single-flight (one run at a time); state is read
+# via GET /ai.
 _aicanon: Dict[str, Any] = {
     "running": False, "total": 0, "processed": 0, "canonized": 0,
     "skipped": 0, "guard_rejected": 0, "errors": 0, "model": None, "items": [],
     "stopped": None,     # why a run ended before its residue did, in words
 }
 _aicanon_lock = threading.Lock()
-
-
-def _notify_aicanon() -> None:
-    with _aicanon_sse_lock:
-        for evt, loop in list(_aicanon_sse_clients):
-            try:
-                loop.call_soon_threadsafe(evt.set)
-            except RuntimeError:
-                continue
 
 
 def _aicanon_should_run() -> bool:
@@ -183,7 +173,7 @@ def start_aicanon_job(since=None, *, force: bool = False) -> bool:
         _aicanon.update(running=True, total=0, processed=0, canonized=0,
                         skipped=0, guard_rejected=0, errors=0, items=[], stopped=None)
     threading.Thread(target=_aicanon_worker, args=(None, since), daemon=True).start()
-    _notify_aicanon()
+    _tell_library_streams("canonization")
     return True
 
 
@@ -203,13 +193,13 @@ def _aicanon_worker(limit: Optional[int], since=None) -> None:
                 elif ev["event"] == "done":
                     _aicanon.update(running=False, skipped_reason=ev.get("skipped"),
                                     stopped=ev.get("stopped"))
-            _notify_aicanon()
+            _tell_library_streams("canonization")
     except Exception:
         logging.getLogger(__name__).exception("ai_canon worker crashed")
     finally:
         with _aicanon_lock:
             _aicanon["running"] = False
-        _notify_aicanon()
+        _tell_library_streams("canonization")
 
 
 # /api/events subscribers waiting for a fresh notices snapshot. Registered
@@ -376,38 +366,17 @@ class _GuidanceTrail:
 _guidance = _GuidanceTrail()
 
 
-def notify_claude_subscribers() -> None:
-    """Thread-safe wake of every AI > Claude Code SSE client. Called
-    from the install worker thread on state transitions."""
-    with _claude_sse_lock:
-        for evt, loop in list(_claude_sse_clients):
-            try:
-                loop.call_soon_threadsafe(evt.set)
-            except RuntimeError:
-                continue
-
-
-def notify_codex_subscribers() -> None:
-    """Thread-safe wake of every AI > Codex SSE client."""
-    with _codex_sse_lock:
-        for evt, loop in list(_codex_sse_clients):
-            try:
-                loop.call_soon_threadsafe(evt.set)
-            except RuntimeError:
-                continue
-
-
 def _claude_signin_changed(signed_in: bool) -> None:
     """The Claude Code verdict flipped — a refused call, a completed
     sign-in, a look: the AI screen, the notices set and the guidance
     trail (woken with the notices) all read it."""
-    notify_claude_subscribers()
+    _tell_library_streams("claude")
     db_execute("NOTIFY sautium_notices")
 
 
 def _codex_signin_changed(signed_in: bool) -> None:
     """The Codex verdict flipped — same readers as Claude Code's."""
-    notify_codex_subscribers()
+    _tell_library_streams("codex")
     db_execute("NOTIFY sautium_notices")
 
 
@@ -609,11 +578,19 @@ _DEFAULTS: Dict[str, Any] = {
     # canonicalization. version/last-update written by the loader.
     "musicbrainz.auto_update":   False,
     "musicbrainz.last_update_at": None,
+    "musicbrainz.last_check":    None,   # {at, outcome} of the last nightly check
     # ListenBrainz statistics dump — the listening-statistics layer (CC0),
     # same opt-in shape. version written by the loader
     # (listenbrainz.db_version), status by the slice cycle (lb_slice.status).
     "listenbrainz.auto_update":   False,
     "listenbrainz.last_update_at": None,
+    "listenbrainz.last_check":    None,
+    # The night's window both dumps update in (dump_job.NightlyCheck): the
+    # start hour, the length in hours, and the IANA zone the person's browser
+    # named when they set it — none: the machine's own local time
+    "dumps.window_start":        3,
+    "dumps.window_hours":        4,
+    "dumps.window_zone":         None,
     # AI canonicalization (the judgment tier). null = use the computed default
     # (On when the AI provider is free/subscription, Off when it's a paid API key).
     "ai.canonization_enabled":   None,
@@ -693,14 +670,14 @@ def _write(key: str, value: Any) -> None:
 # One background job per dump family (backend/dump_job.py): in-memory
 # progress surfaced in the Library payload, woken over the shared library
 # SSE channel; jobs of both families run one at a time on one worker.
-from dump_job import DumpBusy, DumpJob, InsufficientDisk
+from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
-    """The freshly-loaded dump makes every owned artist canon-pending
-    (last_mb_sync IS NULL) — canonicalize now so the EXISTING library gets
-    MBIDs + RG titles without waiting for a re-scan. Incremental on later
-    dump refreshes (only artists with new content since their last canon)."""
+    """The loaded dump made every owned artist canon-pending (the marker's
+    transaction clears their watermark — mb_dump_load._full_load; a refresh
+    to a newer dump too) — canonicalize now so the EXISTING library gets
+    MBIDs + RG titles without waiting for a re-scan."""
     job.set_phase("canonicalizing", "Canonicalizing library (MusicBrainz)…")
     # The dump tables exist only now — re-evaluate the data source so this
     # process (which may have started dump-less, LOCAL_DUMP=False) actually
@@ -710,6 +687,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
     from canon.content import canonicalize_pending
     from canon import algo_canon
     canon = {}
+    job.music()   # before the canon's lock, never under it (LISTEN-YIELD-1)
     with algo_canon() as _ok:   # priority over AI; dump lock already released here
         if _ok:
             canon = canonicalize_pending()
@@ -743,11 +721,9 @@ lb_job = DumpJob("listenbrainz", "lb_dump_load", "listenbrainz",
 mb_load_active = mb_job.load_active
 
 
-def maybe_auto_update() -> None:
-    """Backend startup: each family with auto-update on checks its mirror in
-    the background and queues a newer dump (or the first one)."""
-    for job in (mb_job, lb_job):
-        job.maybe_auto_update()
+# The automatic update of both families, at night in the person's window
+# (main.py starts it; a change of the window or a switch wakes it)
+nightly = NightlyCheck((mb_job, lb_job), read=_read)
 
 
 # ============================================================
@@ -1141,7 +1117,11 @@ def _ai_state() -> Dict[str, Any]:
 
     Usage (balance, monthly spent, limit, days_left) is null when the
     provider doesn't expose a billing API for the current credential
-    type — UI hides the row in that case."""
+    type — UI hides the row in that case.
+
+    `providers` is what this install carries (providers.carried): the
+    picker offers those alone, and a pick outside them — one restored from
+    another node's settings — is shown with why it is not there."""
     provider = _read("ai.provider")
     model    = _read("ai.model")
     api_key  = _read("ai.api_key")
@@ -1214,8 +1194,10 @@ def _ai_state() -> Dict[str, Any]:
     with _aicanon_lock:
         canon_job = dict(_aicanon)
 
+    from providers import carried
     return {
         "provider":       provider,
+        "providers":      carried(),
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
@@ -1386,18 +1368,17 @@ def _diag_signin_opened(agent: str, state: str, flow: str) -> None:
 
 def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
     """The sign-in driver's on_change, on its reader thread: every parsed
-    change wakes the screen's SSE clients; the exit also observes the new
-    auth state right here — the tab that started the sign-in may be gone,
+    change is said to the AI screen (the Library stream's `claude` or
+    `codex`); the exit also observes the new auth state right here — the
+    tab that started the sign-in may be gone,
     so the state read that used to notice cannot be relied on — and keeps
     a failure for support."""
     if agent == "claude":
         import claude_code as cli
-        notify = notify_claude_subscribers
     else:
         import codex_cli as cli
-        notify = notify_codex_subscribers
     if snap["running"]:
-        notify()
+        _tell_library_streams(agent)
         return
     state = cli.get_state()
     if state == "ready":
@@ -1412,7 +1393,7 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
                 "agent": agent, "flow": snap.get("flow"),
                 "error": (snap.get("error") or "")[:300], "source": "settings",
             })
-    notify()
+    _tell_library_streams(agent)
 
 
 def _gate_snapshot() -> Optional[Dict[str, Any]]:
@@ -2142,6 +2123,9 @@ async def library_stream() -> EventStream:
                     yield named("load", _load_said)
                 if "models" in owed and stream.models_hold is not None:
                     yield named("models", model_cache.state())
+                for screen in ("claude", "codex", "canonization"):
+                    if screen in owed:
+                        yield named(screen, {})
         except asyncio.CancelledError:
             pass
         finally:
@@ -2318,7 +2302,10 @@ def _select_provider(new_provider: str) -> None:
 
 @router.put("/ai/provider")
 def put_ai_provider(req: AiProviderUpdate) -> Dict[str, Any]:
+    from providers import carried
     new_provider = _canon_provider(req.provider)
+    if new_provider not in carried():
+        raise HTTPException(status_code=409, detail="This install does not carry that assistant.")
     _select_provider(new_provider)
     return {"provider": new_provider}
 
@@ -2402,41 +2389,10 @@ def put_ai_canonization(req: AiCanonUpdate) -> Dict[str, Any]:
 @router.post("/ai/canonization/run")
 def run_ai_canonization() -> Dict[str, Any]:
     """Manual single-flight AI canonization run over the full residue. Returns
-    immediately; progress streams over /ai/canonization/stream + GET /ai. force=
+    immediately; progress is the Library stream's `canonization` + GET /ai. force=
     True so the manual button works even if the auto-trigger gate is off."""
     started = start_aicanon_job(force=True)
     return {"started": started, "running": not started}
-
-
-@router.get("/ai/canonization/stream")
-async def ai_canonization_stream() -> EventStream:
-    """SSE wake channel for the AI canonization run — client re-pulls GET /ai on
-    each event. Same wake-event pattern as the library/claude channels."""
-    loop = asyncio.get_event_loop()
-    evt = asyncio.Event()
-
-    async def event_generator():
-        try:
-            with _aicanon_sse_lock:
-                _aicanon_sse_clients.append((evt, loop))
-            yield "data: {}\n\n"
-            while True:
-                try:
-                    await asyncio.wait_for(evt.wait(), timeout=20.0)
-                    evt.clear()
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                yield "data: {}\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            with _aicanon_sse_lock:
-                _aicanon_sse_clients[:] = [
-                    (e, l) for e, l in _aicanon_sse_clients if e is not evt
-                ]
-
-    return EventStream(event_generator())
 
 
 # The registry's pick ids (providers/__init__.py). DEFAULT_PROVIDER may
@@ -2499,42 +2455,6 @@ _claude_install_state: Dict[str, Any] = {
     "progress": "",
     "error": None,
 }
-
-
-@router.get("/ai/claude/stream")
-async def claude_stream() -> EventStream:
-    """SSE channel for the AI > Claude Code screen. Wakes whenever the
-    install worker mutates `_claude_install_state` or the signin
-    endpoint is invoked, so the client re-fetches /api/settings/ai/claude/state
-    in response to a real event instead of polling on a 2s timer.
-
-    Same wake-event pattern as /api/settings/library/stream — server
-    emits "data: {}" and the client re-pulls state."""
-    loop = asyncio.get_event_loop()
-    evt = asyncio.Event()
-
-    async def event_generator():
-        try:
-            with _claude_sse_lock:
-                _claude_sse_clients.append((evt, loop))
-            yield "data: {}\n\n"
-            while True:
-                try:
-                    await asyncio.wait_for(evt.wait(), timeout=20.0)
-                    evt.clear()
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                yield "data: {}\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            with _claude_sse_lock:
-                _claude_sse_clients[:] = [
-                    (e, l) for e, l in _claude_sse_clients if e is not evt
-                ]
-
-    return EventStream(event_generator())
 
 
 @router.get("/ai/claude/state")
@@ -2606,7 +2526,7 @@ def post_claude_install() -> Dict[str, Any]:
         "progress": "Running npm install…",
         "error":   None,
     })
-    notify_claude_subscribers()
+    _tell_library_streams("claude")
 
     def _worker():
         try:
@@ -2617,7 +2537,7 @@ def post_claude_install() -> Dict[str, Any]:
             _claude_install_state["error"] = str(e)
         finally:
             _claude_install_state["running"] = False
-            notify_claude_subscribers()
+            _tell_library_streams("claude")
 
     threading.Thread(target=_worker, daemon=True, name="claude-install").start()
     return dict(_claude_install_state)
@@ -2668,8 +2588,8 @@ async def post_claude_signin(opened=boxed(StepUp)) -> Dict[str, Any]:
     """Start the headless `claude auth login` (desktop/agent_login.py), on
     the account's password. Returns, sealed, the sign-in snapshot and the
     grant its pasted code is quoted with; every later change — the link and
-    the paste prompt, the exit — wakes /ai/claude/stream. Idempotent while a
-    sign-in runs (a new grant replaces the one before)."""
+    the paste prompt, the exit — is said as the Library stream's `claude`.
+    Idempotent while a sign-in runs (a new grant replaces the one before)."""
     req, reply = opened
     await step_up(req)
     snap = await asyncio.to_thread(_start_claude_signin)
@@ -2707,37 +2627,6 @@ _codex_install_state: Dict[str, Any] = {
     "progress": "",
     "error": None,
 }
-
-
-@router.get("/ai/codex/stream")
-async def codex_stream() -> EventStream:
-    """SSE wake channel for the AI > Codex screen — same pattern as
-    /ai/claude/stream."""
-    loop = asyncio.get_event_loop()
-    evt = asyncio.Event()
-
-    async def event_generator():
-        try:
-            with _codex_sse_lock:
-                _codex_sse_clients.append((evt, loop))
-            yield "data: {}\n\n"
-            while True:
-                try:
-                    await asyncio.wait_for(evt.wait(), timeout=20.0)
-                    evt.clear()
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                yield "data: {}\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            with _codex_sse_lock:
-                _codex_sse_clients[:] = [
-                    (e, l) for e, l in _codex_sse_clients if e is not evt
-                ]
-
-    return EventStream(event_generator())
 
 
 @router.get("/ai/codex/state")
@@ -2794,7 +2683,7 @@ def post_codex_install() -> Dict[str, Any]:
         "progress": "Running npm install…",
         "error":   None,
     })
-    notify_codex_subscribers()
+    _tell_library_streams("codex")
 
     def _worker():
         try:
@@ -2805,7 +2694,7 @@ def post_codex_install() -> Dict[str, Any]:
             _codex_install_state["error"] = str(e)
         finally:
             _codex_install_state["running"] = False
-            notify_codex_subscribers()
+            _tell_library_streams("codex")
 
     threading.Thread(target=_worker, daemon=True, name="codex-install").start()
     return dict(_codex_install_state)
@@ -3446,14 +3335,54 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
     return _sync_state()
 
 
+# An IANA name as a browser's Intl API gives it (`Europe/Kyiv`, `UTC`,
+# `America/Argentina/Buenos_Aires`, `Etc/GMT+3`)
+_ZONE_PATTERN = r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$"
+
+
 class DumpPrefs(BaseModel):
     auto_update: Optional[bool] = None
+    # The browser's zone, sent with the switch: the night's window is read in
+    # it from the first switch on, not only once the person moves the window
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
 
 
 def _dump_prefs(job: DumpJob, req: DumpPrefs) -> Dict[str, Any]:
     if req.auto_update is not None:
         _write(f"{job.prefix}.auto_update", bool(req.auto_update))
+        if req.auto_update and req.zone and not _read("dumps.window_zone"):
+            _write("dumps.window_zone", req.zone)
+        nightly.changed()
     return job.section()
+
+
+class DumpWindow(BaseModel):
+    start: int = Field(..., ge=0, le=23)
+    hours: int = Field(..., ge=1, le=12)
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
+
+
+def _window_state() -> Dict[str, Any]:
+    """The window as the Offline databases screen shows it: the hours, the
+    zone they are read in (None: the machine's own) and the next check."""
+    w = nightly.window()
+    at = nightly.next_at
+    return {"start": w.start, "hours": w.hours, "zone": w.zone,
+            "machine_zone": time.strftime("%Z"),
+            "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None}
+
+
+@router.put("/databases/window")
+def put_dump_window(req: DumpWindow) -> Dict[str, Any]:
+    """The night's window, set by the person: its hours in the zone their
+    browser names (DUMP-NIGHT-1)."""
+    _write("dumps.window_start", req.start)
+    _write("dumps.window_hours", req.hours)
+    _write("dumps.window_zone", req.zone)
+    # The next check is the thread's to compute: the screen hears it on the
+    # library wake that follows
+    nightly.changed()
+    return {"success": True}
 
 
 def _dump_delete(job: DumpJob) -> Dict[str, Any]:
@@ -3537,7 +3466,8 @@ def get_databases() -> Dict[str, Any]:
     here and an entry in the UI's DUMP_FAMILIES."""
     # `nano`: the screen says why the dumps are not offered there
     mb, lb = mb_job.section(), lb_job.section()
-    return {"musicbrainz": mb, "listenbrainz": lb, "nano": _nano(), "dumps_held": _dumps_held(mb, lb)}
+    return {"musicbrainz": mb, "listenbrainz": lb, "window": _window_state(),
+            "nano": _nano(), "dumps_held": _dumps_held(mb, lb)}
 
 
 def _dumps_held(*sections: Dict[str, Any]) -> bool:

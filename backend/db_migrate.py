@@ -141,7 +141,13 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      come. The composer step (`composer_commas_v2`, the same day) derives
      once the comma tracks whose last `&` / `and` is now the list's
      (credits._parts, B-136); the composers left holding nothing go by the
-     derive's own sweep.
+     derive's own sweep. The MB facts step (`mb_facts_wake_v1`, 2026-12-01,
+     NODE-FIXES-2 B-215) wakes once the owned artists a pass stamped before
+     their MB facts were here: every one on a node holding the dump (a load
+     woke none until then), those whose name no slice has answered on a node
+     fed by slices; from then on a dump's arrival wakes every owned artist
+     (mb_dump_load) and a pass stamps no artist its rows name no candidate
+     for while its slice is unanswered (canon.content.canonicalize_pending).
 
 Right after the schema deltas, once per database, the birth preset
 (`birth_preset_v1`, _apply_birth_preset): the switches a node's setup chose
@@ -301,11 +307,31 @@ def _rederive_play_stats(conn) -> int:
 
 
 def _wake_owned_canon(conn) -> int:
+    from canon.content import WAKE_OWNED_SQL
     with conn.cursor() as cur:
-        cur.execute("""UPDATE artists ar SET last_mb_sync = NULL
-                        WHERE ar.last_mb_sync IS NOT NULL AND EXISTS (
-                              SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
-                               WHERE ta.artist_id = ar.id AND ta.role = 'primary')""")
+        cur.execute(WAKE_OWNED_SQL)
+        woken = cur.rowcount
+    conn.commit()
+    return woken
+
+
+def _wake_stamped_without_facts(conn) -> int:
+    """mb_facts_wake_v1: the owned artists a canon pass stamped before their
+    MB facts were here. On a node holding the dump, every owned artist — its
+    load woke none until 2026-12-01, and the passes of its slice-fed days had
+    stamped them on a minute's slices (MASTER-PI F26); on a node fed by
+    slices, those whose name no slice has answered — they had left the slice
+    pool for good."""
+    from canon.content import WAKE_OWNED_SQL
+    from desktop.p2p import mb_slice_queries
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM user_settings WHERE key = 'musicbrainz.db_version'")
+        if cur.fetchone() is not None:
+            cur.execute(WAKE_OWNED_SQL)
+        else:
+            cur.execute("SELECT id::text FROM artists WHERE last_mb_sync IS NOT NULL")
+            unanswered = mb_slice_queries.unanswered_artists(conn, [r[0] for r in cur.fetchall()])
+            cur.execute(WAKE_OWNED_SQL + " AND ar.id::text = ANY(%s)", (sorted(unanswered),))
         woken = cur.rowcount
     conn.commit()
     return woken
@@ -1023,6 +1049,10 @@ def apply_pending() -> dict:
         if not _marked(conn, "canon_classical_v1"):
             out["canon_woken"] = _wake_owned_canon(conn)
             _mark(conn, "canon_classical_v1")
+
+        if not _marked(conn, "mb_facts_wake_v1"):
+            out["mb_facts_woken"] = _wake_stamped_without_facts(conn)
+            _mark(conn, "mb_facts_wake_v1")
 
         if not _marked(conn, "composer_commas_v1"):
             from credits import rederive_commas

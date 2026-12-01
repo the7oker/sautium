@@ -1471,23 +1471,31 @@ def test_the_album_payload_says_what_is_here_and_whether_this_node_streams_it(no
 def test_the_album_payloads_variants_say_which_copy_is_away_and_which_is_not_connected(node):
     """PI-NODE-2E H2: each variant the picker offers carries `away` (its
     copy set aside by a Rescan) and `here` (a file of it opens now — the
-    album's own rule, sql_queries.album_away, over that copy alone)."""
+    album's own rule, sql_queries.album_away, over that copy alone).
+    B-213 (WEB-FIXES-1, the owner's 2026-11-30): a copy that does not open
+    now is no choice beside one that does — the picker offers it only where
+    no copy opens (each then streams), or where the page pinned it."""
     from routers import albums
     cur = node["cur"]
     cur.execute("SELECT album_variant_id FROM media_files WHERE id = %s",
                 (node["copy"](0, "Elsewhere/01.flac"),))
     other = cur.fetchone()[0]
 
-    def variants() -> dict:
+    def variants(pinned=None) -> dict:
         return {v["variant_id"]: (v["away"], v["here"])
-                for v in albums.get_album(node["owned"], variant_id=None)["variants"]}
+                for v in albums.get_album(node["owned"], variant_id=pinned)["variants"]}
 
     assert variants() == {node["variant"]: (False, True), other: (False, True)}
     node["gone"](True)                                 # the music folder's disk is out
-    assert variants() == {node["variant"]: (False, False), other: (False, True)}
+    assert variants() == {other: (False, True)}
+    # the page pinned the copy on that disk: it stays, so the pill takes the page back
+    assert variants(node["variant"]) == {node["variant"]: (False, False), other: (False, True)}
     node["gone"](False)
     cur.execute("UPDATE album_variants SET absent_since = now() WHERE id = %s", (node["variant"],))
-    assert variants() == {node["variant"]: (True, False), other: (False, True)}
+    assert variants() == {other: (False, True)}
+    # no copy opens: every copy stays, each streaming as before
+    cur.execute("UPDATE album_variants SET absent_since = now() WHERE id = %s", (other,))
+    assert variants() == {node["variant"]: (True, False), other: (True, False)}
 
 
 def test_a_sessions_tracks_say_what_is_here_by_the_album_pages_rule(node):

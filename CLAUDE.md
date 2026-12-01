@@ -43,7 +43,10 @@ See:
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
-- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`)
+- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
+  (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
+  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed; its compose line `CODEX_CLI_ENABLED` is off unless
+  `.env` says so, the image's CLI found by itself)
 - **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
 - **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
 
@@ -174,10 +177,12 @@ See:
   failed connection or an answer that is not MusicBrainz's arms the persistent
   cooldown, and an error tied to one entity backs that item off alone
   (`mbws_queue.attempts`/`not_before`). The one other request is the genre vocabulary
-  (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`
-  at the same pace, which the dump archives do not carry): once per dump load,
-  and on a slice-fed node while it has none. Query translation: ASCII queries
-  bypass MT entirely.
+  (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`,
+  which the dump archives do not carry), an item of the same queue
+  (`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a
+  failure, and the one item a node with the dump asks): queued at every dump
+  load, and on a slice-fed node while it has none. Query translation: ASCII
+  queries bypass MT entirely.
 
 ---
 
@@ -558,11 +563,26 @@ See:
   (`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
   self-initiated pass waits on it at an item boundary — `hold()` /
   `hold_async()`, no timer, never inside a transaction or under a lock another
-  party needs (the canon before `algo_canon`, a dump job before it begins) —
-  and goes on at the stop; a new background loop does the same. What never
+  party needs (the canon before `algo_canon`) — and goes on at the stop; a new
+  background loop does the same. A dump job holds before it begins and, since
+  2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
+  connection closed and resumed by Range —, a checksum's block, a table, an
+  index build, a staging batch; `dump_common.Hold`): those past the first
+  COPY under its own load lock — its try-lock readers back off as for the
+  whole load, its blocking takers (a slice import, a slice rebuild) wait the
+  listen too — and the downloads before it is taken. What never
   waits: playback, the queue, the tracker and scrobbles, the Web UI and the
   assistant, a person's Scan, an artist page's LB request, serving peers (a
   carry push included), chat and Support, the DHT's key re-announce.
+- **A dump's automatic update runs at night** (since 2026-11-30,
+  DUMP-NIGHT-1; before it, once at the backend's start): one window for both
+  families (`dumps.window_start`/`_hours`/`_zone`, 03:00 for four hours in
+  the IANA zone the person's browser named when they set it — none yet: the
+  machine's own time), one thread (`dump_job.NightlyCheck`) that sleeps to
+  its start — the time the person chose is the event — asks each family's
+  mirror once and queues what is newer to begin only inside the window; a
+  load running at its end goes on. A backend started inside the window
+  checks at once, one started outside it waits for the night.
 - **Streaming follows the streaming library's switch** (since 2026-11-19):
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start
@@ -648,8 +668,9 @@ See:
   `0.0.0.0`) and its firewall, and a publish on `0.0.0.0` takes the
   forward's address and the backend does not start.
 - **The node's agent sign-ins are its own** (since 2026-11-16, B-94): every
-  compose file mounts `./data/claude` → `/home/agent/.claude`, and those
-  whose image has Codex `./data/codex` → `/home/agent/.codex` (the bridge files keep
+  compose file mounts `./data/claude` → `/home/agent/.claude` and
+  `./data/codex` → `/home/agent/.codex` (the CPU image's files since
+  2026-12-01, CODEX-PI-1; the bridge files keep
   `./data/claude_sessions` over `projects/`, the chat history's old place),
   never a host user's `~/.claude`/`~/.codex`: a node that could write those
   could leave a hook or an MCP command that runs on the host at the

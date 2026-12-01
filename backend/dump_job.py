@@ -11,6 +11,14 @@ downloads, and two bulk loads on one volume (7 GB + 21 GB archives, index
 builds fighting for maintenance memory) is the failure mode, not a feature.
 The second job waits in the queue and the Library block says "Queued…".
 
+The automatic update runs at night (DUMP-NIGHT-1, B-205): one window for
+both families, a start hour and a length in the person's time zone
+(``Window``), and one thread (``NightlyCheck``) that sleeps to the window's
+start — the time the person chose is the event — asks each family's mirror
+once, and queues what is newer. A queued job begins only inside its window;
+one running at the window's end goes on. Every job gives way to the music at
+its item boundaries (``Music``, LISTEN-YIELD-1's switch).
+
 Settings access and the wake are injected (``read``/``write``/``notify``)
 because this module is imported by routers/settings, which owns them.
 """
@@ -19,10 +27,20 @@ import importlib
 import logging
 import queue
 import threading
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, Optional
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
+
+import dump_common
 
 logger = logging.getLogger("dump_job")
+
+# The window's settings, one for both families (routers/settings._DEFAULTS:
+# 03:00 for four hours, the zone the person's browser named when they last
+# set it — none yet: the machine's own)
+WINDOW_START = "dumps.window_start"
+WINDOW_HOURS = "dumps.window_hours"
+WINDOW_ZONE = "dumps.window_zone"
 
 
 class DumpBusy(RuntimeError):
@@ -40,9 +58,9 @@ _worker: Optional[threading.Thread] = None
 
 def _drain() -> None:
     while True:
-        job, force = _queue.get()
+        job, force, until = _queue.get()
         try:
-            job.run(force)
+            job.run(force, until)
         finally:
             _queue.task_done()
 
@@ -55,8 +73,24 @@ def _ensure_worker() -> None:
             _worker.start()
 
 
+class Music(dump_common.Hold):
+    """A job's hold on the music: HQPlayer playing here (load_meter.listening)
+    holds the load at its next item boundary, and the job's row says so."""
+
+    def __init__(self, job: "DumpJob"):
+        self._job = job
+
+    def due(self) -> bool:
+        from desktop.p2p import load_meter
+        return load_meter.listening.active and not load_meter.listening.closed
+
+    def __call__(self) -> bool:
+        from desktop.p2p import load_meter
+        return load_meter.listening.hold(on_wait=self._job._paused)
+
+
 class DumpJob:
-    """The loader module must expose ``download_and_load(progress_cb, force)``,
+    """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
     ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``
     and ``delete_dump()`` — the contract both loaders implement."""
 
@@ -74,8 +108,10 @@ class DumpJob:
         self._post_load = post_load
         self._passive = frozenset(passive_phases)
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
-                                      "pct": None, "error": None}
+                                      "pct": None, "error": None, "waiting": False}
         self.lock = threading.Lock()
+        self.music = Music(self)
+        self._resume_text = ""
 
     @property
     def loader(self):
@@ -139,11 +175,16 @@ class DumpJob:
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
-    def start(self, force: bool = False) -> None:
+    def auto_update(self) -> bool:
+        return bool(self._read(f"{self.prefix}.auto_update"))
+
+    def start(self, force: bool = False, until: Optional[float] = None) -> None:
         """Queue the job. Refuses synchronously — the assistant must not report
         "started" — when the disk budget says no (surfaced in the state so
         the Settings screen's fire-and-forget POST shows the reason) or when
-        a job of this family is already queued/running."""
+        a job of this family is already queued/running. ``until``: the end
+        of the night's window a nightly check queued it in — it begins only
+        before then (a person's Update has none)."""
         budget = self.loader.disk_budget()
         if not budget["can_fit"]:
             msg = (f"insufficient disk: needs ~{budget['required_gb']} GB, "
@@ -157,31 +198,39 @@ class DumpJob:
             if self.state["running"]:
                 raise DumpBusy(f"{self.family} update already running")
             self.state.update(running=True, phase="queued", progress="Queued…",
-                              pct=None, error=None)
-        _queue.put((self, bool(force)))
+                              pct=None, error=None, waiting=False)
+        _queue.put((self, bool(force), until))
         _ensure_worker()
         self._notify()
 
-    def run(self, force: bool) -> None:
-        """The worker's body. Re-checks the budget (maybe_auto_update queues
+    def run(self, force: bool, until: Optional[float] = None) -> None:
+        """The worker's body. Re-checks the budget (a nightly check queues
         without the endpoint's check — a full disk must fail before the
         download, not 6 GB into it)."""
         try:
             with self.lock:
                 self.state.update(running=True, phase="checking", progress="Starting…",
-                                  pct=None, error=None)
+                                  pct=None, error=None, waiting=False)
             self._notify()
             loader = self.loader
             budget = loader.disk_budget()
             if not budget["can_fit"]:
                 raise RuntimeError(f"insufficient disk: needs ~{budget['required_gb']} GB, "
                                    f"{budget['free_gb']} GB free")
-            # Held before the job while HQPlayer plays here: never inside it,
-            # where the wait would keep the load's lock — the one the slice
-            # server reads — for the whole listen (LISTEN-YIELD-1)
+            # Held before the job while HQPlayer plays here, as "queued": the
+            # scan and the canon go on meanwhile. The window's end ends the
+            # wait of a job a nightly check queued (NightlyCheck interrupts
+            # the switch there), and such a job begins only inside it
             from desktop.p2p import load_meter
-            load_meter.listening.hold(on_wait=self._waiting)
-            result = loader.download_and_load(self.progress, force=force)
+            load_meter.listening.hold(stop=lambda: _past(until), on_wait=self._waiting)
+            if _past(until):
+                logger.info("%s update not begun: the night's window ended first — "
+                            "the next window's check queues it again", self.family)
+                self._note_check("deferred")
+                with self.lock:
+                    self.state.update(phase="", progress="", pct=None)
+                return
+            result = loader.download_and_load(self.progress, force=force, hold=self.music)
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())
             logger.info("%s dump loaded: %s", self.family, result)
             if self._post_load:
@@ -202,8 +251,23 @@ class DumpJob:
         has not begun."""
         from desktop.p2p import load_meter
         with self.lock:
-            self.state.update(phase="queued" if held else "checking",
+            self.state.update(phase="queued" if held else "checking", waiting=held,
                               progress=load_meter.LISTENING_WAIT if held else "Starting…")
+        self._notify()
+
+    def _paused(self, held: bool) -> None:
+        """The job waits for the music at an item boundary: its phase stays —
+        load_active() is still True, as for the whole job once it began (in
+        the load the tables may be half one version; before it, the readers'
+        deferral is the job's as it always was) —, the row says why it does
+        not move, and says what it did at the stop."""
+        from desktop.p2p import load_meter
+        with self.lock:
+            if held:
+                self._resume_text = self.state["progress"]
+                self.state.update(progress=load_meter.LISTENING_WAIT, waiting=True)
+            else:
+                self.state.update(progress=self._resume_text, waiting=False)
         self._notify()
 
     def delete(self) -> Dict:
@@ -237,28 +301,192 @@ class DumpJob:
             "update":          update,
         }
 
-    def maybe_auto_update(self) -> None:
-        """Called at backend startup. If the user enabled auto-update, check
-        the mirror in a background thread and queue a newer dump (or the
-        first one). Non-blocking: the network check never gates startup."""
-        if not bool(self._read(f"{self.prefix}.auto_update")):
-            return
+    def nightly_check(self, until: float) -> bool:
+        """Ask the mirror once and queue a newer dump (or the first one) to
+        begin before ``until``, the window's end; the answer is the row's
+        "last checked". True when it queued one. Called on the nightly
+        check's thread."""
+        try:
+            loader = self.loader
+            latest = loader.latest_version()
+            if not latest:
+                self._record_check("unreachable")
+                return False
+            version = latest[0] if isinstance(latest, tuple) else latest
+            st = loader.stats()
+            if (loader.loaded_version() == version and st.get("loaded")
+                    and not st.get("missing_tables")):
+                self._record_check("current")
+                return False
+            # Said before the job is queued: what becomes of it (a window
+            # that ends before it begins) is the job's to write after
+            self._record_check("newer")
+            self.start(False, until=until)
+            return True
+        except DumpBusy:
+            self._record_check("busy")
+        except InsufficientDisk as e:
+            logger.warning("%s nightly update not started: %s", self.family, e)
+            self._record_check("no_room")
+        except Exception as e:
+            logger.warning("%s nightly check failed: %s", self.family, e)
+            self._record_check("failed")
+        return False
 
-        def _check() -> None:
+    def _record_check(self, outcome: str) -> None:
+        logger.info("%s nightly check: %s", self.family, outcome)
+        self._write(f"{self.prefix}.last_check",
+                    {"at": datetime.now(timezone.utc).isoformat(), "outcome": outcome})
+        self._notify()
+
+    def _note_check(self, outcome: str) -> None:
+        """What became of the last check's newer dump (a job it queued that
+        the window's end left unbegun)."""
+        last = self._read(f"{self.prefix}.last_check") or {}
+        self._write(f"{self.prefix}.last_check", {**last, "outcome": outcome})
+
+
+def _past(until: Optional[float]) -> bool:
+    return until is not None and time.time() >= until
+
+
+# ── the night's window ───────────────────────────────────────────────────────
+
+def _zone(name: Optional[str]):
+    """The window's time zone, or None for the machine's own local time —
+    no zone set yet, or one this machine has no database for (a launcher on
+    Windows without tzdata: there the machine's time is the person's)."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.info("time zone %r unknown on this machine: the window keeps its local time", name)
+        return None
+
+
+class Window:
+    """The hours of the night the dumps update in: ``start`` o'clock for
+    ``hours`` hours, in the zone ``zone`` (None: the machine's local time).
+    A start the clocks skip (spring forward) is the moment they skip to; one
+    they repeat (fall back) is its first occurrence; the length is elapsed
+    time, whatever the clocks do inside it."""
+
+    def __init__(self, start: int, hours: int, zone: Optional[str] = None):
+        self.start, self.hours, self.zone = start, hours, zone
+        self._tz = _zone(zone)
+
+    def _local_date(self, at: float) -> date:
+        return (datetime.fromtimestamp(at, self._tz) if self._tz is not None
+                else datetime.fromtimestamp(at)).date()
+
+    def _start_on(self, day: date) -> float:
+        if self._tz is not None:
+            return datetime(day.year, day.month, day.day, self.start, tzinfo=self._tz).timestamp()
+        return time.mktime((day.year, day.month, day.day, self.start, 0, 0, 0, 0, -1))
+
+    def around(self, now: float) -> Tuple[float, float]:
+        """(start, end), as epoch seconds, of the window ``now`` is inside,
+        else of the next one."""
+        today = self._local_date(now)
+        spans = [(s, s + self.hours * 3600)
+                 for s in (self._start_on(today + timedelta(days=d)) for d in (-1, 0, 1, 2))]
+        for s, e in spans:
+            if s <= now < e:
+                return s, e
+        return min((s, e) for s, e in spans if s > now)
+
+
+class NightlyCheck:
+    """The dumps' automatic update, once a night: the thread sleeps to the
+    window's start, asks the mirror of each family whose automatic update is
+    on, queues what is newer to begin before the window's end, and sleeps to
+    that end — where it lets go of a job still waiting to begin (the music, or
+    the other family's load: jobs run one at a time) — then to the next
+    start. A backend started inside the window checks at once, one started
+    outside it waits for the night. A change of the window or of a family's
+    switch wakes it (``changed``); nothing else does but the deadline it
+    handed a job, which it wakes at whatever the window became since."""
+
+    # A pass that failed (the database restarting at 03:00) is tried again
+    # after this, or at the next change — never left for the next restart
+    RETRY_S = 600.0
+
+    def __init__(self, jobs: Iterable[DumpJob], read: Callable[[str], Any]):
+        self._jobs = tuple(jobs)
+        self._read = read
+        self._changed = threading.Event()
+        self._stopped = False
+        self._thread: Optional[threading.Thread] = None
+        # The window a check last ran in, and the families it asked
+        self._checked: Tuple[Optional[float], FrozenSet[str]] = (None, frozenset())
+        # The ends of the windows jobs were queued to begin before, until each
+        # passes: a window moved meanwhile changes none of them
+        self._deadlines: set = set()
+        self.next_at: Optional[float] = None
+
+    def window(self) -> Window:
+        return Window(int(self._read(WINDOW_START)), int(self._read(WINDOW_HOURS)),
+                      self._read(WINDOW_ZONE))
+
+    def start(self) -> None:
+        self._stopped = False
+        self._thread = threading.Thread(target=self._run, name="dump-nightly", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._changed.set()
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+
+    def changed(self) -> None:
+        """The window or a family's switch moved: the thread reads them again."""
+        self._changed.set()
+
+    def _run(self) -> None:
+        while not self._stopped:
+            self._changed.clear()
             try:
-                loader = self.loader
-                latest = loader.latest_version()
-                if not latest:
-                    return
-                version = latest[0] if isinstance(latest, tuple) else latest
-                st = loader.stats()
-                if (loader.loaded_version() == version and st.get("loaded")
-                        and not st.get("missing_tables")):
-                    return
-                self.start(False)
-            except (DumpBusy, InsufficientDisk) as e:
-                logger.warning("%s auto-update not started: %s", self.family, e)
-            except Exception as e:
-                logger.warning("%s auto-update check failed: %s", self.family, e)
+                target = self._pass()
+            except Exception:
+                logger.error("the dumps' nightly check failed — tried again in %.0f s "
+                             "or at the next change", self.RETRY_S, exc_info=True)
+                target = time.time() + self.RETRY_S
+            if self._deadlines:
+                first = min(self._deadlines)
+                target = first if target is None else min(target, first)
+            self._changed.wait(timeout=None if target is None else max(0.0, target - time.time()))
+            passed = {d for d in self._deadlines if time.time() >= d}
+            if passed:
+                # A window's end: a job queued in it that has not begun looks
+                # at its deadline (DumpJob.run's hold)
+                self._deadlines -= passed
+                from desktop.p2p import load_meter
+                load_meter.listening.interrupt()
 
-        threading.Thread(target=_check, daemon=True).start()
+    def _pass(self) -> Optional[float]:
+        """One look at the window and the switches: the checks it owes, and
+        the time to wake at (None: nothing on, only a change wakes it)."""
+        now = time.time()
+        window = self.window()
+        start, end = window.around(now)
+        on = [j for j in self._jobs if j.auto_update()]
+        inside = start <= now < end
+        if inside and on:
+            if self._checked[0] != start:
+                self._checked = (start, frozenset())
+            for job in on:
+                if job.family not in self._checked[1]:
+                    if job.nightly_check(until=end):
+                        self._deadlines.add(end)
+                    # Asked: a pass that fails at the next family asks this one no more
+                    self._checked = (start, self._checked[1] | {job.family})
+        self.next_at = (window.around(end)[0] if inside else start) if on else None
+        for job in self._jobs:
+            job._notify()
+        if not on:
+            return None
+        return end if inside else start

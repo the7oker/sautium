@@ -23,7 +23,8 @@ reads the kind; the backend builds one worker where it owns the peer
 surface, none in launcher mode or on the master, and a new one on a rotated
 key, which refuses a warrant to the old; the worker's connection survives a
 PostgreSQL restart; the collectors read the node's API by one list of
-routes, signed with the node's own secret, which its door takes."""
+routes, signed with the node's own secret, which its door takes; the config
+names the agents the node offers, not its .env lines."""
 
 import asyncio
 import importlib.util
@@ -629,6 +630,25 @@ def test_the_loopback_reader_signs_with_the_nodes_own_secret(tmp_path, monkeypat
         server.should_exit = True
         thread.join(5)
 
+
+def test_the_config_says_the_agents_the_node_offers_not_the_env_line(monkeypatch):
+    """An image's CLI registers by itself and an update never rewrites the
+    .env line (CODEX-PI-1): a node whose lines are off and whose image
+    carries Codex alone says Codex is there and Claude Code is not."""
+    import diag_node
+    import providers
+    from config import settings
+
+    monkeypatch.setattr(settings, "claude_code_enabled", False)
+    monkeypatch.setattr(settings, "codex_cli_enabled", False)
+    monkeypatch.setattr(providers, "_claude_code_installed", lambda: False)
+    monkeypatch.setattr(providers, "_codex_installed", lambda: True)
+    providers.reset()
+    try:
+        view = diag_node.config_view()
+    finally:
+        providers.reset()
+    assert (view["claude_code_available"], view["codex_available"]) == (False, True)
 
 # -- the host agent's report ---------------------------------------------------
 

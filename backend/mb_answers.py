@@ -31,7 +31,12 @@ own answers; this module is where those answers come from and live:
   failure resumes it where it stopped.
 
 A node holding the MusicBrainz database never asks (`required()` is false):
-its canon reads MetaBrainz's own data, and it queues nothing.
+its canon reads MetaBrainz's own data, and it queues nothing — but MusicBrainz's
+genre vocabulary (`GENRE_LIST`, `ws/2/genre/all`), which no dump archive
+carries: every node with MusicBrainz rows queues it at a dump load and while
+it holds none, and the consumer asks it at the pace, again after a pause or a
+failure, until it is stored (since 2026-12-01; until then a load asked it once
+and a pause left the node without it until the next load).
 """
 
 import logging
@@ -66,6 +71,9 @@ QUEUE_PAUSE_S = 30.0
 QUEUE_PAUSE_CAP_S = 1800.0
 
 Item = Tuple[str, str]          # (kind, mbid)
+
+# The genre vocabulary has no MBID: one item of its kind, under the nil uuid.
+GENRE_LIST: Item = ("genre_list", "00000000-0000-0000-0000-000000000000")
 
 
 class Answer(NamedTuple):
@@ -252,6 +260,28 @@ def enqueue(items: Iterable[Item], priority: int, subject: Optional[str] = None,
     with transaction() as cur:
         mb_asks.enqueue(cur.connection, items, priority, subject, key, author)
     _worker.wake()
+
+
+def ask_genre_list() -> None:
+    """Queue MusicBrainz's genre vocabulary — on a node with the dump too, for
+    which it is the one item — and wake the consumer: asked at the pace, and
+    again after a pause or a failure, until it is stored."""
+    from desktop.p2p import mb_asks
+    with transaction() as cur:
+        mb_asks.enqueue(cur.connection, [GENRE_LIST], PRIORITY_OWNED)
+    _worker.wake()
+
+
+def _store_genre_list() -> List[Item]:
+    """The vocabulary asked and stored; on a node with the dump, the albums'
+    MusicBrainz genres derived again under it, as a load derives them."""
+    import mb_dump_load
+    from desktop.p2p import mb_asks
+    mb_dump_load.load_genre_list()
+    if db_query_one(mb_asks.DUMP_HELD_SQL) is not None:
+        from canon.genres import refresh_album_mb_genres
+        refresh_album_mb_genres()
+    return [GENRE_LIST]
 
 
 def waiting(subject: str, key: str) -> bool:
@@ -529,6 +559,7 @@ def on_unknown(fn: Callable[[str, str], None]) -> None:
 
 
 _READY = "(q.not_before IS NULL OR q.not_before <= now())"
+_GENRE_LIST_QUEUED_SQL = "SELECT 1 AS x FROM mbws_queue WHERE kind = 'genre_list'"
 _NEXT_SQL = f"""
     SELECT kind::text AS kind, mbid::text AS mbid, author, priority FROM (
         SELECT q.*, row_number() OVER (PARTITION BY coalesce(q.author, '')
@@ -611,6 +642,8 @@ def _ask(kind: str, mbid: str) -> List[Item]:
     it is complete, and the others its answer settled. Raises
     musicbrainz.Unavailable (RateLimited included) or musicbrainz.Failed when
     MusicBrainz did not answer."""
+    if (kind, mbid) == GENRE_LIST:
+        return _store_genre_list()
     a = answer(kind, mbid)
     if a is not None and a.fresh:
         # Settled meanwhile by another item's answer (a release's recordings,
@@ -743,8 +776,9 @@ class _Worker:
             try:
                 if not required():
                     self._drop_all()
-                    self._event.wait()
-                    continue
+                    if db_query_one(_GENRE_LIST_QUEUED_SQL) is None:
+                        self._event.wait()
+                        continue
                 deadline = api_cooldown.cooling_down(musicbrainz.COOLDOWN_SOURCE)
                 if deadline is not None:
                     # With jitter: the nodes one outage stopped do not all ask
@@ -807,9 +841,11 @@ class _Worker:
         what the queue held leaves it, and the subjects that waited are woken
         to decide under the node's own rules — all but the checks of slices
         to pass on, which only a node that asks makes
-        (desktop/p2p/slice_checks.py) and which would only ask again."""
+        (desktop/p2p/slice_checks.py) and which would only ask again. The
+        genre vocabulary stays: every node with MusicBrainz rows asks it."""
         from desktop.p2p import slice_checks
-        for r in db_query("SELECT kind::text AS kind, mbid::text AS mbid FROM mbws_queue"):
+        for r in db_query("SELECT kind::text AS kind, mbid::text AS mbid FROM mbws_queue "
+                          "WHERE kind <> 'genre_list'"):
             _answered_item(r["kind"], r["mbid"], skip=(slice_checks.SUBJECT,))
 
 

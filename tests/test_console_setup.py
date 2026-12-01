@@ -262,12 +262,18 @@ def test_a_first_run_writes_the_birth_and_what_the_image_carries():
         "PG_MAX_WAL_SIZE": "1GB", "PG_WORK_MEM": None, "PG_SHM_SIZE": None,
         "SAUTIUM_BIRTH_PRESET": "nano", "SAUTIUM_IMAGE_MODELS": "0",
         "SAUTIUM_IMAGE_STREAMING": "0", "SAUTIUM_IMAGE_ASSISTANT_CLI": "0", "CLAUDE_CODE_ENABLED": "false",
+        "CODEX_CLI_ENABLED": "false",
         "DEFAULT_PROVIDER": "none", "COMPOSE_FILE": "docker-compose.pi.yml:host/compose.roots.yml",
         "MUSIC_LIBRARY_PATH": "./data/no-library"}
     full = _plan({}, preset=None, ram_gib=15.5, assistant="claude")
     assert "SAUTIUM_BIRTH_PRESET" not in full and full["PG_SHARED_BUFFERS"] is None
     assert (full["SAUTIUM_IMAGE_MODELS"], full["SAUTIUM_IMAGE_STREAMING"],
             full["SAUTIUM_IMAGE_ASSISTANT_CLI"], full["CLAUDE_CODE_ENABLED"]) == ("1", "1", "1", "true")
+    # One variant carries both agents' CLIs: either name is the same image, and both lines say so
+    for assistant in ("claude", "codex"):
+        carried = _plan({}, preset=None, ram_gib=15.5, assistant=assistant)
+        assert (carried["SAUTIUM_IMAGE_ASSISTANT_CLI"], carried["CLAUDE_CODE_ENABLED"],
+                carried["CODEX_CLI_ENABLED"]) == ("1", "true", "true"), assistant
     # What the agent's update builds with is what the setup records
     assert {key for _, key in setup.agent.IMAGE_ARGS} <= set(full)
 

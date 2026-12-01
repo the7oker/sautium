@@ -289,7 +289,7 @@ def test_health_reads_its_counts_once_a_minute_one_refresh_at_a_time(monkeypatch
         return f"v{len(calls)}"
 
     monkeypatch.setattr(p2p_app, "_health_counts",
-                        {"at": float("-inf"), "value": None, "refresh": None})
+                        {"at": float("-inf"), "value": None, "refresh": None, "epoch": 0})
     monkeypatch.setattr(p2p_app, "mb_dump_version", mb_dump_version)
     monkeypatch.setattr(p2p_app, "lb_dump_version", lambda: None)
     monkeypatch.setattr(p2p_app, "lb_inventory", lambda: (0, None))

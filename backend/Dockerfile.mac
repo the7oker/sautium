@@ -8,7 +8,8 @@
 # release names for them — or builds with the same):
 #   MODELS=0         no model stack (requirements-ml.txt): the node analyses
 #                    nothing and embeds no query, whatever its switches say
-#   ASSISTANT_CLI=0  no Node.js and no Claude Code CLI
+#   ASSISTANT_CLI=0  no Node.js and no agent CLI: neither Claude Code nor
+#                    Codex (one variant carries both; the Web UI picks)
 #   STREAMING=0      no deno (yt-dlp's sandbox for the demo channel)
 # The node reads what its image has at its start and says "this install was
 # set up without it" where a screen would offer it. No variant carries the
@@ -259,7 +260,7 @@ RUN python -c "import compileall, sys; [compileall.compile_dir(p, quiet=1, worke
     && test -d /usr/local/lib/sautium/pycache/usr/local/lib/python3.11/site-packages
 
 
-# -- Node.js 22, the official build (for the Claude Code CLI) ------------------
+# -- Node.js 22, the official build (for the Claude Code and Codex CLIs) -------
 # On the system alone, so its /usr/local holds Node.js and nothing else.
 FROM system AS node
 # BuildKit names the architecture; the classic builder leaves it empty, and
@@ -292,6 +293,20 @@ ARG ASSISTANT_CLI=1
 COPY --chown=0:0 agents/claude-code/ /opt/agents/claude-code/
 RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
         npm ci --prefix /opt/agents/claude-code --no-audit --no-fund && npm cache clean --force; \
+    fi
+
+
+# -- the Codex CLI -------------------------------------------------------------
+# The assistant's second agent (codex_runner.py), by its own lockfile
+# (agents/codex/package-lock.json: the CLI's launcher and the one native
+# build npm picks for this architecture). Behind the same variant as Claude
+# Code's, in a stage and a layer of its own: a move of one CLI's lockfile
+# moves that CLI's layer alone.
+FROM node AS codex
+ARG ASSISTANT_CLI=1
+COPY --chown=0:0 agents/codex/ /opt/agents/codex/
+RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
+        npm ci --prefix /opt/agents/codex --no-audit --no-fund && npm cache clean --force; \
     fi
 
 
@@ -347,7 +362,8 @@ COPY --link --from=deno /deno/ /usr/local/bin/
 
 COPY --link --from=node /usr/local/ /usr/local/
 COPY --link --from=cli /opt/agents/claude-code/ /opt/agents/claude-code/
-ENV PATH=/opt/agents/claude-code/node_modules/.bin:$PATH
+COPY --link --from=codex /opt/agents/codex/ /opt/agents/codex/
+ENV PATH=/opt/agents/claude-code/node_modules/.bin:/opt/agents/codex/node_modules/.bin:$PATH
 ENV DISABLE_AUTOUPDATER=1
 
 # Root's, whoever owned the file in the build's context (a tar names its

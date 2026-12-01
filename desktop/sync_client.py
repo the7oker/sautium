@@ -77,6 +77,15 @@ INVENTORY_CHUNK = 10_000
 # every segment it is given, so a bundle is bounded by its track's length.
 GRID_WINDOW_S = 10
 MAX_GRID_WINDOWS = 24 * 3600 // GRID_WINDOW_S
+# The import gate's rules a refusal is remembered under (sync_refusals) as a
+# revision: a refusal is the verdict of the rules that made it, so it stands
+# only under the same revision. Moved with any change to those rules — the
+# grid (GRID_VERSION, GRID_WINDOW_S, MAX_GRID_WINDOWS, _on_the_grid's window
+# over), a segment's dimensions or its unit band; tests/p2p/
+# test_sync_refusals_db.py pins them beside it —, and the bundles refused
+# before are then asked for again.
+GATE_REV = 1
+
 # What the columns a bundle lands in hold: vector(512) for the mean and each
 # segment, VARCHAR(100) for its model's name. No node stores another, so
 # only a crafted answer carries one, and it drops at the gate rather than
@@ -272,6 +281,57 @@ def _sealed(payload: bytes, signature, author, proof, root, batch_ok) -> bool:
                     and batch_ok(root))
     except (TypeError, ValueError, AttributeError):
         return False
+
+
+def _is_digest(value) -> bool:
+    return (isinstance(value, str) and len(value) == 32
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def _bundle_digest(item: dict) -> Optional[str]:
+    """The digest of the seals a segment bundle was handed with, as the
+    inventory that offered it computes it (sync_queries.seals_digest)."""
+    segments = item.get("segments")
+    pieces = [s for s in segments if isinstance(s, dict)] if isinstance(segments, list) else []
+    seals = [(s.get("i"), s.get("signature"), s.get("batch_root")) for s in pieces]
+    if not all(isinstance(i, int) and isinstance(sig, str) and isinstance(root, str)
+               for i, sig, root in seals):
+        return None
+    try:
+        return sync_queries.seals_digest(seals)
+    except UnicodeEncodeError:
+        return None
+
+
+def _authored(item: dict, batch_ok) -> bool:
+    """Every segment of a bundle sealed by its author over exactly what it was
+    handed with — its index, its vector, the provenance and the model its
+    seal names. A refusal on those alone (off the grid, dimensions, the unit
+    band) is then a verdict on the author's own bundle, which any peer
+    serving its seals serves unchanged: the seals are its digest. A bundle
+    whose seals do not check out may have been altered on the way, under
+    seals copied from the real one, and a field no seal covers (its model's
+    name, its analysis version) may be too."""
+    prov = item.get("provenance")
+    segments = item.get("segments")
+    # no more seals than a bundle ever holds: a peer padding one with copies of
+    # a genuine segment costs no more verifications than that
+    if not (isinstance(prov, dict) and isinstance(segments, list)
+            and 0 < len(segments) <= MAX_GRID_WINDOWS):
+        return False
+    try:
+        for s in segments:
+            payload = rs.segment_payload(
+                s.get("author_pubkey") or "", item["track_uuid"], prov["chromaprint"],
+                prov["duration_seconds"], item["model_uuid"], s["i"],
+                rs.vector_hash(base64.b64decode(s["v"], validate=True)),
+                grid_version=prov["grid_version"])
+            if not _sealed(payload, s.get("signature"), s.get("author_pubkey"),
+                           s.get("proof"), s.get("batch_root"), batch_ok):
+                return False
+    except (KeyError, ValueError, TypeError, AttributeError, struct.error):
+        return False
+    return True
 
 
 def _item_write(cur, what: str, track: str, write: Callable[[], None]) -> bool:
@@ -767,7 +827,8 @@ class SyncClient:
         first-hand one (sync_queries.KEPT_RECORD, which the importers keep
         by), so nothing is pulled only to be dropped; and a methodology newer
         than this release computes is none at all (_NEWEST_ANALYSIS: the gate
-        refuses it). Existence alone never delivers upgrades."""
+        refuses it), nor a segment bundle this gate refused before, named by
+        its seals' digest (_refused). Existence alone never delivers upgrades."""
         needed = {}
         checks = [("audio_features", "audio_features",
                    partial(self._held_records, "audio_features"), _NEWEST_ANALYSIS["features"]),
@@ -786,6 +847,13 @@ class SyncClient:
                 and (cat_key != "segments" or (len(row) > 2 and row[2]))}
             if not available_versions:
                 continue
+            refused = self._refused(rows) if cat_key == "segments" else set()
+            if refused:
+                self._progress(f"  {cat_key}: {len(refused)} refused before — not pulled again")
+                available_versions = {u: v for u, v in available_versions.items()
+                                      if u not in refused}
+                if not available_versions:
+                    continue
             local = local_versions(available_versions)
             new = [u for u in available_versions if u not in local]
             if cat_key == "segments":
@@ -811,6 +879,27 @@ class SyncClient:
                 )
             self._note_slow(cat_key, t0)
         return needed
+
+    def _refused(self, rows: list) -> set:
+        """Of the inventory's embeddings rows, the tracks whose segment
+        bundle — named by its seals' digest, the row's fourth field — this
+        node's gate refused under this revision (sync_refusals): what a pull
+        would only drop. A row with no digest (a peer older than the digest)
+        names no bundle, and is planned as before."""
+        offered = {row[0]: row[3] for row in rows
+                   if isinstance(row, list) and len(row) > 3 and _is_uuid(row[0])
+                   and _is_digest(row[3])}
+        if not offered:
+            return set()
+        conn = self._get_conn()
+        with conn.cursor() as cur:
+            cur.execute("""SELECT r.track_id::text
+                             FROM unnest(%s::uuid[], %s::text[]) AS o(track_id, digest)
+                             JOIN sync_refusals r ON r.track_id = o.track_id
+                                                 AND r.seal_digest = o.digest
+                            WHERE r.gate_rev = %s""",
+                        (list(offered), list(offered.values()), GATE_REV))
+            return {row[0] for row in cur.fetchall()}
 
     def _note_slow(self, cat_key: str, t0: float) -> None:
         """A local existence check is a handful of indexed lookups; when it
@@ -1104,25 +1193,31 @@ class SyncClient:
         the count of imported tracks; `authors` gains the author of every
         bundle whose seals all verified under one key."""
         batch_ok = self._batch_verifier(batches)
+        refused = []
+
+        def refuse(item, why, of_its_seals=False):
+            """Dropped, logged; remembered (_remember_refusals) only when
+            `of_its_seals`: the rule read what the seals cover alone."""
+            logger.warning("sync import: dropping track %s — %s",
+                           str(item.get("track_uuid", "?"))[:8], why)
+            if of_its_seals:
+                refused.append((item, why))
 
         # Decode + verify outside the write path: (item, [(idx, floats, seal)])
         decoded = []
         for item in items:
             why = _well_formed(item, "segments")
             if why:
-                logger.warning("sync import: dropping track %s — %s",
-                               str(item.get("track_uuid", "?"))[:8], why)
+                refuse(item, why)
                 continue
             prov = item["provenance"]
             if not _on_the_grid(item.get("segments"), prov["duration_seconds"]):
-                logger.warning("sync import: dropping track %s — segments off the grid",
-                               str(item.get("track_uuid", "?"))[:8])
+                refuse(item, "segments off the grid", of_its_seals=True)
                 continue
             if not _names_its_model(item):
-                logger.warning("sync import: dropping track %s — its model id is not its "
-                               "model name's", str(item.get("track_uuid", "?"))[:8])
+                refuse(item, "its model id is not its model name's")
                 continue
-            segs, bad = [], None
+            segs, bad, of_its_seals = [], None, False
             for s in item.get("segments", []):
                 try:
                     raw = base64.b64decode(s["v"], validate=True)
@@ -1131,10 +1226,10 @@ class SyncClient:
                     bad = f"segment {s.get('i')} undecodable"
                     break
                 if len(floats) != VECTOR_DIM:
-                    bad = f"segment {s.get('i')} of {len(floats)} dimensions"
+                    bad, of_its_seals = f"segment {s.get('i')} of {len(floats)} dimensions", True
                     break
                 if not is_unit(floats):
-                    bad = f"segment {s.get('i')} not a unit vector"
+                    bad, of_its_seals = f"segment {s.get('i')} not a unit vector", True
                     break
                 if not s.get("signature"):
                     bad = f"segment {s.get('i')} unsigned"
@@ -1156,8 +1251,7 @@ class SyncClient:
                         psycopg2.extras.Json(s.get("proof") or []))
                 segs.append((s["i"], floats, seal))
             if bad:
-                logger.warning("sync import: dropping track %s — %s",
-                               item.get("track_uuid", "?")[:8], bad)
+                refuse(item, bad, of_its_seals)
             elif segs:
                 decoded.append((item, segs))
                 # An honest bundle is one author's analysis, sealed by one
@@ -1167,6 +1261,7 @@ class SyncClient:
                 if len(sealed_by) == 1:
                     authors.update(sealed_by)
 
+        self._remember_refusals(conn, refused, batch_ok)
         if not decoded:
             return 0
 
@@ -1390,6 +1485,36 @@ class SyncClient:
         if kept:
             logger.debug("sync import: %d %s items kept out (own or no older)", len(kept), what)
         return [i for i in items if i["track_uuid"] not in kept]
+
+    @staticmethod
+    def _remember_refusals(conn, refused: list, batch_ok) -> None:
+        """The segment bundles the gate refused on what their seals cover
+        alone, of their author's own (_authored), remembered against the
+        bundle itself — its track, its seals' digest and this gate's revision
+        — so no walk asks any peer for it again until one of them changes;
+        written in the import's transaction. Nothing else is remembered: a
+        bundle whose seals do not check out (one a peer altered, under the
+        real bundle's seals) or refused on a field no seal covers is asked
+        for again of whoever offers it, nor a track the canon merged
+        meanwhile (its row is taken FOR KEY SHARE)."""
+        rows = {}
+        for item, why in refused:
+            track, digest = item.get("track_uuid"), _bundle_digest(item)
+            if _is_uuid(track) and digest and _authored(item, batch_ok):
+                rows[(track, digest)] = why
+        if not rows:
+            return
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason)
+                           SELECT r.track_id, r.digest, %s, r.why
+                             FROM unnest(%s::uuid[], %s::text[], %s::text[]) AS r(track_id, digest, why)
+                            WHERE r.track_id IN (SELECT id FROM tracks WHERE id = ANY(%s::uuid[])
+                                                    FOR KEY SHARE)
+                           ON CONFLICT (track_id, seal_digest) DO UPDATE
+                              SET gate_rev = EXCLUDED.gate_rev, reason = EXCLUDED.reason,
+                                  refused_at = now()""",
+                        (GATE_REV, [t for t, _d in rows], [d for _t, d in rows],
+                         list(rows.values()), [t for t, _d in rows]))
 
     def _import_audio_features(self, conn, items: list[dict],
                                batches: dict, authors: set) -> int:

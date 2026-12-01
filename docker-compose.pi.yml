@@ -7,7 +7,9 @@
 #     own architecture): no CUDA variables, no GPU reservation. With no accelerator the node resolves to the lite profile
 #     (backend/hardware_profile.py): it serves, syncs and plays, and analyses
 #     no library in bulk;
-#   - no Codex CLI in that image, so no CODEX_CLI_ENABLED and no ./data/codex;
+#   - CODEX_CLI_ENABLED off unless .env says so (the image's CLI is found by
+#     itself; an image made without the agents' CLIs lists none — ./sautium
+#     writes the line with CLAUDE_CODE_ENABLED);
 #   - the assistant's sessions inside ./data/claude (no ./data/claude_sessions
 #     over projects/: a Pi node never kept them apart);
 #   - the music folder is named in .env, MUSIC_LIBRARY_PATH — there is no
@@ -227,6 +229,12 @@ services:
 
       # Claude Code integration
       CLAUDE_CODE_ENABLED: ${CLAUDE_CODE_ENABLED:-true}
+      # OpenAI Codex CLI integration (second assistant agent). The image's
+      # CLI is found by itself (providers._codex_installed); the line only
+      # says the image carries it. Off unless .env says so: an image made
+      # without the agents' CLIs (SAUTIUM_IMAGE_ASSISTANT_CLI=0) whose .env
+      # predates this line must not list an agent it cannot run.
+      CODEX_CLI_ENABLED: ${CODEX_CLI_ENABLED:-false}
 
       # P2P / DHT
       P2P_ENABLED: ${P2P_ENABLED:-true}
@@ -371,11 +379,12 @@ services:
       # diagnostics read its log (only settings.xml and HQPlayer*Desktop.log are
       # opened). Unset: an empty folder, and the diagnostics say where the log is.
       - ${HQPLAYER_DATA_DIR:-./data/hqplayer}:/hqplayer:ro
-      # The assistant CLI's own folder — its sign-in and its sessions — in
-      # the node's data, never a host user's home (B-94): the node signs
-      # Claude Code in from the Web UI. A folder Docker makes is root's; the
-      # image's entrypoint hands it to the node's user.
+      # The assistant CLIs' own folders — their sign-ins and their sessions —
+      # in the node's data, never a host user's home (B-94): the node signs
+      # Claude Code and Codex in from the Web UI. A folder Docker makes is
+      # root's; the image's entrypoint hands it to the node's user.
       - ./data/claude:/home/agent/.claude
+      - ./data/codex:/home/agent/.codex
     depends_on:
       postgres:
         condition: service_healthy
