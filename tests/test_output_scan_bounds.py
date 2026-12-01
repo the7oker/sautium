@@ -223,6 +223,9 @@ def quiet_scan(monkeypatch):
     monkeypatch.setattr(player, "_hqplayer_entries", lambda: [])
     monkeypatch.setattr(player, "_hqp_discovered", {})
     monkeypatch.setattr(player, "_dlna_discovered", {})
+    monkeypatch.setattr(player, "_dlna_reached", None)
+    monkeypatch.setattr(player, "_hqp_scanned", False)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     monkeypatch.setattr(settings_router, "_read", lambda key, *a, **k: None)
     return search
 
@@ -235,7 +238,7 @@ def test_a_multicast_answer_is_described_where_it_came_from(device, quiet_scan, 
         await callback({"location": f"http://192.0.2.9:{port}/plain.xml", "usn": "uuid:a", "_host": "127.0.0.1"})
         await callback({"location": f"https://127.0.0.1:{port}/plain.xml", "usn": "uuid:b", "_host": "127.0.0.1"})
 
-    async def no_sweep(found, found_hqp):
+    async def no_sweep(found, found_hqp, course):
         return None
     monkeypatch.setattr(quiet_scan, "async_search", answers)
     monkeypatch.setattr(player, "_unicast_sweep", no_sweep)
@@ -248,7 +251,7 @@ def test_what_one_hqplayer_answers_is_its_failure_alone(quiet_scan, monkeypatch)
     async def no_search(*_a, **_k):
         return None
 
-    async def sweep(found, found_hqp):
+    async def sweep(found, found_hqp, course):
         found_hqp["192.0.2.7"] = {"name": "box", "product": "Signalyst HQPlayer Embedded 6"}
         found_hqp["192.0.2.8"] = {"name": "other", "product": "Signalyst HQPlayer Desktop 6"}
 
@@ -450,7 +453,7 @@ def test_a_location_that_is_no_url_is_its_answers_failure_alone(device, quiet_sc
         await callback({"location": "http://[::1/d.xml", "usn": "uuid:x", "_host": "127.0.0.1"})
         await callback({"location": f"http://127.0.0.1:{port}/plain.xml", "usn": "uuid:a", "_host": "127.0.0.1"})
 
-    async def no_sweep(found, found_hqp):
+    async def no_sweep(found, found_hqp, course):
         return None
     monkeypatch.setattr(quiet_scan, "async_search", answers)
     monkeypatch.setattr(player, "_unicast_sweep", no_sweep)
@@ -468,6 +471,7 @@ def test_a_probe_that_fails_is_its_addresss_failure_alone(monkeypatch):
     monkeypatch.setattr(player, "_lan_subnets", lambda: [ipaddress.ip_network("192.0.2.0/30")])
     monkeypatch.setattr(player, "_tailnet_peers", lambda: [])
     monkeypatch.setattr(player, "_sweep_probe", probe)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     found, found_hqp = {}, {}
-    asyncio.run(player._unicast_sweep(found, found_hqp))
+    asyncio.run(player._unicast_sweep(found, found_hqp, player._ScanCourse()))
     assert list(found.values()) == ["http://192.0.2.2:80/d.xml"] and list(found_hqp) == ["192.0.2.2"]

@@ -63,7 +63,9 @@ and HQPlayer's `<discover/>` datagram to UDP 4321, unicast to every address
 of the node's own subnets and, on a natively run node, to the online peers
 of its tailnet (since 2026-09-28). The datagrams carry no identity and no
 secret; an HQPlayer's control port (TCP 4321) is then spoken to in the
-clear, as its protocol requires, and only on the LAN.
+clear, as its protocol requires, and only on the LAN; a renderer's
+description is read over plain HTTP where it answered and, since
+2026-12-01, at every address the node already remembers a renderer at.
 
 Design rules: the device token lives in `localStorage`, which is per-origin,
 so a foreign page cannot forge a signature (CSRF); a client-supplied `Host`

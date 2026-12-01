@@ -82,6 +82,11 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     to a host over HTTP/1.1 — held every other request of both tabs, signed,
 #     until a stream ended; the node then refused them as stale. A page opens
 #     no stream of its own for a screen's wake: it rides this one by name.
+#   `event: outputs` — the Output scan's state (routers/player.py
+#     scan_said: the scan under way, its phase and the addresses asked of
+#     the total; the last one's end): at its start, each step of its count,
+#     each phase and its end, whole each time — the picker draws it in place
+#     (OUTPUT-SCAN-1, B-222).
 #
 # A named event is no wake: a page acts on one only where it subscribed to
 # it by name. Until 2026-11-24 every NOTIFY on sautium_identity and
@@ -2126,6 +2131,9 @@ async def library_stream() -> EventStream:
                 for screen in ("claude", "codex", "canonization"):
                     if screen in owed:
                         yield named(screen, {})
+                if "outputs" in owed:
+                    from routers.player import scan_said
+                    yield named("outputs", scan_said())
         except asyncio.CancelledError:
             pass
         finally:
