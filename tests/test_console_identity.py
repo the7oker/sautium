@@ -160,7 +160,12 @@ def _import(checkout, monkeypatch, tmp_path, *, opens=True, another=False, answe
         if "desktop.identity_file" in args:
             log.append(("peek", kw.get("stdin")))
             return subprocess.CompletedProcess(args, 0, json.dumps(peek).encode(), b"")
-        log.append(("compose", args[args.index("backend") - 1]))
+        # a running node: what runs is read (no step of the import's), its own container by compose's label
+        if args[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, "".join(f"{i}0000 False\n" for i in args[4:]).encode(), b"")
+        if "ps" in args:
+            return subprocess.CompletedProcess(args, 0, b"be1\n", b"")
+        log.append(("compose", "start" if "up" in args else args[args.index("backend") - 1]))
         return subprocess.CompletedProcess(args, 0, b"", b"")
     monkeypatch.setattr(setup, "run", fake)
     monkeypatch.setattr(setup.subprocess, "Popen", lambda args, **kw: log.append(("import", args)) or _Child(opens, log))
