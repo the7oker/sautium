@@ -1132,7 +1132,9 @@ def _ai_state() -> Dict[str, Any]:
         signed in, by its own verdict (claude_code.auth, codex_cli.auth).
       - 'api_key_set'    — user has provided a raw API key.
         masked_key shows last 4 chars.
-      - 'not_authenticated' — neither.
+      - 'environment'    — the OpenAI-compatible endpoint picked, which this
+        install's environment configures, its key included (`compat`).
+      - 'not_authenticated' — none of them.
 
     Usage (balance, monthly spent, limit, days_left) is null when the
     provider doesn't expose a billing API for the current credential
@@ -1140,8 +1142,12 @@ def _ai_state() -> Dict[str, Any]:
 
     `providers` is what this install carries (providers.carried): the
     picker offers those alone, and a pick outside them — one restored from
-    another node's settings — is shown with why it is not there."""
+    another node's settings — is shown with why it is not there. `compat` is
+    the OpenAI-compatible endpoint's name and model where the environment
+    configures one, else null."""
+    from providers import carried, compat_endpoint
     provider = _read("ai.provider")
+    compat = compat_endpoint()
     model    = _read("ai.model")
     api_key  = _read("ai.api_key")
 
@@ -1151,7 +1157,10 @@ def _ai_state() -> Dict[str, Any]:
     # picked. Without one we leave auth_state at the default so the UI
     # hides the auth/usage rows entirely.
     if provider:
-        if api_key:
+        if provider == "openai_compat":
+            if compat is not None:
+                auth_state = "environment"
+        elif api_key:
             auth_state = "api_key_set"
             masked_key = "●" * 8 + (api_key[-4:] if len(api_key) >= 4 else api_key)
         elif provider == "claude_code":
@@ -1213,10 +1222,10 @@ def _ai_state() -> Dict[str, Any]:
     with _aicanon_lock:
         canon_job = dict(_aicanon)
 
-    from providers import carried
     return {
         "provider":       provider,
         "providers":      carried(),
+        "compat":         compat,
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
@@ -1753,7 +1762,7 @@ def _key_changed_at(provider: Optional[str]) -> Optional[str]:
     report's time only when its key was this provider's — a switch back
     restores an older key the latest report does not name."""
     record = _read("change.ai_key") or {}
-    return record.get("at") if record.get("provider") == _canon_provider(provider) else None
+    return record.get("at") if record.get("provider") == provider else None
 
 
 def _change_notice(key: str) -> Optional[Dict[str, Any]]:
@@ -2362,10 +2371,11 @@ class AiKeySubmit(BaseModel):
     act: str = Field(default="", max_length=64)
 
 
-def _canon_provider(p: Optional[str]) -> Optional[str]:
-    """Web UI used to expose the Anthropic API provider as 'claude';
-    backend registers it as 'anthropic'. Mapping at this layer keeps
-    per-provider key/model buckets coherent across the rename."""
+def _env_provider(p: Optional[str]) -> Optional[str]:
+    """The install-time pick as the environment names it: an install made
+    before the providers' registry (2026-05-21) named the Anthropic API
+    'claude'. The row is the registry's name alone (db_migrate's
+    ai_provider_name_v1)."""
     return "anthropic" if p == "claude" else p
 
 
@@ -2377,7 +2387,7 @@ def _select_provider(new_provider: str) -> None:
     there's nothing saved). The single `ai.api_key` / `ai.model` rows stay
     the source of truth for `_ai_state()` and `_resolve_*()` — switching
     just swaps what lives in them."""
-    cur_provider = _canon_provider(_read("ai.provider"))
+    cur_provider = _read("ai.provider")
 
     # Stash the current pair under the *outgoing* provider's bucket
     # before overwriting the active slot.
@@ -2409,17 +2419,16 @@ def _select_provider(new_provider: str) -> None:
 @router.put("/ai/provider")
 def put_ai_provider(req: AiProviderUpdate) -> Dict[str, Any]:
     from providers import carried
-    new_provider = _canon_provider(req.provider)
-    if new_provider not in carried():
+    if req.provider not in carried():
         raise HTTPException(status_code=409, detail="This install does not carry that assistant.")
-    _select_provider(new_provider)
-    return {"provider": new_provider}
+    _select_provider(req.provider)
+    return {"provider": req.provider}
 
 
 @router.put("/ai/model")
 def put_ai_model(req: AiModelUpdate) -> Dict[str, Any]:
     _write("ai.model", req.model)
-    provider = _canon_provider(_read("ai.provider"))
+    provider = _read("ai.provider")
     if provider:
         _write(f"ai.{provider}.model", req.model)
     return {"model": req.model}
@@ -2450,7 +2459,7 @@ def _apply_api_key_to_runtime(key: Optional[str]) -> None:
 
 def _store_ai_key(key: Optional[str]) -> Dict[str, Any]:
     _write("ai.api_key", key)
-    provider = _canon_provider(_read("ai.provider"))
+    provider = _read("ai.provider")
     if provider:
         _write(f"ai.{provider}.api_key", key)
     _apply_api_key_to_runtime(key)
@@ -2473,7 +2482,7 @@ async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, A
         raise HTTPException(status_code=422, detail="Paste a key first")
     state = await asyncio.to_thread(_store_ai_key, key)
     await asyncio.to_thread(report_change, "change.ai_key", _said_address(request), act=req.act,
-                            provider=_canon_provider(_read("ai.provider")))
+                            provider=_read("ai.provider"))
     return reply(state)
 
 
@@ -2523,7 +2532,7 @@ def seed_ai_provider_from_env() -> None:
     said "Not selected" and the canon tier stayed off."""
     if db_query_one("SELECT 1 FROM user_settings WHERE key = 'ai.provider'"):
         return
-    provider = _canon_provider(app_settings.default_provider)
+    provider = _env_provider(app_settings.default_provider)
     if provider not in _SEEDABLE_PROVIDERS:
         return
     key = {"anthropic": app_settings.anthropic_api_key,

@@ -16,6 +16,9 @@ says.
 - B-220: the provider picker offers what this install carries (the node's
   `providers`), a pick the node refused is said, and a pick the install does
   not carry — restored from another node's settings — says why.
+- B-227: the OpenAI-compatible endpoint this install's environment configures
+  is offered under its own name, shows its model and its key as the
+  install's; a pick of one this install does not configure offers no key.
 
 Skipped where Node is not.
 """
@@ -207,7 +210,9 @@ const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () =
 const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
 const refreshAiAvailability = () => {}, render = () => {}, _hearAiWords = () => {};
 const guide = { paint() {} };
-const openSettingsPicker = async ({ options }) => { picked.push(options.map(o => o.id)); return choose; };
+const pickedOptions = [];
+const openSettingsPicker = async ({ options }) => {
+  picked.push(options.map(o => o.id)); pickedOptions.push(options); return choose; };
 let choose = null;
 // a root whose buttons are the data-actions its markup names
 function screen() {
@@ -257,6 +262,26 @@ function screen() {
   root = screen();
   await renderAI(root, { look: false });
   out.carried = root.html;
+  // the endpoint the environment configures: offered by its name, picked again from the screen
+  const compat = { name: 'Lab LLM', model: 'local-model' };
+  state = { provider: 'anthropic', providers: [...carried, 'openai_compat'], compat, model: null,
+            auth_state: 'api_key_set', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  choose = null;
+  await root.handlers['pick-provider']({});
+  out.compatOffered = pickedOptions[pickedOptions.length - 1];
+  state = { provider: 'openai_compat', providers: [...carried, 'openai_compat'], compat, model: null,
+            auth_state: 'environment', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.compatPicked = root.html;
+  // its pick restored on a node whose environment configures none
+  state = { provider: 'openai_compat', providers: carried, compat: null, model: null,
+            auth_state: 'not_authenticated', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.compatOutside = root.html;
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -265,6 +290,7 @@ function screen() {
 def _screen() -> dict:
     code = "\n".join([
         "const " + SHELL[SHELL.index("PROVIDER_OPTIONS = ["):SHELL.index("];", SHELL.index("PROVIDER_OPTIONS = ["))] + "];",
+        SHELL[SHELL.index("const providerLabel = "):SHELL.index(";\n", SHELL.index("const providerLabel = ")) + 1],
         "const " + SHELL[SHELL.index("MODEL_OPTIONS = {"):SHELL.index("\n  };", SHELL.index("MODEL_OPTIONS = {"))] + "\n};",
         _function("_errorMessage(resp)", "async "),
         _function("_renderAi(ai, claudeState, codexState)"),
@@ -294,3 +320,18 @@ def test_a_pick_this_install_does_not_carry_stays_and_says_why():
     assert "Not in this install" in out["restored"]
     assert "set up without Codex" in out["restored"]
     assert "Not in this install" not in out["carried"]
+
+
+def test_the_endpoint_the_environment_configures_is_offered_by_its_name_and_shows_what_is_the_installs():
+    out = _screen()
+    assert {"id": "openai_compat", "label": "Lab LLM"} in out["compatOffered"]
+    assert "Lab LLM" in out["compatPicked"] and "local-model" in out["compatPicked"]
+    assert "Set up with this install" in out["compatPicked"]
+    assert 'data-action="sign-in"' not in out["compatPicked"]
+    assert 'data-action="pick-model"' not in out["compatPicked"]
+
+
+def test_an_endpoint_this_install_does_not_configure_offers_no_key():
+    out = _screen()
+    assert "Custom API" in out["compatOutside"] and "Not in this install" in out["compatOutside"]
+    assert "Sign in / set key" not in out["compatOutside"]

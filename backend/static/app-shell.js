@@ -16635,11 +16635,16 @@
   };
 
   const PROVIDER_OPTIONS = [
-    { id: 'claude_code', label: 'Claude Code (subscription)' },
-    { id: 'codex',       label: 'OpenAI Codex (subscription)' },
-    { id: 'anthropic',   label: 'Claude API' },
-    { id: 'openai',      label: 'OpenAI' },
+    { id: 'claude_code',   label: 'Claude Code (subscription)' },
+    { id: 'codex',         label: 'OpenAI Codex (subscription)' },
+    { id: 'anthropic',     label: 'Claude API' },
+    { id: 'openai',        label: 'OpenAI' },
+    // the endpoint this install's environment configures: its own name
+    // where the node says it (`compat`), this one where it does not
+    { id: 'openai_compat', label: 'Custom API' },
   ];
+  const providerLabel = (ai, id) => (id === 'openai_compat' && ai.compat && ai.compat.name)
+    || (PROVIDER_OPTIONS.find(p => p.id === id) || {}).label || id;
   // IDs here must match what each provider's models() method returns —
   // _resolve_model on the backend bails to models[0] when the picked
   // id isn't in the list, which silently flipped Anthropic users from
@@ -16962,9 +16967,7 @@
     const hasProvider = !!provider;
     const isClaudeCode = provider === 'claude_code';
     const isCodex = provider === 'codex';
-    const providerLabel = hasProvider
-      ? ((PROVIDER_OPTIONS.find(p => p.id === provider) || {}).label || provider)
-      : 'Not selected';
+    const pickedLabel = hasProvider ? providerLabel(ai, provider) : 'Not selected';
     const model = ai.model || '';
     const modelLabel = ((MODEL_OPTIONS[provider] || []).find(m => m.id === model) || {}).label || model || '—';
     const auth = ai.auth_state || 'not_authenticated';
@@ -16972,11 +16975,20 @@
     // A pick this install does not carry (restored from another node's
     // settings): its row stays, and the agent's block says why
     const outside = hasProvider && !(ai.providers || []).includes(provider);
+    // The OpenAI-compatible endpoint is the environment's whole: its model
+    // and its key are this install's, none to pick or set here
+    const isCompat = provider === 'openai_compat';
 
     // An OAuth sign-in is a CLI agent's, and those render their own block
     // (cliBlock below): this row is the API providers' key or its absence.
     let authRow;
-    if (auth === 'api_key_set') {
+    if (auth === 'environment') {
+      authRow = `
+        <div class="form-row">
+          <span class="form-label">Authentication</span>
+          <span class="form-value muted">Set up with this install</span>
+        </div>`;
+    } else if (auth === 'api_key_set') {
       authRow = `
         <div class="form-row stacked">
           <div class="row-stack">
@@ -17032,7 +17044,7 @@
         <div class="form-row">
           <span class="form-label">Provider</span>
           <button class="select-trigger ${hasProvider ? '' : 'muted'}" data-action="pick-provider">
-            ${escapeProfileHtml(providerLabel)}
+            ${escapeProfileHtml(pickedLabel)}
             <span class="chev">${SETTINGS_ICONS.chev}</span>
           </button>
         </div>
@@ -17042,6 +17054,8 @@
             ? '<span class="form-value muted">Select provider first</span>'
             : outside
             ? '<span class="form-value muted">Not in this install</span>'
+            : isCompat
+            ? `<span class="form-value">${escapeProfileHtml((ai.compat || {}).model || '')}</span>`
             : cliBlocksAuth
               ? '<span class="form-value muted">Sign in to choose</span>'
               : (isCli && cliReady)
@@ -17056,8 +17070,8 @@
                        <span class="chev">${SETTINGS_ICONS.chev}</span>
                      </button>`}
         </div>
-        ${isCli ? cliBlock : (hasProvider ? authRow : '')}
-        ${hasProvider && !isCli ? usageRow : ''}
+        ${isCli ? cliBlock : (hasProvider && !outside ? authRow : '')}
+        ${hasProvider && !isCli && !outside ? usageRow : ''}
       </div>
     `;
   }
@@ -21196,7 +21210,8 @@
       }
     };
     onAction('[data-action="pick-provider"]', async () => {
-      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id));
+      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id))
+        .map(p => ({ id: p.id, label: providerLabel(ai, p.id) }));
       const id = await openSettingsPicker({ title: 'Provider', options, currentId: ai.provider });
       if (id && id !== ai.provider) {
         await putPick('Provider', '/api/settings/ai/provider', { provider: id });

@@ -71,6 +71,17 @@ def _compat_configured() -> bool:
                 and getattr(settings, "openai_compat_model", None))
 
 
+def compat_endpoint() -> Optional[dict]:
+    """The OpenAI-compatible endpoint the environment configures, as the
+    picker and the AI screen name it — its name and its one model — or None.
+    Its key is the environment's too: the screen offers none to set."""
+    if not _compat_configured():
+        return None
+    from config import settings
+    return {"name": getattr(settings, "openai_compat_name", None) or "Custom API",
+            "model": settings.openai_compat_model}
+
+
 def _maybe_reset_for_cli_agents() -> None:
     """If either CLI agent's registration would change since the cache was
     built, drop the cache so the next access re-detects. Cheap enough
@@ -128,17 +139,14 @@ def _init_providers():
         _providers["openai"] = OpenAIProvider(api_key=openai_key)
 
     # OpenAI-compatible custom endpoint
-    if _compat_configured():
-        compat_url = settings.openai_compat_base_url
-        compat_key = getattr(settings, "openai_compat_api_key", None)
-        compat_model = settings.openai_compat_model
+    compat = compat_endpoint()
+    if compat is not None:
         from providers.openai_compat import OpenAICompatProvider
-        compat_name = getattr(settings, "openai_compat_name", None) or "Custom API"
         _providers["openai_compat"] = OpenAICompatProvider(
-            api_key=compat_key or "no-key",
-            base_url=compat_url,
-            model=compat_model,
-            display_name=compat_name,
+            api_key=getattr(settings, "openai_compat_api_key", None) or "no-key",
+            base_url=settings.openai_compat_base_url,
+            model=compat["model"],
+            display_name=compat["name"],
         )
 
     logger.info(f"Initialized LLM providers: {list(_providers.keys())}")
