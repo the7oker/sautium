@@ -25,11 +25,8 @@ from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
-from models import (
-    ArtistBioEmbedding,
-    EmbeddingModel,
-    GenreDescEmbedding,
-)
+from models import EmbeddingModel
+from text_embeddings import save_vectors
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
@@ -226,27 +223,20 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             # An artist a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
             batch_failed = {all_chunks[i][0] for i in left_out}
-            for (artist_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings):
-                if artist_id in batch_failed:
-                    continue
-                try:
-                    db.add(ArtistBioEmbedding(
-                        artist_id=artist_id,
-                        model_id=model_record.id,
-                        vector=vector.tolist(),
-                        chunk_index=chunk_index,
-                        chunk_text=chunk_text[:500],
-                    ))
-                    db.flush()
-                    stats["chunks"] += 1
-                except Exception as e:
-                    logger.error(f"Failed to save artist bio embedding for {artist_id}: {e}")
-                    db.rollback()
-                    batch_failed.add(artist_id)
-
-            batch_artists = {c[0] for c in all_chunks}
+            batch_vectors = [(artist_id, chunk_index, chunk_text[:500], vector)
+                    for (artist_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
+                    if artist_id not in batch_failed]
+            rows_written = save_vectors(db, "artist_bio_embeddings", "artist_id", "artists",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed)
-            stats["success"] += len(batch_artists) - len(batch_failed)
+            stats["success"] += len(written)
+            unwritten = {str(r[0]) for r in batch_vectors} - written
+            if unwritten:
+                # one the canon merged meanwhile: its survivor is selected next pass
+                logger.info(f"{len(unwritten)} artist(s) merged, removed or embedded while "
+                            f"the batch was encoded — not written")
             stats["processed"] += len(batch_rows)
             db.commit()
             if progress_cb:
@@ -363,27 +353,20 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             # A genre a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
             batch_failed = {all_chunks[i][0] for i in left_out}
-            for (genre_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings):
-                if genre_id in batch_failed:
-                    continue
-                try:
-                    db.add(GenreDescEmbedding(
-                        genre_id=genre_id,
-                        model_id=model_record.id,
-                        vector=vector.tolist(),
-                        chunk_index=chunk_index,
-                        chunk_text=chunk_text[:500],
-                    ))
-                    db.flush()
-                    stats["chunks"] += 1
-                except Exception as e:
-                    logger.error(f"Failed to save genre desc embedding for {genre_id}: {e}")
-                    db.rollback()
-                    batch_failed.add(genre_id)
-
-            batch_genres = {c[0] for c in all_chunks}
+            batch_vectors = [(genre_id, chunk_index, chunk_text[:500], vector)
+                    for (genre_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
+                    if genre_id not in batch_failed]
+            rows_written = save_vectors(db, "genre_desc_embeddings", "genre_id", "genres",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed)
-            stats["success"] += len(batch_genres) - len(batch_failed)
+            stats["success"] += len(written)
+            unwritten = {str(r[0]) for r in batch_vectors} - written
+            if unwritten:
+                # one the canon merged meanwhile: its survivor is selected next pass
+                logger.info(f"{len(unwritten)} genre(s) merged, removed or embedded while "
+                            f"the batch was encoded — not written")
             stats["processed"] += len(batch_rows)
             db.commit()
             if progress_cb:

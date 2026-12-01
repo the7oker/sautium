@@ -13,6 +13,7 @@ music (DUMP-NIGHT-1, B-205).
   "playing", as its status thread tells it.
 - The window's settings are the person's (RESTORE-FIT-1's classes)."""
 
+import contextlib
 import hashlib
 import http.server
 import io
@@ -518,13 +519,21 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     steps = []
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold: steps.append(("download", a)) or a)
     monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
-    monkeypatch.setattr(mb, "load_genre_list", lambda cb: 0)
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None
+    content = types.ModuleType("canon.content")
+    content.WAKE_OWNED_SQL = "the owned artists woken"
     if "canon" not in sys.modules:
         monkeypatch.setitem(sys.modules, "canon", types.ModuleType("canon"))
     monkeypatch.setitem(sys.modules, "canon.genres", genres)
+    monkeypatch.setitem(sys.modules, "canon.content", content)
+    monkeypatch.setitem(sys.modules, "mb_answers", types.SimpleNamespace(ask_genre_list=lambda: None))
     monkeypatch.setattr("db_pool.db_execute", lambda *a, **k: None)
+
+    @contextlib.contextmanager
+    def transaction():
+        yield SimpleNamespace(execute=lambda *a: None, rowcount=0)
+    monkeypatch.setattr("db_pool.transaction", transaction)
     monkeypatch.setattr(mb, "VERSION_PATH", os.devnull)
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()

@@ -707,10 +707,10 @@ from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
-    """The freshly-loaded dump makes every owned artist canon-pending
-    (last_mb_sync IS NULL) — canonicalize now so the EXISTING library gets
-    MBIDs + RG titles without waiting for a re-scan. Incremental on later
-    dump refreshes (only artists with new content since their last canon)."""
+    """The loaded dump made every owned artist canon-pending (the marker's
+    transaction clears their watermark — mb_dump_load._full_load; a refresh
+    to a newer dump too) — canonicalize now so the EXISTING library gets
+    MBIDs + RG titles without waiting for a re-scan."""
     job.set_phase("canonicalizing", "Canonicalizing library (MusicBrainz)…")
     # The dump tables exist only now — re-evaluate the data source so this
     # process (which may have started dump-less, LOCAL_DUMP=False) actually

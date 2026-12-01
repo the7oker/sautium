@@ -118,13 +118,14 @@ class SyncServer:
     def __init__(self, db_dsn: str, port: int = 19000, node_id: str = "",
                  account_info: Optional[dict] = None,
                  backend_port: int = 0,
-                 mb_dump_version: Optional[str] = None):
+                 mb_serve: bool = True):
         self.db_dsn = db_dsn
         self.port = port
         self.node_id = node_id
         self.account_info = account_info  # {username, public_key_hex, invite_code}
         self._backend_port = backend_port
-        self.mb_dump_version = mb_dump_version  # full-dump version served via /api/mb/slice
+        self._mb_serve = mb_serve       # config mb_slice.serve: off, no MB dump is served
+        self._dumps: tuple = (None, None)   # (MB, LB) dump versions served — read_dumps()
         self._chat_service = None  # set via set_chat_service()
         self._on_message_cb: Optional[Callable] = None
         self._pickup: Optional[Callable] = None
@@ -682,7 +683,7 @@ class SyncServer:
             "sharing": True,
             "birth_cert": (cert if cert is not None
                            and cert["pubkey"].lower() == self.node_id.lower() else None),
-            "mb_dump": self.mb_dump_version,
+            "mb_dump": self.mb_dump_version(),
             "mb_slices": mb_slices,
             # The ListenBrainz family: the dump version this node serves
             # from, its re-serve inventory and the newest version in it —
@@ -700,7 +701,7 @@ class SyncServer:
         """What /health reports of the slices — read on an executor thread:
         each is a query (cached 60 s), and one waiting on a lock must never
         hold the event loop every other peer request runs on."""
-        return self._slice_blob_total(), self._lb_dump_version(), self._lb_inventory()
+        return self._slice_blob_total(), self.lb_dump_version(), self._lb_inventory()
 
     def _slice_blob_total(self) -> int:
         """The blobs this node may pass on (checked, or checkable when asked),
@@ -742,21 +743,27 @@ class SyncServer:
         refusal = await asyncio.get_event_loop().run_in_executor(None, _read)
         return self._json_response(request, refusal, status=403) if refusal else None
 
-    def _lb_dump_version(self) -> Optional[str]:
-        """The ListenBrainz dump version served from THIS database, read
-        from the loader's marker and cached 60 s — a method, not a
-        constructor constant, because the backend finishes a load while
-        this server runs (the MB constant goes stale that way)."""
-        now = time.time()
-        if now - getattr(self, "_lb_version_at", 0) > 60:
-            try:
-                with self._db() as conn:
-                    self._lb_version = lb_slice_queries.local_dump_available(conn)
-            except Exception as e:
-                logger.debug(f"LB dump capability check failed: {e}")
-                self._lb_version = None
-            self._lb_version_at = now
-        return getattr(self, "_lb_version", None)
+    def read_dumps(self) -> tuple:
+        """The (MusicBrainz, ListenBrainz) dump versions this database serves
+        slices from, read from the loaders' markers now (mb_slice_queries /
+        lb_slice_queries.local_dump_available) — MusicBrainz's none where this
+        node serves no MB dump (config mb_slice.serve). Read at the start and
+        again at the event that changes them: a dump job's end or a dump's
+        deletion (NOTIFY sautium_mb_dump, sautium_lb_sources — the backend
+        loads while this server runs) and every LISTEN (re)connect, which
+        would have missed one; /health, the slice and search routes, the DHT
+        announce and the directory read what it read. Blocking — an
+        executor's, or the start's."""
+        with self._db() as conn:
+            self._dumps = (mb_slice_queries.local_dump_available(conn) if self._mb_serve else None,
+                           lb_slice_queries.local_dump_available(conn))
+        return self._dumps
+
+    def mb_dump_version(self) -> Optional[str]:
+        return self._dumps[0]
+
+    def lb_dump_version(self) -> Optional[str]:
+        return self._dumps[1]
 
     def _lb_inventory(self) -> tuple:
         """(re-serve inventory size, newest version in it), cached 60 s."""
@@ -968,7 +975,7 @@ class SyncServer:
         if not self._serving_enabled():
             return self._json_response(
                 request, {"error": "sharing disabled"}, status=403)
-        if not self.mb_dump_version:
+        if not self.mb_dump_version():
             return self._json_response(
                 request, {"error": "no full dump"}, status=404)
 
@@ -1015,7 +1022,7 @@ class SyncServer:
             )
 
         sign_fn, author = None, ""
-        if self.mb_dump_version:
+        if self.mb_dump_version():
             from desktop.node_identity import get_node_id, sign_message
             try:
                 author = get_node_id()
@@ -1065,7 +1072,7 @@ class SyncServer:
             )
 
         sign_fn, author = None, ""
-        if self._lb_dump_version():
+        if self.lb_dump_version():
             from desktop.node_identity import get_node_id, sign_message
             try:
                 author = get_node_id()

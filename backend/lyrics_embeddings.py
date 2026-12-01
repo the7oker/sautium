@@ -22,7 +22,8 @@ from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
-from models import EmbeddingModel, LyricsEmbedding
+from models import EmbeddingModel
+from text_embeddings import save_vectors
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
@@ -379,43 +380,23 @@ class LyricsEmbeddingGenerator:
                 stats["failed"] += len(batch_rows)
                 continue
 
-            # Save embeddings
-            current_track = None
-            track_ok = True
             # A track a chunk of which did not fit on the device even alone
             # fails whole, the rest of the batch is written
             batch_failed_tracks = {all_chunks[i][0] for i in left_out}
-            for (track_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings):
-                if track_id in batch_failed_tracks:
-                    continue
-                if track_id != current_track:
-                    current_track = track_id
-                    track_ok = True
-
-                if not track_ok:
-                    continue
-
-                try:
-                    le = LyricsEmbedding(
-                        track_id=track_id,
-                        model_id=model_record.id,
-                        vector=vector.tolist(),
-                        chunk_index=chunk_index,
-                        chunk_text=chunk_text[:500],  # truncate for debug storage
-                    )
-                    db.add(le)
-                    db.flush()
-                    stats["chunks"] += 1
-                except Exception as e:
-                    logger.error(f"Failed to save lyrics embedding for track {track_id} chunk {chunk_index}: {e}")
-                    db.rollback()
-                    track_ok = False
-                    batch_failed_tracks.add(track_id)
-
-            # Count per-batch stats
-            batch_all_tracks = {tid for tid, _, _ in all_chunks}
+            batch_vectors = [(track_id, chunk_index, chunk_text[:500], vector)  # truncated for debug storage
+                    for (track_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
+                    if track_id not in batch_failed_tracks]
+            rows_written = save_vectors(db, "lyrics_embeddings", "track_id", "tracks",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed_tracks)
-            stats["success"] += len(batch_all_tracks) - len(batch_failed_tracks)
+            stats["success"] += len(written)
+            unwritten = {str(r[0]) for r in batch_vectors} - written
+            if unwritten:
+                # one the canon merged meanwhile: its survivor is selected next pass
+                logger.info(f"{len(unwritten)} track(s) merged, removed or embedded while "
+                            f"the batch's lyrics were encoded — not written")
             stats["processed"] += len(batch_rows)
 
             # Commit after each batch

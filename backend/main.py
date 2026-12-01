@@ -127,19 +127,51 @@ async def _after_walk() -> None:
         _lb_cycle.request("sync")
 
 
-async def _lb_sources_changed() -> None:
-    """A local statistics load finished (announce the capability now — no
-    restart, the launcher does the same) or the dump was deleted (this node
-    asks the network again)."""
+async def _dumps_changed(cycle=None) -> None:
+    """A dump job ended or a dump was deleted (NOTIFY sautium_mb_dump,
+    sautium_lb_sources), or the LISTENs are up again and may have missed one:
+    /health reads the database's markers again and the DHT holds the
+    capabilities they name — no restart, the launcher does the same — and the
+    family's slice cycle asks again (`cycle`: a node whose dump
+    went asks the network)."""
+    import p2p_app
+    p2p_app.dumps_changed()
+    await _hold_dump_capabilities()
+    if cycle is not None:
+        cycle.request("sources")
+
+
+def _mb_cycle_wakes() -> dict:
+    """The MB slice cycle's LISTEN on this runtime: the names imported Last.fm
+    scrobbles wait on, enrichment that minted phantom names, a remote search
+    that ran out of sources — and the backend's own dump job's end or its
+    dump's deletion, which also serves or withdraws the dump."""
+    return {"sautium_mb_pending": lambda: _mb_cycle.request("scrobbles"),
+            "sautium_enrich_done": lambda: _mb_cycle.request("enrich"),
+            "sautium_mb_sources_request": lambda: asyncio.create_task(
+                _mb_cycle.refresh_sources()),
+            "sautium_mb_dump": lambda: asyncio.create_task(_dumps_changed(_mb_cycle))}
+
+
+def _dump_versions() -> tuple:
+    """(MB, LB) dump versions this database serves, read from the loaders'
+    markers; a failed read raises — never taken for "no dump"."""
+    from db_pool import get_conn
+    from desktop.p2p import lb_slice_queries, mb_slice_queries
+    with get_conn() as conn:
+        return (mb_slice_queries.local_dump_available(conn),
+                lb_slice_queries.local_dump_available(conn))
+
+
+async def _hold_dump_capabilities() -> None:
     if _dht_service is not None:
         try:
-            from routers.sync import lb_dump_version
-            if lb_dump_version():
-                await _dht_service.announce_capability("lbdump")
-        except Exception as e:
-            logger.warning(f"lbdump capability announce failed: {e}")
-    if _lb_cycle is not None:
-        _lb_cycle.request("sources")
+            mb, lb = await asyncio.to_thread(_dump_versions)
+        except psycopg2.Error as e:
+            logger.warning(f"dump capabilities not read (held as they were): {e}")
+            return
+        await _dht_service.hold_capability("mbdump", bool(mb))
+        await _dht_service.hold_capability("lbdump", bool(lb))
 
 
 def _build_sync_walk():
@@ -1010,7 +1042,7 @@ async def lifespan(app: FastAPI):
                 settings.database_url,
                 {"sautium_lb_pending": lambda: _lb_cycle.request("pending"),
                  "sautium_lb_request": lambda: _lb_cycle.request("request"),
-                 "sautium_lb_sources": lambda: asyncio.create_task(_lb_sources_changed())},
+                 "sautium_lb_sources": lambda: asyncio.create_task(_dumps_changed(_lb_cycle))},
                 lambda: _lb_cycle.running,
                 # A page's request made while no LISTEN was up is asked now.
                 on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()))),
@@ -1028,12 +1060,8 @@ async def lifespan(app: FastAPI):
         _mb_cycle.bind()
         _mb_cycle_tasks = [
             asyncio.create_task(sync_walk.listen_notifications(
-                settings.database_url,
-                {"sautium_mb_pending": lambda: _mb_cycle.request("scrobbles"),
-                 "sautium_enrich_done": lambda: _mb_cycle.request("enrich"),
-                 "sautium_mb_sources_request": lambda: asyncio.create_task(
-                     _mb_cycle.refresh_sources())},
-                lambda: _mb_cycle.running)),
+                settings.database_url, _mb_cycle_wakes(), lambda: _mb_cycle.running,
+                on_listening=lambda: asyncio.create_task(_dumps_changed()))),
             asyncio.create_task(_mb_cycle.dispatch_loop()),
             asyncio.create_task(_mb_cycle.interval_loop()),
         ]
@@ -1108,17 +1136,11 @@ async def lifespan(app: FastAPI):
                     # still bootstrapping is the one announced
                     await _announce_user()
 
-                    # Advertise the MB dump so dump-less nodes can find this
+                    # Advertise the dumps so dump-less nodes can find this
                     # one as a slice source without a LAN beacon or a
-                    # hand-written peer entry.
-                    try:
-                        from routers.sync import lb_dump_version, mb_dump_version
-                        if mb_dump_version():
-                            await _dht_service.announce_capability("mbdump")
-                        if lb_dump_version():
-                            await _dht_service.announce_capability("lbdump")
-                    except Exception as e:
-                        logger.warning(f"dump capability announce failed: {e}")
+                    # hand-written peer entry; a dump job's end says them
+                    # again (_dumps_changed).
+                    await _hold_dump_capabilities()
 
                     # Relay role (Phase D). The master is relay #0, its peer
                     # port reachable by deployment (a forward, a trusted
@@ -2666,17 +2688,12 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
             return
         # Phantom disambiguation joins through the curated genre vocabulary,
         # which slices never carry (it comes from the MB web API, not the dump):
-        # asked on a whole pass only, and not while MusicBrainz is cooling down.
+        # queued on a whole pass while the node holds none, for the consumer of
+        # MusicBrainz's pace to ask — again after a pause or a failure.
         from db_pool import db_query
-        import musicbrainz
-        if (full and not musicbrainz.cooldown_active()
-                and not db_query("SELECT 1 FROM mb_genre LIMIT 1")):
-            import mb_dump_load
-            try:
-                mb_dump_load.load_genre_list()
-            except Exception as e:
-                logger.warning(f"Genre vocabulary fetch failed (phantom "
-                               f"disambiguation degraded): {e}")
+        if full and not db_query("SELECT 1 FROM mb_genre LIMIT 1"):
+            import mb_answers
+            mb_answers.ask_genre_list()
         from canon import algo_canon, canonize_phantom_similars
         from canon.content import (canonicalize_pending, distill_album_residue,
                                    distill_album_coverage)

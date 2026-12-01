@@ -700,6 +700,17 @@ def get_slice_one(conn, name: str, artist_ids: Optional[list] = None) -> dict:
 # Requester side — which names still need a slice
 # ---------------------------------------------------------------------------
 
+# A name the pool asks — what a dump node serves (servable_name): asked
+# otherwise, a name would come back `missing` every cycle. One predicate for
+# the pool and for what waits on it (unanswered_artists). %(name_max)s is
+# NAME_MAX_CHARS.
+_ASKABLE = """{name} IS NOT NULL AND btrim({name}) <> ''
+                  AND length(btrim({name})) <= %(name_max)s
+                  AND {name} !~ '[[:cntrl:]]'
+                  AND lower(btrim({name})) !~ '^\\[.*\\]$'
+                  AND lower(btrim({name})) <> 'various artists'"""
+
+
 def pending_slice_names(conn, limit: int = 200) -> list:
     """The artist names the local canon pipeline waits on — up to `limit` of
     them, DRAWN AT RANDOM from all of them, each in one form (lower(btrim()),
@@ -784,13 +795,7 @@ def pending_slice_names(conn, limit: int = 200) -> list:
             keyed AS (
                 SELECT DISTINCT lower(btrim(p.name)) AS key
                 FROM pending p
-                WHERE p.name IS NOT NULL AND btrim(p.name) <> ''
-                  -- what a dump node serves (servable_name): asked otherwise,
-                  -- a name would come back `missing` every cycle
-                  AND length(btrim(p.name)) <= %(name_max)s
-                  AND p.name !~ '[[:cntrl:]]'
-                  AND lower(btrim(p.name)) !~ '^\\[.*\\]$'
-                  AND lower(btrim(p.name)) <> 'various artists'
+                WHERE """ + _ASKABLE.format(name="p.name") + """
             )
             SELECT k.key FROM keyed k
             -- a signed zero-match closes a name for 30 days, then it is asked
@@ -814,6 +819,30 @@ def pending_slice_names(conn, limit: int = 200) -> list:
                     (sorted(set(keys.values())),))
         closed = {r[0] for r in cur.fetchall()}
         return [n for n in names if keys[n] not in closed]
+
+
+def unanswered_artists(conn, artist_ids) -> set:
+    """Of `artist_ids`, the artists whose MusicBrainz facts are not here yet:
+    on a node without the dump, those whose own name the pool asks
+    (_ASKABLE) and no slice has answered — a zero-match is an answer, a
+    void one none —, the ledger keyed as pending_slice_names keys it (SQL's
+    lower(btrim()), then name_key). Empty on a node with the dump. The canon
+    decides none of them on rows that name no candidate for them, and the
+    one-time wake (db_migrate's mb_facts_wake_v1) wakes those stamped so."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM user_settings WHERE key = %s", (DB_VERSION_KEY,))
+        if cur.fetchone() is not None:
+            return set()
+        cur.execute("SELECT id::text, lower(btrim(name)) FROM artists "
+                    "WHERE id = ANY(%(ids)s::uuid[]) AND " + _ASKABLE.format(name="name"),
+                    {"ids": list(artist_ids), "name_max": NAME_MAX_CHARS})
+        keys = {aid: name_key(key) for aid, key in cur.fetchall()}
+        if not keys:
+            return set()
+        cur.execute("SELECT name_key FROM mb_slice_fetches WHERE name_key = ANY(%s) AND NOT void",
+                    (sorted(set(keys.values())),))
+        answered = {r[0] for r in cur.fetchall()}
+    return {aid for aid, key in keys.items() if key not in answered}
 
 
 # ---------------------------------------------------------------------------

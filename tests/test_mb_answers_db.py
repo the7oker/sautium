@@ -566,6 +566,7 @@ def test_a_node_that_stops_asking_drops_its_queue_once_and_wakes_no_check(node, 
 def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monkeypatch, tmp_path,
                                                                      scratch_dsn):
     import api_cooldown
+    import mb_answers
     import mb_dump_load
     import musicbrainz
     from canon import confirm, genres
@@ -579,7 +580,6 @@ def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monke
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
     monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
     monkeypatch.setattr(mb_dump_load, "stream_load", lambda archive, version, cb, **kw: None)
-    monkeypatch.setattr(mb_dump_load, "load_genre_list", lambda cb: 0)
     monkeypatch.setattr(genres, "refresh_album_mb_genres", lambda cb: None)
     monkeypatch.setattr(mb_dump_load, "VERSION_PATH", str(tmp_path / "VERSION"))
     listen = psycopg2.connect(scratch_dsn)
@@ -594,7 +594,10 @@ def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monke
         cur.execute("SELECT count(*) FROM external_api_cooldown WHERE source = 'musicbrainz'")
         assert cur.fetchone() == (0,)
     listen.poll()
-    assert [n.channel for n in listen.notifies] == ["sautium_mbws"]
+    assert {n.channel for n in listen.notifies} == {"sautium_mbws"}
+    with node.cursor() as cur:                                  # the genre vocabulary, queued (B-217)
+        cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")
+        assert cur.fetchall() == [mb_answers.GENRE_LIST]
     listen.close()
 
 
