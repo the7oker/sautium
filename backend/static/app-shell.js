@@ -960,8 +960,9 @@
      Two kinds of word come down it. A wake (`on`) says "something a screen
      here shows moved" and carries nothing: the screen reads its own state
      again. A named event (`onEvent`) carries its payload — `guidance`, the
-     trail; `load`, the node's load — and is no wake: only who asked for it
-     by name hears it, and nobody fetches anything.
+     trail; `load`, the node's load; `claude`, `codex` and `canonization`,
+     the AI screen's words; `stream`, a connection's name at its connect —
+     and is no wake: only who asked for it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      stream names its connection at connect (`stream`), and this side says
@@ -1060,7 +1061,6 @@
         this.id = JSON.parse(event.data).id;
         this._sayLoad();
         this._sendModels();
-        return;
       }
       const payload = JSON.parse(event.data);
       if (event.type === 'models') this.models = payload;
@@ -16673,6 +16673,9 @@
     const modelLabel = ((MODEL_OPTIONS[provider] || []).find(m => m.id === model) || {}).label || model || '—';
     const auth = ai.auth_state || 'not_authenticated';
     const usage = ai.usage;
+    // A pick this install does not carry (restored from another node's
+    // settings): its row stays, and the agent's block says why
+    const outside = hasProvider && !(ai.providers || []).includes(provider);
 
     // An OAuth sign-in is a CLI agent's, and those render their own block
     // (cliBlock below): this row is the API providers' key or its absence.
@@ -16740,6 +16743,8 @@
           <span class="form-label">Model</span>
           ${!hasProvider
             ? '<span class="form-value muted">Select provider first</span>'
+            : outside
+            ? '<span class="form-value muted">Not in this install</span>'
             : cliBlocksAuth
               ? '<span class="form-value muted">Sign in to choose</span>'
               : (isCli && cliReady)
@@ -17096,7 +17101,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Codex is not installed in this container. Rebuild the Sautium image (it bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
+            This install was set up without Codex: its image does not carry it. Choose another provider above, or use the <b>Sautium Desktop Launcher</b>.
           </div>
         </div>`;
     }
@@ -20426,38 +20431,31 @@
   }
 
   /* ============ AI assistant screen — #more/ai ============ */
-  // Wake-event SSE subscription replaces 2s polling
-  // (CLAUDE.md "Event-driven over polling"). Server emits a wake
-  // whenever the install worker thread mutates state; client re-fetches
-  // /api/settings/ai/claude/state and re-renders in place.
-  //
-  // Two correctness guards:
-  //  - idempotent: renderAI() re-runs on every wake, and re-invokes
-  //    _subscribeClaudeStream(); without an early-return the abort/
-  //    reopen pair would echo the server's initial ping into a
-  //    self-sustaining refresh loop.
-  //  - initial ping skipped: server's "data: {}" on connect is just an
-  //    acknowledgement that the channel is live, not a state change —
-  //    acting on it would re-render immediately after the renderAI()
-  //    that opened the stream in the first place.
-  let _claudeStreamCtrl = null;
-  function _stopClaudeStream() {
-    if (_claudeStreamCtrl) { _claudeStreamCtrl.abort(); _claudeStreamCtrl = null; }
-  }
-  function _subscribeClaudeStream() {
-    if (_claudeStreamCtrl) return;
-    if (typeof window.sseStream !== 'function') return;
-    let primed = false;
-    _claudeStreamCtrl = window.sseStream('/api/settings/ai/claude/stream', () => {
-      if (!primed) { primed = true; return; }
-      if (!parseHash().startsWith('more/ai')) {
-        _stopClaudeStream();
-        return;
-      }
-      renderAI(screenRoot(), { look: false });
-    }, (_err) => {
-      // sseStream auto-reconnects with backoff; nothing to do here.
-    });
+  // The screen's words ride the Library stream by name (libraryWake):
+  // `claude` and `codex` — a CLI agent's install, sign-in or verdict moved —
+  // and `canonization`, a batch of the AI canonization ran. Each reads the
+  // screen again in place; a connection of the stream that opens anew
+  // (`stream`) may have missed one, so it reads too. They were three streams
+  // of their own until 2026-11-30 (B-218): with the two every page holds,
+  // two tabs on this screen held eight connections, and the browser — six
+  // to a host over HTTP/1.1 — held every other request of both tabs, signed
+  // as it was made, until a stream ended; the node then refused them as
+  // stale. The subscription leaves with the screen — and is never made by a
+  // render that finished after the person left it: the root a word reads is
+  // the screen's at that moment, so a subscription made then would draw this
+  // screen over the next one.
+  let _aiWords = null;
+  function _hearAiWords() {
+    if (_aiWords || !parseHash().startsWith('more/ai')) return;
+    const again = () => renderAI(screenRoot(), { look: false });
+    _aiWords = ['claude', 'codex', 'canonization', 'stream'].map(name => libraryWake.onEvent(name, again));
+    const left = () => {
+      if (parseHash().startsWith('more/ai')) return;
+      window.removeEventListener('sautium:route', left);
+      _aiWords.forEach(sub => sub.abort());
+      _aiWords = null;
+    };
+    window.addEventListener('sautium:route', left);
   }
   async function _fetchClaudeState(look) {
     try {
@@ -20465,24 +20463,6 @@
       if (r.ok) return await r.json();
     } catch (_) {}
     return null;
-  }
-  // Codex mirror of the Claude Code wake-event channel above.
-  let _codexStreamCtrl = null;
-  function _stopCodexStream() {
-    if (_codexStreamCtrl) { _codexStreamCtrl.abort(); _codexStreamCtrl = null; }
-  }
-  function _subscribeCodexStream() {
-    if (_codexStreamCtrl) return;
-    if (typeof window.sseStream !== 'function') return;
-    let primed = false;
-    _codexStreamCtrl = window.sseStream('/api/settings/ai/codex/stream', () => {
-      if (!primed) { primed = true; return; }
-      if (!parseHash().startsWith('more/ai')) {
-        _stopCodexStream();
-        return;
-      }
-      renderAI(screenRoot(), { look: false });
-    }, (_err) => {});
   }
   // A sign-in starts on the account's password (askStepUp); the start's
   // sealed answer carries the grant the rest of that sign-in quotes — the
@@ -20531,22 +20511,6 @@
       else if (held || !_signinGrants.codex) sg.code_elsewhere = true;
     }
     return st;
-  }
-  // AI-canonization run: same wake-event SSE pattern (server pushes on each
-  // batch; client re-fetches /api/settings/ai and re-renders in place).
-  let _aiCanonStreamCtrl = null;
-  function _stopAiCanonStream() {
-    if (_aiCanonStreamCtrl) { _aiCanonStreamCtrl.abort(); _aiCanonStreamCtrl = null; }
-  }
-  function _subscribeAiCanonStream() {
-    if (_aiCanonStreamCtrl) return;
-    if (typeof window.sseStream !== 'function') return;
-    let primed = false;
-    _aiCanonStreamCtrl = window.sseStream('/api/settings/ai/canonization/stream', () => {
-      if (!primed) { primed = true; return; }
-      if (!parseHash().startsWith('more/ai')) { _stopAiCanonStream(); return; }
-      renderAI(screenRoot(), { look: false });
-    }, (_err) => {});
   }
   // Pull a human-readable message out of a FastAPI error response.
   // FastAPI's HTTPException renders as `{"detail": "..."}` — showing
@@ -20637,10 +20601,29 @@
     _wireBack(root);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
+    // A pick the node refused is said: the screen would otherwise show the
+    // one before it as though the tap had not been made
+    const putPick = async (what, path, body) => {
+      let r;
+      try {
+        r = await fetch(path, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      } catch (err) {
+        notices.toast({ kind: 'error', key: 'ai.pick', title: `${what} not changed`, text: escapeProfileHtml(String(err.message || err)) });
+        return;
+      }
+      if (r.status === 401 && r.headers.get('X-Sautium-Auth-Error') === 'stale-ts') {
+        notices.toast({ kind: 'info', key: 'ai.pick', title: `${what} not changed`,
+                        text: 'This browser held the choice and sent it only now, so the node refused it as '
+                          + 'too old. Pick it again if you still want it.' });
+      } else if (!r.ok) {
+        notices.toast({ kind: 'error', key: 'ai.pick', title: `${what} not changed`, text: escapeProfileHtml(await _errorMessage(r)) });
+      }
+    };
     onAction('[data-action="pick-provider"]', async () => {
-      const id = await openSettingsPicker({ title: 'Provider', options: PROVIDER_OPTIONS, currentId: ai.provider });
+      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id));
+      const id = await openSettingsPicker({ title: 'Provider', options, currentId: ai.provider });
       if (id && id !== ai.provider) {
-        await fetch('/api/settings/ai/provider', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ provider: id }) });
+        await putPick('Provider', '/api/settings/ai/provider', { provider: id });
         refreshAiAvailability();
         render();
       }
@@ -20649,7 +20632,7 @@
       const options = MODEL_OPTIONS[ai.provider] || [];
       const id = await openSettingsPicker({ title: 'Model', options, currentId: ai.model });
       if (id && id !== ai.model) {
-        await fetch('/api/settings/ai/model', { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ model: id }) });
+        await putPick('Model', '/api/settings/ai/model', { model: id });
         render();
       }
     });
@@ -20670,8 +20653,7 @@
         const r = await fetch('/api/settings/ai/claude/install', { method: 'POST' });
         if (!r.ok) { await _ccError('Claude Code install failed', r); return; }
       } catch (err) { await _ccError('Claude Code install failed', null, err); return; }
-      // No client-side polling — server wakes us on install state
-      // transitions over /api/settings/ai/claude/stream.
+      // The install's transitions come as the Library stream's `claude`
       render();
     });
     // Sign-in: start / paste the code / cancel. Each call returns the
@@ -20768,9 +20750,7 @@
       if (it) openCanonDetails(it);
     });
 
-    if (ai.provider === 'claude_code' || researchNeedsClaude) _subscribeClaudeStream();
-    if (ai.provider === 'codex') _subscribeCodexStream();
-    if (ai.canonization && ai.canonization.available) _subscribeAiCanonStream();
+    _hearAiWords();
     refreshAiAvailability();
     guide.paint();
   }
