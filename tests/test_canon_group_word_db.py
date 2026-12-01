@@ -29,6 +29,7 @@ pytest.importorskip("sqlalchemy")
 
 import mb_fakes  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Library, Slice  # noqa: E402
+from record_sig import MATCHER_VERSION  # noqa: E402
 
 REICH, PLAYERS, ARTIST, GUEST = (f"7b2c0000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3, 4))
 STUDIO_RG, LIVE_RG, COMP_RG = (f"7b2c0000-0000-4000-8000-0000000000a{i}" for i in (1, 2, 3))
@@ -193,9 +194,10 @@ def test_the_track_layer_stamps_a_grouped_album_s_file_with_its_group_s_recordin
         cur.execute("""SELECT av.album_id::text, mf.recording_mbid::text FROM media_files mf
                          JOIN album_variants av ON av.id = mf.album_variant_id""")
         assert dict(cur.fetchall()) == {hits: comp, other: single}
-        # the binding the stamps moved away from is pruned, as apply_artist prunes
-        cur.execute("SELECT recording_mbid::text FROM track_mbids ORDER BY 1")
-        assert [r[0] for r in cur.fetchall()] == sorted([comp, single])
+        # the binding the stamps moved away from is pruned, as apply_artist prunes;
+        # what the files carry is bound under this matcher
+        cur.execute("SELECT recording_mbid::text, matcher_version FROM track_mbids ORDER BY 1")
+        assert cur.fetchall() == sorted([(comp, MATCHER_VERSION), (single, MATCHER_VERSION)])
 
 
 @pytest.mark.parametrize("group_title, by_the_guest", (("Part 2", True), ("Part 8", False)))
@@ -269,6 +271,18 @@ def test_an_album_s_group_set_or_changed_wakes_the_track_only_artists_of_its_fil
         assert woken() == []
         cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (LIVE_RG, album))
         assert woken() == ["A Guest"]
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        cur.execute("UPDATE albums SET musicbrainz_id = NULL WHERE id = %s", (album,))   # a wrong group cleared
+        assert woken() == ["A Guest"]
+        # an artist that is primary album artist only of a mix of others' tracks has
+        # no album of its own to the canon (its plan is empty): the track layer's
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        mixer = _guest_file(cur, album, "A Mixer", "Four", 264.0, 4)
+        mix = Library(cur, "Someone Else").album("The Mix", [("Five", 300.0)])
+        cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s", (mixer, mix))
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (STUDIO_RG, album))
+        assert woken() == ["A Guest", "A Mixer"]
 
 
 def test_one_pass_sets_the_group_before_the_track_layer_stamps(node):

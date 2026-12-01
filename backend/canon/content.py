@@ -190,7 +190,7 @@ CREATE INDEX ON _gtracks USING gin (nt gin_trgm_ops)"""
 _AGROUP_DROP = "DROP TABLE IF EXISTS _agroup; DROP TABLE IF EXISTS _gtracks"
 _GTRACKS_FILL_SQL = f"""
 INSERT INTO _gtracks
-SELECT ag.album_id, gt.* FROM _agroup ag CROSS JOIN LATERAL ({_GROUP_TRACKS_SQL.format(rg="ag.rg")}) gt"""
+SELECT DISTINCT ag.album_id, gt.* FROM _agroup ag CROSS JOIN LATERAL ({_GROUP_TRACKS_SQL.format(rg="ag.rg")}) gt"""
 
 # Match owned tracks (scoped to %(albums)s) against the temp _recs.
 # ta2: only the artist's own tracks — a mixed directory must not dilute coverage.
@@ -375,7 +375,7 @@ UPDATE {table} f SET recording_mbid = coalesce((
        AND EXISTS (SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
                     WHERE acn.artist_credit IN (g.tac, g.rac) AND a.gid = %(dom)s::uuid)
      ORDER BY g.nt = o.ntitle DESC,
-              (coalesce(f.disc_number, 1) = g.disc AND f.track_number = g.pos) DESC,
+              coalesce(coalesce(f.disc_number, 1) = g.disc AND f.track_number = g.pos, FALSE) DESC,
               (g.len IS NULL), similarity(g.nt, o.ntitle) DESC, abs(g.len / 1000.0 - o.dur), g.rec_mbid
      LIMIT 1), %(rec)s::uuid)
  WHERE f.track_id = %(track)s::uuid{_NOT_POSITIONAL.format(f="f")}""" for table in ("media_files", "hqp_library_files")}
@@ -981,6 +981,19 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
                     # (CANON-CLASSICAL-DESIGN §5.2, as apply_artist prunes)
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": [h["track_id"] for h in dom_hits]})
                     st["track_mbids_pruned"] = cur.rowcount
+                    # and binds what its files now carry under this matcher —
+                    # restating its own rows of an older one, as apply_artist
+                    # does (bind_owned_recordings never restates the node's own)
+                    for table in ("media_files", "hqp_library_files"):
+                        cur.execute(f"""
+                            INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
+                            SELECT DISTINCT ON (f.recording_mbid) f.recording_mbid, f.track_id,
+                                   'overlap_verified', %(mv)s
+                              FROM {table} f
+                             WHERE f.track_id = ANY(%(tracks)s::uuid[]) AND f.recording_mbid IS NOT NULL
+                               {_NOT_POSITIONAL.format(f="f")}
+                             ORDER BY f.recording_mbid, f.track_id""" + _LOCAL_BINDING_WINS,
+                                    {"tracks": [h["track_id"] for h in dom_hits], "mv": MATCHER_VERSION})
                 # inside the txn on purpose: commit clears them; a rollback
                 # reverts the SET and the temp table along with the work
                 cur.execute("RESET pg_trgm.similarity_threshold")
@@ -2787,6 +2800,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         ORDER BY NOT EXISTS (SELECT 1 FROM album_artists aa
                                JOIN album_variants av ON av.album_id = aa.album_id
                                JOIN owned_files f ON f.album_variant_id = av.id
+                               JOIN track_artists ta2 ON ta2.track_id = f.track_id
+                                AND ta2.artist_id = aa.artist_id AND ta2.role = 'primary'
                               WHERE aa.artist_id = ar.id AND aa.role = 'primary'),
                  ar.last_mb_sync NULLS FIRST, ar.name
         LIMIT %(lim)s
@@ -2844,7 +2859,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     except Exception as e:
         st["errors"] += 1
         logger.error("canon: the positional pass failed: %s", e)
-    editions_for = list(dict.fromkeys(done + st.get("positional", {}).pop("album_artists", [])))
+    editions_for = list(dict.fromkeys(done + [a for a, _ in track_only]
+                                      + st.get("positional", {}).pop("album_artists", [])))
     if editions_for:
         # scoped edition split + RG rename, the positional pass's albums' credit too
         apply_editions(dry_run=False, artist_ids=editions_for, waiting=waiting,
