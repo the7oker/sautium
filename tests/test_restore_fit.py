@@ -15,6 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -392,6 +393,247 @@ def test_a_fit_that_fails_leaves_the_nodes_database_as_it_was(admin, tmp_path, m
     assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
 
 
+def test_a_restore_names_each_step_after_the_data_as_pg_restore_begins_it(admin, tmp_path):
+    """B-207 (MASTER-PI §23.5): the restore's one counter was the bytes handed
+    to pg_restore, which end in its first minutes; the index builds after
+    them — the longest part on a Pi — said nothing. Every phase is heard as
+    it begins: what it may take here first, the data's end once, then every
+    item pg_restore starts after the data, numbered among the items of its
+    kind in the dump's own table of contents — the counts the restored
+    database's own — then the migrations and the swap, each with the time
+    since the start."""
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    heard = []
+    result = _restore(path, machine=MACHINE_A, file_size=path.stat().st_size,
+                      progress=lambda phase, **f: heard.append((phase, f)))
+    phases = [phase for phase, _ in heard]
+    assert phases[0] == "preparing" and heard[0][1]["up_to_minutes"] >= 5
+    ends = [i for i, (phase, f) in enumerate(heard) if phase == "restoring" and f.get("done")]
+    assert len(ends) == 1 and "restoring" not in phases[ends[0] + 1:]
+    assert heard[ends[0]][1]["bytes"] <= heard[ends[0]][1]["total"] == path.stat().st_size
+    items = [f for phase, f in heard if phase == "building"]
+    assert phases.index("building") == ends[0] + 1
+    kinds = list(dict.fromkeys(f["kind"] for f in items))
+    assert kinds == ["CONSTRAINT", "INDEX", "TRIGGER", "FK CONSTRAINT"]       # pg_dump's order
+    for kind in kinds:
+        its = [f for f in items if f["kind"] == kind]
+        assert [f["n"] for f in its] == list(range(1, len(its) + 1)) and {f["of"] for f in its} == {len(its)}
+    indexes = _one(TARGET, "SELECT count(*) FROM pg_indexes i WHERE schemaname = 'public' AND NOT EXISTS "
+                           "(SELECT 1 FROM pg_constraint c WHERE c.conindid = "
+                           "format('%I.%I', i.schemaname, i.indexname)::regclass)")[0][0]
+    assert sum(f["kind"] == "INDEX" for f in items) == indexes
+    assert "idx_embedding_segments_vector" in {f["name"] for f in items}
+    assert phases[-2:] == ["migrating", "swapping"]
+    elapsed = [f["elapsed"] for _, f in heard if "elapsed" in f]
+    assert elapsed == sorted(elapsed) and result["elapsed"] >= elapsed[-1]
+
+
+def test_a_restore_that_fails_says_pg_restores_error_not_its_steps(admin, tmp_path, monkeypatch):
+    """pg_restore --verbose says every item it starts; a failure still
+    reads as pg_restore's own error, and leaves the node's database as it
+    was."""
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fresh(admin, TARGET)
+    _exec(TARGET, _setting_rows([("output.type", '"local"')]))
+    monkeypatch.setattr(nb, "_build_session", lambda target, dbname: {"maintenance_work_mem": "no-such-size"})
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")                      # a person's language: pg_restore's words stay its own
+    monkeypatch.setenv("LANGUAGE", "de")
+    with pytest.raises(nb.BackupError) as failed:
+        _restore(path, machine=MACHINE_A, file_size=path.stat().st_size)
+    said = str(failed.value)
+    assert said.startswith("pg_restore failed (exit 1):") and "maintenance_work_mem" in said
+    assert "creating" not in said and "processing data" not in said
+    assert _setting(TARGET, "output.type") == "local"
+    assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
+
+
+def _fake_pg_restore(tmp_path, monkeypatch, items: int, error: Optional[str]) -> None:
+    """pg_restore as the restore drives it, its lines written by a script:
+    the listing for `-l`; for the restore, the dump read whole, the data's
+    lines, then `items` index builds said — far more than a pipe holds — and
+    `error` with exit 1, or exit 0."""
+    script = tmp_path / "bin" / "pg_restore"
+    script.parent.mkdir()
+    script.write_text(f"""#!/bin/sh
+case " $* " in *" -l "*) cat >/dev/null; echo "1; 1259 1 INDEX public idx_0 o"; exit 0;; esac
+cat >/dev/null
+echo 'pg_restore: processing data for table "public.t"' >&2
+i=0; while [ $i -lt {items} ]; do echo "pg_restore: creating INDEX \\"public.idx_$i\\"" >&2; i=$((i+1)); done
+{f"echo 'pg_restore: error: {error}' >&2; exit 1" if error else "exit 0"}
+""")
+    script.chmod(0o755)
+    real = nb.PgTarget.tool
+    monkeypatch.setattr(nb.PgTarget, "tool", lambda self, name: str(script) if name == "pg_restore" else real(self, name))
+
+
+def test_a_restore_that_fails_in_its_index_builds_says_pg_restores_error(admin, tmp_path, monkeypatch):
+    """Review round 1 (L9): B-207's failure is one in the index builds, after
+    hundreds of pg_restore's lines: its error is its own last words, never
+    its steps."""
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fake_pg_restore(tmp_path, monkeypatch, 3000, "could not resize shared memory segment: No space left on device")
+    heard = []
+    with pytest.raises(nb.BackupError) as failed:
+        _restore(path, machine=MACHINE_A, file_size=path.stat().st_size,
+                 progress=lambda phase, **f: heard.append((phase, f)))
+    assert str(failed.value) == ("pg_restore failed (exit 1): pg_restore: error: could not resize shared memory "
+                                 "segment: No space left on device")
+    assert sum(phase == "building" for phase, _ in heard) == 3000
+
+
+def test_a_step_that_cannot_be_said_ends_the_restore_and_never_hangs_it(admin, tmp_path, monkeypatch):
+    """Review round 1 (M1): the reader of pg_restore's lines says each step;
+    a saying that raises (a terminal piped to a reader that left) must not
+    leave pg_restore's lines undrained — it would stop mid-write, and the
+    restore with it, for good. The error ends the restore, as its own."""
+    import threading
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    _fake_pg_restore(tmp_path, monkeypatch, 3000, None)
+
+    def progress(phase, **f):
+        if phase == "building":
+            raise BrokenPipeError(32, "the terminal's reader left")
+    outcome = []
+
+    def run():
+        try:
+            _restore(path, machine=MACHINE_A, file_size=path.stat().st_size, progress=progress)
+        except BaseException as e:
+            outcome.append(e)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(120)
+    assert not worker.is_alive(), "the restore hung"
+    assert isinstance(outcome[0], BrokenPipeError)
+    assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
+
+
+def test_a_count_that_cannot_be_said_ends_the_restore_and_never_hangs_it(admin, tmp_path, monkeypatch):
+    """Review round 2 (M-a): the bytes are said on the restore's own thread,
+    between its writes; a saying that raises a broken pipe (`… | tee` whose
+    reader left) is no pipe of pg_restore's — taken for one, pg_restore's
+    input stayed open and the restore waited on it for good. It ends the
+    restore, pg_restore with it."""
+    import threading
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    monkeypatch.setattr(nb, "SAY_BYTES_EVERY", 0)
+    counts = []
+
+    def progress(phase, **f):
+        if phase == "restoring":
+            counts.append(f["bytes"])
+            if len(counts) == 3:
+                raise BrokenPipeError(32, "the terminal's reader left")
+
+    class Sliced:
+        """The file's chunks handed over in 64 KB pieces: many counts."""
+
+        def __init__(self, reader):
+            self._reader = reader
+
+        def __getattr__(self, name):
+            return getattr(self._reader, name)
+
+        def remaining_members(self):
+            for member in self._reader.remaining_members():
+                if member.name == nb.DB_MEMBER:
+                    chunks = member.chunks
+                    member = type("Member", (), {"name": member.name, "chunks": staticmethod(
+                        lambda: (c[i:i + 65536] for c in chunks() for i in range(0, len(c), 65536)))})()
+                yield member
+    outcome = []
+
+    def run():
+        with open(path, "rb") as fp:
+            reader = nb.BackupReader(fp)
+            reader.unlock_with_seeds([SEED])
+            try:
+                nb.restore_database(Sliced(reader), _target(TARGET), manifest=reader.read_manifest(), replace=True,
+                                    progress=progress, file_size=path.stat().st_size, machine=MACHINE_A)
+            except BaseException as e:
+                outcome.append(e)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(120)
+    assert not worker.is_alive(), "the restore hung"
+    assert isinstance(outcome[0], BrokenPipeError) and len(counts) == 3
+    assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
+
+
+def test_pg_restores_error_comes_first_whatever_it_quotes_after_it():
+    """Review round 2 (L-d): pg_restore quotes the failed statement after its
+    error (`Command was: …`), a whole function's body; the error leads."""
+    import time
+    report = nb._RestoreReport(lambda *_a, **_k: None, None, None, time.monotonic())
+    report.line("pg_restore: error: could not execute query: ERROR:  syntax error at or near \"x\"")
+    for i in range(40):
+        report.line(f"    body line {i};")
+    said = report.said_error()
+    assert said.startswith('pg_restore: error: could not execute query: ERROR:  syntax error at or near "x"\n…\n')
+    assert said.endswith("body line 39;")
+
+
+def test_the_restore_report_keeps_one_order():
+    """The bytes are counted by the restore's thread, the items said by the
+    reader of pg_restore's lines (here both from one, in the order the two
+    can meet): the data's end is said once, before the first item after it,
+    and no count of bytes after it; an item before the data (pg_restore's
+    tables and types) is no step after it, nor a kind pg_dump puts in the
+    data (statistics); INDEX ATTACH is no index in the count."""
+    import time
+    heard = []
+    reader = type("Reader", (), {"bytes_read": 10})()
+    report = nb._RestoreReport(lambda phase, **f: heard.append((phase, f)), reader, 100, time.monotonic())
+    report.listed(["; Archive created at …", "7; 1259 18734 INDEX public idx_a postgres",
+                   "10; 0 0 INDEX ATTACH public idx_a_child postgres",
+                   "8; 2606 17242 FK CONSTRAINT public t t_fkey postgres",
+                   "9; 2606 17243 CONSTRAINT public t t_pkey postgres"])
+    report.data()
+    report.line('pg_restore: creating TABLE "public.t"')
+    report.line('pg_restore: processing data for table "public.t"')
+    report.line('pg_restore: creating STATISTICS DATA "public.t"')
+    report.line('pg_restore: creating CONSTRAINT "public.t t_pkey"')
+    report.data()
+    report.line('pg_restore: creating INDEX "public.idx_a"')
+    report.line("pg_restore: error: could not execute query: ERROR:  out of memory")
+    report.data_end()
+    assert [phase for phase, _ in heard] == ["restoring", "restoring", "building", "building"]
+    assert heard[1][1]["done"] and heard[1][1]["bytes"] == 10
+    assert {k: v for k, v in heard[2][1].items() if k != "elapsed"} == {"kind": "CONSTRAINT", "name": "t_pkey",
+                                                                        "n": 1, "of": 1}
+    assert heard[3][1]["name"] == "idx_a" and heard[3][1]["of"] == 1
+    assert report.tail == ["pg_restore: error: could not execute query: ERROR:  out of memory"]
+    # a listing that failed costs the counts alone
+    heard.clear()
+    report = nb._RestoreReport(lambda phase, **f: heard.append((phase, f)), reader, 100, time.monotonic())
+    report.listed(None)
+    report.line('pg_restore: executing SEQUENCE SET t_id_seq')
+    report.line('pg_restore: creating INDEX "public.idx_a"')
+    assert heard[-1][1]["of"] is None and heard[-1][1]["n"] == 1
+
+
+def test_a_restore_may_take_more_where_the_machine_has_less(monkeypatch):
+    """What a person reads before the first byte: an upper bound, by the
+    machine's row and the file's size — the master's 3.56 GB in 12 minutes
+    on a 16 GB Pi 5 is under the bound said there."""
+    from desktop import machine_tier
+    assert machine_tier.restore_minutes(15.8, 3_560_136_217) == 20 >= 12
+    assert machine_tier.restore_minutes(7.6, 3_560_136_217) == 45
+    assert machine_tier.restore_minutes(3.7, 3_560_136_217) == 60
+    assert machine_tier.restore_minutes(1.8, 3_560_136_217) == 90
+    assert machine_tier.restore_minutes(15.8, 80_000_000) == 5
+    # a server that took no build of the row's size builds at its own: the row below's minutes (review M4)
+    assert machine_tier.restore_minutes(15.8, 3_560_136_217, refused=True) == 45
+    assert machine_tier.restore_minutes(1.8, 3_560_136_217, refused=True) == 90
+    monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: None)
+    assert nb.restore_up_to(3_560_136_217) is None
+
+
 def test_a_filesystem_without_hard_links_still_names_the_machine(tmp_path, monkeypatch):
     def no_links(*_a, **_k):
         raise PermissionError(1, "Operation not permitted")
@@ -488,7 +730,7 @@ def _restore_seeing_pg_restore(monkeypatch, path, build):
     seen, popen = [], nb.subprocess.Popen
 
     def spy(cmd, **kw):
-        if "pg_restore" in Path(cmd[0]).name:
+        if "pg_restore" in Path(cmd[0]).name and "-l" not in cmd:     # not the listing of its contents
             seen.append(kw["env"])
         return popen(cmd, **kw)
     monkeypatch.setattr(nb.subprocess, "Popen", spy)
@@ -507,8 +749,11 @@ def test_the_index_builds_take_the_machines_session_where_such_a_build_starts(ad
     _fresh(admin, TARGET)
     servers_own(maintenance_work_mem="16MB", max_parallel_maintenance_workers="2")
     monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=0")          # what the environment had is kept
+    monkeypatch.setenv("LC_ALL", "uk_UA.UTF-8")
     with caplog.at_level(logging.INFO, logger=nb.logger.name):
         env = _restore_seeing_pg_restore(monkeypatch, path, ("24MB", 3))
+    # pg_restore's lines in its own words, whatever language the person reads (review M2)
+    assert env["LC_MESSAGES"] == "C" and env["LANGUAGE"] == "" and "LC_ALL" not in env
     assert env["PGOPTIONS"] == ("-c statement_timeout=0 -c maintenance_work_mem=24576kB "
                                 "-c max_parallel_maintenance_workers=3")
     # the words are the ones a session takes
@@ -560,7 +805,7 @@ def test_the_session_is_never_below_what_the_server_gives_every_session(admin, s
     assert nb._server_takes(target, TARGET, "24MB", 6) == {"max_parallel_maintenance_workers": "6"}
     # more than the server allows a session at all is cut to that, and then asked like any other
     with caplog.at_level(logging.WARNING, logger=nb.logger.name):
-        assert nb._server_takes(target, TARGET, "8000000GB", 3) == {}
+        assert nb._server_takes(target, TARGET, "8000000GB", 3) is None             # refused: the server's own
     assert "maintenance_work_mem 2147483647kB" in caplog.text
     assert _one(TARGET, f"SELECT to_regclass('{nb._BUILD_PROBE}') IS NULL") == [(True,)]
 
@@ -571,6 +816,6 @@ def test_whatever_the_server_refuses_of_the_session_keeps_its_own_settings(admin
     _fresh(admin, TARGET)
     servers_own(maintenance_work_mem="16MB")
     with caplog.at_level(logging.WARNING, logger=nb.logger.name):
-        assert nb._server_takes(_target(TARGET), TARGET, "a lot", 3) == {}
+        assert nb._server_takes(_target(TARGET), TARGET, "a lot", 3) is None
     assert "takes no index build at maintenance_work_mem a lot" in caplog.text
     assert "PG_SHM_SIZE" not in caplog.text                            # no remedy named for what is no want of room

@@ -325,8 +325,29 @@ def buildx_note() -> Optional[str]:
             f"build one — an update that has to build would fail. Install it ({BUILDX_PACKAGES}).")
 
 
+def backend_ids(*status: str) -> List[str]:
+    """The backend service's own containers — never a one-off `compose run
+    backend` (an identity's import, a restore), which `compose ps` lists
+    under the service as well: compose's own label tells them apart."""
+    listed = run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"])
+    if listed.returncode != 0:
+        raise Stop("docker compose could not say what runs: " + node_said(listed))
+    ids = out(listed).split()
+    if not ids:
+        return []
+    # one line a container, its full id beside the label: matched by id, so
+    # a container gone between the two reads drops out without shifting any
+    inspected = run(["docker", "inspect", "--format",
+                     '{{.Id}} {{index .Config.Labels "com.docker.compose.oneoff"}}', *ids])
+    labelled = out(inspected)
+    if inspected.returncode != 0 and not labelled:
+        raise Stop("docker could not say what the backend's containers are: " + node_said(inspected))
+    own = {full for full, _, label in (line.partition(" ") for line in labelled.splitlines()) if label == "False"}
+    return [i for i in ids if any(full.startswith(i) for full in own)]
+
+
 def node_running() -> bool:
-    return bool(out(run(agent.compose_cmd(ROOT) + ["ps", "-q", "--status", "running", "backend"])))
+    return bool(backend_ids("--status", "running"))
 
 
 def ports_taken() -> List[str]:
@@ -374,6 +395,49 @@ def block(title: str, why: str, commands: List[str], undo: List[str]) -> None:
     for line in undo:
         say(f"    {line}")
     say()
+
+
+def group_takes_effect() -> str:
+    """What gives this user the docker group, said after its block: a
+    sign-in reads it — but this user's services (the host agent's) keep the
+    groups they started with, and with lingering they run from the machine's
+    start to its stop, whoever signs out."""
+    if lingering():
+        return ("then restart this machine (sudo reboot) and run ./sautium again: signing out is not enough here, "
+                "this user's services run from the machine's start and take the group only when they start again")
+    return ("then sign out of every session of this user, wait ten seconds and sign in again (the group is "
+            "read at sign-in), and run ./sautium again")
+
+
+def docker_socket_group() -> Optional[int]:
+    """The group Docker's own socket is open to — None where Docker is
+    reached another way (a DOCKER_HOST, a rootless daemon) or by root's."""
+    if os.environ.get("DOCKER_HOST"):
+        return None
+    try:
+        gid = os.stat("/var/run/docker.sock").st_gid
+    except OSError:
+        return None
+    return gid or None
+
+
+def manager_lacks_docker(proc: str = "/proc") -> bool:
+    """Whether this user's service manager — where the host agent's units
+    run — lacks the group Docker's socket is open to, though this terminal
+    has it: a manager that started before the user joined the group (a
+    lingering one, or a session kept open)."""
+    gid = docker_socket_group()
+    if gid is None or gid not in os.getgroups():
+        return False
+    pid = out(run(["systemctl", "show", f"user@{os.getuid()}.service", "-p", "MainPID", "--value"]))
+    if not pid.isdigit() or pid == "0":
+        return False
+    try:
+        with open(f"{proc}/{pid}/status", encoding="ascii", errors="replace") as f:
+            groups = next((line.split()[1:] for line in f if line.startswith("Groups:")), None)
+    except OSError:     # the manager went between the two reads
+        return False
+    return groups is not None and str(gid) not in groups
 
 
 def lingering() -> bool:
@@ -964,7 +1028,7 @@ def database_volume_exists() -> bool:
 
 def env_plan(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optional[str],
              ram_gib: float, assistant: str, volume_exists: bool,
-             roots: bool = True) -> Dict[str, Optional[str]]:
+             roots: bool = True, hqplayer: Optional[str] = None) -> Dict[str, Optional[str]]:
     """The keys the setup owns and their values, given what .env holds — None
     for a key that is to have no line (PostgreSQL's, where the compose
     file's own defaults fit this machine's memory). A key
@@ -974,7 +1038,10 @@ def env_plan(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optio
     IMAGE carries follows the birth at first, what .env holds afterwards,
     and `asked_preset` (--preset) whenever it is given — the way an install
     set up without the models gets them. `roots` false (keeps_music_line):
-    the music line and the compose files stay as they are."""
+    the music line and the compose files stay as they are. `hqplayer`:
+    HQPlayer Desktop's folder on this machine (hqplayer_folder), named for
+    the playback diagnostics where .env names none — a line of the person's
+    own, an empty one included, is theirs."""
     plan: Dict[str, Optional[str]] = {}
     if "POSTGRES_PASSWORD" not in held and not volume_exists:
         plan["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
@@ -989,6 +1056,8 @@ def env_plan(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optio
     plan["CODEX_CLI_ENABLED"] = carried
     if "DEFAULT_PROVIDER" not in held:
         plan["DEFAULT_PROVIDER"] = "none"
+    if hqplayer and "HQPLAYER_DATA_DIR" not in held:
+        plan["HQPLAYER_DATA_DIR"] = hqplayer
     if roots:
         plan["COMPOSE_FILE"] = f"{COMPOSE_FILE}:{ROOTS_OVERRIDE}"
         # The base file's own mount needs a folder: an empty one of the
@@ -997,6 +1066,14 @@ def env_plan(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optio
     elif "COMPOSE_FILE" not in held:
         plan["COMPOSE_FILE"] = COMPOSE_FILE
     return plan
+
+
+def hqplayer_folder() -> Optional[str]:
+    """HQPlayer Desktop's own folder on this machine — its settings and its
+    log, which the playback diagnostics read through the compose files'
+    read-only mount — where this user runs it: `~/.hqplayer`."""
+    folder = Path.home() / ".hqplayer"
+    return str(folder) if folder.is_dir() and not folder.is_symlink() else None
 
 
 def image_choice(held: Dict[str, str], *, preset: Optional[str], asked_preset: Optional[str],
@@ -1219,7 +1296,7 @@ def build(state: dict, env: Dict[str, str], planned) -> None:
 
 def backend_container() -> str:
     """The backend container's id, running or not; "" where there is none."""
-    return out(run(agent.compose_cmd(ROOT) + ["ps", "--all", "-q", "backend"]))
+    return " ".join(backend_ids("--all"))
 
 
 def postgres_remade() -> bool:
@@ -2090,7 +2167,8 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         return
     if not args.yes and sys.stdin.isatty():
         try:
-            input("Run the ones you want in another terminal, then press Enter here (Enter alone goes on without them): ")
+            input("The setup runs no sudo itself and waits here: paste each block you want into a second terminal, "
+                  "let it finish there, then press Enter here (Enter alone goes on without them): ")
         except EOFError:
             pass
     if "linger" in shown:
@@ -2139,9 +2217,15 @@ def cmd_setup(args) -> int:
               "start containers — which on this machine is as much as root may do.",
               [f"sudo usermod -aG docker {shlex.quote(user)}"],
               [f"sudo gpasswd -d {shlex.quote(user)} docker"])
-        raise Stop("then sign out and in again (the group is read at sign-in), and run ./sautium again")
+        raise Stop(group_takes_effect())
     if kind != "ok":
         raise Stop(sentence)
+    if manager_lacks_docker():
+        raise Stop("Docker answers this terminal but not this user's services, which started before the user "
+                   "joined the docker group and keep the groups they started with — the host agent's updates "
+                   "run there. Restart this machine (sudo reboot), or those services alone (sudo systemctl "
+                   f"restart user@{os.getuid()}.service — it stops what they run, HQPlayer among them), then run "
+                   "./sautium again")
     say(sentence)
     note = buildx_note()
     if note:
@@ -2228,11 +2312,14 @@ def cmd_setup(args) -> int:
                 say(NOT_SEEN_LATER)
         (ROOT / "data" / "no-library").mkdir(parents=True, exist_ok=True)
     plan = env_plan(held, preset=preset, asked_preset=args.preset, ram_gib=m["ram_gib"],
-                    assistant=assistant, volume_exists=volume, roots=not by_line)
+                    assistant=assistant, volume_exists=volume, roots=not by_line, hqplayer=hqplayer_folder())
     changed = write_env(plan)
     if changed:
         say(".env: " + ", ".join(k for k in changed if k != "POSTGRES_PASSWORD")
             + (" (and the database's password)" if "POSTGRES_PASSWORD" in changed else ""))
+    if "HQPLAYER_DATA_DIR" in changed:
+        say(f"HQPlayer's folder {plan['HQPLAYER_DATA_DIR']}: Sautium reads its log there, read-only, to say why a "
+            "track did not play (HQPLAYER_DATA_DIR in .env; an empty value there turns it off).")
 
     env = agent.read_env(ROOT / ".env")
     build(state, env, image_plan(env))
@@ -2713,8 +2800,8 @@ def identity_import(args) -> int:
     passphrase = ""
     if facts.get("locked"):
         passphrase = getpass.getpass("The file's passphrase: ")
-        say(f"Opening it: {printable(str(facts.get('expected_words')))} on this machine; the node keeps "
-            "running meanwhile.")
+        say(f"Opening it: {printable(str(facts.get('expected_words')))} on this machine"
+            + ("; the node keeps running meanwhile." if node_running() else "."))
     else:
         say(printable(str(facts.get("plain"))))
     child = subprocess.Popen(identity_cmd("import", *flags), cwd=str(ROOT), stdin=subprocess.PIPE,
@@ -2737,24 +2824,45 @@ def identity_import(args) -> int:
     opened = child.stdout.readline(ANSWER_MAX)
     if not opened.startswith(b'{"opened"'):
         raise finish("the file was not opened: nothing was changed")
-    say("Opened. The node stops while the identity is placed, and starts again on it.")
-    stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=180)
-    if stopped.returncode != 0:
-        raise finish("the node could not be stopped: nothing was changed")
+    # The node is left as it was found: a node that ran starts again on the
+    # identity, one that did not stays down (the move's form: nothing may
+    # run between the import and the restore)
+    # A backend docker restarts by itself (restart: unless-stopped) runs for this: it would come up
+    # on the identity, before a restore
+    try:
+        ran = bool(backend_ids("--status", "running", "--status", "restarting"))
+    except Stop as e:
+        finish("")              # the child leaves with nothing placed
+        raise Stop(f"{e}: nothing was changed")
+    say("Opened. The node stops while the identity is placed, and starts again on it." if ran
+        else "Opened. The node is not running, and stays so.")
+    if ran:
+        stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=180)
+        if stopped.returncode != 0:
+            raise finish("the node could not be stopped: nothing was changed")
     child.stdin.write(b"place\n")
     child.stdin.flush()
     placed = child.stdout.readline(ANSWER_MAX)
     child.stdin.close()
     child.wait()
     reader.join()
-    started = run(agent.compose_cmd(ROOT) + ["start", "backend"], timeout=600)
+    if ran:
+        say("The node starts again …")
+        # `up --wait`, as the setup's own start: the backend's healthcheck says it serves —
+        # a container that runs for a moment is no answer (a key refused at its start ends it)
+        started = run(agent.compose_cmd(ROOT) + ["up", "-d", "--no-build", "--wait", "--wait-timeout", "600",
+                                                 "backend"], timeout=700)
     if not placed.startswith(b'{"placed"'):
         lines = b"".join(said).decode("utf-8", "replace").strip().splitlines()
         raise Stop((printable(lines[-1]) if lines else "the identity was not placed")
-                   + "; the node was started again as it was")
+                   + ("; the node was started again as it was" if ran else "; nothing was changed"))
+    if not ran:
+        say(f"This node's identity is {named} now. The node was not running and is not started: docker compose "
+            "up -d starts it — after the restore, where one is to come.")
+        return 0
     if started.returncode != 0:
         raise Stop("the identity is placed, but the node did not start: " + node_said(started)
-                   + ". docker compose up -d starts it")
+                   + ". Its log: docker compose logs backend")
     say(f"This node is {named} now. A browser signs in with its password, or by ./sautium pair.")
     return 0
 

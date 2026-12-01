@@ -332,6 +332,7 @@ def machine_ready(checkout, monkeypatch):
                                  "docker_root_medium": "nvme", "swaps": []}),
             ("machine_line", lambda m, preset: "a small board"),
             ("database_volume_exists", lambda: False), ("node_running", lambda: False),
+            ("manager_lacks_docker", lambda: False), ("hqplayer_folder", lambda: None),
             ("ports_taken", lambda: []), ("undervoltage_now", lambda: False),
             ("lingering", lambda: True), ("automount_installed", lambda: True),
             ("automount_stale", lambda files, places=None: False), ("ntfs_3g", lambda: True),
@@ -879,6 +880,8 @@ class _Docker:
         text = " ".join(args)
         if args[-1] == "postgres":                      # PostgreSQL's own container: none in these cases
             return subprocess.CompletedProcess(args, 0, b"", b"")
+        if args[:2] == ["docker", "inspect"]:           # the backend's own container, never a one-off run
+            return subprocess.CompletedProcess(args, 0, "".join(f"{i} False\n" for i in args[4:]).encode(), b"")
         self.asked.append("ps" if " ps " in text else "logs" if " logs " in text else "up" if " up " in text else text)
         out = b""
         if " ps " in text:
@@ -961,6 +964,8 @@ class _Compose:
                 out = b"be1\n"
         elif args[:4] == ["docker", "compose", "config", "--hash"]:
             out = f"postgres {self.hash()}\n".encode()
+        elif args[:2] == ["docker", "inspect"] and "com.docker.compose.oneoff" in args[3]:
+            out = "".join(f"{i} False\n" for i in args[4:]).encode()
         elif args[:2] == ["docker", "inspect"]:
             assert args[-1] == "pg1" and "com.docker.compose.config-hash" in args[3]
             out = (self.label or "").encode() + b"\n"
@@ -3112,3 +3117,196 @@ def test_the_wrapper_runs_the_setup_isolated():
         imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
             n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)
+
+
+# -- the console's words on the move day (CONSOLE-WORDS-1, B-208) -----------------------
+
+class _ImportNode:
+    """Docker as an identity's import meets it: the backend service's own
+    container (None: removed — the move's form), and the import's own
+    `compose run backend` beside it, which `compose ps` lists under the
+    service too; a start that leaves the container down when `starts` is
+    False — and exits 0 all the same, as compose does on some releases."""
+
+    FACTS = {"invite_code": "Sautium#AAAA-BBBB-CCCC", "created_at": "2026-11-30T11:44:27Z", "locked": True,
+             "expected_words": "about 10 minutes"}
+
+    def __init__(self, monkeypatch, service, starts=True):
+        # service: None (removed), "running", "restarting" (a crash loop docker keeps restarting), "exited"
+        self.service, self.starts, self.asked = service, starts, []
+        monkeypatch.setattr(setup, "run", self.run)
+        monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
+        monkeypatch.setattr(setup.getpass, "getpass", lambda prompt="": "a passphrase")
+        monkeypatch.setattr(setup.subprocess, "Popen", self.child)
+        monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
+
+    def run(self, args, **kw):
+        out = b""
+        if args[:3] == ["docker", "compose", "ps"]:
+            shown = self.service is not None and ("--all" in args or self.service in args)
+            out = "\n".join((["be1"] if shown else []) + ["run1"]).encode()
+        elif args[:2] == ["docker", "inspect"]:
+            # one id gone between the two reads, as docker says it: not in the answer
+            out = "".join(f"{i}0123456789abcdef {'False' if i == 'be1' else 'True'}\n"
+                          for i in args[4:] if i != "gone").encode()
+        elif args[:3] == ["docker", "compose", "stop"]:
+            self.asked.append("stop")
+            self.service = self.service and "exited"
+        elif args[:3] == ["docker", "compose", "up"]:
+            assert args[-1] == "backend" and "--wait" in args
+            self.asked.append("start")
+            self.service = "running" if self.starts else "exited"
+            if not self.starts:
+                return subprocess.CompletedProcess(args, 1, b"", b"container sautium-backend exited (1)\n")
+        elif "desktop.identity_file" in args:
+            out = json.dumps(self.FACTS).encode()
+        return subprocess.CompletedProcess(args, 0, out, b"")
+
+    def child(self, args, **kw):
+        import io
+        lines = iter([b'{"opened": true}\n', b'{"placed": true}\n'])
+        return types.SimpleNamespace(stdin=types.SimpleNamespace(write=lambda b: None, flush=lambda: None,
+                                                                 close=lambda: None),
+                                     stdout=types.SimpleNamespace(readline=lambda n=-1: next(lines)),
+                                     stderr=io.BytesIO(b""), wait=lambda: 0)
+
+
+def _identity_file(tmp_path) -> str:
+    path = tmp_path / "node.sautium-identity"
+    path.write_bytes(setup.IDENTITY_MAGIC + b"sealed")
+    return str(path)
+
+
+def test_a_backend_is_the_services_own_container_never_a_one_off_run(checkout, monkeypatch):
+    """`compose ps … backend` lists a one-off `compose run backend` (an
+    identity's import, a restore) under the service too: the node runs only
+    where the service's own container does."""
+    node = _ImportNode(monkeypatch, None)
+    assert not setup.node_running() and setup.backend_container() == ""
+    node.service = "exited"
+    assert not setup.node_running() and setup.backend_container() == "be1"
+    node.service = "running"
+    assert setup.node_running()
+    node.service = "restarting"
+    assert not setup.node_running() and setup.backend_container() == "be1"
+
+
+def test_an_import_on_a_node_that_does_not_run_leaves_it_down_and_says_so(checkout, monkeypatch, tmp_path,
+                                                                          capsys):
+    """B-208 (MASTER-PI §23.4): on the move day the backend's container was
+    removed first, and the import ended "This node is … now" — `compose
+    start` of a service with no container exits 0. A node found down stays
+    down, nothing is stopped or started, and the end says it."""
+    node = _ImportNode(monkeypatch, None)
+    assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    assert node.asked == []
+    assert "Opening it: about 10 minutes on this machine.\n" in said             # no node that "keeps running"
+    assert "Opened. The node is not running, and stays so." in said
+    assert said.rstrip().endswith("This node's identity is Sautium#AAAA-BBBB-CCCC now. The node was not running and "
+                                  "is not started: docker compose up -d starts it — after the restore, where one is "
+                                  "to come.")
+
+
+def test_an_import_on_a_running_node_starts_it_again_and_reads_that_it_runs(checkout, monkeypatch, tmp_path,
+                                                                            capsys):
+    node = _ImportNode(monkeypatch, "running")
+    assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    assert node.asked == ["stop", "start"]
+    assert "the node keeps running meanwhile." in said
+    assert said.rstrip().endswith("This node is Sautium#AAAA-BBBB-CCCC now. A browser signs in with its password, "
+                                  "or by ./sautium pair.")
+    # a start that does not come up — its healthcheck never says it serves — is said with compose's own line
+    node = _ImportNode(monkeypatch, "running", starts=False)
+    assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 1
+    assert capsys.readouterr().out.rstrip().endswith(
+        "./sautium: the identity is placed, but the node did not start: container sautium-backend exited (1). "
+        "Its log: docker compose logs backend")
+
+
+def test_docker_that_cannot_say_what_runs_stops_the_import(checkout, monkeypatch, tmp_path, capsys):
+    """Review round 2 (L-a): a docker read that fails is no "not running" —
+    the identity would be placed under a live backend."""
+    node = _ImportNode(monkeypatch, "running")
+    real = node.run
+
+    def failing(args, **kw):
+        if args[:3] == ["docker", "compose", "ps"]:
+            return subprocess.CompletedProcess(args, 1, b"", b"Cannot connect to the Docker daemon\n")
+        return real(args, **kw)
+    monkeypatch.setattr(setup, "run", failing)
+    assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 1
+    assert node.asked == []
+    # read first where the opening's words ask whether the node runs, before anything was started
+    assert capsys.readouterr().out.rstrip().endswith(
+        "./sautium: docker compose could not say what runs: Cannot connect to the Docker daemon")
+
+
+def test_an_import_stops_a_backend_docker_keeps_restarting(checkout, monkeypatch, tmp_path, capsys):
+    """Review round 1 (M3): a backend in a crash loop is not running at the
+    moment it is read, and docker starts it again by itself — on the
+    identity, before a restore. It is stopped like a running one."""
+    node = _ImportNode(monkeypatch, "restarting", starts=False)
+    setup.main(["identity", "import", _identity_file(tmp_path)])
+    assert node.asked == ["stop", "start"]
+    assert "Opened. The node stops while the identity is placed" in capsys.readouterr().out
+
+
+def test_the_docker_group_takes_effect_by_a_restart_where_this_users_services_linger(monkeypatch):
+    """B-216 (MASTER-PI §23.2): with lingering on, this user's service manager
+    runs from the machine's start with the groups it had then — signing out
+    and in gives the terminal the group, never the host agent's units."""
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    assert setup.group_takes_effect().startswith("then restart this machine (sudo reboot)")
+    monkeypatch.setattr(setup, "lingering", lambda: False)
+    assert setup.group_takes_effect().startswith("then sign out of every session of this user, wait ten seconds")
+
+
+def test_a_service_manager_that_started_before_the_group_is_found(monkeypatch, tmp_path):
+    (tmp_path / "777").mkdir()
+    status = tmp_path / "777" / "status"
+    monkeypatch.setattr(setup, "docker_socket_group", lambda: 4242)
+    monkeypatch.setattr(setup.os, "getgroups", lambda: [27, 4242])
+    pid = [b"777\n"]
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, pid[0], b""))
+    status.write_text("Name:\tsystemd\nGroups:\t4 24 27 \nNSpid:\t777\n")
+    assert setup.manager_lacks_docker(str(tmp_path))
+    status.write_text("Name:\tsystemd\nGroups:\t4 24 27 4242 \n")
+    assert not setup.manager_lacks_docker(str(tmp_path))
+    pid[0] = b"0\n"                                     # no manager runs: nothing of it to ask
+    assert not setup.manager_lacks_docker(str(tmp_path))
+    pid[0] = b"777\n"
+    monkeypatch.setattr(setup.os, "getgroups", lambda: [27])   # this terminal has no group either: the block's own case
+    assert not setup.manager_lacks_docker(str(tmp_path))
+
+
+def test_hqplayers_folder_beside_the_node_is_named_for_the_diagnostics(monkeypatch, tmp_path):
+    """MASTER-PI §23.8: with HQPlayer Desktop on the node's machine the setup
+    named none of its folder, and the playback diagnostics read no HQPlayer
+    log. Its folder is named where .env has no line — a line of the
+    person's, an empty one too, is theirs."""
+    folder = tmp_path / ".hqplayer"
+    monkeypatch.setattr(setup.Path, "home", classmethod(lambda cls: tmp_path))
+    assert setup.hqplayer_folder() is None
+    folder.mkdir()
+    assert setup.hqplayer_folder() == str(folder)
+    assert _plan({}, hqplayer=str(folder))["HQPLAYER_DATA_DIR"] == str(folder)
+    assert "HQPLAYER_DATA_DIR" not in _plan({"HQPLAYER_DATA_DIR": ""}, hqplayer=str(folder))
+    assert "HQPLAYER_DATA_DIR" not in _plan({})
+
+
+def test_the_root_steps_wait_saying_where_the_blocks_go(checkout, monkeypatch, capsys):
+    """MASTER-PI §23.3: "Run the ones you want in another terminal, then
+    press Enter here" did not tell him what to do; the wait says what the
+    setup does, where the blocks go and what Enter does."""
+    monkeypatch.setattr(setup, "lingering", lambda: False)
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
+    monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    assert asked == ["The setup runs no sudo itself and waits here: paste each block you want into a second "
+                     "terminal, let it finish there, then press Enter here (Enter alone goes on without them): "]
