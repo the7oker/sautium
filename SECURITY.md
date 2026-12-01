@@ -125,6 +125,17 @@ launcher, also one still below the rotating release; a tag the stolen key signs
 beside it is a fork, which stops those launchers until the tag is deleted. The
 installers' `SHA256SUMS.txt` is signed by the same key.
 
+A node behind a NAT is relayed by up to two other nodes and the project's
+own; a relay is not an anonymity layer — it hides a node's address only from
+the senders of its chat. Since 2026-12-01 a relay carries a node only while
+it needs one: it connects back to the port the node announces and lets one
+that answers go, and it lets a node go that more than three other relays
+already prove they carry (each holds the node's own signed voucher, found
+under a key derived from the node's own key), so one node key takes at most
+four places. A modified node that does not answer the connection back still
+holds one of its four; one that makes a new identity for each relay pays the
+identity gate's price for each.
+
 The password against a guess at home: the key is derived from the nickname
 and the password (Argon2id at t=8000 over 128 MiB — minutes a guess on a
 desktop CPU, a few seconds on a top GPU), and an invite code, `/health`, a

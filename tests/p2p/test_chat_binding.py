@@ -418,7 +418,7 @@ def test_with_the_relay_off_a_friends_voucher_announces_nothing(monkeypatch):
     announced = []
     server._chat_service = SimpleNamespace(
         friend_for_key=lambda pk: _friend(FRIEND), update_friend_last_seen=lambda pk: None)
-    server.set_client_announce_cbs(announced.append, lambda code: None)
+    server.set_client_announce_cbs(lambda code, key: announced.append(code), lambda code, key: None)
     monkeypatch.setattr(server, "_relay_enabled", lambda: False)
     ts, until = int(time.time()), int(time.time()) + 3600
     query = {"pubkey": FRIEND.pub, "ts": str(ts), "instance": "b" * 16,

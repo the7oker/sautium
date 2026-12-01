@@ -262,7 +262,9 @@ async def _relay_cap_loop() -> None:
                 continue
             if not _relays():
                 continue
-            peers = await _dht_service.lookup_capability("relay")
+            # Every holder, not the first reply's view: off the critical
+            # path, and a lone holder's fragment would read as "no others".
+            peers = await _dht_service.lookup_capability("relay", want_all=True)
             others = len({(ip, port) for ip, port in peers}) > 1
             adapt_relay_cap(others)
             if relay_has_room():
@@ -1108,12 +1110,13 @@ async def lifespan(app: FastAPI):
             # Relay clients announce through this node whenever they
             # subscribe — a callback registration, needs no routing table.
             try:
-                from routers.peer_chat import set_client_announce_cbs, set_own_addresses
+                from routers.peer_chat import admissions, set_client_announce_cbs, set_own_addresses
                 set_own_addresses(_own_addresses)
                 set_client_announce_cbs(
-                    lambda code: asyncio.get_running_loop().create_task(
-                        _dht_service.announce_user_for(code)),
-                    _dht_service.withdraw_user_for)
+                    lambda code, key: asyncio.get_running_loop().create_task(
+                        _dht_service.announce_client(code, key)),
+                    _dht_service.withdraw_client)
+                _dht_service.set_client_announcers_listener(admissions.announced)
             except Exception as e:
                 logger.warning(f"relay announce callbacks failed: {e}")
 

@@ -70,6 +70,7 @@ INFOHASH_PREFIX = "Sautium-artist:"
 INFOHASH_PREFIX_USER = "Sautium-user:"
 INFOHASH_PREFIX_CAP = "Sautium-cap:"
 INFOHASH_PREFIX_NODE = "Sautium-node"
+INFOHASH_PREFIX_RELAYED = "Sautium-relayed:"
 
 # DHT re-announce interval (seconds). Also the length of one tail pass:
 # entries live 15-30 min, so refreshing every key once per interval is
@@ -104,6 +105,12 @@ REANNOUNCE_INTERVAL = 15 * 60  # 15 minutes
 # strict alternation, so each gets half of REANNOUNCE_INTERVAL/3 = 300
 # initiations per lifetime. The shipped sync.announce_limit of 150 is that
 # half — a pass is exactly one lifetime with the search running beside it.
+# Since 2026-12-01 the node's own keys take the lane too (its third side:
+# RELAY-ADMIT-1-PROPOSAL §13), so every announce the node makes keeps to the
+# floor: a node's handful of keys costs the tail nothing worth saying; a full
+# relay's ~206 take every other turn for ~21 min of a cycle, when the tail
+# and the search have a quarter each and a tail pass runs longer than its 15
+# minutes — its oldest keys lapse and come back, as with an oversized tail.
 MIN_ANNOUNCE_SPACING = 3.0
 TAIL_IDLE_RECHECK = 60.0
 
@@ -147,6 +154,14 @@ def user_infohash(invite_code: str) -> bytes:
     ).digest()
 
 
+def relayed_infohash(pubkey_hex: str) -> bytes:
+    """The key every relay of a client announces beside the client's invite
+    (RELAY-ADMIT-1 Q11): derived from the client's KEY, so the relays that
+    carry it find each other whatever name the client's invites bear — the
+    count of desktop/p2p/relay_admit.py reads this key's replies."""
+    return hashlib.sha1(f"{INFOHASH_PREFIX_RELAYED}{pubkey_hex.lower()}".encode()).digest()
+
+
 def capability_infohash(capability: str) -> bytes:
     """Compute SHA1 infohash for a node capability (e.g. 'mbdump' — the node
     serves MB dump slices). One well-known infohash per capability lets
@@ -167,7 +182,19 @@ def node_infohash(prefix: str = "") -> bytes:
 
 class _TraversalLane:
     """One traversal initiation at a time, at the measured-safe spacing,
-    shared fairly between the tail announcer and the rare-artist search.
+    shared by the node's own keys, the tail announcer and the rare-artist
+    search.
+
+    The keys (the node, its user, its capabilities — "own" — then the
+    invites and keys it announces for relay clients — "keys") have half the
+    lane whenever anything else waits, all of it otherwise, the node's own
+    before its clients'; they are never held while HQPlayer plays and never
+    slowed by the load pace — the pace spaces the tail's and the search's
+    turns from each other, not the keys' — how peers find the node goes on.
+    Every grant keeps the same floor from the last, so every announce the
+    node makes, its keys' included, keeps to the measured-safe rate by
+    construction (RELAY-ADMIT-1-PROPOSAL §13). The tail and the search share
+    the rest.
 
     An announce and a lookup cost the network the same thing — the
     get_peers traversal (an announce adds one write at its end) — so they
@@ -180,13 +207,17 @@ class _TraversalLane:
     fire (50 keys, three waves of 15 s) is exactly what this rules out.
     """
 
-    SIDES = ("tail", "search")
+    SIDES = ("own", "keys", "tail", "search")
+    KEYS = ("own", "keys")
 
     def __init__(self, spacing: float, pace):
         self._spacing = spacing
         self._pace = pace                    # () -> multiplier, read per grant
         self._waiting = {side: deque() for side in self.SIDES}
         self._last = "search"                # the tail goes first on a tie
+        self._keys_last = False              # the last grant was the keys'
+        self._next_any = 0.0                 # loop time: the floor from the last grant
+        self._next_other = 0.0               # loop time: the paced floor from the tail's or search's
         self._kick = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
 
@@ -214,37 +245,66 @@ class _TraversalLane:
         self._kick.set()
         await fut
 
-    def _next(self) -> Optional[asyncio.Future]:
-        ready = []
-        for side in self.SIDES:
-            queue = self._waiting[side]
-            while queue and queue[0].done():      # a waiter that gave up
-                queue.popleft()
-            if queue:
-                ready.append(side)
-        if not ready:
+    def _ready(self, side: str) -> bool:
+        queue = self._waiting[side]
+        while queue and queue[0].done():          # a waiter that gave up
+            queue.popleft()
+        return bool(queue)
+
+    def _next(self, others_barred: bool) -> Optional[tuple[str, asyncio.Future]]:
+        """The side granted next: the keys every other grant while another
+        side waits, the node's own first; the tail and the search in turn —
+        neither while barred (the music, or their paced floor not reached)."""
+        others = [] if others_barred else [side for side in ("tail", "search") if self._ready(side)]
+        keys = next((side for side in self.KEYS if self._ready(side)), None)
+        if keys and not (others and self._keys_last):
+            side = keys
+        elif others:
+            side = others[0]
+            if len(others) == 2:
+                side = "search" if self._last == "tail" else "tail"
+            self._last = side
+        else:
             return None
-        side = ready[0]
-        if len(ready) == 2:
-            side = "search" if self._last == "tail" else "tail"
-        self._last = side
-        return self._waiting[side].popleft()
+        self._keys_last = side in self.KEYS
+        return side, self._waiting[side].popleft()
 
     async def _run(self) -> None:
+        loop = asyncio.get_running_loop()
+        listening = load_meter.listening
         while True:
-            fut = self._next()
-            if fut is None:
-                self._kick.clear()
-                await self._kick.wait()
+            self._kick.clear()
+            now = loop.time()
+            if now < self._next_any:
+                await asyncio.sleep(self._next_any - now)
                 continue
             # The tail's announces and the rare lookups are the node's own
             # traversals: none is begun while HQPlayer plays on this machine
-            # (LISTEN-YIELD-1). The node's keys are re-announced off this lane
-            # — how peers find the node goes on.
-            if await load_meter.listening.hold_async() and fut.done():
-                continue                # its waiter gave up during the wait
+            # (LISTEN-YIELD-1) — a closed switch holds nothing. The keys go
+            # on: how peers find the node.
+            held = listening.active and not listening.closed
+            due = now >= self._next_other
+            granted = self._next(held or not due)
+            if granted is None:
+                others = self._ready("tail") or self._ready("search")
+                if others and held:
+                    # the music's stop, or a key to announce meanwhile
+                    await listening.hold_async(until=self._kick)
+                elif others:
+                    # their paced floor, or a key to announce meanwhile
+                    try:
+                        await asyncio.wait_for(self._kick.wait(), self._next_other - now)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await self._kick.wait()
+                continue
+            side, fut = granted
             fut.set_result(None)
-            await asyncio.sleep(self._spacing * self._pace())
+            now = loop.time()
+            self._next_any = now + self._spacing
+            if side not in self.KEYS:
+                self._next_other = now + self._spacing * self._pace()
 
 
 class DHTService:
@@ -292,6 +352,15 @@ class DHTService:
         # moment the client's wake subscription closes; the voucher (held by
         # the sync server) is what makes the claim provable to senders.
         self._client_invites: set[str] = set()
+        # Their keys, announced beside the invites (relayed_infohash), the
+        # key's infohash (hex) -> the key, and who hears the replies an
+        # announce of one brings back: libtorrent answers an announce, as a
+        # lookup, with the announcers each node it asks stores (measured
+        # 2026-12-01, RELAY-ADMIT-1-PROPOSAL §11.1) — the relay's count of
+        # the other relays carrying its client (desktop/p2p/relay_admit.py).
+        self._client_keys: set[str] = set()
+        self._client_hashes: dict[str, str] = {}
+        self._client_announcers_cb: Optional[Callable[[str, list], None]] = None
         self._peer_cache: dict[str, list[tuple[str, int, float]]] = {}
         self._running = False
         self._alert_task: Optional[asyncio.Task] = None
@@ -493,6 +562,16 @@ class DHTService:
         self._peer_cache.clear()
         logger.info("DHT service stopped")
 
+    async def _announce(self, infohash: bytes, side: str = "own",
+                        still: Callable[[], bool] = lambda: True) -> None:
+        """One announce of one of the node's keys on the lane — its own
+        ("own") before its clients' ("keys"); never a burst: a restart's
+        clients, a cycle's start. `still()` is asked at the turn: a client
+        let go while it waited is not announced."""
+        await self._lane.slot(side)
+        if self._session and self._announces_enabled and still():
+            self._session.dht_announce(lt.sha1_hash(infohash), self._announce_port, 0)
+
     async def announce_user(self, invite_code: str):
         """Announce user's invite code in DHT for friend discovery."""
         if not self._session:
@@ -500,9 +579,7 @@ class DHTService:
         self._user_invite_code = invite_code
         if not self._announces_enabled:
             return
-        ih = user_infohash(invite_code)
-        sha1 = lt.sha1_hash(ih)
-        self._session.dht_announce(sha1, self._announce_port, 0)
+        await self._announce(user_infohash(invite_code))
         logger.info(f"DHT: user announced ({invite_code})")
 
     async def lookup_user(self, invite_code: str) -> list[tuple[str, int]]:
@@ -510,24 +587,36 @@ class DHTService:
         return await self._lookup(user_infohash(invite_code),
                                   f"user:{invite_code}")
 
-    async def announce_user_for(self, invite_code: str):
-        """Announce a relay CLIENT's invite code from this node (Phase D).
-        Idempotent; joins the periodic re-announce cycle until withdrawn."""
-        if invite_code in self._client_invites:
+    def set_client_announcers_listener(self, cb: Callable[[str, list], None]) -> None:
+        """`cb(client pubkey, [(ip, port), ...])` for each reply to this
+        node's announce of a relay client's key — at its first announce and
+        at every re-announce. On the loop the alerts are read on."""
+        self._client_announcers_cb = cb
+
+    async def announce_client(self, invite_code: str, pubkey: str):
+        """Announce a relay CLIENT from this node (Phase D): its invite, which
+        senders look up, and its key, which the client's other relays count
+        by. Idempotent; joins the periodic re-announce cycle until withdrawn."""
+        if invite_code in self._client_invites and pubkey in self._client_keys:
             return
         self._client_invites.add(invite_code)
+        self._client_keys.add(pubkey)
+        self._client_hashes[relayed_infohash(pubkey).hex()] = pubkey
         if not self._session or not self._announces_enabled:
             return
-        sha1 = lt.sha1_hash(user_infohash(invite_code))
-        self._session.dht_announce(sha1, self._announce_port, 0)
+        await self._announce(user_infohash(invite_code), "keys",
+                             lambda: invite_code in self._client_invites)
+        await self._announce(relayed_infohash(pubkey), "keys",
+                             lambda: pubkey in self._client_keys)
         logger.info(f"DHT: client announced on behalf ({invite_code})")
 
-    def withdraw_user_for(self, invite_code: str):
-        """Stop re-announcing a client. The already-published DHT entry ages
-        out on its own (15-30 min) — that decay window is the same one every
-        dead announce has, and senders survive it by trying the next
-        candidate."""
+    def withdraw_client(self, invite_code: str, pubkey: str):
+        """Stop re-announcing a client. The already-published DHT entries
+        age out on their own — the decay window every dead announce has, and
+        senders survive it by trying the next candidate."""
         self._client_invites.discard(invite_code)
+        self._client_keys.discard(pubkey)
+        self._client_hashes.pop(relayed_infohash(pubkey).hex(), None)
 
     async def announce_node(self):
         """Announce this node on the discovery key — the highway a peer
@@ -535,8 +624,7 @@ class DHTService:
         regardless of library size."""
         if not self._session or not self._announces_enabled:
             return
-        sha1 = lt.sha1_hash(node_infohash())
-        self._session.dht_announce(sha1, self._announce_port, 0)
+        await self._announce(node_infohash())
         logger.info(f"DHT: node announced (port {self._announce_port})")
 
     async def lookup_nodes(self) -> list[tuple[str, int]]:
@@ -554,8 +642,7 @@ class DHTService:
         self._capabilities.add(capability)
         if not self._announces_enabled:
             return
-        sha1 = lt.sha1_hash(capability_infohash(capability))
-        self._session.dht_announce(sha1, self._announce_port, 0)
+        await self._announce(capability_infohash(capability))
         logger.info(f"DHT: capability announced ({capability})")
 
     def withdraw_capability(self, capability: str):
@@ -615,8 +702,8 @@ class DHTService:
 
         The default stays first-reply: the chat paths run this on the
         critical path of every message and must not wait, and they do have
-        further tiers. They still profit — every reply lands in the buffer
-        and the cache, so their NEXT call sees the fuller set.
+        further tiers. They still profit from a lookup of the same key in
+        flight: what it gathered so far is their answer.
         """
         cached = self._get_cached_peers(cache_key)
         if cached is not None:
@@ -719,44 +806,55 @@ class DHTService:
         """
         await asyncio.gather(self._reannounce_keys(), self._reannounce_tail())
 
+    def _keys(self) -> list[tuple[bytes, str, Callable[[], bool]]]:
+        """Every key this node keeps announced — (infohash, lane side, still
+        held?) — the discovery key first, the node's own before its clients'."""
+        keys = [(node_infohash(), "own", lambda: True)]
+        code = self._user_invite_code
+        if code:
+            keys.append((user_infohash(code), "own", lambda: self._user_invite_code == code))
+        keys += [(capability_infohash(cap), "own", lambda c=cap: c in self._capabilities)
+                 for cap in sorted(self._capabilities)]
+        # Relay clients (announce-on-behalf, Phase D) — their invites and
+        # keys, bounded by the relay cap; one let go mid-cycle is skipped.
+        keys += [(user_infohash(c), "keys", lambda c=c: c in self._client_invites)
+                 for c in sorted(self._client_invites)]
+        keys += [(relayed_infohash(k), "keys", lambda k=k: k in self._client_keys)
+                 for k in sorted(self._client_keys)]
+        return keys
+
     async def _reannounce_keys(self):
-        """Node, user, relay clients and capabilities: a handful of
-        announces regardless of library size, so no pacing applies."""
+        """Node, user, relay clients and capabilities, every
+        REANNOUNCE_INTERVAL — one key at a time on the lane's keys side, so a
+        cycle is a drip, never a burst at its start. A full relay holds
+        2 + 2×RELAY_CAP_MAX + its capabilities keys (~206): alone on the lane
+        a cycle takes 206 × 3 s ≈ 10 min of its 15; with the tail or the
+        search waiting the keys have every other grant and a cycle stretches
+        to ~21 min — inside an entry's life (45 min) — while the node's
+        announces stay at one per 3 s in all (RELAY-ADMIT-1-PROPOSAL §13)."""
+        took = 0.0
         while self._running:
-            await asyncio.sleep(REANNOUNCE_INTERVAL)
-            if not self._running or not self._session:
-                break
-            if not self._announces_enabled:
-                continue
-
-            # The discovery key first — it is what every peer looks up.
-            self._session.dht_announce(
-                lt.sha1_hash(node_infohash()), self._announce_port, 0)
-
-            if self._user_invite_code:
-                ih = user_infohash(self._user_invite_code)
-                sha1 = lt.sha1_hash(ih)
-                self._session.dht_announce(sha1, self._announce_port, 0)
-
-            # Relay clients (announce-on-behalf, Phase D) — bounded by the
-            # relay cap, so at most a few dozen keys.
-            for code in list(self._client_invites):
-                sha1 = lt.sha1_hash(user_infohash(code))
-                self._session.dht_announce(sha1, self._announce_port, 0)
-
-            for cap in list(self._capabilities):
-                sha1 = lt.sha1_hash(capability_infohash(cap))
-                self._session.dht_announce(sha1, self._announce_port, 0)
-
-            logger.info(
-                f"DHT keys re-announced: node + user + "
-                f"{len(self._client_invites)} clients + "
-                f"{len(self._capabilities)} capabilities"
-            )
-            # The table moved since the last snapshot; keep the stored one
-            # fresh so the next start rejoins from nodes that are alive.
-            await asyncio.get_event_loop().run_in_executor(
-                None, self._save_state)
+            # The start announced every key already (announce_node and the
+            # rest): the first cycle is one interval on.
+            await asyncio.sleep(max(0.0, REANNOUNCE_INTERVAL - took))
+            started = time.monotonic()
+            if self._running and self._session and self._announces_enabled:
+                keys = self._keys()
+                for key, side, still in keys:
+                    if not self._running or not self._session:
+                        return
+                    await self._announce(key, side, still)
+                logger.info(
+                    f"DHT keys re-announced: node + user + "
+                    f"{len(self._client_invites)} clients + "
+                    f"{len(self._capabilities)} capabilities "
+                    f"({len(keys)} keys in {time.monotonic() - started:.0f} s)"
+                )
+                # The table moved since the last snapshot; keep the stored one
+                # fresh so the next start rejoins from nodes that are alive.
+                await asyncio.get_event_loop().run_in_executor(
+                    None, self._save_state)
+            took = time.monotonic() - started
 
     async def _reannounce_tail(self):
         """The rare-artist tail as a continuous drip — no sweep, no sleep
@@ -827,12 +925,21 @@ class DHTService:
                 f"DHT get_peers reply: {ih_hex[:16]}... "
                 f"→ {len(peers)} peers"
             )
-            buffered = self._lookup_buffers.setdefault(ih_hex, set())
-            buffered.update(peers)
+            client = self._client_hashes.get(ih_hex)
+            if client is not None and self._client_announcers_cb is not None:
+                try:
+                    self._client_announcers_cb(client, peers)
+                except Exception as e:
+                    logger.warning("DHT: the client announcers' listener failed: %s", e)
 
+            # Buffered only for a lookup in flight: an announce's replies
+            # (every key this node announces) would otherwise stay here for
+            # good.
             waiters = self._pending_lookups.get(ih_hex)
             if not waiters:
                 return
+            buffered = self._lookup_buffers.setdefault(ih_hex, set())
+            buffered.update(peers)
             snapshot = sorted(buffered)
             still_waiting = [(fut, want_all) for fut, want_all in waiters
                              if want_all]

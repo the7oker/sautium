@@ -50,7 +50,7 @@ def valid_instance(instance: str) -> bool:
 class WakeSub:
     """One live wake stream. The relay's handler waits on `evt`, takes what
     arrived with WakeRegistry.drain and writes it down the stream."""
-    __slots__ = ("evt", "loop", "ip", "kinds", "envelopes", "frames", "closed")
+    __slots__ = ("evt", "loop", "ip", "kinds", "envelopes", "frames", "closed", "last_frame")
 
     def __init__(self, loop: asyncio.AbstractEventLoop, ip: str):
         self.evt = asyncio.Event()
@@ -64,6 +64,9 @@ class WakeSub:
         # (backend/routers/peer_diag.py).
         self.frames: deque = deque()
         self.closed = False
+        # What the relay says as it ends the stream (a refused relay slot,
+        # desktop/p2p/relay_admit.py): written after the loop, then the end.
+        self.last_frame: Optional[dict] = None
 
     def signal(self) -> None:
         self.loop.call_soon_threadsafe(self.evt.set)
@@ -181,10 +184,12 @@ class WakeRegistry:
                 sub.signal()
         return None
 
-    def close(self, pubkey: str) -> None:
-        """End every stream of `pubkey` — a relay that stops relaying."""
+    def close(self, pubkey: str, last_frame: Optional[dict] = None) -> None:
+        """End every stream of `pubkey` — a relay that stops relaying, or
+        refuses the key's slot with `last_frame`."""
         with self._lock:
             for sub in self._subs.get(pubkey, {}).values():
+                sub.last_frame = last_frame
                 self._close(sub)
 
     def keys(self) -> list[str]:

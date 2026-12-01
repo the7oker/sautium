@@ -33,7 +33,7 @@ from db_pool import db_query_one, get_conn, in_chat_lane
 from p2p_chat import MAX_ENCRYPTED_CHARS, get_peer_chat
 from p2p_identity import load_signing_key, resolve_identity, verify_invite_code, witness_recorder
 from serving import EventStream
-from desktop.p2p import chat_wire, wire
+from desktop.p2p import chat_wire, relay_admit, wire
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, delivery_payload,
                                  voucher_payload)
 from desktop.p2p.wake_registry import WakeRegistry, valid_instance
@@ -48,10 +48,6 @@ TS_WINDOW = 60                 # seconds, mirrors auth_hmac's replay window
 # announcement's newcomers, each of whom has mined its own identity proof.
 TOKEN_FRIENDS_PER_HOUR = 600
 PROBE_COOLDOWN = 60            # seconds per pubkey
-# The probe's call-back: its whole exchange, and what the prober's /health
-# may answer (a few hundred bytes) — mirrors desktop/p2p/sync_server.py.
-PROBE_TIMEOUT = 3.0
-PROBE_HEALTH_CAP = 256 * 1024
 # Forwarding: how many forwards one sender may have in flight (how long one
 # waits for the recipient's signed receipt is chat_wire.FORWARD_ACK_TIMEOUT). The envelope
 # queue per stream (wake_registry.QUEUE_MAX) is the ONLY resource a relay
@@ -158,12 +154,19 @@ def limit_wake_streams(n: int) -> None:
 # Peer-relay clients (Phase D): pubkey -> {invite_code, until, signature}.
 # In-memory on purpose — a relay restart drops the registry and every
 # client re-issues its voucher on reconnect. The announce hooks are wired
-# by main.py to DHTService.announce_user_for / withdraw_user_for.
+# by main.py to DHTService.announce_client / withdraw_client (the invite and
+# the key).
 _relay_clients: dict = {}
 _relay_lock = threading.Lock()
 _relay_cap = RELAY_CAP_BASE
 _client_announce_cb = None
 _client_withdraw_cb = None
+# The checks beside a voucher's slot (desktop/p2p/relay_admit.py): whether
+# the client needs a relay, and how many others carry its key. main.py hands
+# it the DHT's replies to the announces made for clients.
+admissions = relay_admit.Admissions(
+    own_pubkey=lambda: (resolve_identity(settings) or {}).get("public_key_hex", ""),
+    own_addresses=lambda: _own_addresses())
 
 
 def set_client_announce_cbs(announce, withdraw) -> None:
@@ -683,13 +686,17 @@ def _history(body: dict, gzip_ok: bool) -> Response:
 async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                       sig: str = "", invite: str = "",
                       voucher_until: str = "", voucher_sig: str = "",
-                      instance: str = ""):
+                      instance: str = "", port: str = ""):
     svc = get_peer_chat()
     ident = resolve_identity(settings)
     if svc is None or not ident:
         return _err("relay not available", 503)
     if not valid_instance(instance):
         return _err("invalid instance", 400)
+    # One spelling of a key: every table a stream touches is keyed by it,
+    # and a refused key must not come back under its capitals.
+    if not relay_admit.canonical_pubkey(pubkey):
+        return _err("invalid pubkey", 400)
     if not _ts_ok(ts):
         return _err("stale timestamp", 403)
     signed = f"wake_subscribe:{int(ts)}:{ident['public_key_hex']}:{pubkey}"
@@ -728,8 +735,24 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
         relaying = await in_chat_lane(_read, "p2p.relay_enabled")
         if friend is None and not relaying:
             return _err("not relaying", 403)
-        if relaying:
-            if pubkey not in _relay_clients and not relay_has_room():
+        # A key refused here lately meets its refusal again — after the
+        # signature, so nobody without the key learns of it or causes it,
+        # and before room and the gate, which it spends nothing of. A
+        # stranger's is the 409; a friend's voucher is not honoured and the
+        # friend has its chat stream, said so, as with the switch off —
+        # every node is the master's friend, and an older client has no
+        # bare dial to fall back on.
+        refused = admissions.refused(pubkey) if relaying else None
+        if refused is not None and friend is None:
+            return JSONResponse(refused, status_code=409,
+                                headers={"Retry-After": str(refused["retry_after"])})
+        if relaying and refused is None:
+            held = _relay_clients.get(pubkey)
+            if held is not None and held["invite_code"] != invite:
+                # The invite this relay announces for the key is the one its
+                # slot opened with: another spelling would be another DHT key.
+                return _err("invite differs from the one announced here", 403)
+            if held is None and not relay_has_room():
                 return _err("relay full", 429)
             if friend is None:
                 # A stranger's slot is for a verified identity — a
@@ -753,11 +776,21 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                        "signature": voucher_sig}
     elif not friend:
         return _err("voucher required", 403)
-    # A friend's voucher the switch does not honour: its chat stream, said
-    # so — a client that came for a peer relay lets this one go.
-    unhonoured = bool(invite and voucher_sig) and voucher is None
     mail_voucher = await _stream_mail_voucher(request, pubkey) if friend else None
 
+    if voucher is not None:
+        # Read again after the last wait: a refusal that landed meanwhile
+        # ends this dial too, instead of a stream on a slot it ended.
+        refused = admissions.refused(pubkey)
+        if refused is not None and friend is None:
+            return JSONResponse(refused, status_code=409,
+                                headers={"Retry-After": str(refused["retry_after"])})
+        if refused is not None:
+            voucher = None
+    # A friend's voucher not honoured (the switch off, or the key refused
+    # here): its chat stream, said so — a client that came for a peer relay
+    # lets this one go.
+    unhonoured = bool(invite and voucher_sig) and voucher is None
     ip = request.client.host if request.client else "unknown"
     sub = _wake.register(pubkey, instance, ip)
     if sub is None:
@@ -768,9 +801,11 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
         _relay_clients_changed()
         if _client_announce_cb:
             try:
-                _client_announce_cb(voucher["invite_code"])
+                _client_announce_cb(voucher["invite_code"], pubkey)
             except Exception as e:
                 logger.warning("client announce failed: %s", e)
+        admissions.opened(pubkey, ip, relay_admit.valid_port(port),
+                          lambda frame: _wake.close(pubkey, frame))
 
     async def gen():
         try:
@@ -808,6 +843,8 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                 if cycles >= 8:          # ~2 min — passive presence bump
                     await in_chat_lane(svc.update_friend_last_seen, pubkey)
                     cycles = 0
+            if sub.last_frame is not None:
+                yield "data: %s\n\n" % json.dumps(sub.last_frame, ensure_ascii=False)
         finally:
             # The announce lives exactly as long as the key holds a stream
             # here: a superseded stream, or one node of an account leaving
@@ -816,9 +853,11 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                 with _relay_lock:
                     rec = _relay_clients.pop(pubkey, None)
                 _relay_clients_changed()
+                if rec:
+                    admissions.closed(pubkey)
                 if rec and _client_withdraw_cb:
                     try:
-                        _client_withdraw_cb(rec["invite_code"])
+                        _client_withdraw_cb(rec["invite_code"], pubkey)
                     except Exception as e:
                         logger.warning("client withdraw failed: %s", e)
 
@@ -850,21 +889,26 @@ async def _stream_mail_voucher(request: Request, pubkey: str) -> Optional[dict]:
 
 
 @relay_router.get("/voucher")
-async def relay_voucher(invite: str = ""):
-    """Prove our authority to relay for a client — mirrors
+async def relay_voucher(invite: str = "", pubkey: str = ""):
+    """Prove our authority to relay for a client, asked by its invite (a
+    sender) or its key (another relay's count, relay_admit) — mirrors
     desktop/p2p/sync_server.handle_relay_voucher. A black-hole impostor
     announcing someone else's invite has nothing to answer with here."""
     ident = resolve_identity(settings)
     with _relay_lock:
-        for pubkey, rec in _relay_clients.items():
-            if rec["invite_code"] == invite:
-                return {
-                    "client_pubkey": pubkey,
-                    "invite_code": rec["invite_code"],
+        for client, rec in _relay_clients.items():
+            if (client == pubkey) if pubkey else (rec["invite_code"] == invite):
+                answer = {
+                    "client_pubkey": client,
                     "relay_pubkey": (ident or {}).get("public_key_hex", ""),
                     "until": rec["until"],
                     "signature": rec["signature"],
                 }
+                if not pubkey:
+                    # Asked by key, the invite is not said: a key is known to
+                    # every node it synced with, its invite names its user.
+                    answer["invite_code"] = rec["invite_code"]
+                return answer
     return _err("no such client", 404)
 
 
@@ -878,15 +922,6 @@ def set_own_addresses(source) -> None:
     (chat_client.public_addresses) — main.py's, once it has a DHT."""
     global _own_addresses
     _own_addresses = source
-
-
-def _same_router(source_ip: str, port: int) -> JSONResponse:
-    """No verdict: the prober reached us from our own public address, so it
-    stands behind our router, and a call-back to that address lands on the
-    router's forward of the port — ours, or nobody's — whatever the prober
-    serves (mirrors desktop/p2p/sync_server.py)."""
-    return JSONResponse({"reachable": None, "same_router": True, "observed_ip": source_ip,
-                         "tested_port": port, "error": "the address is this node's own"})
 
 
 @relay_router.post("/probe-connect")
@@ -906,12 +941,12 @@ async def probe_connect(request: Request):
     body = await _json_body(request)
     try:
         pubkey = body.get("public_key_hex", "")
-        port = int(body.get("port", 0))
+        port = relay_admit.valid_port(body.get("port", 0))
         ts = body.get("ts")
         sig = body.get("signature", "")
-    except (AttributeError, TypeError, ValueError):
+    except AttributeError:
         return _err("invalid JSON", 400)
-    if not isinstance(pubkey, str) or not pubkey or not (0 < port < 65536):
+    if not isinstance(pubkey, str) or not pubkey or port is None:
         return _err("missing fields", 400)
     if not _ts_ok(ts):
         return _err("stale timestamp", 403)
@@ -923,21 +958,16 @@ async def probe_connect(request: Request):
         return _err("not a friend", 403)
 
     source_ip = request.client.host if request.client else ""
-    from desktop.p2p.addrs import canon_host, is_internet_vantage
-    if not is_internet_vantage(source_ip):
-        # A call-back from here would test the LAN — or, for a launcher on
-        # this very host, this container's own loopback (measured 2026-09-08:
-        # `reachable:false` for a node that was fine). No verdict and no
-        # cooldown spent: the prober's try through our public address is the
-        # real one. Without the trusted front every peer is the bridge
-        # gateway here, so a front-less Docker master is never a vantage —
-        # correct, it cannot see anyone's real address.
-        return JSONResponse({"reachable": None, "observed_ip": source_ip,
-                             "tested_port": port,
-                             "error": "source not globally routable"})
-
-    if canon_host(source_ip) in _own_addresses():
-        return _same_router(source_ip, port)
+    # No verdict from a source that is no internet vantage — a call-back
+    # from here would test the LAN or, for a launcher on this very host,
+    # this container's own loopback (measured 2026-09-08: `reachable:false`
+    # for a node that was fine); without the trusted front every peer is the
+    # bridge gateway here, so a front-less Docker master is never a vantage —
+    # nor from one at our own public address. No cooldown spent: the
+    # prober's try through our public address is the real one.
+    unseen = relay_admit.no_vantage(source_ip, _own_addresses)
+    if unseen is not None:
+        return JSONResponse(relay_admit.probe_answer(unseen, source_ip, port))
 
     now = time.monotonic()
     with _probe_lock:
@@ -950,38 +980,8 @@ async def probe_connect(request: Request):
                       if now - v > PROBE_COOLDOWN]:
                 _probe_last.pop(k, None)
 
-    host = f"[{source_ip}]" if ":" in source_ip else source_ip
-    reachable, error = False, None
-
-    from desktop.p2p import peer_auth
-    # Pinned to the prober's key: "reachable" must mean THE PROBER answers
-    # at that address, not whoever squats on the port.
-    channel = peer_auth.pinned_ssl_context(pubkey)
-
-    async def _fetch_health():
-        import httpx
-        # Read raw and uncompressed, to a cap: the answer is a few hundred bytes.
-        async with httpx.AsyncClient(verify=channel, timeout=PROBE_TIMEOUT) as client:
-            async with client.stream("GET", f"https://{host}:{port}/health",
-                                     headers={"Accept-Encoding": "identity"}) as resp:
-                body = bytearray()
-                async for chunk in resp.aiter_raw():
-                    body += chunk
-                    if len(body) > PROBE_HEALTH_CAP:
-                        raise wire.WireError("health answer over its bound")
-                return resp.status_code, wire.loads(bytes(body))
-
-    try:
-        from desktop.p2p import wire
-        status, data = await asyncio.wait_for(_fetch_health(), PROBE_TIMEOUT)
-        reachable = (status == 200 and isinstance(data, dict)
-                     and data.get("node_id") == pubkey)
-        if not reachable:
-            error = "identity mismatch"
-    except Exception as e:
-        error = type(e).__name__
-
-    if not reachable and peer_auth.seen_pubkey(channel) == ident["public_key_hex"].lower():
+    result = await relay_admit.call_back(source_ip, port, pubkey, ident["public_key_hex"])
+    if result.same_router:
         # The call-back met this node itself: no probe was made of the
         # prober, so none is counted against it.
         with _probe_lock:
@@ -990,13 +990,7 @@ async def probe_connect(request: Request):
                     _probe_last[pubkey] = last
                 else:
                     del _probe_last[pubkey]
-        return _same_router(source_ip, port)
-
-    payload = {"reachable": reachable, "observed_ip": source_ip,
-               "tested_port": port}
-    if error and not reachable:
-        payload["error"] = error
-    return JSONResponse(payload)
+    return JSONResponse(relay_admit.probe_answer(result, source_ip, port))
 
 
 # ---------------------------------------------------------------------------
