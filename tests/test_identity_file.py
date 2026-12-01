@@ -368,3 +368,26 @@ def test_the_command_refuses_a_weak_passphrase_with_its_own_code(tmp_path, monke
     assert code == 3 and data == b""
     code, said = _run(monkeypatch, ["check"], b"password1\n")
     assert code == 0 and json.loads(said)["zone"] == "refused"
+    assert json.loads(said)["note"] == idf.ESTIMATE_NOTE
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_an_accepted_passphrase_is_told_its_strength_before_the_lock(tmp_path, monkeypatch, node, capsys,
+                                                                     drawn):
+    """B-201: `export --out` in a terminal says, as the Web UI's meter does,
+    what one GPU would take — the drawn phrase's own count while it is the
+    phrase drawn — and how that is read, then the lock's time."""
+    src = tmp_path / "src"
+    _account(src)
+    monkeypatch.setattr(idf, "_node", lambda: (src, "dsn"))
+    offer = {"phrase": PHRASE, "meter": "4 words from 7,776: one GPU would need a while."}
+    typed = PHRASE if drawn else "quiet-harbour-" + PHRASE
+    monkeypatch.setattr(idf, "_ask_twice", lambda: (typed, offer))
+    monkeypatch.setattr(sys, "stdin", type("In", (), {"buffer": _Pipe(b""), "isatty": lambda s: True})())
+    out = tmp_path / ("mine" + idf.FILE_SUFFIX)
+    assert idf.main(["export", "--out", str(out)]) == 0 and out.exists()
+    lines = capsys.readouterr().err.splitlines()
+    from desktop import password_strength
+    meter = offer["meter"] if drawn else password_strength.verdict(typed, idf.estimate_inputs(src))["meter"]
+    told = lines.index(meter)
+    assert lines[told + 1] == idf.ESTIMATE_NOTE and lines[told + 2].startswith("Locking the file:")

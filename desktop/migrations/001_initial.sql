@@ -1849,6 +1849,19 @@ CREATE TABLE IF NOT EXISTS host_requests (
     answered_at TIMESTAMPTZ
 );
 
+-- The pairing codes this node minted (device_auth.issue_pin; SEC-LOWS-1,
+-- 2026-12-01): the SHA-256 of each, the newest _MINTED_KEEP kept — newest by
+-- `seq`, the order they were minted in, never the clock (a board with no RTC
+-- sets it back at its boot). A wrong code among them is the owner's own older
+-- link — a QR in a photo, a tab left open across a restart — not a guess, and
+-- not told. A table, not the process: before it a restart forgot them, and
+-- the owner's older link was told as someone guessing. A digest of a 140-bit
+-- code that expired says nothing of the code that pairs now.
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    digest BYTEA PRIMARY KEY,
+    seq BIGINT GENERATED ALWAYS AS IDENTITY
+);
+
 -- The library's folders (LIBRARY-FOLDERS-1, 2026-11-26): every folder the
 -- person has given the library — picked under the roots in the Web UI, added
 -- in the launcher's window, or named in the node's .env — several at once.

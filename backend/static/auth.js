@@ -1084,7 +1084,8 @@
             // Nothing was made: the door's words where the time is shown
             if (newPass) newPass.said(res.weak);
             else if (keepBox) keepBox.parentElement.hidden = res.weak.zone !== "word";
-            res = res.weak.door + (res.weak.zone === "word" ? " Tick the box to keep it." : "");
+            res = (newPass ? res.weak.door : window.Sautium.auth.refusalWords(res.weak)) +
+              (res.weak.zone === "word" ? " Tick the box to keep it." : "");
           }
           ok = res === true;
           why = typeof res === "string" ? res : "Could not create the account.";
@@ -1176,8 +1177,15 @@
   // (app-shell.js), with the account's password — who the node is changes
   // only on the person's own word. `make`: the owner's answer to the first.
   window.Sautium.auth.NEW_IDENTITY_COSTS = NEW_IDENTITY_COSTS;
-  window.Sautium.auth.decideNewIdentity = (make, password) =>
-    window.Sautium.auth.boxed("/api/auth/new-identity", { make }, { password });
+  // `keep`: the person's word for a password one GPU would find within a
+  // year, asked where the door's refusal said it
+  window.Sautium.auth.decideNewIdentity = (make, password, keep = false) =>
+    window.Sautium.auth.boxed("/api/auth/new-identity", { make, keep }, { password });
+  // A door's refusal in words, with the phrase it drew (B-161): where no
+  // new-password block stands to offer it (the restore form, the key's
+  // sheet), the sentence carries the phrase
+  window.Sautium.auth.refusalWords = (weak) => weak.door +
+    (weak.offer ? ` A phrase drawn for you: ${weak.offer.phrase} — ${weak.offer.count}` : "");
   window.Sautium.auth.resumeKey = (password) =>
     window.Sautium.auth.boxed("/api/auth/resume-key", {}, { password });
   const PASSWORD_TOLD_KEY = "sautium.password_told";
