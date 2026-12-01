@@ -374,6 +374,8 @@ def test_a_renderer_added_by_hand_while_the_scan_describes_it_keeps_the_address_
     shelf.gate.set()
     scan.result(30)
     assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location, tunnel.location]
+    # pinned by the add, its pin is moved to where the scan reached it too
+    assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location, tunnel.location]
 
 
 def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(lan, monkeypatch):

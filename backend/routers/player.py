@@ -1230,7 +1230,8 @@ async def _scan_look(course: _ScanCourse):
     # those writes its pin first and its cache entry under this lock, so a
     # pin written after this read is followed by its entry's own step.
     with _dlna_lock:
-        now = {**_dlna_discovered, **_dlna_pins()}
+        pins = _dlna_pins()
+        now = {**_dlna_discovered, **pins}
         for key, infos in kept.items():
             first, *rest = infos
             row = {**remember_location(now.get(key, {}), first), "udn": key}

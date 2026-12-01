@@ -1497,8 +1497,9 @@ class PlaybackManager:
                     self._mutate_lock.release()
             else:
                 start = items[0]
+                ticket, rows = read[1]
                 ahead = backend.id != "hqplayer" and bool(self.queue.reread(
-                    [r for r in read[1] if r[0] is start] if read[0] is backend else [])[0])
+                    (ticket, [r for r in rows if r[0] is start] if read[0] is backend else []))[0])
                 threading.Thread(target=self.reach_followed, args=(ahead,), daemon=True,
                                  name="queue-reach").start()
         if not tapped:
@@ -1866,7 +1867,7 @@ class PlaybackManager:
         the output it was read for (CanonicalQueue.read_ways_in)."""
         backend = self._active
         if backend is None:
-            return None, []
+            return None, (0, [])
         endpoint_id = getattr(backend, "endpoint_id", None)
         return backend, self.queue.read_ways_in(
             substitute.by_copies, lambda items: substitute.native_plays(items, backend.id, endpoint_id), among)
@@ -1880,8 +1881,8 @@ class PlaybackManager:
         every slot — says whether it still is. A read made for another
         output is no one's: the attach of this one read every slot for it
         (_reresolve). Returns the slots whose way in changed, and those that
-        changed since their read (to be read again). Caller holds the queue
-        lock."""
+        changed since their read (to be read again). Caller holds the
+        mutation (_output_mutation)."""
         reader, items = read
         if reader is not backend:
             return [], []

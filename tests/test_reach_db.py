@@ -956,9 +956,9 @@ def test_the_look_before_a_start_never_waits_behind_a_queue_edit_in_flight(node)
 
 def test_a_landing_while_the_start_slot_is_read_ahead_is_kept(node, monkeypatch):
     """The slot a start opens, read ahead of a queue edit in flight, is
-    computed and written under the queue's own lock, as every re-read is:
-    a stream that lands on it meanwhile lands after, on what was read —
-    never to be written over with the pending mark read before it."""
+    read outside the locks and written under the queue's own, as every
+    re-read is: a stream that lands on it meanwhile is never written over
+    with the pending mark read before it."""
     from playback import substitute
     mgr, out = node["mgr"], node["out"]
     (node["root"] / "NW" / "01.flac").unlink()
@@ -1739,3 +1739,37 @@ def test_a_slot_the_lane_settled_while_the_ways_in_were_read_is_read_again(node,
     assert reads == [2, 1]
     assert [it.play for it in items] == [None, None]
     assert [it.opener()["path"] for it in items] == [it.source["path"] for it in items]
+
+
+def test_an_older_read_landing_after_a_newer_one_never_writes_back_what_it_found_gone(node, monkeypatch):
+    """Reads of the ways in run side by side outside the locks (B-150): the
+    folder goes and a read begins — its disk slow to answer — then comes back
+    and a second read lands first, changing nothing. The first, landing last,
+    read the files gone; written, the slots would stream while their files
+    are here, and no event would come to set them right."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    real, first = substitute.native_plays, threading.Event()
+    held, release = threading.Event(), threading.Event()
+
+    def native_plays(its, output_id, endpoint_id):
+        found = real(its, output_id, endpoint_id)
+        if not first.is_set():
+            first.set()
+            held.set()
+            assert release.wait(15)         # the slow disk: read before, landing after
+        return found
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](True)
+    slow = threading.Thread(target=mgr.reach_changed)
+    slow.start()
+    assert held.wait(15)
+    node["gone"](False)
+    mgr.reach_changed()                     # the newer read lands first: nothing to change
+    release.set()
+    slow.join(15)
+    assert not slow.is_alive()
+    assert [it.play for it in items] == [None, None]
+    assert not any(_streams(it) for it in items)
