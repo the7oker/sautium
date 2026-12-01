@@ -16,10 +16,49 @@ from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
-from models import EmbeddingModel, TextEmbedding, Track
+from models import EmbeddingModel
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
+
+
+def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
+                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]]) -> Set[str]:
+    """Write one batch of the text model's vectors into `table` — `rows` are
+    (owner id, chunk index, chunk text, vector), the chunk None for a table of
+    one vector an owner (text_embeddings) — in one statement that takes each
+    owner's row of `owners` FOR KEY SHARE: an owner the canon merged or removed
+    while the batch was encoded is not there to take and is skipped, and none
+    taken can go before this transaction ends. A vector its owner holds
+    already (written meanwhile, or moved to it by a merge) is kept. Returns
+    the owners written, as text.
+
+    Every writer of the model's vectors writes so — the tracks' texts and
+    lyrics, the artists' bios, the genres' descriptions: until 2026-12-01
+    each flushed row by row, and one owner merged under a batch failed the
+    flush and the session with it — the rest of the batch was lost, or rolled
+    back while counted written (MASTER-PI F23, NODE-FIXES-2 B-210)."""
+    if not rows:
+        return set()
+    chunked = rows[0][1] is not None
+    params = {"model": str(model_id),
+              "owners": [str(r[0]) for r in rows],
+              "vectors": ["[" + ",".join(str(float(x)) for x in r[3]) + "]" for r in rows]}
+    columns, source = "", ""
+    if chunked:
+        columns, source = ", chunk_index, chunk_text", ", r.chunk_index, r.chunk_text"
+        params.update(chunks=[r[1] for r in rows], texts=[r[2] for r in rows])
+    written = db.execute(sa_text(f"""
+        INSERT INTO {table} ({owner}, model_id, vector{columns})
+        SELECT r.owner, CAST(:model AS uuid), CAST(r.vector AS vector){source}
+          FROM unnest(CAST(:owners AS uuid[]), CAST(:vectors AS text[])
+                      {", CAST(:chunks AS int[]), CAST(:texts AS text[])" if chunked else ""})
+               AS r(owner, vector{", chunk_index, chunk_text" if chunked else ""})
+         WHERE r.owner IN (SELECT id FROM {owners}
+                            WHERE id = ANY(CAST(:owners AS uuid[])) FOR KEY SHARE)
+        ON CONFLICT DO NOTHING
+        RETURNING {owner}::text"""), params).fetchall()
+    return {w[0] for w in written}
 
 
 class TextEmbeddingGenerator:
@@ -322,22 +361,18 @@ class TextEmbeddingGenerator:
                 continue
 
             # Create text embeddings linked to tracks
+            batch_vectors = []
             for i, (sid, vector) in enumerate(zip(ordered_ids, embeddings)):
                 if i in left_out:
                     stats["failed"] += 1        # its text did not fit on the device even alone
                     continue
-                try:
-                    text_embedding = TextEmbedding(
-                        vector=vector.tolist(),
-                        model_id=model_record.id,
-                        track_id=sid,
-                    )
-                    db.add(text_embedding)
-                    db.flush()
-                    stats["success"] += 1
-                except Exception as e:
-                    logger.error(f"Failed to save embedding for track {sid}: {e}")
-                    stats["failed"] += 1
+                batch_vectors.append((sid, None, None, vector))
+            written = save_vectors(db, "text_embeddings", "track_id", "tracks", model_record.id, batch_vectors)
+            stats["success"] += len(written)
+            if len(written) < len(batch_vectors):
+                # a track the canon merged meanwhile: its survivor is selected next pass
+                logger.info(f"Text embeddings: {len(batch_vectors) - len(written)} track(s) merged, "
+                            f"removed or embedded while the batch was encoded — not written")
 
             stats["processed"] += len(batch_ids)
 

@@ -41,7 +41,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] Best copy = lossless, then sample rate, then bit depth; ahead of it, the copy the active output opens itself — `sql_queries.py: best_rip_order`, `owned_rank`
 - [UI] Editions of one release group are separate albums under one release-group page — `canon/content.py: _split_album_editions`; `GET /api/release-groups/{group_id}`
 - [auto] MusicBrainz canonicalization: recordings matched by title and duration, artists renamed to the canonical name and merged, collaborations split, release groups bound — `canon/content.py: resolve_artist`, `rename_to_canonical`, `merge_collisions`, `split_collaborations`
-- [auto] It needs MusicBrainz rows on the node: the local dump, or per-artist slices fetched from peers — `canon/content.py: canonicalize_pending`; `desktop/p2p/mb_slice_cycle.py: MbSliceCycle`
+- [auto] It needs MusicBrainz rows on the node: the local dump, or per-artist slices fetched from peers; an artist the rows here name no candidate for waits for its own slice, and a dump's arrival makes every owned artist decide again (since 2026-12-01) — `canon/content.py: canonicalize_pending`; `mb_dump_load.py: _full_load`; `desktop/p2p/mb_slice_cycle.py: MbSliceCycle`
 - [UI] Namesakes: one name mapped to several MusicBrainz artists splits the artist page — `GET /api/artists/{artist_id}?mbid=`
 - [UI] Optional AI tier that picks among real MusicBrainz candidates for what the rules left — `canon/ai_canon.py: ai_canonize_stream`; `PUT /api/settings/ai/canonization`, `POST …/canonization/run`
 - [auto] Covers: embedded picture → image file in the folder → Last.fm album image; stored as WebP ≤ 1024 px — `covers.py: resolve_cover_for_folder`, `TARGET_MAX_DIM`

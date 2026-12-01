@@ -576,9 +576,11 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> D
                 os.remove(path)
             except OSError:
                 pass
-        # The node holds every wire table again → it is a dump source again.
+        # The node holds every wire table again → it is a dump source again:
+        # the peer surfaces serve it and the DHT announces it from this event
         from db_pool import db_execute
         db_execute("NOTIFY sautium_mb_sources")
+        db_execute("NOTIFY sautium_mb_dump")
         progress_cb({"phase": "done", "version": version})
         return {"version": version, "loaded": True, "up_to_date": False,
                 "added": missing}
@@ -604,6 +606,10 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> D
     # Wake the mb-capability listener: the Discovery chip flips to the
     # enabled 'local' state the moment the full load lands.
     db_execute("NOTIFY sautium_mb_sources")
+    # The dump job's end is what serves it: the peer surfaces read the
+    # marker again and the DHT announces the capability — no restart
+    # (p2p_manager._dumps_changed, main._dumps_changed)
+    db_execute("NOTIFY sautium_mb_dump")
     # Last, once the dump's own steps are done: a composer written "Last,
     # First" takes the name the dump's sort name says it stands for, and a
     # comma value the dump knows whole is one name, not a list
@@ -637,15 +643,9 @@ def _full_load(version: str, progress_cb: ProgressCb, hold: Callable[[], None]) 
             os.remove(path)
         except OSError:
             pass
-    # Genres aren't in the dump archives — refresh the curated vocabulary too so a
-    # full update keeps mb_genre in sync with the dumped tags. Non-fatal: a dump
-    # reload shouldn't fail just because the MB API blipped.
-    try:
-        load_genre_list(progress_cb)
-    except Exception as e:
-        logger.warning("genre vocabulary refresh failed (kept previous): %s", e)
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
-    # so a dump reload keeps them in sync. Non-fatal, like the genre refresh.
+    # so a dump reload keeps them in sync, under the vocabulary held (asked
+    # again below). Non-fatal.
     try:
         from canon.genres import refresh_album_mb_genres
         refresh_album_mb_genres(progress_cb)
@@ -670,12 +670,30 @@ def _full_load(version: str, progress_cb: ProgressCb, hold: Callable[[], None]) 
     # finished here. The VERSION file alone can't carry that: it is shared
     # between runtimes on a dev host, and slice imports populate mb_artist
     # on dump-less nodes (see mb_slice_queries.DB_VERSION_KEY).
+    # In its transaction, every owned artist is due again: what the canon
+    # decided on a minute's slices, or on an older dump, is decided again on
+    # this one (the post-load pass and every pass after it take them by their
+    # watermark; MASTER-PI F26)
     import json as _json
-    db_execute(
-        "INSERT INTO user_settings (key, value) VALUES "
-        "('musicbrainz.db_version', %s::jsonb) "
-        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        (_json.dumps(version),))
+    from canon.content import WAKE_OWNED_SQL
+    from db_pool import transaction
+    with transaction() as cur:
+        cur.execute(
+            "INSERT INTO user_settings (key, value) VALUES "
+            "('musicbrainz.db_version', %s::jsonb) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            (_json.dumps(version),))
+        cur.execute(WAKE_OWNED_SQL)
+        woken = cur.rowcount
+    logger.info("MB dump %s marked loaded; %d owned artist(s) due for the canon again", version, woken)
+    # Genres aren't in the dump archives: the curated vocabulary is asked of the
+    # web service, queued for the one consumer of MusicBrainz's pace — asked
+    # again after a pause or a failure until it is stored, and the albums'
+    # genres derived again under it then, the marker being written
+    # (mb_answers.ask_genre_list). Until 2026-12-01 asked once, before the
+    # derive above: a pause left the node without it until the next load.
+    import mb_answers
+    mb_answers.ask_genre_list()
 
 
 def load_genre_list(progress_cb: ProgressCb = _noop) -> int:
@@ -820,7 +838,7 @@ def delete_dump() -> Dict:
     under the loader's advisory lock — never mid-load."""
     import shutil
 
-    from db_pool import get_conn
+    from db_pool import db_execute, get_conn
     freed = stats().get("size_bytes", 0)
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -850,5 +868,6 @@ def delete_dump() -> Dict:
     # a list it knew whole its writers: the rule is the same for every node
     # without it (credits._names_of)
     _rename_composers("as their tags write them, the dump gone")
+    db_execute("NOTIFY sautium_mb_dump")
     logger.info("MB dump deleted (~%.1f GB of tables freed)", freed / 1e9)
     return {"deleted": True, "freed_bytes": freed}

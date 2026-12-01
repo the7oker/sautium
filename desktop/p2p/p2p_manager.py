@@ -19,7 +19,7 @@ import psycopg2
 import psycopg2.extensions
 
 from desktop.api_client import BackendAPIClient
-from desktop.p2p import lb_slice_cycle, load_meter, master_node, mb_slice_queries, sync_walk
+from desktop.p2p import load_meter, master_node, sync_walk
 from desktop.p2p.chat_client import (ChatClient, ClientIdentity,
                                      public_addresses, replied_friends, upnp_heuristic)
 from desktop.p2p.chat_service import ChatService
@@ -84,7 +84,6 @@ class P2PManager:
         self._walk: Optional[SyncWalk] = None   # the pull side (desktop/p2p/sync_walk.py)
         self._mb_cycle_tasks: list = []
         self._lb_cycle_tasks: list = []
-        self._mb_dump_version: Optional[str] = None
         self._running = False
         self._on_message_cb: Optional[Callable] = None
         self._on_identity_rotated_cb: Optional[Callable] = None
@@ -167,28 +166,23 @@ class P2PManager:
                 self._start_identity_proof_worker(cert)
 
         backend_port = self.config.get("ports", {}).get("web", 0)
-        # MB dump capability: serve slices only with a completed FULL dump
-        # (VERSION marker + mb_artist rows on this DSN) — partial slice
-        # holders must never advertise, they'd hand out incomplete worlds.
-        self._mb_dump_version = None
-        if self.config.get("mb_slice", {}).get("serve", True):
-            try:
-                conn = psycopg2.connect(self.db_dsn)
-                try:
-                    self._mb_dump_version = (
-                        mb_slice_queries.local_dump_available(conn))
-                finally:
-                    conn.close()
-            except Exception as e:
-                logger.debug(f"MB dump capability check failed: {e}")
+        # The dump capabilities: served only with a completed FULL dump (the
+        # loader's marker + rows on this DSN) — partial slice holders must
+        # never advertise, they'd hand out incomplete worlds. Read here and
+        # again whenever a dump job ends (_dumps_changed): the backend loads
+        # while this process runs.
         self._sync_server = SyncServer(
             db_dsn=self.db_dsn,
             port=http_port,
             node_id=node_id,
             account_info=account_info,
             backend_port=backend_port,
-            mb_dump_version=self._mb_dump_version,
+            mb_serve=self.config.get("mb_slice", {}).get("serve", True),
         )
+        try:
+            self._sync_server.read_dumps()
+        except psycopg2.Error as e:
+            logger.warning(f"dump capabilities not read at the start (read at the LISTEN's): {e}")
         self._dht_service = DHTService(
             sharing_enabled=self._passing_on,
             state_store=DhtStateStore(self.db_dsn),
@@ -552,12 +546,9 @@ class P2PManager:
         else:
             _progress("P2P online: node announced")
 
-        # Advertise the MB dump capability so dump-less nodes can find
+        # Advertise the dump capabilities so dump-less nodes can find
         # this node beyond LAN/manual peers
-        if self._mb_dump_version:
-            await self._dht_service.announce_capability("mbdump")
-        if await self._lb_dump_local():
-            await self._dht_service.announce_capability("lbdump")
+        await self._hold_dump_capabilities()
 
         self._reannounce_task = asyncio.create_task(
             self._dht_service.periodic_reannounce()
@@ -997,11 +988,11 @@ class P2PManager:
                 if (account and self._reachability_status == "reachable"
                         and not master_node.is_master()):
                     caps = ["sync"]
-                    if self._mb_dump_version:
+                    if self._sync_server.mb_dump_version():
                         caps.append("mbdump")
                     elif self.config.get("mb_slice", {}).get("serve", True):
                         caps.append("mbslices")
-                    if await self._lb_dump_local():
+                    if self._sync_server.lb_dump_version():
                         caps.append("lbdump")
                     elif self.config.get("lb_slice", {}).get("serve", True):
                         caps.append("lbslices")
@@ -1192,7 +1183,10 @@ class P2PManager:
             "sautium_lb_pending": lambda: self._lb_cycle.request("pending"),
             "sautium_lb_request": lambda: self._lb_cycle.request("request"),
             "sautium_lb_sources": lambda: asyncio.create_task(
-                self._lb_sources_changed()),
+                self._dumps_changed(self._lb_cycle)),
+            # The backend finished/deleted the MusicBrainz dump.
+            "sautium_mb_dump": lambda: asyncio.create_task(
+                self._dumps_changed(self._mb_cycle)),
             # The owner moved P2P sharing (routers/settings.put_sync_prefs).
             "sautium_sharing": lambda: asyncio.create_task(self._sharing_changed()),
             # HQPlayer here started or stopped playing (backup.PlaybackSignal)
@@ -1201,9 +1195,10 @@ class P2PManager:
 
     def _listening_again(self) -> None:
         """The LISTENs are up — the first time, or after a reconnect: what was
-        said while none was would be lost, so the switch is read again and an
-        artist page's request made meanwhile is asked now."""
+        said while none was would be lost, so the switch and the dumps are
+        read again and an artist page's request made meanwhile is asked now."""
         asyncio.create_task(self._sharing_changed())
+        asyncio.create_task(self._dumps_changed())
         asyncio.create_task(self._lb_cycle.pages_waiting())
         self._lock_follower.check()
 
@@ -1244,25 +1239,25 @@ class P2PManager:
         self._mb_cycle.request("sync")
         self._lb_cycle.request("sync")
 
-    async def _lb_dump_local(self) -> Optional[str]:
-        """The ListenBrainz dump version served from this database, read
-        live: the backend finishes a load while this process runs."""
+    async def _dumps_changed(self, cycle=None) -> None:
+        """A dump job ended or a dump was deleted (the backend's, while this
+        process runs — no restart): the versions are read again, /health and
+        the slice routes serve what they say, the DHT holds the capabilities
+        they name, and the family's slice cycle asks again (`cycle`: a node
+        whose dump went asks the network)."""
         try:
-            return await asyncio.get_event_loop().run_in_executor(
-                None, lb_slice_cycle.local_dump_available, self.db_dsn)
-        except Exception as e:
-            logger.debug(f"LB dump capability check failed: {e}")
-            return None
+            await asyncio.get_running_loop().run_in_executor(None, self._sync_server.read_dumps)
+        except psycopg2.Error as e:
+            logger.warning(f"dump capabilities not read (served as they were): {e}")
+            return
+        await self._hold_dump_capabilities()
+        if cycle is not None:
+            cycle.request("sources")
 
-    async def _lb_sources_changed(self) -> None:
-        """A local statistics load finished (announce the capability, no
-        restart needed) or the dump was deleted (this node asks again)."""
-        if self._dht_service and await self._lb_dump_local():
-            try:
-                await self._dht_service.announce_capability("lbdump")
-            except Exception as e:
-                logger.debug(f"lbdump announce failed: {e}")
-        self._lb_cycle.request("sources")
+    async def _hold_dump_capabilities(self) -> None:
+        if self._dht_service:
+            await self._dht_service.hold_capability("mbdump", bool(self._sync_server.mb_dump_version()))
+            await self._dht_service.hold_capability("lbdump", bool(self._sync_server.lb_dump_version()))
 
     # -------------------------------------------------------------------
     # MB dump slices (desktop/p2p/mb_slice_cycle.py) — the launcher's side

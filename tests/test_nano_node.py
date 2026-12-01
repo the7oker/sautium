@@ -449,7 +449,7 @@ def test_a_node_that_passes_nothing_on_says_nothing_of_what_it_holds(monkeypatch
     monkeypatch.setattr(sync_queries, "holdings_summary", lambda: {"version": 4, "tracks": 100})
     monkeypatch.setattr(birth_cert, "served_certificate", lambda *a: None)
     server = SyncServer.__new__(SyncServer)
-    server.node_id, server.mb_dump_version = "ab" * 32, "20261101"
+    server.node_id, server._dumps = "ab" * 32, ("20261101", None)
     server._json_response = lambda request, body: body
     server._slice_counts = lambda: (7, None, (3, "v"))
     answers = {}

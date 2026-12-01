@@ -563,6 +563,14 @@ class DHTService:
         stops advertising). The published entry ages out on its own."""
         self._capabilities.discard(capability)
 
+    async def hold_capability(self, capability: str, held: bool):
+        """A capability as the node's state says now (a dump loaded or
+        deleted): announced while held, withdrawn when not."""
+        if held:
+            await self.announce_capability(capability)
+        else:
+            self.withdraw_capability(capability)
+
     async def lookup_capability(self, capability: str,
                                 want_all: bool = False) -> list[tuple[str, int]]:
         """Find nodes announcing a capability. Returns list of (ip, port).

@@ -174,10 +174,12 @@ See:
   failed connection or an answer that is not MusicBrainz's arms the persistent
   cooldown, and an error tied to one entity backs that item off alone
   (`mbws_queue.attempts`/`not_before`). The one other request is the genre vocabulary
-  (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`
-  at the same pace, which the dump archives do not carry): once per dump load,
-  and on a slice-fed node while it has none. Query translation: ASCII queries
-  bypass MT entirely.
+  (`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`,
+  which the dump archives do not carry), an item of the same queue
+  (`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a
+  failure, and the one item a node with the dump asks): queued at every dump
+  load, and on a slice-fed node while it has none. Query translation: ASCII
+  queries bypass MT entirely.
 
 ---
 

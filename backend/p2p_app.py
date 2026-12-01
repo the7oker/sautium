@@ -660,7 +660,7 @@ async def rate_limit(request: Request, call_next):
 
 
 HEALTH_TTL_S = 60.0
-_health_counts = {"at": float("-inf"), "value": None, "refresh": None}
+_health_counts = {"at": float("-inf"), "value": None, "refresh": None, "epoch": 0}
 
 
 def _dump_and_slice_counts() -> dict:
@@ -681,13 +681,22 @@ def _dump_and_slice_counts() -> dict:
             "lb_slices_version": lb_slices_version}
 
 
+def dumps_changed() -> None:
+    """A dump job ended or a dump was deleted (main._dumps_changed): the next
+    /health reads the counts again — a refresh in flight read them before."""
+    _health_counts["epoch"] += 1
+    _health_counts["at"] = float("-inf")
+
+
 async def _refresh_counts() -> None:
+    epoch = _health_counts["epoch"]
     try:
         _health_counts["value"] = await in_chat_lane(_dump_and_slice_counts)
     except Exception as e:
         logger.warning(f"/health counts unreadable: {e}")   # asked again a HEALTH_TTL_S on
     finally:
-        _health_counts["at"] = time.monotonic()
+        _health_counts["at"] = (time.monotonic() if _health_counts["epoch"] == epoch
+                                else float("-inf"))
         _health_counts["refresh"] = None
 
 

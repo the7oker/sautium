@@ -1651,6 +1651,34 @@ BEFORE UPDATE ON track_instruments
 FOR EACH ROW EXECUTE FUNCTION seal_guard_track_instruments();
 
 -- ============================================================
+-- Sync refusals (2026-12-01, NODE-FIXES-2 B-212): a record a peer offered,
+-- sealed by its author over exactly what it holds, that this node's import
+-- gate refused, by what it is — its track, its kind
+-- and the digest of its seals (md5 over each sealed piece's signature and
+-- batch root, in segment order: desktop/p2p/sync_queries.seals_digest, the
+-- inventory's own column), and the gate's rule revision that refused it
+-- (desktop/sync_client.GATE_REV). The planner asks no peer for a record
+-- whose digest a refusal under this revision names: "nothing pulled only to
+-- be dropped" holds for a refused record too, asked again only when its
+-- seals change (another author, a re-analysis, a re-stamp) or the gate
+-- does. State about records, never about peers; never synced.
+-- ============================================================
+
+DO $$ BEGIN
+    CREATE TYPE sync_record_kind AS ENUM ('segments', 'audio_features', 'instruments');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS sync_refusals (
+    track_id    UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    kind        sync_record_kind NOT NULL,
+    seal_digest CHAR(32) NOT NULL,
+    gate_rev    SMALLINT NOT NULL,
+    reason      TEXT NOT NULL,
+    refused_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (track_id, kind, seal_digest)
+);
+
+-- ============================================================
 -- Analysis pace (2026-11-11): what each analysis pass costs on this
 -- machine — the sonic pass (the fingerprint, the segment grid, CLAP,
 -- librosa) and the instrument pass (the AST+PaSST tagger). Per pass, device
@@ -4317,9 +4345,11 @@ CREATE TRIGGER trg_artist_mbids_lb_pending AFTER INSERT ON artist_mbids
 -- merged MBID now leads to, whose rows are stored under its own MBID.
 -- mbws_queue is what is still to ask, mbws_waiters the subjects that wait on
 -- each answer: one consumer thread asks at MusicBrainz's pace and wakes them.
+-- One item has no MBID: the genre vocabulary (`genre_list`, under the nil
+-- uuid), which every node with MusicBrainz rows asks — a dump node too.
 DO $$ BEGIN
     CREATE TYPE mbws_kind AS ENUM ('artist', 'release_group', 'release', 'recording',
-                                   'artist_release_groups');
+                                   'artist_release_groups', 'genre_list');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     CREATE TYPE mbws_status AS ENUM ('found', 'forwarded', 'unknown');

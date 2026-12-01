@@ -6,6 +6,7 @@ Used by both the aiohttp P2P sync server and the FastAPI backend.
 """
 
 import base64
+import hashlib
 import json
 import logging
 import threading
@@ -158,6 +159,27 @@ HOLDS_INSTRUMENTS = f"""EXISTS (SELECT 1 FROM track_instruments a
                         WHERE a.track_id = {{t}} AND {HELD_RECORD})"""
 
 
+# A served record's identity as an asker can hold it before pulling it: md5
+# over each sealed piece's signature and batch root, in segment order (a
+# segment bundle) or alone (a features or instruments record) — any change of
+# the record, its author, its analysis or its timestamp changes it. The
+# inventory serves it (SQL) and the importer computes it from what it was
+# handed (seals_digest): a record the gate refused is not asked for again
+# while its digest stands (desktop/sync_client.py, table sync_refusals).
+_SEGMENTS_DIGEST = ("md5(string_agg(es.signature || es.batch_root, ''"
+                    " ORDER BY es.segment_index, es.signature COLLATE \"C\"))")
+_RECORD_DIGEST = "md5(signature || batch_root)"
+
+
+def seals_digest(seals) -> Optional[str]:
+    """The digest of (index, signature, batch root) seals as the inventory
+    computes it, or None when there is none to digest."""
+    seals = sorted(seals)
+    if not seals:
+        return None
+    return hashlib.md5("".join(sig + root for _i, sig, root in seals).encode("ascii")).hexdigest()
+
+
 def get_inventory(conn, track_uuids: list[str]) -> dict:
     """
     What analysis this node serves for the given track UUIDs, and nothing
@@ -173,7 +195,10 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     re-pull rows produced by an older analysis methodology — existence alone
     never delivers upgrades; `tracks` is the asked uuids any of them names.
     The segment count lets a peer see how dense this node's grid is
-    (densification / "deepen analysis" planning).
+    (densification / "deepen analysis" planning). Each row ends with the
+    digest of the record's seals (since 2026-12-01): an asker whose gate
+    refused that record asks for it no more (an asker older than that reads
+    the leading fields alone).
 
     Lyrics are deliberately NOT part of the protocol (2026-07-11): the one
     category that is verbatim copyrighted text — every node fetches its own
@@ -187,9 +212,10 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     q = lambda sql: db_query(conn, sql, [track_uuids])
 
     embeddings = [
-        [r["track_id"], r["v"], r["segs"]] for r in
-        q("""SELECT e.track_id::text AS track_id,
-                    MAX(e.analysis_version) AS v, COUNT(es.id) AS segs
+        [r["track_id"], r["v"], r["segs"], r["seals"]] for r in
+        q(f"""SELECT e.track_id::text AS track_id,
+                    MAX(e.analysis_version) AS v, COUNT(es.id) AS segs,
+                    {_SEGMENTS_DIGEST} AS seals
              FROM embeddings e
              JOIN embedding_segments es ON es.embedding_id = e.id
                    AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
@@ -200,8 +226,9 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     for category, table in (("audio_features", "audio_features"),
                             ("instruments", "track_instruments")):
         records[category] = [
-            [r["track_id"], r["analysis_version"]] for r in
-            q(f"""SELECT track_id::text AS track_id, analysis_version
+            [r["track_id"], r["analysis_version"], r["seals"]] for r in
+            q(f"""SELECT track_id::text AS track_id, analysis_version,
+                         {_RECORD_DIGEST} AS seals
                   FROM {table} WHERE track_id = ANY(%s::uuid[])
                     AND {_SIGNED}""")
         ]

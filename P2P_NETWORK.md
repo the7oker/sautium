@@ -746,6 +746,16 @@ names a track only for the sealed analysis a pull would hand over — a row
 here without it (a phantom the history or a click minted, an owned file not
 analysed yet) is not named, nor a grid without a sealed segment — and the
 track-metadata pull (`/pull/tracks`), which no asker ever called, is gone.
+Each inventory row ends with the digest of its record's seals (since
+2026-12-01: md5 over each sealed piece's signature and batch root, in segment
+order — `sync_queries.seals_digest`), and a record this node's import gate
+refused is remembered by it (`sync_refusals`: the track, the record kind, the
+digest, the gate's revision `sync_client.GATE_REV`, the reason): no walk asks
+any peer for it again until its seals or the gate change. Only a record whose
+seals check out over what was handed is remembered so — its author's own,
+which any peer serving those seals serves unchanged; one a peer altered under
+the real record's seals is dropped and asked for again of whoever offers it. State about
+records, never about peers; a peer older than the digest is asked as before.
 `/offer` still answers by existence: its taste filter is the carrier's own
 catalogue, so closing it is a carry-design change.
 
@@ -1294,7 +1304,14 @@ Serving is gated on the whole wire table set (`local_dump_available`): a
 dump node whose dump predates the tables advertises no dump and answers
 `missing` until `download_and_load` adds them (the same version's archive when
 the mirror still has it, else the next full update), so a requester that
-updates first simply keeps its names pending.
+updates first simply keeps its names pending. A load's end and a dump's
+deletion serve or withdraw the dump on both runtimes at once (`NOTIFY
+sautium_mb_dump`, since 2026-12-01; the ListenBrainz family's
+`sautium_lb_sources` alike): `/health`, the slice and search routes and the
+DHT's `mbdump` key read the markers again, and so does every LISTEN
+reconnect. Until then a launcher read the MB capability at its start alone,
+and a dump loaded under a running launcher stayed unannounced until a
+restart.
 
 **One requester for both runtimes (2026-09-24).** The cycle left the
 launcher's P2PManager for `desktop/p2p/mb_slice_cycle.py`, which the Docker
