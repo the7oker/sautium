@@ -25,13 +25,18 @@ sink list lacks their own format. FLAC is ~10× Opus size, hence the budget.
 """
 
 import hashlib
+import json
 import logging
 import os
+import shutil
+import struct
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+
+from . import from_second
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +46,7 @@ logger = logging.getLogger(__name__)
 OPUS_BITRATES = {"opus_192": 192, "opus_96": 96}
 MIME = "audio/ogg"
 FLAC_MIME = "audio/flac"
+WAV_MIME = "audio/wav"
 # The lossless tier a renderer gets a whole file in when its sink list lacks
 # the file's own format (playback.dlna_backend); never a quality setting.
 FLAC_TIER = "flac"
@@ -218,6 +224,153 @@ def flac_slice_cached(source_path: str, start: float, end: Optional[float]) -> b
         return flac_slice_file(source_path, start, end).exists()
     except OSError:
         return False
+
+
+# What the cut of ALL of a file — the way a file that is no FLAC and no DSD
+# reaches an HQPlayer on another machine (playback.hqp_backend.as_handed) — is
+# made as (HQP-STREAM-END-1 §17, §20 item 5, §23). HQPlayer keeps the reader it
+# picked for an entry at its add, so the cut is made once, before the add, in
+# the form a start at a second can be served from by bytes: a FLAC (its own
+# frames) for 16- and 24-bit PCM; a WAV of the plain layout (fmt + data, which
+# HQPlayer opens as a stream; from_second.wav_from) for the rest — 32-bit float
+# samples for a lossy or a float source (the decoder's own float: nothing
+# clipped above full scale, nothing truncated), 32-bit integer samples for a
+# 32-bit integer source (no FLAC of 32 bits: Ubuntu 22.04's ffmpeg 4.4 and flac
+# 1.3.3 write none). A DSD WavPack is no PCM to make: it goes as it is.
+# A CUE slice — a cut with bounds — is the FLAC cut it always was.
+CUT_FLAC, CUT_FLOAT, CUT_INT32, CUT_RAW = "flac", "float", "int32", "raw"
+_LOSSLESS_CODECS = frozenset({"flac", "alac", "wavpack", "ape", "tta", "tak", "shorten", "truehd", "mlp"})
+_FLOAT_FORMATS = frozenset({"flt", "fltp", "dbl", "dblp"})
+_WAVPACK_DSD = 0x80000000           # WavPack 5's block flag: the block holds DSD
+_kinds: dict = {}                   # (path, mtime) -> (kind, rate, channels)
+_kinds_lock = threading.Lock()
+
+
+def _probe(source_path: str) -> tuple:
+    """(kind, rate, channels) of the cut of all of `source_path`. RuntimeError
+    for a file ffprobe reads no audio stream in."""
+    with open(source_path, "rb") as f:
+        head = f.read(32)
+    if head[:4] == b"wvpk" and len(head) >= 28 and struct.unpack("<I", head[24:28])[0] & _WAVPACK_DSD:
+        return CUT_RAW, 0, 0
+    done = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "stream=codec_name,sample_fmt,bits_per_raw_sample,sample_rate,channels", "-of", "json", source_path],
+        capture_output=True, text=True, timeout=60)
+    streams = json.loads(done.stdout or "{}").get("streams") or []
+    if done.returncode != 0 or not streams:
+        raise RuntimeError(f"ffprobe read no audio stream: {(done.stderr or '').strip()[-200:]}")
+    st = streams[0]
+    codec, fmt = st.get("codec_name") or "", st.get("sample_fmt") or ""
+    rate, channels = int(st.get("sample_rate") or 0), int(st.get("channels") or 0)
+    if codec.startswith("dsd_"):
+        return CUT_RAW, rate, channels
+    if (codec not in _LOSSLESS_CODECS and not codec.startswith("pcm_")) or fmt in _FLOAT_FORMATS:
+        return CUT_FLOAT, rate, channels
+    if str(st.get("bits_per_raw_sample") or "") == "32" or codec in ("pcm_s32le", "pcm_s32be"):
+        return CUT_INT32, rate, channels
+    return CUT_FLAC, rate, channels
+
+
+def _kind(source_path: str) -> tuple:
+    key = (source_path, os.path.getmtime(source_path))
+    with _kinds_lock:
+        if key in _kinds:
+            return _kinds[key]
+    found = _probe(source_path)
+    with _kinds_lock:
+        _kinds[key] = found
+    return found
+
+
+def cut_kind(source_path: str, start: float, end: Optional[float]) -> str:
+    """What the cut [start, end) of `source_path` is made as (CUT_*): a CUE
+    slice's, a FLAC; the cut of all of a file, by its codec and samples."""
+    if start != 0 or end is not None:
+        return CUT_FLAC
+    return _kind(source_path)[0]
+
+
+def cut_mime(source_path: str, start: float, end: Optional[float]) -> Optional[str]:
+    """The type the cut is served as; None for a file that goes as it is."""
+    return {CUT_FLAC: FLAC_MIME, CUT_FLOAT: WAV_MIME, CUT_INT32: WAV_MIME}.get(
+        cut_kind(source_path, start, end))
+
+
+def cut_file(source_path: str, start: float, end: Optional[float]) -> Path:
+    """Where the cut is kept, made or not (the file itself where it goes as
+    it is). OSError for a file gone from disk."""
+    kind = cut_kind(source_path, start, end)
+    if kind == CUT_FLAC:
+        return flac_slice_file(source_path, start, end)
+    if kind == CUT_RAW:
+        return Path(source_path)
+    return _CACHE_DIR / f"{_wav_cut_key(source_path, start, end, kind)}.wav"
+
+
+def cut_cached(source_path: str, start: float, end: Optional[float]) -> bool:
+    """Whether the cut is on disk already — handed at once; one to make is
+    the fetch lane's (playback.substitute). False for a file gone from disk."""
+    try:
+        return cut_file(source_path, start, end).exists()
+    except OSError:
+        return False
+
+
+def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -> str:
+    """The cut [start, end) of `source_path`, made now where it is not on
+    disk (cut_kind says what it is made as)."""
+    kind = cut_kind(source_path, start, end)
+    if kind == CUT_FLAC:
+        return flac_slice_path_for_file(source_path, start, end, tags)
+    if kind == CUT_RAW:
+        return source_path
+    return _plain_wav_cut(source_path, start, end, kind)
+
+
+def _wav_cut_key(source_path: str, start: float, end: Optional[float], kind: str) -> str:
+    return hashlib.sha1(f"{_slice_key(source_path, start, end)}|wav|{kind}".encode()).hexdigest()
+
+
+def _plain_wav_cut(source_path: str, start: float, end: Optional[float], kind: str) -> str:
+    """A WAV of the plain layout: ffmpeg's raw samples (32-bit float, or
+    32-bit integer) behind the 44 bytes written here — ffmpeg's own WAV
+    carries chunks HQPlayer skips by a seek (fact, LIST)."""
+    key = _wav_cut_key(source_path, start, end, kind)
+    out = _CACHE_DIR / f"{key}.wav"
+    if out.exists():
+        os.utime(out, None)
+        return str(out)
+    _tag_fmt = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}[kind]
+    with _key_lock(key, "cut"):
+        if out.exists():
+            os.utime(out, None)
+            return str(out)
+        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _kind_now, rate, channels = _kind(source_path)
+        raw = _CACHE_DIR / f"{key}.raw"
+        started = time.monotonic()
+        with _encodes["cut"]:
+            run_ffmpeg(["-ss", f"{start:.6f}", "-i", source_path],
+                       ([] if end is None else ["-t", f"{end - start:.6f}"])
+                       + ["-map", "0:a:0", "-map_metadata", "-1", "-c:a", _tag_fmt[2], "-f", _tag_fmt[1]],
+                       raw, None)
+        try:
+            size = raw.stat().st_size
+            if size + 36 > 0xFFFFFFFF:
+                raise RuntimeError("the cut is too long for a WAV (4 GiB)")
+            part = out.parent / (out.name + ".part")
+            with open(part, "wb") as dst, open(raw, "rb") as src:
+                dst.write(from_second.wav_header(_tag_fmt[0], channels, rate, 32, size))
+                shutil.copyfileobj(src, dst, 1 << 20)
+            os.replace(part, out)
+        finally:
+            raw.unlink(missing_ok=True)
+            out.with_name(out.name + ".part").unlink(missing_ok=True)
+        logger.info("plain wav cut (%s) in %.1fs (%s)", kind, time.monotonic() - started, out.name)
+    with _index_lock:
+        _evict_if_needed(out)
+    return str(out)
 
 
 def flac_from_second_for_file(source_path: str, second: float, tags: dict) -> str:

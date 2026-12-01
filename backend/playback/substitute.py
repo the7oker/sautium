@@ -239,8 +239,8 @@ def _prepared(item, play: Optional[dict]) -> Optional[dict]:
         from streaming import transcode
         if same and (held.get("cut") or held.get("prepare") == "cut"):
             return held
-        if transcode.flac_slice_cached(settings.translate_to_local_path(src["path"]),
-                                       src["cue_start"], src.get("cue_end")):
+        if transcode.cut_cached(settings.translate_to_local_path(src["path"]),
+                                src["cue_start"], src.get("cue_end")):
             return play
         # The cut is the lane's, which runs on the media proxy's worker: a
         # node with streaming off, or HQPlayer on this machine, may have
@@ -522,7 +522,7 @@ class Lane:
 
     def _cut(self, item, play: dict) -> None:
         """Make a cut for HQPlayer — a CUE slice's, or all of a file that is
-        handed as a FLAC (hqp_backend.as_handed) — in the lane (a whole
+        handed as a cut (hqp_backend.as_handed; transcode.cut_kind) — in the lane (a whole
         album's cuts never hold a mirror up): handed as the file once it is
         on disk — or as the whole file, said, where it cannot be made
         (hqp_backend._owned_play_uri)."""
@@ -530,13 +530,13 @@ class Lane:
         from streaming import transcode
         src = play["file"]
         try:
-            transcode.flac_slice_path_for_file(
+            transcode.cut_path(
                 settings.translate_to_local_path(src["path"]), src["cue_start"], src.get("cue_end"),
                 {"title": item.title, "artist": item.artist, "album": item.album,
                  "track": item.track_number})
         except Exception as e:
-            logger.error("the cut [%s, %s) of %s not made — HQPlayer gets the whole file: %s",
-                         src.get("cue_start"), src.get("cue_end"), src["path"], e)
+            logger.error("the cut [%s, %s) of slot %s not made — HQPlayer gets the whole file: %s",
+                         src.get("cue_start"), src.get("cue_end"), self._queue.index_of(item), e)
         self._settle(item, play, {**src, "cut": True, "lane": True})
 
     # -- the window's resolve ------------------------------------------------

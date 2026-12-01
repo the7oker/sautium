@@ -22,24 +22,32 @@ Audio lives in memory only and is dropped behind a sliding window — no rip is
 persisted to disk (legal: derived-metadata model, plus casual-copy resistance).
 
 The stream contract (since 2026-11-29, `stream_url`): a URL that carries the
-word `stream` is answered, for a GET, as a stream that ends with the
-connection — no Content-Length, no Accept-Ranges, a Range header unread. It is
-what HQPlayer's entries are handed as. HQPlayer's HTTP reader (Desktop 6.2.1,
-engine 6.3.3), once it has read the length a response named, drops what it has
-not yet decoded, asks for that tail again by Range, counts the answer from
-zero and asks once more from the count: a lost frame near every track's end,
-`lost sync`, and often a stop there. Told no length, it reads to the
-connection's end and plays the track whole. It then cannot seek in the stream
-either, so the second a stream begins at is this proxy's word for one opening
+word `stream` is what HQPlayer's entries are handed as, and its GET is
+answered by the length rule (since 2026-12-01, `carries_length`): with its
+length when the stream is shorter than HQPlayer's own buffer for its format
+(`hqp_buffer`), with none — ending with the connection, no Accept-Ranges, a
+Range header unread — when it is longer. HQPlayer's HTTP reader (Desktop
+6.2.1, engine 6.3.3), told a length, drops what it has not yet decoded once it
+has read that length, asks for that tail again by Range, counts the answer
+from zero and asks once more from the count: a lost frame near the track's
+end, `lost sync`, often a stop — but only where the stream is longer than its
+buffer. Told none, it plays a longer stream whole, and does not open a shorter
+one at all ("corrupted metadata block", or "not seekable" and a reset). The
+two are exact complements at every size read (three PCM formats, 0.97 and
+1.03 of the buffer; HQP-STREAM-END-1 §22). It cannot seek in a stream either
+way, so the second a stream begins at is this proxy's word for one opening
 (`begin_at`), served from the source's own bytes where the format allows it
-(streaming/from_second.py).
+(streaming/from_second.py) — and that opening is a stream of its own, its rest,
+under the same rule.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import itertools
 import logging
+import os
 import secrets
 import socket
 import sys
@@ -49,7 +57,7 @@ from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 from urllib.parse import urlsplit, urlunsplit
 
@@ -87,6 +95,7 @@ _REQUEST_HEAD_S = 15.0
 # docstring)
 STREAM_PREFIX = "/stream/"
 _PIECE = 262144
+_KEPT_OPENINGS = 8
 
 
 def stream_url(url: str) -> str:
@@ -99,6 +108,49 @@ def stream_url(url: str) -> str:
 
 def under_contract(url: str) -> bool:
     return urlsplit(url).path.startswith(STREAM_PREFIX)
+
+
+# HQPlayer's own buffer for a stream, in the stream's bytes, by the reader that
+# decodes it — as its log states it at every opening (`Stream buffer
+# <bytes>/<read size>`; Desktop 6.2.1, engine 6.3.3, read 2026-11-30 and
+# 2026-12-01, HQP-STREAM-END-1 §19, §22): its FLAC reader 5 s of the decoded
+# PCM (16/24/32 bits, 44.1 and 96 kHz read), its WAV reader 10 s (32-bit float
+# read), its DSF reader 10 s of the DSD bytes (DSD64 read), its MP3 reader 400 000
+# bytes whatever the stream. A format not here is told no length, as before.
+_HQP_BUFFER_SECONDS = {"flac": 5, "wav": 10, "dsf": 10}
+_HQP_MP3_BUFFER = 400_000
+# Where the rule's line falls, as a fraction of that buffer: a stream shorter
+# carries its length. Read between 0.97 and 1.03 (§22); the side at the line
+# itself is the fourth evening's reading (§23 item 1).
+HQP_LENGTH_UNDER = 1.0
+
+
+def hqp_buffer(head: bytes) -> Optional[int]:
+    """HQPlayer's buffer for the stream whose first bytes are `head`; None for
+    a format whose buffer was not read."""
+    fmt = from_second.stream_format(head)
+    if fmt is None:
+        return None
+    if fmt[0] == "mp3":
+        return _HQP_MP3_BUFFER
+    if fmt[0] == "dsf":
+        return _HQP_BUFFER_SECONDS["dsf"] * fmt[1] // 8 * fmt[2]
+    kind, rate, channels, bits = fmt
+    return _HQP_BUFFER_SECONDS[kind] * rate * channels * ((bits + 7) // 8)
+
+
+def carries_length(size: Optional[int], buffer: Optional[int]) -> bool:
+    """The length rule: is a stream of `size` bytes told its length?"""
+    return size is not None and buffer is not None and size < buffer * HQP_LENGTH_UNDER
+
+
+class _Kept(NamedTuple):
+    """An opening from a second answered with its length: its bytes, kept for
+    a range of it asked after its word was spent."""
+    second: float
+    data: bytes
+    mime: str
+    at: float
 
 
 class NoBegin(RuntimeError):
@@ -283,6 +335,11 @@ class MediaProxy:
         # The stream contract's word about a token: the second its next
         # opening begins at (begin_at, spent by that opening's GET)
         self._begin: dict[str, float] = {}
+        # Of each token: its openings under the contract so far and the second
+        # the newest began at (opened) — and the last opening from a second
+        # answered with its length (_Kept), a few tokens deep
+        self._opened: dict[str, tuple[int, float]] = {}
+        self._kept: OrderedDict[str, _Kept] = OrderedDict()
         self._blobs: dict[str, tuple[bytes, str]] = {}   # /art/{token} → (data, mime)
         self._blob_tokens_by_key: dict[str, str] = {}    # cover key → token
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -616,9 +673,8 @@ class MediaProxy:
         import os
         path, mime = fe.path, fe.mime
         if fe.start is not None:
-            path = transcode.flac_slice_path_for_file(
-                fe.path, fe.start, fe.end, fe.tags or {})
-            mime = transcode.FLAC_MIME
+            path = transcode.cut_path(fe.path, fe.start, fe.end, fe.tags or {})
+            mime = transcode.cut_mime(fe.path, fe.start, fe.end) or mime
         elif q == transcode.FLAC_TIER:
             path, mime = transcode.flac_path_for_file(path), transcode.FLAC_MIME
         if transcode.wants_opus(q):
@@ -658,7 +714,7 @@ class MediaProxy:
         try:
             if fe is not None:
                 path = (fe.path if fe.start is None
-                        else transcode.flac_slice_file(fe.path, fe.start, fe.end))
+                        else transcode.cut_file(fe.path, fe.start, fe.end))
                 with open(path, "rb") as f:
                     return from_second.own_seconds(lambda at, n: (f.seek(at), f.read(n))[1])
             if e is not None and e.audio is not None:
@@ -671,10 +727,12 @@ class MediaProxy:
     @contextmanager
     def _stream(self, token: str, second: float):
         """What an opening of `token` under the stream contract serves from
-        `second`: (mime, the second it truly begins at, its bytes as an
-        iterator of pieces), open while the block runs. A FLAC — an owned
-        file, a cut, a buffer — and a DSF begin at a second by their own
-        bytes (streaming/from_second.py); a FLAC that module does not take,
+        `second`: (mime, the second it truly begins at, its size in bytes
+        where known without making it — None for a FLAC by its own frames —,
+        its bytes as an iterator of pieces), open while the block runs. A FLAC
+        — an owned file, a cut, a buffer —, a DSF and a WAV of the plain
+        layout begin at a second by their own bytes
+        (streaming/from_second.py); a FLAC that module does not take,
         by a FLAC of its decoded audio from that second, made here when not
         cached (transcode). Nothing else begins at a second (NoBegin): the
         consumer keeps the reader it picked for the entry at its add, so a
@@ -685,16 +743,17 @@ class MediaProxy:
         token unknown here or a buffer out of RAM."""
         fe = self.file_entry(token)
         if fe is not None:
-            path, mime, _size = self.materialize_file(token, None)
+            path, mime, size = self.materialize_file(token, None)
             data = None
         else:
             e = self._peek(token)
             if e is None or e.audio is None:
                 raise KeyError(token)
             path, mime, data = None, e.audio.mime, e.audio.data
+            size = len(data)
         if not second or second <= 0:
-            yield mime, 0.0, (_file_pieces(path) if data is None else
-                              (data[at:at + _PIECE] for at in range(0, len(data), _PIECE)))
+            yield mime, 0.0, size, (_file_pieces(path) if data is None else
+                                    (data[at:at + _PIECE] for at in range(0, len(data), _PIECE)))
             return
         if mime == transcode.FLAC_MIME:
             f = open(path, "rb") if data is None else None
@@ -706,7 +765,7 @@ class MediaProxy:
                     logger.info("stream %s is not begun at %.1f s by its own frames (%s) — decoded",
                                 shown(token), second, why)
                 else:
-                    yield mime, at, pieces
+                    yield mime, at, None, pieces
                     return
             finally:
                 if f is not None:
@@ -718,14 +777,24 @@ class MediaProxy:
                 at, header, offset, count = from_second.dsf_from(head, second)
             except ValueError as why:
                 raise NoBegin(f"this DSD file is not begun at a second: {why}") from why
-            yield mime, at, (piece for part in ((header,), _file_pieces(path, offset, count))
-                             for piece in part)
+            yield mime, at, len(header) + count, (piece for part in ((header,), _file_pieces(path, offset, count))
+                                                   for piece in part)
+            return
+        elif mime == transcode.WAV_MIME and data is None:
+            with open(path, "rb") as f:
+                head = f.read(44)
+            try:
+                at, header, offset, count = from_second.wav_from(head, second)
+            except ValueError as why:
+                raise NoBegin(f"this WAV is not begun at a second: {why}") from why
+            yield mime, at, len(header) + count, (piece for part in ((header,), _file_pieces(path, offset, count))
+                                                   for piece in part)
             return
         else:
             raise NoBegin("a stream of this format is not begun at a second")
         cut = (transcode.flac_from_second_for_file(path, second, fe.tags or {}) if data is None
                else transcode.flac_from_second_for_bytes(token, data, second))
-        yield transcode.FLAC_MIME, float(second), _file_pieces(cut)
+        yield transcode.FLAC_MIME, float(second), os.path.getsize(cut), _file_pieces(cut)
 
     def prepare_begin(self, token: str, second: float) -> float:
         """Whatever an opening of `token` at `second` needs that takes time
@@ -736,7 +805,7 @@ class MediaProxy:
         `second`). Raises NoBegin where the source does not begin at a
         second, KeyError for a token unknown here or a buffer out of RAM, as
         the opening itself would."""
-        with self._stream(token, second) as (_mime, at, _pieces):
+        with self._stream(token, second) as (_mime, at, _size, _pieces):
             return at
 
     def begins(self, token: str) -> Optional[bool]:
@@ -750,38 +819,107 @@ class MediaProxy:
             fe = self._files.get(token)
             e = self._entries.get(token)
         if fe is not None:
-            return fe.start is not None or fe.mime in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
+            if fe.start is not None:
+                return transcode.cut_kind(fe.path, fe.start, fe.end) != transcode.CUT_RAW
+            return fe.mime in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
         if e is None or e.audio is None:
             return None
         return e.audio.mime == transcode.FLAC_MIME
 
+    @contextmanager
+    def _answer(self, token: str, second: float):
+        """An opening by the length rule: (mime, the second it began at, its
+        size where it is told its length — else None —, its bytes as pieces).
+        Its size is known from what it is made of, or — a FLAC by its own
+        frames — by taking its pieces up to HQPlayer's buffer: a stream that
+        ends first is that long, one that does not is longer."""
+        with self._stream(token, second) as (mime, at, size, pieces):
+            pieces = iter(pieces)
+            held = [next(pieces, b"")]
+            buffer = hqp_buffer(held[0])
+            if size is None and buffer is not None:
+                total = len(held[0])
+                for piece in pieces:
+                    held.append(piece)
+                    total += len(piece)
+                    if total >= buffer * HQP_LENGTH_UNDER:
+                        break
+                else:
+                    size = total
+            told = size if carries_length(size, buffer) else None
+            yield mime, at, told, itertools.chain(held, pieces)
+
     def opening_size(self, token: str) -> Optional[int]:
-        """The size of the next opening of `token` under the stream contract
-        where it begins at a second and is known without making it — a DSF's:
-        its header and the blocks left. What the HEAD before that opening's
-        GET says: HQPlayer did not take a DSF's length from the header's
-        sample count (read 2026-11-30: 30 s reported for a stream of 15)."""
+        """The length the next opening of `token` under the stream contract is
+        told, where it begins at a second and is told one — what the HEAD
+        before that opening's GET says (its bytes made now and kept for that
+        GET; the word is not spent). None otherwise: the HEAD then names the
+        source's own size, as a stream told none has always had it."""
         with self._lock:
             second = self._begin.get(token)
-            fe = self._files.get(token)
-        if not second or fe is None or fe.mime != MIME_BY_FORMAT["DSF"] or fe.start is not None:
+        if not second:
             return None
         try:
-            with open(fe.path, "rb") as f:
-                _at, header, _offset, count = from_second.dsf_from(f.read(92), second)
-        except (OSError, ValueError):
-            return None
-        return len(header) + count
+            with self._answer(token, second) as (mime, at, told, pieces):
+                if told is None:
+                    return None
+                data = b"".join(pieces)
+        except (NoBegin, KeyError):
+            return None                 # its GET answers why (an error, or the bytes awaited)
+        self._keep(token, _Kept(second, data, mime, at))
+        return told
+
+    def _keep(self, token: str, kept: _Kept) -> None:
+        with self._lock:
+            self._kept.pop(token, None)
+            self._kept[token] = kept
+            while len(self._kept) > _KEPT_OPENINGS:
+                self._kept.popitem(last=False)
+
+    def begin_second(self, token: str) -> Optional[float]:
+        """The second set for the next opening of `token`, if one is."""
+        with self._lock:
+            return self._begin.get(token)
+
+    def kept(self, token: str) -> Optional[_Kept]:
+        """The last opening of `token` from a second that was told its length
+        — a range asked of it after its word was spent is served from it."""
+        with self._lock:
+            return self._kept.get(token)
+
+    def opened(self, token: str) -> tuple[int, float]:
+        """(how many openings of `token` under the contract so far, the second
+        the newest began at) — how an output tells that the opening it reads
+        is the one its word made (playback.hqp_backend._Begun)."""
+        with self._lock:
+            return self._opened.get(token, (0, 0.0))
 
     @contextmanager
     def open_stream(self, token: str):
         """One opening of `token` under the stream contract, as its GET
         serves it: from the second set for it (begin_at), spent here, or from
-        its top. Yields what _stream does."""
+        its top — by the length rule (_answer; the bytes its HEAD made, when
+        it made them). Yields (mime, at, told length or None, pieces)."""
         with self._lock:
             second = self._begin.pop(token, 0.0)
-        with self._stream(token, second) as opened:
+            kept = self._kept.get(token)
+        if second and kept is not None and kept.second == second:
+            opened = (kept.mime, kept.at, len(kept.data), iter((kept.data,)))
+            self._count(token, kept.at)
             yield opened
+            return
+        with self._answer(token, second) as (mime, at, told, pieces):
+            self._count(token, at)
+            if told is not None and at > 0:
+                data = b"".join(pieces)
+                self._keep(token, _Kept(second, data, mime, at))
+                pieces = iter((data,))
+            yield mime, at, told, pieces
+
+    def _count(self, token: str, at: float) -> None:
+        with self._lock:
+            count, _began = self._opened.get(token, (0, 0.0))
+            self._opened[token] = (count + 1, at)
 
     def materialize_preview(self, token: str, q: Optional[str],
                             ss: float = 0.0) -> Optional[str]:
@@ -1204,18 +1342,32 @@ def _make_handler(proxy: MediaProxy):
             return self.streams
 
         def _serve_stream(self, token: str):
-            """A GET under the stream contract: the body, and nothing that
-            says its length or that a range of it could be asked."""
+            """A GET under the stream contract, by the length rule: a stream
+            told its length is answered with it and its ranges (one of the
+            last opening from a second, its word spent, from that opening's
+            kept bytes); one told none ends with the connection — no
+            Accept-Ranges, a Range header unread."""
             asked = self.headers.get("Range")
-            if asked is not None:
-                # After the contract HQPlayer asks none: one is a regression's sign
-                logger.info("media proxy: %s asked a range (%s) of the stream %s — not read",
-                            self.client_address[0], asked[:_RANGE_KEPT], shown(token))
+            if asked is not None and proxy.begin_second(token) is None:
+                kept = proxy.kept(token)
+                if kept is not None:
+                    if self.hit is not None:
+                        self.hit["begin"] = kept.at
+                    self._serve_bytes(kept.data, kept.mime)
+                    return
             answered = False
             try:
-                with proxy.open_stream(token) as (mime, at, pieces):
+                with proxy.open_stream(token) as (mime, at, told, pieces):
                     if self.hit is not None:
                         self.hit["begin"] = at
+                    if told is not None:
+                        answered = True
+                        self._serve_bytes(b"".join(pieces), mime)
+                        return
+                    if asked is not None:
+                        # Told no length, HQPlayer asks none: one is a regression's sign
+                        logger.info("media proxy: %s asked a range (%s) of the stream %s — not read",
+                                    self.client_address[0], asked[:_RANGE_KEPT], shown(token))
                     self.send_response(200)
                     self.send_header("Content-Type", mime)
                     self.end_headers()
@@ -1240,6 +1392,24 @@ def _make_handler(proxy: MediaProxy):
                              "cut short" if answered else "not servable", e)
                 if not answered:
                     self.send_error(500)
+
+        def _serve_bytes(self, data: bytes, mime: str):
+            """A stream told its length: the whole, or the range asked of it."""
+            total = len(data)
+            span = self._parse_range(total)
+            if span is UNSATISFIABLE:
+                self._unsatisfiable(total)
+                return
+            start, end = span if span else (0, total - 1)
+            self.send_response(206 if span else 200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if span:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self._dlna_headers()
+            self.end_headers()
+            self._write(memoryview(data)[start:end + 1])
 
         def _ss(self) -> float:
             """Server-side seek offset (?ss=N seconds) — Opus is re-encoded
@@ -1409,10 +1579,12 @@ def _make_handler(proxy: MediaProxy):
                 self._serve_disk_file(opus, transcode.MIME,
                                       os.path.getsize(opus), body=False)
                 return
+            # The HEAD before an opening from a second told its length names it
+            size = (proxy.opening_size(tok) if self.streams else None) or len(e.audio.data)
             self.send_response(200)
             self.send_header("Content-Type", e.audio.mime)
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(len(e.audio.data)))
+            self.send_header("Content-Length", str(size))
             self._dlna_headers()
             self.end_headers()
 

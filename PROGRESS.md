@@ -5566,8 +5566,11 @@ nothing (B-222, OUTPUT-SCAN-1).
   with a growing buffer), which the HTTP layer, the pre-buffer policy and the
   CLAP hook are all written against. HQPlayer's side of it is known since
   2026-11-29: told no `Content-Length` it reads a stream in one request to
-  the connection's end, and cannot seek in it (docs/HQPLAYER_INTEGRATION.md,
-  "Streams go under the stream contract").
+  the connection's end, and cannot seek in it — and since 2026-12-01 a stream
+  shorter than its buffer for the format (5 s of a FLAC's PCM) is told its
+  length: a progressive pipeline must know its stream's size, or have read
+  that far, before it answers (docs/HQPLAYER_INTEGRATION.md, "Streams go
+  under the stream contract").
 - **A BYO plugin's fetch tool writes its tracebacks to STDOUT.** Every failure
   on the Windows launcher surfaced as a bare `rc=1`; the lossless plugin now
   runs its tool with a per-process config and reads stdout for the real error.

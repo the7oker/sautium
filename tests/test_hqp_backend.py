@@ -139,14 +139,6 @@ class FakeHqp:
         # A Seek moves the position to its second, as HQPlayer does; unset,
         # the fake takes none (the tests that need one set it by hand)
         self.takes_seek = False
-        # The entry it keeps a paused place of. Started again on that entry,
-        # it skips the stream to the place — and a stream told no length (a
-        # URL under the media proxy's stream contract) is not seekable: it
-        # resets, stopped, the place kept; an explicit Stop clears the place
-        # (Desktop 6.2.1 on Linux, 2026-11-30: "Skip(): not seekable!",
-        # FLAC__STREAM_DECODER_SEEK_ERROR, "Stop request (reset)")
-        self.place = None
-        self._gone_to = False               # an entry selected since the pause
         # Status polls after a start from stopped during which it builds on
         # CUDA first, answering: stopped on no entry, its track_serial not one
         # more yet — then playing the entry, the serial one more (Desktop
@@ -444,21 +436,6 @@ class FakeHqp:
         return (f'<State mode="1" filter="{sl["running"]}" filter1x="{sl["x1"]}" filterNx="{sl["nx"]}" '
                 f'shaper="0" rate="0" volume="-3"/>')
 
-    def _skips_to_its_place(self, index=None) -> bool:
-        """Is the entry it is about to start (`index`; the one it stands on)
-        the one it keeps a paused place of, selected anew since, and a stream
-        told no length? Then it resets: stopped on that entry, the place
-        kept. Under the lock."""
-        n = self.track if index is None else index
-        if not (self._gone_to and self.place == n and 1 <= n <= len(self.playlist)
-                and "/stream/" in self.playlist[n - 1]):
-            return False
-        if index is not None and self.state == int(PlaybackState.PAUSED):
-            self.track = n                      # selected, still paused: its Play resets it
-            return True
-        self.state, self.track, self.position, self._cuda = int(PlaybackState.STOPPED), n, 0.0, None
-        return True
-
     def _end_of_track(self) -> None:
         """The entry it plays ran out: its own Next — track_serial one more,
         stopped on no entry (track 0) for `advance_polls` status reads, then
@@ -662,11 +639,7 @@ class FakeHqp:
                         self.state = int(PlaybackState.STOPPED)
                         self.track = min(self.track, len(self.playlist))
                 return '<PlaylistRemove result="OK"/>'
-            if cmd == "Play" and self._skips_to_its_place():
-                return '<Play result="OK"/>'
             if cmd == "Play":
-                if self.state == int(PlaybackState.PAUSED):
-                    self.place = None           # it plays on from the place
                 if self.playlist and self.state == int(PlaybackState.STOPPED) and self.cuda_polls:
                     if self._cuda is None:
                         self._cuda, self.track = [self.track or 1, self.cuda_polls], 0
@@ -683,7 +656,6 @@ class FakeHqp:
                 return '<Play result="OK"/>'
             if cmd == "Stop":
                 self.state, self._cuda = int(PlaybackState.STOPPED), None
-                self.place = None
                 return '<Stop result="OK"/>'
             if cmd == "Seek" and self.takes_seek:
                 self.position = float(attrs["position"])
@@ -691,12 +663,7 @@ class FakeHqp:
             if cmd == "Pause":
                 if self.state == int(PlaybackState.PLAYING):
                     self.state = int(PlaybackState.PAUSED)
-                    self.place, self._gone_to = self.track, False
                 return '<Pause result="OK"/>'
-            if cmd == "SelectTrack":
-                self._gone_to = True
-                if int(attrs["index"]) == self.place and self._skips_to_its_place(int(attrs["index"])):
-                    return '<SelectTrack result="OK"/>'
             if cmd == "SelectTrack" and self.state == int(PlaybackState.STOPPED) and self.cuda_polls:
                 if self.playlist:
                     self._cuda, self.track, self.position = [int(attrs["index"]), self.cuda_polls], 0, 0.0

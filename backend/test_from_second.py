@@ -209,3 +209,43 @@ def test_a_file_cut_short_under_its_stream_ends_it_with_an_error(noise, tmp_path
             for _ in pieces:
                 pass
 
+
+
+def _plain_wav(seconds: float, tag: int = 3, channels: int = 2, rate: int = RATE) -> bytes:
+    """A plain WAV of `seconds`, each frame's samples its own index (to find where a cut begins)."""
+    frames = int(seconds * rate)
+    fmt = "<f" if tag == 3 else "<i"
+    data = b"".join(struct.pack(fmt, float(i) if tag == 3 else i) * channels for i in range(frames))
+    return from_second.wav_header(tag, channels, rate, 32, len(data)) + data
+
+
+@pytest.mark.parametrize("tag", [3, 1])
+def test_a_plain_wav_from_a_second_is_its_own_frames_from_that_one(tag):
+    source = _plain_wav(3, tag)
+    at, header, offset, count = from_second.wav_from(source[:44], 1.5)
+    out = header + source[offset:offset + count]
+    assert at == 1.5 and out[44:] == source[44 + round(1.5 * RATE) * 8:]
+    assert from_second.stream_format(out[:44]) == ("wav", RATE, 2, 32)
+    assert from_second.own_seconds(lambda o, n: out[o:o + n]) == pytest.approx(1.5)
+    assert struct.unpack("<I", out[4:8])[0] == len(out) - 8 and struct.unpack("<I", out[40:44])[0] == count
+    with pytest.raises(ValueError):
+        from_second.wav_from(source[:44], 3)
+
+
+def test_a_wav_that_is_not_of_the_plain_layout_is_not_begun_at_a_second():
+    source = bytearray(_plain_wav(1))
+    source[16:20] = struct.pack("<I", 18)                       # an fmt of 18 bytes: a cbSize, what ffmpeg writes
+    with pytest.raises(ValueError):
+        from_second.wav_from(bytes(source[:44]), 0.5)
+    assert from_second.stream_format(bytes(source[:64])) is None
+
+
+def test_what_a_stream_is_to_the_reader_that_decodes_it(noise):
+    assert from_second.stream_format(noise[:64]) == ("flac", RATE, 2, 16)
+    tagged = b"ID3\x04\x00\x00" + bytes([0, 0, 0, 10]) + bytes(10) + noise[:64]
+    assert from_second.stream_format(tagged) == ("flac", RATE, 2, 16)
+    assert from_second.stream_format(b"ID3\x04\x00\x00" + bytes([0, 0, 0, 10]) + bytes(10) + b"\xff\xfb\x90\x64") == ("mp3",)
+    assert from_second.stream_format(b"ID3\x04\x00\x00" + bytes([0, 0, 0x7f, 0x7f])) is None      # a tag past the head
+    assert from_second.stream_format(b"\xff\xfb\x90\x64" + bytes(60)) == ("mp3",)
+    assert from_second.stream_format(_dsf(1)[:92]) == ("dsf", 2822400, 2)
+    assert from_second.stream_format(b"OggS" + bytes(60)) is None
