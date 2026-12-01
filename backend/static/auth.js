@@ -591,11 +591,15 @@
   // Every form that makes or changes the account's password (the first-run
   // setup here, Profile's change in app-shell.js) builds it alike: a phrase
   // the node draws offered first, the field with its show control, and under
-  // it the time one GPU would take to find what is typed — the node's own
-  // estimate, the one its door holds (desktop/password_strength), asked
-  // through the box. One estimate is in flight at a time: a keystroke while
-  // one is out marks the field changed, and the answer's arrival sends the
-  // text as it stands then; no timer guesses when typing has stopped.
+  // it the time one GPU would take to find what the field holds — the node's
+  // own estimate, the one its door holds (desktop/password_strength), asked
+  // through the box when the field is left (its `change`), never as it is
+  // typed: a request a keystroke would tell a listener on the LAN the
+  // password's length, which the box hides only box by box (B-160, the
+  // owner's answer of 2026-12-01). While the field is typed in, the meter
+  // says nothing it was not told for what the field holds now — the drawn
+  // phrase, which the page knows, at once. One estimate is in flight at a
+  // time: a change while one is out is asked again at its answer.
 
   // Every sentence here is the node's (desktop/password_strength: the
   // meter's line, a door's, the phrase's count, how the time is counted;
@@ -702,7 +706,8 @@
     const keepBox = root.querySelector("[data-pw-keep]");
     let drawn = null;               // {phrase, words}
     let inFlight = false;
-    let changed = false;
+    let again = false;              // a change while an estimate was out
+    let edits = 0;                  // the field's edits: an answer for an older text is not told
     let told = ["", ""];
 
     const tell = (zone, text) => {
@@ -742,18 +747,19 @@
         drawing = false;
       }
     }
+    // What the field holds now, said without asking the node: nothing, or
+    // the drawn phrase's own count
+    const sayHeld = () => {
+      const text = field.value;
+      if (drawn && text && text === drawn.phrase) tell("clear", drawn.meter);
+      else tell("", "");
+    };
     async function measure() {
       const text = field.value;
-      // A node this page could not ask before (not accepted yet): its phrase
-      // is drawn now that the person types
-      if (!drawn) draw();
-      if (!text) { tell("", ""); return; }
-      if (drawn && text === drawn.phrase) {
-        tell("clear", drawn.meter);
-        return;
-      }
+      if (!text || (drawn && text === drawn.phrase)) { sayHeld(); return; }
       inFlight = true;
-      changed = false;
+      again = false;
+      const at = edits;
       let r = null;
       try {
         r = await boxedPost(signed ? "/api/auth/estimate" : "/api/auth/setup-estimate",
@@ -762,13 +768,22 @@
         if (!(e instanceof NodeChanged || e instanceof NodeUnset)) { inFlight = false; throw e; }
       }
       inFlight = false;
-      if (changed) { measure(); return; }
+      if (again) { measure(); return; }
+      // Typed in since: the meter waits for the field to be left again
+      if (at !== edits) return;
       // No answer (busy, a node not accepted): no time rather than an old one
       if (!r || !r.ok) { tell("", ""); return; }
       tell(r.data.zone, r.data.meter);
     }
-    const ask = () => { if (inFlight) changed = true; else measure(); };
-    field.addEventListener("input", ask);
+    const ask = () => { if (inFlight) again = true; else measure(); };
+    field.addEventListener("input", () => {
+      edits += 1;
+      // A node this page could not ask before (not accepted yet): its phrase
+      // is drawn now that the person types
+      if (!drawn) draw();
+      sayHeld();
+    });
+    field.addEventListener("change", ask);
     root.querySelector("[data-pw-another]").addEventListener("click", draw);
     root.querySelector("[data-pw-use]").addEventListener("click", () => {
       if (!drawn) return;
@@ -792,7 +807,8 @@
     return {
       field,
       keep: () => keepBox.checked,
-      // The nickname or email beside it changed: the estimate tries them first
+      // The nickname or email beside it changed (its `change`, as the field's
+      // own): the estimate tries them first
       refresh: ask,
       // A door's verdict: its words in the meter's place, its phrase offered
       said(v) {
@@ -915,7 +931,7 @@
                            email: (fields.querySelector("#auth-email") || { value: "" }).value.trim() }),
         });
         for (const beside of ["#auth-user", "#auth-email"]) {
-          fields.querySelector(beside).addEventListener("input", newPass.refresh);
+          fields.querySelector(beside).addEventListener("change", newPass.refresh);
         }
         submit.textContent = "Create account";
       } else if (mode === "restore") {
