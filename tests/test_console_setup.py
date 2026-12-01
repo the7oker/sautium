@@ -3152,9 +3152,12 @@ class _ImportNode:
         elif args[:3] == ["docker", "compose", "stop"]:
             self.asked.append("stop")
             self.service = self.service and "exited"
-        elif args[:3] == ["docker", "compose", "start"]:
+        elif args[:3] == ["docker", "compose", "up"]:
+            assert args[-1] == "backend" and "--wait" in args
             self.asked.append("start")
-            self.service = self.service and ("running" if self.starts else "exited")
+            self.service = "running" if self.starts else "exited"
+            if not self.starts:
+                return subprocess.CompletedProcess(args, 1, b"", b"container sautium-backend exited (1)\n")
         elif "desktop.identity_file" in args:
             out = json.dumps(self.FACTS).encode()
         return subprocess.CompletedProcess(args, 0, out, b"")
@@ -3214,11 +3217,30 @@ def test_an_import_on_a_running_node_starts_it_again_and_reads_that_it_runs(chec
     assert "the node keeps running meanwhile." in said
     assert said.rstrip().endswith("This node is Sautium#AAAA-BBBB-CCCC now. A browser signs in with its password, "
                                   "or by ./sautium pair.")
-    # compose says 0 and the container stays down: the end is the node's state, not compose's exit
+    # a start that does not come up — its healthcheck never says it serves — is said with compose's own line
     node = _ImportNode(monkeypatch, "running", starts=False)
     assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 1
     assert capsys.readouterr().out.rstrip().endswith(
-        "./sautium: the identity is placed, but the node did not start. docker compose up -d starts it")
+        "./sautium: the identity is placed, but the node did not start: container sautium-backend exited (1). "
+        "Its log: docker compose logs backend")
+
+
+def test_docker_that_cannot_say_what_runs_stops_the_import(checkout, monkeypatch, tmp_path, capsys):
+    """Review round 2 (L-a): a docker read that fails is no "not running" —
+    the identity would be placed under a live backend."""
+    node = _ImportNode(monkeypatch, "running")
+    real = node.run
+
+    def failing(args, **kw):
+        if args[:3] == ["docker", "compose", "ps"]:
+            return subprocess.CompletedProcess(args, 1, b"", b"Cannot connect to the Docker daemon\n")
+        return real(args, **kw)
+    monkeypatch.setattr(setup, "run", failing)
+    assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 1
+    assert node.asked == []
+    # read first where the opening's words ask whether the node runs, before anything was started
+    assert capsys.readouterr().out.rstrip().endswith(
+        "./sautium: docker compose could not say what runs: Cannot connect to the Docker daemon")
 
 
 def test_an_import_stops_a_backend_docker_keeps_restarting(checkout, monkeypatch, tmp_path, capsys):
@@ -3238,7 +3260,7 @@ def test_the_docker_group_takes_effect_by_a_restart_where_this_users_services_li
     monkeypatch.setattr(setup, "lingering", lambda: True)
     assert setup.group_takes_effect().startswith("then restart this machine (sudo reboot)")
     monkeypatch.setattr(setup, "lingering", lambda: False)
-    assert setup.group_takes_effect().startswith("then sign out of every session of this user and in again")
+    assert setup.group_takes_effect().startswith("then sign out of every session of this user, wait ten seconds")
 
 
 def test_a_service_manager_that_started_before_the_group_is_found(monkeypatch, tmp_path):

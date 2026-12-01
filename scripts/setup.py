@@ -329,13 +329,19 @@ def backend_ids(*status: str) -> List[str]:
     """The backend service's own containers — never a one-off `compose run
     backend` (an identity's import, a restore), which `compose ps` lists
     under the service as well: compose's own label tells them apart."""
-    ids = out(run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"])).split()
+    listed = run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"])
+    if listed.returncode != 0:
+        raise Stop("docker compose could not say what runs: " + node_said(listed))
+    ids = out(listed).split()
     if not ids:
         return []
     # one line a container, its full id beside the label: matched by id, so
     # a container gone between the two reads drops out without shifting any
-    labelled = out(run(["docker", "inspect", "--format",
-                        '{{.Id}} {{index .Config.Labels "com.docker.compose.oneoff"}}', *ids]))
+    inspected = run(["docker", "inspect", "--format",
+                     '{{.Id}} {{index .Config.Labels "com.docker.compose.oneoff"}}', *ids])
+    labelled = out(inspected)
+    if inspected.returncode != 0 and not labelled:
+        raise Stop("docker could not say what the backend's containers are: " + node_said(inspected))
     own = {full for full, _, label in (line.partition(" ") for line in labelled.splitlines()) if label == "False"}
     return [i for i in ids if any(full.startswith(i) for full in own)]
 
@@ -399,8 +405,8 @@ def group_takes_effect() -> str:
     if lingering():
         return ("then restart this machine (sudo reboot) and run ./sautium again: signing out is not enough here, "
                 "this user's services run from the machine's start and take the group only when they start again")
-    return ("then sign out of every session of this user and in again (the group is read at sign-in), "
-            "and run ./sautium again")
+    return ("then sign out of every session of this user, wait ten seconds and sign in again (the group is "
+            "read at sign-in), and run ./sautium again")
 
 
 def docker_socket_group() -> Optional[int]:
@@ -2217,7 +2223,9 @@ def cmd_setup(args) -> int:
     if manager_lacks_docker():
         raise Stop("Docker answers this terminal but not this user's services, which started before the user "
                    "joined the docker group and keep the groups they started with — the host agent's updates "
-                   "run there. Restart this machine (sudo reboot), then run ./sautium again")
+                   "run there. Restart this machine (sudo reboot), or those services alone (sudo systemctl "
+                   f"restart user@{os.getuid()}.service — it stops what they run, HQPlayer among them), then run "
+                   "./sautium again")
     say(sentence)
     note = buildx_note()
     if note:
@@ -2821,7 +2829,11 @@ def identity_import(args) -> int:
     # run between the import and the restore)
     # A backend docker restarts by itself (restart: unless-stopped) runs for this: it would come up
     # on the identity, before a restore
-    ran = bool(backend_ids("--status", "running", "--status", "restarting"))
+    try:
+        ran = bool(backend_ids("--status", "running", "--status", "restarting"))
+    except Stop as e:
+        finish("")              # the child leaves with nothing placed
+        raise Stop(f"{e}: nothing was changed")
     say("Opened. The node stops while the identity is placed, and starts again on it." if ran
         else "Opened. The node is not running, and stays so.")
     if ran:
@@ -2834,7 +2846,12 @@ def identity_import(args) -> int:
     child.stdin.close()
     child.wait()
     reader.join()
-    started = run(agent.compose_cmd(ROOT) + ["start", "backend"], timeout=600) if ran else None
+    if ran:
+        say("The node starts again …")
+        # `up --wait`, as the setup's own start: the backend's healthcheck says it serves —
+        # a container that runs for a moment is no answer (a key refused at its start ends it)
+        started = run(agent.compose_cmd(ROOT) + ["up", "-d", "--no-build", "--wait", "--wait-timeout", "600",
+                                                 "backend"], timeout=700)
     if not placed.startswith(b'{"placed"'):
         lines = b"".join(said).decode("utf-8", "replace").strip().splitlines()
         raise Stop((printable(lines[-1]) if lines else "the identity was not placed")
@@ -2843,11 +2860,9 @@ def identity_import(args) -> int:
         say(f"This node's identity is {named} now. The node was not running and is not started: docker compose "
             "up -d starts it — after the restore, where one is to come.")
         return 0
-    # compose's own exit is no answer: a service with no container "starts" with 0 on some releases
-    if not node_running():
-        raise Stop("the identity is placed, but the node did not start"
-                   + (": " + node_said(started) if started.returncode != 0 else "")
-                   + ". docker compose up -d starts it")
+    if started.returncode != 0:
+        raise Stop("the identity is placed, but the node did not start: " + node_said(started)
+                   + ". Its log: docker compose logs backend")
     say(f"This node is {named} now. A browser signs in with its password, or by ./sautium pair.")
     return 0
 

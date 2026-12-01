@@ -512,6 +512,72 @@ def test_a_step_that_cannot_be_said_ends_the_restore_and_never_hangs_it(admin, t
     assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
 
 
+def test_a_count_that_cannot_be_said_ends_the_restore_and_never_hangs_it(admin, tmp_path, monkeypatch):
+    """Review round 2 (M-a): the bytes are said on the restore's own thread,
+    between its writes; a saying that raises a broken pipe (`… | tee` whose
+    reader left) is no pipe of pg_restore's — taken for one, pg_restore's
+    input stayed open and the restore waited on it for good. It ends the
+    restore, pg_restore with it."""
+    import threading
+    _dump_node(admin)
+    path = _backup(tmp_path, MACHINE_A)
+    monkeypatch.setattr(nb, "SAY_BYTES_EVERY", 0)
+    counts = []
+
+    def progress(phase, **f):
+        if phase == "restoring":
+            counts.append(f["bytes"])
+            if len(counts) == 3:
+                raise BrokenPipeError(32, "the terminal's reader left")
+
+    class Sliced:
+        """The file's chunks handed over in 64 KB pieces: many counts."""
+
+        def __init__(self, reader):
+            self._reader = reader
+
+        def __getattr__(self, name):
+            return getattr(self._reader, name)
+
+        def remaining_members(self):
+            for member in self._reader.remaining_members():
+                if member.name == nb.DB_MEMBER:
+                    chunks = member.chunks
+                    member = type("Member", (), {"name": member.name, "chunks": staticmethod(
+                        lambda: (c[i:i + 65536] for c in chunks() for i in range(0, len(c), 65536)))})()
+                yield member
+    outcome = []
+
+    def run():
+        with open(path, "rb") as fp:
+            reader = nb.BackupReader(fp)
+            reader.unlock_with_seeds([SEED])
+            try:
+                nb.restore_database(Sliced(reader), _target(TARGET), manifest=reader.read_manifest(), replace=True,
+                                    progress=progress, file_size=path.stat().st_size, machine=MACHINE_A)
+            except BaseException as e:
+                outcome.append(e)
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(120)
+    assert not worker.is_alive(), "the restore hung"
+    assert isinstance(outcome[0], BrokenPipeError) and len(counts) == 3
+    assert _one("postgres", "SELECT count(*) FROM pg_database WHERE datname = %s", (TARGET + "__restore",)) == [(0,)]
+
+
+def test_pg_restores_error_comes_first_whatever_it_quotes_after_it():
+    """Review round 2 (L-d): pg_restore quotes the failed statement after its
+    error (`Command was: …`), a whole function's body; the error leads."""
+    import time
+    report = nb._RestoreReport(lambda *_a, **_k: None, None, None, time.monotonic())
+    report.line("pg_restore: error: could not execute query: ERROR:  syntax error at or near \"x\"")
+    for i in range(40):
+        report.line(f"    body line {i};")
+    said = report.said_error()
+    assert said.startswith('pg_restore: error: could not execute query: ERROR:  syntax error at or near "x"\n…\n')
+    assert said.endswith("body line 39;")
+
+
 def test_the_restore_report_keeps_one_order():
     """The bytes are counted by the restore's thread, the items said by the
     reader of pg_restore's lines (here both from one, in the order the two

@@ -1330,6 +1330,9 @@ def _untranslated(env: dict) -> dict:
     return env
 
 
+# How often the bytes handed to pg_restore are said, in seconds
+SAY_BYTES_EVERY = 0.5
+
 # pg_restore --verbose names every item as it starts it, on stderr
 _RESTORE_ITEM = re.compile(r'^pg_restore: creating (?P<kind>[A-Z][A-Z ]*?) "(?P<tag>.*)"$')
 # The kinds of item pg_dump puts after the data (its post-data section)
@@ -1364,6 +1367,7 @@ class _RestoreReport:
         self._of: Dict[str, Optional[int]] = {}
         self._n: Dict[str, int] = {}
         self.tail: List[str] = []
+        self.error: Optional[str] = None
         self.failure: Optional[BaseException] = None
 
     def read(self, proc: subprocess.Popen) -> None:
@@ -1381,6 +1385,15 @@ class _RestoreReport:
 
     def _elapsed(self) -> float:
         return time.monotonic() - self._started
+
+    def said_error(self) -> str:
+        """pg_restore's last words, its error line first: the statement it
+        quotes after it (`Command was: …`, a whole function's body) can be
+        longer than the tail."""
+        tail = "\n".join(self.tail).strip()
+        if self.error is None or self.error in self.tail:
+            return tail[-2000:]
+        return f"{self.error}\n…\n{tail[-1500:]}"
 
     def data(self) -> None:
         with self._lock:
@@ -1419,6 +1432,8 @@ class _RestoreReport:
             if item is None:
                 if not _RESTORE_NOISE.match(text):
                     self.tail = (self.tail + [text])[-20:]
+                    if text.startswith("pg_restore: error:"):
+                        self.error = text
                 return
             kind, tag = item["kind"], item["tag"]
             if not self._past_data or kind not in _AFTER_DATA:
@@ -1447,11 +1462,18 @@ def _list_contents(cmd: List[str], env: dict, report: _RestoreReport) -> subproc
     return lister
 
 
-def _end_listing(lister: subprocess.Popen) -> None:
+def _pipe_left(e: OSError) -> bool:
+    """A write into a pipe whose reader has gone: EPIPE, or Windows' EINVAL
+    (bpo-19612)."""
+    return e.errno in (errno.EPIPE, errno.EINVAL)
+
+
+def _close_pipe(stream) -> None:
     try:
-        lister.stdin.close()
-    except OSError:     # the flush into a pipe its reader left: the listing's own end
-        pass
+        stream.close()
+    except OSError as e:    # the flush into a pipe its reader left, which has said why on its own
+        if not _pipe_left(e):
+            raise
 
 
 def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Optional[dict] = None,
@@ -1552,36 +1574,36 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                     lister = _list_contents([target.tool("pg_restore"), "-l"], _untranslated(target.tool_env()),
                                             report)
                     last_report = time.monotonic()
-                    try:
-                        for block in member.chunks():
-                            # said before its block goes: once the last block is
-                            # written, the data's end is pg_restore's to say
-                            now = time.monotonic()
-                            if now - last_report >= 0.5:
-                                last_report = now
-                                report.data()
-                            if lister is not None:
-                                try:
-                                    lister.stdin.write(block)
-                                except OSError:     # it has read the contents and gone
-                                    _end_listing(lister)
-                                    lister = None
+                    for block in member.chunks():
+                        # said before its block goes: once the last block is
+                        # written, the data's end is pg_restore's to say
+                        now = time.monotonic()
+                        if now - last_report >= SAY_BYTES_EVERY:
+                            last_report = now
+                            report.data()
+                        if lister is not None:
+                            try:
+                                lister.stdin.write(block)
+                            except OSError:     # it has read the contents and gone
+                                _close_pipe(lister.stdin)
+                                lister = None
+                        try:
                             proc.stdin.write(block)
-                        proc.stdin.close()
-                    except OSError as e:
-                        # pg_restore stopped reading — its own error, or the
-                        # reader's, follows (Windows says EINVAL, bpo-19612)
-                        if e.errno not in (errno.EPIPE, errno.EINVAL):
-                            raise
+                        except OSError as e:
+                            # pg_restore stopped reading: its own error, or
+                            # the reader's, is the restore's
+                            if not _pipe_left(e):
+                                raise
+                            break
+                    _close_pipe(proc.stdin)
                     if lister is not None:
-                        _end_listing(lister)
+                        _close_pipe(lister.stdin)
                     rc = proc.wait()
                     said.join()
                     if report.failure is not None:
                         raise report.failure
                     if rc != 0:
-                        raise BackupError(f"pg_restore failed (exit {rc}): "
-                                          + "\n".join(report.tail)[-2000:].strip())
+                        raise BackupError(f"pg_restore failed (exit {rc}): {report.said_error()}")
                     report.data_end()
                 elif member.name.startswith(IDENTITY_PREFIX):
                     rel = member.name[len(IDENTITY_PREFIX):]
@@ -1601,6 +1623,9 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                 if child is not None and child.poll() is None:
                     child.kill()
                     child.wait()
+            for child in (proc, lister):
+                if child is not None:
+                    _close_pipe(child.stdin)
             said.join()             # nothing of its steps said after the failure
             raise
 
