@@ -24,7 +24,7 @@ persisted to disk (legal: derived-metadata model, plus casual-copy resistance).
 The stream contract (since 2026-11-29, `stream_url`): a URL that carries the
 word `stream` is what HQPlayer's entries are handed as, and its GET is
 answered by the length rule (since 2026-12-01, `carries_length`): with its
-length when the stream is shorter than HQPlayer's own buffer for its format
+length when the stream is no longer than HQPlayer's own buffer for its format
 (`hqp_buffer`), with none — ending with the connection, no Accept-Ranges, a
 Range header unread — when it is longer. HQPlayer's HTTP reader (Desktop
 6.2.1, engine 6.3.3), told a length, drops what it has not yet decoded once it
@@ -119,10 +119,6 @@ def under_contract(url: str) -> bool:
 # bytes whatever the stream. A format not here is told no length, as before.
 _HQP_BUFFER_SECONDS = {"flac": 5, "wav": 10, "dsf": 10}
 _HQP_MP3_BUFFER = 400_000
-# Where the rule's line falls, as a fraction of that buffer: a stream shorter
-# carries its length. Read between 0.97 and 1.03 (§22); the side at the line
-# itself is the fourth evening's reading (§23 item 1).
-HQP_LENGTH_UNDER = 1.0
 
 
 def hqp_buffer(head: bytes) -> Optional[int]:
@@ -140,8 +136,11 @@ def hqp_buffer(head: bytes) -> Optional[int]:
 
 
 def carries_length(size: Optional[int], buffer: Optional[int]) -> bool:
-    """The length rule: is a stream of `size` bytes told its length?"""
-    return size is not None and buffer is not None and size < buffer * HQP_LENGTH_UNDER
+    """The length rule: is a stream of `size` bytes told its length? Up to
+    HQPlayer's buffer, the line itself included: a stream of exactly that
+    size plays only told it, one a percent over only told none (read on the
+    Pi's HQPlayer, 2026-12-01, to the byte at 16/44.1)."""
+    return size is not None and buffer is not None and size <= buffer
 
 
 class _Kept(NamedTuple):
@@ -884,7 +883,7 @@ class MediaProxy:
                 for piece in pieces:
                     held.append(piece)
                     total += len(piece)
-                    if total >= buffer * HQP_LENGTH_UNDER:
+                    if total > buffer:
                         break
                 else:
                     size = total
