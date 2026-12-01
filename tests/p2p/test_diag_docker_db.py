@@ -633,19 +633,22 @@ def test_the_loopback_reader_signs_with_the_nodes_own_secret(tmp_path, monkeypat
 
 def test_the_config_says_the_agents_the_node_offers_not_the_env_line(monkeypatch):
     """An image's CLI registers by itself and an update never rewrites the
-    .env line (CODEX-PI-1): a node whose line is off and whose image carries
-    Codex says Codex is there."""
+    .env line (CODEX-PI-1): a node whose lines are off and whose image
+    carries Codex alone says Codex is there and Claude Code is not."""
     import diag_node
     import providers
     from config import settings
 
-    monkeypatch.setattr(settings, "claude_code_enabled", True)
+    monkeypatch.setattr(settings, "claude_code_enabled", False)
     monkeypatch.setattr(settings, "codex_cli_enabled", False)
-    offered = {"codex": object()}
-    monkeypatch.setattr(providers, "get_provider", offered.get)
-    view = diag_node.config_view()
+    monkeypatch.setattr(providers, "_claude_code_installed", lambda: False)
+    monkeypatch.setattr(providers, "_codex_installed", lambda: True)
+    providers.reset()
+    try:
+        view = diag_node.config_view()
+    finally:
+        providers.reset()
     assert (view["claude_code_available"], view["codex_available"]) == (False, True)
-
 
 # -- the host agent's report ---------------------------------------------------
 

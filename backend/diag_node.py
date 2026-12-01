@@ -79,8 +79,8 @@ def config_view() -> dict:
         "ports": {"web": serving.WEB_PORT, "p2p_sync": settings.p2p_sync_port,
                   "announce": settings.p2p_announce_port or settings.p2p_sync_port,
                   "media": settings.media_proxy_port, "gena": settings.dlna_gena_port},
-        # What the node offers, not the .env line: an image's CLI registers
-        # by itself, and an update never rewrites the line.
+        # What the provider list offers — the .env line or the CLI the image
+        # carries —, not the line alone: an update never rewrites it.
         "claude_code_available": providers.get_provider("claude_code") is not None,
         "codex_available": providers.get_provider("codex") is not None,
         "p2p": {"listen_port": settings.p2p_sync_port},
