@@ -35,6 +35,7 @@ import psycopg2
 
 import host_channel
 import library_root
+import providers
 import serving
 from config import build_identity, settings
 from db_pool import Listener, db_query
@@ -78,8 +79,10 @@ def config_view() -> dict:
         "ports": {"web": serving.WEB_PORT, "p2p_sync": settings.p2p_sync_port,
                   "announce": settings.p2p_announce_port or settings.p2p_sync_port,
                   "media": settings.media_proxy_port, "gena": settings.dlna_gena_port},
-        "claude_code_available": settings.claude_code_enabled,
-        "codex_available": settings.codex_cli_enabled,
+        # What the node offers, not the .env line: an image's CLI registers
+        # by itself, and an update never rewrites the line.
+        "claude_code_available": providers.get_provider("claude_code") is not None,
+        "codex_available": providers.get_provider("codex") is not None,
         "p2p": {"listen_port": settings.p2p_sync_port},
         "lastfm": {"username": settings.lastfm_username},
     }
