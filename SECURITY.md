@@ -145,10 +145,12 @@ protection. The disk is not: it holds the key itself (or an identity file
 does, under its own optional passphrase), and whoever holds the key opens the
 node's backups, which are keyed on it. The node refuses
 one that a single GPU would find within about an hour at the key's cost,
-asks the person's own word up to about a year, shows the time once the field
-is left — the Web UI asks the node then, never at each keystroke, whose count
-would tell a listener on the LAN the password's length (since 2026-12-01) —
-and offers a generated phrase first (`desktop/password_strength.py`).
+asks the person's own word up to about a year, shows the time — in the Web
+UI once the field is left, the node asked then and never at a keystroke, whose
+count would tell a listener on the LAN the password's length (since
+2026-12-01); in the launcher's window, which asks nothing over the network, as
+it is typed — and offers a generated phrase first
+(`desktop/password_strength.py`).
 Personal facts — a pet's name, a date — are not in its dictionaries.
 
 Accepted, out of scope: a targeted attacker on the LAN who holds the account

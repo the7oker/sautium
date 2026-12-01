@@ -330,9 +330,9 @@
 
   // What is sealed, padded to a whole number of BOX_BUCKET bytes (the
   // `_pad` member every reader ignores): a box's length would otherwise be
-  // its payload's — a password's length, in every login's box. (The meter's
-  // requests still follow the keystrokes in number: what that says is
-  // accepted, SEC-S2 §15.) The node pads its replies the same way
+  // its payload's — a password's length, in every login's box. (Their
+  // number is the meter's own: it asks when its field is left, never at a
+  // keystroke — newPassword.) The node pads its replies the same way
   // (device_auth.padded).
   const BOX_BUCKET = 1024;
   function padded(payload) {
@@ -598,8 +598,12 @@
   // password's length, which the box hides only box by box (B-160, the
   // owner's answer of 2026-12-01). While the field is typed in, the meter
   // says nothing it was not told for what the field holds now — the drawn
-  // phrase, which the page knows, at once. One estimate is in flight at a
-  // time: a change while one is out is asked again at its answer.
+  // phrase, which the page knows, at once. Nothing is sent at a keystroke,
+  // a phrase not drawn yet included: it is drawn again when the field is
+  // left. One estimate is in flight at a time: a change while one is out is
+  // asked again at its answer, unless the field was typed in since. Where a
+  // browser fires no `change` before a submit (iOS Safari keeps the field
+  // focused under a tap), the door's verdict is the time said.
 
   // Every sentence here is the node's (desktop/password_strength: the
   // meter's line, a door's, the phrase's count, how the time is counted;
@@ -707,6 +711,7 @@
     let drawn = null;               // {phrase, words}
     let inFlight = false;
     let again = false;              // a change while an estimate was out
+    let againAt = 0;                // the edits as that change found them
     let edits = 0;                  // the field's edits: an answer for an older text is not told
     let told = ["", ""];
 
@@ -768,22 +773,25 @@
         if (!(e instanceof NodeChanged || e instanceof NodeUnset)) { inFlight = false; throw e; }
       }
       inFlight = false;
-      if (again) { measure(); return; }
+      // A change while it was out, asked now — unless the field was typed in
+      // since: its own change asks for it
+      if (again) { if (againAt === edits) measure(); return; }
       // Typed in since: the meter waits for the field to be left again
       if (at !== edits) return;
       // No answer (busy, a node not accepted): no time rather than an old one
       if (!r || !r.ok) { tell("", ""); return; }
       tell(r.data.zone, r.data.meter);
     }
-    const ask = () => { if (inFlight) again = true; else measure(); };
-    field.addEventListener("input", () => {
-      edits += 1;
-      // A node this page could not ask before (not accepted yet): its phrase
-      // is drawn now that the person types
+    const ask = () => {
+      if (inFlight) { again = true; againAt = edits; } else measure();
+    };
+    field.addEventListener("input", () => { edits += 1; sayHeld(); });
+    field.addEventListener("change", () => {
+      // A node this page could not ask before (not accepted yet): its
+      // phrase is drawn now that the person has typed
       if (!drawn) draw();
-      sayHeld();
+      ask();
     });
-    field.addEventListener("change", ask);
     root.querySelector("[data-pw-another]").addEventListener("click", draw);
     root.querySelector("[data-pw-use]").addEventListener("click", () => {
       if (!drawn) return;
@@ -813,6 +821,9 @@
       // A door's verdict: its words in the meter's place, its phrase offered
       said(v) {
         if (v.offer) showOffer(v.offer);
+        // An estimate still out (the submit's own blur asked one) is not
+        // told over the door's words
+        edits += 1;
         tell(v.zone, v.door);
       },
     };
