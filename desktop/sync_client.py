@@ -314,7 +314,10 @@ def _authored(item: dict, batch_ok) -> bool:
     name, its analysis version) may be too."""
     prov = item.get("provenance")
     segments = item.get("segments")
-    if not (isinstance(prov, dict) and isinstance(segments, list) and segments):
+    # no more seals than a bundle ever holds: a peer padding one with copies of
+    # a genuine segment costs no more verifications than that
+    if not (isinstance(prov, dict) and isinstance(segments, list)
+            and 0 < len(segments) <= MAX_GRID_WINDOWS):
         return False
     try:
         for s in segments:

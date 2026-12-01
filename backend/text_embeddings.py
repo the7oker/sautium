@@ -41,7 +41,7 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
     flush and the session with it — the rest of the batch was lost, or rolled
     back while counted written (MASTER-PI F23, NODE-FIXES-2 B-210)."""
     if not rows:
-        return set()
+        return []
     chunked = rows[0][1] is not None
     params = {"model": str(model_id),
               "owners": [str(r[0]) for r in rows],

@@ -158,6 +158,14 @@ def test_a_slice_fed_pass_stamps_no_artist_whose_slice_is_unanswered(node, mb):
         assert _stamp(cur, "M\u00fam\u00a0") is not None            # answered: no such name
         assert out["unanswered"] == 1                                # left before any work
     assert "stereolab" in mb_slice_queries.pending_slice_names(node, limit=10)
+    # woken while stamped (a pass stamped it on candidates refuted since): due again
+    with node.cursor() as cur:
+        cur.execute("UPDATE artists SET last_mb_sync = now() WHERE name = 'Stereolab' RETURNING id::text")
+        stereolab = cur.fetchone()[0]
+    assert canonicalize_pending(artist_ids=[stereolab])["unanswered"] == 1
+    with node.cursor() as cur:
+        assert _stamp(cur, "Stereolab") is None
+    assert "stereolab" in mb_slice_queries.pending_slice_names(node, limit=10)
 
     with node.cursor() as cur:
         _answered(cur, "Stereolab", 0)                             # a slice: MusicBrainz knows no such name
