@@ -940,7 +940,9 @@ class P2PManager:
                     and self._reachability_status == "reachable"):
                 continue
             try:
-                peers = await self._dht_service.lookup_capability("relay")
+                # Every holder, not the first reply's view: off the critical
+                # path, and a lone holder's fragment would read as "no others".
+                peers = await self._dht_service.lookup_capability("relay", want_all=True)
                 self._sync_server.adapt_relay_cap(len(set(peers)) > 1)
                 if self._sync_server.relay_has_room():
                     await self._dht_service.announce_capability("relay")
@@ -964,9 +966,11 @@ class P2PManager:
                 and self._read_setting("p2p.relay_enabled") is not False)
         if want:
             self._sync_server.set_client_announce_cbs(
-                lambda code: asyncio.get_event_loop().create_task(
-                    self._dht_service.announce_user_for(code)),
-                self._dht_service.withdraw_user_for)
+                lambda code, key: asyncio.get_event_loop().create_task(
+                    self._dht_service.announce_client(code, key)),
+                self._dht_service.withdraw_client)
+            self._dht_service.set_client_announcers_listener(
+                self._sync_server.admissions.announced)
             if self._sync_server.relay_has_room():
                 await self._dht_service.announce_capability("relay")
         else:

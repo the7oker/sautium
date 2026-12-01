@@ -30,7 +30,7 @@ import psycopg2.pool  # noqa: E402
 
 lt = pytest.importorskip("libtorrent")
 
-from desktop.p2p import birth_cert, mb_slice_queries, sync_queries  # noqa: E402
+from desktop.p2p import birth_cert, dht_service, mb_slice_queries, sync_queries  # noqa: E402
 from desktop.p2p.dht_service import DHTService, capability_infohash  # noqa: E402
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
 
@@ -105,6 +105,9 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(mb_dump_load, "VERSION_PATH", str(tmp_path / "VERSION"))
     monkeypatch.setattr(birth_cert, "served_certificate", lambda *a: None)
 
+    # A key's announce takes a turn on the lane (RELAY-ADMIT-1): the lane
+    # runs on the scene's loop, at no spacing here.
+    monkeypatch.setattr(dht_service, "MIN_ANNOUNCE_SPACING", 0.0)
     dht = DHTService(sharing_enabled=lambda: True, listen_port=0, http_port=4242)
     dht._session = _Session()
     holds: list = []
@@ -124,7 +127,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
         return out
 
     yield SimpleNamespace(dsn=scratch_dsn, loader=mb_dump_load, dht=dht, said=said,
-                          start=lambda: holds.append(asyncio.Queue()))
+                          start=lambda: (holds.append(asyncio.Queue()), dht._lane.start()))
     conn.close()
     pool.closeall()
 

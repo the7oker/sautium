@@ -1130,7 +1130,8 @@ friendship that does not exist with a stranger) and it is the proof the relay
 hands to senders at `GET /api/relay/voucher` — a black-hole impostor announcing
 someone else's invite has nothing to answer with. The relay_pubkey inside the
 payload means a voucher issued to one relay cannot be presented by another;
-`verify_invite_code` binds the invite to the client's key; `until` (24 h,
+`verify_invite_code` binds the invite's hash to the client's key (the name
+before `#` is the client's own); `until` (24 h,
 re-issued on every reconnect) bounds the authority's lifetime. The voucher
 registry is in-memory: a relay restart simply has clients re-issue. Since
 2026-11-03 a voucher is not all a stranger needs: its slot is taken only
@@ -1195,6 +1196,79 @@ letting the network starve; with room again in a relay-rich network the cap
 decays back to base. The signal is binary and the reaction one-sided on the
 re-announce cadence — no oscillation. Existing clients are never shed by a cap
 change.
+
+**A slot only for a node that needs one, one key on four relays at most**
+(since 2026-12-01, RELAY-ADMIT-1, `desktop/p2p/relay_admit.py`, both relay
+surfaces). Before it nothing checked that a client was unreachable, and a
+modified client was not held to K. A voucher's slot still opens as before; two
+checks run beside it, and either keeps it or ends the stream with a last frame,
+`relay_refused`, after which the key's every dial meets a **409** with the same
+body and `Retry-After` for an hour — read after the subscription's signature
+(nobody without the key learns of a refusal or causes one) and before room and
+the gate, which it spends nothing of. A friend's voucher refused there is not
+honoured instead: the friend gets its chat stream, `X-Sautium-Relay: off`, as
+with the relay switch off — every node is the master's friend, and an older
+client has no bare dial to fall back on:
+
+- **The knock.** The client names the port it announces (`port=` on the wake
+  stream, validated as `probe-connect` validates its own: anything else is no
+  port, no knock). The relay dials the stream's own source there, pinned to
+  the client's key — the probe's call-back, one function both probe routes
+  call too. The pin is checked inside the TLS handshake, so a source address
+  shared by many (a carrier's NAT) can make the relay complete a handshake
+  with someone else's port, never send them a request. A client that answers
+  as its own peer surface needs no relay (`reason: "reachable"`). The vantage
+  rule holds: no knock from a relay that is no internet vantage, none at the
+  relay's own address. The knock's request is itself an inbound request from
+  an internet vantage, so the client's passive tell turns its verdict; the
+  refusal only says where it was reached (a client whose verdict the knock did
+  not turn probes again — it never takes the relay's word). The knock corrects
+  an honest node with a stale verdict: a modified one can always not answer.
+- **The count.** Every relay with a voucher slot announces the client's KEY
+  beside its invite — `Sautium-relayed:{pubkey}` (the name before an invite's
+  `#` is the client's to choose; the key is not) — and its own announce of it,
+  and each re-announce, hand back the other announcers (libtorrent answers an
+  announce as it answers a lookup — measured 2026-12-01 on 2.1.3 and 2.1.1, so
+  no traversal of its own); `GET /api/relay/voucher?pubkey=` answers by key. Only a relay that PROVES the client's voucher — the
+  senders' own test — counts: a dead relay's entry outlives it, and anyone can
+  announce anyone's invite from many ports but cannot sign its voucher, so a
+  flood hides relays (the count fails open) and never refuses a victim; one
+  endpoint per address is tried before a second, eight at most. Past **K+1 = 3
+  other** relays the slot ends (`reason: "too_many_relays"`): the master and K
+  peer relays are the honest set, and the one place more is a second machine of
+  the same account (one key, its own K — it keeps one peer relay beside the
+  master's slot) or a relay whose stream to the client died unnoticed. A key
+  is counted again whenever a new announcer appears, so a client that dialled
+  many relays at once is let go by them at the next re-announce. A relay older
+  than this answers no question by key and is not counted (the count fails
+  open). A key has one spelling at a relay (64 lowercase hex, else 400), and
+  one invite while its slot is held (another is refused, 403).
+
+**Every key announce is on the traversal lane** (since 2026-12-01): the node's
+own keys (the node, the user, the capabilities) and its clients' invites and
+keys take the lane's third side, one per 3 s like the tail and the search —
+never a burst at a cycle's start or a restart's reconnects — with half the lane
+whenever another side waits, all of it otherwise, the node's own keys before
+its clients', never held while HQPlayer plays and never slowed by the load
+pace (which spaces the tail's and the search's turns from each other only). A full relay (100 slots) keeps
+2 + 2×100 + its capabilities ≈ 206 keys: alone a cycle takes ~10 min of its
+15; beside the tail or the search ~21 min, inside an entry's life — and all
+the node's announces together stay at the measured-safe 0.33/s. Lookups are
+not announces and stay off the lane where they are on a message's path (a
+friend's invite); the relay-cap lookup is one per 15 min, the node key's one
+per sync walk (30 min by default).
+
+A pass is remembered 24 h (the voucher's life; the next dials knock no more),
+a refusal 1 h, in the process: a restart forgets both. A friend's bare stream
+— every node's stream to the master — is never checked; a refusal of the
+key's voucher slot ends every stream of the key at that relay, and a friend's
+comes back bare. The client lets a
+refusing peer relay go for its `retry_after`; the master's refusal keeps its
+stream as the bare wake channel. Left open: a released relay keeps its
+voucher until `until` and can still prove it (a voucher the client can revoke
+is BACKLOG B-225); the knock dials the family the client came in on (a
+dual-stack verdict is B-226). A relay is no anonymity layer: it hides a node's
+address from the senders of chat alone.
 
 Live test on 8801: no voucher → 403; voucher registration → 200 plus the
 invite announced in the DHT; GET /voucher verifies against the client's key; a
