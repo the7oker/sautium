@@ -175,6 +175,37 @@ def test_another_identity_over_the_records_is_gated_at_the_owner_s_word(db, setu
     assert setup.info()["public_key_hex"] == _pubkey("alice", CLEAR)
 
 
+def test_another_identity_under_a_year_is_made_on_the_person_s_word_where_it_is_asked(db, setup,
+                                                                                    monkeypatch):
+    """B-161: the restore form's door takes the pair without asking, so the
+    owner's "make it" carries the person's word — refused without it, made
+    with it and written as the setup's own door writes it; under an hour,
+    never. The question the pages read in the clear holds no verdict."""
+    from routers import p2p as p2p_router
+    published = []
+    monkeypatch.setattr(p2p_router, "_publish_identity_state", published.append)
+    _record(db, _Key("alice").pub)
+    setup.create("alice", WORD)
+    setup.births.finish()
+    assert published[-1] == {"status": "another_identity"}
+    with pytest.raises(device_auth.WeakPassword) as e:
+        asyncio.run(device_auth.decide_new_identity(True))
+    assert e.value.verdict["zone"] == "word"
+    assert asyncio.run(device_auth.decide_new_identity(True, keep=True))["key"] == "ready"
+    assert setup.info()["public_key_hex"] == _pubkey("alice", WORD)
+    assert json.loads((setup.folder / "account.json").read_text())["kept"] is True
+
+
+def test_another_identity_under_an_hour_is_refused_whatever_the_word(db, setup):
+    _record(db, _Key("alice").pub)
+    setup.create("alice", REFUSED)
+    setup.births.finish()
+    with pytest.raises(device_auth.WeakPassword) as e:
+        asyncio.run(device_auth.decide_new_identity(True, keep=True))
+    assert e.value.verdict["zone"] == "refused"
+    assert not (setup.folder / "node_ed25519.key").exists()
+
+
 # --- the route: the refusal sealed, a phrase beside it, the setup code kept ----
 
 def _seal(handshake: dict, payload: dict):
@@ -407,6 +438,32 @@ def test_a_code_this_node_minted_and_let_expire_is_not_told(db, monkeypatch):
     monkeypatch.setattr(device_auth, "_pin_prev", None)
     assert asyncio.run(device_auth.redeem_pin(old)) is False
     assert _setting(db, device_auth.PIN_FAILURES_KEY) is None
+
+
+def test_a_code_this_node_minted_before_a_restart_is_not_told(db, monkeypatch):
+    """B-161: the codes minted are the node's record, not the process's — the
+    owner's older link after a restart is no guess; a code it never minted
+    is told as before, and the record keeps the newest _MINTED_KEEP."""
+    import collections
+    with db.cursor() as cur:
+        cur.execute("DELETE FROM pairing_codes")
+    monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
+    monkeypatch.setattr(device_auth, "_pin", None)
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    monkeypatch.setattr(device_auth, "_MINTED_KEEP", 3)
+    codes = [device_auth.issue_pin() for _ in range(5)]
+    device_auth._minted.clear()                     # the restart: a new process
+    monkeypatch.setattr(device_auth, "_pin", None)
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    device_auth._load_minted()
+    assert list(device_auth._minted) == [device_auth._digest(c) for c in codes[2:]]
+    assert asyncio.run(device_auth.redeem_pin(codes[-1])) is False
+    assert _setting(db, device_auth.PIN_FAILURES_KEY) is None
+    assert asyncio.run(device_auth.redeem_pin(codes[0])) is False       # past the record's keep
+    assert _setting(db, device_auth.PIN_FAILURES_KEY)["count"] == 1
+    with db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pairing_codes")
+        assert cur.fetchone()[0] == 3
 
 
 def test_the_wrong_codes_are_a_notice_of_their_own(db):

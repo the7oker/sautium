@@ -39,7 +39,7 @@ PRIVATE = {
     "mbws_artist_members", "mbws_artist_release_groups", "mbws_artist_urls", "mbws_artists",
     "mbws_credits", "mbws_queue", "mbws_recordings", "mbws_release_group_types",
     "mbws_release_groups", "mbws_release_urls", "mbws_releases", "mbws_tracks", "mbws_waiters",
-    "p2p_action_costs", "p2p_contact_events", "p2p_dht_state", "p2p_gate_pool",
+    "p2p_action_costs", "pairing_codes", "p2p_contact_events", "p2p_dht_state", "p2p_gate_pool",
     "p2p_identities", "p2p_messages", "p2p_node_bans", "p2p_nodes_seen", "p2p_witness",
     "pending_key_rotations", "pending_scrobble_artists", "pending_scrobbles", "sent_invites",
     "signing_batches", "slice_burned_mailboxes", "slice_check_plans", "slice_clash_wins", "slice_clashes",

@@ -50,6 +50,27 @@ def test_the_account_s_own_words_are_tried_first_the_email_s_pieces_too():
     assert ps.estimate("sautium1999").guesses < ps.estimate("qwmzvp1999").guesses
 
 
+def test_a_repeat_of_the_account_s_own_word_is_priced_as_that_word():
+    """B-161: zxcvbn's repeat matcher priced a repeat's base without the
+    call's words, so the nickname twice was brute force — and only in the
+    call that names it: another call, another thread, prices it as before."""
+    told = ps.estimate("zorbulonzorbulon2024", ("zorbulon",))
+    assert told.guesses < ps.estimate("zorbulonzorbulon2024", ("quixotes",)).guesses / 1000
+    assert told.zone == "word"
+    assert ps.estimate("zorbulonzorbulon", ("zorbulon",)).zone == "refused"
+    results = []
+
+    def run(name):
+        results.extend((name, ps.estimate("zorbulonzorbulon2024", (name,)).guesses) for _ in range(20))
+    threads = [threading.Thread(target=run, args=(n,)) for n in ("zorbulon", "quixotes")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert {g for n, g in results if n == "zorbulon"} == {told.guesses}
+    assert min(g for n, g in results if n == "quixotes") > told.guesses * 1000
+
+
 def test_an_eff_word_costs_its_list_s_length_whatever_its_place():
     first, last = ps.EFF_WORDS[0], ps.EFF_WORDS[-1]
     assert ps.matching.RANKED_DICTIONARIES["eff_long"][first] == 7776
