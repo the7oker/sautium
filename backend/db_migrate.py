@@ -323,14 +323,15 @@ def _wake_stamped_without_facts(conn) -> int:
     slices, those whose name no slice has answered — they had left the slice
     pool for good."""
     from canon.content import WAKE_OWNED_SQL
+    from desktop.p2p import mb_slice_queries
     with conn.cursor() as cur:
         cur.execute("SELECT 1 FROM user_settings WHERE key = 'musicbrainz.db_version'")
         if cur.fetchone() is not None:
             cur.execute(WAKE_OWNED_SQL)
         else:
-            cur.execute(WAKE_OWNED_SQL + """
-                AND NOT EXISTS (SELECT 1 FROM mb_slice_fetches f
-                                 WHERE f.name_key = lower(btrim(ar.name)) AND NOT f.void)""")
+            cur.execute("SELECT id::text FROM artists WHERE last_mb_sync IS NOT NULL")
+            unanswered = mb_slice_queries.unanswered_artists(conn, [r[0] for r in cur.fetchall()])
+            cur.execute(WAKE_OWNED_SQL + " AND ar.id::text = ANY(%s)", (sorted(unanswered),))
         woken = cur.rowcount
     conn.commit()
     return woken

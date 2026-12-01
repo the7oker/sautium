@@ -1,9 +1,11 @@
-"""A record the import gate refuses is not pulled again (NODE-FIXES-2,
-B-212): the refusal is remembered against the record itself — its track, its
-kind, the digest of its seals the inventory names it by, the gate's revision
-(table sync_refusals) — never against the peer, so no walk asks any peer for
-it while those stand, and one whose seals changed (a re-analysis, another
-author) is asked for at once. Until 2026-12-01 a node pulled the same ~36
+"""A segment bundle the import gate refuses is not pulled again
+(NODE-FIXES-2, B-212): the refusal is remembered against the bundle itself —
+its track, the digest of its seals the inventory names it by, the gate's
+revision (table sync_refusals) — never against the peer, so no walk asks any
+peer for it while those stand, and one whose seals changed (a re-analysis,
+another author) is asked for at once. Only a refusal on what the seals cover,
+of a bundle whose every seal checks out: one a peer altered on the way is
+asked for again of another. Until 2026-12-01 a node pulled the same ~36
 off-the-grid segment bundles from the master at every walk (~2.5 min) and
 dropped each (MASTER-PI F25).
 
@@ -113,7 +115,7 @@ def _segments(conn, track) -> int:
 
 def _refusals(conn) -> list:
     with conn.cursor() as cur:
-        cur.execute("SELECT track_id::text, kind::text, seal_digest, gate_rev, reason "
+        cur.execute("SELECT track_id::text, seal_digest, gate_rev, reason "
                     "FROM sync_refusals ORDER BY refused_at")
         return cur.fetchall()
 
@@ -130,8 +132,7 @@ def test_a_refused_record_is_pulled_once_from_any_peer_and_again_once_its_seals_
     _walk(master, scratch_dsn, track)
     assert master.pulls == ["segments", "audio-features", "instruments"]
     assert _segments(conn, track) == 0                        # the gate refused it
-    assert _refusals(conn) == [(track, "segments", digest, sync_client.GATE_REV,
-                                "segments off the grid")]
+    assert _refusals(conn) == [(track, digest, sync_client.GATE_REV, "segments off the grid")]
 
     master.pulls.clear()
     _walk(master, scratch_dsn, track)                         # the next walk
@@ -163,14 +164,16 @@ def test_a_refusal_stands_under_its_gate_revision_alone(conn, scratch_dsn, monke
     monkeypatch.setattr(sync_client, "GATE_REV", sync_client.GATE_REV + 1)
     _walk(peer, scratch_dsn, track)
     assert peer.pulls == ["segments"]
-    assert [r[3] for r in _refusals(conn)] == [sync_client.GATE_REV]   # the new gate's verdict
+    assert [r[2] for r in _refusals(conn)] == [sync_client.GATE_REV]   # the new gate's verdict
 
 
 def test_a_record_altered_on_the_way_is_not_remembered_and_comes_whole_from_another(conn,
                                                                                     scratch_dsn):
-    """A peer that serves a record altered under its real seals (the same
-    digest in its inventory) costs this node that one pull: the refusal is
-    not remembered, and the record comes from a peer that serves it whole."""
+    """A peer that serves records altered under their real seals (the same
+    digest in its inventory) costs this node that one pull: no refusal is
+    remembered, and the records come from a peer that serves them whole —
+    a field a seal covers altered (a duration) or one none does (a model's
+    name), and a features record, whose refusals are never remembered."""
     track = str(uuid.uuid4())
     with conn.cursor() as cur:
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'altered')", (track,))
@@ -183,6 +186,12 @@ def test_a_record_altered_on_the_way_is_not_remembered_and_comes_whole_from_anot
     _walk(altering, scratch_dsn, track)
     assert altering.pulls == ["segments", "audio-features", "instruments"]
     assert _refusals(conn) == [] and _segments(conn, track) == 0
+    bundle["provenance"]["duration_seconds"] = 95
+    bundle["model_name"] = "clap-other"                              # no seal covers it
+    altering.pulls.clear()
+    _walk(altering, scratch_dsn, track)
+    assert altering.pulls == ["segments", "audio-features"]
+    assert _refusals(conn) == [] and _segments(conn, track) == 0
     _walk(honest, scratch_dsn, track)
     assert honest.pulls == ["segments", "audio-features"]          # its instruments came whole
     assert _segments(conn, track) == 3
@@ -192,13 +201,15 @@ def test_a_record_altered_on_the_way_is_not_remembered_and_comes_whole_from_anot
 
 
 def test_the_gate_revision_moves_with_the_formats_this_release_makes():
-    """A refusal of a grid or a methodology this release does not make stands
-    under GATE_REV: a release that makes it moves GATE_REV with it, or the
-    records refused before are never asked for again. Moving one of these
-    moves GATE_REV and this pin."""
+    """A refusal stands under GATE_REV: a release whose gate refuses
+    otherwise — the grid, a segment's dimensions, its unit band — moves
+    GATE_REV with it, or the bundles refused before are never asked for
+    again. Moving one of these moves GATE_REV and this pin (and so does a
+    change of _on_the_grid's rule, which no constant names)."""
     from desktop.p2p import record_sig as rs
-    assert (sync_client.GATE_REV, rs.GRID_VERSION, rs.FEATURES_ANALYSIS_VERSION,
-            rs.INSTRUMENTS_ANALYSIS_VERSION) == (1, 1, 2, 2)
+    assert (sync_client.GATE_REV, rs.GRID_VERSION, sync_client.GRID_WINDOW_S,
+            sync_client.MAX_GRID_WINDOWS, sync_client.VECTOR_DIM, sync_client.UNIT_NORM) == (
+        1, 1, 10, 8640, 512, (0.99, 1.01))
 
 
 def test_the_inventorys_digest_is_the_one_the_importer_computes(conn):
@@ -215,7 +226,5 @@ def test_the_inventorys_digest_is_the_one_the_importer_computes(conn):
                    segments=2, chromaprint="AQAAother")
     inventory = sync_queries.get_inventory(conn, [track])
     bundle = sync_queries.PULL_HANDLERS["segments"](conn, [track])["items"][0]
-    record = sync_queries.PULL_HANDLERS["audio_features"](conn, [track])["items"][0]
     assert len(bundle["segments"]) == 6
-    assert inventory["embeddings"][0][3] == sync_client._record_digest("segments", bundle)
-    assert inventory["audio_features"][0][2] == sync_client._record_digest("features", record)
+    assert inventory["embeddings"][0][3] == sync_client._bundle_digest(bundle)

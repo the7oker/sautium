@@ -718,7 +718,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "verified": bool(r), "pass": r["pass"] if r else None,
         })
     artist_mbids = sorted({a["artist_mbid"] for a in albums if a["artist_mbid"]})
-    return {"artist_id": str(artist_id), "name": name, "candidates": bool(cands),
+    return {"artist_id": str(artist_id), "name": name,
             "albums": albums, "artist_mbids": artist_mbids}
 
 
@@ -2587,18 +2587,6 @@ WAKE_OWNED_SQL = """UPDATE artists ar SET last_mb_sync = NULL
                            SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                             WHERE ta.artist_id = ar.id AND ta.role = 'primary')"""
 
-# Of the artists `ids`, those whose MB facts are not here yet: on a node
-# without the dump, an artist whose name no slice has answered (a void answer
-# is none — the name is asked again). Its canon is not done, whatever a pass
-# made of the rows it had: it stays due, and in the slice cycle's pool.
-_UNANSWERED_SQL = """
-    SELECT ar.id::text AS id FROM artists ar
-     WHERE ar.id::text = ANY(%(ids)s)
-       AND NOT EXISTS (SELECT 1 FROM user_settings WHERE key = 'musicbrainz.db_version')
-       AND NOT EXISTS (SELECT 1 FROM mb_slice_fetches f
-                        WHERE f.name_key = lower(btrim(ar.name)) AND NOT f.void)"""
-
-
 def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                          take_arriving: bool = True) -> dict:
     """Incremental canon stage — the post-scan / post-import entry point. For every OWNED
@@ -2609,9 +2597,11 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     MB-OPTIONAL — a NO-OP without the local dump (sync/enrich proceed on tier-3 deterministic
     names; MB never blocks). Idempotent: bumps last_mb_sync so a stable re-scan is free, and a
     crash mid-run leaves un-bumped artists to retry. On a node fed by slices, an artist the
-    MB rows here name no candidate for, and whose name no slice has answered yet, is not
-    stamped: a pass with one artist's rows decides nothing for the others (until 2026-12-01
-    the first slice's pass stamped every due artist, and they left the slice pool). Album renames are reversible (raw_title)
+    MB rows here name no candidate for, and whose name no slice has answered yet
+    (mb_slice_queries.unanswered_artists), is left as it is — not decided, not stamped: it
+    stays due and in the slice pool, and a pass with one artist's rows decides nothing for the
+    others (until 2026-12-01 the first slice's pass stamped every due artist, and they left
+    the slice pool). Album renames are reversible (raw_title)
     and local (albums are not synced), so this auto-applies without a review gate.
 
     `artist_ids` scopes the pass to those artists (the ones MusicBrainz's
@@ -2668,8 +2658,11 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0,
           "va": va, "errors": 0}
     done = []
-    no_candidates = []
     waiting: set = set()
+    from desktop.p2p import mb_slice_queries
+    with get_conn() as conn:
+        unanswered = mb_slice_queries.unanswered_artists(conn, [a["id"] for a in pending])
+    st["unanswered"] = 0
     # Worklist (not a flat for): a collaboration is split into its members, and the
     # primary member is re-queued so its albums resolve under the now-split identity.
     worklist = [(a["id"], a["name"]) for a in pending]
@@ -2680,9 +2673,10 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
             continue
         seen.add(aid)
         try:
+            if aid in unanswered and not _unrefuted(aid, _candidates(aname)):
+                st["unanswered"] += 1       # its facts are not here yet
+                continue
             plan = resolve_artist(aid, aname, take_arriving=take_arriving)
-            if not plan["candidates"]:
-                no_candidates.append(aid)
             members = _collab_members(aid, aname, plan)
             if members is confirm.WAIT:
                 waiting.add(aid)
@@ -2734,10 +2728,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
              WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": done})]
         # watermark BEFORE merge: rename leaves artist ids intact, merge re-ids the rare
         # collision survivors (they simply re-canon next scan — idempotent, cheap)
-        unanswered = {r["id"] for r in db_query(_UNANSWERED_SQL, {"ids": no_candidates})}
-        st["unanswered"] = len(unanswered)
         db_execute("UPDATE artists SET last_mb_sync = now() WHERE id::text = ANY(%(ids)s)",
-                   {"ids": [a for a in done if a not in unanswered]})
+                   {"ids": done})
         # cross-artist MBID collisions (a near-instant no-op at 0); a woken run
         # judges only the collisions its artists are in
         merge_collisions(dry_run=False, waiting=waiting, artist_ids=artist_ids)

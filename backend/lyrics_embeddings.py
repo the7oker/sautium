@@ -386,9 +386,10 @@ class LyricsEmbeddingGenerator:
             batch_vectors = [(track_id, chunk_index, chunk_text[:500], vector)  # truncated for debug storage
                     for (track_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
                     if track_id not in batch_failed_tracks]
-            written = save_vectors(db, "lyrics_embeddings", "track_id", "tracks",
-                                   model_record.id, batch_vectors)
-            stats["chunks"] += sum(1 for r in batch_vectors if str(r[0]) in written)
+            rows_written = save_vectors(db, "lyrics_embeddings", "track_id", "tracks",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed_tracks)
             stats["success"] += len(written)
             unwritten = {str(r[0]) for r in batch_vectors} - written

@@ -226,9 +226,10 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             batch_vectors = [(artist_id, chunk_index, chunk_text[:500], vector)
                     for (artist_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
                     if artist_id not in batch_failed]
-            written = save_vectors(db, "artist_bio_embeddings", "artist_id", "artists",
-                                   model_record.id, batch_vectors)
-            stats["chunks"] += sum(1 for r in batch_vectors if str(r[0]) in written)
+            rows_written = save_vectors(db, "artist_bio_embeddings", "artist_id", "artists",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed)
             stats["success"] += len(written)
             unwritten = {str(r[0]) for r in batch_vectors} - written
@@ -355,9 +356,10 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             batch_vectors = [(genre_id, chunk_index, chunk_text[:500], vector)
                     for (genre_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
                     if genre_id not in batch_failed]
-            written = save_vectors(db, "genre_desc_embeddings", "genre_id", "genres",
-                                   model_record.id, batch_vectors)
-            stats["chunks"] += sum(1 for r in batch_vectors if str(r[0]) in written)
+            rows_written = save_vectors(db, "genre_desc_embeddings", "genre_id", "genres",
+                                        model_record.id, batch_vectors)
+            stats["chunks"] += len(rows_written)
+            written = set(rows_written)
             stats["failed"] += len(batch_failed)
             stats["success"] += len(written)
             unwritten = {str(r[0]) for r in batch_vectors} - written

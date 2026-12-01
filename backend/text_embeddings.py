@@ -23,15 +23,17 @@ logger = logging.getLogger(__name__)
 
 
 def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
-                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]]) -> Set[str]:
+                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]]) -> List[str]:
     """Write one batch of the text model's vectors into `table` — `rows` are
     (owner id, chunk index, chunk text, vector), the chunk None for a table of
     one vector an owner (text_embeddings) — in one statement that takes each
     owner's row of `owners` FOR KEY SHARE: an owner the canon merged or removed
     while the batch was encoded is not there to take and is skipped, and none
-    taken can go before this transaction ends. A vector its owner holds
-    already (written meanwhile, or moved to it by a merge) is kept. Returns
-    the owners written, as text.
+    taken can go before this transaction ends. An owner that holds a vector
+    of the model already (written meanwhile, or moved to it by a merge — of
+    another text, for a table of chunks) is skipped whole and keeps what it
+    holds. Returns the owner of every row written, as text: an owner once a
+    chunk.
 
     Every writer of the model's vectors writes so — the tracks' texts and
     lyrics, the artists' bios, the genres' descriptions: until 2026-12-01
@@ -56,9 +58,11 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
                AS r(owner, vector{", chunk_index, chunk_text" if chunked else ""})
          WHERE r.owner IN (SELECT id FROM {owners}
                             WHERE id = ANY(CAST(:owners AS uuid[])) FOR KEY SHARE)
+           AND NOT EXISTS (SELECT 1 FROM {table} x
+                            WHERE x.{owner} = r.owner AND x.model_id = CAST(:model AS uuid))
         ON CONFLICT DO NOTHING
         RETURNING {owner}::text"""), params).fetchall()
-    return {w[0] for w in written}
+    return [w[0] for w in written]
 
 
 class TextEmbeddingGenerator:
@@ -367,7 +371,8 @@ class TextEmbeddingGenerator:
                     stats["failed"] += 1        # its text did not fit on the device even alone
                     continue
                 batch_vectors.append((sid, None, None, vector))
-            written = save_vectors(db, "text_embeddings", "track_id", "tracks", model_record.id, batch_vectors)
+            written = set(save_vectors(db, "text_embeddings", "track_id", "tracks", model_record.id,
+                                       batch_vectors))
             stats["success"] += len(written)
             if len(written) < len(batch_vectors):
                 # a track the canon merged meanwhile: its survivor is selected next pass

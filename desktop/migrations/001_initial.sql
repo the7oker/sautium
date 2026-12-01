@@ -1651,31 +1651,28 @@ BEFORE UPDATE ON track_instruments
 FOR EACH ROW EXECUTE FUNCTION seal_guard_track_instruments();
 
 -- ============================================================
--- Sync refusals (2026-12-01, NODE-FIXES-2 B-212): a record a peer offered,
--- sealed by its author over exactly what it holds, that this node's import
--- gate refused, by what it is — its track, its kind
--- and the digest of its seals (md5 over each sealed piece's signature and
--- batch root, in segment order: desktop/p2p/sync_queries.seals_digest, the
--- inventory's own column), and the gate's rule revision that refused it
--- (desktop/sync_client.GATE_REV). The planner asks no peer for a record
--- whose digest a refusal under this revision names: "nothing pulled only to
--- be dropped" holds for a refused record too, asked again only when its
--- seals change (another author, a re-analysis, a re-stamp) or the gate
--- does. State about records, never about peers; never synced.
+-- Sync refusals (2026-12-01, NODE-FIXES-2 B-212): a segment bundle a peer
+-- offered that this node's import gate refused on what its seals cover alone
+-- (off the grid, a segment's dimensions, the unit band) and whose every seal
+-- checks out — its author's own, which any peer serving those seals serves
+-- unchanged —, by what it is: its track and the digest of its seals (md5
+-- over each segment's signature and batch root, in segment order:
+-- desktop/p2p/sync_queries.seals_digest, the inventory's own column), and
+-- the gate's rule revision that refused it (desktop/sync_client.GATE_REV).
+-- The planner asks no peer for a bundle whose digest a refusal under this
+-- revision names: "nothing pulled only to be dropped" holds for a refused
+-- bundle too, asked again only when its seals change (another author, a
+-- re-analysis, a re-stamp) or the gate does. State about records, never
+-- about peers; never synced.
 -- ============================================================
-
-DO $$ BEGIN
-    CREATE TYPE sync_record_kind AS ENUM ('segments', 'audio_features', 'instruments');
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS sync_refusals (
     track_id    UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
-    kind        sync_record_kind NOT NULL,
     seal_digest CHAR(32) NOT NULL,
     gate_rev    SMALLINT NOT NULL,
     reason      TEXT NOT NULL,
     refused_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (track_id, kind, seal_digest)
+    PRIMARY KEY (track_id, seal_digest)
 );
 
 -- ============================================================

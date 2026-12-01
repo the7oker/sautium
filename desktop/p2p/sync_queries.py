@@ -159,16 +159,14 @@ HOLDS_INSTRUMENTS = f"""EXISTS (SELECT 1 FROM track_instruments a
                         WHERE a.track_id = {{t}} AND {HELD_RECORD})"""
 
 
-# A served record's identity as an asker can hold it before pulling it: md5
-# over each sealed piece's signature and batch root, in segment order (a
-# segment bundle) or alone (a features or instruments record) — any change of
-# the record, its author, its analysis or its timestamp changes it. The
-# inventory serves it (SQL) and the importer computes it from what it was
-# handed (seals_digest): a record the gate refused is not asked for again
-# while its digest stands (desktop/sync_client.py, table sync_refusals).
+# A served segment bundle's identity as an asker can hold it before pulling
+# it: md5 over each sealed segment's signature and batch root, in segment
+# order — any change of the bundle, its author, its analysis or its timestamp
+# changes it. The inventory serves it (SQL) and the importer computes it from
+# what it was handed (seals_digest): a bundle the gate refused is not asked
+# for again while its digest stands (desktop/sync_client.py, sync_refusals).
 _SEGMENTS_DIGEST = ("md5(string_agg(es.signature || es.batch_root, ''"
                     " ORDER BY es.segment_index, es.signature COLLATE \"C\"))")
-_RECORD_DIGEST = "md5(signature || batch_root)"
 
 
 def seals_digest(seals) -> Optional[str]:
@@ -195,10 +193,10 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     re-pull rows produced by an older analysis methodology — existence alone
     never delivers upgrades; `tracks` is the asked uuids any of them names.
     The segment count lets a peer see how dense this node's grid is
-    (densification / "deepen analysis" planning). Each row ends with the
-    digest of the record's seals (since 2026-12-01): an asker whose gate
-    refused that record asks for it no more (an asker older than that reads
-    the leading fields alone).
+    (densification / "deepen analysis" planning). An embeddings row ends
+    with the digest of its bundle's seals (since 2026-12-01): an asker whose
+    gate refused that bundle asks for it no more (an asker older than that
+    reads the leading fields alone).
 
     Lyrics are deliberately NOT part of the protocol (2026-07-11): the one
     category that is verbatim copyrighted text — every node fetches its own
@@ -226,9 +224,8 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     for category, table in (("audio_features", "audio_features"),
                             ("instruments", "track_instruments")):
         records[category] = [
-            [r["track_id"], r["analysis_version"], r["seals"]] for r in
-            q(f"""SELECT track_id::text AS track_id, analysis_version,
-                         {_RECORD_DIGEST} AS seals
+            [r["track_id"], r["analysis_version"]] for r in
+            q(f"""SELECT track_id::text AS track_id, analysis_version
                   FROM {table} WHERE track_id = ANY(%s::uuid[])
                     AND {_SIGNED}""")
         ]

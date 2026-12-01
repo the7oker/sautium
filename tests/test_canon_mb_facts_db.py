@@ -138,6 +138,11 @@ def test_a_slice_fed_pass_stamps_no_artist_whose_slice_is_unanswered(node, mb):
     with node.cursor() as cur:
         Library(cur, "The Beach Boys").album("Pet Sounds", SONGS)
         Library(cur, "Stereolab").album("Dots and Loops", [("Brakhage", 300)])
+        # a trailing no-break space: the ledger keys it as the pool does, by
+        # name_key over SQL's lower(btrim()) — which keeps it
+        Library(cur, "M\u00fam\u00a0").album("Finally We Are No One", [("Sleep/Swim", 285)])
+        cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, 0)",
+                    (mb_slice_queries.name_key("m\u00fam\u00a0"),))
         recs = _catalogue(cur, band, "The Beach Boys", group, rel)
         _answered(cur, "The Beach Boys", 1)
     by = credit(("The Beach Boys", band))
@@ -150,7 +155,8 @@ def test_a_slice_fed_pass_stamps_no_artist_whose_slice_is_unanswered(node, mb):
     with node.cursor() as cur:
         assert _stamp(cur, "The Beach Boys") is not None
         assert _stamp(cur, "Stereolab") is None                      # its rows are not here yet
-        assert out["unanswered"] == 1
+        assert _stamp(cur, "M\u00fam\u00a0") is not None            # answered: no such name
+        assert out["unanswered"] == 1                                # left before any work
     assert "stereolab" in mb_slice_queries.pending_slice_names(node, limit=10)
 
     with node.cursor() as cur:

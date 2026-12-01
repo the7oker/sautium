@@ -746,15 +746,17 @@ names a track only for the sealed analysis a pull would hand over — a row
 here without it (a phantom the history or a click minted, an owned file not
 analysed yet) is not named, nor a grid without a sealed segment — and the
 track-metadata pull (`/pull/tracks`), which no asker ever called, is gone.
-Each inventory row ends with the digest of its record's seals (since
-2026-12-01: md5 over each sealed piece's signature and batch root, in segment
-order — `sync_queries.seals_digest`), and a record this node's import gate
-refused is remembered by it (`sync_refusals`: the track, the record kind, the
-digest, the gate's revision `sync_client.GATE_REV`, the reason): no walk asks
-any peer for it again until its seals or the gate change. Only a record whose
-seals check out over what was handed is remembered so — its author's own,
-which any peer serving those seals serves unchanged; one a peer altered under
-the real record's seals is dropped and asked for again of whoever offers it. State about
+An embeddings row of the inventory ends with the digest of its bundle's seals
+(since 2026-12-01: md5 over each segment's signature and batch root, in
+segment order — `sync_queries.seals_digest`), and a bundle this node's import
+gate refused on what its seals cover alone (off the grid, a segment's
+dimensions, the unit band), every seal of it checking out, is remembered by
+it (`sync_refusals`: the track, the digest, the gate's revision
+`sync_client.GATE_REV`, the reason): no walk asks any peer for it again until
+its seals or the gate change. Such a bundle is its author's own, which any
+peer serving those seals serves unchanged; one whose seals do not check out,
+or refused on a field no seal covers (its model's name), may have been
+altered on the way and is asked for again of whoever offers it. State about
 records, never about peers; a peer older than the digest is asked as before.
 `/offer` still answers by existence: its taste filter is the carrier's own
 catalogue, so closing it is a carry-design change.

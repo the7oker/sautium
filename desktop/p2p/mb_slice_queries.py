@@ -816,6 +816,30 @@ def pending_slice_names(conn, limit: int = 200) -> list:
         return [n for n in names if keys[n] not in closed]
 
 
+def unanswered_artists(conn, artist_ids) -> set:
+    """Of `artist_ids`, the artists whose MusicBrainz facts are not here yet:
+    on a node without the dump, those whose own name the pool asks
+    (servable_name) and no slice has answered — a zero-match is an answer, a
+    void one none —, the ledger keyed as pending_slice_names keys it (SQL's
+    lower(btrim()), then name_key). Empty on a node with the dump. The canon
+    decides none of them on rows that name no candidate for them, and the
+    one-time wake (db_migrate's mb_facts_wake_v1) wakes those stamped so."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM user_settings WHERE key = %s", (DB_VERSION_KEY,))
+        if cur.fetchone() is not None:
+            return set()
+        cur.execute("SELECT id::text, name, lower(btrim(name)) FROM artists WHERE id = ANY(%s::uuid[])",
+                    (list(artist_ids),))
+        keys = {aid: name_key(key) for aid, name, key in cur.fetchall()
+                if name and servable_name(name)}
+        if not keys:
+            return set()
+        cur.execute("SELECT name_key FROM mb_slice_fetches WHERE name_key = ANY(%s) AND NOT void",
+                    (sorted(set(keys.values())),))
+        answered = {r[0] for r in cur.fetchall()}
+    return {aid for aid, key in keys.items() if key not in answered}
+
+
 # ---------------------------------------------------------------------------
 # v2 blob cache + replication (the phase-E replacement)
 # ---------------------------------------------------------------------------
