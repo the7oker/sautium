@@ -343,3 +343,31 @@ def test_the_info_button_says_what_it_opens_and_unfolds_in_place():
     assert 'btn.setAttribute("aria-expanded", String(open));' in listener[:600]
     # Enter in the setup form submits from a field, never from a button such as ⓘ
     assert 'if (e.key === "Enter" && !(e.target.closest && e.target.closest("button"))) attempt();' in src
+
+
+# -- B-223: a section window draws its header at its mount, its body when the data comes -----------
+
+def _renderer(src: str, head: str) -> str:
+    start = src.index(f"\n  async function {head}(") + 1
+    return src[start:src.index("\n  }\n", start)]
+
+
+def test_every_section_draws_its_header_before_its_first_read():
+    """A section window was its scrim and an empty card until its renderer's
+    first fetch settled (WEB-FIXES-1 Q1): each section's frame — the title
+    and the way back — is drawn before anything is awaited, its body painted
+    into the frame (a refusal said there), and no section draws a "Loading…"
+    or a whole <section> of its own over the header."""
+    src = (STATIC / "app-shell.js").read_text(encoding="utf-8")
+    table = src[src.index("const MORE_SCREENS = new Map(["):src.index("]);", src.index("const MORE_SCREENS"))]
+    renderers = re.findall(r"=> (render\w+)\(root", table)
+    assert len(renderers) == 11
+    for name in renderers:
+        body = _renderer(src, name)
+        first_await = body.index("await ")
+        if name == "renderHqplayerSettings":
+            assert body.index('<header class="hqp-head">') < first_await, name
+        else:
+            assert "sectionFrame(root" in body[:first_await] or "gearFrame(root" in body[:first_await], name
+            assert "root.innerHTML" not in body, name
+        assert "Loading…" not in body, name       # HQPlayer's load() is inside its renderer

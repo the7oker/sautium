@@ -202,7 +202,9 @@ const escapeProfileHtml = s => String(s ?? '');
 const SETTINGS_ICONS = { chev: '' };
 const nodeHardware = async () => ({});
 const dumpsOffered = () => false;
-const _settingsHeader = () => '', _renderAiCanon = () => '', _wireBack = () => {};
+const _renderAiCanon = () => '';
+// the frame is the root itself here: what the screen paints into its body is the root's markup
+const sectionFrame = (root) => root, paintBody = (body, html) => { body.innerHTML = html; };
 const _fetchClaudeState = async () => ({ state: 'ready', signin: null });
 const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null });
 const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';

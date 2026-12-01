@@ -102,6 +102,21 @@ sections, `--window-w-wide` ~560px for the gear screens) appended to
 The More drawer is the same DOM as on the phone, styled as a
 content-height centred card with the card header (title + close).
 
+**A section draws its header at its mount, its body when its data comes**
+(since 2026-12-01, B-223): `sectionFrame(root, title, …)` in
+`app-shell.js` draws the frame — the title and the way back — before the
+renderer awaits anything, and returns its body; the renderer paints the
+body with `paintBody(body, html)`, a refusal ("Could not load …") included.
+A window is never a scrim over an empty card, no "Loading…" stands in for
+a body, and a redraw of the same section keeps the header element (a tap
+on its back lands where it went down). `paintBody` also keeps what a
+person typed: a field with an id whose text differs from its markup's has
+that text, its focus and its selection again after the redraw (a node's
+word that redraws the AI screen while a sign-in code is pasted). HQPlayer's
+screen draws its own header at its mount the same way.
+`tests/test_web_ui_rules.py::test_every_section_draws_its_header_before_its_first_read`
+fails when a section awaits before its frame.
+
 On the tablet the three sheets keep `inset: 0` (that is the scrim) and
 their inner screen becomes the card: `width: calc(360 * var(--px))`,
 `max-height: calc(100% - 48px)`, centred, `border-radius: var(--radius-lg)`,

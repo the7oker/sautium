@@ -11283,9 +11283,7 @@
           </svg>
         </button>
       </header>
-      <div class="hqp-body" id="hqpBody">
-        <div class="hqp-loading">Loading…</div>
-      </div>
+      <div class="hqp-body" id="hqpBody"></div>
     `;
     screen.querySelector('[data-action="back"]').addEventListener('click', () => {
       goBack('home');
@@ -11471,14 +11469,9 @@
     async function load() {
       const fresh = claimFresh('hqp.load');
       const body = screen.querySelector('#hqpBody');
-      // First-time render shows the Loading placeholder; subsequent
-      // refreshes (filter pick, refresh button) keep current content
-      // visible while the fetch is in flight so the screen doesn't
-      // flash to "Loading…" and back. Without this guard, every
-      // small DSP change strobed the entire panel.
-      if (!body.firstElementChild) {
-        body.innerHTML = `<div class="hqp-loading">Loading…</div>`;
-      }
+      // The header is drawn at the mount and the body when the state comes
+      // (B-223): no placeholder word stands in for it, and a refresh (a filter
+      // pick, the refresh button) keeps what is drawn while it reads
       let s;
       // The Diagnostics block is optional: its fetch failing leaves the
       // block out, never the screen.
@@ -13645,14 +13638,24 @@
       </div>`;
   }
 
+  // The gear screens' header: back to Profile where there is no history
+  const GEAR_HEAD = (title) => `
+      <div class="profile-header">
+        <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
+        <h1>${escapeProfileHtml(title)}</h1>
+        <span></span>
+      </div>`;
+
   async function renderGearSystem(root) {
+    const body = sectionFrame(root, 'System analysis', { cls: 'gsys-screen', back: 'more/profile',
+                                                         head: GEAR_HEAD('System analysis') });
     let data = null;
     try {
       const r = await fetch('/api/profile/gear/system');
       if (r.ok) data = await r.json();
     } catch (_) { /* fall through */ }
     if (!data) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">System analysis</h2></div><div class="placeholder">Could not load the system analysis.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load the system analysis.</div>');
       return;
     }
 
@@ -13723,13 +13726,7 @@
       ? `Peak target ${data.peak_target_db} dB SPL · your library DR p50 ${lib.dr_p50} / p90 ${lib.dr_p90} dB`
       : `Peak target ${data.peak_target_db} dB SPL`;
 
-    root.innerHTML = `
-      <section class="screen gsys-screen">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-gsys-back>${PROFILE_ICONS.back}</button>
-          <h1>System analysis</h1>
-          <span></span>
-        </div>
+    paintBody(body, `
         <p class="gsys-context">${libLine}. Deterministic layer only — spec math with
           audibility thresholds; community sentiment lives on each model's sheet.</p>
         ${groups}
@@ -13738,12 +13735,7 @@
           <span class="gsys-tier gsys-tier-m">M</span> measured ·
           <span class="gsys-tier gsys-tier-d">D</span> derived by the engine ·
           <span class="gsys-tier gsys-tier-f">F</span> community voice (informs, never gates)
-        </p>
-      </section>`;
-    const back = root.querySelector('[data-gsys-back]');
-    if (back) back.addEventListener('click', () => {
-      goBack('more/profile');
-    });
+        </p>`);
     root.querySelectorAll('[data-gear-nav]').forEach(el =>
       el.addEventListener('click', () => navigate('more/gear/' + el.dataset.gearNav)));
   }
@@ -13760,6 +13752,8 @@
 
   async function renderGearAdvisor(root, opts) {
     opts = Object.assign({ target: 'harman', spkType: '', spkShape: '' }, opts || {});
+    const body = sectionFrame(root, 'Upgrade advisor', { cls: 'gsys-screen', back: 'more/profile',
+                                                         head: GEAR_HEAD('Upgrade advisor') });
     const targetVariant = opts.target;
     let data = null;
     try {
@@ -13770,7 +13764,7 @@
       if (r.ok) data = await r.json();
     } catch (_) { /* fall through */ }
     if (!data) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">Upgrade advisor</h2></div><div class="placeholder">Could not load.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load.</div>');
       return;
     }
 
@@ -13860,13 +13854,7 @@
         </div>`;
     }).join('');
 
-    root.innerHTML = `
-      <section class="screen gsys-screen">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-gadv-back>${PROFILE_ICONS.back}</button>
-          <h1>Upgrade advisor</h1>
-          <span></span>
-        </div>
+    paintBody(body, `
         <p class="gsys-context">Your listening axes (share of genre weight) — candidate traits are
           matched against these, and against your library's dynamics
           (DR p50 ${lib.dr_p50 ?? '—'} / p90 ${lib.dr_p90 ?? '—'} dB).</p>
@@ -13960,12 +13948,7 @@
         <p class="gsys-legend">▲ addresses a criticized spot in your gear · + adds something yours isn't praised for ·
           ≈ parity · ▼ trade-off. Terms are attributed community voice (forum tier), never converted to scores;
           compatibility comes from the deterministic pair engine — see System.</p>
-        <p class="gsys-legend">${escapeProfileHtml(data.pool_note || '')}</p>
-      </section>`;
-    const back = root.querySelector('[data-gadv-back]');
-    if (back) back.addEventListener('click', () => {
-      goBack('more/profile');
-    });
+        <p class="gsys-legend">${escapeProfileHtml(data.pool_note || '')}</p>`);
     root.querySelectorAll('[data-gear-nav]').forEach(el =>
       el.addEventListener('click', () => navigate('more/gear/' + el.dataset.gearNav)));
     root.querySelectorAll('[data-registry-want]').forEach(btn => {
@@ -14049,6 +14032,13 @@
   }
 
   async function renderProfile(root) {
+    // Its edit opens on the profile read below: there is none to edit before it
+    const body = sectionFrame(root, 'Profile', { cls: 'screen-profile', head: `
+      <div class="profile-header">
+        <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
+        <h1>Profile</h1>
+        <button class="icon-btn" aria-label="edit" data-edit-toggle disabled>${PROFILE_ICONS.edit}</button>
+      </div>` });
     let profile = null, account = null, config = null, scrobbling = null;
     // emailStatus stays null at first paint — fetched in background
     // after render so a slow Worker can't hang the page. The verify
@@ -14074,7 +14064,7 @@
     } catch (_) { /* fall through */ }
 
     if (!profile) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">Profile</h2></div><div class="placeholder">Could not load the profile.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load the profile.</div>');
       return;
     }
 
@@ -14122,14 +14112,7 @@
           </div>
         `).join('');
 
-    root.innerHTML = `
-      <section class="screen screen-profile">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
-          <h1>Profile</h1>
-          <button class="icon-btn" aria-label="edit" data-edit-toggle>${PROFILE_ICONS.edit}</button>
-        </div>
-
+    paintBody(body, `
         <div class="identity-block">
           <button class="avatar-big" data-avatar-upload type="button" aria-label="upload avatar">
             ${profile.avatar_cover_id
@@ -14247,16 +14230,12 @@
           </span>
         </button>` : ''}
 
-      </section>
-    `;
+    `);
 
     _loadHwBlock(root);
     _loadLfmHistoryBlock(root);
     wireIdentityCopy(root);
 
-    root.querySelector('[data-back]').addEventListener('click', () => {
-      goBack('home');
-    });
     root.querySelectorAll('[data-gear-id]').forEach(btn => {
       btn.addEventListener('click', () => {
         const item = gear.find(g => g.id === btn.dataset.gearId);
@@ -14268,7 +14247,11 @@
     if (sysEntry) sysEntry.addEventListener('click', () => navigate('more/gear-system'));
     const advEntry = root.querySelector('[data-go-advisor]');
     if (advEntry) advEntry.addEventListener('click', () => navigate('more/gear-advisor'));
-    root.querySelector('[data-edit-toggle]').addEventListener('click', () => openInlineProfileEditor(profile));
+    // The header is the frame's, kept across redraws: its one handler is
+    // this read's profile
+    const edit = root.querySelector('[data-edit-toggle]');
+    edit.disabled = false;
+    edit.onclick = () => openInlineProfileEditor(profile);
 
     // No verify-email handler attached here — the email row starts in
     // "checking…" state with no clickable affordance, _refreshEmailRow
@@ -16155,7 +16138,13 @@
   // link points at gear that's in your chain, so the page resolves the
   // user_gear row for status + notes + Remove; a model that isn't yours
   // (only via a hand-typed URL) hits the placeholder fallback.
+  // One device's page: its frame drawn at the mount under the word "Gear",
+  // the device's category put in that title when the device is read
+  const gearFrame = (root, modelId) => sectionFrame(root, 'Gear', {
+    cls: 'screen-gear-detail', back: 'more/profile', head: GEAR_HEAD('Gear'), frame: `gear/${modelId}` });
+
   async function renderGearDetail(root, modelId) {
+    const body = gearFrame(root, modelId);
     let detail = null, userRow = null;
     try {
       const [dr, gr] = await Promise.all([
@@ -16173,9 +16162,7 @@
     // A hand-typed URL for a model you don't own lands on the fallback.
     if (!detail || !userRow) {
       const msg = detail ? 'This device is not in your chain.' : 'Could not load the device.';
-      root.innerHTML = `<section class="screen screen-gear-detail"><div class="profile-header"><button class="icon-btn" aria-label="back" data-gear-back>${PROFILE_ICONS.back}</button><h1>Gear</h1><span></span></div><div class="placeholder">${msg}</div></section>`;
-      const b = root.querySelector('[data-gear-back]');
-      if (b) b.addEventListener('click', () => { goBack('more/profile'); });
+      paintBody(body, `<div class="placeholder">${msg}</div>`);
       return;
     }
     // detail.id is gear_models.id (canonical); status / notes / DELETE key off
@@ -16366,13 +16353,9 @@
           </div>`;
       }
 
-      root.innerHTML = `
-        <section class="screen screen-gear-detail">
-          <div class="profile-header">
-            <button class="icon-btn" aria-label="back" data-gear-back>${PROFILE_ICONS.back}</button>
-            <h1>${escapeProfileHtml(categoryLabel(g.category))}</h1>
-            <span></span>
-          </div>
+      const body = gearFrame(root, modelId);
+      body.parentElement.querySelector('.profile-header h1').textContent = categoryLabel(g.category);
+      paintBody(body, `
           <div class="gear-sheet-title-block">
             <div class="gear-sheet-brand">${escapeProfileHtml(g.brand)}</div>
             <h2 class="gear-sheet-model">
@@ -16393,12 +16376,8 @@
           <div class="gear-detail-actions">
             <button class="profile-btn secondary" data-remove>Remove from chain</button>
           </div>
-        </section>
-      `;
+      `);
 
-      root.querySelector('[data-gear-back]').addEventListener('click', () => {
-        goBack('more/profile');
-      });
       const renameBtn = root.querySelector('[data-rename]');
       if (renameBtn) renameBtn.addEventListener('click',
         () => openGearRenameForm(g, () => renderGearDetail(root, modelId)));
@@ -18331,6 +18310,7 @@
   // rescan: true = full (PortAudio reinit + fresh DLNA cache, the button);
   // 'soft' = re-render only (a scan's end, a wake); falsy = initial mount.
   async function renderOutputSettings(root, rescan) {
+    const body = sectionFrame(root, 'Audio output');
     const fresh = claimFresh('output.render');
     // heard before the read: a word that comes while it is in flight is kept
     // (_takeOutputScan orders it against the read's own)
@@ -18347,18 +18327,13 @@
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
     }
     if (!data) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Audio output')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Audio output')}
+    paintBody(body, `
         <div data-output-content>${_renderOutputs(data)}</div>
         <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide')}</div>
-      </section>`;
-    _wireBack(root);
+        <div class="form-group">${linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide')}</div>`);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
     if (root.querySelector('[data-hqp-here-line]')) {
@@ -19132,10 +19107,51 @@
       <span></span>
     </div>`;
 
-  function _wireBack(root) {
-    root.querySelector('[data-back]').addEventListener('click', () => {
-      goBack('home');
-    });
+  /* A section draws its header — the title and the way back — at its mount,
+     and its body when its data comes (B-223): a window is never a scrim over
+     an empty card while a first read is on its way, no "Loading…" stands in
+     for the body, and the header, once drawn, is never drawn over — a tap on
+     its back lands on the element it went down on. `sectionFrame` returns
+     the body, the header kept where this root shows the same section (an
+     in-place redraw, a window reused); a refusal is said in the body
+     (`paintBody`). `head` is the header's markup where the section's is its
+     own (Profile's, the gear screens'), with a `[data-back]` that goes back
+     to `back` where there is no history; `frame` names what the frame shows
+     where the title alone does not (one device's page). HQPlayer's screen
+     draws its own header at its mount the same way. */
+  function sectionFrame(root, title, { cls = 'screen-settings', head = null, back = 'home', frame = title } = {}) {
+    const shown = root.children.length === 1 ? root.firstElementChild : null;
+    if (shown && shown.dataset.frame === frame) return shown.querySelector(':scope > .section-body');
+    root.innerHTML = `<section class="screen ${cls}" data-frame="${escapeHtml(frame)}">`
+      + `${head === null ? _settingsHeader(title) : head}<div class="section-body"></div></section>`;
+    root.querySelector('[data-back]').addEventListener('click', () => goBack(back));
+    return root.firstElementChild.querySelector(':scope > .section-body');
+  }
+
+  /* The body drawn again keeps what a person typed (B-223): a field whose
+     text differs from what the markup gave it — read by its id — has that
+     text, its focus and its selection again in the new markup, where the
+     new markup has the field. A word of the node that redraws a screen (the
+     AI screen's `codex` while the Claude sign-in's code is pasted) never
+     empties a field under the fingers. */
+  const _TYPED = 'input:not([type]), input[type="text"], input[type="search"], input[type="password"], '
+    + 'input[type="email"], input[type="url"], input[type="tel"], input[type="number"], textarea';
+  function paintBody(body, html) {
+    const typed = [...body.querySelectorAll(_TYPED)]
+      .filter(el => el.id && el.value !== el.defaultValue)
+      .map(el => ({ id: el.id, value: el.value, focused: el === document.activeElement,
+                    start: el.selectionStart, end: el.selectionEnd }));
+    body.innerHTML = html;
+    if (!typed.length) return;
+    const fields = [...body.querySelectorAll(_TYPED)];
+    for (const t of typed) {
+      const el = fields.find(f => f.id === t.id);
+      if (!el) continue;
+      el.value = t.value;
+      if (!t.focused) continue;
+      el.focus();
+      if (t.start !== null) el.setSelectionRange(t.start, t.end);
+    }
   }
 
   /* An outbound link as a settings row — the "learn more" hooks. A real
@@ -19396,32 +19412,23 @@
   }
 
   async function renderDatabases(root) {
+    const body = sectionFrame(root, 'Offline databases');
     const data = await _fetchDumps();
     if (!data) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Offline databases')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
     const families = Object.keys(DUMP_FAMILIES);
     if (!dumpsOffered(data)) {
-      root.innerHTML = `
-        <section class="screen screen-settings">
-          ${_settingsHeader('Offline databases')}
+      paintBody(body, `
           <div class="form-group">
             <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMPS_NOT_ON_NANO)}</div></div>
-          </div>
-        </section>`;
-      _wireBack(root);
+          </div>`);
       return;
     }
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Offline databases')}
+    paintBody(body, `
         ${families.map(f => `<div data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key], data.window)}</div>`).join('')}
-        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>
-      </section>
-    `;
-    _wireBack(root);
+        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>`);
     families.forEach(f => _wireDump(root, f));
     _wireDumpWindow(root, data.window);
     _subscribeDumpStream(root);
@@ -20095,22 +20102,17 @@
   }
 
   async function renderPhantoms(root) {
+    const body = sectionFrame(root, 'Streaming library');
     const ph = await _fetchPhantoms();
     if (!ph) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Streaming library')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
     _phantomsLast = ph;
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Streaming library')}
+    paintBody(body, `
         <div data-phantom-block>${_phantomBlockHTML(ph)}</div>
         <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide')}</div>
-      </section>
-    `;
-    _wireBack(root);
+        <div class="form-group">${linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide')}</div>`);
     _wirePhantoms(root);
     _subscribePhantomStream(root);
   }
@@ -20620,14 +20622,14 @@
   }
 
   async function renderLibrary(root) {
+    const body = sectionFrame(root, 'Library');
     let lib = null;
     try {
       const r = await fetch('/api/settings/library');
       if (r.ok) lib = await r.json();
     } catch (_) {}
     if (!lib) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Library')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
 
@@ -20772,10 +20774,7 @@
     // a node with no local files at all, which is the "disk on the HQPlayer
     // box" case this exists for. The first import is always this button;
     // after it the output re-checks the library on every attach.
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Library')}
-
+    paintBody(body, `
         ${_foldersBlock(lib)}
 
         ${isEmpty ? '' : `
@@ -20799,10 +20798,8 @@
         ${emptyState}
         ${instrumentsRow}
         ${actions}
-      </section>
-    `;
+    `);
     paintLibraryFolders(lib);
-    _wireBack(root);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
@@ -21143,6 +21140,7 @@
   // again. The screen's own re-renders (a stream wake, a canon batch, the
   // sign-in notice coming or going) read the verdict it holds.
   async function renderAI(root, { look = true } = {}) {
+    const body = sectionFrame(root, 'AI assistant');
     // The answer the page already asked for at its start: the canonization's
     // need names the offline databases only where they are offered
     const hardware = nodeHardware();
@@ -21152,8 +21150,7 @@
       if (r.ok) ai = await r.json();
     } catch (_) {}
     if (!ai) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('AI assistant')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
 
@@ -21178,17 +21175,12 @@
     });
     _signinOutcome('codex', 'Codex', codexState, cx => `${_codexVia(cx)}.`);
 
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('AI assistant')}
+    paintBody(body, `
         <div style="margin-top:calc(14*var(--px));">${_renderAi(ai, claudeState, codexState)}</div>
         ${researchNeedsClaude && claudeState ? `
           <div class="profile-group-label">Claude Code · gear research</div>
           <div class="form-group">${_renderClaudeCodeBlock(claudeState)}</div>` : ''}
-        ${_renderAiCanon(ai, dumpsOffered(hw))}
-      </section>
-    `;
-    _wireBack(root);
+        ${_renderAiCanon(ai, dumpsOffered(hw))}`);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     // A pick the node refused is said: the screen would otherwise show the
@@ -21349,25 +21341,20 @@
   let _syncStreamCtrl = null;
 
   async function renderSync(root) {
+    const body = sectionFrame(root, 'Sync & P2P');
     const sync = await _fetchSyncState();
     if (!sync) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Sync & P2P')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
 
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Sync & P2P')}
+    paintBody(body, `
         <div data-sync-content style="margin-top:calc(14*var(--px));">${_renderSync(sync)}</div>
         <div class="profile-group-label">Learn more</div>
         <div class="form-group">
           <div class="form-row stacked"><div class="row-stack-sub">This node keeps a local record of the identities it meets, and never shares it. The analysis it passes on carries its authors' public certificates, with their proof of work where this node holds it.</div></div>
           ${linkRow('What leaves your machine', siteLink(SITE_PATHS.privacy))}
-        </div>
-      </section>
-    `;
-    _wireBack(root);
+        </div>`);
     _wireSyncActions(root, sync);
     guide.paint();
     // A notice row's button (_renderNoticeRows) does what its toast's button
