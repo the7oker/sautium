@@ -188,7 +188,9 @@ def read_hqplayer(text: Optional[str]) -> Optional[dict]:
         value = settings.get(key)
         kept[key] = value[:32] if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value) else None
     answering = data.get("answering")
-    return {"binary": word(data.get("binary"), 200), "unit": unit, "cards": cards,
+    at = data.get("at")
+    return {"at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else None,
+            "binary": word(data.get("binary"), 200), "unit": unit, "cards": cards,
             "settings": kept if unit else None,
             "answering": answering if isinstance(answering, bool) else None}
 

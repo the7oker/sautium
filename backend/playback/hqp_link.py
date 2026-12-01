@@ -1162,7 +1162,9 @@ class HqpLink:
                 if command in HANDOVER_COMMANDS:
                     hand_over = command
             elif c.timed_out and self.build.count == builds:
-                if not c.kept:          # an add owed is HQPlayer opening what it was given
+                # An add owed is HQPlayer opening what it was given; a short
+                # silence (a Stop's teardown) has its own word past its wait
+                if not c.kept and short is None:
                     self._mute(command)
                 if scope is not None:
                     scope.silent = True

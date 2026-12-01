@@ -200,10 +200,15 @@ async def answer(body: Answer, request: Request) -> dict:
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
     if body.verb in host_channel.HQP_VERBS:
-        _tell_library_streams("hqplayer_here")
-    if body.verb in ("hqplayer-restart", "hqplayer-set") and not body.replayed:
         import hqp_here
         view = host_channel.read_hqplayer(body.report)
+        if view is not None and view.get("answering") is True:
+            # HQPlayer answered the host's agent after its start: the breaker
+            # the node's refused dials opened meanwhile closes, or the screen's
+            # next look reads it stopped for six seconds more
+            await asyncio.to_thread(hqp_here.answered_on_the_host)
+        _tell_library_streams("hqplayer_here")
+    if body.verb in ("hqplayer-restart", "hqplayer-set") and not body.replayed:
 
         def put_back() -> None:
             try:

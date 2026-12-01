@@ -58,6 +58,8 @@ _CARD_ID = re.compile(r"[A-Za-z0-9_]{1,15}")
 # A restart at a DAC's return is asked once per return, and not again
 # within this of the last one the node asked for itself
 RESTART_FLOOR_S = 60.0
+# A DSP kept before a restart is put back by that restart's answer alone
+DSP_KEPT_S = 15 * 60.0
 
 
 def _now() -> str:
@@ -70,15 +72,15 @@ def host_view() -> Optional[Dict[str, Any]]:
     """The newest answer of an HQPlayer verb, as the host saw HQPlayer then,
     and when — None before any."""
     from db_pool import db_query
-    rows = db_query("SELECT verb::text, outcome::text, detail, report, answered_at FROM host_requests "
-                    "WHERE verb::text LIKE 'hqplayer%%' AND report IS NOT NULL AND answered_at IS NOT NULL "
-                    "ORDER BY answered_at DESC LIMIT 1")
-    if not rows:
+    # By when the host read it (the report's own `at`): an answer sent again
+    # after the node missed it moves answered_at and keeps the older report
+    rows = db_query("SELECT report FROM host_requests "
+                    "WHERE verb::text LIKE 'hqplayer%%' AND report IS NOT NULL")
+    views = [v for v in (host_channel.read_hqplayer(r["report"]) for r in rows) if v is not None]
+    if not views:
         return None
-    view = host_channel.read_hqplayer(rows[0]["report"])
-    if view is None:
-        return None
-    view["at"] = rows[0]["answered_at"].isoformat()
+    view = max(views, key=lambda v: v.get("at") or 0)
+    view["at"] = datetime.fromtimestamp(view["at"], tz=timezone.utc).isoformat() if view.get("at") else None
     return view
 
 
@@ -144,6 +146,7 @@ class _Dac:
         self.gone_card: Optional[str] = None    # ... which card it was (HQPlayer may be pointed elsewhere since)
         self.restart_at: Optional[float] = None  # the node's own last restart (monotonic)
         self.dsp: Optional[Dict[str, Any]] = None  # what HQPlayer played with when the node asked a restart
+        self.dsp_at = 0.0                          # ... and when (monotonic): kept for one answer's time
         self.restarted_at: Optional[str] = None  # when the node last restarted HQPlayer by itself
 
 
@@ -347,12 +350,21 @@ def dsp_snapshot() -> Optional[Dict[str, Any]]:
             "convolution": state.get("convolution")}
 
 
+def answered_on_the_host() -> None:
+    """The host's agent heard HQPlayer here answer: the node's link to it
+    dials at once again (HqpLink.answered_elsewhere)."""
+    address = here()
+    if address is not None:
+        from playback import hqp_link
+        hqp_link.link_for(*address).answered_elsewhere()
+
+
 def remember_dsp() -> None:
     """Before a restart the node asks for (a restart, a setting): the DSP
     HQPlayer plays with, put back by after_restart."""
     snapshot = dsp_snapshot()
     with _dac.lock:
-        _dac.dsp = snapshot
+        _dac.dsp, _dac.dsp_at = snapshot, time.monotonic()
 
 
 def ask_restart(by_node: bool) -> None:
@@ -377,6 +389,10 @@ def after_restart(outcome: str, view: Optional[Dict[str, Any]]) -> None:
     return (it hands HQPlayer the queue afresh). Once a restart."""
     with _dac.lock:
         dsp, _dac.dsp = _dac.dsp, None
+        # One the agent never answered (a run that ended early) is no
+        # snapshot of what plays now: the agent's slowest act is minutes
+        if time.monotonic() - _dac.dsp_at > DSP_KEPT_S:
+            dsp = None
     # A setting whose start failed was put back and started again: HQPlayer
     # answers as it did before, from its file's defaults all the same
     if dsp is None or outcome not in ("done", "failed") or (view or {}).get("answering") is not True:
@@ -384,10 +400,7 @@ def after_restart(outcome: str, view: Optional[Dict[str, Any]]) -> None:
     if not _playing_here():
         logger.info("HQPlayer restarted; the node does not play to it, so its DSP stays as it started")
         return
-    from playback import hqp_backend, hqp_link
-    # The host's agent heard HQPlayer answer: the refusals the node met while
-    # it restarted (the circuit they opened) are over
-    hqp_link.link_for(*here()).answered_elsewhere()
+    from playback import hqp_backend
     try:
         said = hqp_backend.change_dsp(dsp)
     except (ConnectionError, OSError) as e:

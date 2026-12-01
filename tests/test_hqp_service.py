@@ -517,9 +517,14 @@ def test_the_kernels_events_are_bound_at_a_port_the_kernel_picks(monkeypatch):
         def bind(self, address):
             bound.append(address)
 
-        def recv(self, n):
-            raise OSError(9, "closed")
+    class NoThread:
+        def __init__(self, *a, **k):
+            pass
 
+        def start(self):
+            pass
+
+    monkeypatch.setattr(hqp_here.threading, "Thread", NoThread)
     monkeypatch.setattr(hqp_here.host_channel, "available", lambda: True)
     monkeypatch.setattr(hqp_here.socket, "socket", Sock)
     monkeypatch.setattr(hqp_here, "_read_cards", lambda: None)
@@ -558,3 +563,48 @@ def test_a_dac_away_at_the_start_is_said_and_another_card_pointed_at_ends_it(tmp
     assert hqp_here.dac_gone() is not None
     device[0] = "Other"
     assert hqp_here.dac_gone() is None
+
+
+# -- review round 2's cases ------------------------------------------------------
+
+def test_an_hqplayer_verbs_failure_does_not_hold_the_starters_update(checkout, hqp, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    monkeypatch.setattr(ha, "hqp_wait_answering", lambda *a, **k: False)
+    (checkout / "run" / "requests" / "hqplayer-set.log.on").write_text("")
+    monkeypatch.setattr(ha, "answer", lambda *a, **k: True)
+    ha.run(checkout, "http://127.0.0.1:9", now=100.0, start_probe=lambda: None)
+    assert not ha.load_state(checkout).get("failed_since_installed")
+
+
+def test_a_setting_never_starts_an_hqplayer_someone_stopped(checkout, hqp):
+    hqp["unit"]["ActiveState"] = "inactive"
+    outcome, detail, _, _ = ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])
+    assert outcome == "done" and "next start" in detail
+    assert hqp["calls"] == [] and '<log enabled="1"/>' in (hqp["folder"] / "settings.xml").read_text()
+
+
+def test_a_setting_that_changes_nothing_restarts_nothing(checkout, hqp):
+    outcome, detail, _, _ = ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.off"])
+    assert outcome == "done" and "already" in detail and hqp["calls"] == []
+    assert list(hqp["folder"].glob("settings.xml.sautium-*")) == []
+
+
+def test_a_unit_that_wraps_hqplayer_runs_it():
+    binary = "/usr/bin/hqplayer6desktop"
+    assert ha._runs({"ExecStart": f"{{ path={binary} ; argv[]={binary} ; }}"}, binary)
+    assert ha._runs({"ExecStart": f"{{ path=/usr/bin/xvfb-run ; argv[]=/usr/bin/xvfb-run -a {binary} ; }}"}, binary)
+    assert not ha._runs({"ExecStart": "{ path=/usr/bin/sh ; argv[]=/usr/bin/sh -c x ; }"}, binary)
+    setup = _load(REPO / "scripts" / "setup.py", "sautium_setup_hqp4")
+    found = setup.HQP_RUNS.search(f"{{ path=/usr/bin/xvfb-run ; argv[]=/usr/bin/xvfb-run -a {binary} ; }}")
+    assert found and found.group(1) == binary
+
+
+def test_the_hosts_view_is_the_newest_reading_not_the_newest_answer(monkeypatch):
+    import hqp_here
+    old = json.dumps({"v": 1, "at": 100.0, "unit": {"active": "inactive"}})
+    new = json.dumps({"v": 1, "at": 200.0, "unit": {"active": "active"}})
+    import db_pool
+    monkeypatch.setattr(db_pool, "db_query", lambda *a, **k: [{"report": new}, {"report": old}], raising=False)
+    monkeypatch.setitem(sys.modules, "db_pool", db_pool)
+    view = hqp_here.host_view()
+    assert view["unit"]["active"] == "active"

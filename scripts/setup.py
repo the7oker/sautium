@@ -2903,7 +2903,9 @@ def cmd_identity(args) -> int:
 HQP_UNIT_MADE = "sautium-hqplayer.service"
 HQP_BINARIES = ("/usr/bin/hqplayer6desktop", "/usr/bin/hqplayer5desktop")
 HQP_PACKAGES = ("hqplayer6desktop", "hqplayer5desktop")
-HQP_RUNS = re.compile(r"\bpath=(/\S*/hqplayer[56]desktop)\b")
+# A unit runs HQPlayer when its program or one of its words is HQPlayer's
+# binary: a unit that wraps it (xvfb-run, env, a script naming it) too
+HQP_RUNS = re.compile(r"(?:\bpath=|\bargv\[\]=[^;]*?\s|\bargv\[\]=)(/\S*/hqplayer[56]desktop)(?=\s|;|$)")
 
 
 def hqp_binary() -> Optional[str]:
@@ -2956,7 +2958,8 @@ def hqp_user_units() -> List[Dict[str, str]]:
     found = []
     for unit in shown:
         m = HQP_RUNS.search(unit.get("ExecStart", ""))
-        if m:
+        # A transient unit (systemd-run) is gone at its first stop: not one to record
+        if m and unit.get("UnitFileState") != "transient":
             found.append({"unit": unit.get("Id", ""), "binary": m.group(1),
                           "enabled": unit.get("UnitFileState", ""), "active": unit.get("ActiveState", "")})
     return found
@@ -2970,11 +2973,13 @@ def hqp_foreign() -> List[str]:
                          "*hqplayer*", "*hqp*"])).splitlines():
         if line.split():
             said.append(f"the system service {line.split()[0]}")
-    me = os.environ.get("USER") or str(os.getuid())
-    for line in out(run(["ps", "-eo", "user=,args="])).splitlines():
-        user, _, cmd = line.strip().partition(" ")
-        if re.search(r"(^|/)hqplayer[56]desktop(\s|$)", cmd.strip()) and user not in (me, str(os.getuid())):
-            said.append(f"an HQPlayer of the user {user}")
+    # By uid: ps cuts a long user name short, and the person's own HQPlayer
+    # would read as another's
+    for line in out(run(["ps", "-eo", "uid=,args="])).splitlines():
+        uid, _, cmd = line.strip().partition(" ")
+        if re.search(r"(^|/)hqplayer[56]desktop(\s|$)", cmd.strip()) and uid.isdigit() and int(uid) != os.getuid():
+            name = out(run(["id", "-nu", uid])) or uid
+            said.append(f"an HQPlayer of the user {name}")
     return said
 
 

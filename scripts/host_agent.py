@@ -1428,10 +1428,14 @@ def hqp_show(unit: str) -> Dict[str, str]:
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-def _exec_path(show: Dict[str, str]) -> Optional[str]:
-    """The program the unit's ExecStart runs (`{ path=… ; argv[]=… }`)."""
-    m = re.search(r"\bpath=(\S+)", show.get("ExecStart", ""))
-    return m.group(1) if m else None
+def _runs(show: Dict[str, str], binary: str) -> bool:
+    """The unit's ExecStart (`{ path=… ; argv[]=… ; }`) runs `binary`: as
+    its program, or as a word of its command line — a unit that wraps
+    HQPlayer (xvfb-run, env) runs it too."""
+    exec_start = show.get("ExecStart", "")
+    path = re.search(r"\bpath=(\S+)", exec_start)
+    argv = re.search(r"\bargv\[\]=([^;]*)", exec_start)
+    return (path is not None and path.group(1) == binary) or (argv is not None and binary in argv.group(1).split())
 
 
 def _checked_unit(record: dict) -> Dict[str, str]:
@@ -1440,7 +1444,7 @@ def _checked_unit(record: dict) -> Dict[str, str]:
     show = hqp_show(record["unit"])
     if show.get("LoadState") != "loaded":
         raise Refusal("refused", f"the unit {record['unit']} is not there any more: run ./sautium hqplayer again")
-    if _exec_path(show) != record["binary"]:
+    if not _runs(show, record["binary"]):
         raise Refusal("refused", f"the unit {record['unit']} no longer runs {record['binary']}: "
                                  "run ./sautium hqplayer again")
     if not Path(record["binary"]).is_file():
@@ -1565,7 +1569,8 @@ def hqp_state(root: Path = None, answering: Optional[bool] = None) -> str:
     bounded — host_channel.read_hqplayer reads it): the package, the unit
     and its state, whether it answered (when the verb asked), the cards, the
     allowlisted settings."""
-    state: Dict[str, object] = {"v": 1, "answering": answering, "cards": alsa_cards()[:16]}
+    state: Dict[str, object] = {"v": 1, "at": round(time.time(), 3), "answering": answering,
+                                "cards": alsa_cards()[:16]}
     record = hqp_record(root)
     state["binary"] = next((str(p) for p in (Path("/usr/bin/hqplayer6desktop"), Path("/usr/bin/hqplayer5desktop"))
                             if p.is_file()), None)
@@ -1575,7 +1580,7 @@ def hqp_state(root: Path = None, answering: Optional[bool] = None) -> str:
     show = hqp_show(record["unit"])
     state["unit"] = {"name": record["unit"], "made": bool(record.get("made")),
                      "loaded": show.get("LoadState") == "loaded",
-                     "runs_hqplayer": _exec_path(show) == record["binary"],
+                     "runs_hqplayer": _runs(show, record["binary"]),
                      "active": show.get("ActiveState", ""), "sub": show.get("SubState", ""),
                      "result": show.get("Result", ""), "boot": show.get("UnitFileState", "")}
     state["settings"] = hqp_settings(record)
@@ -1605,7 +1610,7 @@ def verb_hqplayer(state: dict, now: float, root: Path = None) -> Tuple[str, str,
     """A look: HQPlayer's state as the host sees it, nothing done."""
     last = state.get("hqplayer_look_at")
     if last is not None and now - last < HQP_LOOK_FLOOR:
-        return "floor", f"looked {int(now - last)} s ago", None, None
+        return "floor", f"looked {int(now - last)} s ago", None, _hqp_state_or_none("hqplayer", root)
     state["hqplayer_look_at"] = now
     return "done", "HQPlayer here, as the host sees it", None, hqp_state(root)
 
@@ -1616,7 +1621,7 @@ def _hqp_act(action: str, state: dict, now: float, root: Path) -> Tuple[str, str
     if action != "start":
         floor = _hqp_floor(state, now)
         if floor:
-            return "floor", floor, None, hqp_state(root)
+            return "floor", floor, None, _hqp_state_or_none("hqplayer", root)
         state["hqplayer_act_at"] = now
     done = _systemctl(action, record["unit"], timeout=300)
     after = hqp_show(record["unit"])
@@ -1751,7 +1756,7 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
     record, _show = _hqp_unit_or_refuse(root)
     floor = _hqp_floor(state, now)
     if floor:
-        return "floor", floor, None, hqp_state(root)
+        return "floor", floor, None, _hqp_state_or_none("hqplayer", root)
     files = {"xml": Path(record["folder"]) / "settings.xml", "conf": Path(record["conf"])}
     wanted = [e for _, _, es in edits for e in es]
     used = sorted({e.file for e in wanted})
@@ -1765,9 +1770,25 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
             texts[file] = (text, _apply(text, file, wanted))
         return texts
 
-    edited()                    # every refusal before anything stops
-    state["hqplayer_act_at"] = now
+    said = ", ".join(f"{key} {value}" for key, value, _ in edits)
+    if all(before == after for before, after in edited().values()):     # every refusal before anything stops
+        return "done", f"HQPlayer holds {said} already", None, _hqp_state_or_none("hqplayer", root)
     was_active = hqp_show(record["unit"]).get("ActiveState") == "active"
+    if not was_active:
+        # Stopped by the person (or never started): written, and taken at
+        # its next start — a setting never starts an HQPlayer someone stopped
+        texts = edited()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+        for file, (before, after) in texts.items():
+            if before != after:
+                _keep_copy(files[file], stamp)
+                _replace_keeping_mode(files[file], after)
+        held = hqp_settings(record)
+        if all(held.get(key) == value for key, value, _ in edits):
+            return "done", f"{said} written; HQPlayer is stopped and takes it at its next start", None, \
+                _hqp_state_or_none("hqplayer", root)
+        return "failed", f"{said} did not read back from HQPlayer's files", None, _hqp_state_or_none("hqplayer", root)
+    state["hqplayer_act_at"] = now
 
     def stop() -> bool:
         done = _systemctl("stop", record["unit"], timeout=300)
@@ -1779,16 +1800,18 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
     # Read once HQPlayer is stopped: what its exit wrote is what is edited
     try:
         texts = edited()
-    except Refusal:
-        if was_active:
-            _systemctl("start", record["unit"], timeout=300)
-        raise
+    except Refusal as r:
+        # What HQPlayer's exit wrote no longer takes the edit: nothing
+        # written, HQPlayer started again — a restart all the same
+        _systemctl("start", record["unit"], timeout=300)
+        answering = hqp_wait_answering()
+        return "failed", f"{r.detail} (read once HQPlayer stopped): nothing written, HQPlayer started again", \
+            None, _hqp_state_or_none("hqplayer", root, answering)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     for file, (before, after) in texts.items():
         if before != after:
             _keep_copy(files[file], stamp)
             _replace_keeping_mode(files[file], after)
-    said = ", ".join(f"{key} {value}" for key, value, _ in edits)
     started = _systemctl("start", record["unit"], timeout=300)
     answering = started.returncode == 0 and hqp_show(record["unit"]).get("ActiveState") == "active" \
         and hqp_wait_answering()
@@ -1962,7 +1985,10 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
         def said(verb: str, outcome: str, detail: str, release: Optional[str], report: Optional[str],
                  replayed: bool = False) -> None:
             nonlocal failed
-            failed = failed or outcome == "failed"
+            # The body's health (the starter's update waits on it): an
+            # HQPlayer verb fails for HQPlayer's reasons — a node can make one
+            # fail at will — never for the body's
+            failed = failed or (outcome == "failed" and not verb.startswith("hqplayer"))
             log(f"{verb}: {outcome} — {detail}")
             unsent = state.setdefault("unsent", {})
             if answer(verb, outcome, detail, release, report, key, api, replayed):
@@ -2020,12 +2046,14 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             lead = hqplayer[rest[0]]
             outcome, detail, release, report = acted[lead]
             if lead == "hqplayer-stop":
+                why = ("asked together with a stop: HQPlayer was stopped" if outcome == "done" else
+                       f"asked together with a stop, which did not act: {detail}")
                 for verb in rest:
-                    said(verb, "refused", "asked together with a stop: HQPlayer was stopped", None, report)
+                    said(verb, "refused", why[:DETAIL_MAX], None, report)
                 break
             if outcome in ("done", "failed"):
                 for verb in rest:
-                    said(verb, outcome, f"done by the {lead[len('hqplayer-'):]} asked with it: {detail}"[:DETAIL_MAX],
+                    said(verb, outcome, f"answered by the {lead[len('hqplayer-'):]} asked with it: {detail}"[:DETAIL_MAX],
                          release, report)
                 break
             verb = "hqplayer-restart" if "hqplayer-restart" in rest else rest[0]
