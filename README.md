@@ -262,7 +262,8 @@ disks read-only) is printed whole for you to paste. The music folder, the
 assistant and the output are then chosen in the Web UI. `./sautium status`,
 `roots` (since 2026-11-22: the folders it may read music from, and
 `--forget <folder>`), `pair`, `identity export|import` (the identity file),
-`update` and `remove` are its other commands. On a Docker host `./sautium`
+`hqplayer` (HQPlayer Desktop on this machine, as a unit the host agent may
+start and stop), `update` and `remove` are its other commands. On a Docker host `./sautium`
 does not serve, `docker compose exec backend python -m pairing` prints the
 pairing code's QR and its link.
 
