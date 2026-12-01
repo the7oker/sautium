@@ -524,8 +524,9 @@ class Lane:
         """Make a cut for HQPlayer — a CUE slice's, or all of a file that is
         handed as a cut (hqp_backend.as_handed; transcode.cut_path) — in the lane (a whole
         album's cuts never hold a mirror up): handed as the file once it is
-        on disk — or as the whole file, said, where it cannot be made
-        (hqp_backend._owned_play_uri)."""
+        on disk, or once a WAV cut's frames are counted (it is served as
+        ffmpeg decodes it) — or as the whole file, said, where it cannot be
+        made (hqp_backend._owned_play_uri)."""
         from config import settings
         from streaming import transcode
         src = play["file"]
