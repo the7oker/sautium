@@ -1788,14 +1788,16 @@ class PlaybackManager:
                 plays = lambda items: substitute.native_plays(items, backend.id, endpoint_id)
             moved = self.queue.rebind(rebind_origins, plays, retracked, tracker.follow)
             reread, raced = self._reread_ways_in(backend, read) if backend is not None else ([], [])
-            if moved or reread:
-                if moved:
-                    logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
-                                "with its disk", len(moved))
-                    self._schedule_persist()
+            if moved:
+                logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
+                            "with its disk", len(moved))
+                self._schedule_persist()
+            if (moved or reread) and not raced:
                 self._rebound(backend)
         if raced:
-            self.reach_changed(among=raced)
+            # the output hears the whole change once, when the slots the lane
+            # settled meanwhile have been read again
+            self.reach_changed(bool(moved or reread), among=raced)
 
     def reach_changed(self, ahead: bool = False, *, among: Optional[list] = None,
                       read: Optional[tuple] = None) -> None:
@@ -1816,8 +1818,11 @@ class PlaybackManager:
         The ways in are read before the mutation and outside every lock
         (_read_reach: the copies' query, a CUE image's stat — B-150), and
         applied under it; a slot that changed meanwhile (a landing, a
-        rebind) is read again the same way, those slots alone (`among`).
-        `read`: one its caller made already."""
+        rebind) is read again the same way, those slots alone (`among`), and
+        the output hears the whole change once, after the last of them.
+        `read`: one its caller made already; `ahead`: the output is owed the
+        word whatever this read finds."""
+        changes, waited, first = 0, None, True
         while True:
             if read is None:
                 read = self._read_reach(among)
@@ -1825,15 +1830,19 @@ class PlaybackManager:
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:
                     return
-                status = self._latest_status
-                waited = (self.queue.item_at(status.get("track_index"))
-                          if status.get("state") == "loading" else None)
-                if waited is not None and waited.opener().get("kind") != "pending":
-                    waited = None
+                if first:
+                    # the start waiting for a stream, as the change found it
+                    status = self._latest_status
+                    waited = (self.queue.item_at(status.get("track_index"))
+                              if status.get("state") == "loading" else None)
+                    if waited is not None and waited.opener().get("kind") != "pending":
+                        waited = None
+                    first = False
                 changed, raced = self._reread_ways_in(backend, read, whole=among is None)
-                if changed or ahead:
+                changes += len(changed)
+                if (changes or ahead) and not raced:
                     logger.info("%d queued slot(s) open another way: what is reachable here changed",
-                                len(changed) + ahead)
+                                changes + ahead)
                     self._rebound(backend)
                     if waited is not None and waited.opener().get("kind") != "pending":
                         settled = waited
@@ -1843,7 +1852,7 @@ class PlaybackManager:
                 self._slot_ready(settled)
             if not raced:
                 return
-            read, among, ahead = None, raced, False
+            read, among = None, raced
 
     def _sounding(self) -> Optional[QueueItem]:
         """The slot the output plays, is paused on or is loading — but one

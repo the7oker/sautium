@@ -1736,10 +1736,12 @@ def test_a_slot_the_lane_settled_while_the_ways_in_were_read_is_read_again(node,
         return real(its, output_id, endpoint_id)
     monkeypatch.setattr(substitute, "native_plays", native_plays)
     node["gone"](False)
+    node["out"].changed.clear()
     mgr.reach_changed()
     # read again after the landing (the lane's own marks may race the other slot too)
     assert reads[0] == 2 and len(reads) >= 2
     assert [it.play for it in items] == [None, None]
+    assert node["out"].changed == ["rebind"]                # the output told once, after the last read
     assert [it.opener()["path"] for it in items] == [it.source["path"] for it in items]
 
 
