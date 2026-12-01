@@ -5111,6 +5111,41 @@ node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
   nothing stored. A warming Discovery search runs again by itself when its
   model is in (B-173), and the assistant's search waits for its load.
 
+### The Output scan says itself (2026-12-01)
+
+The owner, on the master's first day on the Pi, opened Audio output to play
+to a phone and saw no renderer: the KANN was off and the phone, its screen
+off, answered no search. The scan the opening started said nothing, and "No
+renderers found yet" read the same before it, during it and after it found
+nothing (B-222, OUTPUT-SCAN-1).
+
+- **The scan is a state the node says, its course events.** `scan_said()`
+  (`routers/player.py`) is the whole state — the scan under way (its phase,
+  the addresses asked of the total, how many answered, the /24s and the
+  tailnet's peers it covers) and the last one's end (when, what it covered,
+  what it found, or that it failed) — replaced at each change and told on
+  the Library stream by name (`outputs`): a screen's word rides the page's
+  stream, never one of its own (B-218). The count is told at each step of
+  `_SCAN_STEPS` and at each answer — coalesced by count, no timer. GET
+  `/outputs` carries the same, so a page opened mid-scan or woken draws it;
+  the page keeps the newest by `(boot, seq)`.
+- **A device appears at the scan's end, not as it is described.** The
+  descriptions are read together after the sweep, so drawing them as they
+  come would gain a second or two, and rows drawn then could be taken back
+  at the end: the UDN-claim rule decides an address only once every answer
+  for that UDN is in, and an HQPlayer's own renderer is dropped only once
+  the sweep has heard every HQPlayer. The count says "N answered" while the
+  list waits.
+- **A known device the last scan did not reach stays, dimmed, "not
+  answering now"** — a renderer an earlier scan in this process found,
+  pinned or chosen; a registered HQPlayer. The discovered set accumulates
+  (forgotten by Forget, or a restart); `_dlna_reached` and `_hqp_scanned`
+  say what the last scan reached. For that to be true on a node behind the
+  docker bridge — which passes no SSDP reply from an ephemeral port — the
+  scan also asks every address it remembers a renderer at directly (its
+  description, as the attach would): a renderer there is answering whether
+  or not its search answer arrived.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

@@ -17963,7 +17963,7 @@
      reference Settings.html "Audio output" group. */
 
   // rescan: true = full (PortAudio reinit + fresh DLNA cache, the button);
-  // 'soft' = re-render only (post-auto-scan refresh); falsy = initial mount.
+  // 'soft' = re-render only (a scan's end, a wake); falsy = initial mount.
   async function renderOutputSettings(root, rescan) {
     const fresh = claimFresh('output.render');
     let data = null;
@@ -17972,6 +17972,11 @@
       if (r.ok) data = await r.json();
     } catch (_) {}
     if (!fresh()) return;            // a newer render owns the screen
+    if (data) {
+      _takeOutputScan(data.scan);
+      // the scan the drawn list was read after: a later end reads it again
+      _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
+    }
     if (!data) {
       root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Audio output')}<div class="placeholder">Could not load the settings.</div></section>`;
       _wireBack(root);
@@ -17987,45 +17992,185 @@
     _wireBack(root);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
+    _drawOutputScan(root);
+    _hearOutputScan();
     guide.seen('audio_output');
-    // Opening the picker IS the discovery intent: kick a network scan in the
-    // background (renderers and HQPlayers, multi-interface, ~10 s) and
-    // refresh the list once it lands — but only if the user is still on
-    // this screen.
-    if (!rescan) _scanOnce(root);
+    // Opening the picker IS the discovery intent: a network scan starts
+    // (renderers and HQPlayers, multi-interface, ~10 s) — or the one under
+    // way is joined — and its course is drawn as it goes.
+    if (!rescan) _startOutputScan(false);
   }
 
   // A page back from the background shows the outputs as they were when it
-  // left; the open picker reads them again (auth.js, `sautium:wake`).
+  // left; the open picker reads them again (auth.js, `sautium:wake`), the
+  // scan's state with them.
   window.addEventListener('sautium:wake', () => {
     const root = screenRoot();
-    // A scan in flight repaints the picker when it lands (_scanOnce)
-    if (_scanInFlight || !root || !root.querySelector('[data-output-content]')) return;
+    if (!root || !root.querySelector('[data-output-content]')) return;
     renderOutputSettings(root, 'soft');
   });
 
-  // Opening the picker starts a scan and so does the Rescan button. Both share
-  // one request and one repaint: two would race to replace the same list, and
-  // the loser's repaint would land after the button had already gone idle.
-  let _scanInFlight = null;
-  function _scanOnce(root) {
-    if (!_scanInFlight) {
-      _scanInFlight = fetch('/api/player/outputs/scan', { method: 'POST' })
-        .catch(() => {})
-        .then(() => {
-          _scanInFlight = null;
-          if (root.querySelector('[data-output-content]')) {
-            renderOutputSettings(root, 'soft');
-          }
-        });
+  /* The Output scan as the node says it (routers/player.py scan_said):
+     { boot, seq, running, last } — the scan under way (its phase, the
+     addresses asked of the total, how many answered, what it covers) and the
+     last one's end (when, what it covered, what it found, or that it failed).
+     GET /outputs carries it, and every change rides the Library stream by
+     name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
+     whoever started the scan — this page, another, or a play press. While it
+     runs its line and bar are redrawn in place, never the list under them;
+     its end reads the list again, once (B-222, OUTPUT-SCAN-1). */
+  let _outputScan = null;          // the newest state this page holds
+  let _outputListScan = null;      // the id of the last scan the drawn list was read after
+  let _outputScanSubs = null;
+
+  function _takeOutputScan(scan) {
+    if (!scan) return false;
+    const held = _outputScan;
+    if (held && held.boot === scan.boot && scan.seq <= held.seq) return false;
+    _outputScan = scan;
+    return true;
+  }
+
+  // The screen's words ride the Library stream by name; a connection that
+  // opens anew (`stream`) may have missed one, so the screen reads again.
+  // The subscription leaves with the screen.
+  function _hearOutputScan() {
+    if (_outputScanSubs || !parseHash().startsWith('more/output')) return;
+    const heard = (scan) => {
+      const root = screenRoot();
+      if (_takeOutputScan(scan) && root) _drawOutputScan(root);
+    };
+    const reconnected = () => {
+      const root = screenRoot();
+      if (root && root.querySelector('[data-output-content]')) renderOutputSettings(root, 'soft');
+    };
+    _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected)];
+    const left = () => {
+      if (parseHash().startsWith('more/output')) return;
+      window.removeEventListener('sautium:route', left);
+      _outputScanSubs.forEach(sub => sub.abort());
+      _outputScanSubs = null;
+    };
+    window.addEventListener('sautium:route', left);
+  }
+
+  // Opening the picker starts a scan and so does the Rescan button: the
+  // node's single flight joins a scan under way, never runs a second. What
+  // the scan does is drawn from its course (above), not from this request,
+  // which answers only at the scan's end — a phone that sleeps meanwhile
+  // drops it, and the scan goes on. A refusal (no scan can run here) is said
+  // to the tap that asked.
+  function _startOutputScan(tapped) {
+    return fetch('/api/player/outputs/scan', { method: 'POST' })
+      .then(async (r) => {
+        if (r.ok || !tapped) return;
+        const err = await r.json().catch(() => ({}));
+        notices.toast({ kind: 'error', key: 'output.scan', title: 'Rescan network',
+                        text: escapeProfileHtml(err.detail || 'The scan did not run.') });
+      })
+      .catch(err => console.debug('the scan request was not answered; its course says how it went:', err));
+  }
+
+  const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+  // What the scan looked through, in a few words: the LAN's /24s and the
+  // tailnet's peers
+  function _scanCovered(s) {
+    const peers = s.peers ? _plural(s.peers, 'tailnet device', 'tailnet devices') : '';
+    if (s.subnets && s.subnets.length) return `Looked through ${s.subnets.join(', ')}${peers ? ' and ' + peers : ''}`;
+    return peers ? `Looked through ${peers}` : 'Listened on the network';
+  }
+
+  // The words of an empty section, by the scan: still looking, nothing
+  // answered, or none known yet
+  function _outputEmptyWords(kind, scan) {
+    if (scan && scan.running) return 'None so far — the scan is still looking.';
+    const last = scan && scan.last;
+    if (last && !last.failed) {
+      return kind === 'hqp'
+        ? 'None answered this scan — HQPlayer answers with "Allow control from network" on. Turn it on and Rescan, or add it by address below.'
+        : 'None answered this scan.';
     }
-    return _scanInFlight;
+    return kind === 'hqp'
+      ? 'None found yet — turn on "Allow control from network" in HQPlayer and Rescan, or add it by address below.'
+      : "No renderers found yet — enable the device's network mode (e.g. AK Connect) and Rescan.";
+  }
+
+  // The scan's block under the Rescan button, drawn from the newest state:
+  // while a scan runs, its line and bar, mutated in place; after it, what it
+  // looked through, when, and what answered — with why a device is often
+  // missed where one known did not answer or nothing did (`data-quiet`, the
+  // list's word). A scan that ended after the list was read reads it again.
+  function _drawOutputScan(root) {
+    const block = root.querySelector('[data-output-scan]');
+    if (!block) return;
+    const scan = _outputScan;
+    const running = scan && scan.running;
+    const last = scan && scan.last;
+    if (!running && (last ? last.id : null) !== _outputListScan) {
+      renderOutputSettings(root, 'soft');
+      return;
+    }
+    const btn = root.querySelector('[data-action="refresh-outputs"]');
+    if (btn) {
+      btn.disabled = !!running;
+      btn.textContent = running ? 'Scanning…' : 'Rescan network';
+    }
+    root.querySelectorAll('[data-scan-empty]').forEach(el => {
+      el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
+    });
+    if (running) {
+      if (block.dataset.state !== 'running') {
+        block.dataset.state = 'running';
+        block.innerHTML = '<div class="action-progress" data-scan-line></div>'
+          + '<div class="enrich-bar" data-scan-bar><div class="fill"></div></div>';
+      }
+      const counted = running.phase === 'asking' && running.total;
+      let line;
+      if (running.phase === 'asking') {
+        line = `Asked ${running.asked} of ${_plural(running.total || 0, 'address', 'addresses')}`
+          + (running.answered ? ` · ${running.answered} answered` : '');
+      } else if (running.phase === 'reading') {
+        line = 'Reading the devices that answered…';
+      } else {
+        line = 'Listening for players on the network…';
+      }
+      block.querySelector('[data-scan-line]').textContent = line;
+      const bar = block.querySelector('[data-scan-bar]');
+      bar.classList.toggle('indeterminate', !counted);
+      bar.querySelector('.fill').style.width = counted
+        ? `${Math.round((running.asked / running.total) * 100)}%` : '';
+      return;
+    }
+    block.dataset.state = last ? 'ended' : '';
+    if (!last) { block.innerHTML = ''; return; }
+    const at = new Date(last.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let said;
+    if (last.failed) {
+      said = `The scan at ${at} did not finish — Rescan to look again.`;
+    } else {
+      const answered = [last.renderers ? _plural(last.renderers, 'renderer', 'renderers') : '',
+                        last.hqplayers ? _plural(last.hqplayers, 'HQPlayer', 'HQPlayers') : '']
+        .filter(Boolean).join(' and ');
+      said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
+    }
+    const why = !last.failed && block.dataset.quiet === '1'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). Wake it and Rescan — or add it by address.'
+      : '';
+    block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
+      + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
   }
 
   function _renderOutputs(data) {
     const active = data.active || {};
     const hqp = (data.outputs || []).find(o => o.type === 'hqplayer') || {};
     const local = (data.outputs || []).find(o => o.type === 'local');
+    const dlna = (data.outputs || []).find(o => o.type === 'dlna');
+    // A scan needs the UPnP library; without it no row is ever looked for
+    const scannable = !!(dlna && dlna.available);
+    // Whether a device the node knows did not answer the last scan: the
+    // scan's block then says why a device is often missed
+    let quiet = false;
     const mark = (sel) => sel
       ? `<span style="color:var(--color-amber);display:inline-flex;">${SETTINGS_ICONS.check}</span>`
       : `<span style="color:var(--color-text-dim);display:inline-flex;">${SETTINGS_ICONS.rightCh}</span>`;
@@ -18036,11 +18181,13 @@
     // state dot and where it is. The check marks the selection; the dot
     // says whether the box answers, which two boxes can at once. The
     // selected one is asked live (the gear to its screen appears when it
-    // answers); the others carry the last scan's word, or "checking…"
-    // while a scan is on its way.
+    // answers); the others carry the last scan's word — a registered one
+    // the last scan did not reach is dimmed, "Not answering now" — or
+    // "checking…" before any scan has ended (opening the picker starts one).
     const hqpDot = (state) => {
       const cls = state === 'online' ? 'green' : 'dim';
-      const text = { online: 'Online', offline: 'Offline', silent: 'Not answering', checking: 'checking…' }[state];
+      const text = { online: 'Online', offline: 'Offline', silent: 'Not answering',
+                     asleep: 'Not answering now', checking: 'checking…' }[state];
       return `<span class="status-dot ${cls}"></span>${text}`;
     };
     const hqpRows = (hqp.hqplayers || []).map(h => {
@@ -18053,8 +18200,10 @@
       // check refines it — a control port that closes at once takes
       // seconds to give up on, and "checking…" that long reads as broken.
       const scanned = h.seen ? (h.control === false ? 'silent' : 'online') : null;
+      const asleep = !scanned && h.answering === false;
+      if (asleep) quiet = true;
       const state = sel ? (scanned || 'checking')
-        : scanned || (_scanInFlight ? 'checking' : 'offline');
+        : scanned || (asleep ? 'asleep' : scannable ? 'checking' : 'offline');
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"
@@ -18063,7 +18212,7 @@
               style="background:none;border:none;color:var(--color-text-dim);font-size:calc(15*var(--px));padding:0 calc(4*var(--px));cursor:pointer;line-height:1;"
               title="Forget this HQPlayer">&times;</button>` : '';
       return `
-      <div class="form-row stacked is-clickable" data-action="select-hqp" data-host="${escapeProfileHtml(h.host)}"
+      <div class="form-row stacked is-clickable${asleep && !sel ? ' is-quiet' : ''}" data-action="select-hqp" data-host="${escapeProfileHtml(h.host)}"
            data-port="${escapeProfileHtml(String(h.port || 4321))}">
         <div class="row-stack">
           <span class="row-stack-lead">
@@ -18074,14 +18223,14 @@
           <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${forget}${mark(sel)}</span>
         </div>
         <div class="row-stack-value">
-          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '"' : ''}>${hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
+          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : ''}>${hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
       </div>`;
     }).join('');
     const hqpRow = hqpRows || `
       <div class="form-row stacked">
         <div class="row-stack"><span class="row-stack-label">HQPlayer</span><span></span></div>
-        <div class="row-stack-sub">None found yet — turn on "Allow control from network" in HQPlayer and Rescan, or add it by address below.</div>
+        <div class="row-stack-sub" data-scan-empty="hqp">${escapeProfileHtml(_outputEmptyWords('hqp', data.scan))}</div>
       </div>`;
 
     let deviceRows;
@@ -18129,11 +18278,14 @@
         </div>`;
     }
 
-    const dlna = (data.outputs || []).find(o => o.type === 'dlna');
     let dlnaRows = '';
     if (dlna && dlna.available) {
       const rows = (dlna.renderers || []).map(r => {
         const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
+        // Known — an earlier scan reached it, it is pinned or chosen — and
+        // not reached by the last one: listed, dimmed, instead of vanishing
+        const asleep = r.answering === false;
+        if (asleep) quiet = true;
         // Removable whatever put it in the list. A renderer that was
         // discovered once and has since moved networks is exactly the entry a
         // user most wants gone, and it used to be the one entry they couldn't
@@ -18148,19 +18300,19 @@
         let host = '';
         try { host = new URL(r.location || '').hostname; } catch (e) { host = ''; }
         return `
-        <div class="form-row stacked is-clickable" data-action="select-renderer" data-udn="${escapeProfileHtml(r.udn)}">
+        <div class="form-row stacked is-clickable${asleep ? ' is-quiet' : ''}" data-action="select-renderer" data-udn="${escapeProfileHtml(r.udn)}">
           <div class="row-stack">
             <span class="row-stack-label">${escapeProfileHtml(r.name || 'Renderer')}</span>
             <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
           </div>
           <div class="row-stack-value">
-            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}</span>
+            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}${asleep ? ' · not answering now' : ''}</span>
           </div>
         </div>`;
       }).join('');
       const empty = (dlna.renderers || []).length ? '' : `
         <div class="form-row stacked">
-          <div class="row-stack-sub">No renderers found yet — enable the device's network mode (e.g. AK Connect) and Rescan.</div>
+          <div class="row-stack-sub" data-scan-empty="dlna">${escapeProfileHtml(_outputEmptyWords('dlna', data.scan))}</div>
         </div>`;
       dlnaRows = rows + empty;
     } else if (dlna) {
@@ -18182,11 +18334,16 @@
           <div class="row-stack-sub">When the scan can't see it: enter its IP — an HQPlayer or a DLNA renderer, Sautium works out which.</div>
         </div>`;
     // The scan fills the HQPlayer and renderer rows above it, so it sits
-    // under the device list.
+    // under the device list, its course and its end under it
+    // (_drawOutputScan). Nothing answered at all is as quiet as a known
+    // device that did not.
+    const last = data.scan && data.scan.last;
+    if (last && !last.failed && !last.renderers && !last.hqplayers) quiet = true;
     const rescanRow = `
       <div class="btn-row single">
         <button class="btn btn-secondary" data-action="refresh-outputs">Rescan network</button>
-      </div>`;
+      </div>
+      <div class="output-scan" data-output-scan data-quiet="${quiet ? '1' : '0'}"></div>`;
 
     const browserSel = active.type === 'browser';
     const isRendererTab = browserSel && window.browserRenderer && window.browserRenderer.active;
@@ -18383,16 +18540,12 @@
     }
     const refresh = root.querySelector('[data-action="refresh-outputs"]');
     if (refresh) {
-      refresh.addEventListener('click', async () => {
-        refresh.disabled = true;
-        refresh.textContent = 'Scanning…';
-        // Joins a scan already running rather than starting a second, and the
-        // repaint that clears this button happens inside — so "Scanning…"
-        // lasts exactly as long as the scan whose results it is waiting for.
-        // The scan alone is what this does: reloading the machine's audio
-        // drivers belongs to the Re-detect row in the device list.
-        await _scanOnce(root);
-      });
+      // Joins a scan already running rather than starting a second; the
+      // button reads "Scanning…" while the node says a scan runs, whoever
+      // started it (_drawOutputScan). The scan alone is what this does:
+      // reloading the machine's audio drivers belongs to the Re-detect row
+      // in the device list.
+      refresh.addEventListener('click', () => onceInFlight(refresh, () => _startOutputScan(true)));
     }
     const redetect = root.querySelector('[data-action="redetect-devices"]');
     if (redetect) {
@@ -18526,9 +18679,13 @@
       const r = await fetch('/api/hqplayer/state');
       if (r.ok) connected = !!(await r.json()).connected;
     } catch (_) {}
-    const state = connected ? 'online' : el.dataset.seen === '1' ? 'silent' : 'offline';
-    const text = { online: 'Online', silent: 'Not answering', offline: 'Offline' }[state];
+    // the last scan's word stands where the live check finds no connection
+    const asleep = !connected && el.dataset.asleep === '1';
+    const state = connected ? 'online' : el.dataset.seen === '1' ? 'silent' : asleep ? 'asleep' : 'offline';
+    const text = { online: 'Online', silent: 'Not answering', asleep: 'Not answering now', offline: 'Offline' }[state];
     el.innerHTML = `<span class="status-dot ${connected ? 'green' : 'dim'}"></span>${text}`;
+    const row = el.closest('.form-row');
+    if (row) row.classList.toggle('is-quiet', asleep);
     if (gear) gear.hidden = !connected;
   }
 

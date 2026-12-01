@@ -185,7 +185,7 @@ def _scan_finding(monkeypatch, host):
     async def no_search(*_a, **_k):
         return None
 
-    async def sweep(found, found_hqp):
+    async def sweep(found, found_hqp, course):
         found_hqp[host] = {"name": "desk", "product": "Signalyst HQPlayer Desktop 6"}
 
     class Link:

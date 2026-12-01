@@ -1754,7 +1754,10 @@ never follows the selection). The dot's word is discovery AND control: an
 Embedded past its trial half-hour still answers the datagram while its
 control port closes at once, and reads "Not answering" whether or not it
 is the selected output (the scan's `control` verdict, the selected row's
-live check). A box whose link refuses the scan's question — it builds or
+live check). A registered box the last scan did not reach at all reads
+"Not answering now", its row dimmed (`answering`, since 2026-12-01), and
+the scan's own line under the Rescan button says what it looked through
+and why a box is often missed. A box whose link refuses the scan's question — it builds or
 did not finish a build, answers nothing past a short silence, is lent to
 the benchmark, or its link was let go — is busy, not gone: listed by its
 registered row as answering, nothing asked of it.

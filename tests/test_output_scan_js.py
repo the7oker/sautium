@@ -1,0 +1,237 @@
+"""The Output picker's scan under Node (OUTPUT-SCAN-1, B-222): app-shell.js's
+own `_takeOutputScan`, `_drawOutputScan`, `_outputEmptyWords` and
+`_renderOutputs`, run as written against the states the node says
+(routers/player.py scan_said).
+
+- While a scan runs, whoever started it, the picker says so: a line and a bar
+  of the addresses asked of the total, the Rescan button busy — redrawn in
+  place, the block written once and the list never repainted under it.
+- Its end reads the list again, once, and says what it looked through, when,
+  and what answered; where nothing answered, or a device the node knows did
+  not, why a device is often missed.
+- A renderer or a registered HQPlayer the last scan did not reach is listed,
+  dimmed, "not answering now".
+- The newest state wins by (boot, seq): an older one heard late is no news.
+
+Skipped where Node is not.
+"""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from tests.conftest import REPO_ROOT
+
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
+
+SHELL = (REPO_ROOT / "backend" / "static" / "app-shell.js").read_text(encoding="utf-8")
+
+
+def _function(head: str) -> str:
+    start = SHELL.index(f"\n  function {head} {{\n") + 1
+    return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+
+
+def _const(name: str) -> str:
+    start = SHELL.index(f"\n  const {name} = ") + 1
+    return SHELL[start:SHELL.index(";\n", start) + 1]
+
+
+_DRIVER = r"""
+'use strict';
+const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const SETTINGS_ICONS = { check: '', rightCh: '', gear: '' };
+const notices = { toast() {} };
+let repaints = 0;
+const renderOutputSettings = () => { repaints += 1; };
+let _outputScan = null, _outputListScan = null;
+
+// The picker's root as _drawOutputScan reads it: the scan's block (its line
+// and bar made when markup names them), the Rescan button, the empty rows
+function element(extra = {}) {
+  const classes = new Set();
+  return Object.assign({
+    dataset: {}, style: {}, textContent: '',
+    classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: c => classes.has(c) },
+  }, extra);
+}
+function block() {
+  const b = element();
+  b.writes = 0;
+  b.kids = {};
+  Object.defineProperty(b, 'innerHTML', {
+    set(html) {
+      b.writes += 1;
+      b.html = html;
+      b.kids = {};
+      if (html.includes('data-scan-line')) b.kids['[data-scan-line]'] = element();
+      if (html.includes('data-scan-bar')) {
+        const fill = element();
+        b.kids['[data-scan-bar]'] = element({ querySelector: () => fill, fill });
+      }
+    },
+    get() { return b.html; },
+  });
+  b.querySelector = sel => b.kids[sel] || null;
+  return b;
+}
+function picker(quiet, empties) {
+  const b = block();
+  b.dataset.quiet = quiet ? '1' : '0';
+  const btn = element({ disabled: false, textContent: 'Rescan network' });
+  const rows = empties.map(kind => element({ dataset: { scanEmpty: kind } }));
+  return {
+    block: b, btn, rows,
+    querySelector: sel => sel === '[data-output-scan]' ? b
+      : sel === '[data-action="refresh-outputs"]' ? btn : null,
+    querySelectorAll: sel => sel === '[data-scan-empty]' ? rows : [],
+  };
+}
+%(code)s
+
+const view = root => ({
+  state: root.block.dataset.state, writes: root.block.writes,
+  line: root.block.kids['[data-scan-line]'] ? root.block.kids['[data-scan-line]'].textContent : null,
+  bar: root.block.kids['[data-scan-bar]'] ? {
+    indeterminate: root.block.kids['[data-scan-bar]'].classList.contains('indeterminate'),
+    width: root.block.kids['[data-scan-bar]'].fill.style.width } : null,
+  html: root.block.html || '', busy: root.btn.disabled, button: root.btn.textContent,
+  empty: root.rows.map(r => r.textContent), repaints,
+});
+const run = (id, phase, asked, total, answered) => ({ id, phase, asked, total, answered,
+  subnets: ['192.0.2.0/24'], peers: 2, started_at: '2026-12-01T12:00:00+00:00' });
+const ended = (id, renderers, hqplayers, failed = false) => ({ id, started_at: '2026-12-01T12:00:00+00:00',
+  ended_at: '2026-12-01T12:00:12+00:00', subnets: ['192.0.2.0/24'], peers: 2, asked: 256,
+  renderers: failed ? null : renderers, hqplayers: failed ? null : hqplayers, failed });
+
+const out = {};
+// -- a scan another page started, heard step by step -------------------------
+let root = picker(false, ['dlna', 'hqp']);
+_outputListScan = 3;
+_takeOutputScan({ boot: 'b', seq: 10, running: null, last: ended(3, 1, 0) });
+_drawOutputScan(root);
+out.before = view(root);
+const steps = [run(4, 'listening', 0, null, 0), run(4, 'asking', 0, 256, 0), run(4, 'asking', 128, 256, 1),
+               run(4, 'asking', 256, 256, 1), run(4, 'reading', 256, 256, 1)];
+out.steps = steps.map((r, i) => { _takeOutputScan({ boot: 'b', seq: 11 + i, running: r, last: ended(3, 1, 0) });
+                                  _drawOutputScan(root); return view(root); });
+// an older state heard late is no news; another boot's is
+out.stale = _takeOutputScan({ boot: 'b', seq: 12, running: run(4, 'asking', 9, 256, 0), last: null });
+out.restarted = _takeOutputScan({ boot: 'c', seq: 1, running: null, last: null });
+_outputScan = null;
+// its end: the list is read again, once
+_takeOutputScan({ boot: 'b', seq: 20, running: null, last: ended(4, 0, 0) });
+_drawOutputScan(root);
+out.end = view(root);
+// ... and drawn from that reading: nothing answered, said with why
+_outputListScan = 4;
+root = picker(true, ['dlna', 'hqp']);
+_drawOutputScan(root);
+out.none = view(root);
+// a known renderer did not answer, one other did
+root = picker(true, []);
+_outputScan = { boot: 'b', seq: 21, running: null, last: ended(4, 1, 0) };
+_drawOutputScan(root);
+out.quiet = view(root);
+// everything known answered
+root = picker(false, []);
+_drawOutputScan(root);
+out.answered = view(root);
+// a scan that failed
+_outputListScan = 5;
+_outputScan = { boot: 'b', seq: 22, running: null, last: ended(5, 0, 0, true) };
+root = picker(false, ['dlna']);
+_drawOutputScan(root);
+out.failed = view(root);
+
+// -- the list's rows, by what the node says of each ------------------------------
+const outputs = (renderers, hqplayers, scan) => _renderOutputs({
+  active: { type: 'hqplayer' }, scan,
+  outputs: [{ type: 'hqplayer', hqplayers }, { type: 'dlna', available: true, renderers }, { type: 'browser' }] });
+const hqp = (answering, seen = false) => ({ host: '192.0.2.7', port: 4321, label: 'HQPlayer Embedded',
+  known: true, seen, control: seen ? true : null, answering, configured: false, endpoint_id: 7 });
+const phone = answering => ({ udn: 'uuid:phone', name: 'Phone', location: 'http://192.0.2.40:49152/d.xml',
+  model: 'BubbleUPnP', answering });
+const last = { boot: 'b', seq: 30, running: null, last: ended(6, 1, 0) };
+out.rows = {
+  asleep: outputs([phone(false)], [hqp(false)], last),
+  awake: outputs([phone(true)], [hqp(true, true)], last),
+  unknown: outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null }),
+  none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
+  running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def out() -> dict:
+    code = "\n".join([
+        _function("_takeOutputScan(scan)"),
+        _const("_plural"),
+        _function("_scanCovered(s)"),
+        _function("_outputEmptyWords(kind, scan)"),
+        _function("_drawOutputScan(root)"),
+        _function("_renderOutputs(data)"),
+    ])
+    proc = subprocess.run([NODE, "-e", _DRIVER % {"code": code}], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    return json.loads(proc.stdout)
+
+
+def test_a_scan_under_way_is_drawn_in_place_with_its_count(out):
+    listening, asking, half, full, reading = out["steps"]
+    assert (listening["line"], listening["bar"]["indeterminate"]) == (
+        "Listening for players on the network…", True)
+    assert (asking["line"], asking["bar"]) == ("Asked 0 of 256 addresses", {"indeterminate": False, "width": "0%"})
+    assert (half["line"], half["bar"]["width"]) == ("Asked 128 of 256 addresses · 1 answered", "50%")
+    assert full["bar"]["width"] == "100%"
+    assert (reading["line"], reading["bar"]["indeterminate"]) == ("Reading the devices that answered…", True)
+    # the block written once as the scan started, every step after it in place;
+    # the list under it never read again while it runs
+    assert {s["writes"] for s in out["steps"]} == {out["before"]["writes"] + 1}
+    assert {s["repaints"] for s in out["steps"]} == {0}
+    assert all(s["busy"] and s["button"] == "Scanning…" for s in out["steps"])
+    assert {tuple(s["empty"]) for s in out["steps"]} == {("None so far — the scan is still looking.",) * 2}
+
+
+def test_only_the_newest_state_is_drawn(out):
+    assert out["stale"] is False
+    assert out["restarted"] is True
+
+
+def test_the_end_reads_the_list_again_once(out):
+    assert out["end"]["repaints"] == 1
+
+
+def test_the_end_says_what_it_looked_through_and_why_a_device_is_missed(out):
+    none = out["none"]
+    assert not none["busy"] and none["button"] == "Rescan network"
+    assert "Looked through 192.0.2.0/24 and 2 tailnet devices at " in none["html"]
+    assert "— nothing answered." in none["html"]
+    assert "A player that sleeps does not answer" in none["html"]
+    assert none["empty"][0] == "None answered this scan."
+    assert none["empty"][1].startswith("None answered this scan — HQPlayer answers with")
+    assert "— 1 renderer answered." in out["quiet"]["html"]
+    assert "A player that sleeps does not answer" in out["quiet"]["html"]
+    assert "— 1 renderer answered." in out["answered"]["html"]
+    assert "sleeps" not in out["answered"]["html"]
+    assert "did not finish" in out["failed"]["html"] and "sleeps" not in out["failed"]["html"]
+    assert out["failed"]["empty"][0].startswith("No renderers found yet")
+
+
+def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
+    rows = out["rows"]
+    assert rows["asleep"].count("is-quiet") == 2
+    assert "· not answering now" in rows["asleep"] and "Not answering now" in rows["asleep"]
+    assert 'data-quiet="1"' in rows["asleep"]
+    assert "is-quiet" not in rows["awake"] and 'data-quiet="0"' in rows["awake"]
+    assert "not answering now" not in rows["awake"].lower()
+    # before any scan has ended, nothing is said of a known box but that it is looked for
+    assert "checking…" in rows["unknown"] and "is-quiet" not in rows["unknown"]
+    assert 'data-quiet="1"' in rows["none"]
+    assert "None answered this scan." in rows["none"]
+    assert "None so far — the scan is still looking." in rows["running"]

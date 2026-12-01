@@ -7493,6 +7493,25 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .action-progress.failed { color: var(--color-negative, #C46552); }
 
+/* The Output scan under the Rescan button (app-shell.js _drawOutputScan):
+   while it runs, its line and bar; after it, what it looked through and
+   what answered, and why a device is often missed. */
+.output-scan { margin: calc(8 * var(--px)) calc(16 * var(--px)) 0; }
+.output-scan .action-progress { margin: 0; }
+.output-scan-said {
+  font-size: calc(11.5 * var(--px));
+  color: var(--color-text-muted);
+  line-height: 1.45;
+  text-align: center;
+  text-wrap: pretty;
+}
+.output-scan-said + .output-scan-said {
+  margin-top: calc(6 * var(--px));
+  color: var(--color-text-dim);
+}
+/* A device the node knows that the last scan did not reach: listed, dimmed */
+.form-row.is-quiet .row-stack-label { color: var(--color-text-dim); }
+
 /* In-flight scan / enrichment progress strip — replaces the primary
    action button while the worker is running. */
 .progress-strip {

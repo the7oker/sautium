@@ -10,9 +10,11 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -195,6 +197,9 @@ def get_outputs(rescan: bool = False):
     if rescan:
         local_devices.rescan()
 
+    # Read before the rows: a scan that ends while they are built is one the
+    # page has not seen drawn, and its end makes the page read them again
+    scan = scan_said()
     outputs = [{
         "type": "hqplayer",
         "available": True,
@@ -235,14 +240,19 @@ def get_outputs(rescan: bool = False):
             "stream_quality": _read("output.stream_quality") or "lossless",
         },
         "outputs": outputs,
+        # the Output scan under way and the last one's end (scan_said)
+        "scan": scan,
     }
 
 
 # -- DLNA discovery --------------------------------------------------------------
 
-# Two renderer tiers served by /outputs. Discovered = the LAST scan's
-# snapshot, replaced wholesale each Rescan so powered-off devices drop out
-# (in-memory by design). Pinned = manual adds — deliberate config, kept in
+# Two renderer tiers served by /outputs. Discovered = every renderer a scan
+# reached since the node started (in-memory by design), and of them, those
+# the LAST scan reached (_dlna_reached): one an earlier scan found that this
+# one did not stays listed as not answering now — a phone asleep, a player
+# out of its network mode — instead of leaving the list with no word
+# (OUTPUT-SCAN-1). Pinned = manual adds — deliberate config, kept in
 # user_settings so they survive restarts.
 #
 # Pins used to be the ONLY way to populate a Docker node, because multicast
@@ -268,6 +278,9 @@ def get_outputs(rescan: bool = False):
 # dict changing size under an iteration is a RuntimeError. A rebind is
 # atomic and a reader keeps the dict it started with.
 _dlna_discovered: dict[str, dict] = {}
+# The renderers the last finished scan reached, or an address added by hand
+# answered since; None until a scan has finished
+_dlna_reached: Optional[frozenset] = None
 
 
 def udn_key(udn: Optional[str]) -> Optional[str]:
@@ -301,9 +314,12 @@ def _dlna_rows(active: Optional[dict]) -> list:
                          loc for loc in remember_location(record)["locations"]
                          if loc not in seen["locations"])][:4]})
         rows[key]["udn"] = key
+    reached = _dlna_reached
     for key, row in rows.items():
         if key in pins:
             row["pinned"] = True
+        # whether it answered the last look: None before any scan finished
+        row["answering"] = None if reached is None else key in reached
     return list(rows.values())
 
 
@@ -316,6 +332,9 @@ def _dlna_rows(active: Optional[dict]) -> list:
 # hqp_endpoints (hqp_library.register) and are listed whether or not the box
 # is on — configuration, like a pinned renderer.
 _hqp_discovered: dict[tuple, dict] = {}
+# Whether a scan has finished since the node started: before one, a
+# registered HQPlayer the snapshot does not hold is not known to be silent
+_hqp_scanned = False
 
 
 def _hqp_key(host: str, port: int) -> tuple:
@@ -378,6 +397,8 @@ def _hqplayer_entries() -> list:
             e["configured"] = True
     for e in entries.values():
         e["label"] = hqp_library.label(e["name"], e["product"])
+        # whether it answered the last scan: None before any finished
+        e["answering"] = e["seen"] if _hqp_scanned else None
     # A stable order — this machine first, then by label and address — so a
     # tap never reshuffles the list under the finger.
     return sorted(entries.values(), key=lambda e: (not e["here"], e["label"].lower(), e["host"]))
@@ -611,13 +632,19 @@ def _multicast_location(location: str, source: Optional[str]) -> Optional[str]:
 
 def _scan_locations(found: dict, remembered: set) -> list:
     """The addresses a scan describes: plain HTTP, _LOCATIONS_PER_HOST per
-    host and _LOCATIONS in all, those of the hosts the node remembers a
-    renderer at first, then in order."""
+    host and _LOCATIONS in all — the addresses that answered, those of the
+    hosts the node remembers a renderer at first, then in order; then every
+    address the node remembers a renderer at that did not answer the search
+    (asleep, or its answer dropped on the way: the docker bridge's NAT passes
+    no SSDP reply from an ephemeral port), asked directly whether it is
+    there now."""
     from urllib.parse import urlparse
+    answered = set(found.values())
     hosts = {urlparse(loc).hostname for loc in remembered if loc}
     per_host: dict = {}
     out = []
-    for loc in sorted(set(found.values()), key=lambda loc: (urlparse(loc).hostname not in hosts, loc)):
+    for loc in sorted(answered | {loc for loc in remembered if loc},
+                      key=lambda loc: (loc not in answered, urlparse(loc).hostname not in hosts, loc)):
         host = urlparse(loc).hostname
         if urlparse(loc).scheme != "http" or per_host.get(host, 0) >= _LOCATIONS_PER_HOST:
             continue
@@ -813,7 +840,7 @@ def _sweep_probe(ip: str) -> tuple:
     return hits, hqp
 
 
-async def _unicast_sweep(found: dict, found_hqp: dict) -> None:
+async def _unicast_sweep(found: dict, found_hqp: dict, course: "_ScanCourse") -> None:
     """M-SEARCH every address of the LAN, one at a time rather than by
     multicast — and ask each for an HQPlayer in the same breath (the
     `<discover/>` datagram HQPlayer Client broadcasts; hqp_library.discover).
@@ -823,15 +850,29 @@ async def _unicast_sweep(found: dict, found_hqp: dict) -> None:
     single renderer and pinning by hand was the only way in. Unicast crosses
     the bridge like any other UDP, which the router answering this sweep from
     inside the container proves. 254 addresses, two datagrams each, is a
-    rounding error next to a user waiting for a device list."""
+    rounding error next to a user waiting for a device list.
+
+    Each probe's end is the course's count (`course`): the picker draws the
+    addresses asked of the total as they are asked."""
     loop = asyncio.get_running_loop()
-    targets = ([str(h) for net in _lan_subnets() for h in net.hosts()]
-               + await asyncio.to_thread(_tailnet_peers))
+    subnets = _lan_subnets()
+    peers = await asyncio.to_thread(_tailnet_peers)
+    targets = [str(h) for net in subnets for h in net.hosts()] + peers
+    course.asking([str(net) for net in subnets], len(peers), len(targets))
+
+    def ended(probe) -> None:
+        # on this loop's thread, as each probe ends
+        hits, hqp = (([], None) if probe.cancelled() or probe.exception() is not None
+                     else probe.result())
+        course.probe_ended(bool(hits) or hqp is not None)
+
     with ThreadPoolExecutor(max_workers=64) as pool:
+        probes = [loop.run_in_executor(pool, _sweep_probe, ip) for ip in targets]
+        for probe in probes:
+            probe.add_done_callback(ended)
         # every probe ends before the pool is left: one that fails is its
         # address's failure, never the sweep's
-        results = await asyncio.gather(
-            *(loop.run_in_executor(pool, _sweep_probe, ip) for ip in targets), return_exceptions=True)
+        results = await asyncio.gather(*probes, return_exceptions=True)
     for ip, result in zip(targets, results):
         if isinstance(result, Exception):
             logger.debug("unicast probe of %s failed: %s", ip, result)
@@ -841,6 +882,83 @@ async def _unicast_sweep(found: dict, found_hqp: dict) -> None:
             found[(usn, loc)] = loc
         if hqp is not None:
             found_hqp[ip] = hqp
+
+
+# The Output scan as the node says it (OUTPUT-SCAN-1, B-222): opening the
+# picker started a scan that said nothing, and an empty list read the same
+# before it, during it and after it found nothing. scan_said() is the whole
+# state — {"boot", "seq", "running", "last"}: the scan under way (its phase,
+# the addresses asked of the total, how many answered, what it covers) and
+# the last one's end (when, what it covered, what it found). GET /outputs
+# carries it, so a page opened mid-scan or woken draws it; every change is
+# told on the Library stream by name (`outputs`, routers/settings.py), the
+# whole state each time, so a page takes the newest by (boot, seq) and never
+# replays a course. Replaced, never mutated: readers on other threads keep
+# the dict they started with.
+_SCAN_STEPS = 40          # the count is told at most this often a sweep (and at each answer)
+_scan_said_lock = threading.Lock()
+_scan_said: dict = {"boot": secrets.token_hex(4), "seq": 0, "running": None, "last": None}
+
+
+def scan_said() -> dict:
+    """The Output scan's state as the picker draws it (the block above)."""
+    return _scan_said
+
+
+def _say_scan(**change) -> None:
+    global _scan_said
+    from routers.settings import _tell_library_streams
+    with _scan_said_lock:
+        _scan_said = {**_scan_said, **change, "seq": _scan_said["seq"] + 1}
+    _tell_library_streams("outputs")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class _ScanCourse:
+    """One Output scan's course, said as it goes (_say_scan): its start, the
+    listening for multicast answers, the sweep's addresses asked of the
+    total — coalesced by count, a step of _SCAN_STEPS or an answer, never a
+    timer —, the reading of what answered, its end. Its methods run on the
+    scan's own thread and loop alone."""
+
+    def __init__(self) -> None:
+        last = _scan_said["last"]
+        self.running = {"id": (last["id"] + 1) if last else 1, "started_at": _now_iso(),
+                        "phase": "listening", "asked": 0, "total": None, "answered": 0,
+                        "subnets": [], "peers": 0}
+        self._step = 0
+        _say_scan(running=self.running)
+
+    def _tell(self, **change) -> None:
+        self.running = {**self.running, **change}
+        _say_scan(running=self.running)
+
+    def asking(self, subnets: list, peers: int, total: int) -> None:
+        self._tell(phase="asking", subnets=subnets, peers=peers, total=total)
+
+    def probe_ended(self, answered: bool) -> None:
+        asked = self.running["asked"] + 1
+        total = self.running["total"] or asked
+        step = asked * _SCAN_STEPS // total
+        if answered or step != self._step or asked == total:
+            self._step = step
+            self._tell(asked=asked, answered=self.running["answered"] + answered)
+        else:
+            self.running = {**self.running, "asked": asked}
+
+    def reading(self) -> None:
+        self._tell(phase="reading")
+
+    def ended(self, renderers: Optional[int], hqplayers: Optional[int]) -> None:
+        """The end: what was found, or None for both where the scan failed."""
+        r = self.running
+        _say_scan(running=None, last={
+            "id": r["id"], "started_at": r["started_at"], "ended_at": _now_iso(),
+            "subnets": r["subnets"], "peers": r["peers"], "asked": r["asked"],
+            "renderers": renderers, "hqplayers": hqplayers, "failed": renderers is None})
 
 
 # One Output scan at a time, whoever asks for it: the picker, or a play
@@ -892,14 +1010,33 @@ async def scan_outputs():
 
 
 async def _scan_run():
-    """SSDP multicast from every local interface, then a unicast sweep for the
-    containerised case where multicast cannot leave the bridge — the sweep
-    finds the HQPlayers too."""
-    import hqp_library
+    """One scan (_scan_look) with its course said (_ScanCourse): its start,
+    its phases and its end — the end also where it failed."""
     try:
-        from async_upnp_client.search import async_search
+        import async_upnp_client.search  # noqa: F401 — presence check only
     except ImportError:
         raise HTTPException(status_code=501, detail="async-upnp-client not installed")
+    course = _ScanCourse()
+    try:
+        result, found = await _scan_look(course)
+    except BaseException:
+        course.ended(None, None)
+        raise
+    course.ended(*found)
+    return result
+
+
+async def _scan_look(course: _ScanCourse):
+    """SSDP multicast from every local interface, then a unicast sweep for the
+    containerised case where multicast cannot leave the bridge — the sweep
+    finds the HQPlayers too —, then every address that answered described,
+    with every address the node remembers a renderer at: a renderer asleep is
+    not answering now, and one whose SSDP answer cannot reach this node (the
+    docker bridge drops a reply from an ephemeral port) is asked where it is
+    known. The scan's answer, and how many renderers and HQPlayers it
+    reached."""
+    import hqp_library
+    from async_upnp_client.search import async_search
 
     # Every address an answer names, by the USN it declared and the address:
     # two answers under one USN — one device on two networks, or another
@@ -929,7 +1066,8 @@ async def _scan_run():
         except Exception as e:
             logger.debug("SSDP search on %s failed: %s", source, e)
 
-    await _unicast_sweep(found, found_hqp)
+    await _unicast_sweep(found, found_hqp, course)
+    course.reading()
 
     # Each box found is asked over control (GetInfo + the library hash) —
     # all of them at once: one that is slow or closes its port at once must
@@ -990,8 +1128,8 @@ async def _scan_run():
             if ep is not None:
                 entry["endpoint_id"] = ep["id"]
         hqps[(host, 4321)] = entry
-    global _hqp_discovered, _dlna_discovered
-    _hqp_discovered = hqps
+    global _hqp_discovered, _hqp_scanned, _dlna_discovered, _dlna_reached
+    _hqp_discovered, _hqp_scanned = hqps, True
 
     fresh: dict[str, dict] = {}
     reached: dict[str, list] = {}      # every address this scan described each renderer at
@@ -1041,7 +1179,10 @@ async def _scan_run():
             if info["location"] not in row["locations"]:
                 row = {**row, "locations": [*row["locations"], info["location"]][:4]}
         fresh[key] = row
-    _dlna_discovered = fresh
+    # The renderers reached now, beside those an earlier scan reached and
+    # this one did not: listed, as not answering now (_dlna_rows)
+    _dlna_discovered = {**_dlna_discovered, **fresh}
+    _dlna_reached = frozenset(fresh)
     if fresh:
         for key, info in fresh.items():
             if key in pins or key == chosen:
@@ -1056,7 +1197,7 @@ async def _scan_run():
                                type(e).__name__)
                 logger.debug("%s reached at %s: %s", fresh[chosen].get("name"), reached[chosen][0], e)
     renderers = list(fresh.values())
-    return {"renderers": renderers, "hqplayers": _hqplayer_entries()}
+    return {"renderers": renderers, "hqplayers": _hqplayer_entries()}, (len(fresh), len(hqps))
 
 
 def _is_hqplayer_renderer(info: dict, found_hqp: dict) -> bool:
@@ -1146,6 +1287,10 @@ async def add_device(req: AddDeviceRequest):
     info = {**(remember_location(prior, info) if prior else remember_location(info)), "udn": key}
     pins[key] = info
     _dlna_save_pins(pins)
+    global _dlna_reached
+    if _dlna_reached is not None:
+        # it answered just now: not "not answering" until the next scan
+        _dlna_reached = _dlna_reached | {key}
     return {"kind": "dlna", **info}
 
 

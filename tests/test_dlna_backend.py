@@ -1324,7 +1324,7 @@ def picker(manager, monkeypatch):
             await callback({"location": loc, "usn": "uuid:x::urn:schemas-upnp-org:device:MediaRenderer:1",
                             "_host": urlparse(loc).hostname})
 
-    async def sweep(found_dlna, found_hqp):
+    async def sweep(found_dlna, found_hqp, course):
         return None
     monkeypatch.setattr(async_upnp_client.search, "async_search", search)
     monkeypatch.setattr(player_router, "_unicast_sweep", sweep)
@@ -1344,9 +1344,11 @@ def _rows(picker) -> list:
 def test_one_renderer_at_two_addresses_is_one_row(renderers, manager, picker):
     """N-16: a phone pinned at its LAN address and found by a scan through a
     tunnel is one row — where the scan reached it, the pinned address kept
-    behind it — not two, whichever case its UDN was written in."""
+    behind it — not two, whichever case its UDN was written in. Away from
+    the LAN: its LAN address, asked directly by the scan, does not answer."""
     lan, tunnel = renderers(name="Phone"), renderers(name="Phone")
     tunnel.udn = lan.udn
+    lan.stop_answering()
     pinned = {**lan.record, "udn": lan.udn.upper()}
     manager.store.update({"output.dlna_pinned": [pinned], "output.type": "dlna",
                           "output.dlna_renderer": pinned})
@@ -1502,7 +1504,7 @@ def test_a_press_that_replaces_the_queue_scans_with_no_queue_lock_held(
         manager._mutate_lock.release()
         return True
 
-    async def sweep(found_dlna, found_hqp):
+    async def sweep(found_dlna, found_hqp, course):
         sweeping.set()
         free.append(await asyncio.to_thread(lock_is_free))
         if not free[-1]:
@@ -1531,7 +1533,7 @@ def test_one_scan_at_a_time_whoever_asks(picker, monkeypatch):
     route and a press share the scan under way."""
     sweeping, go, sweeps = threading.Event(), threading.Event(), []
 
-    async def sweep(found_dlna, found_hqp):
+    async def sweep(found_dlna, found_hqp, course):
         sweeps.append(1)
         sweeping.set()
         await asyncio.to_thread(go.wait, 20)
@@ -1573,7 +1575,7 @@ def _sweeps(picker, monkeypatch) -> list:
     """The scans run from now on, one entry each (the sweep every scan makes)."""
     sweeps = []
 
-    async def sweep(found_dlna, found_hqp):
+    async def sweep(found_dlna, found_hqp, course):
         sweeps.append(1)
     monkeypatch.setattr(picker, "_unicast_sweep", sweep)
     return sweeps
