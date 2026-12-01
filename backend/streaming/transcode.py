@@ -28,13 +28,12 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import struct
 import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from . import from_second
 
@@ -52,7 +51,7 @@ WAV_MIME = "audio/wav"
 FLAC_TIER = "flac"
 
 _CACHE_DIR = Path(__file__).parent.parent / "data" / "transcode_cache"
-_BUDGET_BYTES = 1024 * 1024 * 1024       # Opus tracks, FLAC cuts and whole FLACs
+_BUDGET_BYTES = 1024 * 1024 * 1024       # Opus tracks, FLAC and WAV cuts, whole FLACs
 _index_lock = threading.Lock()
 # Three families of encode, each with its own locks and its own cap, so none
 # waits behind another: Opus from an offset a request names (`ss`); a whole
@@ -88,7 +87,7 @@ def _evict_if_needed(keep: Path) -> None:
     _index_lock."""
     files = []
     total = 0
-    for pattern in ("*.ogg", "*.flac"):
+    for pattern in ("*.ogg", "*.flac", "*.wav"):
         for p in _CACHE_DIR.glob(pattern):
             try:
                 st = p.stat()
@@ -216,16 +215,6 @@ def flac_slice_file(source_path: str, start: float, end: Optional[float]) -> Pat
     return _CACHE_DIR / f"{_slice_key(source_path, start, end)}.flac"
 
 
-def flac_slice_cached(source_path: str, start: float, end: Optional[float]) -> bool:
-    """Whether the cut flac_slice_path_for_file makes of [start, end) is on
-    disk already — an HQPlayer is handed it at once; one to make is the fetch
-    lane's (playback.substitute). False for an image gone from disk."""
-    try:
-        return flac_slice_file(source_path, start, end).exists()
-    except OSError:
-        return False
-
-
 # What the cut of ALL of a file — the way a file that is no FLAC and no DSD
 # reaches an HQPlayer on another machine (playback.hqp_backend.as_handed) — is
 # made as (HQP-STREAM-END-1 §17, §20 item 5, §23). HQPlayer keeps the reader it
@@ -242,37 +231,65 @@ CUT_FLAC, CUT_FLOAT, CUT_INT32, CUT_RAW = "flac", "float", "int32", "raw"
 _LOSSLESS_CODECS = frozenset({"flac", "alac", "wavpack", "ape", "tta", "tak", "shorten", "truehd", "mlp"})
 _FLOAT_FORMATS = frozenset({"flt", "fltp", "dbl", "dblp"})
 _WAVPACK_DSD = 0x80000000           # WavPack 5's block flag: the block holds DSD
-_kinds: dict = {}                   # (path, mtime) -> (kind, rate, channels)
+_PROBE_TIMEOUT_S = 60
+
+
+class _Kind(NamedTuple):
+    kind: str
+    rate: int = 0
+    channels: int = 0
+    seconds: float = 0.0
+
+
+_kinds: dict = {}                   # (path, mtime) -> _Kind, learnt by the lane's probe
 _kinds_lock = threading.Lock()
 
 
-def _probe(source_path: str) -> tuple:
-    """(kind, rate, channels) of the cut of all of `source_path`. RuntimeError
-    for a file ffprobe reads no audio stream in."""
+def is_dsd_wavpack(source_path: str) -> bool:
+    """A WavPack whose first block holds DSD — read off its 32 bytes, nothing
+    decoded. OSError for a file gone from disk."""
     with open(source_path, "rb") as f:
         head = f.read(32)
-    if head[:4] == b"wvpk" and len(head) >= 28 and struct.unpack("<I", head[24:28])[0] & _WAVPACK_DSD:
-        return CUT_RAW, 0, 0
-    done = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-         "stream=codec_name,sample_fmt,bits_per_raw_sample,sample_rate,channels", "-of", "json", source_path],
-        capture_output=True, text=True, timeout=60)
-    streams = json.loads(done.stdout or "{}").get("streams") or []
+    return head[:4] == b"wvpk" and len(head) >= 28 and bool(struct.unpack("<I", head[24:28])[0] & _WAVPACK_DSD)
+
+
+def _probe(source_path: str) -> _Kind:
+    """What the cut of all of `source_path` is made as. RuntimeError for a
+    file ffprobe reads no audio stream in."""
+    if is_dsd_wavpack(source_path):
+        return _Kind(CUT_RAW)
+    try:
+        done = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+             "stream=codec_name,sample_fmt,bits_per_raw_sample,sample_rate,channels:format=duration",
+             "-of", "json", source_path],
+            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S)
+        found = json.loads(done.stdout or "{}")
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"ffprobe did not finish within {_PROBE_TIMEOUT_S} s") from e
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"ffprobe's answer is no JSON: {e}") from e
+    streams = found.get("streams") or []
     if done.returncode != 0 or not streams:
         raise RuntimeError(f"ffprobe read no audio stream: {(done.stderr or '').strip()[-200:]}")
     st = streams[0]
     codec, fmt = st.get("codec_name") or "", st.get("sample_fmt") or ""
-    rate, channels = int(st.get("sample_rate") or 0), int(st.get("channels") or 0)
     if codec.startswith("dsd_"):
-        return CUT_RAW, rate, channels
+        return _Kind(CUT_RAW)
+    rate, channels = int(st.get("sample_rate") or 0), int(st.get("channels") or 0)
+    if not rate or not channels:
+        raise RuntimeError(f"ffprobe names no rate or no channels ({rate} Hz, {channels})")
+    seconds = float((found.get("format") or {}).get("duration") or 0)
     if (codec not in _LOSSLESS_CODECS and not codec.startswith("pcm_")) or fmt in _FLOAT_FORMATS:
-        return CUT_FLOAT, rate, channels
+        return _Kind(CUT_FLOAT, rate, channels, seconds)
     if str(st.get("bits_per_raw_sample") or "") == "32" or codec in ("pcm_s32le", "pcm_s32be"):
-        return CUT_INT32, rate, channels
-    return CUT_FLAC, rate, channels
+        return _Kind(CUT_INT32, rate, channels, seconds)
+    return _Kind(CUT_FLAC, rate, channels, seconds)
 
 
-def _kind(source_path: str) -> tuple:
+def _kind(source_path: str) -> _Kind:
+    """The cut's kind, probed once a file's mtime — the lane's to ask (it runs
+    ffprobe); every other reader asks _known_kind."""
     key = (source_path, os.path.getmtime(source_path))
     with _kinds_lock:
         if key in _kinds:
@@ -283,91 +300,119 @@ def _kind(source_path: str) -> tuple:
     return found
 
 
-def cut_kind(source_path: str, start: float, end: Optional[float]) -> str:
-    """What the cut [start, end) of `source_path` is made as (CUT_*): a CUE
-    slice's, a FLAC; the cut of all of a file, by its codec and samples."""
-    if start != 0 or end is not None:
-        return CUT_FLAC
-    return _kind(source_path)[0]
+def _known_kind(source_path: str) -> Optional[str]:
+    """The cut's kind where a probe learnt it already — nothing run. OSError
+    for a file gone from disk."""
+    with _kinds_lock:
+        found = _kinds.get((source_path, os.path.getmtime(source_path)))
+    return found.kind if found else None
 
 
 def cut_mime(source_path: str, start: float, end: Optional[float]) -> Optional[str]:
-    """The type the cut is served as; None for a file that goes as it is."""
-    return {CUT_FLAC: FLAC_MIME, CUT_FLOAT: WAV_MIME, CUT_INT32: WAV_MIME}.get(
-        cut_kind(source_path, start, end))
+    """The type the made cut is served as; None for a file that goes as it
+    is. Asked after cut_path."""
+    if start != 0 or end is not None:
+        return FLAC_MIME
+    return {CUT_FLAC: FLAC_MIME, CUT_FLOAT: WAV_MIME, CUT_INT32: WAV_MIME}.get(_kind(source_path).kind)
 
 
-def cut_file(source_path: str, start: float, end: Optional[float]) -> Path:
-    """Where the cut is kept, made or not (the file itself where it goes as
-    it is). OSError for a file gone from disk."""
-    kind = cut_kind(source_path, start, end)
+def _cut_file(source_path: str, start: float, end: Optional[float], kind: str) -> Path:
     if kind == CUT_FLAC:
         return flac_slice_file(source_path, start, end)
     if kind == CUT_RAW:
         return Path(source_path)
-    return _CACHE_DIR / f"{_wav_cut_key(source_path, start, end, kind)}.wav"
+    return _CACHE_DIR / f"{_wav_cut_key(source_path, start, end)}.wav"
+
+
+def made_cut(source_path: str, start: float, end: Optional[float]) -> Optional[Path]:
+    """The cut [start, end) of `source_path` where it is on disk and its kind
+    known already — nothing probed, nothing made: a CUE slice's FLAC; the cut
+    of all of a file once the lane's probe has said what it is made as (a
+    backend restarted knows none until the lane asks again). OSError for a
+    file gone from disk."""
+    if start != 0 or end is not None:
+        made = flac_slice_file(source_path, start, end)
+    else:
+        kind = _known_kind(source_path)
+        if kind is None:
+            return None
+        made = _cut_file(source_path, start, end, kind)
+    return made if made.exists() else None
 
 
 def cut_cached(source_path: str, start: float, end: Optional[float]) -> bool:
-    """Whether the cut is on disk already — handed at once; one to make is
-    the fetch lane's (playback.substitute). False for a file gone from disk."""
+    """Whether the cut is on disk already — handed at once; one to make, or
+    to be told what it is, is the fetch lane's (playback.substitute). False
+    for a file gone from disk."""
     try:
-        return cut_file(source_path, start, end).exists()
+        return made_cut(source_path, start, end) is not None
     except OSError:
         return False
 
 
 def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -> str:
     """The cut [start, end) of `source_path`, made now where it is not on
-    disk (cut_kind says what it is made as)."""
-    kind = cut_kind(source_path, start, end)
-    if kind == CUT_FLAC:
+    disk: a CUE slice's a FLAC; the cut of all of a file by its codec and
+    samples (CUT_*), told by ffprobe once a file's mtime."""
+    if start != 0 or end is not None:
         return flac_slice_path_for_file(source_path, start, end, tags)
-    if kind == CUT_RAW:
+    found = _kind(source_path)
+    if found.kind == CUT_FLAC:
+        return flac_slice_path_for_file(source_path, start, end, tags)
+    if found.kind == CUT_RAW:
         return source_path
-    return _plain_wav_cut(source_path, start, end, kind)
+    return _plain_wav_cut(source_path, found)
 
 
-def _wav_cut_key(source_path: str, start: float, end: Optional[float], kind: str) -> str:
-    return hashlib.sha1(f"{_slice_key(source_path, start, end)}|wav|{kind}".encode()).hexdigest()
+def _wav_cut_key(source_path: str, start: float, end: Optional[float]) -> str:
+    return hashlib.sha1(f"{_slice_key(source_path, start, end)}|wav".encode()).hexdigest()
 
 
-def _plain_wav_cut(source_path: str, start: float, end: Optional[float], kind: str) -> str:
-    """A WAV of the plain layout: ffmpeg's raw samples (32-bit float, or
-    32-bit integer) behind the 44 bytes written here — ffmpeg's own WAV
+_WAV_DATA_MAX = 0xFFFFFFFF - 36     # RIFF's own size field is 32 bits
+
+
+def _plain_wav_cut(source_path: str, found: _Kind) -> str:
+    """A WAV of the plain layout of all of `source_path`: the 44 bytes written
+    here and ffmpeg's raw samples behind them, at the rate and channels the
+    header names (32-bit float, or 32-bit integer) — ffmpeg's own WAV
     carries chunks HQPlayer skips by a seek (fact, LIST)."""
-    key = _wav_cut_key(source_path, start, end, kind)
+    key = _wav_cut_key(source_path, 0.0, None)
     out = _CACHE_DIR / f"{key}.wav"
     if out.exists():
         os.utime(out, None)
         return str(out)
-    _tag_fmt = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}[kind]
+    tag, fmt, codec = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}[found.kind]
+    frame = found.channels * 4
+    if found.seconds * found.rate * frame > _WAV_DATA_MAX:
+        raise RuntimeError(f"a cut of {found.seconds:.0f} s is too long for a WAV (4 GiB)")
     with _key_lock(key, "cut"):
         if out.exists():
             os.utime(out, None)
             return str(out)
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        _kind_now, rate, channels = _kind(source_path)
-        raw = _CACHE_DIR / f"{key}.raw"
+        part = out.parent / (out.name + ".part")
         started = time.monotonic()
-        with _encodes["cut"]:
-            run_ffmpeg(["-ss", f"{start:.6f}", "-i", source_path],
-                       ([] if end is None else ["-t", f"{end - start:.6f}"])
-                       + ["-map", "0:a:0", "-map_metadata", "-1", "-c:a", _tag_fmt[2], "-f", _tag_fmt[1]],
-                       raw, None)
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", source_path, "-vn",
+               "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(found.rate), "-ac", str(found.channels),
+               "-c:a", codec, "-f", fmt, "pipe:1"]
         try:
-            size = raw.stat().st_size
-            if size + 36 > 0xFFFFFFFF:
-                raise RuntimeError("the cut is too long for a WAV (4 GiB)")
-            part = out.parent / (out.name + ".part")
-            with open(part, "wb") as dst, open(raw, "rb") as src:
-                dst.write(from_second.wav_header(_tag_fmt[0], channels, rate, 32, size))
-                shutil.copyfileobj(src, dst, 1 << 20)
-            os.replace(part, out)
+            with _encodes["cut"], open(part, "wb") as dst:
+                dst.write(bytes(44))
+                dst.flush()
+                subprocess.run(cmd, check=True, timeout=FFMPEG_TIMEOUT_S, stdout=dst, stderr=subprocess.PIPE)
+                size = dst.tell() - 44
+                if size > _WAV_DATA_MAX or size % frame:
+                    raise RuntimeError(f"ffmpeg's samples are no WAV's data ({size} bytes)")
+                dst.seek(0)
+                dst.write(from_second.wav_header(tag, found.channels, found.rate, 32, size))
+            os.replace(part, out)               # atomic — no half file is ever served
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"ffmpeg failed: {(e.stderr or b'').decode(errors='replace')[-300:]}") from e
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"ffmpeg did not finish within {FFMPEG_TIMEOUT_S} s") from e
         finally:
-            raw.unlink(missing_ok=True)
-            out.with_name(out.name + ".part").unlink(missing_ok=True)
-        logger.info("plain wav cut (%s) in %.1fs (%s)", kind, time.monotonic() - started, out.name)
+            part.unlink(missing_ok=True)
+        logger.info("plain wav cut (%s) in %.1fs (%s)", found.kind, time.monotonic() - started, out.name)
     with _index_lock:
         _evict_if_needed(out)
     return str(out)

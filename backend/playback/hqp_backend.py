@@ -739,7 +739,7 @@ def as_handed(src: dict) -> dict:
     a second can be served as by its own bytes — a FLAC for 16- and 24-bit
     PCM, a WAV of the plain layout of 32-bit float samples for a lossy or a
     float source, of 32-bit integers for a 32-bit integer one
-    (transcode.cut_kind). DSD is never made PCM for it: a DFF goes as it is
+    (transcode.cut_path). DSD is never made PCM for it: a DFF goes as it is
     and does not begin at a second (B-192), and so does a DSD WavPack."""
     if src.get("kind") != "file" or src.get("cue_start") is not None or not _stream_mode():
         return src
@@ -7475,9 +7475,11 @@ class HqpBackend(PlayerBackend):
         with self._begun_lock:
             begun = self._begun
             served = begun.served(proxy.opened(begun.token)) if begun is not None and proxy is not None else None
-            if begun is not None and served is False:
-                # HQPlayer opened the entry again from its top: that take is the
-                # track's from its top, and no second waits for it
+            if begun is not None and served is False and not begun.bound:
+                # HQPlayer opened the entry again from its top before the take
+                # came: that take is the track's from its top, and no second
+                # waits for it. A bound take is ended by its own serial alone —
+                # a twin's opening of the same URL (its add's probe) is not its
                 self._begun = begun = None
             if begun is not None:
                 reads = begun.reads(status) if served is not None or begun.bound else None

@@ -297,6 +297,23 @@ def test_an_opening_from_a_second_under_the_buffer_is_told_its_length_and_kept_f
     assert whole == (music / "a.flac").read_bytes() and proxy.opened(tok) == (2, 0.0)
 
 
+def test_a_range_with_no_word_rereads_the_newest_opening_and_is_no_opening(proxy, music, tmp_path):
+    """The bytes kept of an opening from a second answer a range only while that opening is the newest: after an
+    opening from the top, a range is of that one."""
+    short = tmp_path / "short.flac"
+    _ffmpeg("-y", "-t", "4", "-i", str(music / "a.flac"), "-c:a", "flac", str(short))
+    tok = proxy.register_file(str(short), "audio/flac")
+    url = stream_url(proxy.file_url(tok))
+    proxy.begin_at(tok, 2)
+    from_two = Reader()._ask(url)[2]
+    assert len(from_two) < short.stat().st_size and proxy.opened(tok)[0] == 1
+    status, _headers, part = Reader()._ask(url, ranged="bytes=1000-")
+    assert status == 206 and part == from_two[1000:] and proxy.opened(tok)[0] == 1
+    assert Reader()._ask(url)[2] == short.read_bytes() and proxy.opened(tok) == (2, 0.0)
+    status, _headers, part = Reader()._ask(url, ranged="bytes=1000-")
+    assert status == 206 and part == short.read_bytes()[1000:] and proxy.opened(tok) == (2, 0.0)
+
+
 def test_a_dsd_file_that_is_no_dsf_does_not_begin_at_a_second(proxy, tmp_path):
     dff = tmp_path / "a.dff"
     dff.write_bytes(b"FRM8" + bytes(5000))
@@ -826,11 +843,11 @@ def test_each_source_is_cut_for_hqplayer_as_its_samples_ask(music, sources, tmp_
     22.04's ffmpeg writes no 32-bit FLAC). A DSD WavPack: as it is. A CUE slice: its FLAC cut, as ever."""
     from streaming import transcode
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
-    kinds = {name: transcode.cut_kind(str(path), 0.0, None) for name, path in (
+    kinds = {name: transcode._kind(str(path)).kind for name, path in (
         ("wav16", music / "a.wav"), ("mp3", music / "a.mp3"), ("float", sources / "float.wav"),
         ("int32", sources / "int32.wav"), ("dsd", sources / "dsd.wv"))}
     assert kinds == {"wav16": "flac", "mp3": "float", "float": "float", "int32": "int32", "dsd": "raw"}
-    assert transcode.cut_kind(str(music / "a.mp3"), 2.0, 9.0) == "flac"                 # a slice
+    assert transcode.cut_mime(str(music / "a.mp3"), 2.0, 9.0) == "audio/flac"           # a slice
     for name, path in (("float", sources / "float.wav"), ("int32", sources / "int32.wav")):
         cut = Path(transcode.cut_path(str(path), 0.0, None, {}))
         head = cut.read_bytes()[:44]
@@ -839,6 +856,48 @@ def test_each_source_is_cut_for_hqplayer_as_its_samples_ask(music, sources, tmp_
         assert _pcm(cut.read_bytes(), "wav") == _pcm(path.read_bytes(), "wav")         # the samples, as they were
     assert transcode.cut_path(str(sources / "dsd.wv"), 0.0, None, {}) == str(sources / "dsd.wv")
     assert transcode.cut_mime(str(sources / "dsd.wv"), 0.0, None) is None
+
+
+def test_only_the_lane_probes_a_cut_and_a_probe_that_fails_is_an_error_it_hands_the_whole_file_for(
+        music, sources, tmp_path, monkeypatch):
+    """Whether a cut is on disk, and whether it begins at a second, is told with no ffprobe: a cut of all of a file
+    whose kind no probe of this process learnt is not cached — the lane asks. A probe's failure, whatever ffprobe
+    did, is one RuntimeError, the error the lane hands the whole file for."""
+    import subprocess
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(transcode, "_kinds", {})
+    mp3 = str(music / "a.mp3")
+    probes = []
+    real = transcode._probe
+    monkeypatch.setattr(transcode, "_probe", lambda path: (probes.append(path), real(path))[1])
+    assert not transcode.cut_cached(mp3, 0.0, None) and probes == []
+    made = transcode.cut_path(mp3, 0.0, None, {})
+    assert probes == [mp3] and made.endswith(".wav")
+    monkeypatch.setattr(transcode, "_kinds", {})                                # a backend restarted
+    assert not transcode.cut_cached(mp3, 0.0, None) and transcode.made_cut(mp3, 0.0, None) is None
+    assert transcode.cut_path(mp3, 0.0, None, {}) == made and transcode.cut_cached(mp3, 0.0, None)
+    assert transcode.is_dsd_wavpack(str(sources / "dsd.wv")) and not transcode.is_dsd_wavpack(mp3)
+
+    def hung(*a, **k):
+        raise subprocess.TimeoutExpired("ffprobe", 60)
+    monkeypatch.setattr(transcode, "_probe", real)
+    monkeypatch.setattr(transcode, "_kinds", {})
+    monkeypatch.setattr(transcode.subprocess, "run", hung)
+    with pytest.raises(RuntimeError, match="did not finish"):
+        transcode.cut_path(mp3, 0.0, None, {})
+
+
+def test_the_wav_cuts_are_kept_under_the_caches_one_budget(music, sources, tmp_path, monkeypatch):
+    """A float cut is about 21 MB a minute: the least recently served goes first, the one just made never."""
+    import os
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
+    first = Path(transcode.cut_path(str(music / "a.mp3"), 0.0, None, {}))
+    os.utime(first, (1, 1))
+    monkeypatch.setattr(transcode, "_BUDGET_BYTES", first.stat().st_size + 1)
+    second = Path(transcode.cut_path(str(sources / "float.wav"), 0.0, None, {}))
+    assert second.exists() and not first.exists()
 
 
 def test_a_file_that_is_no_flac_is_handed_to_an_hqplayer_elsewhere_as_its_cut_from_its_add(
@@ -1019,6 +1078,23 @@ def test_a_take_is_read_from_a_second_only_by_the_opening_that_carried_its_word(
     assert _read_on(fake, lambda: b._begun is None)
     assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 2
                     and mgr._latest_status.get("position", 99) < 6)
+
+
+def test_a_bound_take_is_not_ended_by_another_opening_of_its_url(streamed, fake, music):
+    """The same file queued again (one URL): HQPlayer's probe of the new entry at its add opens the stream from its
+    top while the take from a second plays — that take goes on at its second, ended by its own serial alone."""
+    mgr, b, proxy = streamed
+    mgr.queue.item_at(2).duration_seconds = 12.0
+    _hqplayer_opens(fake)
+    with fake._lock:
+        fake.length = 5
+    assert b.seek(7)
+    assert _read_on(fake, lambda: b._begun is not None and b._begun.bound
+                    and mgr._latest_status.get("position", 0) >= 8)
+    _opens(fake, 2)                                                     # the twin's add: a GET from the top
+    assert proxy.opened(_token(proxy, music, "02"))[1] == 0.0
+    assert _read_on(fake, lambda: mgr._latest_status.get("position", 0) >= 9)
+    assert b._begun is not None and mgr._latest_status["length"] == 12.0
 
 
 def test_a_take_from_a_second_reads_its_slots_length(streamed, fake, music):

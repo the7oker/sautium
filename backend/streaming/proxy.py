@@ -146,11 +146,13 @@ def carries_length(size: Optional[int], buffer: Optional[int]) -> bool:
 
 class _Kept(NamedTuple):
     """An opening from a second answered with its length: its bytes, kept for
-    a range of it asked after its word was spent."""
+    a range of it asked after its word was spent — `opening` its number among
+    the token's openings (None: made by a HEAD, not yet served)."""
     second: float
     data: bytes
     mime: str
     at: float
+    opening: Optional[int] = None
 
 
 class NoBegin(RuntimeError):
@@ -707,14 +709,16 @@ class MediaProxy:
         stream it reads, it tells the second that stream began at, with
         nothing remembered. None for a source that says none, a format with
         no such header, or one not at hand (a buffer out of RAM, a CUE cut
-        not made). Never makes anything."""
+        not made, or the cut of a whole file whose kind no probe of this
+        process learnt). Never makes anything."""
         with self._lock:
             fe = self._files.get(token)
             e = self._entries.get(token)
         try:
             if fe is not None:
-                path = (fe.path if fe.start is None
-                        else transcode.cut_file(fe.path, fe.start, fe.end))
+                path = fe.path if fe.start is None else transcode.made_cut(fe.path, fe.start, fe.end)
+                if path is None:
+                    return None
                 with open(path, "rb") as f:
                     return from_second.own_seconds(lambda at, n: (f.seek(at), f.read(n))[1])
             if e is not None and e.audio is not None:
@@ -810,17 +814,24 @@ class MediaProxy:
 
     def begins(self, token: str) -> Optional[bool]:
         """Can a stream of `token` begin at a second at all (_stream): a
-        FLAC — a file, a cut, a buffer — or a DSF file? Told from what is
-        registered, nothing opened: for the output's command sequence, which
-        sets no word for a source that would answer its opening an error.
-        None where it cannot be told now (a buffer whose bytes are away, a
-        token not held): the start waits for the bytes, or meets its error."""
+        FLAC — a file, a cut, a buffer —, a plain WAV cut or a DSF file?
+        Told from what is registered, nothing decoded (of a cut of all of a
+        file, its first 32 bytes read: a DSD WavPack goes as it is): for the
+        output's command sequence, which sets no word for a source that would
+        answer its opening an error. None where it cannot be told now (a
+        buffer whose bytes are away, a token not held, a cut's source whose
+        disk is away): the start waits for the bytes, or meets its error."""
         with self._lock:
             fe = self._files.get(token)
             e = self._entries.get(token)
         if fe is not None:
+            if fe.start == 0 and fe.end is None:
+                try:
+                    return not transcode.is_dsd_wavpack(fe.path)
+                except OSError:
+                    return None
             if fe.start is not None:
-                return transcode.cut_kind(fe.path, fe.start, fe.end) != transcode.CUT_RAW
+                return True
             return fe.mime in (transcode.FLAC_MIME, MIME_BY_FORMAT["DSF"])
         if e is None or e.audio is None:
             return None
@@ -864,8 +875,11 @@ class MediaProxy:
                 if told is None:
                     return None
                 data = b"".join(pieces)
-        except (NoBegin, KeyError):
-            return None                 # its GET answers why (an error, or the bytes awaited)
+        except (KeyError, OSError, RuntimeError, ValueError) as e:
+            # The GET after it makes the opening again and answers — and logs —
+            # its failure (NoBegin, the bytes awaited, a cut not made)
+            logger.debug("stream %s: no length for its HEAD: %s", shown(token), e)
+            return None
         self._keep(token, _Kept(second, data, mime, at))
         return told
 
@@ -876,17 +890,6 @@ class MediaProxy:
             while len(self._kept) > _KEPT_OPENINGS:
                 self._kept.popitem(last=False)
 
-    def begin_second(self, token: str) -> Optional[float]:
-        """The second set for the next opening of `token`, if one is."""
-        with self._lock:
-            return self._begin.get(token)
-
-    def kept(self, token: str) -> Optional[_Kept]:
-        """The last opening of `token` from a second that was told its length
-        — a range asked of it after its word was spent is served from it."""
-        with self._lock:
-            return self._kept.get(token)
-
     def opened(self, token: str) -> tuple[int, float]:
         """(how many openings of `token` under the contract so far, the second
         the newest began at) — how an output tells that the opening it reads
@@ -895,31 +898,40 @@ class MediaProxy:
             return self._opened.get(token, (0, 0.0))
 
     @contextmanager
-    def open_stream(self, token: str):
-        """One opening of `token` under the stream contract, as its GET
-        serves it: from the second set for it (begin_at), spent here, or from
-        its top — by the length rule (_answer; the bytes its HEAD made, when
-        it made them). Yields (mime, at, told length or None, pieces)."""
+    def open_stream(self, token: str, *, ranged: bool = False):
+        """What a GET of `token` under the stream contract serves, by the
+        length rule (_answer): with the second set for it (begin_at) an
+        opening from that second, the word spent here (the bytes its HEAD
+        made, when it made them); with none and `ranged`, a re-read of the
+        newest opening — the bytes kept of it where it began at a second,
+        else the stream from its top, and no opening counted; else an
+        opening from the top. Yields (mime, at, told length or None,
+        pieces)."""
         with self._lock:
             second = self._begin.pop(token, 0.0)
             kept = self._kept.get(token)
+            newest = self._opened.get(token, (0, 0.0))[0]
         if second and kept is not None and kept.second == second:
-            opened = (kept.mime, kept.at, len(kept.data), iter((kept.data,)))
-            self._count(token, kept.at)
-            yield opened
+            self._keep(token, kept._replace(opening=self._count(token, kept.at)))
+            yield kept.mime, kept.at, len(kept.data), iter((kept.data,))
+            return
+        if not second and ranged and kept is not None and kept.opening == newest:
+            yield kept.mime, kept.at, len(kept.data), iter((kept.data,))
             return
         with self._answer(token, second) as (mime, at, told, pieces):
-            self._count(token, at)
-            if told is not None and at > 0:
-                data = b"".join(pieces)
-                self._keep(token, _Kept(second, data, mime, at))
-                pieces = iter((data,))
+            if second or not ranged:
+                opening = self._count(token, at)
+                if told is not None and at > 0:
+                    data = b"".join(pieces)
+                    self._keep(token, _Kept(second, data, mime, at, opening))
+                    pieces = iter((data,))
             yield mime, at, told, pieces
 
-    def _count(self, token: str, at: float) -> None:
+    def _count(self, token: str, at: float) -> int:
         with self._lock:
-            count, _began = self._opened.get(token, (0, 0.0))
-            self._opened[token] = (count + 1, at)
+            count = self._opened.get(token, (0, 0.0))[0] + 1
+            self._opened[token] = (count, at)
+            return count
 
     def materialize_preview(self, token: str, q: Optional[str],
                             ss: float = 0.0) -> Optional[str]:
@@ -1343,21 +1355,14 @@ def _make_handler(proxy: MediaProxy):
 
         def _serve_stream(self, token: str):
             """A GET under the stream contract, by the length rule: a stream
-            told its length is answered with it and its ranges (one of the
-            last opening from a second, its word spent, from that opening's
-            kept bytes); one told none ends with the connection — no
-            Accept-Ranges, a Range header unread."""
+            told its length is answered with it and its ranges (a range with
+            no word a re-read of the newest opening, MediaProxy.open_stream);
+            one told none ends with the connection — no Accept-Ranges, a
+            Range header unread."""
             asked = self.headers.get("Range")
-            if asked is not None and proxy.begin_second(token) is None:
-                kept = proxy.kept(token)
-                if kept is not None:
-                    if self.hit is not None:
-                        self.hit["begin"] = kept.at
-                    self._serve_bytes(kept.data, kept.mime)
-                    return
             answered = False
             try:
-                with proxy.open_stream(token) as (mime, at, told, pieces):
+                with proxy.open_stream(token, ranged=asked is not None) as (mime, at, told, pieces):
                     if self.hit is not None:
                         self.hit["begin"] = at
                     if told is not None:

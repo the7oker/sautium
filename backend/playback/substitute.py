@@ -522,7 +522,7 @@ class Lane:
 
     def _cut(self, item, play: dict) -> None:
         """Make a cut for HQPlayer — a CUE slice's, or all of a file that is
-        handed as a cut (hqp_backend.as_handed; transcode.cut_kind) — in the lane (a whole
+        handed as a cut (hqp_backend.as_handed; transcode.cut_path) — in the lane (a whole
         album's cuts never hold a mirror up): handed as the file once it is
         on disk — or as the whole file, said, where it cannot be made
         (hqp_backend._owned_play_uri)."""

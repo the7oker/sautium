@@ -1548,7 +1548,9 @@ stopped, it advances onto nothing). After a node restart under such a take,
 the second it began at is read back from HQPlayer's own word — the length the
 stream's header says from its top less the length HQPlayer reports, where the
 two differ by 1.5 s or more (the grain of that length below a second is not
-known) — for a FLAC; a DSF's or a WAV's take found so is read from its top.
+known) — for a FLAC file or a CUE slice's cut; any other take found so (a
+DSF's; a cut of all of a file, whose kind a restarted backend learns only when
+the lane asks again) is read from its top.
 
 Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the
