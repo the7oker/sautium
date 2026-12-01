@@ -30,8 +30,10 @@ import logging
 import os
 import struct
 import subprocess
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -51,7 +53,7 @@ WAV_MIME = "audio/wav"
 FLAC_TIER = "flac"
 
 _CACHE_DIR = Path(__file__).parent.parent / "data" / "transcode_cache"
-_BUDGET_BYTES = 1024 * 1024 * 1024       # Opus tracks, FLAC and WAV cuts, whole FLACs
+_BUDGET_BYTES = 1024 * 1024 * 1024       # Opus tracks, FLAC cuts and whole FLACs
 _index_lock = threading.Lock()
 # Three families of encode, each with its own locks and its own cap, so none
 # waits behind another: Opus from an offset a request names (`ss`); a whole
@@ -87,7 +89,7 @@ def _evict_if_needed(keep: Path) -> None:
     _index_lock."""
     files = []
     total = 0
-    for pattern in ("*.ogg", "*.flac", "*.wav"):
+    for pattern in ("*.ogg", "*.flac"):
         for p in _CACHE_DIR.glob(pattern):
             try:
                 st = p.stat()
@@ -221,12 +223,14 @@ def flac_slice_file(source_path: str, start: float, end: Optional[float]) -> Pat
 # picked for an entry at its add, so the cut is made once, before the add, in
 # the form a start at a second can be served from by bytes: a FLAC (its own
 # frames) for 16- and 24-bit PCM; a WAV of the plain layout (fmt + data, which
-# HQPlayer opens as a stream; from_second.wav_from) for the rest — 32-bit float
-# samples for a lossy or a float source (the decoder's own float: nothing
-# clipped above full scale, nothing truncated), 32-bit integer samples for a
-# 32-bit integer source (no FLAC of 32 bits: Ubuntu 22.04's ffmpeg 4.4 and flac
-# 1.3.3 write none). A DSD WavPack is no PCM to make: it goes as it is.
-# A CUE slice — a cut with bounds — is the FLAC cut it always was.
+# HQPlayer opens as a stream) for the rest — 32-bit float samples for a lossy or
+# a float source (the decoder's own float: nothing clipped above full scale,
+# nothing truncated), 32-bit integer samples for a 32-bit integer source (no
+# FLAC of 32 bits: Ubuntu 22.04's ffmpeg 4.4 and flac 1.3.3 write none). The
+# WAV cut is kept nowhere: it is served as ffmpeg decodes it (wav_stream) —
+# 21 MB a minute of float would pass the cache's budget in an hour. A DSD
+# WavPack is no PCM to make: it goes as it is. A CUE slice — a cut with
+# bounds — is the FLAC cut it always was.
 CUT_FLAC, CUT_FLOAT, CUT_INT32, CUT_RAW = "flac", "float", "int32", "raw"
 _LOSSLESS_CODECS = frozenset({"flac", "alac", "wavpack", "ape", "tta", "tak", "shorten", "truehd", "mlp"})
 _FLOAT_FORMATS = frozenset({"flt", "fltp", "dbl", "dblp"})
@@ -238,7 +242,12 @@ class _Kind(NamedTuple):
     kind: str
     rate: int = 0
     channels: int = 0
-    seconds: float = 0.0
+    frames: int = 0                 # a WAV cut's: what ffmpeg's decoder gives of all of it
+
+
+_WAV_CODECS = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}
+_WAV_DATA_MAX = 0xFFFFFFFF - 36     # RIFF's own size field is 32 bits
+_STREAM_PIECE = 64 * 1024
 
 
 _kinds: dict = {}                   # (path, mtime) -> _Kind, learnt by the lane's probe
@@ -279,17 +288,57 @@ def _probe(source_path: str) -> _Kind:
     rate, channels = int(st.get("sample_rate") or 0), int(st.get("channels") or 0)
     if not rate or not channels:
         raise RuntimeError(f"ffprobe names no rate or no channels ({rate} Hz, {channels})")
-    seconds = float((found.get("format") or {}).get("duration") or 0)
     if (codec not in _LOSSLESS_CODECS and not codec.startswith("pcm_")) or fmt in _FLOAT_FORMATS:
-        return _Kind(CUT_FLOAT, rate, channels, seconds)
+        return _Kind(CUT_FLOAT, rate, channels, _decoded_frames(source_path, rate))
     if str(st.get("bits_per_raw_sample") or "") == "32" or codec in ("pcm_s32le", "pcm_s32be"):
-        return _Kind(CUT_INT32, rate, channels, seconds)
-    return _Kind(CUT_FLAC, rate, channels, seconds)
+        return _Kind(CUT_INT32, rate, channels, _decoded_frames(source_path, rate))
+    return _Kind(CUT_FLAC, rate, channels)
+
+
+class _Piped:
+    """ffmpeg writing to a pipe read here; what it says goes to a file of its
+    own (a pipe of it could fill and stop it), read at its end."""
+
+    def __init__(self, cmd: list):
+        self.said = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.said)
+
+    def last_words(self) -> str:
+        self.said.seek(0)
+        return self.said.read().decode(errors="replace").strip()[-300:]
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
+        self.proc.stdout.close()
+        self.said.close()
+
+
+def _decoded_frames(source_path: str, rate: int) -> int:
+    """The frames ffmpeg's decoder gives of all of `source_path` — what a WAV
+    cut's header says, to the frame: a container's duration is not it (an
+    MP3's names its encoder's delay and padding too). One decode, nothing
+    kept (a byte a frame through the pipe, counted)."""
+    ff = _Piped(["ffmpeg", "-v", "error", "-i", source_path, "-vn", "-map", "0:a:0", "-ar", str(rate),
+                 "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1"])
+    stop = threading.Timer(FFMPEG_TIMEOUT_S, ff.proc.kill)
+    stop.start()
+    try:
+        frames = 0
+        while piece := ff.proc.stdout.read(_STREAM_PIECE * 16):
+            frames += len(piece)
+        if ff.proc.wait() != 0:
+            raise RuntimeError(f"ffmpeg did not decode it: {ff.last_words()}")
+    finally:
+        stop.cancel()
+        ff.close()
+    return frames
 
 
 def _kind(source_path: str) -> _Kind:
     """The cut's kind, probed once a file's mtime — the lane's to ask (it runs
-    ffprobe); every other reader asks _known_kind."""
+    ffprobe, and decodes a WAV cut's source once to count its frames); every
+    other reader asks _known_kind, or meets the probe inside an opening."""
     key = (source_path, os.path.getmtime(source_path))
     with _kinds_lock:
         if key in _kinds:
@@ -316,44 +365,41 @@ def cut_mime(source_path: str, start: float, end: Optional[float]) -> Optional[s
     return {CUT_FLAC: FLAC_MIME, CUT_FLOAT: WAV_MIME, CUT_INT32: WAV_MIME}.get(_kind(source_path).kind)
 
 
-def _cut_file(source_path: str, start: float, end: Optional[float], kind: str) -> Path:
-    if kind == CUT_FLAC:
-        return flac_slice_file(source_path, start, end)
-    if kind == CUT_RAW:
-        return Path(source_path)
-    return _CACHE_DIR / f"{_wav_cut_key(source_path, start, end)}.wav"
-
-
 def made_cut(source_path: str, start: float, end: Optional[float]) -> Optional[Path]:
-    """The cut [start, end) of `source_path` where it is on disk and its kind
-    known already — nothing probed, nothing made: a CUE slice's FLAC; the cut
-    of all of a file once the lane's probe has said what it is made as (a
-    backend restarted knows none until the lane asks again). OSError for a
-    file gone from disk."""
-    if start != 0 or end is not None:
-        made = flac_slice_file(source_path, start, end)
-    else:
+    """The cut [start, end) of `source_path` where it is a file on disk and
+    its kind known already — nothing probed, nothing made: a CUE slice's
+    FLAC; the FLAC cut of all of a file once the lane's probe has said that
+    is what it is made as (a backend restarted knows none until the lane
+    asks again); a file that goes as it is. None for a WAV cut: it is no
+    file. OSError for a file gone from disk."""
+    if start == 0 and end is None:
         kind = _known_kind(source_path)
-        if kind is None:
+        if kind == CUT_RAW:
+            return Path(source_path)
+        if kind != CUT_FLAC:
             return None
-        made = _cut_file(source_path, start, end, kind)
+    made = flac_slice_file(source_path, start, end)
     return made if made.exists() else None
 
 
 def cut_cached(source_path: str, start: float, end: Optional[float]) -> bool:
-    """Whether the cut is on disk already — handed at once; one to make, or
-    to be told what it is, is the fetch lane's (playback.substitute). False
-    for a file gone from disk."""
+    """Whether the cut can be handed at once — on disk, or a WAV cut whose
+    frames the lane counted; one to make, or to be told what it is, is the
+    fetch lane's (playback.substitute). False for a file gone from disk."""
     try:
+        if start == 0 and end is None and _known_kind(source_path) in _WAV_CODECS:
+            return True
         return made_cut(source_path, start, end) is not None
     except OSError:
         return False
 
 
-def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -> str:
+def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -> Optional[str]:
     """The cut [start, end) of `source_path`, made now where it is not on
     disk: a CUE slice's a FLAC; the cut of all of a file by its codec and
-    samples (CUT_*), told by ffprobe once a file's mtime."""
+    samples (CUT_*), told by ffprobe once a file's mtime. None for a WAV cut:
+    it is served as ffmpeg decodes it (wav_stream), its frames counted here.
+    RuntimeError for one RIFF's sizes cannot hold."""
     if start != 0 or end is not None:
         return flac_slice_path_for_file(source_path, start, end, tags)
     found = _kind(source_path)
@@ -361,61 +407,69 @@ def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -
         return flac_slice_path_for_file(source_path, start, end, tags)
     if found.kind == CUT_RAW:
         return source_path
-    return _plain_wav_cut(source_path, found)
+    if found.frames * found.channels * 4 > _WAV_DATA_MAX:
+        raise RuntimeError(f"a cut of {found.frames / found.rate:.0f} s is too long for a WAV (4 GiB)")
+    return None
 
 
-def _wav_cut_key(source_path: str, start: float, end: Optional[float]) -> str:
-    return hashlib.sha1(f"{_slice_key(source_path, start, end)}|wav".encode()).hexdigest()
+def cut_streams(source_path: str) -> bool:
+    """Is the cut of all of `source_path` a WAV served as ffmpeg decodes it?
+    Probed here where the lane has not (an opening a restarted backend meets)."""
+    return _kind(source_path).kind in _WAV_CODECS
 
 
-_WAV_DATA_MAX = 0xFFFFFFFF - 36     # RIFF's own size field is 32 bits
+def wav_stream_size(source_path: str, second: float) -> int:
+    """The bytes of the WAV cut of all of `source_path` from `second` on,
+    header included — nothing decoded once the lane counted its frames."""
+    found = _kind(source_path)
+    return 44 + (found.frames - _skipped(found, second)) * found.channels * 4
 
 
-def _plain_wav_cut(source_path: str, found: _Kind) -> str:
-    """A WAV of the plain layout of all of `source_path`: the 44 bytes written
-    here and ffmpeg's raw samples behind them, at the rate and channels the
-    header names (32-bit float, or 32-bit integer) — ffmpeg's own WAV
-    carries chunks HQPlayer skips by a seek (fact, LIST)."""
-    key = _wav_cut_key(source_path, 0.0, None)
-    out = _CACHE_DIR / f"{key}.wav"
-    if out.exists():
-        os.utime(out, None)
-        return str(out)
-    tag, fmt, codec = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}[found.kind]
-    frame = found.channels * 4
-    if found.seconds * found.rate * frame > _WAV_DATA_MAX:
-        raise RuntimeError(f"a cut of {found.seconds:.0f} s is too long for a WAV (4 GiB)")
-    with _key_lock(key, "cut"):
-        if out.exists():
-            os.utime(out, None)
-            return str(out)
-        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        part = out.parent / (out.name + ".part")
-        started = time.monotonic()
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", source_path, "-vn",
-               "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(found.rate), "-ac", str(found.channels),
-               "-c:a", codec, "-f", fmt, "pipe:1"]
-        try:
-            with _encodes["cut"], open(part, "wb") as dst:
-                dst.write(bytes(44))
-                dst.flush()
-                subprocess.run(cmd, check=True, timeout=FFMPEG_TIMEOUT_S, stdout=dst, stderr=subprocess.PIPE)
-                size = dst.tell() - 44
-                if size > _WAV_DATA_MAX or size % frame:
-                    raise RuntimeError(f"ffmpeg's samples are no WAV's data ({size} bytes)")
-                dst.seek(0)
-                dst.write(from_second.wav_header(tag, found.channels, found.rate, 32, size))
-            os.replace(part, out)               # atomic — no half file is ever served
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError(f"ffmpeg failed: {(e.stderr or b'').decode(errors='replace')[-300:]}") from e
-        except subprocess.TimeoutExpired as e:
-            raise RuntimeError(f"ffmpeg did not finish within {FFMPEG_TIMEOUT_S} s") from e
-        finally:
-            part.unlink(missing_ok=True)
-        logger.info("plain wav cut (%s) in %.1fs (%s)", found.kind, time.monotonic() - started, out.name)
-    with _index_lock:
-        _evict_if_needed(out)
-    return str(out)
+def _skipped(found: _Kind, second: float) -> int:
+    return min(round(second * found.rate), found.frames) if second and second > 0 else 0
+
+
+@contextmanager
+def wav_stream(source_path: str, second: float):
+    """The WAV cut of all of `source_path` from `second` on as ffmpeg decodes
+    it, kept nowhere: (the second it begins at, its size in bytes, its pieces
+    — the 44 bytes of the plain layout, then the samples). Its header names
+    its size to the byte: the frames the lane counted less those before the
+    frame the second falls in. ffmpeg's seek before its input lands on that
+    frame and gives the frames after it exactly (read 2026-12-01 on MP3, Ogg,
+    Opus and WAV, 25 seeks each); of an MP3 the first 30–70 ms after it are
+    its decoder starting there, not the whole decode's samples. ffmpeg starts
+    with the first piece of samples asked and is stopped when the block ends,
+    read whole or not. RuntimeError for one RIFF's sizes cannot hold, or
+    ffmpeg giving fewer bytes than the header names."""
+    found = _kind(source_path)
+    tag, fmt, codec = _WAV_CODECS[found.kind]
+    skip = _skipped(found, second)
+    size = (found.frames - skip) * found.channels * 4
+    if size > _WAV_DATA_MAX:
+        raise RuntimeError(f"a cut of {size // (found.channels * 4) / found.rate:.0f} s is too long for a WAV (4 GiB)")
+    started = []
+
+    def pieces():
+        yield from_second.wav_header(tag, found.channels, found.rate, 32, size)
+        ff = _Piped(["ffmpeg", "-v", "error", *(["-ss", f"{skip / found.rate:.6f}"] if skip else []),
+                     "-i", source_path, "-vn", "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(found.rate),
+                     "-ac", str(found.channels), "-c:a", codec, "-f", fmt, "pipe:1"])
+        started.append(ff)
+        left = size
+        while left > 0:
+            piece = ff.proc.stdout.read(min(_STREAM_PIECE, left))
+            if not piece:
+                ff.proc.wait()
+                raise RuntimeError(f"ffmpeg gave {size - left} of the {size} bytes the header names: "
+                                   f"{ff.last_words()}")
+            left -= len(piece)
+            yield piece
+    try:
+        yield skip / found.rate, 44 + size, pieces()
+    finally:
+        for ff in started:
+            ff.close()
 
 
 def flac_from_second_for_file(source_path: str, second: float, tags: dict) -> str:

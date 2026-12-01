@@ -731,8 +731,9 @@ _RAW_STREAMS = frozenset({"FLAC", "DSF", "DFF"})
 def as_handed(src: dict) -> dict:
     """An owned file's way in (kind "file") as an HQPlayer is handed it. For
     an HQPlayer on another machine — every file a stream — a file that is no
-    FLAC and no DSD is the cut of all of it, [0, its end), made from its add
-    on by the road a CUE slice takes (the lane's cut, the transcode cache):
+    FLAC and no DSD is the cut of all of it, [0, its end), from its add on,
+    by the road a CUE slice takes (the lane's cut — a FLAC in the transcode
+    cache, or a WAV's frames counted and the WAV served as ffmpeg decodes it):
     HQPlayer keeps the reader it picked for an entry at its add (read
     2026-11-30: an MP3 entry fed a FLAC at a later opening ends in 8 ms, "MP3
     stream format changed"), so the entry is from the first what a start at
@@ -935,7 +936,8 @@ def _owned_play_uri(item: QueueItem, host: str) -> str:
             proxy = streaming_service.ensure_proxy()
             # Produce EAGERLY — _uri_for runs OUTSIDE a command sequence by contract,
             # and HQPlayer probes the URI synchronously at ADD time: the cut
-            # must exist before the command socket ever sees the URL.
+            # must exist (a WAV cut's frames be counted) before the command
+            # socket ever sees the URL.
             transcode.cut_path(container_path, src["cue_start"], src.get("cue_end"), tags)
         except Exception as e:
             logger.error("the cut [%s, %s) not made — playing the whole file: %s",

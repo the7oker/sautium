@@ -840,7 +840,8 @@ def sources(music, tmp_path_factory):
 def test_each_source_is_cut_for_hqplayer_as_its_samples_ask(music, sources, tmp_path, monkeypatch):
     """A 16- or 24-bit PCM source: a FLAC. A lossy or a float one: a plain WAV of float samples — the decoder's
     own, nothing clipped above full scale. A 32-bit integer one: a plain WAV of its integers, lossless (Ubuntu
-    22.04's ffmpeg writes no 32-bit FLAC). A DSD WavPack: as it is. A CUE slice: its FLAC cut, as ever."""
+    22.04's ffmpeg writes no 32-bit FLAC). The WAV is no file: it is served as ffmpeg decodes it, its header exact
+    to the frame. A DSD WavPack: as it is. A CUE slice: its FLAC cut, as ever."""
     from streaming import transcode
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
     kinds = {name: transcode._kind(str(path)).kind for name, path in (
@@ -849,11 +850,13 @@ def test_each_source_is_cut_for_hqplayer_as_its_samples_ask(music, sources, tmp_
     assert kinds == {"wav16": "flac", "mp3": "float", "float": "float", "int32": "int32", "dsd": "raw"}
     assert transcode.cut_mime(str(music / "a.mp3"), 2.0, 9.0) == "audio/flac"           # a slice
     for name, path in (("float", sources / "float.wav"), ("int32", sources / "int32.wav")):
-        cut = Path(transcode.cut_path(str(path), 0.0, None, {}))
-        head = cut.read_bytes()[:44]
-        assert from_second.stream_format(head) == ("wav", RATE, 2, 32)
-        assert head[20] == (3 if name == "float" else 1) and len(cut.read_bytes()) == 44 + 12 * RATE * 8
-        assert _pcm(cut.read_bytes(), "wav") == _pcm(path.read_bytes(), "wav")         # the samples, as they were
+        assert transcode.cut_path(str(path), 0.0, None, {}) is None
+        with transcode.wav_stream(str(path), 0.0) as (at, size, pieces):
+            body = b"".join(pieces)
+        assert from_second.stream_format(body[:44]) == ("wav", RATE, 2, 32)
+        assert body[20] == (3 if name == "float" else 1) and at == 0 and size == len(body) == 44 + 12 * RATE * 8
+        assert _pcm(body, "wav") == _pcm(path.read_bytes(), "wav")                     # the samples, as they were
+    assert not list((tmp_path / "cache").glob("*")) if (tmp_path / "cache").exists() else True   # kept nowhere
     assert transcode.cut_path(str(sources / "dsd.wv"), 0.0, None, {}) == str(sources / "dsd.wv")
     assert transcode.cut_mime(str(sources / "dsd.wv"), 0.0, None) is None
 
@@ -872,11 +875,11 @@ def test_only_the_lane_probes_a_cut_and_a_probe_that_fails_is_an_error_it_hands_
     real = transcode._probe
     monkeypatch.setattr(transcode, "_probe", lambda path: (probes.append(path), real(path))[1])
     assert not transcode.cut_cached(mp3, 0.0, None) and probes == []
-    made = transcode.cut_path(mp3, 0.0, None, {})
-    assert probes == [mp3] and made.endswith(".wav")
+    assert transcode.cut_path(mp3, 0.0, None, {}) is None and probes == [mp3]          # its frames counted
+    assert transcode.cut_cached(mp3, 0.0, None) and transcode.made_cut(mp3, 0.0, None) is None  # no file
     monkeypatch.setattr(transcode, "_kinds", {})                                # a backend restarted
-    assert not transcode.cut_cached(mp3, 0.0, None) and transcode.made_cut(mp3, 0.0, None) is None
-    assert transcode.cut_path(mp3, 0.0, None, {}) == made and transcode.cut_cached(mp3, 0.0, None)
+    assert not transcode.cut_cached(mp3, 0.0, None)
+    assert transcode.cut_path(mp3, 0.0, None, {}) is None and transcode.cut_cached(mp3, 0.0, None)
     assert transcode.is_dsd_wavpack(str(sources / "dsd.wv")) and not transcode.is_dsd_wavpack(mp3)
 
     def hung(*a, **k):
@@ -888,16 +891,33 @@ def test_only_the_lane_probes_a_cut_and_a_probe_that_fails_is_an_error_it_hands_
         transcode.cut_path(mp3, 0.0, None, {})
 
 
-def test_the_wav_cuts_are_kept_under_the_caches_one_budget(music, sources, tmp_path, monkeypatch):
-    """A float cut is about 21 MB a minute: the least recently served goes first, the one just made never."""
-    import os
+def test_a_wav_cut_is_kept_nowhere_and_its_ffmpeg_goes_with_its_reader(music, tmp_path, monkeypatch):
+    """The header is the cut's own size, ffmpeg not started for it; ffmpeg starts at the first samples asked and is
+    stopped when the reader leaves. From a second: ffmpeg's seek before its input gives the frames after that one
+    exactly — an MP3's first ~70 ms there its decoder starting, the rest the whole decode's samples."""
     from streaming import transcode
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
-    first = Path(transcode.cut_path(str(music / "a.mp3"), 0.0, None, {}))
-    os.utime(first, (1, 1))
-    monkeypatch.setattr(transcode, "_BUDGET_BYTES", first.stat().st_size + 1)
-    second = Path(transcode.cut_path(str(sources / "float.wav"), 0.0, None, {}))
-    assert second.exists() and not first.exists()
+    started = []
+    real = transcode._Piped
+    monkeypatch.setattr(transcode, "_Piped", lambda cmd: started.append(real(cmd)) or started[-1])
+    mp3 = str(music / "a.mp3")
+    frames = transcode._kind(mp3).frames
+    started.clear()
+    with transcode.wav_stream(mp3, 0.0) as (at, size, pieces):
+        assert size == 44 + frames * 8 and from_second.stream_format(next(pieces)) == ("wav", RATE, 2, 32)
+        assert started == []
+        next(pieces)
+        assert len(started) == 1 and started[0].proc.poll() is None           # decoding, its reader gone next
+    assert started[0].proc.poll() is not None
+    with transcode.wav_stream(mp3, 0.0) as (_at, _size, pieces):
+        whole = b"".join(pieces)
+    skip = round(7.3 * RATE)
+    with transcode.wav_stream(mp3, 7.3) as (at, size, pieces):
+        part = b"".join(pieces)
+    assert at == skip / RATE and size == len(part) == 44 + (frames - skip) * 8 and len(whole) == 44 + frames * 8
+    warm = 4096 * 8
+    assert part[44 + warm:] == whole[44 + skip * 8 + warm:]
+    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").iterdir())
 
 
 def test_a_file_that_is_no_flac_is_handed_to_an_hqplayer_elsewhere_as_its_cut_from_its_add(
@@ -934,7 +954,8 @@ def test_a_file_that_is_no_flac_is_handed_to_an_hqplayer_elsewhere_as_its_cut_fr
         assert _sent(fake, n) == ["SelectTrack", "Play"] and proxy._begin == {cut: 7.0}
         status, headers, body = Reader()._ask(fake.playlist[0])
         assert headers["Content-Type"] == "audio/wav" and proxy.hits(cut)[-1]["begin"] == 7.0
-        assert body[44:] == whole[44 + 7 * RATE * 8:]                    # the cut's own samples, to the frame
+        assert len(body) == len(whole) - 7 * RATE * 8                    # the cut's own frames, to the frame...
+        assert body[44 + 4096 * 8:] == whole[44 + (7 * RATE + 4096) * 8:]    # ...past the MP3 decoder's start
     finally:
         fake.world.settle()
         b.shutdown()
@@ -956,20 +977,21 @@ def test_what_an_hqplayer_is_handed_of_a_file_by_its_format_and_where_it_runs(mo
 
 
 def test_the_lane_makes_the_cut_before_such_a_file_is_handed(fake, monkeypatch, music, proxy):
-    """Not on disk yet, the cut is the lane's — the slot is pending it, as a CUE slice's is, and the start of it
-    waits as a start waits for bytes still to come; once made, the file is handed at once."""
+    """Not known yet, the cut is the lane's — the slot is pending it, as a CUE slice's is, and the start of it
+    waits as a start waits for bytes still to come; once its frames are counted, the file is handed at once."""
     from playback import substitute
     from streaming import transcode
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)
     monkeypatch.setattr(settings, "music_library_path", str(music))
     monkeypatch.setattr(streaming_service, "_proxy", proxy)
+    monkeypatch.setattr(transcode, "_kinds", {})                        # no probe of this process learnt it
     fake.world.parked.add("media-proxy")
     item = _item("E:/Music/a.mp3", 1, fmt="MP3")
     assert substitute._prepared(item, None) == {
         "kind": "pending", "prepare": "cut", "file": {**item.source, "cue_start": 0.0, "cue_end": None}}
     assert substitute._prepared(_item("E:/Music/a.flac", 3), None) is None
     transcode.cut_path(str(music / "a.mp3"), 0.0, None, {})
-    assert substitute._prepared(item, None) is None                     # on disk: handed at once, as the cut
+    assert substitute._prepared(item, None) is None                     # its frames counted: handed at once
     assert hb._way_in(item)["cue_start"] == 0.0
     monkeypatch.setattr(hb, "_stream_mode", lambda: False)
     assert substitute._prepared(_item("E:/Music/a.wav", 2, fmt="WAV"), None) is None

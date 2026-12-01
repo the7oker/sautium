@@ -1523,7 +1523,7 @@ Nothing else begins at a second: HQPlayer keeps the reader it picked for an
 entry at its add, and an MP3 entry fed a FLAC at a later opening ended in 8 ms
 ("MP3 stream format changed", 2026-11-30). So **a file that is no FLAC and no
 DSD is handed to an HQPlayer on another machine as a cut of all of it from its
-add on** (since 2026-11-30; `hqp_backend.as_handed`, `transcode.cut_kind`):
+add on** (since 2026-11-30; `hqp_backend.as_handed`, `transcode.cut_path`):
 16- and 24-bit PCM (WAV, AIFF, APE, WavPack, TTA) as a FLAC, losing nothing; a
 lossy source (MP3, Ogg) or a float one as a WAV of the plain layout — `fmt `
 of 16 bytes and `data`, which HQPlayer opens as a stream (ffmpeg's own WAV
@@ -1531,15 +1531,24 @@ carries `fact` and `LIST` chunks it skips by a seek, and does not open) — of
 32-bit float samples, the decoder's own: nothing clipped above full scale,
 nothing truncated (2026-12-01; until then a 24-bit FLAC that clipped them);
 a 32-bit integer source as such a WAV of its integers, lossless (Ubuntu
-22.04's ffmpeg and flac write no 32-bit FLAC). A cut is made by the fetch
+22.04's ffmpeg and flac write no 32-bit FLAC). A FLAC cut is made by the fetch
 lane before the slot is handed (a start of it waits, the slot loading, as a
-start waits for bytes still to come; a 5-minute MP3 is a second or two of
-ffmpeg on a laptop, several on a Pi; a long hi-res WAV is encoded whole
+start waits for bytes still to come; a long hi-res WAV is encoded whole
 first), kept in the transcode cache beside the CUE cuts under its one budget
-(1 GB, least recently used first — a float cut is about 21 MB a minute at
-44.1 kHz, so an hour of MP3 is more than the budget; a cut evicted while
-HQPlayer still holds its URL is made again inside that entry's next opening,
-HQPlayer waiting for it). A DFF and a DSD WavPack go as they are and do not
+(1 GB, least recently used first; a cut evicted while HQPlayer still holds its
+URL is made again inside that entry's next opening, HQPlayer waiting for it).
+**A WAV cut is kept nowhere** (since 2026-12-01): a float cut is about 21 MB a
+minute at 44.1 kHz — an hour of MP3 would pass the whole budget — so every
+opening of it is served as ffmpeg decodes it (`transcode.wav_stream`), from
+its top or from the second (ffmpeg's seek before its input, which gives the
+frames after that one exactly: read on MP3, Ogg, Opus and WAV; an MP3's first
+30–70 ms after a seek are its decoder starting there), ffmpeg stopped when
+HQPlayer's connection ends. Its header names its size to the frame: the lane
+decodes the source once before the slot is handed and counts the frames
+(nothing kept; a container's duration is not it — an MP3's counts its
+encoder's delay and padding), so HQPlayer reads the same header a file of it
+would have. A WAV cut under the line is decoded whole into the opening's
+answer, told its length. A DFF and a DSD WavPack go as they are and do not
 begin at a second: their seek is refused in words, as a seek in a buffer that
 is no FLAC (a 30 s excerpt) is. The same file queued at two slots has one URL:
 there a playing HQPlayer is stopped before a start at a second, so its own
@@ -1550,7 +1559,12 @@ stream's header says from its top less the length HQPlayer reports, where the
 two differ by 1.5 s or more (the grain of that length below a second is not
 known) — for a FLAC file or a CUE slice's cut; any other take found so (a
 DSF's; a cut of all of a file, whose kind a restarted backend learns only when
-the lane asks again) is read from its top.
+the lane asks again) is read from its top. Two more limits are known and kept
+(B-237): a CUE slice of a lossy source is still a 24-bit FLAC cut, a peak above
+full scale clipped (the slices keep the road DLNA and the browser share); and
+the same file queued at two slots, HQPlayer's probe of the new entry in the
+moment between a start from a second and its first reading ends that take's
+reading at the second — it reads from its top.
 
 Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the

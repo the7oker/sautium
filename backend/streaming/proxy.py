@@ -676,6 +676,8 @@ class MediaProxy:
         path, mime = fe.path, fe.mime
         if fe.start is not None:
             path = transcode.cut_path(fe.path, fe.start, fe.end, fe.tags or {})
+            if path is None:
+                raise RuntimeError("a WAV cut is no file: it is served under the stream contract alone")
             mime = transcode.cut_mime(fe.path, fe.start, fe.end) or mime
         elif q == transcode.FLAC_TIER:
             path, mime = transcode.flac_path_for_file(path), transcode.FLAC_MIME
@@ -742,10 +744,16 @@ class MediaProxy:
         consumer keeps the reader it picked for the entry at its add, so a
         stream of another type than the source's is not played (HQPlayer,
         read 2026-11-30: "MP3 stream format changed", the track over in 8
-        ms) — a file of such a format is handed to HQPlayer as a FLAC cut
-        from its add on (playback.hqp_backend.as_handed). KeyError for a
-        token unknown here or a buffer out of RAM."""
+        ms) — a file of such a format is handed to HQPlayer as a cut from its
+        add on (playback.hqp_backend.as_handed); a WAV cut is served as
+        ffmpeg decodes it, from its top or from the second
+        (transcode.wav_stream). KeyError for a token unknown here or a
+        buffer out of RAM."""
         fe = self.file_entry(token)
+        if fe is not None and fe.start == 0 and fe.end is None and transcode.cut_streams(fe.path):
+            with transcode.wav_stream(fe.path, second) as (at, size, pieces):
+                yield transcode.WAV_MIME, at, size, pieces
+            return
         if fe is not None:
             path, mime, size = self.materialize_file(token, None)
             data = None
@@ -1457,6 +1465,18 @@ def _make_handler(proxy: MediaProxy):
             if body and self._streams():
                 self._serve_stream(token)
                 return
+            if self.streams and fe is not None and fe.start == 0 and fe.end is None:
+                try:
+                    streamed = transcode.cut_streams(fe.path)
+                except Exception as e:
+                    logger.error("file token %s not servable: %s", shown(token), e)
+                    self.send_error(500)
+                    return
+                if streamed:
+                    # A WAV cut is no file: its HEAD names what its opening will be
+                    size = proxy.opening_size(token) or transcode.wav_stream_size(fe.path, 0.0)
+                    self._serve_disk_file(fe.path, transcode.WAV_MIME, size, body=False)
+                    return
             try:
                 path, mime, size = proxy.materialize_file(
                     token, self._q(), self._ss())
