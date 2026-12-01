@@ -273,7 +273,7 @@ def test_the_page_pads_what_it_seals_to_the_same_bucket():
 # --- an identity change ----------------------------------------------------------
 
 def _changing(tmp_path, monkeypatch):
-    """A node whose account and key are made, its step-up said yes to."""
+    """A node whose account and key are made, the person's word on the change said yes to."""
     d = tmp_path / "id"
     d.mkdir()
     (d / "node_info.json").write_text(json.dumps({"username": "alice", "email": "quixotic@example.org"}))
@@ -286,7 +286,7 @@ def _changing(tmp_path, monkeypatch):
 
     async def stepped(password, pin):
         return None
-    monkeypatch.setattr(device_auth, "step_up", stepped)
+    monkeypatch.setattr(device_auth, "vouch_identity", stepped)
     monkeypatch.setattr(device_auth, "_after_rotation", lambda pubkey: None)
     # The new key's end, on a loop of its own as the backend's would be
     monkeypatch.setattr(device_auth, "_on_loop", lambda follow: asyncio.run(follow()))
@@ -478,7 +478,7 @@ def test_a_change_s_refusal_is_sealed_and_changes_nothing(db, doors, tmp_path, m
 
     async def stepped(password, pin):
         return None
-    monkeypatch.setattr(device_auth, "step_up", stepped)
+    monkeypatch.setattr(device_auth, "vouch_identity", stepped)
     monkeypatch.setattr(device_auth, "_start_birth", lambda *a: pytest.fail("a key started"))
     monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: pytest.fail("rotated"))
     status, said, r = _call(doors, "/api/auth/change-identity",

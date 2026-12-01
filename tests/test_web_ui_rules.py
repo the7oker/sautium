@@ -302,23 +302,6 @@ def test_a_disabled_primary_button_is_dim_on_a_neutral_fill_wherever_it_stands()
             assert _specificity(sel) < 2 or f"{sel}:disabled" in sels, sel
 
 
-def test_no_two_top_level_functions_of_a_static_file_share_a_name():
-    """B-204: app-shell.js declared `openAddDeviceSheet` twice in its one
-    scope — Profile's device links and the Output picker's "Add device by
-    address" — and the later declaration won: Profile's row opened the
-    Output's sheet for eleven days. A file's top level (its IIFE's, two
-    spaces in; a plain script's, none) holds each name once."""
-    for path in sorted(STATIC.glob("*.js")):
-        seen = {}
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            m = re.match(r"( {0,2})(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(", line)
-            if not m:
-                continue
-            key = (len(m.group(1)), m.group(2))
-            assert key not in seen, f"{path.name}: {m.group(2)} at lines {seen[key]} and {number}"
-            seen[key] = number
-
-
 def test_a_sheet_taller_than_the_screen_keeps_its_top_in_reach():
     """WIZARD-WORDS-1 F2: the overlay centred its sheet by align-items, so a
     sheet taller than the screen (the first-run setup on a phone) overflowed

@@ -47,8 +47,12 @@ credential — a password or PIN in, a device token out — is boxed end to end
 instead (NaCl box: X25519 + XSalsa20-Poly1305) between the browser and a
 per-exchange server key that the node's identity key signs. See "Credential
 channel" below. So does every other secret the Web UI sends (an AI key, a
-sign-in's code, the email's code — routers/auth.boxed), and the changes a
-device token alone does not make take the password through it (step_up).
+sign-in's code, the email's code — routers/auth.boxed), and a change of who
+the node is takes the password or the host's code through it
+(vouch_identity). A paired browser is the owner: since 2026-12-01 (the
+owner's decision, STEP-UP-PIN-1 §7) nothing else it does asks again — the
+changes that act outside the node are said instead (routers/settings
+report_change).
 A box's length would say its payload's, a password's among it: both sides
 pad what they seal to a whole bucket (BOX_BUCKET).
 
@@ -1030,7 +1034,7 @@ async def rotate_identity(username: str, password: str, current_password: str = 
             _refuse_older()               # an identity made before SEC-S5, anonymous: nothing here rotates it
         if key_state() != "ready" or _birth.state() is not None:
             raise KeyBeingMade()
-        await step_up(current_password, pin)
+        await vouch_identity(current_password, pin)
         check_rotation_name(d, username)
         if not password:
             info = await asyncio.to_thread(_rotate_to, d, username, Ed25519PrivateKey.generate(),
@@ -1056,17 +1060,16 @@ async def rotate_identity(username: str, password: str, current_password: str = 
         return {"username": username, "key": "deriving"}
 
 
-async def step_up(password: str, pin: str) -> None:
-    """The person's own word for a change a device token alone does not
-    make: who the node is (rotate_identity), and the rare changes that act
-    outside the node and outlast "Sign out everywhere" — the account email
-    at the Worker, an invite token with rights, the AI provider's key, an
-    agent's sign-in (routers/auth.step_up). The account's password, at the
-    signed door (counted, shut past the free failures, the owner told —
-    password_tried; Shut, Busy); an anonymous account has no password anyone
-    has seen, so its host vouches instead, by the pairing code it shows now
-    (a wrong one is told). WrongPassword / WrongPin otherwise — a node with
-    no account has nobody to vouch."""
+async def vouch_identity(password: str, pin: str) -> None:
+    """The person's own word for a change of who the node is — the identity
+    changed (rotate_identity), a key the setup made taken or refused, a
+    stopped key made again (routers/auth.vouch_identity) — the one change a
+    paired browser does not make on its token alone (STEP-UP-PIN-1 §7). The
+    account's password, at the signed door (counted, shut past the free
+    failures, the owner told — password_tried; Shut, Busy); an anonymous
+    account has no password anyone has seen, so its host vouches instead, by
+    the pairing code it shows now (a wrong one is told). WrongPassword /
+    WrongPin otherwise — a node with no account has nobody to vouch."""
     if account_configured() and (account_anonymous() or not password_door()) and not older_identity():
         # No password signs this account in: its host vouches by the code it
         # shows. No code at all is a page that was not opened from the host:
@@ -1075,35 +1078,6 @@ async def step_up(password: str, pin: str) -> None:
             raise WrongPin()
     elif not await password_tried(password, signed=True):
         raise WrongPassword()
-
-
-# A flow of several requests (an email set, its code sent and verified; an
-# agent's sign-in started, its code pasted or read) takes the password at its
-# first step, and that step's sealed reply carries a GRANT the later steps
-# quote inside their own boxes: a device token alone never sees one, so it
-# stands for the password typed in this flow. One per flow kind — a new
-# step-up replaces it — in memory, for the flow's own lifetime.
-_grants: dict = {}                   # kind → (value, expires_at)
-_grants_lock = threading.Lock()
-
-
-def grant(kind: str, ttl: float) -> str:
-    value = secrets.token_urlsafe(16)
-    with _grants_lock:
-        _grants[kind] = (value, time.time() + ttl)
-    return value
-
-
-def grant_holds(kind: str, value: str) -> bool:
-    with _grants_lock:
-        held = _grants.get(kind)
-    return (held is not None and held[1] >= time.time() and bool(value)
-            and hmac.compare_digest(held[0].encode(), value.encode()))
-
-
-def drop_grant(kind: str) -> None:
-    with _grants_lock:
-        _grants.pop(kind, None)
 
 
 def _rotate_to(d, username: str, key, anonymous: bool, signin: Optional[str]) -> dict:
