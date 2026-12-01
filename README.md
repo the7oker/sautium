@@ -611,9 +611,10 @@ and launcher alike — and the deltas after it. Highlights:
   can safely rewrite UUIDs.
 
 Backups are a product feature, not a hand-run `pg_dump`: `docker exec
-sautium-backend python -m backup create` writes
+sautium-backend python -m backup create --now` writes
 `./data/backup/sautium-backup-<node>-<date>.sbk` (the launcher has the same
-under Settings & Tools › Backup & Restore), and
+under Settings & Tools › Backup & Restore; without `--now`, as a scheduled
+task runs it, the backup waits while HQPlayer plays on this machine), and
 
 ```bash
 docker compose stop backend

@@ -578,10 +578,15 @@ from the sketch above, each for a reason found while building:
   machine needs a rescan. The database is created with the dump's locale
   when the OS has it, else with the replaced database's (the launcher's
   ICU `und`), else the cluster default.
-- **Playback wins, across processes.** pg_dump runs at below-normal
-  priority and the writer loop pauses while HQPlayer plays on this machine
-  (since 2026-11-28 the node's one switch, `load_meter.listening`; before,
-  any output playing). Since 2026-09-14 the job never runs inside the
+- **Playback wins, across processes — over the weekly task.** pg_dump runs
+  at below-normal priority and the writer loop of `backup create` pauses
+  while HQPlayer plays on this machine (since 2026-11-28 the node's one
+  switch, `load_meter.listening`; before, any output playing). A backup a
+  person starts runs at once, beside the music (the owner's decision of
+  2026-12-01, B-214): `backup create --now` — the Web UI's "Back up now"
+  and the launcher's "Create backup…" pass it, a hand-run CLI says it, and
+  the line a paused run prints names it; with no flag, the weekly task's
+  contract, it waits. Since 2026-09-14 the job never runs inside the
   backend, so the signal crosses through PostgreSQL: the backend holds a
   session advisory lock (`load_meter.PLAYBACK_LOCK_KEY`, `PlaybackSignal`,
   moved at the switch's edge since 2026-11-28 — on every load meter sample
@@ -598,7 +603,7 @@ from the sketch above, each for a reason found while building:
   `backend/backup_job.py`, the file kept on the node and no route serving
   it; since 2026-11-26 with no password and no step-up.) The launcher's Settings & Tools › Backup & Restore › "Create backup…" runs
   the very CLI a Docker node's weekly task runs (`desktop/backup_task.py`
-  spawns `python -m backup create --progress-json --cancel-on-stdin` — no
+  spawns `python -m backup create --now --progress-json --cancel-on-stdin` — no
   password since 2026-11-26 — on the backend interpreter with
   `service_manager.backend_env()`), shows its JSON events in the action's
   own row — the button that started the job turns into its red Cancel, a
@@ -630,7 +635,8 @@ from the sketch above, each for a reason found while building:
   under `/app/data/backup` (bind mount `./data/backup`) with the `.sbk`
   suffix, a non-zero exit on any failure, and a terminal counter whose
   `counting…` / `dumping…` / `identity…` lines the script's log filter
-  strips. Changing any of it means changing that script.
+  strips. It waits while HQPlayer plays on this machine (no `--now`).
+  Changing any of it means changing that script.
 - **Docker needs the PG 18 client.** jammy's `postgresql-client` is 14 and
   refuses an 18 server; both Dockerfiles install `postgresql-client-18`
   from PGDG and pin `PG_BIN=/usr/lib/postgresql/18/bin`. The launcher

@@ -17934,8 +17934,7 @@
     } catch (_) { /* the row keeps its last line */ }
   }
   const BACKUP_PHASES = { starting: 'Starting…', counting: 'Counting what there is…',
-                          dumping: 'Writing the database…', identity: 'Adding the identity…',
-                          paused: 'Paused while music plays…' };
+                          dumping: 'Writing the database…', identity: 'Adding the identity…' };
   function backupJobLine(job) {
     const phase = BACKUP_PHASES[job.phase] || 'Working…';
     return job.bytes ? `${phase} ${fmtBytes(job.bytes)}${job.total ? ` of ${fmtBytes(job.total)}` : ''}` : phase;
