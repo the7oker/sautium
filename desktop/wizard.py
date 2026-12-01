@@ -128,10 +128,16 @@ class _StepFrame(ctk.CTkScrollableFrame):
 
     def __init__(self, master, **kw):
         super().__init__(master, **kw)
+        # Hidden from the start and judged only once the canvas is on screen:
+        # a bar gridded and removed again before its window was first mapped
+        # stayed drawn (Tk 8.6 under X)
+        self._scrollbar.grid_remove()
         self.bind("<Configure>", self._fit, add="+")
         self._parent_canvas.bind("<Configure>", self._fit, add="+")
 
     def _fit(self, _event=None):
+        if not self._parent_canvas.winfo_ismapped():
+            return
         if self.winfo_reqheight() > self._parent_canvas.winfo_height():
             self._scrollbar.grid()
         else:

@@ -6550,7 +6550,7 @@ a.am-kind { text-decoration: none; }
   font-size: calc(12 * var(--px)); line-height: 1.5;
   color: var(--color-text-muted);
 }
-.pw-what { color: var(--color-text-dim); }
+.pw-what { color: var(--color-text-dim); margin-bottom: calc(12 * var(--px)); }
 .pw-phrase-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 calc(6 * var(--px)); }
 .pw-phrase { flex: 1 1 auto; color: var(--color-text); font-weight: 600; overflow-wrap: anywhere; }
 .pw-meter[data-zone="refused"] { color: var(--color-negative); }

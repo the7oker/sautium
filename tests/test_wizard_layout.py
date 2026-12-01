@@ -121,6 +121,9 @@ def _summary(w, provider="none", email="owner@example.org"):
 
 def test_every_step_keeps_its_buttons_in_the_window_with_every_info_open(wizard):
     w = wizard
+    # The first step, built before the window was ever on screen, fits: no bar
+    _settle(w)
+    assert not w.content_frame._scrollbar.winfo_ismapped()
     for name in ("_step_welcome", "_step_account", "_step_provider", "_step_lastfm", "_step_catalog"):
         _goto(w, name)
         _nav_in_window(w, name)
