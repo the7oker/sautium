@@ -645,7 +645,7 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
     import hqp_library
     from playback import hqp_diagnostics
     monkeypatch.setattr(hqp_diagnostics, "local_log_dir", lambda: tmp_path)
-    assert hqp_library.local_engine() == (False, None, None)
+    assert hqp_library.local_engine() == (False, None, None, None)
     # each state as Desktop 6.2.4 writes it, named as the manual names it;
     # a pair never seen, half of one, and none at all: not known
     for i, (attr, expect) in enumerate((('adaptive_rate="0" auto_family="0"', "not checked"),
@@ -656,11 +656,28 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
         path = tmp_path / "settings.xml"
         path.write_text(f'<?xml version="1.0"?><hqplayer><engine cuda="1" {attr} type="asio"/></hqplayer>')
         os.utime(path, ns=(0, i * 1000))                            # a new version of the file
-        assert hqp_library.local_engine() == (True, "full", expect)
+        assert hqp_library.local_engine() == (True, "full", expect, None)
         assert hqp_library.local_cuda() == (True, "full")
     path.write_text('<?xml version="1.0"?><hqplayer><output/></hqplayer>')
     os.utime(path, ns=(0, 9000))
-    assert hqp_library.local_engine() == (True, None, None)
+    assert hqp_library.local_engine() == (True, None, None, None)
+
+
+def test_local_engine_reads_hqplayers_alsa_card_by_its_name(tmp_path, monkeypatch):
+    """HQPlayer's DAC, as its settings name it on ALSA (HQP-SERVICE-1): the
+    card by its id, which survives the card's number moving — none for
+    another output."""
+    import hqp_library
+    from playback import hqp_diagnostics
+    monkeypatch.setattr(hqp_diagnostics, "local_log_dir", lambda: tmp_path)
+    path = tmp_path / "settings.xml"
+    for i, (kind, device, card) in enumerate((("alsa", "hw:CARD=Standa,DEV=0", "Standa"),
+                                              ("alsa", "hw:CARD=Standa", "Standa"),
+                                              ("alsa", "default", None),
+                                              ("network", "hw:CARD=Standa,DEV=0", None)), start=1):
+        path.write_text(f'<hqplayer><engine type="{kind}"><alsa device="{device}"/></engine></hqplayer>')
+        os.utime(path, ns=(0, i * 1000))
+        assert hqp_library.local_engine().alsa_card == card, (kind, device)
 
 
 def test_sources_reads_the_queues_source_rates_in_one_query(db):

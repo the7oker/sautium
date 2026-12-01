@@ -163,8 +163,8 @@ def test_the_channels_key_is_read_once_and_no_child_inherits_it(monkeypatch):
 
 # -- HQPlayer on this machine (HQP-SERVICE-1) ----------------------------------
 
-def _hqp_report(active="active", log="off"):
-    return json.dumps({"v": 1, "answering": True, "binary": "/usr/bin/hqplayer6desktop",
+def _hqp_report(active="active", log="off", at=1.0):
+    return json.dumps({"v": 1, "at": at, "answering": True, "binary": "/usr/bin/hqplayer6desktop",
                        "cards": [{"id": "Standa", "name": "USB-Audio - Cyan 2"}, {"id": "bad id!", "name": "x"}],
                        "unit": {"name": "hqplayer-desktop.service", "made": False, "loaded": True,
                                 "runs_hqplayer": True, "active": active, "sub": "running", "result": "success",
@@ -194,10 +194,12 @@ def test_hqplayers_settings_are_left_as_names_one_each(node):
         host_channel.ask("hqplayer-set")
 
 
-def test_what_the_host_sees_of_hqplayer_is_kept_by_its_fields_and_form(node):
+def test_what_the_host_sees_of_hqplayer_is_kept_by_its_fields_and_form(node, monkeypatch):
     client, _, _, _ = node
-    for verb, report in (("hqplayer", _hqp_report(log="off")), ("hqplayer-stop", None),
-                         ("hqplayer-restart", _hqp_report(log="on"))):
+    import hqp_here
+    monkeypatch.setattr(hqp_here, "here", lambda: None)        # no HQPlayer of this machine's is driven
+    for verb, report in (("hqplayer", _hqp_report(log="off", at=1.0)), ("hqplayer-stop", None),
+                         ("hqplayer-restart", _hqp_report(log="on", at=2.0))):
         assert _signed(client, host_channel.ANSWER_PATH, {"verb": verb, "outcome": "done", "detail": "x",
                                                           "report": report}, KEY.encode()).status_code == 200
     state = client.get("/api/host/hqplayer", headers=_get_headers("/api/host/hqplayer")).json()
