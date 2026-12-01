@@ -271,8 +271,8 @@ def test_a_held_renderer_slow_to_wake_is_waited_for_and_one_found_once_is_not(la
     renderer the node holds (pinned) is asked within the whole describe
     timeout, as the attach's probe waits for it; one an earlier scan alone
     found within the short one, so a sleeping phone holds no scan."""
-    kann = renderers(udn="uuid:kann-1", name="KANN", slow=player._REMEMBERED_TIMEOUT_S + 1)
-    phone = renderers(udn="uuid:phone-1", name="Phone", slow=player._REMEMBERED_TIMEOUT_S + 1)
+    kann = renderers(udn="uuid:kann-1", name="KANN", slow=player._REMEMBERED_TIMEOUT_S + 0.5)
+    phone = renderers(udn="uuid:phone-1", name="Phone", slow=player._REMEMBERED_TIMEOUT_S + 0.5)
     lan.store["output.dlna_pinned"] = [{"udn": kann.udn, "location": kann.location,
                                         "locations": [kann.location], "name": "KANN"}]
     monkeypatch.setattr(player, "_dlna_discovered", {phone.udn: {"udn": phone.udn, "name": "Phone",
@@ -291,6 +291,18 @@ def test_older_addresses_crowd_out_no_renderer_new_to_the_network():
     assert len(chosen) == player._LOCATIONS
     assert "http://192.0.2.77:80/d.xml" in chosen
     assert chosen[0] == "http://198.51.100.7:80/old.xml"
+
+
+def test_every_address_of_a_held_renderer_is_described_past_a_flood_of_answers():
+    """The UDN-claim rule refuses a claimant only where the held renderer
+    answers at an address it is known at: each of those addresses — not only
+    the last — is described, however many other devices answer."""
+    found = {(f"uuid:x{i}", f"http://192.0.2.{i}:80/d.xml"): f"http://192.0.2.{i}:80/d.xml"
+             for i in range(1, player._LOCATIONS + 10)}
+    fallback = "http://198.51.100.5:49152/d.xml"
+    held = frozenset({"http://198.51.100.4:49152/d.xml", fallback})
+    chosen = player._scan_locations(found, set(held), frozenset({"http://198.51.100.4:49152/d.xml"}), held)
+    assert fallback in chosen and len(chosen) == player._LOCATIONS
 
 
 def test_so_many_renderers_no_scan_reaches_now_stay_the_most_lately_reached_first(lan, monkeypatch):

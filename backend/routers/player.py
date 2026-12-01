@@ -572,11 +572,12 @@ def _msearch_location(ip: str, timeout: float = 3.0) -> Optional[str]:
 # attach's business. Its size and encoding are the attach's own rule
 # (dlna_backend.read_answer).
 _DESCRIBE_TIMEOUT_S = 5.0
-# An address the node remembers a renderer at and that did not answer the
-# search is asked within this: a renderer awake answers its description in a
-# fraction of it, and one asleep (refused, or no answer at all) must not hold
-# every scan — the picker's, and a play press's whose renderer just failed
-# there — for the whole describe timeout
+# An address the node remembers a renderer at, of a renderer it does not
+# hold (one an earlier scan alone found), and that did not answer the search
+# is asked within this: a renderer awake answers its description in a
+# fraction of it, and a phone asleep must not hold every scan for the whole
+# describe timeout. A held one (pinned, the output) is asked within the whole:
+# a KANN in Wi-Fi power-save wakes seconds after the first packet
 _REMEMBERED_TIMEOUT_S = 2.0
 _LOCATIONS_PER_HOST = 4
 _LOCATIONS = 64
@@ -647,11 +648,13 @@ def _multicast_location(location: str, source: Optional[str]) -> Optional[str]:
     return _rehost(location, source.split("%", 1)[0].strip("[]"))
 
 
-def _scan_locations(found: dict, remembered: set, current: frozenset = frozenset()) -> list:
+def _scan_locations(found: dict, remembered: set, current: frozenset = frozenset(),
+                    held: frozenset = frozenset()) -> list:
     """The addresses a scan describes: plain HTTP, _LOCATIONS_PER_HOST per
     host and _LOCATIONS in all — the addresses that answered, and every
     address the node remembers a renderer at (`remembered`; `current`, where
-    each was last), also one that did not answer the search (asleep, or its
+    each was last; `held`, every address of a renderer it holds — pinned, or
+    the output), also one that did not answer the search (asleep, or its
     answer dropped on the way: the docker bridge's NAT passes no SSDP reply
     from an ephemeral port), asked directly whether it is there now."""
     from urllib.parse import urlparse
@@ -667,7 +670,9 @@ def _scan_locations(found: dict, remembered: set, current: frozenset = frozenset
     def rank(loc: str) -> int:
         if loc in answered and urlparse(loc).hostname in hosts:
             return 0
-        if loc in current:              # where each known renderer was last
+        # where each known renderer was last, and every address of one held:
+        # the UDN-claim rule (_scan_look) needs it described to refuse a claimant
+        if loc in current or loc in held:
             return 1
         if loc in answered:
             return 2
@@ -687,9 +692,9 @@ def _describe_all(locations: list, remembered: frozenset = frozenset()) -> dict:
     """Each location's renderer (_dlna_describe), described at once in an
     event loop of this thread's own — a description is parsed off the
     server's loop — within _DESCRIBE_DEADLINE_S, and those in `remembered`
-    (asked only because the node remembers a renderer there) within
-    _REMEMBERED_TIMEOUT_S: what has not answered by then is left out, as is
-    one that fails."""
+    (asked only because the node remembers a renderer it does not hold there)
+    within _REMEMBERED_TIMEOUT_S: what has not answered by then is left out,
+    as is one that fails."""
     def described(loc: str):
         if loc in remembered:
             return asyncio.wait_for(_dlna_describe(loc), _REMEMBERED_TIMEOUT_S)
@@ -1181,12 +1186,12 @@ async def _scan_look(course: _ScanCourse):
     if chosen:
         held.setdefault(chosen, set()).update(known_locations(active))
     current = {record.get("location") for record in (*known.values(), active)} - {None}
-    locations = _scan_locations(found, remembered, current)
+    held_at = frozenset().union(*held.values()) if held else frozenset()
+    locations = _scan_locations(found, remembered, current, held_at)
     # A renderer the node holds is asked within the whole describe timeout (a
     # KANN in Wi-Fi power-save wakes its radio seconds after the first packet:
     # the attach's probe waits 5 s for it); one an earlier scan alone found,
     # within the short one
-    held_at = set().union(*held.values()) if held else set()
     described = await asyncio.to_thread(_describe_all, locations,
                                         frozenset(locations) - set(found.values()) - held_at)
     answers: dict[str, list] = {}

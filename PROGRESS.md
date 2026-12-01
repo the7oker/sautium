@@ -5145,10 +5145,14 @@ nothing (B-222, OUTPUT-SCAN-1).
   what the last scan reached, an address added by hand counting as reached.
   For that to be true on a node behind the docker bridge — which passes no
   SSDP reply from an ephemeral port — the scan also asks every address it
-  remembers a renderer at directly (its description, as the attach would,
-  within 2 s: one asleep must not hold the scan for the 5 s describe
-  timeout), those addresses ahead of other answers within the bounds: a
-  renderer there is answering whether or not its search answer arrived.
+  remembers a renderer at directly (its description, as the attach would):
+  a renderer there is answering whether or not its search answer arrived.
+  One the node holds (pinned, or the output) within the whole 5 s — a KANN
+  in Wi-Fi power-save wakes its radio seconds after the first packet; one an
+  earlier scan alone found within 2 s, so a sleeping phone holds no scan.
+  Within the bounds the answers on known hosts and each known renderer's
+  last address go first, the older addresses last: neither a flood of
+  answers nor a pile of old addresses pushes the other out.
 
 ## Known Gotchas
 
