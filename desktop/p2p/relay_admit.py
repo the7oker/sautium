@@ -13,9 +13,12 @@ meets a 409 with the same body for REFUSAL_TTL):
   call from here too. A client that answers as its own peer surface needs no
   relay. It corrects an honest node with a stale verdict; a modified one can
   always not answer.
-- **The count.** The relay's own announce of the client's invite hands back
-  the other announcers (libtorrent's reply alerts, measured 2026-12-01 —
-  RELAY-ADMIT-1-PROPOSAL §11.1), and only a relay that PROVES the client's
+- **The count.** Every relay of a client announces the client's KEY beside
+  its invite (`Sautium-relayed:{pubkey}`, dht_service.relayed_infohash — the
+  name in an invite is the client's to choose, the key is not), and the
+  relay's own announce of it hands back the other announcers (libtorrent's
+  reply alerts, measured 2026-12-01 — RELAY-ADMIT-1-PROPOSAL §11.1, §13
+  Q11). Only a relay that PROVES the client's
   voucher counts — the senders' own test (`voucher_holder`): an announce
   proves nothing, a dead relay's entry outlives it, and a third party can
   announce anyone's invite from any number of ports but cannot sign the
@@ -170,11 +173,14 @@ async def knock(source_ip: str, port: int, client_pubkey: str, own_pubkey: str,
 # The relays that prove a client's voucher
 # ---------------------------------------------------------------------------
 
-async def voucher_holder(session, ip: str, port: int, invite: str,
-                         client_pubkey: str) -> Optional[str]:
+async def voucher_holder(session, ip: str, port: int, client_pubkey: str,
+                         invite: Optional[str] = None) -> Optional[str]:
     """The pubkey of the relay at (ip, port) when it holds `client_pubkey`'s
     voucher for itself, still valid — else None: a black-hole impostor, a
-    released or dead relay, the client itself (direct-path territory)."""
+    released or dead relay, the client itself (direct-path territory).
+    Asked by the client's invite (a sender, which knows its friend by it) or
+    by its key (a relay's count; a relay older than RELAY-ADMIT-1 answers
+    no such question and is not counted — the count fails open)."""
     from desktop.node_identity import verify_signature
     channel = peer_auth.pinned_ssl_context()
     at = addrs.fmt_addr(ip, port)
@@ -185,8 +191,8 @@ async def voucher_holder(session, ip: str, port: int, invite: str,
                 or node_id.lower() != peer_auth.pinned_pubkey(channel)
                 or node_id.lower() == client_pubkey.lower()):
             return None
-        async with session.get(f"https://{at}/api/relay/voucher?invite={quote(invite)}",
-                               ssl=channel) as r:
+        asked = f"invite={quote(invite)}" if invite else f"pubkey={client_pubkey.lower()}"
+        async with session.get(f"https://{at}/api/relay/voucher?{asked}", ssl=channel) as r:
             if r.status != 200:
                 return None
             v = await wire.read_json(r, VERIFY_CAP)
@@ -234,12 +240,13 @@ def _pick(endpoints: Iterable[tuple], limit: int) -> list[tuple]:
     return picked
 
 
-async def proven_relays(endpoints: Iterable[tuple], invite: str, client_pubkey: str, *,
-                        skip: frozenset = frozenset(), limit: int = VERIFY_MAX
-                        ) -> list[tuple[str, tuple]]:
+async def proven_relays(endpoints: Iterable[tuple], client_pubkey: str, *,
+                        invite: Optional[str] = None, skip: frozenset = frozenset(),
+                        limit: int = VERIFY_MAX) -> list[tuple[str, tuple]]:
     """[(relay pubkey, (ip, port))] for every relay among `endpoints` that
     proves it holds `client_pubkey`'s voucher — one per key, in the order
-    tried, keys in `skip` left out."""
+    tried, keys in `skip` left out; asked by `invite` when given, else by
+    the key (voucher_holder)."""
     import aiohttp
     picked = _pick(endpoints, limit)
     if not picked:
@@ -248,7 +255,7 @@ async def proven_relays(endpoints: Iterable[tuple], invite: str, client_pubkey: 
         connector=aiohttp.TCPConnector(),
         timeout=aiohttp.ClientTimeout(total=VERIFY_TIMEOUT),
     ) as session:
-        holders = await asyncio.gather(*(voucher_holder(session, ip, port, invite, client_pubkey)
+        holders = await asyncio.gather(*(voucher_holder(session, ip, port, client_pubkey, invite)
                                          for ip, port in picked))
     proven: dict[str, tuple] = {}
     for holder, at in zip(holders, picked):
@@ -273,7 +280,7 @@ def refusal(reason: str, *, seen_at: Optional[str] = None, relays: Optional[int]
         body = {"error": f"This node reached you at {seen_at} — you need no relay.",
                 "reason": reason, "seen_at": seen_at}
     else:
-        body = {"error": f"{relays} other relays already carry your invite — "
+        body = {"error": f"{relays} other relays already carry you — "
                          f"this one is for a node that has none.",
                 "reason": reason, "relays": relays}
     body["retry_after"] = REFUSAL_TTL
@@ -286,7 +293,6 @@ def refusal(reason: str, *, seen_at: Optional[str] = None, relays: Optional[int]
 
 @dataclass(eq=False)
 class _Slot:
-    invite: str
     end: Callable[[dict], None]
     proven: frozenset                      # endpoints that proved the voucher at the last count
     unproven: "OrderedDict[tuple, None]" = field(default_factory=OrderedDict)   # oldest first
@@ -306,7 +312,6 @@ class Admissions:
         self._own_pubkey = own_pubkey
         self.own_addresses = own_addresses
         self._slots: dict[str, _Slot] = {}
-        self._by_invite: dict[str, str] = {}
         # pubkey -> (monotonic until, the endpoints that proved at its last count)
         self._passed: "OrderedDict[str, tuple]" = OrderedDict()
         # pubkey -> (monotonic until, the refusal's body)
@@ -328,7 +333,7 @@ class Admissions:
             return None
         return dict(held[1], retry_after=max(1, math.ceil(left)))
 
-    def opened(self, pubkey: str, invite: str, source_ip: str, port: Optional[int],
+    def opened(self, pubkey: str, source_ip: str, port: Optional[int],
                end: Callable[[dict], None]) -> None:
         """A voucher's slot opened for `pubkey` from `source_ip`, the client
         announcing `port` (None: it said none). `end(frame)` ends every stream
@@ -343,9 +348,8 @@ class Admissions:
         if passed is not None and passed[0] <= time.monotonic():
             del self._passed[pubkey]
             passed = None
-        slot = _Slot(invite, end, passed[1] if passed else frozenset())
+        slot = _Slot(end, passed[1] if passed else frozenset())
         self._slots[pubkey] = slot
-        self._by_invite[invite] = pubkey
         if passed is not None:
             return
         if port is None:
@@ -362,13 +366,11 @@ class Admissions:
         if slot is None:
             return
         slot.ended = True
-        if self._by_invite.get(slot.invite) == pubkey:
-            del self._by_invite[slot.invite]
         if slot.task is not None and slot.task is not asyncio.current_task():
             slot.task.cancel()
 
-    def announced(self, invite: str, peers: Iterable[tuple]) -> None:
-        """The DHT's replies to this node's announce of a client's invite
+    def announced(self, pubkey: str, peers: Iterable[tuple]) -> None:
+        """The DHT's replies to this node's announce of a client's key
         (DHTService.set_client_announcers_listener). An endpoint the key's
         counts have not met is a new announcer, and the key is counted again
         at once; one that did not prove the voucher when last counted is
@@ -376,8 +378,7 @@ class Admissions:
         its slot opened (or a ghost's address taken again) proves later. Only
         an internet address is an announcer: a reply naming one in the LAN
         or on loopback is dialled by nobody here."""
-        pubkey = self._by_invite.get(invite)
-        slot = self._slots.get(pubkey) if pubkey else None
+        slot = self._slots.get(pubkey)
         if slot is None or slot.ended:
             return
         peers = [p for p in peers if addrs.is_internet_vantage(p[0])]
@@ -424,7 +425,7 @@ class Admissions:
                     slot.counted_at = time.monotonic()
                     newest_first = list(reversed(slot.unproven)) + list(slot.proven)
                     async with self._checks:
-                        holders = await proven_relays(newest_first, slot.invite, pubkey)
+                        holders = await proven_relays(newest_first, pubkey)
                     if slot.ended:
                         return
                     # This node's own endpoint proves too (a re-announce's
@@ -437,7 +438,7 @@ class Admissions:
                     if pubkey in self._passed:
                         self._passed[pubkey] = (self._passed[pubkey][0], slot.proven)
                     if len(proven) > MAX_OTHERS:
-                        logger.info("Relay: let %s… go — %d other relays carry its invite "
+                        logger.info("Relay: let %s… go — %d other relays carry it "
                                     "(the bound is %d)", pubkey[:8], len(proven), MAX_OTHERS)
                         self._refuse(pubkey, slot, refusal(TOO_MANY, relays=len(proven)))
                         return

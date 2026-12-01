@@ -106,8 +106,9 @@ def _relay(node: Node, voucher=..., *, says: str = None, host: str = "127.0.0.1"
     if voucher is ...:
         voucher = _voucher(node.pub)
 
-    async def answer(_request):
-        if voucher is None:
+    async def answer(request):
+        asked = request.query.get("pubkey") or request.query.get("invite")
+        if voucher is None or asked not in (voucher["client_pubkey"], voucher["invite_code"]):
             return web.json_response({"error": "no such client"}, status=404)
         return web.json_response(voucher)
     return Surface(node, [("GET", "/health", _health(says or node.pub)),
@@ -136,8 +137,8 @@ def test_only_a_relay_that_proves_the_clients_voucher_counts():
                 _relay(CLIENT, says=CLIENT.pub) as itself, \
                 _relay(other, says=good.pub) as liar:
             ends = [("127.0.0.1", s.port) for s in (a, b, c, d, e, itself, liar)] + [("127.0.0.1", dead)]
-            proven = await relay_admit.proven_relays(ends, CLIENT.invite, CLIENT.pub)
-            again = await relay_admit.proven_relays(ends, CLIENT.invite, CLIENT.pub,
+            proven = await relay_admit.proven_relays(ends, CLIENT.pub)
+            again = await relay_admit.proven_relays(ends, CLIENT.pub,
                                                     skip=frozenset({good.pub}))
         return proven, again, a.port, good
     proven, again, port, good = asyncio.run(scene())
@@ -168,7 +169,7 @@ def test_fifty_ports_of_one_address_hide_no_relay_behind_them():
         async with _relay(good, host="127.0.0.2") as real:
             flood = [("127.0.0.1", _free_port()) for _ in range(50)]
             return await relay_admit.proven_relays(flood + [("127.0.0.2", real.port)],
-                                                   CLIENT.invite, CLIENT.pub), good, real
+                                                   CLIENT.pub), good, real
     proven, good, real = asyncio.run(scene())
     assert proven == [(good.pub, ("127.0.0.2", real.port))]
     assert real.hits == 2                                   # its /health and its voucher
@@ -251,7 +252,7 @@ def test_the_remembered_verdicts_expire_stay_bounded_and_die_with_the_process(mo
         admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
         ended = []
         for i in range(8):
-            admissions.opened(f"k{i}", f"i{i}", "127.0.0.1", None, ended.append)
+            admissions.opened(f"k{i}", "127.0.0.1", None, ended.append)
             admissions._refuse(f"k{i}", admissions._slots[f"k{i}"], relay_admit.refusal(
                 relay_admit.TOO_MANY, relays=4))
         assert len(admissions._refused) == 5 and admissions.refused("k0") is None
@@ -275,19 +276,19 @@ def test_a_pass_spares_the_knock_for_a_day_and_a_stream_dropped_before_it_does_n
         monkeypatch.setattr(relay_admit, "knock", knock)
         admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
         # dropped before its knock was answered: knocked at the next dial
-        admissions.opened(CLIENT.pub, CLIENT.invite, "198.51.100.7", 4000, lambda f: None)
+        admissions.opened(CLIENT.pub, "198.51.100.7", 4000, lambda f: None)
         admissions.closed(CLIENT.pub)
         await asyncio.sleep(0)
         assert CLIENT.pub not in admissions._passed
-        admissions.opened(CLIENT.pub, CLIENT.invite, "198.51.100.7", 4000, lambda f: None)
+        admissions.opened(CLIENT.pub, "198.51.100.7", 4000, lambda f: None)
         await _checked(admissions)
         admissions.closed(CLIENT.pub)
-        admissions.opened(CLIENT.pub, CLIENT.invite, "198.51.100.7", 4000, lambda f: None)
+        admissions.opened(CLIENT.pub, "198.51.100.7", 4000, lambda f: None)
         await _checked(admissions)
         admissions.closed(CLIENT.pub)
         spared = len(knocks)
         _age(admissions._passed, CLIENT.pub, -1)                      # a day on
-        admissions.opened(CLIENT.pub, CLIENT.invite, "198.51.100.7", 4000, lambda f: None)
+        admissions.opened(CLIENT.pub, "198.51.100.7", 4000, lambda f: None)
         await _checked(admissions)
         return spared, knocks
     spared, knocks = asyncio.run(scene())
@@ -393,7 +394,7 @@ class LauncherRelay:
         async def close():
             resp.close()
             await session.close()
-        return Dial(200, lines=lines(), close=close)
+        return Dial(200, headers=dict(resp.headers), lines=lines(), close=close)
 
 
 class DockerRelay:
@@ -461,7 +462,7 @@ class DockerRelay:
         async def lines():
             async for chunk in frames:
                 yield chunk.strip()
-        return Dial(200, lines=lines(), close=frames.aclose)
+        return Dial(200, headers=dict(response.headers), lines=lines(), close=frames.aclose)
 
 
 @pytest.fixture(params=["launcher", "docker"])
@@ -565,14 +566,14 @@ def test_past_k_plus_one_other_relays_the_slot_ends_and_a_set_that_did_not_grow_
             stream = await relay.dial(_query(CLIENT))
             assert await stream.event() == ": connected"
             ends = [("127.0.0.1", r.port) for r in (r0, r1, r2)]
-            relay.admissions.announced(CLIENT.invite, ends)          # the admission's announce
+            relay.admissions.announced(CLIENT.pub, ends)          # the admission's announce
             await _checked(relay.admissions)
             kept = CLIENT.pub in relay.clients()
             hits = [r.hits for r in (r0, r1, r2)]
-            relay.admissions.announced(CLIENT.invite, ends)          # a re-announce: nobody new
+            relay.admissions.announced(CLIENT.pub, ends)          # a re-announce: nobody new
             await _checked(relay.admissions)
             again = [r.hits for r in (r0, r1, r2)]
-            relay.admissions.announced(CLIENT.invite, ends + [("127.0.0.1", r3.port)])
+            relay.admissions.announced(CLIENT.pub, ends + [("127.0.0.1", r3.port)])
             await _checked(relay.admissions)
             last = await stream.event()
             assert await stream.event() is None
@@ -584,7 +585,7 @@ def test_past_k_plus_one_other_relays_the_slot_ends_and_a_set_that_did_not_grow_
     frame = json.loads(last[len("data:"):])
     assert frame["type"] == "relay_refused" and frame["reason"] == "too_many_relays"
     assert frame["relays"] == 4
-    assert frame["error"] == ("4 other relays already carry your invite — "
+    assert frame["error"] == ("4 other relays already carry you — "
                               "this one is for a node that has none.")
     assert refused.status == 409 and refused.body["reason"] == "too_many_relays"
 
@@ -597,7 +598,7 @@ def test_the_relay_counts_never_itself(surface):
             stream = await relay.dial(_query(CLIENT))
             assert await stream.event() == ": connected"
             ends = [("127.0.0.1", itself.port)]
-            relay.admissions.announced(CLIENT.invite, ends)
+            relay.admissions.announced(CLIENT.pub, ends)
             await _checked(relay.admissions)
             alive = CLIENT.pub in relay.clients()
             await stream.close()
@@ -774,12 +775,14 @@ def test_an_announces_replies_reach_the_relay_and_leave_no_buffer(monkeypatch):
         dht = dht_service.DHTService(sharing_enabled=lambda: True)
         heard = []
         dht.set_client_announcers_listener(lambda invite, peers: heard.append((invite, peers)))
-        await dht.announce_user_for(CLIENT.invite)
-        ours = dht_service.user_infohash(CLIENT.invite)
+        await dht.announce_client(CLIENT.invite, CLIENT.pub)
+        ours = dht_service.relayed_infohash(CLIENT.pub)
+        # the invite's own replies are the senders': the count reads the key's
+        dht._handle_alert(Reply(dht_service.user_infohash(CLIENT.invite), [("198.51.100.8", 8)]))
         dht._handle_alert(Reply(ours, [("198.51.100.1", 1), ("198.51.100.2", 2)]))
         dht._handle_alert(Reply(b"\x01" * 20, [("198.51.100.3", 3)]))       # a key nobody looks up
         buffers = dict(dht._lookup_buffers)
-        dht.withdraw_user_for(CLIENT.invite)
+        dht.withdraw_client(CLIENT.invite, CLIENT.pub)
         dht._handle_alert(Reply(ours, [("198.51.100.4", 4)]))
         # a lookup in flight still gathers its replies
         fut = asyncio.get_running_loop().create_future()
@@ -787,7 +790,7 @@ def test_an_announces_replies_reach_the_relay_and_leave_no_buffer(monkeypatch):
         dht._handle_alert(Reply(b"\x02" * 20, [("198.51.100.5", 5)]))
         return heard, buffers, fut.result()
     heard, buffers, looked_up = asyncio.run(scene())
-    assert heard == [(CLIENT.invite, [("198.51.100.1", 1), ("198.51.100.2", 2)])]
+    assert heard == [(CLIENT.pub, [("198.51.100.1", 1), ("198.51.100.2", 2)])]
     assert buffers == {}
     assert looked_up == [("198.51.100.5", 5)]
 
@@ -844,15 +847,15 @@ def test_a_relay_that_proves_only_later_is_counted_at_the_next_re_announce():
         async with _relay(nodes[0]) as a, _relay(nodes[1]) as b, _relay(nodes[2]) as c, late:
             admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
             ended = []
-            admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, ended.append)
+            admissions.opened(CLIENT.pub, "127.0.0.1", None, ended.append)
             ends = [("127.0.0.1", s.port) for s in (a, b, c, late)]
-            admissions.announced(CLIENT.invite, ends)
+            admissions.announced(CLIENT.pub, ends)
             await _checked(admissions)
             slot = admissions._slots[CLIENT.pub]
             first = (len(slot.proven), list(slot.unproven), list(ended))
             state["carries"] = True
             slot.counted_at -= relay_admit.RECOUNT_MIN          # the next re-announce
-            admissions.announced(CLIENT.invite, ends)
+            admissions.announced(CLIENT.pub, ends)
             await _checked(admissions)
             return first, ended
     (proven, unproven, ended_then), ended = asyncio.run(scene())
@@ -864,23 +867,23 @@ def test_an_unproven_announcer_seen_again_is_counted_at_most_every_few_minutes(m
     async def scene():
         counts = []
 
-        async def proven(endpoints, invite, client, **kw):
+        async def proven(endpoints, client, **kw):
             counts.append(list(endpoints))
             return []
         monkeypatch.setattr(relay_admit, "proven_relays", proven)
         admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
-        admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, lambda f: None)
+        admissions.opened(CLIENT.pub, "127.0.0.1", None, lambda f: None)
         ghost = [("198.51.100.9", 8801)]
-        admissions.announced(CLIENT.invite, ghost)
+        admissions.announced(CLIENT.pub, ghost)
         await _checked(admissions)
-        admissions.announced(CLIENT.invite, ghost)          # the same re-announce's next reply
+        admissions.announced(CLIENT.pub, ghost)          # the same re-announce's next reply
         await _checked(admissions)
         slot = admissions._slots[CLIENT.pub]
         slot.counted_at -= relay_admit.RECOUNT_MIN          # the next re-announce
-        admissions.announced(CLIENT.invite, ghost)
+        admissions.announced(CLIENT.pub, ghost)
         await _checked(admissions)
         monkeypatch.setattr(addrs, "is_internet_vantage", lambda host: not host.startswith("10."))
-        admissions.announced(CLIENT.invite, [("10.0.0.5", 8801)])   # a LAN address: nobody dials it
+        admissions.announced(CLIENT.pub, [("10.0.0.5", 8801)])   # a LAN address: nobody dials it
         await _checked(admissions)
         return counts
     assert asyncio.run(scene()) == [[("198.51.100.9", 8801)]] * 2
@@ -900,11 +903,11 @@ def test_relays_admitted_at_once_let_the_key_go_at_the_re_announce_past_the_boun
             relays = []
             for node in nodes:
                 admissions = relay_admit.Admissions(own_pubkey=lambda pub=node.pub: pub)
-                admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, ended.append)
-                admissions.announced(CLIENT.invite, [])          # the first count: nobody yet
+                admissions.opened(CLIENT.pub, "127.0.0.1", None, ended.append)
+                admissions.announced(CLIENT.pub, [])          # the first count: nobody yet
                 relays.append(admissions)
             for admissions in relays:
-                admissions.announced(CLIENT.invite, ends)        # the re-announce
+                admissions.announced(CLIENT.pub, ends)        # the re-announce
             for admissions in relays:
                 await _checked(admissions)
             return [f["relays"] for f in ended]
@@ -1007,3 +1010,104 @@ def test_a_want_all_lookup_still_gathers_every_reply(monkeypatch):
         dht._handle_alert(Reply(key, [("198.51.100.2", 2)]))
         return fut.done(), sorted(dht._lookup_buffers[key.hex()])
     assert asyncio.run(scene()) == (False, [("198.51.100.1", 1), ("198.51.100.2", 2)])
+
+
+def test_a_friend_refused_here_keeps_its_chat_stream_and_a_stranger_meets_the_409(surface):
+    async def scene():
+        async with surface(friend=True) as relay:
+            first = await relay.dial(_query(CLIENT))
+            assert await first.event() == ": connected"
+            relay.admissions._refuse(CLIENT.pub, relay.admissions._slots[CLIENT.pub],
+                                     relay_admit.refusal(relay_admit.TOO_MANY, relays=4))
+            last = await first.event()
+            await first.close()
+            again = await relay.dial(_query(CLIENT, instance="b" * 16))
+            said = again.status, again.headers.get("x-sautium-relay"), await again.event()
+            slots = relay.clients()
+            await again.close()
+            return last, said, slots
+    last, said, slots = asyncio.run(scene())
+    assert json.loads(last[len("data:"):])["reason"] == "too_many_relays"
+    assert said == (200, "off", ": connected") and slots == {}
+
+
+def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_music():
+    from desktop.p2p import dht_service, load_meter
+
+    async def scene():
+        lane = dht_service._TraversalLane(0.004, lambda: 2.0)
+        lane.start()
+        order, times = [], []
+
+        async def take(side, n):
+            for _ in range(n):
+                await lane.slot(side)
+                order.append(side)
+                times.append((side, time.monotonic()))
+        await asyncio.gather(take("keys", 6), take("tail", 6))
+        contended = list(order)
+        order.clear()
+        load_meter.listening.set(True)
+        try:
+            held_tail = asyncio.create_task(take("tail", 1))
+            await asyncio.wait_for(take("keys", 3), 5)
+            during = list(order)
+        finally:
+            load_meter.listening.set(False)
+        await asyncio.wait_for(held_tail, 5)
+        await lane.stop()
+        gaps = [(a[0], b[1] - a[1]) for a, b in zip(times, times[1:])]
+        return contended, during, gaps
+    contended, during, gaps = asyncio.run(scene())
+    assert contended[:8] == ["keys", "tail"] * 4               # every other turn while both wait
+    assert during == ["keys"] * 3                               # the music holds the tail alone
+    # one floor for every side; the keys' never multiplied by the load pace
+    assert all(gap >= 0.004 * 0.9 for _, gap in gaps)
+    assert all(gap >= 0.008 * 0.9 for side, gap in gaps if side == "tail")
+
+
+def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_life(monkeypatch):
+    """RELAY-ADMIT-1-PROPOSAL §13: a relay with RELAY_CAP_MAX slots keeps
+    2 + 2×100 + its capabilities keys announced — on the lane's keys side,
+    one per floor, never a burst at a cycle's start; under contention every
+    other turn, so a cycle stretches to 2 × keys × floor, which must stay
+    inside an entry's 45 min (30 min stays findable)."""
+    from desktop.p2p import dht_service
+    from desktop.p2p.sync_server import RELAY_CAP_MAX
+    spacing = 0.002
+    monkeypatch.setattr(dht_service, "MIN_ANNOUNCE_SPACING", spacing)
+    monkeypatch.setattr(dht_service, "REANNOUNCE_INTERVAL", 0.05)
+    clients = [Node(f"c{i}") for i in range(RELAY_CAP_MAX)]
+    caps = ("relay", "mbdump", "lbdump", "lbslices")
+    sent = []
+
+    class Session:
+        def dht_announce(self, sha1, port, flags):
+            sent.append(time.monotonic())
+
+    async def scene():
+        dht = dht_service.DHTService(sharing_enabled=lambda: True)
+        for c in clients:
+            await dht.announce_client(c.invite, c.pub)          # registered, no session yet
+        for cap in caps:
+            dht._capabilities.add(cap)
+        dht._user_invite_code = HOST.invite
+        dht._session, dht._running = Session(), True
+        dht._lane.start()
+        task = asyncio.create_task(dht._reannounce_keys())
+        keys = len(dht._keys())
+        while len(sent) < keys:
+            await asyncio.sleep(0.01)
+        dht._running = False
+        task.cancel()
+        await dht._lane.stop()
+        return keys
+    keys = asyncio.run(scene())
+    assert keys == 2 + 2 * RELAY_CAP_MAX + len(caps)
+    gaps = [b - a for a, b in zip(sent, sent[1:])]
+    assert min(gaps) >= spacing * 0.9                           # a drip, never a burst
+    # The numbers the page states, at the real floor (3 s, the measured-safe 0.33/s):
+    floor = 3.0
+    assert keys * floor <= 15 * 60                              # alone: a cycle fits its 15 min
+    assert 2 * keys * floor <= 30 * 60                          # contended: within 30 min, findable
+    assert 1 / floor <= 1 / 3.0                                 # every announce, keys included, ≤ 0.33/s

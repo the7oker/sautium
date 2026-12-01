@@ -163,7 +163,7 @@ class SyncServer:
         self._relay_clients: dict[str, dict] = {}
         self._relay_cap = RELAY_CAP_BASE
         # Called with the invite code when a foreign client (un)subscribes —
-        # p2p_manager wires these to DHT announce_user_for / withdraw.
+        # p2p_manager wires these to DHT announce_client / withdraw_client.
         self._client_announce_cb: Optional[Callable] = None
         self._client_withdraw_cb: Optional[Callable] = None
         self._probe_last: dict[str, float] = {}
@@ -190,7 +190,8 @@ class SyncServer:
 
     def set_client_announce_cbs(self, announce: Callable, withdraw: Callable):
         """Attach DHT announce-on-behalf hooks (p2p_manager wires these to
-        dht_service.announce_user_for / withdraw_user_for)."""
+        dht_service.announce_client / withdraw_client): each is called with
+        the client's invite and key."""
         self._client_announce_cb = announce
         self._client_withdraw_cb = withdraw
 
@@ -1748,16 +1749,18 @@ class SyncServer:
             if friend is None and not relaying:
                 return self._json_response(
                     request, {"error": "not relaying"}, status=403)
-            if relaying:
-                # A key refused here lately meets its refusal again — after
-                # the signature, so nobody without the key learns of it or
-                # causes it, and before room and the gate, which it spends
-                # nothing of (mirror of backend/routers/peer_chat.wake_stream).
-                refused = self.admissions.refused(pubkey)
-                if refused is not None:
-                    return self._json_response(
-                        request, refused, status=409,
-                        headers={"Retry-After": str(refused["retry_after"])})
+            # A key refused here lately meets its refusal again — after the
+            # signature, so nobody without the key learns of it or causes
+            # it, and before room and the gate, which it spends nothing of.
+            # A stranger's is the 409; a friend's voucher is not honoured and
+            # the friend has its chat stream, said so, as with the switch off
+            # (mirror of backend/routers/peer_chat.wake_stream).
+            refused = self.admissions.refused(pubkey) if relaying else None
+            if refused is not None and friend is None:
+                return self._json_response(
+                    request, refused, status=409,
+                    headers={"Retry-After": str(refused["retry_after"])})
+            if relaying and refused is None:
                 held = self._relay_clients.get(pubkey)
                 if held is not None and held["invite_code"] != invite:
                     # The invite this relay announces for the key is the one
@@ -1789,10 +1792,12 @@ class SyncServer:
             # Read again after the last wait: a refusal that landed meanwhile
             # ends this dial too, instead of a stream on a slot it ended.
             refused = self.admissions.refused(pubkey)
-            if refused is not None:
+            if refused is not None and friend is None:
                 return self._json_response(
                     request, refused, status=409,
                     headers={"Retry-After": str(refused["retry_after"])})
+            if refused is not None:
+                voucher = None
         sub = self._wake.register(pubkey, instance, ip)
         if sub is None:
             return self._json_response(
@@ -1801,18 +1806,19 @@ class SyncServer:
             self._relay_clients[pubkey] = voucher
             if self._client_announce_cb:
                 try:
-                    self._client_announce_cb(voucher["invite_code"])
+                    self._client_announce_cb(voucher["invite_code"], pubkey)
                 except Exception as e:
                     logger.warning("client announce failed: %s", e)
             self.admissions.opened(
-                pubkey, invite, ip, relay_admit.valid_port(request.query.get("port")),
+                pubkey, ip, relay_admit.valid_port(request.query.get("port")),
                 lambda frame: self._wake.close(pubkey, frame))
 
         headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                    "X-Accel-Buffering": "no"}
         if invite and v_sig and voucher is None:
-            # A friend's voucher the switch does not honour: its chat stream,
-            # said so — a client that came for a peer relay lets this one go.
+            # A friend's voucher not honoured (the switch off, or the key
+            # refused here): its chat stream, said so — a client that came
+            # for a peer relay lets this one go.
             headers[RELAY_HEADER] = "off"
         if mail_voucher:
             headers[chat_wire.MAIL_VOUCHER_HEADER] = chat_wire.encode_mail_voucher(mail_voucher)
@@ -1867,7 +1873,7 @@ class SyncServer:
                     self.admissions.closed(pubkey)
                 if rec and self._client_withdraw_cb:
                     try:
-                        self._client_withdraw_cb(rec["invite_code"])
+                        self._client_withdraw_cb(rec["invite_code"], pubkey)
                     except Exception as e:
                         logger.warning("client withdraw failed: %s", e)
         return resp
@@ -2045,14 +2051,16 @@ class SyncServer:
         return self._json_response(request, {"delivered": True, "ack": ack})
 
     async def handle_relay_voucher(self, request: web.Request) -> web.Response:
-        """GET /api/relay/voucher?invite= — prove our authority to relay for
-        a client. The sender verifies the CLIENT's signature over
+        """GET /api/relay/voucher?invite= | ?pubkey= — prove our authority to
+        relay for a client, asked by its invite (a sender) or its key (another
+        relay's count, relay_admit). The sender verifies the CLIENT's signature over
         {client_pubkey, our_pubkey, until}; we cannot forge it, so a
         black-hole impostor announcing someone else's invite has nothing to
         answer with here — and the sender drops the candidate."""
         invite = request.query.get("invite", "")
+        key = request.query.get("pubkey", "")
         for pubkey, rec in self._relay_clients.items():
-            if rec["invite_code"] == invite:
+            if (pubkey == key) if key else (rec["invite_code"] == invite):
                 return self._json_response(request, {
                     "client_pubkey": pubkey,
                     "invite_code": rec["invite_code"],

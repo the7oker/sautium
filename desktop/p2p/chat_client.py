@@ -1782,10 +1782,10 @@ class ChatClient:
         except (TypeError, ValueError, OverflowError):
             relays = 0
         if is_master:
-            logger.info("The master will not relay for us: %d other relays already carry our "
-                        "invite — the wake channel stays", relays)
+            logger.info("The master will not relay for us: %d other relays already carry us — "
+                        "the wake channel stays", relays)
         else:
-            logger.info("Peer relay %s… let us go: %d other relays already carry our invite",
+            logger.info("Peer relay %s… let us go: %d other relays already carry us",
                         relay_pubkey[:8], relays)
 
     async def _send_delivery_receipt(self, envelope: dict, relay_pubkey: str,
@@ -2264,8 +2264,8 @@ class ChatClient:
                 hits = []
             # One endpoint per address first: fifty ports of one address
             # announcing the invite hide no relay behind them.
-            for relay_pk, at in await relay_admit.proven_relays(hits, invite, friend_pubkey,
-                                                                limit=6):
+            for relay_pk, at in await relay_admit.proven_relays(hits, friend_pubkey,
+                                                                invite=invite, limit=6):
                 candidates.append((relay_pk, [at], None))
 
         if master_node.master_configured() and friend_pubkey != master_node.MASTER_PUBKEY_HEX:

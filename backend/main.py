@@ -1113,9 +1113,9 @@ async def lifespan(app: FastAPI):
                 from routers.peer_chat import admissions, set_client_announce_cbs, set_own_addresses
                 set_own_addresses(_own_addresses)
                 set_client_announce_cbs(
-                    lambda code: asyncio.get_running_loop().create_task(
-                        _dht_service.announce_user_for(code)),
-                    _dht_service.withdraw_user_for)
+                    lambda code, key: asyncio.get_running_loop().create_task(
+                        _dht_service.announce_client(code, key)),
+                    _dht_service.withdraw_client)
                 _dht_service.set_client_announcers_listener(admissions.announced)
             except Exception as e:
                 logger.warning(f"relay announce callbacks failed: {e}")

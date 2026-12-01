@@ -154,7 +154,8 @@ def limit_wake_streams(n: int) -> None:
 # Peer-relay clients (Phase D): pubkey -> {invite_code, until, signature}.
 # In-memory on purpose — a relay restart drops the registry and every
 # client re-issues its voucher on reconnect. The announce hooks are wired
-# by main.py to DHTService.announce_user_for / withdraw_user_for.
+# by main.py to DHTService.announce_client / withdraw_client (the invite and
+# the key).
 _relay_clients: dict = {}
 _relay_lock = threading.Lock()
 _relay_cap = RELAY_CAP_BASE
@@ -734,14 +735,18 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
         relaying = await in_chat_lane(_read, "p2p.relay_enabled")
         if friend is None and not relaying:
             return _err("not relaying", 403)
-        if relaying:
-            # A key refused here lately meets its refusal again — after the
-            # signature, so nobody without the key learns of it or causes
-            # it, and before room and the gate, which it spends nothing of.
-            refused = admissions.refused(pubkey)
-            if refused is not None:
-                return JSONResponse(refused, status_code=409,
-                                    headers={"Retry-After": str(refused["retry_after"])})
+        # A key refused here lately meets its refusal again — after the
+        # signature, so nobody without the key learns of it or causes it,
+        # and before room and the gate, which it spends nothing of. A
+        # stranger's is the 409; a friend's voucher is not honoured and the
+        # friend has its chat stream, said so, as with the switch off —
+        # every node is the master's friend, and an older client has no
+        # bare dial to fall back on.
+        refused = admissions.refused(pubkey) if relaying else None
+        if refused is not None and friend is None:
+            return JSONResponse(refused, status_code=409,
+                                headers={"Retry-After": str(refused["retry_after"])})
+        if relaying and refused is None:
             held = _relay_clients.get(pubkey)
             if held is not None and held["invite_code"] != invite:
                 # The invite this relay announces for the key is the one its
@@ -771,18 +776,21 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                        "signature": voucher_sig}
     elif not friend:
         return _err("voucher required", 403)
-    # A friend's voucher the switch does not honour: its chat stream, said
-    # so — a client that came for a peer relay lets this one go.
-    unhonoured = bool(invite and voucher_sig) and voucher is None
     mail_voucher = await _stream_mail_voucher(request, pubkey) if friend else None
 
     if voucher is not None:
         # Read again after the last wait: a refusal that landed meanwhile
         # ends this dial too, instead of a stream on a slot it ended.
         refused = admissions.refused(pubkey)
-        if refused is not None:
+        if refused is not None and friend is None:
             return JSONResponse(refused, status_code=409,
                                 headers={"Retry-After": str(refused["retry_after"])})
+        if refused is not None:
+            voucher = None
+    # A friend's voucher not honoured (the switch off, or the key refused
+    # here): its chat stream, said so — a client that came for a peer relay
+    # lets this one go.
+    unhonoured = bool(invite and voucher_sig) and voucher is None
     ip = request.client.host if request.client else "unknown"
     sub = _wake.register(pubkey, instance, ip)
     if sub is None:
@@ -793,10 +801,10 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
         _relay_clients_changed()
         if _client_announce_cb:
             try:
-                _client_announce_cb(voucher["invite_code"])
+                _client_announce_cb(voucher["invite_code"], pubkey)
             except Exception as e:
                 logger.warning("client announce failed: %s", e)
-        admissions.opened(pubkey, invite, ip, relay_admit.valid_port(port),
+        admissions.opened(pubkey, ip, relay_admit.valid_port(port),
                           lambda frame: _wake.close(pubkey, frame))
 
     async def gen():
@@ -849,7 +857,7 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
                     admissions.closed(pubkey)
                 if rec and _client_withdraw_cb:
                     try:
-                        _client_withdraw_cb(rec["invite_code"])
+                        _client_withdraw_cb(rec["invite_code"], pubkey)
                     except Exception as e:
                         logger.warning("client withdraw failed: %s", e)
 
@@ -881,16 +889,17 @@ async def _stream_mail_voucher(request: Request, pubkey: str) -> Optional[dict]:
 
 
 @relay_router.get("/voucher")
-async def relay_voucher(invite: str = ""):
-    """Prove our authority to relay for a client — mirrors
+async def relay_voucher(invite: str = "", pubkey: str = ""):
+    """Prove our authority to relay for a client, asked by its invite (a
+    sender) or its key (another relay's count, relay_admit) — mirrors
     desktop/p2p/sync_server.handle_relay_voucher. A black-hole impostor
     announcing someone else's invite has nothing to answer with here."""
     ident = resolve_identity(settings)
     with _relay_lock:
-        for pubkey, rec in _relay_clients.items():
-            if rec["invite_code"] == invite:
+        for client, rec in _relay_clients.items():
+            if (client == pubkey) if pubkey else (rec["invite_code"] == invite):
                 return {
-                    "client_pubkey": pubkey,
+                    "client_pubkey": client,
                     "invite_code": rec["invite_code"],
                     "relay_pubkey": (ident or {}).get("public_key_hex", ""),
                     "until": rec["until"],

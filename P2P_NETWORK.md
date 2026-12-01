@@ -1197,7 +1197,7 @@ decays back to base. The signal is binary and the reaction one-sided on the
 re-announce cadence — no oscillation. Existing clients are never shed by a cap
 change.
 
-**A slot only for a node that needs one, one invite on four relays at most**
+**A slot only for a node that needs one, one key on four relays at most**
 (since 2026-12-01, RELAY-ADMIT-1, `desktop/p2p/relay_admit.py`, both relay
 surfaces). Before it nothing checked that a client was unreachable, and a
 modified client was not held to K. A voucher's slot still opens as before; two
@@ -1205,7 +1205,10 @@ checks run beside it, and either keeps it or ends the stream with a last frame,
 `relay_refused`, after which the key's every dial meets a **409** with the same
 body and `Retry-After` for an hour — read after the subscription's signature
 (nobody without the key learns of a refusal or causes one) and before room and
-the gate, which it spends nothing of:
+the gate, which it spends nothing of. A friend's voucher refused there is not
+honoured instead: the friend gets its chat stream, `X-Sautium-Relay: off`, as
+with the relay switch off — every node is the master's friend, and an older
+client has no bare dial to fall back on:
 
 - **The knock.** The client names the port it announces (`port=` on the wake
   stream, validated as `probe-connect` validates its own: anything else is no
@@ -1221,10 +1224,12 @@ the gate, which it spends nothing of:
   refusal only says where it was reached (a client whose verdict the knock did
   not turn probes again — it never takes the relay's word). The knock corrects
   an honest node with a stale verdict: a modified one can always not answer.
-- **The count.** The relay's own announce of the client's invite, and its
-  15-minute re-announce, hand back the other announcers (libtorrent answers an
+- **The count.** Every relay with a voucher slot announces the client's KEY
+  beside its invite — `Sautium-relayed:{pubkey}` (the name before an invite's
+  `#` is the client's to choose; the key is not) — and its own announce of it,
+  and each re-announce, hand back the other announcers (libtorrent answers an
   announce as it answers a lookup — measured 2026-12-01 on 2.1.3 and 2.1.1, so
-  no traversal of its own). Only a relay that PROVES the client's voucher — the
+  no traversal of its own); `GET /api/relay/voucher?pubkey=` answers by key. Only a relay that PROVES the client's voucher — the
   senders' own test — counts: a dead relay's entry outlives it, and anyone can
   announce anyone's invite from many ports but cannot sign its voucher, so a
   flood hides relays (the count fails open) and never refuses a victim; one
@@ -1234,12 +1239,22 @@ the gate, which it spends nothing of:
   the same account (one key, its own K — it keeps one peer relay beside the
   master's slot) or a relay whose stream to the client died unnoticed. A key
   is counted again whenever a new announcer appears, so a client that dialled
-  many relays at once is let go by them at the next re-announce. The count is
-  by the invite as the client presents it (2026-12-01): the name before `#`
-  is the client's to choose, so a modified client that presents its invite
-  under other names is counted apart under each. A key has one spelling at a
-  relay (64 lowercase hex, else 400), and one invite while its slot is held
-  (another is refused, 403).
+  many relays at once is let go by them at the next re-announce. A relay older
+  than this answers no question by key and is not counted (the count fails
+  open). A key has one spelling at a relay (64 lowercase hex, else 400), and
+  one invite while its slot is held (another is refused, 403).
+
+**Every key announce is on the traversal lane** (since 2026-12-01): the node's
+own keys (the node, the user, the capabilities) and its clients' invites and
+keys take the lane's third side, one per 3 s like the tail and the search —
+never a burst at a cycle's start or a restart's reconnects — with half the lane
+whenever another side waits, all of it otherwise, never held while HQPlayer
+plays and never slowed by the load pace. A full relay (100 slots) keeps
+2 + 2×100 + its capabilities ≈ 206 keys: alone a cycle takes ~10 min of its
+15; beside the tail or the search ~21 min, inside an entry's life — and all
+the node's announces together stay at the measured-safe 0.33/s. Lookups are
+not announces and stay off the lane where they are on a message's path (a
+friend's invite); the relay-cap and node lookups are one each per 15 min.
 
 A pass is remembered 24 h (the voucher's life; the next dials knock no more),
 a refusal 1 h, in the process: a restart forgets both. A friend's bare stream
