@@ -1233,6 +1233,12 @@ async def _scan_look(course: _ScanCourse):
         pins = _dlna_pins()
         now = {**_dlna_discovered, **pins}
         for key, infos in kept.items():
+            if key in pins and key not in held:
+                # pinned while the scan described (add_device): held now, so
+                # the UDN-claim rule above is its as well
+                mine = set(known_locations(pins[key]))
+                if any(info["location"] in mine for info in infos):
+                    infos = [info for info in infos if info["location"] in mine]
             first, *rest = infos
             row = {**remember_location(now.get(key, {}), first), "udn": key}
             for info in rest:

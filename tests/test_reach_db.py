@@ -1773,3 +1773,41 @@ def test_an_older_read_landing_after_a_newer_one_never_writes_back_what_it_found
     assert not slow.is_alive()
     assert [it.play for it in items] == [None, None]
     assert not any(_streams(it) for it in items)
+
+
+def test_what_the_sounding_slot_is_owed_survives_an_older_read_landing_last(node, monkeypatch):
+    """The slot the output sounds keeps its way in through a re-read and is
+    owed its reading until the output leaves it. A newer read owes it; an
+    older one landing after says nothing of it — it never clears the owe,
+    or the slot, left, would stream on while its file is here."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    node["gone"](True)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    mgr.reach_changed()
+    assert mgr.queue.swap_play(items[0], items[0].play, {"kind": "proxy", "token": "landed"}, bump=False)
+    mgr._latest_status = {"state": "playing", "track_index": 1}       # its stream sounds
+    real, first = substitute.native_plays, threading.Event()
+    held, release = threading.Event(), threading.Event()
+
+    def native_plays(its, output_id, endpoint_id):
+        found = real(its, output_id, endpoint_id)
+        if not first.is_set():
+            first.set()
+            held.set()
+            assert release.wait(15)
+        return found
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](False)
+    slow = threading.Thread(target=mgr.reach_changed)
+    slow.start()
+    assert held.wait(15)
+    mgr.reach_changed()
+    assert mgr._reach_owed is items[0] and items[0].play["kind"] == "proxy"
+    release.set()
+    slow.join(15)
+    assert mgr._reach_owed is items[0]
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    mgr._reach_follows(None, "stopped")                                 # the output left it
+    assert _wait(lambda: items[0].play is None)

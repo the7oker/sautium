@@ -260,7 +260,9 @@ class CanonicalQueue:
         with self._lock:
             plays = [it.play if it is hold else play
                      for it, play in zip(self._items, resolve(list(self._items)))]
-            self._read_now(self._items)
+            # the held slot keeps its way in unread: a read begun before
+            # this one may still say what it owes
+            self._read_now([it for it in self._items if it is not hold])
             for it, play in zip(self._items, plays):
                 _set_play(it, play)
             self._version += 1
@@ -319,15 +321,16 @@ class CanonicalQueue:
                 self._version += 1
             return moved
 
-    def read_ways_in(self, pick, plays, among: Optional[list] = None) -> list[tuple]:
+    def read_ways_in(self, pick, plays, among: Optional[list] = None) -> tuple[int, list[tuple]]:
         """What opens here changed under the queue (PlaybackManager.
         reach_changed): the way in of every slot `pick` names — of `among`
         alone where given — read through `plays` (the active output's
         native_plays) OUTSIDE the queue's lock, for it asks the database and
         the file system (a CUE image's source is stat'ed for its cut, B-150):
         the queue's readers and the presses do not wait on a disk for it (an
-        HQPlayer's own mirroring still reads every slot under the lock: its
-        design, hqp_backend._ways_in). Each read is kept with its number and
+        HQPlayer's own mirroring, an output's attach and a rebind's moved
+        slots still read under the lock: hqp_backend._ways_in, reresolve,
+        rebind). Each read is kept with its number and
         what it read of each slot (_as_read), for reread to apply under the
         lock."""
         with self._lock:
@@ -348,10 +351,12 @@ class CanonicalQueue:
         re-read of every slot, a rebind's): no read begun before it lands
         on them. Caller holds the queue's lock."""
         ticket = self._ticket()
+        queued = {id(it) for it in self._items}
+        self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
         for it in items:
             self._read_by[id(it)] = ticket
 
-    def reread(self, read: tuple, hold: Optional[QueueItem] = None) -> tuple[list, bool, list]:
+    def reread(self, read: tuple, hold: Optional[QueueItem] = None) -> tuple[list, Optional[bool], list]:
         """A read_ways_in applied under the queue's lock, the origin
         untouched: each slot still queued and still what was read of it
         takes its way in. A slot whose way in is a file again keeps nothing
@@ -364,15 +369,20 @@ class CanonicalQueue:
         again, a start's look, the files' wake), and the last to land is not
         always the last begun — an older one, its disk slow to answer,
         would write back what the newer found gone.
-        Returns the items whose way in changed, whether `hold`'s would have,
-        and the raced; the version is bumped when any changed."""
+        Returns the items whose way in changed, whether `hold`'s would have
+        (None: no word of it — a later read landed on it, and said), and the
+        raced; the version is bumped when any changed."""
         ticket, rows = read
         with self._lock:
             queued = {id(it) for it in self._items}
             self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
             changed, raced, owed = [], [], False
             for it, seen, play in rows:
-                if id(it) not in queued or self._read_by.get(id(it), 0) > ticket:
+                if id(it) not in queued:
+                    continue
+                if self._read_by.get(id(it), 0) > ticket:
+                    if it is hold:
+                        owed = None
                     continue
                 if not _still(it, seen):
                     raced.append(it)

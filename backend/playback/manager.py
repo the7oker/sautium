@@ -1788,8 +1788,6 @@ class PlaybackManager:
                 plays = lambda items: substitute.native_plays(items, backend.id, endpoint_id)
             moved = self.queue.rebind(rebind_origins, plays, retracked, tracker.follow)
             reread, raced = self._reread_ways_in(backend, read) if backend is not None else ([], [])
-            # a slot the rebind moved was read just now, by it
-            raced = [it for it in raced if not any(it is m for m in moved)]
             if moved or reread:
                 if moved:
                     logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
@@ -1888,7 +1886,7 @@ class PlaybackManager:
             return [], []
         sounding = self._sounding()
         changed, owed, raced = self.queue.reread(items, hold=sounding)
-        if whole or owed:
+        if owed is not None and (whole or owed):
             self._reach_owed = sounding if owed else None
         return changed, raced
 
