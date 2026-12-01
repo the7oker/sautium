@@ -423,16 +423,24 @@ class AudioAnalyzer:
 
         from device import get_device
         self.device = device or get_device()
-        self.ensemble = None
 
     # --- Model management ---
 
+    # The pair is read from its module's cache at each use, never kept here:
+    # that cache is its one owner, which model_cache's give-back empties
+    # (MODELS-RUN-1, B-195)
     def load_model(self):
-        """Acquire the process-wide AST+PaSST ensemble singleton."""
-        if self.ensemble is not None:
-            return
+        """The process-wide AST+PaSST tagger, loaded if it is not."""
         from instrument_tagger import get_instrument_tagger
-        self.ensemble = get_instrument_tagger(self.device)
+        return get_instrument_tagger(self.device)
+
+    @property
+    def ensemble(self):
+        return self.load_model()
+
+    def model_loaded(self) -> bool:
+        from instrument_tagger import loaded
+        return loaded(self.device)
 
     # --- librosa DSP features ---
 
@@ -668,11 +676,14 @@ class AudioAnalyzer:
                     # The registrations commit before the long part, so no
                     # other pass waits on them while the batch is tagged
                     db.commit()
-                    if todo and self.ensemble is None:
+                    if todo and not self.model_loaded():
                         # loaded once there is something to tag: a queue the
-                        # groups hold whole never takes the pair's memory
+                        # groups hold whole never takes the pair's memory —
+                        # and again after a wait for the music gave it back;
+                        # the load is no part of the batch's pace
+                        load_began = time.monotonic()
                         self.load_model()
-                        batch_began = time.monotonic()
+                        batch_began += time.monotonic() - load_began
 
                     decoded = list(io_pool.map(lambda row: self._decode(row, longest),
                                                [row for row, _ in todo]))
@@ -699,7 +710,10 @@ class AudioAnalyzer:
                         # batch is no pace either
                         whole = whole and outcome != "failed"
                         analysed += len(audio) / DECODE_SR
+                    # the batch's audio goes before the next seam, which may
+                    # wait as long as a listening
                     del decoded
+                    audio = None
                     # Batch GPU work (AST/PaSST) is done — return the
                     # allocator's free blocks so the footprint tracks the live
                     # per-batch working set, not the run's cumulative peak (MPS

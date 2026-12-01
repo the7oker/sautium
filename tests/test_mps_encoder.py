@@ -195,7 +195,7 @@ def test_queries_of_every_length_are_one_shape_and_the_callers_meet_the_set(enco
         assert set(shapes.seen) == {(1, 64)}
         search._encode_enrichment_query(mps_probe.text(30, rng))
         lyrics = LyricsEmbeddingGenerator(device="mps")
-        lyrics.model = encoder.model
+        monkeypatch.setitem(text_embedder._cache, (lyrics.model_name, "mps"), encoder.model)
         lyrics.query_to_embedding(mps_probe.text(40, rng))
         assert set(shapes.seen) == {(1, 64)}
         assert mps_probe.live_malloc()["mb"] - before <= 12 + 20       # that shape's graphs, if new
@@ -218,7 +218,6 @@ def clap():
     yield generator
     # a singleton of the process: what this module loaded, it gives back
     clap_model._cache.pop((generator.model_name, "mps"), None)
-    generator.model = generator.processor = None
     gc.collect()
     device.empty_cache("mps")
 
@@ -230,7 +229,8 @@ def test_clap_queries_of_every_length_are_a_few_shapes_and_the_same_vectors(clap
     import torch
     from device import autocast, cast_inputs
     seen = []
-    hook = clap.model.text_model.register_forward_pre_hook(
+    processor, model = clap.clap()
+    hook = model.text_model.register_forward_pre_hook(
         lambda module, args, kwargs: seen.append(tuple(kwargs["input_ids"].shape)), with_kwargs=True)
     rng = random.Random(6)
     queries = [" ".join(rng.choices(mps_probe.VOCABULARY, k=n)) for n in range(1, 78)]
@@ -242,10 +242,10 @@ def test_clap_queries_of_every_length_are_a_few_shapes_and_the_same_vectors(clap
         assert set(seen[1:]) <= {(1, 16), (1, 32), (1, 64), (1, 128)}, set(seen)
         assert grown <= 4 * 12 + 20, grown
         for query, vector in zip(queries[::7], got[::7]):
-            inputs = clap.processor(text=[query], return_tensors="pt", padding=True)
-            inputs = {k: v.to("mps") for k, v in cast_inputs(inputs, clap.model.dtype).items()}
+            inputs = processor(text=[query], return_tensors="pt", padding=True)
+            inputs = {k: v.to("mps") for k, v in cast_inputs(inputs, model.dtype).items()}
             with torch.no_grad(), autocast("mps"):
-                exact = clap.model.get_text_features(**inputs)
+                exact = model.get_text_features(**inputs)
             exact = torch.nn.functional.normalize(exact.float(), p=2, dim=1)[0].cpu().numpy()
             assert float(np.dot(vector, exact)) >= 0.999
     finally:

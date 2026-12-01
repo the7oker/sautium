@@ -239,18 +239,31 @@ class _Lane:
         self.idle: List[Callable[[], None]] = []
         self.closed = False
 
-    def wait_turn(self, name: str) -> bool:
+    def wait_turn(self, name: str, before: Optional[Callable[[], None]] = None,
+                  stop: Optional[Callable[[], bool]] = None) -> bool:
         """Under cv: wait behind the passes that asked first; False when the
-        node stops meanwhile."""
+        node stops meanwhile, or the waiter's own `stop()` is set (its setter
+        calls interrupt_waits()). `before()` runs once the ticket is in the
+        queue, outside cv: the order stays the one asked in."""
         ticket = object()
         self.queue.append(ticket)
+        stopped = False
         try:
+            if before is not None:
+                self.cv.release()
+                try:
+                    before()
+                finally:
+                    self.cv.acquire()
             while not self.closed and (self.holder is not None or self.queue[0] is not ticket):
+                stopped = stop is not None and stop()
+                if stopped:
+                    break
                 self.cv.wait()
         finally:
             self.queue.remove(ticket)
             self.cv.notify_all()
-        if self.closed:
+        if self.closed or stopped:
             return False
         self.holder, self.thread = name, threading.get_ident()
         return True
@@ -272,14 +285,21 @@ def at_pass_end(fn: Callable[[], None]) -> None:
 
 
 @contextlib.contextmanager
-def heavy_pass(name: str, *, wait: bool = True):
+def heavy_pass(name: str, *, wait: bool = True,
+               on_wait: Optional[Callable[[bool], None]] = None,
+               stop: Optional[Callable[[], bool]] = None):
     """Hold the accelerator for one heavy model pass: True inside once held.
     While a pass holds it or waits for it, the next one waits its turn — or,
     with `wait=False`, does not hold it and is False inside at once. Once the
     node stops (close_heavy_passes) every pass is False inside. The end gives
     back what the pass took (at_pass_end, the allocator's free blocks), then
-    frees the accelerator."""
+    frees the accelerator. `on_wait(True)` runs before a wait for its turn
+    and `on_wait(False)` after it, outside the lane's lock: what the pass
+    holds is not held through another's turn — the one before it may wait for
+    the music as long as a listening (MODELS-RUN-1). A waiter whose `stop()`
+    is set leaves the queue at interrupt_waits(), False inside."""
     lane = _lane
+    waited = False
     with lane.cv:
         if lane.thread == threading.get_ident():
             raise RuntimeError(f"{name}: this thread holds the accelerator already ({lane.holder})")
@@ -293,11 +313,17 @@ def heavy_pass(name: str, *, wait: bool = True):
         else:
             logger.info("%s waits for the accelerator: %s holds it, %d before it", name,
                         lane.holder or "none", len(lane.queue))
-            held = lane.wait_turn(name)
+            waited = on_wait is not None
+            held = lane.wait_turn(name, before=(lambda: on_wait(True)) if waited else None,
+                                  stop=stop)
     if not held:
+        if waited:
+            on_wait(False)
         yield False
         return
     try:
+        if waited:
+            on_wait(False)
         yield True
     finally:
         # A pass that gave way and found the node stopping holds nothing now
@@ -371,6 +397,13 @@ def call_when_idle(fn: Callable[[], None]) -> None:
                 _lane.idle.append(fn)
             return
     _call(fn)
+
+
+def interrupt_waits() -> None:
+    """A waiting pass's own stop was set: every waiting pass looks at it
+    again."""
+    with _lane.cv:
+        _lane.cv.notify_all()
 
 
 def close_heavy_passes() -> None:

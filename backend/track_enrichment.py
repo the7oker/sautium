@@ -156,14 +156,25 @@ def run_parallel_enrichment(
     left_the_lane = []
 
     said = {}
+    # The models' hold of the half under way: let go for each wait for the
+    # music and taken again after it — in "loaded when needed" its models go
+    # back for the wait, as the background drain's (e2a6f942), and the next
+    # batch that uses one loads it again; kept, they stay (MODELS-RUN-1, B-195)
+    half = {}
 
     def _waiting(held):
         # The run's progress line while it waits for the music (Q6)
+        hold = half.get("hold")
         if held:
+            if hold is not None:
+                hold.let_go()
             said["gpu"] = pipeline_progress.get("gpu")
             pipeline_progress["gpu"] = load_meter.LISTENING_WAIT
-        elif pipeline_progress.get("gpu") == load_meter.LISTENING_WAIT:
-            pipeline_progress["gpu"] = said.get("gpu")
+        else:
+            if hold is not None:
+                hold.take_again()
+            if pipeline_progress.get("gpu") == load_meter.LISTENING_WAIT:
+                pipeline_progress["gpu"] = said.get("gpu")
         _update_progress()
 
     def _seam():
@@ -193,12 +204,14 @@ def run_parallel_enrichment(
             # The tagger is held while the switch is off too: it may be turned
             # on under way (_instruments_wanted), and a hold loads nothing
             with heavy_pass("the analysis run's audio half") as held, \
-                    model_cache.held(("clap", "tagger"), "the analysis run's audio half"):
+                    model_cache.held(("clap", "tagger"), "the analysis run's audio half") as hold:
                 if not held:        # the node stops
                     return combined
+                half["hold"] = hold
                 try:
                     _audio_half(combined)
                 finally:
+                    half.pop("hold")
                     # Nothing after this half needs AST+PaSST: on the profiles that
                     # want the memory back more than an instant next run, the pair
                     # goes before the accelerator is free, a cancelled run's too
@@ -434,9 +447,10 @@ def run_parallel_enrichment(
     import model_cache
     from device import heavy_pass
     with heavy_pass("the analysis run's text half") as held, \
-            model_cache.held("text", "the analysis run's text half"):
+            model_cache.held("text", "the analysis run's text half") as hold:
         if not held:                # the node stops
             return result_parts
+        half["hold"] = hold
         # Text embeddings
         try:
             from text_embeddings import generate_text_embeddings

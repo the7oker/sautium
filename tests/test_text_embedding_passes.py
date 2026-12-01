@@ -259,9 +259,21 @@ def _texts(*long_at):
 
 
 def _run(db, kind, encoder):
+    import text_embedder
     gen = PASSES[kind][1](db)
-    gen.model = encoder
-    return gen.generate_all(db)
+    key = (gen.model_name, gen.device)
+    text_embedder._cache[key] = encoder
+    try:
+        return gen.generate_all(db)
+    finally:
+        text_embedder._cache.pop(key, None)
+
+
+def _encoder(monkeypatch, gen, model):
+    """`model` as the process's encoder where `gen` reads it: the text
+    encoder's module cache, its one owner (a generator keeps none)."""
+    import text_embedder
+    monkeypatch.setitem(text_embedder._cache, (gen.model_name, gen.device), model)
 
 
 def _embedded(db, kind) -> set:
@@ -509,14 +521,14 @@ def test_the_cpu_copy_is_loaded_once_a_pass_and_given_back_at_its_end(cpu_copy, 
     assert cpu_copy.loads == [(NAME, "cpu"), (NAME, "cpu")]
 
 
-def test_a_bio_pass_on_mps_writes_the_bio_over_the_share_from_the_cpu(db, cpu_copy):
+def test_a_bio_pass_on_mps_writes_the_bio_over_the_share_from_the_cpu(db, cpu_copy, monkeypatch):
     from enrichment_embeddings import ArtistBioEmbeddingGenerator
     texts = _texts()
     texts[3] = _words(150, 3)
     _bios(db, texts)
     db.commit()
     gen = ArtistBioEmbeddingGenerator(batch_size=4, device="mps")
-    gen.model = Tokenized()
+    _encoder(monkeypatch, gen, Tokenized())
     stats = gen.generate_all(db)
     assert (stats["success"], stats["failed"], "stopped" in stats) == (10, 0, False), stats
     assert _embedded(db, "artist bios") == set(range(10))
@@ -634,7 +646,8 @@ def test_a_cpu_with_no_memory_for_the_copy_stops_the_pass(db, caplog, cpu_copy, 
     monkeypatch.setattr(text_embedder, "_load", no_room if load == "the allocator"
                         else _a_bin_load_refused(tmp_path, monkeypatch))
     gen = PASSES["artist bios"][1](db)
-    gen.device, gen.model = "mps", Tokenized(lambda texts, batch_size: True)
+    gen.device = "mps"
+    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
     stats = gen.generate_all(db)
     # in the words of the error that says so, not transformers' of a checkpoint
     said = {"the allocator": "DefaultCPUAllocator: not enough memory",
@@ -668,14 +681,15 @@ def test_a_text_mps_cannot_take_alone_goes_to_the_cpu(cpu_copy):
 
 
 @pytest.mark.parametrize("kind", PASSES)
-def test_a_pass_on_a_refusing_mps_is_done_on_the_cpu(db, caplog, cpu_copy, kind):
+def test_a_pass_on_a_refusing_mps_is_done_on_the_cpu(db, caplog, cpu_copy, kind, monkeypatch):
     """The Mac's case: every allocation on MPS refused. The pass is done, not
     stopped every half hour."""
     PASSES[kind][0](db, _texts())
     db.commit()
     caplog.set_level(logging.DEBUG)
     gen = PASSES[kind][1](db)
-    gen.device, gen.model = "mps", Tokenized(lambda texts, batch_size: True)
+    gen.device = "mps"
+    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
     stats = gen.generate_all(db)
     assert (stats["success"], stats["failed"], "stopped" in stats, _embedded(db, kind)) == (
         10, 0, False, set(range(10)))
@@ -685,12 +699,13 @@ def test_a_pass_on_a_refusing_mps_is_done_on_the_cpu(db, caplog, cpu_copy, kind)
     assert len(_refusals(caplog)) == 1
 
 
-def test_a_pass_whose_cpu_cannot_take_a_few_tokens_either_stops(db, caplog, cpu_copy):
+def test_a_pass_whose_cpu_cannot_take_a_few_tokens_either_stops(db, caplog, cpu_copy, monkeypatch):
     _bios(db, _texts())
     db.commit()
     cpu_copy.full = lambda texts, batch_size: True
     gen = PASSES["artist bios"][1](db)
-    gen.device, gen.model = "mps", Tokenized(lambda texts, batch_size: True)
+    gen.device = "mps"
+    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
     stats = gen.generate_all(db)
     assert stats["stopped"].startswith("out of memory on cpu: MPS backend out of memory")
     assert (stats["success"], stats["failed"], _embedded(db, "artist bios")) == (0, 4, set())
@@ -934,7 +949,7 @@ def test_the_search_queries_go_through_the_closed_set(cpu_copy, monkeypatch):
         model=model, device="mps", model_name=NAME))
     assert float(search._encode_enrichment_query(_words(10))[0]) == pytest.approx(_mark(_words(10)))
     gen = LyricsEmbeddingGenerator(device="mps")
-    gen.model = model
+    _encoder(monkeypatch, gen, model)
     assert float(gen.query_to_embedding(_words(20))[0]) == pytest.approx(_mark(_words(20)))
     assert model.forwards == [(1, 64)] * 2
 

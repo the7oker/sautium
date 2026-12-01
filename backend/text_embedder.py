@@ -69,11 +69,19 @@ def get_text_embedder(model_name: str, device: str):
 
 
 def release() -> list:
-    """Every loaded copy dropped from the cache, handed to model_cache's
-    give-back, which frees them."""
+    """Every loaded copy dropped from the cache — a pass's CPU copy too (on
+    MPS: a pass whose hold lapsed while it waits for the music gives it back
+    with the device's) — handed to model_cache's give-back, which frees
+    them. Its caller holds model_cache._factory_lock, which a load of the CPU
+    copy takes before _cpu_lock."""
+    global _cpu
     with _lock:
         dropped = list(_cache.values())
         _cache.clear()
+    with _cpu_lock:
+        if _cpu is not None:
+            dropped.append(_cpu[1])
+            _cpu = None
     for model in dropped:
         _part_from_card(model)
     return dropped
@@ -403,13 +411,16 @@ def _cpu_copy(name: str):
     from device import out_of_memory
     global _cpu
     with _cpu_lock:
+        if _cpu is not None and _cpu[0] == name:
+            return _cpu[1]
+    # The device's model's own snapshot (from_hub reads it from the cache),
+    # loaded as every load of the process: one at a time, _factory_lock
+    # before _cpu_lock — the order of a give-back, which releases this copy
+    with model_cache._factory_lock, _cpu_lock:
         if _cpu is None or _cpu[0] != name:
             try:
-                # The device's model's own snapshot (from_hub reads it from the
-                # cache), loaded as every load of the process: one at a time
-                with model_cache._factory_lock:
-                    _cpu = (name, _load(name, "cpu"))
-                    model_cache.trim()
+                _cpu = (name, _load(name, "cpu"))
+                model_cache.trim()
             except Exception as e:
                 said = out_of_memory(e)
                 if said is None:
