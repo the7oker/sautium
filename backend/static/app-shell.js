@@ -15816,7 +15816,7 @@
       inputs: () => ({ username: nameInput.value.trim(), email: '' }),
       onUse: (phrase) => { pass2Input.value = phrase; pass2Input.type = 'text'; },
     });
-    nameInput.addEventListener('input', newPass.refresh);
+    nameInput.addEventListener('change', newPass.refresh);
     const passInput = newPass.field;
     const currentInput = overlay.querySelector('#idCurrent');
     const confirmRow = overlay.querySelector('#idConfirmRow');
