@@ -5,11 +5,12 @@
  "inputs": [
   "Dockerfile.mac",
   "agents/claude-code",
+  "agents/codex",
   "node_user.py",
   "requirements-ml.txt",
   "requirements.txt"
  ],
- "runtime": "e745186cafc40c07b547796ce3119d72798873a23113fcc448e0fafe5ca6c754",
+ "runtime": "dc6d80961fc74b090883072f364fc2b3ee4742c49dcbe4b488e867041dd92e41",
  "registries": [
   "ghcr.io/the7oker/sautium-node"
  ],

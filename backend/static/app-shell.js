@@ -17096,7 +17096,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Codex is not installed in this container. Rebuild the Sautium image (it bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
+            This install was set up without Codex. On the machine, run <b>./sautium setup --assistant codex</b> (or rebuild the Sautium image, which bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
           </div>
         </div>`;
     }
