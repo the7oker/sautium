@@ -713,7 +713,17 @@ See:
   `diagnostics` (its report JSON by section since 2026-11-21: the machine's
   facts apart from the containers' logs by name, so a support bundle takes
   the facts without a tick and the logs only with one — the newest kept
-  log among them, the kept logs' names among the facts) — asked by the NAME
+  log among them, the kept logs' names among the facts), and since
+  2026-12-01 HQPlayer Desktop on the machine (HQP-SERVICE-1, B-228:
+  `hqplayer` a look, `hqplayer-start|stop|restart` on the ONE unit the host
+  recorded in `./host/hqplayer.json` — written by `./sautium hqplayer`, the
+  person's own unit adopted by its name and never written, or
+  `sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>`, the
+  settings its control does not reach written to `settings.xml` and its Qt
+  `.conf` from the agent's allowlist with HQPlayer stopped, a copy kept,
+  read back, put back on a failed start; no volume key; the node hears its
+  DAC leave and return by the kernel's uevents and restarts a wedged
+  HQPlayer at the return, `backend/hqp_here.py`) — asked by the NAME
   of an empty file in `./run/requests`,
   the one folder of the agent's a container writes. **The host's side never
   opens a path a container can write**: the folder is emptied by handles

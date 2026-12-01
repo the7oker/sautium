@@ -1828,7 +1828,10 @@ CREATE TABLE IF NOT EXISTS user_settings (
 -- ============================================================
 
 DO $$ BEGIN
-    CREATE TYPE host_verb AS ENUM ('check', 'update', 'diagnostics');
+    -- hqplayer*: HQPlayer on this machine (HQP-SERVICE-1) — a look, the acts on
+    -- the one unit the host recorded, and its settings written to its files
+    CREATE TYPE host_verb AS ENUM ('check', 'update', 'diagnostics', 'hqplayer', 'hqplayer-start',
+                                   'hqplayer-stop', 'hqplayer-restart', 'hqplayer-set');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN

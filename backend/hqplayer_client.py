@@ -606,6 +606,11 @@ class HQPlayerClient:
         # this node's own after a silence
         self.connections = 0
         self.losses = 0
+        # An HQPlayer that takes the connection and answers nothing, said
+        # once by the link that holds this client (HqpLink._mute): its tries
+        # meanwhile are debug — 761 tries in four hours wrote three lines each
+        # on the Pi master (B-231)
+        self.quiet = False
         self._outcomes = threading.local()
         # Called with every outcome, failures and successes alike — the
         # playback backend's trace listens on its link's client.
@@ -724,7 +729,7 @@ class HQPlayerClient:
         self.socket = sock
         self.buffer = bytearray()
         self.connections += 1
-        logger.info(f"Connected to HQPlayer at {at[0]}:{at[1]}")
+        (logger.debug if self.quiet else logger.info)(f"Connected to HQPlayer at {at[0]}:{at[1]}")
 
     def dial(self, address: Tuple[str, int]) -> Optional[socket.socket]:
         """A new connection to HQPlayer at `address`, set up for this client's
@@ -792,7 +797,7 @@ class HQPlayerClient:
                 pass
             self.socket = None
             self.buffer = bytearray()
-            logger.info("Disconnected from HQPlayer")
+            (logger.debug if self.quiet else logger.info)("Disconnected from HQPlayer")
 
     def is_connected(self) -> bool:
         """Check if connected to HQPlayer"""
@@ -898,7 +903,7 @@ class HQPlayerClient:
                 self.losses += 1
                 self.disconnect()
                 return None
-            logger.warning(f"HQPlayer did not answer within {wait:g} s")
+            (logger.debug if self.quiet else logger.warning)(f"HQPlayer did not answer within {wait:g} s")
             self._io_error = f"no answer within {wait:g} s"
             self.timed_out = True
             how = "timeout"

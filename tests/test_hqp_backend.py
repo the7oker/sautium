@@ -9121,6 +9121,29 @@ def test_a_silence_no_build_of_ours_came_before_is_hqplayer_not_answering(fake, 
                  and mgr._latest_status.get("state") == "playing", timeout=10)
 
 
+def test_a_wedged_hqplayer_is_said_once_not_at_every_try(fake, output, monkeypatch, caplog):
+    """B-231: HQPlayer that takes the connection and answers nothing (its DAC
+    gone while it played: the Pi master, 761 tries in four hours, three lines
+    each) is said once as it begins — the client's own lines for each try
+    quiet meanwhile — and once as it ends, with how long it lasted."""
+    import logging
+    mgr, b = output
+    _quick_polls(monkeypatch)
+    quiet = _seen(mgr, "not_answering")
+    caplog.set_level(logging.DEBUG)
+    fake.silence(4.0)
+    assert _wait(lambda: any(quiet), timeout=10)
+    assert _wait(lambda: not mgr._latest_status.get("not_answering"), timeout=10)
+    said = [r for r in caplog.records if r.levelno >= logging.INFO]
+    begun = [r for r in said if "answers nothing" in r.getMessage()]
+    ended = [r for r in said if "answers again after" in r.getMessage()]
+    assert len(begun) == 1 and begun[0].levelno == logging.WARNING
+    assert len(ended) == 1
+    tries = [r for r in caplog.records if "did not answer within" in r.getMessage()]
+    assert tries and all(r.levelno == logging.DEBUG for r in tries[1:])
+    assert not b._link.client.quiet
+
+
 def test_picking_the_hqplayer_already_driven_leaves_it_playing(fake, listens, monkeypatch):
     """The HQPlayer the output drives, picked again in the Output picker,
     stays the output: nothing is stopped."""

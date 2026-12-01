@@ -20,11 +20,20 @@
   request and answer.
 - GET /api/host/diagnostics/report — the last report as text for the page,
   and when it was made.
+- HQPlayer on this machine (HQP-SERVICE-1): POST /api/host/hqplayer (a look),
+  /hqplayer-start, /hqplayer-stop, /hqplayer-restart — the one unit the host
+  recorded, never one a request names — and POST /api/host/hqplayer-set
+  with the settings (each an `hqplayer-set.<key>.<value>` name, the agent's
+  allowlist the bound); GET /api/host/hqplayer — the HQPlayer screen's
+  block (hqp_here.summary), `?look=1` asking HQPlayer itself once. Every
+  answer of theirs carries what the host sees, and wakes the screen by
+  name (`event: hqplayer_here` on the Library stream).
 """
 
+import asyncio
 import logging
 import secrets
-from typing import Optional
+from typing import Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -138,10 +147,16 @@ def leave_request(verb: str) -> None:
     """The request left for the agent and on record, the page woken — a
     page's ask and the support worker's (backend/diag_node.py)."""
     host_channel.ask(verb)
+    _asked(verb)
+
+
+def _asked(verb: str) -> None:
     db_execute("INSERT INTO host_requests (verb, asked_at) VALUES (%s, now()) "
                "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at", (verb,))
-    from routers.settings import notify_library_subscribers
+    from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
+    if verb in host_channel.HQP_VERBS:
+        _tell_library_streams("hqplayer_here")
 
 
 @router.post("/answer")
@@ -158,7 +173,10 @@ async def answer(body: Answer, request: Request) -> dict:
         # An answer the agent sends again after the node missed it carries no
         # report: the one kept stays
         "report = CASE WHEN EXCLUDED.verb = 'diagnostics' AND EXCLUDED.outcome = 'done' "
-        "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report ELSE host_requests.report END",
+        "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
+        # What the host sees of HQPlayer, said by every answer of its verbs
+        "WHEN EXCLUDED.verb::text LIKE 'hqplayer%%' AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
+        "ELSE host_requests.report END",
         body.model_dump(exclude={"replayed"}))
     if body.verb == "check" and body.outcome in ("current", "rewrite", "refused"):
         # An offer that stopped (a check that did not run, or ran within the
@@ -179,8 +197,25 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
-    from routers.settings import notify_library_subscribers
+    from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
+    if body.verb in host_channel.HQP_VERBS:
+        import hqp_here
+        view = host_channel.read_hqplayer(body.report)
+        if view is not None and view.get("answering") is True:
+            # HQPlayer answered the host's agent after its start: the breaker
+            # the node's refused dials opened meanwhile closes, or the screen's
+            # next look reads it stopped for six seconds more
+            await asyncio.to_thread(hqp_here.answered_on_the_host)
+        _tell_library_streams("hqplayer_here")
+    if body.verb in ("hqplayer-restart", "hqplayer-set") and not body.replayed:
+
+        def put_back() -> None:
+            try:
+                hqp_here.after_restart(body.outcome, view)
+            except Exception:
+                logger.exception("HQPlayer's DSP was not put back after its restart")
+        asyncio.get_running_loop().run_in_executor(None, put_back)
     if not body.replayed:
         host_channel.answered(body.verb, body.outcome)
     if body.verb in ("check", "update"):
@@ -190,12 +225,42 @@ async def answer(body: Answer, request: Request) -> dict:
     return {"ok": True}
 
 
+@router.get("/hqplayer")
+async def hqplayer_here(look: bool = False) -> dict:
+    import hqp_here
+    return await asyncio.to_thread(hqp_here.summary, look)
+
+
+class HqpSettings(BaseModel):
+    settings: Dict[str, str] = Field(..., min_length=1, max_length=len(host_channel.HQP_SETTINGS))
+
+
+@router.post("/hqplayer-set")
+async def hqplayer_set(body: HqpSettings) -> dict:
+    import hqp_here
+    try:
+        names = host_channel.settings_names(body.settings)
+        await asyncio.to_thread(hqp_here.remember_dsp)
+        host_channel.ask_settings(names)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except host_channel.NoChannel as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    _asked("hqplayer-set")
+    return {"asked": "hqplayer-set"}
+
+
 @router.post("/{verb}")
 async def ask(verb: str) -> dict:
-    if verb not in host_channel.VERBS:
+    if verb not in host_channel.VERBS or verb == "hqplayer-set":
         raise HTTPException(status_code=404, detail="no such request")
     try:
-        leave_request(verb)
+        if verb == "hqplayer-restart":
+            import hqp_here
+            # It reads HQPlayer's DSP first (asked of HQPlayer): off the loop
+            await asyncio.to_thread(hqp_here.ask_restart, False)
+        else:
+            leave_request(verb)
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     return {"asked": verb}

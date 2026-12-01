@@ -82,6 +82,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     to a host over HTTP/1.1 — held every other request of both tabs, signed,
 #     until a stream ended; the node then refused them as stale. A page opens
 #     no stream of its own for a screen's wake: it rides this one by name.
+#   `event: hqplayer_here` — HQPlayer on this machine moved (hqp_here): a
+#     host agent's answer to an HQPlayer verb, its request left, its DAC
+#     heard leaving or coming back. Payload-free; the HQPlayer screen and the
+#     Output picker read GET /api/host/hqplayer again (HQP-SERVICE-1).
 #   `event: outputs` — the Output scan's state (routers/player.py
 #     scan_said: the scan under way, its phase and the addresses asked of
 #     the total; the last one's end): at its start, each step of its count,
@@ -1910,6 +1914,14 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "since": run["since"], "until": None,
                       "data": {"code": run["code"], "count": run["count"],
                                "title": run["title"]}})
+    # HQPlayer's DAC unplugged, while it stays away (hqp_here: the kernel's
+    # word, by the card's name in HQPlayer's settings) — HQPlayer cannot play,
+    # and one that played when it went answers nothing until a restart
+    import hqp_here
+    gone = hqp_here.dac_gone()
+    if gone:
+        items.append({"key": "hqplayer.dac_gone", "kind": "warning", "domain": "hqplayer",
+                      "since": gone, "until": None, "data": {"card": hqp_here.hqplayer_device()}})
     # Files HQPlayer refused of the last batch it was handed — one notice per
     # batch, its causes worded where it is shown
     refused = hqp_diagnostics.refused()
@@ -2212,7 +2224,7 @@ async def library_stream() -> EventStream:
                     yield named("load", _load_said)
                 if "models" in owed and stream.models_hold is not None:
                     yield named("models", model_cache.state())
-                for screen in ("claude", "codex", "canonization"):
+                for screen in ("claude", "codex", "canonization", "hqplayer_here"):
                     if screen in owed:
                         yield named(screen, {})
                 if "outputs" in owed:

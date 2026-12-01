@@ -11069,6 +11069,189 @@
     }
   }
 
+  /* HQPlayer on this computer (HQP-SERVICE-1, backend/hqp_here.py): started,
+     stopped and restarted through the host agent, some of its own settings
+     written to its files (it restarts to take them), its DAC heard leaving
+     and coming back. GET /api/host/hqplayer says it, the host agent's
+     requests (GET /api/host) which act is under way. Read when a screen that
+     shows it opens and at every `hqplayer_here` on the Library stream —
+     HQPlayer itself asked (`look`) while one shows it — never on a timer.
+     Every read also tells a restart the node made by itself, once. Draft
+     words (level C). */
+  // The node's own ISO times, one form: they order as strings
+  // A request waits for its answer while none came after it — and no longer
+  // than the agent's slowest act could take (a stop systemd bounds at five
+  // minutes, a setting's stop, start and read-back): a request the agent
+  // dropped (a run that ended early) must not leave the buttons disabled for good
+  const HQP_HERE_WAIT_MS = 12 * 60 * 1000;
+  const hqpHereWaits = (req) => !!(req && req.asked_at && (!req.answered_at || req.answered_at < req.asked_at)
+    && Date.now() - Date.parse(req.asked_at) < HQP_HERE_WAIT_MS);
+  const HQP_HERE_ACTS = ['hqplayer-start', 'hqplayer-stop', 'hqplayer-restart'];
+  const hqpHere = {
+    views: new Set(),           // the screens that show it: each read is theirs
+    restartSeen: undefined,     // restarted_by_node as this page last read it; undefined before any read
+    watch(fn) {
+      this.views.add(fn);
+      return { abort: () => this.views.delete(fn) };
+    },
+    async read() {
+      const fresh = claimFresh('hqp.here');
+      const look = this.views.size > 0;
+      let said, requests = {};
+      try {
+        const [rh, ro] = await Promise.all([
+          fetch('/api/host/hqplayer' + (look ? '?look=1' : ''), { cache: 'no-store' }),
+          look ? fetch('/api/host', { cache: 'no-store' }) : null,
+        ]);
+        if (!rh.ok) throw new Error('HTTP ' + rh.status);
+        said = await rh.json();
+        if (ro && ro.ok) requests = (await ro.json()).requests || {};
+      } catch (err) {
+        console.debug('HQPlayer here not read; the next word reads it again:', err);
+        return;
+      }
+      this._restarted(said.restarted_by_node || null);
+      if (!fresh()) return;            // a later read says it
+      said.requests = requests;
+      this.views.forEach(fn => fn(said));
+    },
+    // A restart the node asked for at the DAC's return, newer than the one
+    // this page last read: told once. The first read only records it.
+    _restarted(at) {
+      const seen = this.restartSeen;
+      this.restartSeen = at;
+      if (seen === undefined || !at || (seen && at <= seen)) return;
+      notices.toast({ kind: 'info', passive: true, key: 'hqplayer.restarted_by_node',
+                      title: 'HQPlayer restarted — the DAC is back.', text: '' });
+    },
+  };
+  libraryWake.onEvent('hqplayer_here', () => hqpHere.read());
+
+  // What HQPlayer here is doing: an act under way, else HQPlayer's own word,
+  // else the host's word of its unit — null when none says
+  function hqpHereState(said) {
+    const req = said.requests || {};
+    if (hqpHereWaits(req['hqplayer-restart']) || hqpHereWaits(req['hqplayer-set'])) return 'restarting';
+    if (hqpHereWaits(req['hqplayer-stop'])) return 'stopping';
+    if (hqpHereWaits(req['hqplayer-start'])) return 'starting';
+    if (said.answer === 'running' || said.answer === 'building') return 'running';
+    if (said.answer === 'not_answering' || said.answer === 'stopped') return said.answer;
+    const active = ((said.host || {}).unit || {}).active;
+    return { active: 'running', inactive: 'stopped', failed: 'stopped',
+             activating: 'starting', deactivating: 'stopping' }[active] || null;
+  }
+  // The node plays through HQPlayer now: an act on it stops what plays
+  function hqpPlaysThrough() {
+    const cs = window.currentStatus || {};
+    return cs.state === 'playing' && cs.source !== 'external' && (cs.output || {}).type === 'hqplayer';
+  }
+  // The newest answer of these requests, when it was a failure: its words
+  function hqpHereFailure(requests, verbs) {
+    const last = verbs.map(v => requests[v]).filter(r => r && r.asked_at)
+      .sort((a, b) => (a.asked_at < b.asked_at ? 1 : -1))[0];
+    if (!last || hqpHereWaits(last) || !['failed', 'refused', 'floor'].includes(last.outcome)) return '';
+    return last.detail || last.outcome;
+  }
+  // Ask the host agent: '' when asked, else why not
+  async function askHqpHere(verb, body = null) {
+    try {
+      const r = await fetch('/api/host/' + verb, body
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : { method: 'POST' });
+      if (r.ok) return '';
+      const out = await r.json().catch(() => ({}));
+      return typeof out.detail === 'string' ? out.detail : `HTTP ${r.status}`;
+    } catch (err) {
+      return 'The node is not answering right now.';
+    }
+  }
+
+  const HQP_HERE_WORDS = {
+    running: 'Running', stopped: 'Stopped', not_answering: 'Not answering',
+    starting: 'Starting…', stopping: 'Stopping…', restarting: 'Restarting…',
+  };
+  const HQP_ONOFF = [['auto-family', 'Auto rate family'], ['direct-sdm', 'Direct SDM'],
+                     ['log', 'Log'], ['network', 'Control from network']];
+  const HQP_DAC_BITS = { 0: 'Auto', 16: '16', 24: '24', 32: '32' };
+  // The block of the HQPlayer screen, drawn only where the HQPlayer this
+  // node drives is on this computer and a host agent is installed.
+  // `refused`: a request the node did not take, { act, set }.
+  function hqpHereHtml(said, refused) {
+    if (!said || !said.agent || !said.here) return '';
+    const req = said.requests || {};
+    if (!said.controllable) {
+      // The host's word is asked at the node's start: until it answers
+      // nothing is known to say
+      if (!said.host && hqpHereWaits(req.hqplayer)) return '';
+      return `
+        <section class="hqp-section">
+          <div class="hqp-section-label">HQPlayer on this computer</div>
+          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start and stop HQPlayer here once it knows how HQPlayer runs. On this computer, run: <code>./sautium hqplayer</code> ${
+            copyButtonHtml('data-copy-text="./sautium hqplayer"', 'Copy')}</p>
+        </section>`;
+    }
+    const state = hqpHereState(said);
+    const waits = [...HQP_HERE_ACTS, 'hqplayer-set'].some(v => hqpHereWaits(req[v]));
+    const off = waits ? ' disabled' : '';
+    const chip = (act, label) => `<button type="button" class="hqp-chip-btn" data-here-act="${act}"${off}><span>${label}</span></button>`;
+    const chips = ['running', 'not_answering', 'restarting', 'stopping'].includes(state)
+      ? chip('restart', 'Restart') + chip('stop', 'Stop')
+      : ['stopped', 'starting'].includes(state) ? chip('start', 'Start') : '';
+    const dac = said.dac || {};
+    const dacRow = dac.card && dac.heard && dac.present != null
+      ? `<div class="hqp-row"><span class="hqp-row-label">DAC</span>
+           <span class="hqp-row-value">${escapeHtml(dac.card)} — ${dac.present ? 'connected' : 'disconnected'}</span></div>`
+      : '';
+    const actFailure = refused.act || hqpHereFailure(req, HQP_HERE_ACTS);
+    const host = said.host || {};
+    const v = host.settings;
+    let settings = '';
+    if (v) {
+      const cards = host.cards || [];
+      const device = v['alsa-device'];
+      const deviceCard = device ? device.replace(/-\d+$/, '') : null;
+      const card = cards.find(c => c.id === deviceCard);
+      // The DAC row is ALSA's: an HQPlayer that plays to an NAA (or nothing)
+      // keeps its device elsewhere, and choosing a card here would move it
+      const outputRow = (cards.length || device) && (v.output == null || v.output === 'alsa') ? `
+          <div class="hqp-row"><span class="hqp-row-label">Output</span>
+            <button class="hqp-select" type="button" data-here-set="alsa-device"${cards.length ? off : ' disabled'}>${
+              escapeHtml(card ? card.name || card.id : device || '—')}</button></div>` : '';
+      // "Control from network" is offered only to be turned on: whether
+      // HQPlayer answers this node on loopback with it off is not read yet
+      // (HQP-SERVICE-1 §9's first point, E-1) — off, the node may lose it
+      const onOff = HQP_ONOFF.filter(([key]) => v[key] != null && (key !== 'network' || v[key] === 'off'))
+        .map(([key, label]) => `
+          <div class="hqp-row"><span class="hqp-row-label">${label}</span>
+            <button class="toggle${v[key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${key}"
+                    aria-pressed="${v[key] === 'on'}"${off}><span class="knob"></span></button></div>`).join('');
+      const bits = v['dac-bits'] == null ? '' : `
+          <div class="hqp-row"><span class="hqp-row-label">DAC bits</span>
+            <button class="hqp-select" type="button" data-here-set="dac-bits"${off}>${
+              escapeHtml(HQP_DAC_BITS[v['dac-bits']] || v['dac-bits'])}</button></div>`;
+      const setFailure = refused.set || hqpHereFailure(req, ['hqplayer-set']);
+      settings = `
+        <section class="hqp-section">
+          <div class="hqp-section-label">HQPlayer's own settings</div>
+          ${outputRow}${onOff}${bits}
+          <p class="hqp-row-hint is-left">HQPlayer restarts to take it.</p>
+          ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
+        </section>`;
+    }
+    return `
+      <section class="hqp-section">
+        <div class="hqp-section-label">HQPlayer on this computer</div>
+        <div class="hqp-row"><span class="hqp-row-label">State</span>
+          <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : '—'}</span></div>
+        ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding (often after its DAC was unplugged). Restart brings it back.</p>' : ''}
+        ${dacRow}
+        ${noticeState('hqplayer-dac')}
+        ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
+        ${actFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(actFailure)}</p>` : ''}
+      </section>
+      ${settings}`;
+  }
+
   // A toast's "HQPlayer settings" (hqpSettingsAction): the HQPlayer screen
   // with one picker open — the screen's next draw opens it, once (the
   // mounted screen is drawn again; elsewhere the route leads to it).
@@ -11118,9 +11301,18 @@
     screen.querySelector('[data-action="refresh"]').addEventListener('click', () => {
       volumeRefusal = '';
       load();
+      // HQPlayer here: the host asked what it sees too (after `./sautium
+      // hqplayer` it learns how HQPlayer runs); its answer is a word
+      if (here && here.agent && here.here) askHqpHere('hqplayer');
+      hqpHere.read();
     });
 
     let lastState = null;
+    // HQPlayer on this computer, as the last read said it, and a request the
+    // node did not take — under the block until the next tap
+    let here = null;
+    let hereShown = null;
+    const hereRefused = { act: '', set: '' };
     // Why the last volume step did not go through, shown under the row until
     // a step does or the owner refreshes: volume gets no toast (CLAUDE.md §
     // Notices), so the reason stands where the tap was.
@@ -11142,6 +11334,8 @@
     const detachDiag = () => {
       document.removeEventListener('np-update', onDiagnosis);
       window.removeEventListener('sautium:route', onRoute);
+      hereView.abort();
+      hereReconnect.abort();
       if (hqpScreenMounted && hqpScreenMounted.screen === screen) hqpScreenMounted = null;
     };
     const onDiagnosis = (e) => {
@@ -11169,6 +11363,92 @@
     const onRoute = () => { if (!document.contains(screen)) detachDiag(); };
     document.addEventListener('np-update', onDiagnosis);
     window.addEventListener('sautium:route', onRoute);
+
+    // HQPlayer on this computer: its block drawn again in place at every
+    // read, only where what it shows changed — a button being pressed stays
+    // the same element. A connection that opens anew may have missed a word.
+    function paintHere() {
+      const holder = screen.querySelector('[data-hqp-here]');
+      if (!holder) return;             // the body is not drawn yet: renderBody draws it
+      const html = hqpHereHtml(here, hereRefused);
+      if (html === hereShown) return;
+      hereShown = html;
+      holder.innerHTML = html;
+    }
+    // HQPlayer here started or went: the rest of the screen is read again
+    const hereView = hqpHere.watch((said) => {
+      if (!document.contains(screen)) return detachDiag();
+      const was = here && hqpHereState(here);
+      here = said;
+      paintHere();
+      const now = hqpHereState(said);
+      if (was && now !== was && (now === 'running' || was === 'running')) load();
+    });
+    const hereReconnect = libraryWake.onEvent('stream', () => hqpHere.read());
+    hqpHere.read();
+
+    async function hereAct(act) {
+      const stuck = hqpHereState(here) === 'not_answering';
+      if (act === 'stop') {
+        const ok = await window.confirmDestructive({
+          title: 'Stop HQPlayer?',
+          message: 'Whatever plays through it stops — Sautium, and any other app that uses it.',
+          confirmText: 'Stop',
+        });
+        if (!ok) return;
+      } else if (act === 'restart' && !stuck && hqpPlaysThrough()) {
+        const ok = await window.confirmDestructive({
+          title: 'Restart HQPlayer?',
+          message: 'Playback stops for a few seconds; Sautium puts its queue back.',
+          confirmText: 'Restart',
+        });
+        if (!ok) return;
+      }
+      hereRefused.act = await askHqpHere('hqplayer-' + act);
+      paintHere();
+      await hqpHere.read();
+    }
+    async function hereSet(el) {
+      const key = el.dataset.hereSet;
+      const host = here.host || {};
+      const current = host.settings[key];
+      let value;
+      if (key === 'alsa-device') {
+        const card = current ? current.replace(/-\d+$/, '') : null;
+        value = await openSettingsPicker({
+          title: 'Output',
+          // the card in use keeps its device; another card is asked for its first
+          options: (host.cards || []).map(c => ({ id: c.id === card ? current : `${c.id}-0`, label: c.name || c.id })),
+          currentId: current,
+        });
+      } else if (key === 'dac-bits') {
+        value = await openSettingsPicker({
+          title: 'DAC bits',
+          options: Object.entries(HQP_DAC_BITS).map(([id, label]) => ({ id, label })),
+          currentId: current,
+        });
+      } else {
+        value = el.classList.contains('on') ? 'off' : 'on';
+      }
+      if (value == null || value === current) return;
+      if (hqpPlaysThrough()) {
+        const ok = await window.confirmDestructive({
+          title: "Change HQPlayer's settings?",
+          message: 'HQPlayer restarts to take it — whatever plays through it stops.',
+          confirmText: 'Change',
+        });
+        if (!ok) return;
+      }
+      hereRefused.set = await askHqpHere('hqplayer-set', { settings: { [key]: value } });
+      paintHere();
+      await hqpHere.read();
+    }
+    function onHereClick(e) {
+      const act = e.target.closest('[data-here-act]');
+      if (act) { onceInFlight(act, () => hereAct(act.dataset.hereAct)); return; }
+      const set = e.target.closest('[data-here-set]');
+      if (set && !set.disabled) onceInFlight(set, () => hereSet(set));
+    }
 
     // Volume is tap-tap-tap by design (±1 dB per tap) — from the Volume row
     // and from the peak meter's own buttons alike; the chain keeps the
@@ -11491,6 +11771,8 @@
           ${missingNote ? `<p class="hqp-row-hint is-left">${escapeHtml(missingNote)}</p>` : ''}
         </section>
 
+        <div data-hqp-here>${hereShown = hqpHereHtml(here, hereRefused)}</div>
+
         <section class="hqp-section">
           <div class="hqp-section-label">Output</div>
           <div class="hqp-row">
@@ -11547,6 +11829,7 @@
         ${libraryBlock}
       `;
 
+      body.querySelector('[data-hqp-here]').addEventListener('click', onHereClick);
       body.querySelectorAll('[data-attempt]').forEach(row => {
         row.addEventListener('click', () => onceInFlight(row, () => openHqpDiagnosis(row.dataset.attempt)));
       });
@@ -14482,6 +14765,13 @@
     return { title: hqpPhrase(d.title), text: (d.text || []).map(hqpPhrase).join(' '),
              why: () => navigate('more/hqplayer') };
   };
+  // HQPlayer's DAC left and has not come back (backend/hqp_here.py, the
+  // kernel's word): its standing state is the HQPlayer screen's DAC row.
+  // Draft words (level C).
+  NOTICE_COPY['hqplayer.dac_gone'] = n => ({
+    title: `The DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
+    text: 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.',
+  });
   NOTICE_COPY['tools.missing'] = n => ({
     title: 'Media tools missing',
     text: `${escapeHtml(((n.data && n.data.tools) || []).join(', '))} not found — audio analysis and fingerprinting are skipped until installed.`,
@@ -15174,6 +15464,12 @@
           ? ` <button class="btn-link" type="button" data-action="bench-leave" data-run="${Number(n.data.run)}">${escapeHtml(c.action.label)}</button>` : '';
         return `<p class="hqp-row-hint is-left">${c.text}${button}</p>`;
       }).join(''),
+    // HQPlayer › HQPlayer on this computer, under the DAC's row: what its
+    // leaving means, while it stays away
+    'hqplayer-dac': () => {
+      const n = notices.get('hqplayer.dac_gone');
+      return n ? `<p class="hqp-row-hint is-left">${noticeCopy(n).text}</p>` : '';
+    },
     // Streaming library › Providers: each provider not answering, or that
     // stepped aside in its own words with its Check again; none, no block
     providers: () => {
@@ -18059,6 +18355,10 @@
     _wireBack(root);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
+    if (root.querySelector('[data-hqp-here-line]')) {
+      _paintOutputHqpHere(root);
+      hqpHere.read();
+    }
     _drawOutputScan(root);
     guide.seen('audio_output');
     // Opening the picker IS the discovery intent: a network scan starts
@@ -18110,12 +18410,19 @@
       const root = screenRoot();
       if (root && root.querySelector('[data-output-content]')) renderOutputSettings(root, 'soft');
     };
-    _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected)];
+    const hqpHereSaid = (said) => {
+      _outputHqpHere = said;
+      const root = screenRoot();
+      if (root) _paintOutputHqpHere(root);
+    };
+    _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected),
+                       hqpHere.watch(hqpHereSaid)];
     const left = () => {
       if (parseHash().startsWith('more/output')) return;
       window.removeEventListener('sautium:route', left);
       _outputScanSubs.forEach(sub => sub.abort());
       _outputScanSubs = null;
+      _outputHqpHere = null;
     };
     window.addEventListener('sautium:route', left);
   }
@@ -18304,6 +18611,7 @@
         <div class="row-stack-value">
           <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
+        ${h.here ? '<div class="row-stack-sub output-hqp-here" data-hqp-here-line hidden></div>' : ''}
       </div>`;
     }).join('');
     const hqpRow = hqpRows || `
@@ -18647,6 +18955,21 @@
         navigate('more/hqplayer');
       });
     }
+    // The line is drawn again in place (_paintOutputHqpHere): one listener
+    root.querySelectorAll('[data-hqp-here-line]').forEach(line =>
+      line.addEventListener('click', e => {
+        const btn = e.target.closest('[data-hqp-here-act]');
+        if (!btn) return;
+        e.stopPropagation();   // the line sits inside the select-hqp row
+        onceInFlight(btn, async () => {
+          const refused = await askHqpHere('hqplayer-' + btn.dataset.hqpHereAct);
+          if (refused) {
+            notices.toast({ kind: 'error', key: 'hqplayer.here', title: 'HQPlayer',
+                            text: escapeProfileHtml(refused) });
+          }
+          await hqpHere.read();
+        });
+      }));
     root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
       el.addEventListener('click', async (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
@@ -18742,6 +19065,33 @@
         btn.disabled = false;
         btn.textContent = 'Add';
       }
+    });
+  }
+
+  /* The HQPlayer on this computer, where the node can start it
+     (HQP-SERVICE-1): stopped, its row offers Start; not answering, Restart —
+     no question, it plays for nobody. Drawn from hqpHere's reads (the
+     picker's render asks one, `hqplayer_here` the next), in place, only
+     where it changed: a button being pressed stays the same element. */
+  let _outputHqpHere = null;        // the last read while the picker is open
+  function _paintOutputHqpHere(root) {
+    const said = _outputHqpHere;
+    let html = '';
+    if (said && said.agent && said.controllable) {
+      const state = hqpHereState(said);
+      const offer = { stopped: ['Stopped', 'start', 'Start'],
+                      not_answering: ['Not answering', 'restart', 'Restart'] }[state];
+      if (offer) {
+        html = `${offer[0]} — <button class="btn-link" type="button" data-hqp-here-act="${offer[1]}">${offer[2]}</button>`;
+      } else if (state === 'starting' || state === 'restarting') {
+        html = HQP_HERE_WORDS[state];
+      }
+    }
+    root.querySelectorAll('[data-hqp-here-line]').forEach(line => {
+      if (line.dataset.drawn === html) return;
+      line.dataset.drawn = html;
+      line.innerHTML = html;
+      line.hidden = !html;
     });
   }
 
