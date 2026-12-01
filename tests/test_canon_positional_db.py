@@ -26,6 +26,7 @@ pytest.importorskip("sqlalchemy")
 
 import mb_fakes  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Slice, credit, drain  # noqa: E402
+from record_sig import MATCHER_VERSION  # noqa: E402
 
 LEADER, ENSEMBLE, OTHER = (f"7a1c0000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3))
 VA = "89ad4ac3-39f7-470e-963a-56509c546377"
@@ -116,7 +117,7 @@ def test_an_ensembles_album_binds_by_its_positions_to_the_ensembles_release(node
         cur.execute("SELECT recording_mbid::text FROM media_files ORDER BY track_number")
         assert [r[0] for r in cur.fetchall()] == recs
         cur.execute("SELECT count(*), min(confidence::text), min(matcher_version) FROM track_mbids")
-        assert cur.fetchone() == (4, "positional", 2)
+        assert cur.fetchone() == (4, "positional", MATCHER_VERSION)
         assert _run()["copies"] == 0                  # bound: no copy left to ask
 
 
@@ -644,7 +645,7 @@ def test_a_binding_from_the_files_never_restates_this_node_s_own(node):
     with conn.cursor() as cur:
         cur.execute("SELECT track_id::text <> %s, matcher_version, imported FROM track_mbids "
                     "WHERE recording_mbid = %s", (elsewhere, rec))
-        assert cur.fetchone() == (True, 2, False)
+        assert cur.fetchone() == (True, MATCHER_VERSION, False)
 
 
 def test_the_collaboration_sweep_finds_a_list_joined_by_semicolons(node, monkeypatch):
@@ -813,7 +814,7 @@ def test_the_apply_prunes_its_own_bindings_no_file_carries(node):
         cur.execute("SELECT right(recording_mbid::text, 1), matcher_version, imported FROM track_mbids "
                     "ORDER BY 1")
         # a: no file carries it — gone; b: the live file carries it; c: imported; d: the new binding
-        assert cur.fetchall() == [("b", 1, False), ("c", 1, True), ("d", 2, False)]
+        assert cur.fetchall() == [("b", 1, False), ("c", 1, True), ("d", MATCHER_VERSION, False)]
 
 
 def test_a_performer_list_joined_by_semicolons_splits_into_its_members(node):

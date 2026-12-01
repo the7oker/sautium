@@ -97,7 +97,13 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      artist's canon (last_mb_sync cleared): the matcher changed for the whole
      library (a lengthless recording no duration evidence, the numeral rule,
      the positional tier), and canonicalize_pending takes them by its
-     watermark, resumable as it is. The files' re-read under the new reader
+     watermark, resumable as it is. `canon_cost2_v1` (2026-12-01) wakes them
+     again for the matcher's third methodology (MATCHER_VERSION 3: a
+     candidate's track whose recording MusicBrainz credits otherwise, a
+     grouped album's own tracks first in the re-pick and the track layer's
+     per-file stamp); no binding is deleted — an imported one of 2 gives way
+     to one of 3, never the node's own, which the canon restates as it
+     applies. The files' re-read under the new reader
      needs no step: a row under scanner.TAGS_READ_REV is a changed file to
      the next scan, and on a mount that sends no events the watcher's start
      queues one until a whole walk has read the library under it
@@ -1074,6 +1080,10 @@ def apply_pending() -> dict:
         if not _marked(conn, "mb_facts_wake_v1"):
             out["mb_facts_woken"] = _wake_stamped_without_facts(conn)
             _mark(conn, "mb_facts_wake_v1")
+
+        if not _marked(conn, "canon_cost2_v1"):
+            out["canon_cost2_woken"] = _wake_owned_canon(conn)
+            _mark(conn, "canon_cost2_v1")
 
         if not _marked(conn, "composer_commas_v1"):
             from credits import rederive_commas

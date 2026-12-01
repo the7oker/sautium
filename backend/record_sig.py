@@ -84,8 +84,11 @@ FEATURES_ANALYSIS_VERSION = 2
 INSTRUMENTS_ANALYSIS_VERSION = 2
 # The canon matcher's methodology a track_mbid binding carries, by the same
 # rule: 1 the matcher before 2026-11-18, 2 CANON-CLASSICAL's (a lengthless
-# recording no duration evidence, the numeral rule, the positional tier).
-MATCHER_VERSION = 2
+# recording no duration evidence, the numeral rule, the positional tier), 3
+# CANON-COST-2's (2026-12-01: a candidate's track whose recording MusicBrainz
+# credits otherwise is a candidate; a grouped album's own tracks first in the
+# re-pick and in the track layer's per-file stamp).
+MATCHER_VERSION = 3
 
 # The Worker timestamp string format. v2 (2026-07-10) appends the submitter's
 # ip_hash (uuid5(NAMESPACE, "ip:"+ip), computed by the Worker) after the date —

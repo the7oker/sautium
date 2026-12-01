@@ -217,7 +217,8 @@ class Slice:
 
     def release(self, gid: str, title: str, group_id: int, credit_id: int,
                 tracks: Iterable[tuple], status: int = 1) -> int:
-        """tracks: (title, length ms, recording gid[, recording credit id])."""
+        """tracks: (title, length ms, recording gid[, recording credit id[, track credit id]])
+        — the track credited as its recording unless it names its own."""
         rid = next(_ids)
         self.cur.execute("INSERT INTO mb_release (id, gid, name, artist_credit, release_group, status) "
                          "VALUES (%s, %s, %s, %s, %s, %s)", (rid, gid, title, credit_id, group_id, status))
@@ -228,6 +229,7 @@ class Slice:
         for pos, t in enumerate(tracks, start=1):
             title_, length, rec_gid = t[0], t[1], t[2]
             rec_credit = t[3] if len(t) > 3 else credit_id
+            track_credit = t[4] if len(t) > 4 else rec_credit
             self.cur.execute("SELECT id FROM mb_recording WHERE gid = %s", (rec_gid,))
             row = self.cur.fetchone()
             if row:
@@ -238,7 +240,7 @@ class Slice:
                                  "VALUES (%s, %s, %s, %s, %s)", (rec_id, rec_gid, title_, rec_credit, length))
             self.cur.execute("INSERT INTO mb_track (id, gid, recording, medium, position, number, name, "
                              "artist_credit, length) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                             (next(_ids), mbid(), rec_id, mid, pos, str(pos), title_, rec_credit, length))
+                             (next(_ids), mbid(), rec_id, mid, pos, str(pos), title_, track_credit, length))
         return rid
 
 
