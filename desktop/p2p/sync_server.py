@@ -2061,14 +2061,18 @@ class SyncServer:
         key = request.query.get("pubkey", "")
         for pubkey, rec in self._relay_clients.items():
             if (pubkey == key) if key else (rec["invite_code"] == invite):
-                return self._json_response(request, {
+                answer = {
                     "client_pubkey": pubkey,
-                    "invite_code": rec["invite_code"],
                     "relay_pubkey":
                         (self.account_info or {}).get("public_key_hex", ""),
                     "until": rec["until"],
                     "signature": rec["signature"],
-                })
+                }
+                if not key:
+                    # Asked by key, the invite is not said: a key is known to
+                    # every node it synced with, its invite names its user.
+                    answer["invite_code"] = rec["invite_code"]
+                return self._json_response(request, answer)
         return self._json_response(
             request, {"error": "no such client"}, status=404)
 

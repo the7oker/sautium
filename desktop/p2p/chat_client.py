@@ -1510,11 +1510,15 @@ class ChatClient:
                                 refused = True
                                 raise ConnectionError("the master will not relay for us — "
                                                       "falling back to the bare wake channel")
-                        if resp.status == 429 and is_master and "voucher_sig" in url:
+                        if resp.status in (403, 429) and is_master and "voucher_sig" in url:
+                            # Full, or this voucher not taken (a slot still
+                            # held under our old invite, a gate's word): the
+                            # wake channel goes on bare for the hour.
                             refused = True
                             self._master_relay_denied_until = time.time() + 3600
                             raise ConnectionError(
-                                "master relay full — falling back to the bare wake channel")
+                                f"the master took no voucher (HTTP {resp.status}) — "
+                                "falling back to the bare wake channel")
                         if not is_master and (resp.status in (403, 429)
                                               or resp.headers.get(RELAY_HEADER) == "off"):
                             # A peer relay that is full or will not relay

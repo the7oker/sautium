@@ -354,10 +354,20 @@ class LauncherRelay:
             return None
         self.srv._unverified_relay_client = unverified
         self.admissions = self.srv.admissions
-        self.surface = Surface(HOST, [("GET", "/api/relay/wake-stream", self.srv.handle_wake_stream)])
+        self.surface = Surface(HOST, [("GET", "/api/relay/wake-stream", self.srv.handle_wake_stream),
+                                      ("GET", "/api/relay/voucher", self.srv.handle_relay_voucher)])
 
     def make_full(self):
         self.srv._relay_cap = 0
+
+    async def voucher(self, **query):
+        import aiohttp
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ctx)) as session:
+            async with session.get(f"https://127.0.0.1:{self.port}/api/relay/voucher",
+                                   params=query) as resp:
+                return resp.status, await resp.json()
 
     def clients(self):
         return dict(self.srv._relay_clients)
@@ -442,6 +452,12 @@ class DockerRelay:
 
     def make_full(self):
         self.monkeypatch.setattr(self.peer_chat, "_relay_cap", 0)
+
+    async def voucher(self, **query):
+        answer = await self.peer_chat.relay_voucher(**query)
+        if isinstance(answer, dict):
+            return 200, answer
+        return answer.status_code, json.loads(answer.body)
 
     def clients(self):
         return dict(self.peer_chat._relay_clients)
@@ -1033,9 +1049,10 @@ def test_a_friend_refused_here_keeps_its_chat_stream_and_a_stranger_meets_the_40
 
 def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_music():
     from desktop.p2p import dht_service, load_meter
+    spacing, pace = 0.02, 6.0
 
     async def scene():
-        lane = dht_service._TraversalLane(0.004, lambda: 2.0)
+        lane = dht_service._TraversalLane(spacing, lambda: pace)
         lane.start()
         order, times = [], []
 
@@ -1044,7 +1061,7 @@ def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_m
                 await lane.slot(side)
                 order.append(side)
                 times.append((side, time.monotonic()))
-        await asyncio.gather(take("keys", 6), take("tail", 6))
+        await asyncio.gather(take("keys", 6), take("tail", 3), take("own", 2))
         contended = list(order)
         order.clear()
         load_meter.listening.set(True)
@@ -1056,14 +1073,88 @@ def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_m
             load_meter.listening.set(False)
         await asyncio.wait_for(held_tail, 5)
         await lane.stop()
-        gaps = [(a[0], b[1] - a[1]) for a, b in zip(times, times[1:])]
-        return contended, during, gaps
-    contended, during, gaps = asyncio.run(scene())
-    assert contended[:8] == ["keys", "tail"] * 4               # every other turn while both wait
+        return contended, during, times
+    contended, during, times = asyncio.run(scene())
+    # the node's own keys before its clients'; the keys every other turn
+    # while the tail waits, and on their own floor while the tail's is paced
+    assert contended[:2] == ["own", "tail"] and contended[2] == "own"
+    assert contended.count("keys") == 6 and contended.count("tail") == 3
     assert during == ["keys"] * 3                               # the music holds the tail alone
-    # one floor for every side; the keys' never multiplied by the load pace
-    assert all(gap >= 0.004 * 0.9 for _, gap in gaps)
-    assert all(gap >= 0.008 * 0.9 for side, gap in gaps if side == "tail")
+    gaps = [b[1] - a[1] for a, b in zip(times, times[1:])]
+    assert min(gaps) >= spacing * 0.9                           # one floor for every grant
+    tails = [at for side, at in times if side == "tail"]
+    assert all(b - a >= spacing * pace * 0.9 for a, b in zip(tails, tails[1:]))
+    keys = [at for side, at in times[:11] if side == "keys"]
+    # the keys are never slowed to the tail's paced floor
+    assert max(b - a for a, b in zip(keys, keys[1:])) < spacing * pace * 0.75
+
+
+def test_a_closed_switch_holds_no_turn_and_the_lane_never_spins():
+    """P2PManager.stop closes the listening switch first; a tail turn queued
+    while HQPlayer played is granted then, instead of the lane looping on a
+    hold that no longer waits."""
+    from desktop.p2p import dht_service, load_meter
+
+    async def scene():
+        lane = dht_service._TraversalLane(0.0, lambda: 1.0)
+        lane.start()
+        load_meter.listening.set(True)
+        tail = asyncio.create_task(lane.slot("tail"))
+        await asyncio.sleep(0.05)
+        assert not tail.done()
+        load_meter.listening.close()
+        try:
+            await asyncio.wait_for(tail, 2)
+            ticks = 0
+            for _ in range(5):                                  # the loop still runs others
+                await asyncio.sleep(0.01)
+                ticks += 1
+        finally:
+            load_meter.listening.open()
+            load_meter.listening.set(False)
+            await lane.stop()
+        return ticks
+    assert asyncio.run(asyncio.wait_for(scene(), 5)) == 5
+
+
+def test_a_client_let_go_is_not_announced_by_the_cycle(monkeypatch):
+    from desktop.p2p import dht_service
+    monkeypatch.setattr(dht_service, "MIN_ANNOUNCE_SPACING", 0.0)
+    sent = []
+
+    class Session:
+        def dht_announce(self, sha1, port, flags):
+            sent.append(sha1.to_string())
+
+    async def scene():
+        dht = dht_service.DHTService(sharing_enabled=lambda: True)
+        await dht.announce_client(CLIENT.invite, CLIENT.pub)
+        keys = dht._keys()
+        dht.withdraw_client(CLIENT.invite, CLIENT.pub)            # let go mid-cycle
+        dht._session, dht._running = Session(), True
+        dht._lane.start()
+        for key, side, still in keys:
+            await dht._announce(key, side, still)
+        await dht._lane.stop()
+        return sent
+    assert asyncio.run(scene()) == [dht_service.node_infohash()]
+
+
+def test_a_relay_answers_by_its_clients_key_and_says_no_invite(surface):
+    async def scene():
+        async with surface() as relay:
+            stream = await relay.dial(_query(CLIENT))
+            assert await stream.event() == ": connected"
+            by_key = await relay.voucher(pubkey=CLIENT.pub)
+            other = await relay.voucher(pubkey=HOST.pub)
+            by_invite = await relay.voucher(invite=CLIENT.invite)
+            await stream.close()
+            return by_key, other, by_invite
+    (status, body), other, (istatus, ibody) = asyncio.run(scene())
+    assert status == 200 and body["client_pubkey"] == CLIENT.pub and "invite_code" not in body
+    assert body["relay_pubkey"] == HOST.pub and body["until"] > time.time()
+    assert other[0] == 404
+    assert istatus == 200 and ibody["invite_code"] == CLIENT.invite
 
 
 def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_life(monkeypatch):

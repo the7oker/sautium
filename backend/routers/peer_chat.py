@@ -898,13 +898,17 @@ async def relay_voucher(invite: str = "", pubkey: str = ""):
     with _relay_lock:
         for client, rec in _relay_clients.items():
             if (client == pubkey) if pubkey else (rec["invite_code"] == invite):
-                return {
+                answer = {
                     "client_pubkey": client,
-                    "invite_code": rec["invite_code"],
                     "relay_pubkey": (ident or {}).get("public_key_hex", ""),
                     "until": rec["until"],
                     "signature": rec["signature"],
                 }
+                if not pubkey:
+                    # Asked by key, the invite is not said: a key is known to
+                    # every node it synced with, its invite names its user.
+                    answer["invite_code"] = rec["invite_code"]
+                return answer
     return _err("no such client", 404)
 
 

@@ -185,13 +185,16 @@ class _TraversalLane:
     shared by the node's own keys, the tail announcer and the rare-artist
     search.
 
-    The keys (the node, its user, its capabilities, the invites and keys it
-    announces for relay clients) have half the lane whenever anything else
-    waits, all of it otherwise; they are never held while HQPlayer plays
-    and never slowed by the load pace — how peers find the node goes on —
-    but they take the same floor, so every announce the node makes, its
-    keys' included, keeps to the measured-safe rate by construction
-    (RELAY-ADMIT-1-PROPOSAL §13). The tail and the search share the rest.
+    The keys (the node, its user, its capabilities — "own" — then the
+    invites and keys it announces for relay clients — "keys") have half the
+    lane whenever anything else waits, all of it otherwise, the node's own
+    before its clients'; they are never held while HQPlayer plays and never
+    slowed by the load pace — the pace spaces the tail's and the search's
+    turns from each other, not the keys' — how peers find the node goes on.
+    Every grant keeps the same floor from the last, so every announce the
+    node makes, its keys' included, keeps to the measured-safe rate by
+    construction (RELAY-ADMIT-1-PROPOSAL §13). The tail and the search share
+    the rest.
 
     An announce and a lookup cost the network the same thing — the
     get_peers traversal (an announce adds one write at its end) — so they
@@ -204,7 +207,8 @@ class _TraversalLane:
     fire (50 keys, three waves of 15 s) is exactly what this rules out.
     """
 
-    SIDES = ("keys", "tail", "search")
+    SIDES = ("own", "keys", "tail", "search")
+    KEYS = ("own", "keys")
 
     def __init__(self, spacing: float, pace):
         self._spacing = spacing
@@ -212,6 +216,8 @@ class _TraversalLane:
         self._waiting = {side: deque() for side in self.SIDES}
         self._last = "search"                # the tail goes first on a tie
         self._keys_last = False              # the last grant was the keys'
+        self._next_any = 0.0                 # loop time: the floor from the last grant
+        self._next_other = 0.0               # loop time: the paced floor from the tail's or search's
         self._kick = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
 
@@ -245,12 +251,14 @@ class _TraversalLane:
             queue.popleft()
         return bool(queue)
 
-    def _next(self, held: bool) -> Optional[tuple[str, asyncio.Future]]:
+    def _next(self, others_barred: bool) -> Optional[tuple[str, asyncio.Future]]:
         """The side granted next: the keys every other grant while another
-        side waits; the tail and the search in turn — neither while `held`."""
-        others = [] if held else [side for side in ("tail", "search") if self._ready(side)]
-        if self._ready("keys") and not (others and self._keys_last):
-            side = "keys"
+        side waits, the node's own first; the tail and the search in turn —
+        neither while barred (the music, or their paced floor not reached)."""
+        others = [] if others_barred else [side for side in ("tail", "search") if self._ready(side)]
+        keys = next((side for side in self.KEYS if self._ready(side)), None)
+        if keys and not (others and self._keys_last):
+            side = keys
         elif others:
             side = others[0]
             if len(others) == 2:
@@ -258,27 +266,45 @@ class _TraversalLane:
             self._last = side
         else:
             return None
-        self._keys_last = side == "keys"
+        self._keys_last = side in self.KEYS
         return side, self._waiting[side].popleft()
 
     async def _run(self) -> None:
+        loop = asyncio.get_running_loop()
+        listening = load_meter.listening
         while True:
             self._kick.clear()
+            now = loop.time()
+            if now < self._next_any:
+                await asyncio.sleep(self._next_any - now)
+                continue
             # The tail's announces and the rare lookups are the node's own
             # traversals: none is begun while HQPlayer plays on this machine
-            # (LISTEN-YIELD-1). The keys go on — how peers find the node.
-            held = load_meter.listening.active
-            granted = self._next(held)
+            # (LISTEN-YIELD-1) — a closed switch holds nothing. The keys go
+            # on: how peers find the node.
+            held = listening.active and not listening.closed
+            due = now >= self._next_other
+            granted = self._next(held or not due)
             if granted is None:
-                if held and (self._ready("tail") or self._ready("search")):
+                others = self._ready("tail") or self._ready("search")
+                if others and held:
                     # the music's stop, or a key to announce meanwhile
-                    await load_meter.listening.hold_async(until=self._kick)
+                    await listening.hold_async(until=self._kick)
+                elif others:
+                    # their paced floor, or a key to announce meanwhile
+                    try:
+                        await asyncio.wait_for(self._kick.wait(), self._next_other - now)
+                    except asyncio.TimeoutError:
+                        pass
                 else:
                     await self._kick.wait()
                 continue
             side, fut = granted
             fut.set_result(None)
-            await asyncio.sleep(self._spacing * (1.0 if side == "keys" else self._pace()))
+            now = loop.time()
+            self._next_any = now + self._spacing
+            if side not in self.KEYS:
+                self._next_other = now + self._spacing * self._pace()
 
 
 class DHTService:
@@ -536,11 +562,14 @@ class DHTService:
         self._peer_cache.clear()
         logger.info("DHT service stopped")
 
-    async def _announce(self, infohash: bytes) -> None:
-        """One announce of one of the node's keys, on the lane's keys side
-        (never a burst: a restart's clients, a cycle's start)."""
-        await self._lane.slot("keys")
-        if self._session and self._announces_enabled:
+    async def _announce(self, infohash: bytes, side: str = "own",
+                        still: Callable[[], bool] = lambda: True) -> None:
+        """One announce of one of the node's keys on the lane — its own
+        ("own") before its clients' ("keys"); never a burst: a restart's
+        clients, a cycle's start. `still()` is asked at the turn: a client
+        let go while it waited is not announced."""
+        await self._lane.slot(side)
+        if self._session and self._announces_enabled and still():
             self._session.dht_announce(lt.sha1_hash(infohash), self._announce_port, 0)
 
     async def announce_user(self, invite_code: str):
@@ -575,8 +604,10 @@ class DHTService:
         self._client_hashes[relayed_infohash(pubkey).hex()] = pubkey
         if not self._session or not self._announces_enabled:
             return
-        await self._announce(user_infohash(invite_code))
-        await self._announce(relayed_infohash(pubkey))
+        await self._announce(user_infohash(invite_code), "keys",
+                             lambda: invite_code in self._client_invites)
+        await self._announce(relayed_infohash(pubkey), "keys",
+                             lambda: pubkey in self._client_keys)
         logger.info(f"DHT: client announced on behalf ({invite_code})")
 
     def withdraw_client(self, invite_code: str, pubkey: str):
@@ -775,16 +806,21 @@ class DHTService:
         """
         await asyncio.gather(self._reannounce_keys(), self._reannounce_tail())
 
-    def _keys(self) -> list[bytes]:
-        """Every key this node keeps announced, the discovery key first."""
-        keys = [node_infohash()]
-        if self._user_invite_code:
-            keys.append(user_infohash(self._user_invite_code))
+    def _keys(self) -> list[tuple[bytes, str, Callable[[], bool]]]:
+        """Every key this node keeps announced — (infohash, lane side, still
+        held?) — the discovery key first, the node's own before its clients'."""
+        keys = [(node_infohash(), "own", lambda: True)]
+        code = self._user_invite_code
+        if code:
+            keys.append((user_infohash(code), "own", lambda: self._user_invite_code == code))
+        keys += [(capability_infohash(cap), "own", lambda c=cap: c in self._capabilities)
+                 for cap in sorted(self._capabilities)]
         # Relay clients (announce-on-behalf, Phase D) — their invites and
-        # keys, bounded by the relay cap.
-        keys += [user_infohash(code) for code in sorted(self._client_invites)]
-        keys += [relayed_infohash(key) for key in sorted(self._client_keys)]
-        keys += [capability_infohash(cap) for cap in sorted(self._capabilities)]
+        # keys, bounded by the relay cap; one let go mid-cycle is skipped.
+        keys += [(user_infohash(c), "keys", lambda c=c: c in self._client_invites)
+                 for c in sorted(self._client_invites)]
+        keys += [(relayed_infohash(k), "keys", lambda k=k: k in self._client_keys)
+                 for k in sorted(self._client_keys)]
         return keys
 
     async def _reannounce_keys(self):
@@ -804,10 +840,10 @@ class DHTService:
             started = time.monotonic()
             if self._running and self._session and self._announces_enabled:
                 keys = self._keys()
-                for key in keys:
+                for key, side, still in keys:
                     if not self._running or not self._session:
                         return
-                    await self._announce(key)
+                    await self._announce(key, side, still)
                 logger.info(
                     f"DHT keys re-announced: node + user + "
                     f"{len(self._client_invites)} clients + "

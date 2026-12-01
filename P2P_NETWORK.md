@@ -1248,13 +1248,15 @@ client has no bare dial to fall back on:
 own keys (the node, the user, the capabilities) and its clients' invites and
 keys take the lane's third side, one per 3 s like the tail and the search —
 never a burst at a cycle's start or a restart's reconnects — with half the lane
-whenever another side waits, all of it otherwise, never held while HQPlayer
-plays and never slowed by the load pace. A full relay (100 slots) keeps
+whenever another side waits, all of it otherwise, the node's own keys before
+its clients', never held while HQPlayer plays and never slowed by the load
+pace (which spaces the tail's and the search's turns from each other only). A full relay (100 slots) keeps
 2 + 2×100 + its capabilities ≈ 206 keys: alone a cycle takes ~10 min of its
 15; beside the tail or the search ~21 min, inside an entry's life — and all
 the node's announces together stay at the measured-safe 0.33/s. Lookups are
 not announces and stay off the lane where they are on a message's path (a
-friend's invite); the relay-cap and node lookups are one each per 15 min.
+friend's invite); the relay-cap lookup is one per 15 min, the node key's one
+per sync walk (30 min by default).
 
 A pass is remembered 24 h (the voucher's life; the next dials knock no more),
 a refusal 1 h, in the process: a restart forgets both. A friend's bare stream
