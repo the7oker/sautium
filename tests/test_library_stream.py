@@ -507,7 +507,9 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
         await asyncio.to_thread(settings_router._aicanon_worker, None)
         for page in pages:
             assert await page.named("canonization") == {}
-            await page.nothing_more()
+        for page in pages:
+            await page.nothing_more()     # its wake is said to every page: one wake owed, read once
+        for page in pages:
             await page.close()
     asyncio.run(scenario())
 
