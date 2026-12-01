@@ -18,7 +18,9 @@ import os
 import secrets
 import shutil
 import threading
+import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -609,11 +611,19 @@ _DEFAULTS: Dict[str, Any] = {
     # canonicalization. version/last-update written by the loader.
     "musicbrainz.auto_update":   False,
     "musicbrainz.last_update_at": None,
+    "musicbrainz.last_check":    None,   # {at, outcome} of the last nightly check
     # ListenBrainz statistics dump — the listening-statistics layer (CC0),
     # same opt-in shape. version written by the loader
     # (listenbrainz.db_version), status by the slice cycle (lb_slice.status).
     "listenbrainz.auto_update":   False,
     "listenbrainz.last_update_at": None,
+    "listenbrainz.last_check":    None,
+    # The night's window both dumps update in (dump_job.NightlyCheck): the
+    # start hour, the length in hours, and the IANA zone the person's browser
+    # named when they set it — none: the machine's own local time
+    "dumps.window_start":        3,
+    "dumps.window_hours":        4,
+    "dumps.window_zone":         None,
     # AI canonicalization (the judgment tier). null = use the computed default
     # (On when the AI provider is free/subscription, Off when it's a paid API key).
     "ai.canonization_enabled":   None,
@@ -693,7 +703,7 @@ def _write(key: str, value: Any) -> None:
 # One background job per dump family (backend/dump_job.py): in-memory
 # progress surfaced in the Library payload, woken over the shared library
 # SSE channel; jobs of both families run one at a time on one worker.
-from dump_job import DumpBusy, DumpJob, InsufficientDisk
+from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
@@ -710,6 +720,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
     from canon.content import canonicalize_pending
     from canon import algo_canon
     canon = {}
+    job.music()   # before the canon's lock, never under it (LISTEN-YIELD-1)
     with algo_canon() as _ok:   # priority over AI; dump lock already released here
         if _ok:
             canon = canonicalize_pending()
@@ -743,11 +754,9 @@ lb_job = DumpJob("listenbrainz", "lb_dump_load", "listenbrainz",
 mb_load_active = mb_job.load_active
 
 
-def maybe_auto_update() -> None:
-    """Backend startup: each family with auto-update on checks its mirror in
-    the background and queues a newer dump (or the first one)."""
-    for job in (mb_job, lb_job):
-        job.maybe_auto_update()
+# The automatic update of both families, at night in the person's window
+# (main.py starts it; a change of the window or a switch wakes it)
+nightly = NightlyCheck((mb_job, lb_job), read=_read)
 
 
 # ============================================================
@@ -3446,14 +3455,54 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
     return _sync_state()
 
 
+# An IANA name as a browser's Intl API gives it (`Europe/Kyiv`, `UTC`,
+# `America/Argentina/Buenos_Aires`, `Etc/GMT+3`)
+_ZONE_PATTERN = r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$"
+
+
 class DumpPrefs(BaseModel):
     auto_update: Optional[bool] = None
+    # The browser's zone, sent with the switch: the night's window is read in
+    # it from the first switch on, not only once the person moves the window
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
 
 
 def _dump_prefs(job: DumpJob, req: DumpPrefs) -> Dict[str, Any]:
     if req.auto_update is not None:
         _write(f"{job.prefix}.auto_update", bool(req.auto_update))
+        if req.auto_update and req.zone and not _read("dumps.window_zone"):
+            _write("dumps.window_zone", req.zone)
+        nightly.changed()
     return job.section()
+
+
+class DumpWindow(BaseModel):
+    start: int = Field(..., ge=0, le=23)
+    hours: int = Field(..., ge=1, le=12)
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
+
+
+def _window_state() -> Dict[str, Any]:
+    """The window as the Offline databases screen shows it: the hours, the
+    zone they are read in (None: the machine's own) and the next check."""
+    w = nightly.window()
+    at = nightly.next_at
+    return {"start": w.start, "hours": w.hours, "zone": w.zone,
+            "machine_zone": time.strftime("%Z"),
+            "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None}
+
+
+@router.put("/databases/window")
+def put_dump_window(req: DumpWindow) -> Dict[str, Any]:
+    """The night's window, set by the person: its hours in the zone their
+    browser names (DUMP-NIGHT-1)."""
+    _write("dumps.window_start", req.start)
+    _write("dumps.window_hours", req.hours)
+    _write("dumps.window_zone", req.zone)
+    # The next check is the thread's to compute: the screen hears it on the
+    # library wake that follows
+    nightly.changed()
+    return {"success": True}
 
 
 def _dump_delete(job: DumpJob) -> Dict[str, Any]:
@@ -3537,7 +3586,8 @@ def get_databases() -> Dict[str, Any]:
     here and an entry in the UI's DUMP_FAMILIES."""
     # `nano`: the screen says why the dumps are not offered there
     mb, lb = mb_job.section(), lb_job.section()
-    return {"musicbrainz": mb, "listenbrainz": lb, "nano": _nano(), "dumps_held": _dumps_held(mb, lb)}
+    return {"musicbrainz": mb, "listenbrainz": lb, "window": _window_state(),
+            "nano": _nano(), "dumps_held": _dumps_held(mb, lb)}
 
 
 def _dumps_held(*sections: Dict[str, Any]) -> bool:

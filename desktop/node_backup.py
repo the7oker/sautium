@@ -178,6 +178,10 @@ PERSON_SETTINGS = frozenset({
     "albums.sort", "ui.language",
     "support.diagnostics_enabled", "support.last_report_at", "support.last_bundle_at",
     "musicbrainz.last_update_at", "listenbrainz.last_update_at",
+    "musicbrainz.last_check", "listenbrainz.last_check",
+    # The night's window: when the person does not use the node, in their
+    # time zone — their use, not the machine's (DUMP-NIGHT-1)
+    "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
     "lastfm.scrobbling_enabled",
 })
 # The migration step that applies this machine's birth preset (db_migrate):

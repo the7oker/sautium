@@ -558,11 +558,26 @@ See:
   (`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
   self-initiated pass waits on it at an item boundary — `hold()` /
   `hold_async()`, no timer, never inside a transaction or under a lock another
-  party needs (the canon before `algo_canon`, a dump job before it begins) —
-  and goes on at the stop; a new background loop does the same. What never
+  party needs (the canon before `algo_canon`) — and goes on at the stop; a new
+  background loop does the same. A dump job holds before it begins and, since
+  2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
+  connection closed and resumed by Range —, a checksum's block, a table, an
+  index build, a staging batch; `dump_common.Hold`): those past the first
+  COPY under its own load lock — its try-lock readers back off as for the
+  whole load, its blocking takers (a slice import, a slice rebuild) wait the
+  listen too — and the downloads before it is taken. What never
   waits: playback, the queue, the tracker and scrobbles, the Web UI and the
   assistant, a person's Scan, an artist page's LB request, serving peers (a
   carry push included), chat and Support, the DHT's key re-announce.
+- **A dump's automatic update runs at night** (since 2026-11-30,
+  DUMP-NIGHT-1; before it, once at the backend's start): one window for both
+  families (`dumps.window_start`/`_hours`/`_zone`, 03:00 for four hours in
+  the IANA zone the person's browser named when they set it — none yet: the
+  machine's own time), one thread (`dump_job.NightlyCheck`) that sleeps to
+  its start — the time the person chose is the event — asks each family's
+  mirror once and queues what is newer to begin only inside the window; a
+  load running at its end goes on. A backend started inside the window
+  checks at once, one started outside it waits for the night.
 - **Streaming follows the streaming library's switch** (since 2026-11-19):
   `streaming.service.follow_switch` brings the providers, yt-dlp's build and
   its refresh loop up and down with `discovery.phantom_layer`, at the start

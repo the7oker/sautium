@@ -13,7 +13,8 @@ its next item and goes on at the stop (LISTEN-YIELD-1).
   ranking hold before their work, and what is asked meanwhile joins it.
 - The scan queue leaves the watcher's and the start's rounds waiting and
   takes them at the stop; a person's Scan runs.
-- A dump job holds before it begins; MusicBrainz's queue holds the node's
+- A dump job holds before it begins (between its items too:
+  tests/test_dump_night.py); MusicBrainz's queue holds the node's
   own questions and answers a person's; gear research holds before a claim.
 
 No HQPlayer and no database: the switch is driven as the manager drives it,
@@ -397,7 +398,7 @@ def test_a_dump_job_waits_before_it_begins_and_says_so(monkeypatch):
     loads = []
     loader = types.ModuleType("_listen_yield_loader")
     loader.disk_budget = lambda: {"can_fit": True}
-    loader.download_and_load = lambda progress, force: loads.append(time.monotonic()) or {}
+    loader.download_and_load = lambda progress, force, hold: loads.append(time.monotonic()) or {}
     monkeypatch.setitem(sys.modules, "_listen_yield_loader", loader)
     said = []
     job = dump_job.DumpJob("test", "_listen_yield_loader", "test", read=lambda k: None,

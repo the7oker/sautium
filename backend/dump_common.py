@@ -24,6 +24,24 @@ ProgressCb = Callable[[Dict], None]
 def noop(_: Dict) -> None: ...
 
 
+class Hold:
+    """Where a load gives way to the music (LISTEN-YIELD-1). A loader asks at
+    its item boundaries only — between a download's chunks, a checksum's
+    blocks, two tables, two index builds, two statistics passes — never
+    inside a transaction: `due()` says HQPlayer plays here now, and calling
+    the hold waits until it stops. This one never waits (the command line's
+    loads, a checkpoint's download); the dump job passes its own."""
+
+    def due(self) -> bool:
+        return False
+
+    def __call__(self) -> bool:
+        return False
+
+
+NO_HOLD = Hold()
+
+
 class ProgressReader:
     """Wraps a file object, reporting bytes-read (throttled) as a consumer
     drains it — so a multi-GB COPY or decompression shows intra-step
@@ -61,20 +79,27 @@ class ProgressReader:
 
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                        label: str, attempts: int = 5,
-                       headers: Optional[Dict[str, str]] = None) -> None:
+                       headers: Optional[Dict[str, str]] = None,
+                       hold: Hold = NO_HOLD) -> None:
     """Resumable streaming download of ``url`` into ``path``. Retries on
     transport/timeout errors, RESUMING from the bytes already on disk (Range)
     — the MetaBrainz mirror intermittently drops the TLS handshake or stalls
     mid-stream, and a multi-GB transfer must survive a blip instead of
-    restarting. A 416 means the file on disk is already complete."""
+    restarting. A 416 means the file on disk is already complete. While the
+    music plays (``hold``) the connection is closed at a chunk's end and the
+    transfer resumes by Range at the stop — an idle connection held open for
+    a listen would be dropped by the mirror — and that costs no attempt."""
     import httpx
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
+        hold()
         have = os.path.getsize(path) if os.path.exists(path) else 0
         hdrs = dict(headers or {})
         if have:
             hdrs["Range"] = f"bytes={have}-"
+        gave_way = False
         try:
             with httpx.stream("GET", url, headers=hdrs,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
@@ -105,26 +130,39 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                             progress_cb({"phase": "downloading", "pct": pct,
                                          "downloaded_mb": round(done / 1e6),
                                          "total_mb": round(total / 1e6)})
+                        if hold.due():
+                            gave_way = True
+                            break
+            if gave_way:
+                logger.info("%s download gives way to the music at %d bytes", label, done)
+                continue
             logger.info("%s download done in %.0fs (%.2f GB)", label,
                         time.monotonic() - t0, os.path.getsize(path) / 1e9)
             return
         except (httpx.TransportError, httpx.TimeoutException) as e:
+            attempt += 1
             logger.warning("%s download interrupted at %d bytes (try %d/%d): %s",
-                           label, have, attempt + 1, attempts, e)
-            if attempt == attempts - 1:
+                           label, have, attempt, attempts, e)
+            if attempt == attempts:
                 raise
             time.sleep(3)
 
 
 # ── checksums ────────────────────────────────────────────────────────────────
 
-def sha256_file(path: str, on_bytes: Optional[Callable[[int], None]] = None) -> str:
+def sha256_file(path: str, on_bytes: Optional[Callable[[int], None]] = None,
+                hold: Hold = NO_HOLD) -> str:
     """Hex SHA-256 of a file, 4 MiB blocks; ``on_bytes`` (throttled) carries
-    the bytes hashed so far so a 20 GB verification moves a progress bar."""
+    the bytes hashed so far so a 20 GB verification moves a progress bar;
+    ``hold`` is asked between blocks."""
     h = hashlib.sha256()
     done, last = 0, 0.0
     with open(path, "rb") as f:
-        for blk in iter(lambda: f.read(1 << 22), b""):
+        while True:
+            hold()
+            blk = f.read(1 << 22)
+            if not blk:
+                break
             h.update(blk)
             done += len(blk)
             now = time.monotonic()
@@ -135,9 +173,10 @@ def sha256_file(path: str, on_bytes: Optional[Callable[[int], None]] = None) -> 
 
 
 def verify_sha256(path: str, expected_hex: str,
-                  on_bytes: Optional[Callable[[int], None]] = None) -> None:
+                  on_bytes: Optional[Callable[[int], None]] = None,
+                  hold: Hold = NO_HOLD) -> None:
     """Fail closed: a mismatch raises, the caller decides about the file."""
-    got = sha256_file(path, on_bytes)
+    got = sha256_file(path, on_bytes, hold)
     if got != expected_hex.strip().lower():
         raise RuntimeError(f"checksum mismatch for {os.path.basename(path)}: "
                            f"expected {expected_hex}, got {got}")
@@ -218,12 +257,13 @@ def watch_index_build(pid: int, i: int, n: int,
 
 
 def rebuild_indexes(conn, ddl: Dict[str, str],
-                    on_frac: Callable[[float], None]) -> None:
+                    on_frac: Callable[[float], None], hold: Hold = NO_HOLD) -> None:
     """Each build in its own transaction: SET LOCAL scopes the memory/parallel
     bump to the statement, and a write-free transaction is what allows the
     parallel (leader+workers) build path at all. ``on_frac`` gets the
     rebuild fraction [0..1], fed between indexes AND (via the watcher)
-    inside each multi-minute build. ``conn`` must be in autocommit mode."""
+    inside each multi-minute build; ``hold`` is asked before each build,
+    outside its transaction. ``conn`` must be in autocommit mode."""
     n = len(ddl)
     if not n:
         return
@@ -231,6 +271,7 @@ def rebuild_indexes(conn, ddl: Dict[str, str],
         cur.execute("SELECT pg_backend_pid()")
         pid = cur.fetchone()[0]
     for i, stmt in enumerate(ddl.values()):
+        hold()
         on_frac(i / n)
         stop = threading.Event()
         watcher = threading.Thread(target=watch_index_build,

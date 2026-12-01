@@ -42,7 +42,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from desktop import db_init
-from dump_common import (ProgressCb, ProgressReader, download_resumable,
+from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, download_resumable,
                          noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
 
@@ -87,6 +87,10 @@ _LEDGERS = ("lb_slice_fetches", "lb_slice_blobs", "lb_slice_requests")
 # cut from a half-built table would be signed and closed for good on the
 # requester), slice imports queue behind it. Never MB's 0x6D626C64.
 LB_LOAD_LOCK_KEY = 0x6C626C64  # "lbld"
+# Documents (one LB user's top list each, up to 1000 items) a staging COPY
+# takes: the stage's item boundary, where the music is waited for between
+# two statements instead of after the whole member.
+STAGE_BATCH_DOCS = 5000
 DB_VERSION_KEY = "listenbrainz.db_version"
 
 
@@ -151,19 +155,21 @@ def expected_sha256(url: str) -> str:
     return tokens[0].lower()
 
 
-def download(version: str, url: str, progress_cb: ProgressCb = _noop) -> str:
+def download(version: str, url: str, progress_cb: ProgressCb = _noop,
+             hold: Hold = NO_HOLD) -> str:
     """Resumable download of the statistics archive, verified against the
     mirror's .sha256 before anything reads it. A mismatch deletes the file:
     the next attempt must start over, never resume into a corrupt archive."""
     path = _archive_path(version)
     expected = expected_sha256(url)   # before the 21 GB, not after
     download_resumable(url, path, progress_cb, label="ListenBrainz statistics",
-                       headers=_HEADERS)
+                       headers=_HEADERS, hold=hold)
     size = os.path.getsize(path)
     progress_cb({"phase": "verifying", "pct": 0})
     try:
         verify_sha256(path, expected, on_bytes=lambda n: progress_cb(
-            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}))
+            {"phase": "verifying", "pct": min(99, round(n / size * 100)) if size else 0}),
+            hold=hold)
     except RuntimeError:
         os.remove(path)
         raise
@@ -209,21 +215,35 @@ class ItemRows:
     """A COPY source over a statistics member: each JSONL line is one user's
     document, each of its ``data`` items becomes one staging row. A returned
     chunk always ends on a row boundary and may exceed ``size`` (one document
-    is up to 1000 rows) — COPY accepts both, only an empty result ends it."""
+    is up to 1000 rows) — COPY accepts both, only an empty result ends it.
+    The member is read in batches of ``batch`` documents, one COPY each: the
+    end of a batch is the stage's item boundary, where the load gives way to
+    the music between two statements. ``next_batch()`` opens the next one;
+    ``ended`` says the member has no line left."""
 
-    def __init__(self, fh, parse):
+    def __init__(self, fh, parse, batch: int = 0):
         self._fh, self._parse = fh, parse
+        self._batch = batch
+        self._in_batch = 0
+        self.ended = False
         self.docs = 0
         self.seen = 0
         self.kept = 0
+
+    def next_batch(self) -> None:
+        self._in_batch = 0
 
     def read(self, size: int = -1) -> bytes:
         out: list = []
         got = 0
         while size < 0 or got < size:
+            if self._batch and self._in_batch >= self._batch:
+                break
             line = self._fh.readline()
             if not line:
+                self.ended = True
                 break
+            self._in_batch += 1
             self.docs += 1
             doc = json.loads(line)
             for item in doc.get("data") or ():
@@ -246,9 +266,10 @@ def _ensure_schema(cur) -> None:
             raise RuntimeError(f"table {table} missing — apply the lb_* DDL (migration 020)")
 
 
-def _stage(conn, path: str, progress_cb: ProgressCb) -> Dict[str, int]:
+def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Dict[str, int]:
     """Stream the archive once; COPY the two useful members into the staging
-    tables; stop at the end of the recordings member."""
+    tables, a batch of documents a statement (``hold`` asked between them);
+    stop at the end of the recordings member."""
     import zstandard
     size = os.path.getsize(path)
     kept: Dict[str, int] = {}
@@ -277,10 +298,13 @@ def _stage(conn, path: str, progress_cb: ProgressCb) -> Dict[str, int]:
                     fh = tar.extractfile(member)
                     if fh is None:
                         continue
-                    rows = ItemRows(fh, _PARSERS[table])
+                    rows = ItemRows(fh, _PARSERS[table], STAGE_BATCH_DOCS)
                     t0 = time.monotonic()
-                    with conn.cursor() as cur:
-                        cur.copy_expert(f"COPY {table} FROM STDIN", rows)
+                    while not rows.ended:
+                        hold()
+                        with conn.cursor() as cur:
+                            cur.copy_expert(f"COPY {table} FROM STDIN", rows)
+                        rows.next_batch()
                     kept[name] = rows.kept
                     logger.info("%s: %d users, %d of %d items kept in %.0fs", name,
                                 rows.docs, rows.kept, rows.seen, time.monotonic() - t0)
@@ -292,12 +316,15 @@ def _stage(conn, path: str, progress_cb: ProgressCb) -> Dict[str, int]:
     return kept
 
 
-def _aggregate(conn, version: str, progress_cb: ProgressCb) -> None:
-    """Two GROUP BYs into fresh tables, indexed, then swapped in for the old
-    ones in one short transaction. ``min(artist_mbids)``: the credit array is
-    a property of the recording's MBID mapping, identical in every user's
-    document — any one of them is the one."""
+def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
+    """Two GROUP BYs into fresh tables, each its own transaction (``hold``
+    asked before each, and before each index build), indexed, then swapped
+    in for the old ones in one short transaction. ``min(artist_mbids)``: the
+    credit array is a property of the recording's MBID mapping, identical in
+    every user's document — any one of them is the one. The fresh tables are
+    no reader's until the swap, so a pause between them shows nobody half."""
     progress_cb({"phase": "aggregating"})
+    hold()
     with conn.cursor() as cur:
         cur.execute("BEGIN")
         cur.execute("SET LOCAL work_mem = '1GB'")
@@ -310,6 +337,11 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb) -> None:
             SELECT recording_mbid, SUM(listen_count), COUNT(*)::int, MIN(artist_mbids), %s
               FROM lb_stage_recording
              GROUP BY recording_mbid""", (version,))
+        cur.execute("COMMIT")
+    hold()
+    with conn.cursor() as cur:
+        cur.execute("BEGIN")
+        cur.execute("SET LOCAL work_mem = '1GB'")
         cur.execute("CREATE TABLE lb_artist_new "
                     "(LIKE lb_artist INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
         cur.execute("""
@@ -325,7 +357,7 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb) -> None:
         "idx_lb_recording_artists_new": "CREATE INDEX idx_lb_recording_artists_new "
                                         "ON lb_recording_new USING gin (artist_mbids)",
         "lb_artist_new_pkey": "ALTER TABLE lb_artist_new ADD PRIMARY KEY (artist_mbid)",
-    }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}))
+    }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}), hold)
 
     with conn.cursor() as cur:
         cur.execute("BEGIN")
@@ -341,9 +373,12 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb) -> None:
         cur.execute("COMMIT")
 
 
-def stream_load(version: str, progress_cb: ProgressCb = _noop) -> Dict[str, int]:
+def stream_load(version: str, progress_cb: ProgressCb = _noop,
+                hold: Hold = NO_HOLD) -> Dict[str, int]:
     """Stage + aggregate + swap under the loader's advisory lock; ANALYZE
-    after. Returns the kept-item counts per member."""
+    after. ``hold`` is asked between statements, under the lock: the slice
+    server answers 503 while it is held, as for the whole load. Returns the
+    kept-item counts per member."""
     from db_pool import get_conn
     path = _archive_path(version)
     if not os.path.exists(path):
@@ -356,13 +391,14 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop) -> Dict[str, int]
             # (unlock_all in the finally), never on connection close.
             cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
         try:
-            kept = _stage(conn, path, progress_cb)
-            _aggregate(conn, version, progress_cb)
+            kept = _stage(conn, path, progress_cb, hold)
+            _aggregate(conn, version, progress_cb, hold)
         finally:
             unlock_all(conn)
         progress_cb({"phase": "analyzing"})
         with conn.cursor() as cur:
             for i, t in enumerate(TABLES):
+                hold()
                 progress_cb({"phase": "analyzing", "table": t,
                              "pct": round(i / len(TABLES) * 100)})
                 cur.execute(f"ANALYZE {t}")
@@ -392,9 +428,11 @@ def _mark_loaded(version: str) -> None:
             cur.execute("COMMIT")
 
 
-def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> Dict:
+def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
+                      hold: Hold = NO_HOLD) -> Dict:
     """Full update: newest complete dump, download if needed, stage +
-    aggregate + swap, stamp the marker. Returns ``{version, loaded, up_to_date}``."""
+    aggregate + swap, stamp the marker; ``hold`` is where it gives way to the
+    music. Returns ``{version, loaded, up_to_date}``."""
     from db_pool import db_execute
     progress_cb({"phase": "checking"})
     latest = latest_version()
@@ -404,8 +442,8 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False) -> D
     if not force and loaded_version() == version and stats().get("loaded"):
         progress_cb({"phase": "done", "version": version})
         return {"version": version, "loaded": True, "up_to_date": True}
-    path = download(version, url, progress_cb)  # resumes a partial; complete → 416, instant
-    kept = stream_load(version, progress_cb)
+    path = download(version, url, progress_cb, hold)  # resumes a partial; complete → 416, instant
+    kept = stream_load(version, progress_cb, hold)
     _mark_loaded(version)
     # Reclaim the archive — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
