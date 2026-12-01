@@ -100,8 +100,17 @@ def test_the_launchers_window_draws_it_under_the_codes():
     assert source.index("self._qr_frame.pack(") < at < source.index('text="Open Web UI"')
 
 
-def test_the_web_uis_add_a_device_sheet_says_it():
+def test_the_web_uis_add_a_device_sheet_says_it_and_is_the_one_profile_opens():
     js = _app_shell()
-    sheet = js[js.index("  function openAddDeviceSheet() {"):js.index("  function openHostDiagnosticsSheet() {")]
+    sheet = js[js.index("  function openDeviceLinksSheet() {"):js.index("  function openHostDiagnosticsSheet() {")]
     assert "p(PAIRED_DEVICE)" in sheet
+    assert "deviceRow.addEventListener('click', () => openDeviceLinksSheet());" in js
 
+
+def test_no_function_of_the_app_shell_is_declared_twice():
+    """A second declaration of one name wins silently: Profile's "Add a
+    device" opened the Output picker's sheet so (B-204), and the pairing
+    words never showed."""
+    names = re.findall(r"^  (?:async )?function (\w+)\(", _app_shell(), re.M)
+    twice = sorted({n for n in names if names.count(n) > 1})
+    assert twice == []

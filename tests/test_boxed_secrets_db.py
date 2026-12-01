@@ -23,6 +23,7 @@ serve mode):
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -181,6 +182,11 @@ def _tokens(dsn):
         return cur.fetchall()
 
 
+def _act(name):
+    """What a report keeps of a page's `act`: its SHA-256 (report_change)."""
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
 def _report(node, key):
     """The change `key`'s report as the notices channel serves it, or None."""
     items = [it for it in node.client.get("/api/settings/notices").json()["items"] if it["key"] == key]
@@ -226,13 +232,14 @@ def test_a_key_set_is_said_until_seen_and_its_time_stands_on_the_ai_screen(node)
     _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-1"})
     said = _report(node, "change.ai_key")
     assert said["report"] and said["domain"] == "assistant"
-    assert said["data"]["act"] == "page-1" and said["data"]["provider"] == "anthropic"
+    assert said["data"]["act"] == _act("page-1") and said["data"]["provider"] == "anthropic"
     assert said["data"]["count"] == 1 and said["data"]["first"] == said["since"] == said["data"]["at"]
     assert node.client.get("/api/settings/ai").json()["key_changed_at"] == said["since"]
     _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY + "x", "act": "page-2"})
     again = _report(node, "change.ai_key")
-    assert again["data"]["count"] == 2 and again["data"]["act"] == "page-2"
+    assert again["data"]["count"] == 2 and again["data"]["act"] == _act("page-2")
     assert again["data"]["first"] == said["since"] and again["since"] > said["since"]
+    assert "page-2" not in json.dumps(again)            # a page reads no name it could send as its own
     # Seen on any of the person's pages: gone everywhere, and the next is news
     r = node.client.post("/api/settings/notices/change.ai_key/seen", json={"since": again["since"]})
     assert r.json()["seen"] is True and _report(node, "change.ai_key") is None
@@ -251,7 +258,7 @@ def test_the_address_is_said_only_where_the_node_sees_the_real_one(monkeypatch):
     def asking(host):
         return SimpleNamespace(client=SimpleNamespace(host=host))
     monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
-    assert settings_router._said_address(asking("192.168.1.47")) == "192.168.1.47"
+    assert settings_router._said_address(asking("192.0.2.47")) == "192.0.2.47"
     assert settings_router._said_address(asking("100.101.102.103")) == "100.101.102.103"
     for host in ("127.0.0.1", "::1", "testclient"):
         assert settings_router._said_address(asking(host)) is None
@@ -260,13 +267,13 @@ def test_the_address_is_said_only_where_the_node_sees_the_real_one(monkeypatch):
     monkeypatch.setattr(settings, "sautium_host_network", False)
     assert settings_router._said_address(asking("172.18.0.1")) is None
     monkeypatch.setattr(settings, "sautium_host_network", True)
-    assert settings_router._said_address(asking("192.168.1.47")) == "192.168.1.47"
+    assert settings_router._said_address(asking("192.0.2.47")) == "192.0.2.47"
 
 
 def test_the_report_carries_the_address_it_was_given(node, monkeypatch):
-    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.168.1.47")
+    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.0.2.47")
     _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY})
-    assert _report(node, "change.ai_key")["data"]["address"] == "192.168.1.47"
+    assert _report(node, "change.ai_key")["data"]["address"] == "192.0.2.47"
 
 
 @pytest.mark.parametrize("method,path", [
@@ -334,21 +341,31 @@ def agents(monkeypatch):
     monkeypatch.setattr(settings_router, "_tell_library_streams", lambda agent: None)
 
     def end(agent, ended):
-        callbacks[agent]({**snap, "accepts_code": False, **ended})
+        callbacks[agent]({**(snap if agent == "claude" else codex), "accepts_code": False, **ended})
     return SimpleNamespace(started=started, pasted=pasted, end=end)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_a_sign_in_starts_on_the_box_alone_and_its_end_is_said(node, agents, agent, monkeypatch):
-    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.168.1.47")
+    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.0.2.47")
     payload = {"act": "page-1", **({"device": True} if agent == "codex" else {})}
     r, started = _send(node.client, "POST", f"/api/settings/ai/{agent}/signin", payload)
     assert r.status_code == 200 and agents.started and "grant" not in started
     assert _report(node, f"change.signin.{agent}") is None          # nothing changed yet
     agents.end(agent, {"running": False, "completed": True, "error": None})
     said = _report(node, f"change.signin.{agent}")
-    assert said["data"]["act"] == "page-1" and said["data"]["address"] == "192.168.1.47"
+    assert said["data"]["act"] == _act("page-1") and said["data"]["address"] == "192.0.2.47"
     assert said["domain"] == "assistant" and said["report"]
+
+
+def test_a_sign_in_this_nodes_pages_did_not_start_is_said_as_no_pages_own(node, agents):
+    """A run that ends signed in with another start time than the page's
+    start answered (a run a newer start replaced, one started elsewhere) is
+    said all the same, as no page's own and from no address."""
+    _send(node.client, "POST", "/api/settings/ai/claude/signin", {"act": "page-1"})
+    agents.end("claude", {"running": False, "completed": True, "error": None, "started_at": 99.0})
+    said = _report(node, "change.signin.claude")
+    assert said["data"]["act"] == "" and said["data"]["address"] is None
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -427,7 +444,7 @@ def test_the_email_moves_on_the_box_alone_is_said_and_its_code_needs_no_grant(no
     r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
     assert r.status_code == 200 and _email(node) == address and "grant" not in saved
     said = _report(node, "change.email")
-    assert said["data"]["email"] == address and said["data"]["act"] == "page-1" and said["domain"] == "account"
+    assert said["data"]["email"] == address and said["data"]["act"] == _act("page-1") and said["domain"] == "account"
     assert node.client.get("/api/p2p/email/status").json()["changed_at"] == said["since"]
 
     r, sent = _send(node.client, "POST", "/api/p2p/email/send-code", {})
@@ -450,7 +467,7 @@ def test_a_link_with_rights_is_minted_on_the_box_alone_and_said(node):
     assert r.status_code == 200 and _tokens(node.dsn) == [("club", None, ["can_message"])]
     said = _report(node, "change.invite_link")
     assert said["data"]["change"] == "made" and said["data"]["label"] == "club"
-    assert said["data"]["rights"] == ["can_message"] and said["data"]["act"] == "page-1"
+    assert said["data"]["rights"] == ["can_message"] and said["data"]["act"] == _act("page-1")
 
 
 def test_a_link_without_rights_is_a_friends_add_and_is_not_said(node):
@@ -472,7 +489,7 @@ def test_a_patch_lands_on_the_box_alone_and_only_a_widening_is_said(node):
         assert r.status_code == 200, widening
         said = _report(node, "change.invite_link")
         assert said["data"]["change"] == "widened" and said["data"]["count"] == n
-        assert said["data"]["label"] == "vinyl club" and said["data"]["act"] == f"page-{n}"
+        assert said["data"]["label"] == "vinyl club" and said["data"]["act"] == _act(f"page-{n}")
     assert said["data"]["rights"] == ["can_message", "can_search"]
     assert _tokens(node.dsn) == [("vinyl club", 10, ["can_message", "can_search"])]
     r, _ = _send(node.client, "PATCH", "/api/p2p/tokens/00000000-0000-0000-0000-000000000000", {"label": "x"})

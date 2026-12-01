@@ -1391,7 +1391,11 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
         from providers import reset as _reset_providers
         _reset_providers()
     if snap.get("completed"):
-        started = _signin_started.pop(agent, {})
+        started = _signin_started.get(agent) or {}
+        if started.get("started_at") == snap.get("started_at"):
+            _signin_started.pop(agent, None)
+        else:
+            started = {}              # a run this node's pages did not start, or one a newer start replaced
         report_change(f"change.signin.{agent}", started.get("address"), act=started.get("act", ""))
     _diag_observe_agent(agent, state)
     if snap.get("timed_out") or snap.get("error"):
@@ -1702,13 +1706,17 @@ def _said_address(request: Optional[Request]) -> Optional[str]:
     return None if address.is_loopback else str(address)
 
 
-def report_change(key: str, address: Optional[str], **facts: Any) -> None:
+def report_change(key: str, address: Optional[str], act: str = "", **facts: Any) -> None:
     """One more change `key` (CHANGE_REPORTS) in its report: when, from where
-    (`address`, _said_address's), the facts of the latest — `act`, the name
-    the page that made it gave it, among them: that page does not tell the
-    person his own act as news — and how many since the owner last saw it;
-    a change after his look starts the count again. Wakes the notices
-    channel."""
+    (`address`, _said_address's), the facts of the latest, and how many since
+    the owner last saw it; a change after his look starts the count again.
+    `act` is the name the page that made it gave it, kept as its SHA-256:
+    that page knows its own change by it and does not tell it as news
+    (app-shell.js notices.ownChange) — and a page that reads the report
+    learns no name it could send with a change of its own to pass for that
+    page's. Wakes the notices channel."""
+    import hashlib
+    facts["act"] = hashlib.sha256(act.encode()).hexdigest() if act else ""
     now = datetime.now(timezone.utc).isoformat()
     with _change_lock:
         record = _read(key) or {}
@@ -2629,7 +2637,8 @@ def post_claude_install() -> Dict[str, Any]:
 # account it signs into, and it outlasts "Sign out everywhere": a sign-in
 # that ends signed in is said on every page (report_change, from
 # _signin_changed), with the address and the page's `act` its start came
-# with — one sign-in per agent runs at a time, so its start's are its end's.
+# with — the run's own, known by its `started_at` (a start while one runs
+# answers that run, and the latest page is the one told its end as its own).
 _signin_started: Dict[str, Dict[str, Any]] = {}
 
 
@@ -2660,8 +2669,9 @@ async def post_claude_signin(request: Request, opened=boxed(SigninStart)) -> Dic
     Idempotent while a sign-in runs (the latest start's page is the one its
     end is told to as its own)."""
     req, reply = opened
-    _signin_started["claude"] = {"act": req.act, "address": _said_address(request)}
     snap = await asyncio.to_thread(_start_claude_signin)
+    _signin_started["claude"] = {"started_at": snap.get("started_at"), "act": req.act,
+                                 "address": _said_address(request)}
     return reply(snap)
 
 
@@ -2773,8 +2783,8 @@ def _public_signin(snap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """A Codex sign-in as the state shows it to every signed-in browser, in
     the clear: the device code is a way in — whoever types it first at
     OpenAI signs this node into his account, and nothing comes back through
-    the node — so the state says only that there is one; the browser that
-    started the sign-in reads it sealed (POST /ai/codex/signin/code)."""
+    the node — so the state says only that there is one; a page reads it
+    sealed (POST /ai/codex/signin/code), never off the plain wire."""
     if snap is None:
         return None
     return {**snap, "code": None, "code_ready": bool(snap.get("code"))}
@@ -2793,8 +2803,9 @@ async def post_codex_signin(request: Request, opened=boxed(SigninStart)) -> Dict
     """Start the headless `codex login` — mirror of /ai/claude/signin: the
     snapshot sealed in the reply."""
     req, reply = opened
-    _signin_started["codex"] = {"act": req.act, "address": _said_address(request)}
     snap = await asyncio.to_thread(_start_codex_signin, req.device)
+    _signin_started["codex"] = {"started_at": snap.get("started_at"), "act": req.act,
+                                "address": _said_address(request)}
     return reply(snap)
 
 

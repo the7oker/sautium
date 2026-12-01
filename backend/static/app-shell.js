@@ -14006,7 +14006,7 @@
       paintBackupLine(root);
     }
     const deviceRow = root.querySelector('[data-action="add-device"]');
-    if (deviceRow) deviceRow.addEventListener('click', () => openAddDeviceSheet());
+    if (deviceRow) deviceRow.addEventListener('click', () => openDeviceLinksSheet());
 
     const signOutRow = root.querySelector('[data-action="logout-all"]');
     if (signOutRow) signOutRow.addEventListener('click', () => onceInFlight(signOutRow, async () => {
@@ -14582,10 +14582,15 @@
     const label = escapeHtml(d.label || 'Untitled link');
     const rights = (d.rights || []).map(r => RIGHT_WORDS[r] || escapeHtml(r));
     const reach = rights.length ? `: whoever joins with it ${rights.join(' and ')}` : '';
+    const count = Number(d.count) || 1;
+    const what = count === 1
+      ? `The invite link “${label}” was ${d.change === 'widened' ? 'widened' : 'made'} ${changeWhen(d)}${reach}.`
+      // Several links, made or widened: the latest is the one named
+      : `Invite links were made or widened ${changeWhen(d)}; the last, “${label}”, ` +
+        `${d.change === 'widened' ? 'widened' : 'made'}${reach}.`;
     return {
-      title: d.change === 'widened' ? 'Invite link widened' : 'Invite link made',
-      text: `The invite link “${label}” was ${d.change === 'widened' ? 'widened' : 'made'} ${changeWhen(d)}${reach}. ` +
-            'Whoever holds it becomes your friend without asking. Not you? Revoke it in Invite links.',
+      title: count > 1 ? 'Invite links changed' : d.change === 'widened' ? 'Invite link widened' : 'Invite link made',
+      text: `${what} Whoever holds a link becomes your friend without asking. Not you? Revoke it in Invite links.`,
       action: { label: 'Invite links', run: () => openInviteTokensSheet() },
     };
   };
@@ -14785,8 +14790,9 @@
     _report(n) {
       if (this._told.get(n.key) === n.since) return;
       this._told.set(n.key, n.since);
-      // This page's own change: its confirmation said it already
-      if (n.data && n.data.act && this._mine.has(n.data.act)) return;
+      // This page's own change, alone in its report: its confirmation said
+      // it already. With another's before it, the report tells that one.
+      if (this._ownChange(n.data && n.data.act) && Number(n.data.count) === 1) return;
       const c = noticeCopy(n);
       const seen = () => this._seen(n.key, n.since);
       const over = n.key === 'update.result';
@@ -14799,16 +14805,44 @@
 
     /* A name for a change this page is about to make that the node reports
        to every page (routers/settings.report_change): sent with the change,
-       it comes back in the report's data, and this page — whose own
-       confirmation says the change — neither tells it again nor marks it
-       seen: the person's other pages still tell it. */
+       it comes back in the report's data as its SHA-256, and this page —
+       whose own confirmation says the change — neither tells it again nor
+       marks it seen: the person's other pages still tell it. The report
+       carries the hash alone, so a page that reads it holds no name to pass
+       its own change off as this page's; each name is spent at its match,
+       and sessionStorage keeps the unspent over a reload (as _known). */
     ownChange() {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      const id = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-      this._mine.add(id);
+      const { sha256, toHex } = window.Sautium.hash;
+      const id = toHex(crypto.getRandomValues(new Uint8Array(16)));
+      const mine = this._mine();
+      mine.push(toHex(sha256(new TextEncoder().encode(id))));
+      this._keepMine(mine.slice(-32));
       return id;
     },
-    _mine: new Set(),
+    _ownChange(hash) {
+      if (!hash) return false;
+      const mine = this._mine();
+      const at = mine.indexOf(hash);
+      if (at < 0) return false;
+      mine.splice(at, 1);
+      this._keepMine(mine);
+      return true;
+    },
+    _mineMemory: null,
+    _mine() {
+      if (this._mineMemory === null) {
+        let kept = null;
+        try { kept = JSON.parse(sessionStorage.getItem('sautiumOwnChanges')); }
+        catch (_) { /* refused, or not ours to read: memory alone */ }
+        this._mineMemory = Array.isArray(kept) ? kept.filter(h => typeof h === 'string') : [];
+      }
+      return this._mineMemory;
+    },
+    _keepMine(mine) {
+      this._mineMemory = mine;
+      try { sessionStorage.setItem('sautiumOwnChanges', JSON.stringify(mine)); }
+      catch (_) { /* memory alone: after a reload this page tells its own change */ }
+    },
 
     async _seen(key, since) {
       try {
@@ -15267,7 +15301,7 @@
           </p>
           ${current && changedAt ? `
           <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
-            Set on ${fmtDayHm(changedAt)}.
+            Last set from a Sautium page on ${fmtDayHm(changedAt)}.
           </p>` : ''}
           <input class="add-gear-input" id="setEmailInput" type="email" placeholder="you@example.com" maxlength="320" autocomplete="email" value="${escapeProfileHtml(current)}">
           <button class="profile-btn primary" data-confirm>Save</button>
@@ -16602,7 +16636,7 @@
             <span style="color:var(--color-positive);font-family:var(--font-mono);font-size:calc(12*var(--px));letter-spacing:0.02em;"><span class="status-dot green"></span>API key set</span>
             <span style="font-family:var(--font-mono);color:var(--color-blue);font-size:calc(12*var(--px));letter-spacing:0.04em;">${escapeProfileHtml(ai.masked_key || '')}</span>
           </div>
-          ${ai.key_changed_at ? `<div class="row-stack-sub">Set on ${fmtDayHm(ai.key_changed_at)}.</div>` : ''}
+          ${ai.key_changed_at ? `<div class="row-stack-sub">Last set from a Sautium page on ${fmtDayHm(ai.key_changed_at)}.</div>` : ''}
         </div>`;
     } else {
       authRow = `
@@ -16856,7 +16890,8 @@
   // When a page here signed the agent in (routers/settings.py changed_at):
   // the standing state of a change the person's other pages are told of
   function _signedInSince(st) {
-    return st.signed_in_at ? `<div class="row-stack-sub">Signed in here on ${fmtDayHm(st.signed_in_at)}.</div>` : '';
+    return st.signed_in_at
+      ? `<div class="row-stack-sub">Last signed in from a Sautium page on ${fmtDayHm(st.signed_in_at)}.</div>` : '';
   }
 
   function _renderClaudeCodeBlock(cc) {
@@ -17576,8 +17611,10 @@
     refresh();
   }
 
-  /* "Add a device" (backend/device_links.py): this node's own addresses as
-     QR codes — the other device opens one and signs in with the account's
+  /* Profile's "Add a device" (backend/device_links.py) — named apart from
+     the Output picker's openAddDeviceSheet, which a second declaration of
+     one name had made the one both rows opened (B-204): this node's own
+     addresses as QR codes — the other device opens one and signs in with the account's
      nickname and password. Nothing is minted here. The codes are drawn as
      inline SVG from the matrix the node sends: no image is fetched. Draft
      words for the owner's words review. */
@@ -17598,7 +17635,7 @@
       + `shape-rendering="crispEdges" style="max-width:calc(220*var(--px));display:block;margin:0 auto;">`
       + `<rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
   }
-  function openAddDeviceSheet() {
+  function openDeviceLinksSheet() {
     if (document.querySelector('[data-device-sheet]')) return;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';

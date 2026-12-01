@@ -78,9 +78,11 @@ add them); a paired browser is the owner (since 2026-12-01): only a change
 of who the node is asks again — the account's password, or the host's
 pairing code on an account with no password — and the changes that act
 outside the node and outlast "Sign out everywhere" (the account email, an
-invite link with rights, the AI key, an agent's sign-in) ask for nothing
-more, but each is said on every open page, with its time and, where the
-node sees it, the address it came from, and is undone where it is said;
+invite link with rights or any widening of a link, the AI key, an agent's
+sign-in) ask for nothing more, but each is said on every open page until it
+is seen, with its time and, where the node sees it, the address it came
+from, and is undone where it is said; the screen that holds it keeps the
+time it was last made;
 the peer
 surface writes to P2P tables only and never reveals configuration or
 secrets; a source address is a signal, never an authentication input.
@@ -139,8 +141,9 @@ Accepted, out of scope: a targeted attacker on the LAN who holds the account
 password, or who is answering in the node's place on a browser's very first
 sign-in; whoever holds a paired browser, or a script running in the page —
 they can do what the owner can, the four outward changes above included,
-which the owner learns of and reverses, so pair only devices you would trust
-as yourself (the device's own lock protects the token); what the API and the music say, which a device on the same network
+and can mark their report seen as the owner's own pages do, leaving the time
+on the screen that holds the change as its trace; so pair only devices you
+would trust as yourself (the device's own lock protects the token); what the API and the music say, which a device on the same network
 can read off the plain-HTTP traffic; a malicious process or browser
 extension on the host (any process running as the user can read the signing
 secret); a compromised build of the client. Exposure beyond the LAN — a

@@ -2998,9 +2998,11 @@ user brings.
   report on every page until seen (`report_change`: what, when, how many,
   the address only where the node sees the real one), its action opening
   where it is undone; the page that made it names it (`act`) and neither
-  tells it again nor marks it seen. Accepted: a script running in the page,
-  or whoever holds a paired browser, can make them — the owner learns of
-  each and reverses it. Still asked: a change of who the node is
+  tells it again nor marks it seen (the report carries the name's SHA-256
+  alone, so no page can pass its change off as another's). Accepted: a
+  script running in the page, or whoever holds a paired browser, can make
+  them — and can mark their report seen, as the owner's pages do; the time
+  stays on the screen that holds the change. Still asked: a change of who the node is
   (`vouch_identity`) — on the master a key that is not the pin stops the
   node. Pairing now says what it gives, wherever a device is paired.
 

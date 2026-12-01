@@ -24,47 +24,70 @@ def _node(script: str):
 
 
 _TABS = r"""
-const fs = require('node:fs'), vm = require('node:vm');
-const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
+const fs = require('node:fs'), vm = require('node:vm'), nodeCrypto = require('node:crypto');
+const path = process.argv[process.argv.length - 1];
+const src = fs.readFileSync(path, 'utf8');
+const hasher = fs.readFileSync(require('node:path').join(require('node:path').dirname(path), 'sha256.js'), 'utf8');
 const literal = src.slice(src.indexOf('  const notices = {'), src.indexOf('  window.notices = notices;'));
-function tab() {
-  const toasted = [], seen = [];
+const sha = (text) => nodeCrypto.createHash('sha256').update(text).digest('hex');
+function storage() {
   const kept = new Map();
+  return { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)) };
+}
+function tab(sessionStorage) {
+  const toasted = [], seen = [];
   const context = {
-    sessionStorage: { getItem: (k) => kept.get(k) || null, setItem: (k, v) => kept.set(k, v) },
-    window: { dispatchEvent() {} }, CustomEvent: class {}, crypto: require('node:crypto').webcrypto,
-    noticeCopy: () => ({ title: '', text: '' }), console,
+    sessionStorage, window: { dispatchEvent() {} }, CustomEvent: class {}, crypto: nodeCrypto.webcrypto,
+    TextEncoder, Uint8Array, noticeCopy: () => ({ title: '', text: '' }), console,
     fetch: async (url) => { seen.push(url); return { ok: true }; },
   };
+  vm.runInNewContext(hasher, context);
   vm.runInNewContext(`'use strict';\n${literal}\nthis.notices = notices;`, context);
-  context.notices.toast = (t) => toasted.push({ key: t.key, tag: t.tag, heard: !!t.heard });
+  context.notices.toast = (t) => toasted.push(t.tag);
   return { notices: context.notices, apply: (items) => context.notices.apply({ items }), toasted, seen };
 }
-const making = tab(), other = tab();
+const report = (since, act, count = 1) => ({ key: 'change.ai_key', report: true, since, kind: 'info',
+                                             domain: 'assistant', data: { act, count, at: since } });
+const kept = storage();
+const making = tab(kept), other = tab(storage());
 for (const t of [making, other]) t.apply([]);
-const act = making.notices.ownChange();
-const report = (since, act) => ({ key: 'change.ai_key', report: true, since, kind: 'info',
-                                  domain: 'assistant', data: { act, count: 1, at: since } });
-const first = report('2026-12-01T10:00:00+00:00', act);
+const id = making.notices.ownChange();
+const first = report('2026-12-01T10:00:00+00:00', sha(id));          // the server keeps the hash alone
 for (const t of [making, other]) t.apply([first]);
-for (const t of [making, other]) t.apply([first]);                // the stream says it again
-// the next change, made elsewhere: news on the page that made the first one
-const second = report('2026-12-01T10:05:00+00:00', 'made-on-another-page');
-for (const t of [making, other]) t.apply([second]);
+for (const t of [making, other]) t.apply([first]);                    // the stream says it again
+// another page copies the hash it read and sends it as its own name: the
+// server hashes it again — no page's own
+const forged = report('2026-12-01T10:01:00+00:00', sha(sha(id)));
+for (const t of [making, other]) t.apply([forged]);
+// a name is spent at its match: the same hash again is news
+const replayed = report('2026-12-01T10:02:00+00:00', sha(id));
+making.apply([replayed]);
+// the making page's change after another's not yet seen: the report tells that one
+const id2 = making.notices.ownChange();
+const after = report('2026-12-01T10:03:00+00:00', sha(id2), 2);
+making.apply([after]);
+// a name made before a reload is the reloaded page's own
+const id3 = making.notices.ownChange();
+const reloaded = tab(kept);
+reloaded.apply([]);
+reloaded.apply([report('2026-12-01T10:04:00+00:00', sha(id3))]);
 process.stdout.write(JSON.stringify({
-  act, distinct: making.notices.ownChange() !== act,
-  making: making.toasted, other: other.toasted, makingSeen: making.seen, otherSeen: other.seen }));
+  id, distinct: id2 !== id, making: making.toasted, other: other.toasted, reloaded: reloaded.toasted,
+  makingSeen: making.seen, otherSeen: other.seen,
+  keptPlain: [id, id2, id3].some(x => (kept.getItem('sautiumOwnChanges') || '').includes(x)) }));
 """
 
 
 def test_the_making_page_does_not_tell_its_own_change_nor_mark_it_seen_for_the_others():
     out = _node(_TABS)
-    assert len(out["act"]) == 32 and out["distinct"]
-    assert out["making"] == [{"key": "change.ai_key", "tag": "2026-12-01T10:05:00+00:00", "heard": True}]
-    assert out["other"] == [{"key": "change.ai_key", "tag": "2026-12-01T10:00:00+00:00", "heard": True},
-                            {"key": "change.ai_key", "tag": "2026-12-01T10:05:00+00:00", "heard": True}]
+    assert len(out["id"]) == 32 and out["distinct"]
+    assert out["making"] == ["2026-12-01T10:01:00+00:00", "2026-12-01T10:02:00+00:00",
+                             "2026-12-01T10:03:00+00:00"]
+    assert out["other"] == ["2026-12-01T10:00:00+00:00", "2026-12-01T10:01:00+00:00"]
+    assert out["reloaded"] == []
     # seen only where the person takes a toast away: never by its own page's silence
     assert out["makingSeen"] == [] and out["otherSeen"] == []
+    assert out["keptPlain"] is False                  # sessionStorage keeps the hashes alone
 
 
 _COPY = r"""
@@ -87,12 +110,13 @@ const say = (key, data) => {
 };
 process.stdout.write(JSON.stringify({
   key: say('change.ai_key', { provider: 'anthropic' }),
-  keyFrom: say('change.ai_key', { address: '192.168.1.47', count: 3 }),
+  keyFrom: say('change.ai_key', { address: '192.0.2.47', count: 3 }),
   claude: say('change.signin.claude', {}),
   codex: say('change.signin.codex', {}),
   email: say('change.email', { email: 'x<y@example.org' }),
   made: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message', 'can_search'] }),
   widened: say('change.invite_link', { change: 'widened', label: '', rights: [] }),
+  several: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message'], count: 3 }),
   went,
 }));
 """
@@ -104,16 +128,19 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
     assert out["key"]["title"] == "AI key changed" and when + "." in out["key"]["text"]
     assert "(from" not in out["key"]["text"]
     assert ('<span class="num">3</span> times since [2026-11-30T09:00:00+00:00], the last on '
-            '[2026-12-01T10:00:00+00:00] (from <span class="num">192.168.1.47</span>)') in out["keyFrom"]["text"]
+            '[2026-12-01T10:00:00+00:00] (from <span class="num">192.0.2.47</span>)') in out["keyFrom"]["text"]
     assert out["claude"]["title"] == "Claude Code signed in" and out["codex"]["title"] == "Codex signed in"
     assert out["email"]["title"] == "Account email changed" and "x&lt;y@example.org" in out["email"]["text"]
     assert out["made"]["title"] == "Invite link made"
     assert "can message you and can search your library" in out["made"]["text"]
     assert out["widened"]["title"] == "Invite link widened" and "Untitled link" in out["widened"]["text"]
+    assert out["several"]["title"] == "Invite links changed"
+    assert out["several"]["text"].startswith('Invite links were made or widened <span class="num">3</span> times')
+    assert "the last, “club”, made: whoever joins with it can message you." in out["several"]["text"]
     assert [out[k]["label"] for k in ("key", "claude", "email", "made")] == [
         "AI assistant", "AI assistant", "Profile", "Invite links"]
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile",
-                           "invite-links", "invite-links"]
+                           "invite-links", "invite-links", "invite-links"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():

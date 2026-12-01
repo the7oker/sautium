@@ -901,7 +901,8 @@ def test_an_address_already_verified_brings_its_certificate_with_no_new_code(nod
     node.worker.verified_elsewhere.add(info["public_key_hex"].lower())
     cur.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
     assert run_worker()["status"] == "needs_email"
-    assert asyncio.run(p2p_router.email_status()) == {"email": "owner@example.org", "verified": False}
+    assert asyncio.run(p2p_router.email_status()) == {"email": "owner@example.org", "verified": False,
+                                                      "changed_at": None}
     cur.execute("SELECT email_verified FROM user_profile WHERE id = 1")
     assert cur.fetchone()[0] is False
     node.worker.verified_elsewhere.clear()

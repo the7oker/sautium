@@ -584,12 +584,18 @@ and stop for the design session.
   notice of another domain comes back to Sync & P2P.
 - **A report is seen at its toast.** A `report` (`_REPORTS`: a run put
   back, a comparison not put back, wrong passwords or pairing codes, an
-  update's end, an under-voltage) is an event the server keeps until it is
-  seen: unseen, it toasts whatever the snapshot — the connect-time one
-  included — lasting, and its close or button posts `POST
-  /api/settings/notices/{key}/seen {since}` (`toast({ heard })`), so every
-  page drops it. "Updated to 0.2.20" is over: a timed toast, seen as it is
-  told.
+  update's end, an under-voltage, and since 2026-12-01 the outward changes
+  a paired browser makes — `CHANGE_REPORTS`: the AI key, an agent's
+  sign-in, the account email, an invite link with rights or widened) is an
+  event the server keeps until it is seen: unseen, it toasts whatever the
+  snapshot — the connect-time one included — lasting, and its close or
+  button posts `POST /api/settings/notices/{key}/seen {since}` (`toast({
+  heard })`), so every page drops it. "Updated to 0.2.20" is over: a timed
+  toast, seen as it is told. A change report is not told on the page that
+  made the change, alone in its report — that page's confirmation said it
+  (`notices.ownChange`: the request carries a name the report brings back
+  as its SHA-256); it is not marked seen there either, so the person's
+  other pages still tell it.
 - **Explain at the point of consequence** where one exists: the bare
   artist card carries `[data-discography-pending]`, not only a toast.
 
