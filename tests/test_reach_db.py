@@ -1670,3 +1670,72 @@ def test_a_refused_scan_says_what_brings_the_folder_back_on_this_node(monkeypatc
     with pytest.raises(scanner.LibraryUnreachable, match="restart Sautium"):
         monkeypatch.setattr(scanner, "folder_unreachable", lambda path, wake=True: True)
         scanner.refuse_if_unreachable(["/a/folder"])
+
+
+def test_a_cue_images_source_is_looked_at_outside_every_lock_of_the_queue(node, monkeypatch):
+    """B-150: on HQPlayer the re-read looks on disk for a CUE slice's cut —
+    a stat of its image's source on the music disk, once a slice. It ran
+    under the manager's mutation and the queue's own lock: a press, the
+    output's mirror and every reader of the queue waited on the disk. It
+    runs before them now; what it read is applied under them."""
+    from streaming import transcode
+    mgr = node["mgr"]
+    node["cur"].execute("UPDATE media_files SET cue_start_seconds = (track_number - 1) * 100, "
+                        "cue_end_seconds = track_number * 100 WHERE id = ANY(%s)", (node["files"],))
+    node["out"].id = "hqplayer"
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    under_lock: list = []
+
+    def cut_cached(path, start, end):
+        free = []
+
+        def ask():
+            for lock in (mgr._mutate_lock, mgr.queue._lock):
+                took = lock.acquire(blocking=False)
+                if took:
+                    lock.release()
+                free.append(took)
+        asker = threading.Thread(target=ask)
+        asker.start()
+        asker.join(5)
+        under_lock.append(free != [True, True])
+        return False
+    monkeypatch.setattr(transcode, "cut_cached", cut_cached)
+
+    node["gone"](True)
+    mgr.reach_changed()
+    assert all(_streams(it) for it in items) and under_lock == []
+    node["gone"](False)
+    mgr.reach_changed()
+    assert under_lock == [False, False]                 # one look a slice, no lock held
+    assert [it.opener().get("prepare") for it in items] == ["cut", "cut"]
+
+
+def test_a_slot_the_lane_settled_while_the_ways_in_were_read_is_read_again(node, monkeypatch):
+    """The read runs outside the queue's lock (B-150), so a stream can land
+    on a slot between its read and the write: that slot is not written over
+    with a read of what it held before, nor left on the stream while its
+    file is back — it is read again, alone."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    node["gone"](True)
+    mgr.reach_changed()
+    assert all(_streams(it) for it in items)
+
+    real, reads = substitute.native_plays, []
+
+    def native_plays(its, output_id, endpoint_id):
+        reads.append(len(its))
+        if len(reads) == 1:
+            landed = {"kind": "proxy", "token": "landed"}
+            assert mgr.queue.swap_play(items[0], items[0].play, landed, bump=False)
+        return real(its, output_id, endpoint_id)
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](False)
+    mgr.reach_changed()
+    assert reads == [2, 1]
+    assert [it.play for it in items] == [None, None]
+    assert [it.opener()["path"] for it in items] == [it.source["path"] for it in items]

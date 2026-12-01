@@ -312,21 +312,41 @@ class CanonicalQueue:
                 self._version += 1
             return moved
 
-    def reread(self, pick, plays, hold: Optional[QueueItem] = None) -> tuple[list[QueueItem], bool]:
+    def read_ways_in(self, pick, plays, among: Optional[list] = None) -> list[tuple]:
         """What opens here changed under the queue (PlaybackManager.
-        reach_changed): the way in of every slot `pick` names is read again
-        through `plays` (the active output's native_plays), the origin
-        untouched. A slot whose way in is a file again keeps nothing the
-        stream told of its length (an excerpt's 30 s). `hold` — the slot the
-        output sounds — keeps its way in whatever was read. Returns the
-        items whose way in changed, and whether `hold`'s would have; the
-        version is bumped when any did."""
+        reach_changed): the way in of every slot `pick` names — of `among`
+        alone where given — read through `plays` (the active output's
+        native_plays) OUTSIDE the queue's lock, for it asks the database and
+        the file system (a CUE image's source is stat'ed for its cut, B-150):
+        a reader of the queue, a press and the output's mirror never wait on
+        a disk. Each read is kept with what it read of its slot (_as_read),
+        for reread to apply under the lock."""
         with self._lock:
-            chosen = [it for it in self._items if pick(it)]
-            if not chosen:
-                return [], False
-            changed, owed = [], False
-            for it, play in zip(chosen, plays(chosen)):
+            chosen = [(it, _as_read(it)) for it in self._items
+                      if pick(it) and (among is None or any(it is x for x in among))]
+        if not chosen:
+            return []
+        return [(it, seen, play) for (it, seen), play in zip(chosen, plays([it for it, _ in chosen]))]
+
+    def reread(self, read: list, hold: Optional[QueueItem] = None) -> tuple[list, bool, list]:
+        """A read_ways_in applied under the queue's lock, the origin
+        untouched: each slot still queued and still what was read of it
+        takes its way in. A slot whose way in is a file again keeps nothing
+        the stream told of its length (an excerpt's 30 s). `hold` — the slot
+        the output sounds — keeps its way in whatever was read. A slot that
+        changed since its read (the lane settled it, a rebind moved it) is
+        not written over: it is returned to be read again (`raced`).
+        Returns the items whose way in changed, whether `hold`'s would have,
+        and the raced; the version is bumped when any changed."""
+        with self._lock:
+            queued = {id(it) for it in self._items}
+            changed, raced, owed = [], [], False
+            for it, seen, play in read:
+                if id(it) not in queued:
+                    continue
+                if not _still(it, seen):
+                    raced.append(it)
+                    continue
                 if play == it.play:
                     continue
                 if it is hold:
@@ -337,7 +357,7 @@ class CanonicalQueue:
             if changed:
                 _file_lengths(changed)
                 self._version += 1
-            return changed, owed
+            return changed, owed, raced
 
     def swap_play(self, item: "QueueItem", expected: Optional[dict], play: Optional[dict], *,
                   bump: bool = True, before=None) -> bool:
@@ -489,6 +509,20 @@ def _set_play(item: QueueItem, play: Optional[dict]) -> None:
     item.play = play
     if not item.preview and (play is None or play.get("kind") != "proxy" or play.get("transcode")):
         item.provider, item.excerpt = None, False
+
+
+def _as_read(item: QueueItem) -> tuple:
+    """What a read of a slot's way in reads of it (native_plays): its way in
+    and its origin by identity — every writer replaces them, never edits
+    them in place (_set_play, rebind) — and its file and track. Held by the
+    read, so no object of it is reused while the read is out."""
+    return (item.play, item.source, item.media_file_id, item.track_id)
+
+
+def _still(item: QueueItem, seen: tuple) -> bool:
+    play, source, media_file_id, track_id = seen
+    return (item.play is play and item.source is source
+            and item.media_file_id == media_file_id and item.track_id == track_id)
 
 
 def _file_lengths(items: list[QueueItem]) -> None:
