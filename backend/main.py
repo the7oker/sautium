@@ -262,7 +262,9 @@ async def _relay_cap_loop() -> None:
                 continue
             if not _relays():
                 continue
-            peers = await _dht_service.lookup_capability("relay")
+            # Every holder, not the first reply's view: off the critical
+            # path, and a lone holder's fragment would read as "no others".
+            peers = await _dht_service.lookup_capability("relay", want_all=True)
             others = len({(ip, port) for ip, port in peers}) > 1
             adapt_relay_cap(others)
             if relay_has_room():

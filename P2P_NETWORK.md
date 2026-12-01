@@ -1130,7 +1130,8 @@ friendship that does not exist with a stranger) and it is the proof the relay
 hands to senders at `GET /api/relay/voucher` — a black-hole impostor announcing
 someone else's invite has nothing to answer with. The relay_pubkey inside the
 payload means a voucher issued to one relay cannot be presented by another;
-`verify_invite_code` binds the invite to the client's key; `until` (24 h,
+`verify_invite_code` binds the invite's hash to the client's key (the name
+before `#` is the client's own); `until` (24 h,
 re-issued on every reconnect) bounds the authority's lifetime. The voucher
 registry is in-memory: a relay restart simply has clients re-issue. Since
 2026-11-03 a voucher is not all a stranger needs: its slot is taken only
@@ -1196,7 +1197,7 @@ decays back to base. The signal is binary and the reaction one-sided on the
 re-announce cadence — no oscillation. Existing clients are never shed by a cap
 change.
 
-**A slot only for a node that needs one, one key on four relays at most**
+**A slot only for a node that needs one, one invite on four relays at most**
 (since 2026-12-01, RELAY-ADMIT-1, `desktop/p2p/relay_admit.py`, both relay
 surfaces). Before it nothing checked that a client was unreachable, and a
 modified client was not held to K. A voucher's slot still opens as before; two
@@ -1233,11 +1234,18 @@ the gate, which it spends nothing of:
   the same account (one key, its own K — it keeps one peer relay beside the
   master's slot) or a relay whose stream to the client died unnoticed. A key
   is counted again whenever a new announcer appears, so a client that dialled
-  many relays at once is let go by them at the next re-announce.
+  many relays at once is let go by them at the next re-announce. The count is
+  by the invite as the client presents it (2026-12-01): the name before `#`
+  is the client's to choose, so a modified client that presents its invite
+  under other names is counted apart under each. A key has one spelling at a
+  relay (64 lowercase hex, else 400), and one invite while its slot is held
+  (another is refused, 403).
 
 A pass is remembered 24 h (the voucher's life; the next dials knock no more),
 a refusal 1 h, in the process: a restart forgets both. A friend's bare stream
-— every node's stream to the master — is never checked. The client lets a
+— every node's stream to the master — is never checked; a refusal of the
+key's voucher slot ends every stream of the key at that relay, and a friend's
+comes back bare. The client lets a
 refusing peer relay go for its `retry_after`; the master's refusal keeps its
 stream as the bare wake channel. Left open: a released relay keeps its
 voucher until `until` and can still prove it (a voucher the client can revoke

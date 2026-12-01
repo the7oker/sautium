@@ -692,6 +692,10 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
         return _err("relay not available", 503)
     if not valid_instance(instance):
         return _err("invalid instance", 400)
+    # One spelling of a key: every table a stream touches is keyed by it,
+    # and a refused key must not come back under its capitals.
+    if not relay_admit.canonical_pubkey(pubkey):
+        return _err("invalid pubkey", 400)
     if not _ts_ok(ts):
         return _err("stale timestamp", 403)
     signed = f"wake_subscribe:{int(ts)}:{ident['public_key_hex']}:{pubkey}"
@@ -738,7 +742,12 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
             if refused is not None:
                 return JSONResponse(refused, status_code=409,
                                     headers={"Retry-After": str(refused["retry_after"])})
-            if pubkey not in _relay_clients and not relay_has_room():
+            held = _relay_clients.get(pubkey)
+            if held is not None and held["invite_code"] != invite:
+                # The invite this relay announces for the key is the one its
+                # slot opened with: another spelling would be another DHT key.
+                return _err("invite differs from the one announced here", 403)
+            if held is None and not relay_has_room():
                 return _err("relay full", 429)
             if friend is None:
                 # A stranger's slot is for a verified identity — a
@@ -767,6 +776,13 @@ async def wake_stream(request: Request, pubkey: str = "", ts: str = "",
     unhonoured = bool(invite and voucher_sig) and voucher is None
     mail_voucher = await _stream_mail_voucher(request, pubkey) if friend else None
 
+    if voucher is not None:
+        # Read again after the last wait: a refusal that landed meanwhile
+        # ends this dial too, instead of a stream on a slot it ended.
+        refused = admissions.refused(pubkey)
+        if refused is not None:
+            return JSONResponse(refused, status_code=409,
+                                headers={"Retry-After": str(refused["retry_after"])})
     ip = request.client.host if request.client else "unknown"
     sub = _wake.register(pubkey, instance, ip)
     if sub is None:

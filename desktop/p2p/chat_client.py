@@ -174,6 +174,7 @@ class _ProbeResult(NamedTuple):
     verdict: Optional[bool]
     detail: str
     retry_soon: bool = False
+    asked_lately: bool = False      # on cooldown: no probe was made, the verdict stands
 
 
 def _iso_utc(ts) -> str:
@@ -374,6 +375,9 @@ class ChatClient:
         self._master_redial = asyncio.Event()
         # The delivery path's state per friend, as last said at info (_say_path)
         self._path_said: dict[int, str] = {}
+        # One verdict written at a time, in the order they came: the knock's
+        # inbound and the refusal that follows it write the same row.
+        self._reachability_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # Lifecycle and the runtime's events
@@ -1442,7 +1446,7 @@ class ChatClient:
         import aiohttp
         backoff = 5.0
         while self.running:
-            addr, connected = None, False
+            addr, connected, refused = None, False, False
             try:
                 ident = self._identity()
                 if not ident:
@@ -1498,14 +1502,16 @@ class ChatClient:
                 ) as session:
                     async with session.get(url, headers=headers) as resp:
                         if resp.status == 409 and "voucher_sig" in url:
-                            refused = await self._refused_body(resp)
-                            if refused is not None:
-                                await self._relay_refused(relay_pubkey, refused, is_master)
+                            body = await self._refused_body(resp)
+                            if body is not None:
+                                await self._relay_refused(relay_pubkey, body, is_master)
                                 if not is_master:
                                     return
+                                refused = True
                                 raise ConnectionError("the master will not relay for us — "
                                                       "falling back to the bare wake channel")
                         if resp.status == 429 and is_master and "voucher_sig" in url:
+                            refused = True
                             self._master_relay_denied_until = time.time() + 3600
                             raise ConnectionError(
                                 "master relay full — falling back to the bare wake channel")
@@ -1575,10 +1581,11 @@ class ChatClient:
                 raise
             except Exception as e:
                 logger.debug("Relay wake stream (%s…): %s", relay_pubkey[:8], e)
-                if is_master and addr is not None and not connected:
-                    # Only a connect that failed (a pin, a refusal, no answer)
-                    # sends this address behind the others; a stream that ran
-                    # and dropped does not.
+                if is_master and addr is not None and not connected and not refused:
+                    # Only a connect that failed (a pin, no answer) sends
+                    # this address behind the others; a stream that ran and
+                    # dropped does not, nor a voucher the master answered
+                    # (full, or refused): the address works, bare.
                     self._master_failed[addr] = time.time() + 600
             if not self.running:
                 break
@@ -1748,7 +1755,7 @@ class ChatClient:
         not happen) is probed again now, never taken from the word."""
         try:
             retry = int(body.get("retry_after"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             retry = relay_admit.REFUSAL_TTL
         retry = min(max(retry, 60), 24 * 3600)
         if is_master:
@@ -1772,7 +1779,7 @@ class ChatClient:
             return
         try:
             relays = int(body.get("relays"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             relays = 0
         if is_master:
             logger.info("The master will not relay for us: %d other relays already carry our "
@@ -1828,6 +1835,10 @@ class ChatClient:
         asyncio.ensure_future(self._apply_reachability("reachable", "inbound request observed"))
 
     async def _apply_reachability(self, status: str, detail: str) -> None:
+        async with self._reachability_lock:
+            await self._say_reachability(status, detail)
+
+    async def _say_reachability(self, status: str, detail: str) -> None:
         if status != self.reachability and self._relay_need is not None:
             self._relay_need.set()
         self.reachability = status
@@ -1906,7 +1917,8 @@ class ChatClient:
                             f"https://{fmt_addr(ip, mport)}/api/relay/probe-connect",
                             json=payload) as resp:
                         if resp.status == 429:
-                            return _ProbeResult(None, "master probe on cooldown", retry_soon=True)
+                            return _ProbeResult(None, "master probe on cooldown", retry_soon=True,
+                                                asked_lately=True)
                         if resp.status != 200:
                             continue
                         data = await wire.read_json(resp, PEER_SMALL_CAP)
@@ -1945,6 +1957,12 @@ class ChatClient:
             retry_soon = True
             try:
                 probe = await self._probe_reachability_via_master()
+                if probe.asked_lately and self.reachability != "unknown":
+                    # Asked again within the master's cooldown (a relay's
+                    # refusal asked for a look): what the last probe found
+                    # stands — "unknown" would let every peer relay go.
+                    await self._rest(RETRY_UNKNOWN)
+                    continue
                 heuristic = self._heuristic()
                 status, detail = "unknown", probe.detail
                 if probe.verdict is True:

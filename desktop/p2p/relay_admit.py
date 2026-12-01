@@ -30,8 +30,10 @@ REFUSAL_TTL, in the process: a restart forgets both.
 """
 
 import asyncio
+import ipaddress
 import logging
 import math
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -56,9 +58,12 @@ REFUSAL_TTL = 3600
 # or a count) running at once on this relay across every key.
 VERIFY_MAX = 8
 CHECKS_AT_ONCE = 8
-# Keys whose verdict is remembered, and endpoints remembered for one key.
+# Keys whose verdict is remembered; endpoints a live slot keeps that did not
+# prove the voucher (a pass keeps only those that did — VERIFY_MAX at most);
+# and the least time between two counts that no new endpoint asked for.
 TABLE_MAX = 10_000
-SEEN_MAX = 256
+UNPROVEN_MAX = 32
+RECOUNT_MIN = 300
 # The call-back's whole exchange, and what the dialled /health may answer.
 KNOCK_TIMEOUT = 3.0
 KNOCK_HEALTH_CAP = 256 * wire.KiB
@@ -69,12 +74,21 @@ VERIFY_CAP = 64 * wire.KiB
 OWN_ADDRESS = "the address is this node's own"
 
 
+_PUBKEY = re.compile(r"[0-9a-f]{64}")
+
+
+def canonical_pubkey(pubkey: str) -> bool:
+    """A key as nodes write it — 64 lowercase hex — the one spelling the
+    relay's tables may be keyed by."""
+    return isinstance(pubkey, str) and _PUBKEY.fullmatch(pubkey) is not None
+
+
 def valid_port(raw) -> Optional[int]:
     """A port as the probe route takes one — an integer in 1..65535 — or
     None: no port, no knock, never an error that ends the slot."""
     try:
         port = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return port if 0 < port < 65536 else None
 
@@ -189,13 +203,26 @@ async def voucher_holder(session, ip: str, port: int, invite: str,
         return None
 
 
+def _site(host: str) -> str:
+    """The address a flood is counted by: an IPv4 address, an IPv6 /64 —
+    one subscriber's network, whose 2^64 addresses are one."""
+    host = addrs.canon_host(host)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return host
+
+
 def _pick(endpoints: Iterable[tuple], limit: int) -> list[tuple]:
-    """At most `limit` endpoints, one per address before a second of any —
-    fifty ports of one address are one candidate until every other address
-    had its turn."""
+    """At most `limit` endpoints, one per address (an IPv6 /64) before a
+    second of any — fifty ports of one address are one candidate until every
+    other address had its turn."""
     by_host: "OrderedDict[str, list]" = OrderedDict()
     for ip, port in endpoints:
-        by_host.setdefault(addrs.canon_host(ip), []).append((ip, port))
+        by_host.setdefault(_site(ip), []).append((ip, port))
     picked: list[tuple] = []
     depth = 0
     while len(picked) < limit:
@@ -261,7 +288,9 @@ def refusal(reason: str, *, seen_at: Optional[str] = None, relays: Optional[int]
 class _Slot:
     invite: str
     end: Callable[[dict], None]
-    seen: "OrderedDict[tuple, None]"       # endpoints the counts took in, oldest first
+    proven: frozenset                      # endpoints that proved the voucher at the last count
+    unproven: "OrderedDict[tuple, None]" = field(default_factory=OrderedDict)   # oldest first
+    counted_at: float = 0.0                # monotonic
     knock_at: Optional[tuple] = None       # (source ip, port) still to knock
     recount: bool = False
     ended: bool = False
@@ -278,7 +307,7 @@ class Admissions:
         self.own_addresses = own_addresses
         self._slots: dict[str, _Slot] = {}
         self._by_invite: dict[str, str] = {}
-        # pubkey -> (monotonic until, the endpoints its counts took in)
+        # pubkey -> (monotonic until, the endpoints that proved at its last count)
         self._passed: "OrderedDict[str, tuple]" = OrderedDict()
         # pubkey -> (monotonic until, the refusal's body)
         self._refused: "OrderedDict[str, tuple]" = OrderedDict()
@@ -314,7 +343,7 @@ class Admissions:
         if passed is not None and passed[0] <= time.monotonic():
             del self._passed[pubkey]
             passed = None
-        slot = _Slot(invite, end, passed[1] if passed else OrderedDict())
+        slot = _Slot(invite, end, passed[1] if passed else frozenset())
         self._slots[pubkey] = slot
         self._by_invite[invite] = pubkey
         if passed is not None:
@@ -340,20 +369,27 @@ class Admissions:
 
     def announced(self, invite: str, peers: Iterable[tuple]) -> None:
         """The DHT's replies to this node's announce of a client's invite
-        (DHTService.set_client_announcers_listener): an endpoint the key's
-        counts have not taken in is a new announcer, and the key is counted
-        again — whatever it held when it was admitted."""
+        (DHTService.set_client_announcers_listener). An endpoint the key's
+        counts have not met is a new announcer, and the key is counted again
+        at once; one that did not prove the voucher when last counted is
+        counted again too, at most every RECOUNT_MIN — a relay seen before
+        its slot opened (or a ghost's address taken again) proves later. Only
+        an internet address is an announcer: a reply naming one in the LAN
+        or on loopback is dialled by nobody here."""
         pubkey = self._by_invite.get(invite)
         slot = self._slots.get(pubkey) if pubkey else None
         if slot is None or slot.ended:
             return
-        new = [p for p in peers if p not in slot.seen]
-        if not new:
+        peers = [p for p in peers if addrs.is_internet_vantage(p[0])]
+        new = [p for p in peers if p not in slot.proven and p not in slot.unproven]
+        again = (not new and any(p in slot.unproven for p in peers)
+                 and time.monotonic() - slot.counted_at >= RECOUNT_MIN)
+        if not new and not again:
             return
         for p in new:
-            slot.seen[p] = None
-        while len(slot.seen) > SEEN_MAX:
-            slot.seen.popitem(last=False)
+            slot.unproven[p] = None
+        while len(slot.unproven) > UNPROVEN_MAX:
+            slot.unproven.popitem(last=False)
         slot.recount = True
         self._run(pubkey, slot)
 
@@ -385,11 +421,22 @@ class Admissions:
                                  else f"no verdict from here ({result.error})", seen_at)
                 elif slot.recount:
                     slot.recount = False
-                    newest_first = list(reversed(slot.seen))
+                    slot.counted_at = time.monotonic()
+                    newest_first = list(reversed(slot.unproven)) + list(slot.proven)
                     async with self._checks:
-                        proven = await proven_relays(newest_first, slot.invite, pubkey,
-                                                     skip=frozenset({self._own_pubkey().lower()}))
-                    if len(proven) > MAX_OTHERS and not slot.ended:
+                        holders = await proven_relays(newest_first, slot.invite, pubkey)
+                    if slot.ended:
+                        return
+                    # This node's own endpoint proves too (a re-announce's
+                    # replies hold it): settled, never counted.
+                    own = self._own_pubkey().lower()
+                    proven = [h for h, _ in holders if h != own]
+                    slot.proven = frozenset(at for _, at in holders)
+                    for at in slot.proven:
+                        slot.unproven.pop(at, None)
+                    if pubkey in self._passed:
+                        self._passed[pubkey] = (self._passed[pubkey][0], slot.proven)
+                    if len(proven) > MAX_OTHERS:
                         logger.info("Relay: let %s… go — %d other relays carry its invite "
                                     "(the bound is %d)", pubkey[:8], len(proven), MAX_OTHERS)
                         self._refuse(pubkey, slot, refusal(TOO_MANY, relays=len(proven)))
@@ -406,8 +453,8 @@ class Admissions:
 
     def _pass(self, pubkey: str, slot: _Slot) -> None:
         """The key is checked here: its next dials for PASS_TTL knock no
-        more, and count only announcers its counts have not taken in."""
-        self._passed[pubkey] = (time.monotonic() + PASS_TTL, slot.seen)
+        more, and count only announcers other than those that proved."""
+        self._passed[pubkey] = (time.monotonic() + PASS_TTL, slot.proven)
         self._passed.move_to_end(pubkey)
         self._bound(self._passed)
 

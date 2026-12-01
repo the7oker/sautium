@@ -139,12 +139,12 @@ def test_only_a_relay_that_proves_the_clients_voucher_counts():
             proven = await relay_admit.proven_relays(ends, CLIENT.invite, CLIENT.pub)
             again = await relay_admit.proven_relays(ends, CLIENT.invite, CLIENT.pub,
                                                     skip=frozenset({good.pub}))
-        return proven, again, a.port
-    proven, again, port = asyncio.run(scene())
+        return proven, again, a.port, good
+    proven, again, port, good = asyncio.run(scene())
     # released (404), a voucher for another relay, one signed for another, an
     # expired one, the client itself, a /health that is not the channel's key,
     # a dead address: none counts
-    assert [(pk, at) for pk, at in proven] == [(proven[0][0], ("127.0.0.1", port))]
+    assert proven == [(good.pub, ("127.0.0.1", port))]
     assert again == []
 
 
@@ -154,6 +154,9 @@ def test_one_endpoint_per_address_before_a_second_and_at_most_eight():
     assert picked[:3] == [("198.51.100.1", 1), ("198.51.100.2", 7), ("2001:db8::1", 9)]
     assert picked[3:] == [("198.51.100.1", p) for p in range(2, 7)]
     assert len(relay_admit._pick(ends * 3, 6)) == 6
+    # an IPv6 subscriber's /64 is one address, whatever its 2^64 hosts
+    v6 = [(f"2001:db8:0:1::{i:x}", 1) for i in range(1, 30)] + [("2001:db8:0:2::1", 1)]
+    assert relay_admit._pick(v6, 2) == [("2001:db8:0:1::1", 1), ("2001:db8:0:2::1", 1)]
 
 
 def test_fifty_ports_of_one_address_hide_no_relay_behind_them():
@@ -315,12 +318,14 @@ class Dial:
             await self._close()
 
 
-def _query(who: Node, *, port=None, voucher=True, sig_for: str = None) -> dict:
+def _query(who: Node, *, port=None, voucher=True, sig_for: str = None, instance: str = "a" * 16,
+           pubkey: str = None, invite: str = None) -> dict:
     ts, until = int(time.time()), int(time.time()) + 3600
-    q = {"pubkey": who.pub, "ts": str(ts), "instance": "a" * 16,
-         "sig": who.key.sign(f"wake_subscribe:{ts}:{sig_for or HOST.pub}:{who.pub}".encode()).hex()}
+    pubkey = pubkey or who.pub
+    q = {"pubkey": pubkey, "ts": str(ts), "instance": instance,
+         "sig": who.key.sign(f"wake_subscribe:{ts}:{sig_for or HOST.pub}:{pubkey}".encode()).hex()}
     if voucher:
-        q.update(invite=who.invite, voucher_until=str(until),
+        q.update(invite=invite or who.invite, voucher_until=str(until),
                  voucher_sig=who.key.sign(voucher_payload(who.pub, HOST.pub, until).encode()).hex())
     if port is not None:
         q["port"] = str(port)
@@ -339,8 +344,12 @@ class LauncherRelay:
         self.srv._relay_enabled = lambda: True
         self.gate_calls = 0
 
+        self.gate_wait = None
+
         async def unverified(request, pubkey):
             self.gate_calls += 1
+            if self.gate_wait is not None:
+                await self.gate_wait.wait()
             return None
         self.srv._unverified_relay_client = unverified
         self.admissions = self.srv.admissions
@@ -395,7 +404,7 @@ class DockerRelay:
         import routers.settings as settings_router
         from desktop.p2p import peer_auth
         self.peer_chat = peer_chat
-        self.gate_calls = 0
+        self.gate_calls, self.gate_wait = 0, None
         svc = SimpleNamespace(
             friend_for_key=lambda key: {"id": 1, "is_blocked": False} if friend else None,
             update_friend_last_seen=lambda key: None)
@@ -423,6 +432,8 @@ class DockerRelay:
         class _Gate:
             async def admit(self, pk, cert, proof, addr):
                 relay.gate_calls += 1
+                if relay.gate_wait is not None:
+                    await relay.gate_wait.wait()
                 return SimpleNamespace(status="verified")
         monkeypatch.setattr(peer_chat, "_identity_gate", lambda: _Gate())
         monkeypatch.setattr(peer_auth, "decode_cert_bundle", lambda header: {"cert": {}, "proof": None})
@@ -779,3 +790,220 @@ def test_an_announces_replies_reach_the_relay_and_leave_no_buffer(monkeypatch):
     assert heard == [(CLIENT.invite, [("198.51.100.1", 1), ("198.51.100.2", 2)])]
     assert buffers == {}
     assert looked_up == [("198.51.100.5", 5)]
+
+
+def test_a_refusal_that_lands_while_a_dial_waits_on_the_gate_ends_that_dial_too(surface):
+    async def scene():
+        async with surface() as relay:
+            first = await relay.dial(_query(CLIENT))
+            assert await first.event() == ": connected"
+            relay.gate_wait = asyncio.Event()
+            late = asyncio.create_task(relay.dial(_query(CLIENT, instance="b" * 16)))
+            while relay.gate_calls < 2:
+                await asyncio.sleep(0.01)
+            slot = relay.admissions._slots[CLIENT.pub]
+            relay.admissions._refuse(CLIENT.pub, slot,
+                                     relay_admit.refusal(relay_admit.TOO_MANY, relays=4))
+            relay.gate_wait.set()
+            answered = await asyncio.wait_for(late, 10)
+            await first.close()
+            return answered
+    answered = asyncio.run(scene())
+    assert answered.status == 409 and answered.body["reason"] == "too_many_relays"
+
+
+def test_a_key_has_one_spelling_and_a_slot_one_invite(surface):
+    async def scene():
+        async with surface() as relay:
+            shouted = await relay.dial(_query(CLIENT, pubkey=CLIENT.pub.upper()))
+            first = await relay.dial(_query(CLIENT))
+            assert await first.event() == ": connected"
+            _, hashed = CLIENT.invite.split("#")
+            renamed = await relay.dial(_query(CLIENT, instance="b" * 16, invite=f"someone#{hashed}"))
+            await first.close()
+            return shouted, renamed
+    shouted, renamed = asyncio.run(scene())
+    assert (shouted.status, shouted.body) == (400, {"error": "invalid pubkey"})
+    assert renamed.status == 403 and renamed.body == {"error": "invite differs from the one announced here"}
+
+
+def test_a_relay_that_proves_only_later_is_counted_at_the_next_re_announce():
+    """Its endpoint first answered while its slot was not open yet: the same
+    endpoint, proving now, is counted at a later re-announce, not forgotten
+    as already seen."""
+    async def scene():
+        nodes = [Node(f"r{i}") for i in range(4)]
+        state = {"carries": False}
+
+        async def voucher(_request):
+            if not state["carries"]:
+                return web.json_response({"error": "no such client"}, status=404)
+            return web.json_response(_voucher(nodes[3].pub))
+        late = Surface(nodes[3], [("GET", "/health", _health(nodes[3].pub)),
+                                  ("GET", "/api/relay/voucher", voucher)])
+        async with _relay(nodes[0]) as a, _relay(nodes[1]) as b, _relay(nodes[2]) as c, late:
+            admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
+            ended = []
+            admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, ended.append)
+            ends = [("127.0.0.1", s.port) for s in (a, b, c, late)]
+            admissions.announced(CLIENT.invite, ends)
+            await _checked(admissions)
+            slot = admissions._slots[CLIENT.pub]
+            first = (len(slot.proven), list(slot.unproven), list(ended))
+            state["carries"] = True
+            slot.counted_at -= relay_admit.RECOUNT_MIN          # the next re-announce
+            admissions.announced(CLIENT.invite, ends)
+            await _checked(admissions)
+            return first, ended
+    (proven, unproven, ended_then), ended = asyncio.run(scene())
+    assert proven == 3 and len(unproven) == 1 and ended_then == []
+    assert [f["reason"] for f in ended] == ["too_many_relays"]
+
+
+def test_an_unproven_announcer_seen_again_is_counted_at_most_every_few_minutes(monkeypatch):
+    async def scene():
+        counts = []
+
+        async def proven(endpoints, invite, client, **kw):
+            counts.append(list(endpoints))
+            return []
+        monkeypatch.setattr(relay_admit, "proven_relays", proven)
+        admissions = relay_admit.Admissions(own_pubkey=lambda: HOST.pub)
+        admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, lambda f: None)
+        ghost = [("198.51.100.9", 8801)]
+        admissions.announced(CLIENT.invite, ghost)
+        await _checked(admissions)
+        admissions.announced(CLIENT.invite, ghost)          # the same re-announce's next reply
+        await _checked(admissions)
+        slot = admissions._slots[CLIENT.pub]
+        slot.counted_at -= relay_admit.RECOUNT_MIN          # the next re-announce
+        admissions.announced(CLIENT.invite, ghost)
+        await _checked(admissions)
+        monkeypatch.setattr(addrs, "is_internet_vantage", lambda host: not host.startswith("10."))
+        admissions.announced(CLIENT.invite, [("10.0.0.5", 8801)])   # a LAN address: nobody dials it
+        await _checked(admissions)
+        return counts
+    assert asyncio.run(scene()) == [[("198.51.100.9", 8801)]] * 2
+
+
+def test_relays_admitted_at_once_let_the_key_go_at_the_re_announce_past_the_bound():
+    """Five relays admit one key in the same second: none sees the others yet.
+    At the re-announce each sees four others proving the voucher, and each
+    lets it go; four relays — three others each — keep it."""
+    async def scene(n):
+        nodes = [Node(f"race{i}") for i in range(n)]
+        surfaces = [_relay(node) for node in nodes]
+        entered = [await s.__aenter__() for s in surfaces]
+        try:
+            ends = [("127.0.0.1", s.port) for s in entered]
+            ended = []
+            relays = []
+            for node in nodes:
+                admissions = relay_admit.Admissions(own_pubkey=lambda pub=node.pub: pub)
+                admissions.opened(CLIENT.pub, CLIENT.invite, "127.0.0.1", None, ended.append)
+                admissions.announced(CLIENT.invite, [])          # the first count: nobody yet
+                relays.append(admissions)
+            for admissions in relays:
+                admissions.announced(CLIENT.invite, ends)        # the re-announce
+            for admissions in relays:
+                await _checked(admissions)
+            return [f["relays"] for f in ended]
+        finally:
+            for s in surfaces:
+                await s.__aexit__()
+    assert asyncio.run(scene(5)) == [4] * 5
+    assert asyncio.run(scene(4)) == []
+
+
+def test_the_masters_refusal_makes_the_next_dial_bare_and_its_address_stays_good(monkeypatch):
+    import aiohttp
+    from desktop.p2p import master_node
+    monkeypatch.setattr(master_node, "MASTER_PUBKEY_HEX", HOST.pub)
+    body = json.dumps(relay_admit.refusal(relay_admit.REACHABLE, seen_at="203.0.113.7:24680")).encode()
+    urls, failed_then = [], {}
+
+    class Content:
+        def __init__(self):
+            self.left = body
+
+        async def read(self, n):
+            out, self.left = self.left[:n], self.left[n:]
+            return out
+
+    class Resp:
+        status, headers = 409, {}
+
+        def __init__(self):
+            self.content = Content()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    client = _client(8801)
+    client.store = SimpleNamespace(kept_for=lambda pk: False)
+    client.reachability = "cgnat"
+    client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+
+    class Session:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def get(self, url, headers=None):
+            urls.append(url)
+            if len(urls) == 2:
+                failed_then.update(client._master_failed)
+                client.running = False
+            return Resp()
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(aiohttp, "TCPConnector", lambda **k: None)
+    monkeypatch.setattr(cc, "pinned_ssl_context", lambda *a: None)
+
+    async def resolve():
+        return {"id": 1, "public_key_hex": HOST.pub}, ("192.0.2.9", 8801)
+
+    async def scene():
+        client._loop = asyncio.get_running_loop()
+        await asyncio.wait_for(client._relay_subscription_loop(HOST.pub, resolve, True), 30)
+    asyncio.run(scene())
+    assert "voucher_sig" in urls[0] and "&port=8801" in urls[0]
+    assert "voucher_sig" not in urls[1]
+    assert failed_then == {} and client._recheck.is_set()
+
+
+def test_a_want_all_lookup_still_gathers_every_reply(monkeypatch):
+    from desktop.p2p import dht_service
+
+    class Hash:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def to_string(self):
+            return self.raw
+
+    class Reply:
+        def __init__(self, raw, peers):
+            self.info_hash, self._peers = Hash(raw), peers
+
+        def peers(self):
+            return self._peers
+    monkeypatch.setattr(dht_service, "lt", SimpleNamespace(
+        external_ip_alert=type("Ext", (), {}), dht_get_peers_reply_alert=Reply))
+
+    async def scene():
+        dht = dht_service.DHTService(sharing_enabled=lambda: True)
+        key = b"\x03" * 20
+        fut = asyncio.get_running_loop().create_future()
+        dht._pending_lookups[key.hex()] = [(fut, True)]
+        dht._handle_alert(Reply(key, [("198.51.100.1", 1)]))
+        dht._handle_alert(Reply(key, [("198.51.100.2", 2)]))
+        return fut.done(), sorted(dht._lookup_buffers[key.hex()])
+    assert asyncio.run(scene()) == (False, [("198.51.100.1", 1), ("198.51.100.2", 2)])

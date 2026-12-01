@@ -1125,6 +1125,8 @@ def test_a_reachability_verdict_is_said_once(node, caplog):
     from desktop.p2p import chat_client as cc
     client = cc.ChatClient.__new__(cc.ChatClient)
     client._on_reachability, client._reachability_said = None, None
+    client.reachability, client._relay_need = "unknown", None
+    client._reachability_lock = asyncio.Lock()
     written, told = [], []
 
     async def write(values, notify=None):

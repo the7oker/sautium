@@ -1695,6 +1695,11 @@ class SyncServer:
         if not valid_instance(instance):
             return self._json_response(
                 request, {"error": "invalid instance"}, status=400)
+        # One spelling of a key: every table a stream touches is keyed by
+        # it, and a refused key must not come back under its capitals.
+        if not relay_admit.canonical_pubkey(pubkey):
+            return self._json_response(
+                request, {"error": "invalid pubkey"}, status=400)
         if not self._ts_ok(ts):
             return self._json_response(
                 request, {"error": "stale timestamp"}, status=403)
@@ -1753,8 +1758,15 @@ class SyncServer:
                     return self._json_response(
                         request, refused, status=409,
                         headers={"Retry-After": str(refused["retry_after"])})
-                if pubkey not in self._relay_clients \
-                        and self.relay_client_count() >= self._relay_cap:
+                held = self._relay_clients.get(pubkey)
+                if held is not None and held["invite_code"] != invite:
+                    # The invite this relay announces for the key is the one
+                    # its slot opened with: another spelling would be another
+                    # DHT key.
+                    return self._json_response(
+                        request, {"error": "invite differs from the one announced here"},
+                        status=403)
+                if held is None and self.relay_client_count() >= self._relay_cap:
                     return self._json_response(
                         request, {"error": "relay full"}, status=429)
                 if friend is None:
@@ -1773,6 +1785,14 @@ class SyncServer:
                 request, {"error": "voucher required"}, status=403)
         mail_voucher = await self._stream_mail_voucher(request, pubkey) if friend else None
 
+        if voucher is not None:
+            # Read again after the last wait: a refusal that landed meanwhile
+            # ends this dial too, instead of a stream on a slot it ended.
+            refused = self.admissions.refused(pubkey)
+            if refused is not None:
+                return self._json_response(
+                    request, refused, status=409,
+                    headers={"Retry-After": str(refused["retry_after"])})
         sub = self._wake.register(pubkey, instance, ip)
         if sub is None:
             return self._json_response(
