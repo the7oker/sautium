@@ -27,7 +27,7 @@
   allowlist the bound); GET /api/host/hqplayer — the HQPlayer screen's
   block (hqp_here.summary), `?look=1` asking HQPlayer itself once. Every
   answer of theirs carries what the host sees, and wakes the screen by
-  name (`event: hqplayer_here` on the Library stream).
+  name (the Library's word `hqplayer_here`).
 """
 
 import asyncio

@@ -16,7 +16,6 @@ renderers are HTTP servers on loopback.
 import asyncio
 import contextlib
 import ipaddress
-import json
 import sys
 import threading
 from pathlib import Path
@@ -360,37 +359,30 @@ def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(
     assert lan.told[-1]["last"]["hqplayers"] == 1
 
 
-def test_the_library_stream_tells_each_page_the_scans_state_by_name(monkeypatch):
-    """Every connection of the Library stream is told `outputs` with the
-    scan's whole state — the page's one stream, no stream of its own."""
+def test_each_page_is_told_the_scans_state_by_name(monkeypatch):
+    """Every page's stream is told `outputs` among the Library's words, with
+    the scan's whole state — the page's one stream, no stream of its own."""
+    from tests.test_library_stream import Page
     trail = settings_router._GuidanceTrail()
     monkeypatch.setattr(settings_router, "_guidance_state", lambda: {"tasks": []})
     monkeypatch.setattr(settings_router, "_guidance", trail)
     monkeypatch.setattr(settings_router, "_library_streams", [])
+    monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
+    monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     state = {"boot": "test", "seq": 3, "running": {"id": 1, "phase": "asking", "asked": 12,
                                                    "total": 255, "answered": 0, "subnets": [],
                                                    "peers": 0, "started_at": "x"}, "last": None}
     monkeypatch.setattr(player, "_scan_said", state)
 
-    async def page():
-        events = (await settings_router.library_stream()).body_iterator
-        nxt = lambda: asyncio.wait_for(events.__anext__(), 5)  # noqa: E731
-        assert await nxt() == "data: {}\n\n"
-        assert (await nxt()).startswith("event: stream\n")
-        return events, nxt
-
     async def run():
-        one, two = await page(), await page()
+        pages = [await Page().open(), await Page().open()]
+        for page in pages:
+            await page.named("guidance")                     # the trail, at connect
         settings_router._tell_library_streams("outputs")
-        for _events, nxt in (one, two):
-            said = await nxt()
-            while said.startswith("event: guidance\n"):       # the trail, at connect
-                said = await nxt()
-            head, _, data = said.partition("\n")
-            assert head == "event: outputs", said
-            assert json.loads(data[len("data: "):]) == state
-        for events, _nxt in (one, two):
-            await events.aclose()
+        for page in pages:
+            assert await page.named("outputs") == state
+        for page in pages:
+            await page.close()
     try:
         asyncio.run(run())
     finally:

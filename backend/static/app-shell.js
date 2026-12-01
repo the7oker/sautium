@@ -947,27 +947,29 @@
     updateFabVisibility(currentRoute);
   }
 
-  /* ---------- Library wake channel ----------
-     One SSE connection for every surface that reacts to scan / enrich /
-     sync / settings movement. Each screen used to open its own copy of
-     /api/settings/library/stream — Library, Streaming library, Sync &
-     P2P — and the guidance trail below needs one open on every route,
-     which would have made a fourth connection to a single endpoint
-     against the browser's six-per-origin budget. Subscribers get the
-     same abort() shape sseStream returns, so leaving a screen still
-     reads the same at the call site.
+  /* ---------- The Library's words ----------
+     Every surface that reacts to scan / enrich / sync / settings movement,
+     and every screen that hears a word of the node by name, reads them here.
+     They come on the page's one stream (player.js, /api/events, as
+     `sautium:library`): a tab holds ONE connection to the node. Until
+     2026-12-01 they were a stream of their own beside it, and three tabs
+     held six — all the browser keeps to a host over HTTP/1.1 — so the
+     fourth request waited in the browser, signed as it was made, and the
+     node refused it as stale (B-224). Subscribers get the abort() shape
+     sseStream returns, so leaving a screen reads the same at the call site.
 
-     Two kinds of word come down it. A wake (`on`) says "something a screen
-     here shows moved" and carries nothing: the screen reads its own state
-     again. A named event (`onEvent`) carries its payload — `guidance`, the
-     trail; `load`, the node's load; `claude`, `codex` and `canonization`,
-     the AI screen's words; `stream`, a connection's name at its connect —
-     and is no wake: only who asked for it by name hears it.
+     Two kinds of word come. A wake (`on`) says "something a screen here
+     shows moved" and carries nothing: the screen reads its own state again.
+     A named word (`onEvent`) carries its payload — `guidance`, the trail;
+     `load`, the node's load; `claude`, `codex` and `canonization`, the AI
+     screen's words; `hqplayer_here`, `outputs`; `stream`, a connection's
+     name at its connect — and is no wake: only who asked for it by name
+     hears it.
 
      The node sends `load` only to a connection whose page shows it: the
-     stream names its connection at connect (`stream`), and this side says
-     "this connection shows the load" while something here listens for it,
-     and takes it back when nothing does (_sayLoad). A connection that drops
+     connection is named at its connect (`stream`), and this side says "this
+     connection shows the load" while something here listens for it, and
+     takes it back when nothing does (_sayLoad). A connection that drops
      takes its interest with it; the next one's name has it said again.
 
      `models` the same way: the page's search session (sayModels — Discovery
@@ -977,7 +979,6 @@
   const libraryWake = {
     subs: new Set(),
     named: new Map(),
-    ctrl: null,
     timer: null,
     id: null,                               // this connection's name
     _loadSaid: { id: null, on: false },     // the last word sent about the load, and for which connection
@@ -986,21 +987,13 @@
     _modelsSaid: { id: null, word: 'null' },
     _modelsSeq: 0,
     models: null,                           // the last `models` heard: { loaded, loading }
-    _open() {
-      if (this.ctrl) return;
-      this.ctrl = window.sseStream('/api/settings/library/stream',
-        (event) => this._heard(event),
-        (_err) => { /* sseStream auto-reconnects with backoff */ });
-    },
     on(fn) {
       this.subs.add(fn);
-      this._open();
       return { abort: () => this.subs.delete(fn) };
     },
     onEvent(name, fn) {
       if (!this.named.has(name)) this.named.set(name, new Set());
       this.named.get(name).add(fn);
-      this._open();
       if (name === 'load') this._sayLoad();
       return {
         abort: () => {
@@ -1032,7 +1025,6 @@
        new connection while there is one — the words ordered as the load's. */
     sayModels(word) {
       this._modelsWord = word;
-      this._open();
       this._sendModels();
     },
     _sendModels() {
@@ -1055,18 +1047,17 @@
                                non_ascii: !!(w && w.non_ascii), seq: this._modelsSeq }),
       }).catch(err => console.debug('search session not delivered; the next connection says it again:', err));
     },
-    _heard(event) {
-      if (event.type === 'message') { this._fanOut(); return; }
-      if (event.type === 'stream') {
-        this.id = JSON.parse(event.data).id;
+    _heard({ event, data }) {
+      if (event === 'wake') { this._fanOut(); return; }
+      if (event === 'stream') {
+        this.id = data.id;
         this._sayLoad();
         this._sendModels();
       }
-      const payload = JSON.parse(event.data);
-      if (event.type === 'models') this.models = payload;
-      const subs = this.named.get(event.type);
+      if (event === 'models') this.models = data;
+      const subs = this.named.get(event);
       if (!subs || !subs.size) return;
-      subs.forEach(f => f(payload));
+      subs.forEach(f => f(data));
     },
     // A single enrichment run hits the server's progress callback a dozen
     // times in the first second (GPU init, text embeddings, lyrics
@@ -1082,8 +1073,9 @@
       }, 200);
     },
   };
+  window.addEventListener('sautium:library', e => libraryWake._heard(e.detail));
 
-  // A page back from a trip re-opens every stream (auth.js `sautium:wake`,
+  // A page back from a trip re-opens its stream (auth.js `sautium:wake`,
   // raised before this page's own visibilitychange handlers run): the
   // connection it had is being dropped, and the node may still list it — a
   // word said to it would hold models for a connection nobody reads. The
@@ -1092,7 +1084,7 @@
 
   /* ---------- Guidance trail ----------
      The node knows what still needs a human; this side knows where that
-     thing lives. The node says the trail on the Library stream (`guidance`:
+     thing lives. The node says the trail among the Library's words (`guidance`:
      at connect, and whenever its set of tasks changes), so the page asks for
      it once, for the first paint, and never at a wake — until 2026-11-24 it
      asked GET /api/settings/guidance at every wake of the stream, which
@@ -11074,7 +11066,7 @@
      written to its files (it restarts to take them), its DAC heard leaving
      and coming back. GET /api/host/hqplayer says it, the host agent's
      requests (GET /api/host) which act is under way. Read when a screen that
-     shows it opens and at every `hqplayer_here` on the Library stream —
+     shows it opens and at every `hqplayer_here` among the Library's words —
      HQPlayer itself asked (`look`) while one shows it — never on a timer.
      Every read also tells a restart the node made by itself, once. Draft
      words (level C). */
@@ -17861,7 +17853,7 @@
   /* "Back up now" (backend/backup_job.py): the making only. Nothing is
      typed — the file is keyed on the node's own key (SEC-S5); it stays on
      the node — said where it is, with what that means — and nothing here
-     downloads it. The job's progress follows the Library stream. Old backups are counted, and
+     downloads it. The job's progress follows the Library's wakes. Old backups are counted, and
      "Keep the newest" is the owner's confirmed act, never the node's rule.
      Draft words for the owner's words review. */
   function backupLine(b) {
@@ -18380,7 +18372,7 @@
      { boot, seq, running, last } — the scan under way (its phase, the
      addresses asked of the total, how many answered, what it covers) and the
      last one's end (when, what it covered, what it found, or that it failed).
-     GET /outputs carries it, and every change rides the Library stream by
+     GET /outputs carries it, and every change rides the Library's words by
      name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
      whoever started the scan — this page, another, or a play press. While it
      runs its line and bar are redrawn in place, never the list under them;
@@ -18397,7 +18389,7 @@
     return true;
   }
 
-  // The screen's words ride the Library stream by name; a connection that
+  // The screen's words are among the Library's, by name; a connection that
   // opens anew (`stream`) may have missed one, so the screen reads again.
   // The subscription leaves with the screen.
   function _hearOutputScan() {
@@ -19612,13 +19604,13 @@
      SAUTIUM_PROFILE env its only override, for diagnostics — the owner's
      model switch, what it runs, and on a node its image holds the update
      (through the host agent) and the restart. Loads itself after render and
-     follows the host agent's answers over the Library stream. */
+     follows the host agent's answers among the Library's words. */
   let _hwBlockSub = null;
   async function _loadHwBlock(root) {
     const holder = root.querySelector('[data-hw-block]');
     if (!holder) return;
     if (_hwBlockSub) _hwBlockSub.abort();
-    // A wake of the Library stream is also a scan's or a backup's progress,
+    // A Library wake is also a scan's or a backup's progress,
     // several a second: it re-reads the host's side alone — the agent's
     // answers and which run of the node answers — and reads the node's own
     // state again only when that moved (an update ended, the node
@@ -19795,7 +19787,7 @@
   /* Last.fm listening history (Profile screen, when Last.fm is connected).
      The connection starts the import; Sync reads what Last.fm gained since —
      other players and services too. Loads itself after render and follows
-     the walk over the shared library stream, in place: the counts, the
+     the walk over the Library's shared wake, in place: the counts, the
      progress line and the bar change; the block re-renders only when a walk
      ends. Remove is the owner's explicit, confirmed removal of everything
      the import brought in. */
@@ -20500,7 +20492,7 @@
      folder's name): escaped, never part of a path the page builds — the
      server hands each row's path, and resolves it again when it is sent.
      The list of places follows the mount table live: a disk plugged in
-     while the sheet is open appears in it (the Library stream wakes it).
+     while the sheet is open appears in it (a Library wake reads it).
      Draft words for the owner's words review. */
   function openMusicFolderSheet(onChosen, startAt) {
     if (document.querySelector('[data-folder-sheet]')) return;
@@ -20592,7 +20584,7 @@
       const btn = e.target.closest('[data-path]');
       if (btn) show(btn.dataset.path || null);
     });
-    // The Library stream wakes on the mount table's changes among much else
+    // The Library wakes on the mount table's changes among much else
     // (a scan's progress): only the list of places follows it — a folder's
     // own listing counts its files, and is asked for by a tap alone.
     const sub = libraryWake.on(() => { if (at === null) show(null); });
@@ -20903,7 +20895,7 @@
   // finds them moved — the counts, the size, the last scan's time, how much
   // is away. A scan too short to be seen running changes only these (the
   // folder watcher's, of a folder that left or came back), and so do other
-  // producers of the Library stream's wakes while no worker of this screen
+  // producers of the Library's wakes while no worker of this screen
   // runs (an HQPlayer library's import, a background pass): never a redraw.
   // While a scan runs, "Last scan" keeps its "running…".
   function _refreshLibraryNumbers(root, lib, scanRunning) {
@@ -21017,12 +21009,12 @@
   }
 
   /* ============ AI assistant screen — #more/ai ============ */
-  // The screen's words ride the Library stream by name (libraryWake):
+  // The screen's words are among the Library's (libraryWake), by name:
   // `claude` and `codex` — a CLI agent's install, sign-in or verdict moved —
   // and `canonization`, a batch of the AI canonization ran. Each reads the
-  // screen again in place; a connection of the stream that opens anew
+  // screen again in place; the page's stream connected anew
   // (`stream`) may have missed one, so it reads too. They were three streams
-  // of their own until 2026-11-30 (B-218): with the two every page holds,
+  // of their own until 2026-11-30 (B-218): with the two every page then held,
   // two tabs on this screen held eight connections, and the browser — six
   // to a host over HTTP/1.1 — held every other request of both tabs, signed
   // as it was made, until a stream ended; the node then refused them as
@@ -21237,7 +21229,7 @@
         const r = await fetch('/api/settings/ai/claude/install', { method: 'POST' });
         if (!r.ok) { await _ccError('Claude Code install failed', r); return; }
       } catch (err) { await _ccError('Claude Code install failed', null, err); return; }
-      // The install's transitions come as the Library stream's `claude`
+      // The install's transitions come as the Library's word `claude`
       render();
     });
     // Sign-in: start / paste the code / cancel. Each call returns the
@@ -21433,7 +21425,7 @@
      Identity and Reachable rows, the Support row's moments; the notices on
      the same stream — a support request that waits or was withdrawn; the
      chat's events there — a friend came online; and the node's load as the
-     Library stream's `load` event, which carries the Headroom and Market
+     Library's word `load`, which carries the Headroom and Market
      rows' values and is painted in place, nothing fetched. Until 2026-11-24
      the identity's state and the notices arrived as Library wakes, the load
      as one of them every two seconds, and the friends online were read at

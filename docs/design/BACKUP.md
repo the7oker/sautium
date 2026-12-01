@@ -157,10 +157,11 @@ the record of the job's policy, which is unchanged._
 3. Stream `pg_dump` stdout → tar writer → chunk encryptor → file; never
    a plaintext temp file. `pg_dump` comes from `PG_BIN` (launcher passes
    `pgsql/bin`; the Docker image gains `postgresql-client-18`).
-4. Progress = bytes encrypted, pushed as `backup.progress` events on the
-   existing library SSE channel (`/api/settings/library/stream`), then
-   `backup.done {path, size, sha256}` or `backup.failed {error}`. No
-   polling anywhere: the writer loop is the event source.
+4. Progress = bytes encrypted, said as a Library wake on the page's one
+   stream (`/api/events`, since 2026-12-01; before it the Library's own
+   `/api/settings/library/stream`), the end and its failure the same way;
+   the page reads the job's state again at each (`backend/backup_job.py`).
+   No polling anywhere: the writer loop is the event source.
 5. Output: `<data_dir>/backup/` (launcher) or `./data/backup/` (Docker bind
    mount). The UI lists what is there (`GET /api/settings/backup`), shows
    the path, offers "reveal in folder" on the launcher. Retention is the

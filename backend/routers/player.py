@@ -931,7 +931,7 @@ async def _unicast_sweep(found: dict, found_hqp: dict, course: "_ScanCourse") ->
 # the addresses asked of the total, how many answered, what it covers) and
 # the last one's end (when, what it covered, what it found). GET /outputs
 # carries it, so a page opened mid-scan or woken draws it; every change is
-# told on the Library stream by name (`outputs`, routers/settings.py), the
+# told among the Library's words by name (`outputs`, routers/settings.py), the
 # whole state each time, so a page takes the newest by (boot, seq) and never
 # replays a course. Replaced, never mutated: readers on other threads keep
 # the dict they started with.
@@ -1503,14 +1503,23 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
     """The ONE SSE connection a web-UI tab holds.
 
     Multiplexes every push channel — player status, phantom-preview pings,
-    gear-research transitions, chat wakeups — as typed JSON messages {"t": kind, "d":
-    payload}. Browsers cap an HTTP/1.1 origin at 6 connections for the
-    WHOLE browser; three parallel streams per tab meant two tabs starved
-    every other fetch into (pending) forever (observed 2026-08-11). New
-    event kinds ride this channel for free — never add another standalone
-    SSE endpoint for the web UI. Preview/research events are payload-free
+    gear-research transitions, chat wakeups, the Library's words — as typed
+    JSON messages {"t": kind, "d": payload}. Browsers cap an HTTP/1.1 origin
+    at 6 connections for the WHOLE browser; three parallel streams per tab
+    meant two tabs starved every other fetch into (pending) forever
+    (observed 2026-08-11), and the Library's own stream beside this one
+    meant three tabs did (B-224: the fourth request waited in the browser,
+    signed as it was made, and the node refused it as stale). New event
+    kinds ride this channel for free — never add another standalone SSE
+    endpoint for the web UI. Preview/research events are payload-free
     pings by design: the open screen re-fetches its own snapshot, so
     there is no split source to race.
+
+    The Library's words (routers/settings.py, the section at its top) are
+    {"t": "library", "d": {"event": <word>, "data": <payload>}}: a wake, the
+    connection's name (`stream`, what the page quotes to say it shows the
+    load or an AI search), the guidance trail, and the words a screen hears
+    by name.
 
     `tab` names the page (one id per page load, player.js). The first message
     of every connection is `hello`: the page re-states, on this stream, what
@@ -1524,9 +1533,11 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
     from routers.gear_models import (research_sse_register,
                                      research_sse_unregister)
     from routers.p2p import chat_sse_register, chat_sse_unregister
-    from routers.settings import (_notices_state, identity_event, identity_sse_register,
-                                  identity_sse_unregister, notices_sse_register,
-                                  notices_sse_unregister)
+    from routers.settings import (_notices_state, close_library_stream, identity_event,
+                                  identity_sse_register, identity_sse_unregister,
+                                  library_connect_words, library_owed_words,
+                                  notices_sse_register, notices_sse_unregister,
+                                  open_library_stream)
     from streaming.events import preview_events
 
     loop = asyncio.get_event_loop()
@@ -1552,6 +1563,10 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
         notices_sse_register(notice_evt, loop)
         identity_sse_register(identity_evt, loop)
         meter = hqp_meter.register(tab, meter_evt, loop) if tab else None
+        library = open_library_stream(loop)
+
+        def said(event, data) -> str:
+            return "data: " + json.dumps({"t": "library", "d": {"event": event, "data": data}}) + "\n\n"
         try:
             yield 'data: {"t": "hello"}\n\n'
             # The connect-time status carries the floor of this connection's
@@ -1595,6 +1610,8 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                                  "d": {**await asyncio.to_thread(identity_event),
                                        "initial": True}})
                    + "\n\n")
+            for word in await library_connect_words(library):
+                yield said(*word)
             while True:
                 waiters = {
                     asyncio.create_task(status_evt.wait()): "status",
@@ -1606,6 +1623,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     asyncio.create_task(notice_evt.wait()): "notice",
                     asyncio.create_task(identity_evt.wait()): "identity",
                     asyncio.create_task(preview_q.get()): "preview",
+                    asyncio.create_task(library.evt.wait()): "library",
                 }
                 if meter is not None:
                     waiters[asyncio.create_task(meter_evt.wait())] = "meter"
@@ -1680,6 +1698,9 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                            + json.dumps({"t": "identity",
                                          "d": await asyncio.to_thread(identity_event)})
                            + "\n\n")
+                if "library" in kinds:
+                    for word in library_owed_words(library):
+                        yield said(*word)
                 if "meter" in kinds:
                     # Every reading the page has not had yet, in order: the
                     # meter offers them on this loop, so none slips between
@@ -1699,6 +1720,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
             notices_sse_unregister(notice_evt, loop)
             identity_sse_unregister(identity_evt, loop)
             preview_events.unsubscribe(preview_q)
+            close_library_stream(library)
             if meter is not None:
                 hqp_meter.unregister(meter)
 

@@ -270,22 +270,28 @@ architecture is **done**, and the legacy single-file prototype
   Queue sheet), the AI overlay, and most screen-scoped `fetch` calls.
 - **`player.js`** — transport/SSE primitives shared across screens:
   the `/api/events` subscription (one multiplexed stream per tab:
-  hello, status, preview, research, chat, mb, lb, notice, meter — `hello`
-  opens every connection, the page's cue to re-state what it asks of the
-  stream) plus `window.playerCmd`, `window.playTrack`,
+  hello, status, preview, research, chat, mb, lb, notice, meter, library —
+  `hello` opens every connection, the page's cue to re-state what it asks
+  of the stream; `library` carries the Library's words, handed on as
+  `sautium:library` to `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
   `window.togglePlayPause`, `window.fetchPlaylist`, `window.currentPlaylist`,
   `window.meterWanted` (the peak meter on the HQPlayer screen).
 
-**A screen opens no stream of its own.** A browser keeps six connections
-to a host over HTTP/1.1 — the Web UI's origin is plain HTTP (CLAUDE.md
-rule 8), so there is no HTTP/2 to share one — and every tab of the node's
-origin draws on the same six. A request made while they are all held by
-streams waits in the browser, signed as it was made, until one ends; the
-node then refuses it as stale (B-218: two tabs on the AI screen held eight,
-and the master's log read 542 s). A tab holds `/api/events` and the Library
-stream; a screen's word rides the Library stream by name
-(`libraryWake.onEvent`, the server's `_tell_library_streams(<name>)`); the
-browser output's channel and the Last.fm sign-in's are the only others, and
+**A tab holds one stream.** A browser keeps six connections to a host
+over HTTP/1.1 — the Web UI's origin is plain HTTP (CLAUDE.md rule 8), so
+there is no HTTP/2 to share one — and every tab of the node's origin draws
+on the same six. A request made while they are all held by streams waits
+in the browser, signed as it was made, until one ends; the node then
+refuses it as stale (B-218: two tabs on the AI screen held eight, and the
+master's log read 542 s; B-224: with the Library's own stream beside
+`/api/events`, three tabs held six). A tab holds `/api/events` alone; the
+Library's words ride it (`{"t": "library"}`), and a screen's word rides
+among them by name (`libraryWake.onEvent`, the server's
+`_tell_library_streams(<name>)`) — a screen opens no stream of its own. A
+word the page says about its connection (the load it shows, its AI search)
+names the connection by the `stream` word's id. The browser output's
+channel (only while that tab is the output) and the Last.fm sign-in's
+(only while its sheet waits) are the only others, and
 `tests/test_ai_screen_js.py` lists them.
 
 Keep transport primitives in `player.js` and screen logic in
@@ -297,7 +303,7 @@ notes or commits that say `app.js` mean "now `app-shell.js` +
 ### Guidance trail — pointing at a pending action
 
 A node knows what still needs a human — a list of task ids, which it
-says on the Library stream (`event: guidance`: at connect, and whenever
+says among the Library's words (`guidance`: at connect, and whenever
 the set changes; since 2026-11-24) — and the view layer knows where each
 one lives. The page asks `GET /api/settings/guidance` once, for its first
 paint, and never at a wake. `guide` in `app-shell.js` paints an active task on **every**

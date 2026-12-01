@@ -1,4 +1,5 @@
-"""The Library stream (routers/settings.py) and what wakes it (B-138).
+"""The Library's words (routers/settings.py) and what wakes them (B-138), on
+the page's one stream, /api/events (routers/player.py; B-224).
 
 Until 2026-11-24 every NOTIFY on sautium_identity and sautium_notices woke
 the stream, the load meter said its band changes on sautium_identity — one
@@ -8,8 +9,9 @@ of what changed, the load has a channel of its own that reaches the stream as
 a named event, and the guidance trail is computed once a wake for every
 stream and said only when its set changed.
 
-The stream's generator is driven as the server drives it; the trail's rules
-are stood in for (no database here).
+The page's stream is driven as the server drives it, its other messages
+passed over; the trail's rules, the notices and the identity are stood in for
+(no database here).
 """
 
 import asyncio
@@ -27,7 +29,7 @@ if str(REPO_ROOT / "backend") not in sys.path:
 
 settings_router = pytest.importorskip("routers.settings")
 
-WAKE = "data: {}\n\n"
+WAKE = ("wake", None)
 
 
 class Note:
@@ -48,29 +50,39 @@ def trail(monkeypatch):
     monkeypatch.setattr(settings_router, "_guidance_state", state)
     monkeypatch.setattr(settings_router, "_guidance", trail)
     monkeypatch.setattr(settings_router, "_library_streams", [])
+    monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
+    monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     yield trail
     trail.stop()
 
 
 class Page:
-    """One connection of the stream, read event by event."""
+    """One page's stream, read word by word of the Library's."""
 
     async def open(self) -> "Page":
-        """Connected: the ping read, and the name the node gave the connection."""
-        self.events = (await settings_router.library_stream()).body_iterator
+        """Connected: the connect's wake read, and the name the node gave the connection."""
+        from routers import player as player_router
+        self.events = (await player_router.events_stream(tab=None)).body_iterator
+        self.words: list = []
         assert await self.next() == WAKE
         self.id = (await self.named("stream"))["id"]
         return self
 
-    async def next(self) -> str:
-        return await asyncio.wait_for(self.events.__anext__(), 5)
+    async def next(self) -> tuple:
+        """The next of the Library's words, (event, data); the page's other messages passed over."""
+        while not self.words:
+            chunk = await asyncio.wait_for(self.events.__anext__(), 5)
+            for frame in chunk.split("\n\n"):
+                if frame.startswith("data: "):
+                    message = json.loads(frame[len("data: "):])
+                    if message["t"] == "library":
+                        self.words.append((message["d"]["event"], message["d"]["data"]))
+        return self.words.pop(0)
 
     async def named(self, event: str) -> dict:
-        said = await self.next()
-        head, _, data = said.partition("\n")
-        assert head == f"event: {event}", said
-        assert data.startswith("data: ") and data.endswith("\n\n"), said
-        return json.loads(data[len("data: "):])
+        said, data = await self.next()
+        assert said == event, (said, data)
+        return data
 
     async def nothing_more(self) -> None:
         """Whatever the stream was owed has been said: a wake sent now is the
@@ -514,10 +526,13 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_no_screen_of_the_ai_holds_a_stream_of_its_own():
-    """Each was a connection a page held beside its two (the master's log of
-    2026-11-30: two tabs on the screen, eight connections, every other
-    request held by the browser for nine minutes and refused as stale)."""
+def test_no_screen_and_not_the_library_holds_a_stream_of_its_own():
+    """The AI screen's three were connections a page held beside its two (the
+    master's log of 2026-11-30: two tabs on the screen, eight connections,
+    every other request held by the browser for nine minutes and refused as
+    stale); the Library's was the second of those two (B-224: three tabs
+    held six). A page's one stream is /api/events."""
     paths = {route.path for route in settings_router.router.routes}
-    assert "/api/settings/library/stream" in paths
-    assert {p for p in paths if p.endswith("/stream")} == {"/api/settings/library/stream"}
+    assert {p for p in paths if p.endswith("/stream")} == set()
+    from routers import player as player_router
+    assert "/api/events" in {route.path for route in player_router.events_router.routes}

@@ -44,7 +44,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from desktop.p2p import admission, peer_auth, wire
 from desktop.p2p.contact_log import endpoint_family
@@ -305,6 +305,13 @@ def _come_back_in(e: urllib.error.HTTPError, body: dict) -> Optional[int]:
 
 def _says_when(e: urllib.error.HTTPError) -> bool:
     return e.code == 429 or (e.code == 503 and bool(e.headers.get("Retry-After")))
+
+
+def library_wake(message: dict) -> bool:
+    """A Library wake among the messages of /api/events (routers/player.py
+    events_stream): a scan's or an enrichment's checkpoint. The Library's
+    named words are the page's."""
+    return message.get("t") == "library" and message.get("d", {}).get("event") == "wake"
 
 
 class BackendAPIClient:
@@ -689,18 +696,20 @@ class BackendAPIClient:
         return self._get_json("/api/auth/pin", timeout=15)
 
     def stream(self, path: str,
-               stop: Optional[threading.Event] = None) -> Iterator[None]:
+               stop: Optional[threading.Event] = None,
+               wake: Optional[Callable[[dict], bool]] = None) -> Iterator[None]:
         """Yield once per wake on `path`, forever — or until `stop` is set:
         checked on every frame, keepalives included, so a subscriber scoped
         to a dialog is gone within one keepalive period of the dialog
         closing.
 
-        Deliberately not a payload reader: every channel we consume is a wake
-        event whose whole meaning is "re-read state over the signed API", so
-        parsing frames would only invite the two to disagree. A named event
-        (`event: x` — the Library stream's `guidance` and `load` carry
-        payloads for the page) is no wake and is passed over. Blocks; run it
-        on a thread and end it with close_streams().
+        No payload reaches the caller: every channel we consume says a wake
+        whose whole meaning is "re-read state over the signed API", so
+        handing frames on would only invite the two to disagree. A named
+        event (`event: x`) is no wake and is passed over. On a stream that
+        multiplexes typed messages (/api/events), `wake` picks the wakes out
+        of them by their JSON; without it every unnamed message is one.
+        Blocks; run it on a thread and end it with close_streams().
 
         Reconnects on drop with a backoff, because the launcher restarts the
         backend under itself (a scan does exactly that) and a tight retry
@@ -730,7 +739,7 @@ class BackendAPIClient:
                         if raw.startswith(b"event:"):
                             named = True
                         elif raw.startswith(b"data:"):
-                            if not named:
+                            if not named and (wake is None or wake(json.loads(raw[5:]))):
                                 yield None
                         elif not raw.strip():
                             named = False           # the event's end
