@@ -1547,8 +1547,13 @@ HQPlayer's connection ends. Its header names its size to the frame: the lane
 decodes the source once before the slot is handed and counts the frames
 (nothing kept; a container's duration is not it — an MP3's counts its
 encoder's delay and padding), so HQPlayer reads the same header a file of it
-would have. A WAV cut under the line is decoded whole into the opening's
-answer, told its length. A DFF and a DSD WavPack go as they are and do not
+would have. The count lives with the backend: a restarted one counts again,
+once a file, the lane, a `HEAD` and a `GET` asking it together waiting for one
+decode (an hour of MP3 is several seconds on Legion, tens on a Pi). A WAV cut
+under the line is decoded whole into the opening's answer, told its length. A
+consumer outside the stream contract asking such a cut (a renderer handed a
+lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser
+share. A DFF and a DSD WavPack go as they are and do not
 begin at a second: their seek is refused in words, as a seek in a buffer that
 is no FLAC (a 30 s excerpt) is. The same file queued at two slots has one URL:
 there a playing HQPlayer is stopped before a start at a second, so its own
@@ -1557,9 +1562,11 @@ stopped, it advances onto nothing). After a node restart under such a take,
 the second it began at is read back from HQPlayer's own word — the length the
 stream's header says from its top less the length HQPlayer reports, where the
 two differ by 1.5 s or more (the grain of that length below a second is not
-known) — for a FLAC file or a CUE slice's cut; any other take found so (a
-DSF's; a cut of all of a file, whose kind a restarted backend learns only when
-the lane asks again) is read from its top. Two more limits are known and kept
+known) — for a FLAC file, a CUE slice's cut or a FLAC cut of all of a file
+whose kind this backend knows; any other take found so (a DSF's or a WAV
+cut's — HQPlayer's length of them is the entry's from its add —, or a FLAC
+cut's whose kind a restarted backend learns only when the lane asks again) is
+read from its top. Two more limits are known and kept
 (B-237): a CUE slice of a lossy source is still a 24-bit FLAC cut, a peak above
 full scale clipped (the slices keep the road DLNA and the browser share); and
 the same file queued at two slots, HQPlayer's probe of the new entry in the

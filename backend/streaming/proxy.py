@@ -677,8 +677,13 @@ class MediaProxy:
         if fe.start is not None:
             path = transcode.cut_path(fe.path, fe.start, fe.end, fe.tags or {})
             if path is None:
-                raise RuntimeError("a WAV cut is no file: it is served under the stream contract alone")
-            mime = transcode.cut_mime(fe.path, fe.start, fe.end) or mime
+                # A WAV cut is served under the stream contract alone (_stream);
+                # a consumer outside it — a renderer handed a lossy file's CUE
+                # image of one track — takes the FLAC cut DLNA and the browser share
+                path = transcode.flac_slice_path_for_file(fe.path, fe.start, fe.end, fe.tags or {})
+                mime = transcode.FLAC_MIME
+            else:
+                mime = transcode.cut_mime(fe.path, fe.start, fe.end) or mime
         elif q == transcode.FLAC_TIER:
             path, mime = transcode.flac_path_for_file(path), transcode.FLAC_MIME
         if transcode.wants_opus(q):
@@ -711,8 +716,9 @@ class MediaProxy:
         stream it reads, it tells the second that stream began at, with
         nothing remembered. None for a source that says none, a format with
         no such header, or one not at hand (a buffer out of RAM, a CUE cut
-        not made, or the cut of a whole file whose kind no probe of this
-        process learnt). Never makes anything."""
+        not made, the FLAC cut of a whole file whose kind no probe of this
+        process learnt; a WAV cut is no file, and HQPlayer's length of one is
+        the entry's from its add whatever its opening). Never makes anything."""
         with self._lock:
             fe = self._files.get(token)
             e = self._entries.get(token)
@@ -750,9 +756,12 @@ class MediaProxy:
         (transcode.wav_stream). KeyError for a token unknown here or a
         buffer out of RAM."""
         fe = self.file_entry(token)
-        if fe is not None and fe.start == 0 and fe.end is None and transcode.cut_streams(fe.path):
-            with transcode.wav_stream(fe.path, second) as (at, size, pieces):
-                yield transcode.WAV_MIME, at, size, pieces
+        if self.streams_wav(fe):
+            try:
+                with transcode.wav_stream(fe.path, second) as (at, size, pieces):
+                    yield transcode.WAV_MIME, at, size, pieces
+            except transcode.PastEnd as why:
+                raise NoBegin(f"this WAV cut is not begun at a second: {why}") from why
             return
         if fe is not None:
             path, mime, size = self.materialize_file(token, None)
@@ -807,6 +816,20 @@ class MediaProxy:
         cut = (transcode.flac_from_second_for_file(path, second, fe.tags or {}) if data is None
                else transcode.flac_from_second_for_bytes(token, data, second))
         yield transcode.FLAC_MIME, float(second), os.path.getsize(cut), _file_pieces(cut)
+
+    @staticmethod
+    def streams_wav(fe: Optional["_FileEntry"]) -> bool:
+        """Is `fe` a WAV cut, served as ffmpeg decodes it (transcode.cut_streams;
+        probed here where the lane has not)? Its source gone, the folder is
+        looked at, as materialize_file does."""
+        if fe is None or fe.start != 0 or fe.end is not None:
+            return False
+        try:
+            return transcode.cut_streams(fe.path)
+        except OSError:
+            if not os.path.exists(fe.path):
+                _library_file(fe.path, missing=True)
+            raise
 
     def prepare_begin(self, token: str, second: float) -> float:
         """Whatever an opening of `token` at `second` needs that takes time
@@ -1374,8 +1397,9 @@ def _make_handler(proxy: MediaProxy):
                     if self.hit is not None:
                         self.hit["begin"] = at
                     if told is not None:
+                        data = b"".join(pieces)
                         answered = True
-                        self._serve_bytes(b"".join(pieces), mime)
+                        self._serve_bytes(data, mime)
                         return
                     if asked is not None:
                         # Told no length, HQPlayer asks none: one is a regression's sign
@@ -1465,9 +1489,9 @@ def _make_handler(proxy: MediaProxy):
             if body and self._streams():
                 self._serve_stream(token)
                 return
-            if self.streams and fe is not None and fe.start == 0 and fe.end is None:
+            if self.streams:
                 try:
-                    streamed = transcode.cut_streams(fe.path)
+                    streamed = proxy.streams_wav(fe)
                 except Exception as e:
                     logger.error("file token %s not servable: %s", shown(token), e)
                     self.send_error(500)

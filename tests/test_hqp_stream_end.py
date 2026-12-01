@@ -12,6 +12,7 @@ here by ffmpeg.
 """
 import http.client
 import logging
+import os
 import struct
 import subprocess
 import sys
@@ -918,6 +919,60 @@ def test_a_wav_cut_is_kept_nowhere_and_its_ffmpeg_goes_with_its_reader(music, tm
     warm = 4096 * 8
     assert part[44 + warm:] == whole[44 + skip * 8 + warm:]
     assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").iterdir())
+
+
+def test_a_wav_cuts_frames_are_counted_by_one_decode_whoever_asks_together(music, monkeypatch):
+    """The lane, a HEAD and a GET of a backend just restarted ask one file together: one probe runs, the others
+    wait for its answer."""
+    import threading
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_kinds", {})
+    gate, probes = threading.Event(), []
+    real = transcode._probe
+
+    def slow(path):
+        probes.append(path)
+        gate.wait(10)
+        return real(path)
+    monkeypatch.setattr(transcode, "_probe", slow)
+    mp3 = str(music / "a.mp3")
+    found = []
+    askers = [threading.Thread(target=lambda: found.append(transcode._kind(mp3))) for _ in range(3)]
+    for t in askers:
+        t.start()
+    assert _wait(lambda: len(probes) == 1)
+    gate.set()
+    for t in askers:
+        t.join(30)
+    assert probes == [mp3] and len(found) == 3 and len(set(found)) == 1 and found[0].kind == "float"
+
+
+def test_a_wav_cut_past_its_end_does_not_begin_and_a_gone_source_is_looked_for(proxy, music, tmp_path, monkeypatch):
+    """A second at or past its last frame is no opening of it (NoBegin, as a WAV file's own); a source gone from
+    disk sends the node to look at its folder, as a file's own opening does."""
+    from streaming import proxy as proxy_mod
+    mp3 = tmp_path / "gone.mp3"
+    mp3.write_bytes((music / "a.mp3").read_bytes())
+    tok = proxy.register_file(str(mp3), "audio/mpeg", start=0.0, end=None)
+    with pytest.raises(NoBegin):
+        proxy.prepare_begin(tok, 13)
+    assert proxy.prepare_begin(tok, 11.5) == pytest.approx(11.5, abs=1 / RATE)
+    looked = []
+    monkeypatch.setattr(proxy_mod, "_library_file", lambda path, missing: looked.append((path, missing)))
+    mp3.unlink()
+    status, _headers, _body = Reader()._ask(stream_url(proxy.file_url(tok)))
+    assert status == 500 and looked == [(str(mp3), True)]
+
+
+def test_a_consumer_outside_the_stream_contract_gets_a_lossy_files_whole_cut_as_a_flac(proxy, music, tmp_path,
+                                                                                      monkeypatch):
+    """A renderer handed a lossy file's CUE image of one track — a cut [0, its end) asked outside the contract —
+    gets the FLAC cut DLNA and the browser share, never the WAV served under the contract alone."""
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
+    tok = proxy.register_file(str(music / "a.mp3"), "audio/mpeg", start=0.0, end=None)
+    path, mime, size = proxy.materialize_file(tok, None)
+    assert mime == "audio/flac" and open(path, "rb").read(4) == b"fLaC" and size == os.path.getsize(path)
 
 
 def test_a_file_that_is_no_flac_is_handed_to_an_hqplayer_elsewhere_as_its_cut_from_its_add(

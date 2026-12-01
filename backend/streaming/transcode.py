@@ -66,7 +66,7 @@ _index_lock = threading.Lock()
 # next — and a request past them waits.
 _KEY_STRIPES = 64
 ENCODES = 2
-_FAMILIES = ("offset", "file", "cut")
+_FAMILIES = ("offset", "file", "cut", "kind")
 _key_locks = {family: tuple(threading.Lock() for _ in range(_KEY_STRIPES)) for family in _FAMILIES}
 _encodes = {family: threading.BoundedSemaphore(ENCODES) for family in _FAMILIES}
 # A hung ffmpeg — a source on a stalled network share — is let go
@@ -301,13 +301,18 @@ class _Piped:
 
     def __init__(self, cmd: list):
         self.said = tempfile.TemporaryFile()
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.said)
+        try:
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.said)
+        except BaseException:
+            self.said.close()
+            raise
 
     def last_words(self) -> str:
         self.said.seek(0)
         return self.said.read().decode(errors="replace").strip()[-300:]
 
     def close(self) -> None:
+        """Idempotent: a process already reaped is not signalled again."""
         self.proc.kill()
         self.proc.wait()
         self.proc.stdout.close()
@@ -322,6 +327,7 @@ def _decoded_frames(source_path: str, rate: int) -> int:
     ff = _Piped(["ffmpeg", "-v", "error", "-i", source_path, "-vn", "-map", "0:a:0", "-ar", str(rate),
                  "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1"])
     stop = threading.Timer(FFMPEG_TIMEOUT_S, ff.proc.kill)
+    stop.daemon = True
     stop.start()
     try:
         frames = 0
@@ -343,9 +349,15 @@ def _kind(source_path: str) -> _Kind:
     with _kinds_lock:
         if key in _kinds:
             return _kinds[key]
-    found = _probe(source_path)
-    with _kinds_lock:
-        _kinds[key] = found
+    # One probe a file at once: the lane, a HEAD and a GET of a backend just
+    # restarted may ask together, and a WAV cut's probe is a decode
+    with _key_lock(hashlib.sha1(repr(key).encode()).hexdigest(), "kind"):
+        with _kinds_lock:
+            if key in _kinds:
+                return _kinds[key]
+        found = _probe(source_path)
+        with _kinds_lock:
+            _kinds[key] = found
     return found
 
 
@@ -418,6 +430,10 @@ def cut_streams(source_path: str) -> bool:
     return _kind(source_path).kind in _WAV_CODECS
 
 
+class PastEnd(ValueError):
+    """A second at or past a WAV cut's last frame."""
+
+
 def wav_stream_size(source_path: str, second: float) -> int:
     """The bytes of the WAV cut of all of `source_path` from `second` on,
     header included — nothing decoded once the lane counted its frames."""
@@ -426,7 +442,14 @@ def wav_stream_size(source_path: str, second: float) -> int:
 
 
 def _skipped(found: _Kind, second: float) -> int:
-    return min(round(second * found.rate), found.frames) if second and second > 0 else 0
+    """The frames before the one `second` falls in, as from_second.wav_from
+    takes them. PastEnd at or past the last."""
+    if not second or second <= 0:
+        return 0
+    skip = int(second * found.rate)
+    if skip >= found.frames:
+        raise PastEnd("the second lies past the stream's end")
+    return skip
 
 
 @contextmanager
@@ -440,8 +463,9 @@ def wav_stream(source_path: str, second: float):
     Opus and WAV, 25 seeks each); of an MP3 the first 30–70 ms after it are
     its decoder starting there, not the whole decode's samples. ffmpeg starts
     with the first piece of samples asked and is stopped when the block ends,
-    read whole or not. RuntimeError for one RIFF's sizes cannot hold, or
-    ffmpeg giving fewer bytes than the header names."""
+    read whole or not. PastEnd for a second at or past its end; RuntimeError
+    for one RIFF's sizes cannot hold, or ffmpeg giving fewer bytes than the
+    header names."""
     found = _kind(source_path)
     tag, fmt, codec = _WAV_CODECS[found.kind]
     skip = _skipped(found, second)
@@ -456,15 +480,18 @@ def wav_stream(source_path: str, second: float):
                      "-i", source_path, "-vn", "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(found.rate),
                      "-ac", str(found.channels), "-c:a", codec, "-f", fmt, "pipe:1"])
         started.append(ff)
-        left = size
-        while left > 0:
-            piece = ff.proc.stdout.read(min(_STREAM_PIECE, left))
-            if not piece:
-                ff.proc.wait()
-                raise RuntimeError(f"ffmpeg gave {size - left} of the {size} bytes the header names: "
-                                   f"{ff.last_words()}")
-            left -= len(piece)
-            yield piece
+        try:
+            left = size
+            while left > 0:
+                piece = ff.proc.stdout.read(min(_STREAM_PIECE, left))
+                if not piece:
+                    ff.proc.wait()
+                    raise RuntimeError(f"ffmpeg gave {size - left} of the {size} bytes the header names: "
+                                       f"{ff.last_words()}")
+                left -= len(piece)
+                yield piece
+        finally:
+            ff.close()
     try:
         yield skip / found.rate, 44 + size, pieces()
     finally:
