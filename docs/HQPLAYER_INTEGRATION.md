@@ -1450,8 +1450,8 @@ track with no file here, the benchmark's and a comparison's signals — carries
 the word `stream` before its path (`/stream/file/{token}`,
 `streaming.proxy.stream_url`; a part of the path, as the token is, which
 HQPlayer names back as it was given). Its `GET` is answered by one rule
-(`streaming.proxy.carries_length`): **with its length when the stream is
-shorter than HQPlayer's own buffer for the format it decodes, with none when
+(`streaming.proxy.carries_length`): **with its length when the stream is no
+longer than HQPlayer's own buffer for the format it decodes, with none when
 it is longer** — no `Content-Length`, no `Accept-Ranges`, a `Range` header
 unread, the connection closed at the body's end. The reason is HQPlayer's
 HTTP reader (read by its own requests on Desktop 6.2.1, engine 6.3.3, on
@@ -1470,9 +1470,12 @@ states at every opening, `Stream buffer <bytes>/<read size>`: its FLAC reader
 5 s of the decoded PCM (rate × channels × bytes a sample — 882 000 bytes at
 16/44.1), its WAV reader 10 s, its DSF reader 10 s of the DSD bytes (DSD64
 read), its MP3 reader 400 000 bytes whatever the stream; a format whose
-buffer was not read is told no length. The line itself was read between 0.97
-and 1.03 of the buffer; the side at 1.00 is one constant
-(`HQP_LENGTH_UNDER`). Before the contract a streamed track lost one FLAC
+buffer was not read is told no length. The line itself was read to the byte at
+16/44.1 (2026-12-01, §27): 873 180, 882 000 — exactly the buffer — and 890 820
+bytes; the first two play only told their length, the last only told none, so
+a stream of exactly the buffer is told it. A DSF told its length is read with
+a range for its ID3 tag at the end first, and HQPlayer retries near the end
+(`terminated at … - retrying with offset`) — it plays whole. Before the contract a streamed track lost one FLAC
 frame (about 0.1 s) a few seconds before its end, and often stopped there;
 under its first form (no length for any stream, 2026-11-29) a track shorter
 than about 5 s of PCM — an interlude, a skit — was skipped. A track opened by

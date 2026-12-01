@@ -254,6 +254,39 @@ def test_a_dsf_begins_at_a_second_by_its_own_blocks(proxy, tmp_path):
     assert Reader()._ask(url, "HEAD")[1]["Content-Length"] == str(len(source))
 
 
+def _padded(source: Path, out: Path, size: int) -> Path:
+    """`source`, a FLAC, made exactly `size` bytes by a PADDING block as its last metadata block."""
+    data, at, blocks = source.read_bytes(), 4, []
+    while True:
+        head, length = data[at], int.from_bytes(data[at + 1:at + 4], "big")
+        if head & 0x7F != 1:
+            blocks.append(bytes([head & 0x7F]) + data[at + 1:at + 4 + length])
+        at += 4 + length
+        if head & 0x80:
+            break
+    frames = data[at:]
+    room = size - (4 + sum(map(len, blocks)) + 4 + len(frames))
+    out.write_bytes(b"fLaC" + b"".join(blocks) + bytes([0x81]) + room.to_bytes(3, "big") + bytes(room) + frames)
+    assert out.stat().st_size == size
+    return out
+
+
+def test_a_stream_of_exactly_hqplayers_buffer_is_told_its_length(proxy, music, tmp_path):
+    """The side at the line (2026-12-01's fourth evening, to the byte at 16/44.1): a stream of exactly HQPlayer's
+    buffer plays only told its length, one over it only told none."""
+    from streaming import proxy as proxy_mod
+    short = tmp_path / "short.flac"
+    _ffmpeg("-y", "-t", "4", "-i", str(music / "a.flac"), "-c:a", "flac", str(short))
+    told = {}
+    for size in (882000, 882001):
+        path = _padded(short, tmp_path / f"{size}.flac", size)
+        headers = Reader()._ask(stream_url(proxy.file_url(proxy.register_file(str(path), "audio/flac"))))[1]
+        told[size] = headers.get("Content-Length")
+    assert told == {882000: "882000", 882001: None}
+    assert proxy_mod.carries_length(882000, 882000) and not proxy_mod.carries_length(882001, 882000)
+    assert not proxy_mod.carries_length(None, 882000) and not proxy_mod.carries_length(1000, None)
+
+
 def test_a_stream_is_told_its_length_only_when_it_is_shorter_than_hqplayers_buffer_for_it(proxy, music, tmp_path):
     """The length rule (2026-12-01's third evening): HQPlayer plays a stream shorter than its buffer for the
     format it decodes only when told its length, and a longer one only when told none — the buffer by its own
