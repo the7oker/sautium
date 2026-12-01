@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import types
+import uuid
 import weakref
 from pathlib import Path
 
@@ -211,13 +212,25 @@ def test_a_model_loaded_with_nothing_holding_it_is_given_back_once_loaded(mc):
 
 
 def test_a_reference_the_design_missed_is_said_as_an_error(mc, caplog):
-    with mc.held("clap", "a search"):
-        kept_by_mistake = _load(mc, "clap")
+    """The translator's weights are its wrapper's own (no module keeps them)."""
+    with mc.held("translate", "a search"):
+        kept_by_mistake = _load(mc, "translate")
     with caplog.at_level("ERROR", logger="model_cache"):
-        assert _until(lambda: not mc.is_loaded("clap"))
+        assert _until(lambda: not mc.is_loaded("translate"))
         assert _until(lambda: any("still referenced" in r.message for r in caplog.records))
-    assert "CLAP is still referenced" in caplog.text
+    assert "MADLAD is still referenced" in caplog.text
     del kept_by_mistake
+
+
+def test_a_wrapper_still_in_a_searchs_hands_is_no_reference_to_its_weights(mc, weights, caplog):
+    """Round 2's L4: the CLAP and BGE-M3 wrappers hold no weights; one a
+    search still refers to a moment after its hold ended keeps no memory, and
+    is not said as one that does."""
+    caplog.set_level("INFO", logger="model_cache")
+    with mc.held("clap", "a search"):
+        wrapper = mc.get_model("clap", mc.LOADERS["clap"])
+    assert _until(lambda: "CLAP given back" in caplog.text or "still referenced" in caplog.text)
+    assert "still referenced" not in caplog.text and wrapper is not None
 
 
 def test_the_modules_weights_are_given_back_and_the_pair_unloaded(mc, monkeypatch):
@@ -395,28 +408,29 @@ def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_and_at_its_stop():
 
 # -- the stream enrichers' queues ---------------------------------------------------------
 
-def test_a_streams_analysis_holds_its_models_to_the_queues_drain(mc, monkeypatch, caplog):
+def test_a_streams_analysis_holds_its_models_from_its_turn_to_the_queues_drain(mc, monkeypatch,
+                                                                              caplog, tmp_path):
     from streaming import enrichment
     import provenance
     monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
     caplog.set_level("INFO", logger="model_cache")         # the give-back's word is info
-    enricher = enrichment.PreviewEnricher()
+    enricher = enrichment.PreviewEnricher(tmp_path)
     started, go = threading.Event(), threading.Event()
 
     def enrich(*args):
         started.set()
         go.wait(5)
-        enricher._embedder = _load(mc, "clap")       # the worker's own reference
+        _load(mc, "clap")                            # what the analysis uses; the worker keeps none
+        return True
     monkeypatch.setattr(enricher, "_enrich", enrich)
-    enricher.submit("t1", b"flac", (180.0,), True, "demo")
+    enricher.submit(str(uuid.uuid4()), b"flac", (180.0,), True, "demo")
     assert started.wait(5)
     assert mc.holders("clap") == ["a stream's analysis"]
     go.set()
     assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
-    assert enricher._embedder is None
     # the give-back's own word, once it has looked for survivors
     assert _until(lambda: "CLAP given back" in caplog.text or "still referenced" in caplog.text)
-    assert "still referenced" not in caplog.text    # the worker's reference went before the hold
+    assert "still referenced" not in caplog.text
     enricher.stop()
 
 
@@ -425,22 +439,377 @@ def test_no_timer_waits_for_a_streams_idle():
     assert "threading.Timer" not in source and "_IDLE_UNLOAD_SECONDS" not in source
 
 
-def test_a_streams_lyrics_hold_the_encoder_to_their_queues_drain(mc, monkeypatch):
+def test_a_streams_lyrics_hold_the_encoder_from_their_turn_to_their_queues_drain(mc, monkeypatch):
     from streaming import enrichment
     enricher = enrichment.PreviewLyricsEnricher()
     go = threading.Event()
 
     def enrich(*args):
-        go.wait(5)
-        with mc.held("text", "the embedding step"):
-            _load(mc, "lyrics")
+        with enricher._accelerator():               # the embed's heavy part
+            go.wait(5)
+            with mc.held("text", "the embedding step"):
+                _load(mc, "lyrics")
     monkeypatch.setattr(enricher, "_enrich", enrich)
     enricher.submit(types.SimpleNamespace(track_id="t1", title="Song", artist="Someone",
                                           album=None, duration=200.0))
-    assert mc.holders("text") == ["a stream's lyrics"]
+    assert _until(lambda: mc.holders("text") == ["a stream's lyrics"])
     go.set()
     assert _until(lambda: enricher._hold is None and not mc.resident("text"))
     enricher.stop()
+
+
+# -- the music's wait gives the models back on every road (MODELS-RUN-1) ------------------
+
+@pytest.fixture
+def listening():
+    from desktop.p2p import load_meter
+    yield load_meter.listening
+    load_meter.listening.set(False)
+
+
+def test_a_streams_hold_lapses_at_a_wait_between_two_spooled_jobs(mc, monkeypatch, tmp_path,
+                                                                    listening):
+    """T12: the first job's end finds HQPlayer playing here: the next job
+    waits for its stop holding nothing, and takes the models again after it."""
+    from streaming import enrichment
+    import provenance
+    monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
+    enricher = enrichment.PreviewEnricher(tmp_path)
+    done, first = [], threading.Event()
+
+    def enrich(track_id, *args):
+        _load(mc, "clap")
+        done.append((track_id, tuple(mc.holders("clap"))))
+        if len(done) == 1:
+            listening.set(True)                     # the music starts during the first job
+            first.set()
+        return True
+    monkeypatch.setattr(enricher, "_enrich", enrich)
+    one, two = str(uuid.uuid4()), str(uuid.uuid4())
+    for track in (one, two):
+        enricher.submit(track, b"flac", (180.0,), True, "demo")
+    assert first.wait(5)
+    assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
+    assert mc.holders("clap") == [] and len(done) == 1
+    listening.set(False)
+    assert _until(lambda: len(done) == 2)
+    assert done == [(one, ("a stream's analysis",)), (two, ("a stream's analysis",))]
+    assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
+    enricher.stop()
+
+
+def test_a_streams_lyrics_wait_for_the_stop_and_hold_the_encoder_only_after_it(mc, monkeypatch,
+                                                                              listening):
+    """T13: a job that comes while HQPlayer plays here begins at its stop,
+    and holds BGE-M3 from there."""
+    from streaming import enrichment
+    enricher = enrichment.PreviewLyricsEnricher()
+    began = []
+
+    def enrich(*args):
+        with enricher._accelerator():
+            began.append(tuple(mc.holders("text")))
+    monkeypatch.setattr(enricher, "_enrich", enrich)
+    listening.set(True)
+    enricher.submit(types.SimpleNamespace(track_id="t1", title="Song", artist="Someone",
+                                          album=None, duration=200.0))
+    assert not _until(lambda: began, timeout=0.5)
+    assert mc.holders("text") == [] and enricher._hold is None
+    listening.set(False)
+    assert _until(lambda: began == [("a stream's lyrics",)])
+    assert _until(lambda: enricher._hold is None)
+    enricher.stop()
+
+
+def test_a_stream_job_waiting_for_the_accelerator_holds_no_model(mc, monkeypatch, tmp_path):
+    """Round 1's M1: a person's run keeps the lane through its wait for the
+    music, so a job queued behind it waits as long as the listening. It
+    waits holding nothing — the hold its queue carried from the job before
+    is let go there, and taken again once its turn comes."""
+    import device
+    import provenance
+    from streaming import enrichment
+    monkeypatch.setattr(device, "_lane", device._Lane())
+    monkeypatch.setattr(device, "_at_end", [])
+    monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
+    enricher = enrichment.PreviewEnricher(tmp_path)
+    turn, run_done, seen = threading.Event(), threading.Event(), []
+
+    def the_run():
+        with device.heavy_pass("the analysis run's audio half"):
+            turn.set()
+            run_done.wait(10)
+
+    def enrich(track_id, *args):
+        _load(mc, "clap")
+        seen.append(tuple(mc.holders("clap")))
+        if len(seen) == 1:                          # the run asks for the lane meanwhile
+            threading.Thread(target=the_run, daemon=True).start()
+            assert _until(device.heavy_pass_wanted)
+    monkeypatch.setattr(enricher, "_enrich", enrich)
+    for _ in range(2):
+        enricher.submit(str(uuid.uuid4()), b"flac", (180.0,), True, "demo")
+    assert turn.wait(10)                            # the run holds the lane, the second job waits
+    assert _until(lambda: enricher._hold is None and not mc.resident("clap"))
+    assert mc.holders("clap") == [] and len(seen) == 1
+    run_done.set()
+    assert _until(lambda: len(seen) == 2)
+    assert seen == [("a stream's analysis",)] * 2
+    assert _until(lambda: enricher._hold is None)
+    enricher.stop()
+
+
+@pytest.fixture
+def weights(mc, monkeypatch):
+    """The three model modules' loads made of tensors of the test's own (no
+    model files here): `weights.mib` each, every load said in `weights.loads`
+    by the model's name, the module caches the test's own."""
+    pytest.importorskip("torch")
+    clap_model = pytest.importorskip("clap_model")
+    text_embedder = pytest.importorskip("text_embedder")
+    import instrument_tagger
+    ns = types.SimpleNamespace(loads=[], mib=32)
+
+    class Weights:
+        def __init__(self, model):
+            import torch
+            ns.loads.append(model)
+            self.tensor = torch.ones(ns.mib * MIB // 4, dtype=torch.float32)
+
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+    def from_hub(load, name, **kw):
+        owner = getattr(load, "__self__", load).__name__
+        if owner == "ClapProcessor":
+            return types.SimpleNamespace()
+        return Weights({"ClapModel": "clap", "SentenceTransformer": "text"}[owner])
+
+    class Pair:
+        def __init__(self, device):
+            self.weights = None
+
+        def load(self):
+            self.weights = Weights("tagger")
+
+        def unload(self):
+            self.weights = None
+
+    ensemble_instruments = pytest.importorskip("ensemble_instruments")
+    monkeypatch.setattr(ensemble_instruments, "InstrumentEnsembleTagger", Pair)
+    monkeypatch.setattr(mc, "from_hub", from_hub)
+    for module in (clap_model, text_embedder, instrument_tagger):
+        monkeypatch.setattr(module, "_cache", {})
+    monkeypatch.setattr(text_embedder, "_cpu", None)
+    ns.cached = lambda: {"clap": next(iter(clap_model._cache.values()), (None, None))[1],
+                         "text": next(iter(text_embedder._cache.values()), None),
+                         "tagger": next(iter(instrument_tagger._cache.values()), None)}
+    return ns
+
+
+def _generators():
+    """The five classes that use a model, as the passes and the stream's
+    analysis make them, and the search's wrappers."""
+    from audio_analysis import AudioAnalyzer
+    from embeddings import AudioEmbeddingGenerator
+    from enrichment_embeddings import _BaseEnrichmentGenerator
+    from lyrics_embeddings import LyricsEmbeddingGenerator
+    from text_embeddings import TextEmbeddingGenerator
+    return [("clap", AudioEmbeddingGenerator(device="cpu")),
+            ("tagger", AudioAnalyzer(device="cpu")),
+            ("text", TextEmbeddingGenerator(device="cpu")),
+            ("text", LyricsEmbeddingGenerator(device="cpu")),
+            ("text", _BaseEnrichmentGenerator(device="cpu"))]
+
+
+def test_no_generator_keeps_a_model_of_its_own(mc, weights):
+    """T5: a generator alive across a give-back holds nothing of the model:
+    its weights go, and its next use loads them again."""
+    for model, generator in _generators():
+        with mc.held(model, "a pass"):
+            generator.load_model()
+            gone = weakref.ref(weights.cached()[model])
+        assert _until(lambda: not mc.resident(model)), model
+        gc.collect()
+        assert gone() is None, f"{type(generator).__name__} kept {model}"
+        with mc.held(model, "the pass after the wait"):
+            generator.load_model()
+            assert weights.cached()[model] is not None
+        assert _until(lambda: not mc.resident(model))
+    assert weights.loads == ["clap", "clap", "tagger", "tagger"] + ["text"] * 6
+    for key in ("clap", "enrichment", "lyrics"):          # the search's wrappers
+        model = mc.MODEL_OF[key]
+        with mc.held(model, "a search"):
+            wrapper = mc.get_model(key, mc.LOADERS[key])
+            gone = weakref.ref(weights.cached()[model])
+        assert _until(lambda: not mc.resident(model))
+        gc.collect()
+        assert gone() is None, f"the {key} wrapper kept {model}"
+        del wrapper
+
+
+def test_a_runs_wait_gives_the_cpu_copy_of_the_encoder_back_with_it(mc, weights, monkeypatch):
+    """On MPS a pass also holds BGE-M3 on the CPU (text_embedder._cpu): the
+    give-back of a hold that lapsed takes it too (D4)."""
+    import text_embedder
+    with mc.held("text", "the analysis run's text half") as hold:
+        text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
+        copy = text_embedder._cpu_copy("BAAI/bge-m3")
+        gone = weakref.ref(copy)
+        del copy
+        hold.let_go()
+        assert _until(lambda: not mc.resident("text"))
+        gc.collect()
+        assert gone() is None and text_embedder._cpu is None
+        hold.take_again()
+        assert mc.holders("text") == ["the analysis run's text half"]
+
+
+def test_a_lapsed_hold_counts_out_and_in_and_ends_once(mc):
+    hold = mc.Hold(("clap", "text"), "the analysis run's audio half")
+    _load(mc, "clap")
+    hold.let_go()
+    hold.let_go()                                   # said twice: once
+    assert mc.holders("clap") == []
+    assert _until(lambda: not mc.resident("clap"))
+    hold.add("tagger")                              # lapsed: counted in at its taking again
+    assert mc.holders("tagger") == []
+    hold.take_again()
+    hold.take_again()
+    assert [mc.holders(m) for m in ("clap", "text", "tagger")] == [
+        ["the analysis run's audio half"]] * 3
+    hold.let_go()
+    hold.end()                                      # ended while lapsed: nothing counted twice
+    hold.take_again()                               # an ended hold is not taken again
+    assert [mc.holders(m) for m in ("clap", "text", "tagger")] == [[]] * 3
+
+
+# -- a person's analysis run at the music's wait (T1-T4) -----------------------------------
+
+AUDIO = "the analysis run's audio half"
+TEXT = "the analysis run's text half"
+
+
+@pytest.fixture
+def a_run(mc, weights, monkeypatch, listening):
+    """run_parallel_enrichment whose passes are fakes that use the real
+    generators batch by batch: each made once, alive across its seams as a
+    pass's is, the models read through it. After a pass's first batch HQPlayer
+    starts here (`run.waits` says which pass waits); the test looks, then stops
+    it (`listening.set(False)`)."""
+    import queue
+    import audio_analysis
+    import embeddings
+    import enrichment_embeddings
+    import hardware_profile
+    import lyrics_embeddings
+    import notary
+    import text_embeddings
+    import track_enrichment
+    from canon import migrations
+    from routers import settings as settings_router
+    weights.mib = 64                # a model left behind is twice the tolerance
+    made = dict((type(g).__name__, g) for _, g in _generators())
+    ns = types.SimpleNamespace(waits=queue.Queue(), lines=[], used={}, batches={})
+
+    def a_pass(name, model, generator, batches=2):
+        def generate(cancel_flag=None, **kw):
+            for b in range(1, batches + 1):
+                if cancel_flag():
+                    break
+                generator.load_model()                      # the batch reads its model
+                ns.batches.setdefault(name, []).append((tuple(mc.holders(model)),
+                                                        list(weights.loads)))
+                ns.used.setdefault(name, []).append(weakref.ref(weights.cached()[model]))
+                if b == 1:
+                    listening.set(True)
+                    ns.waits.put(name)
+            return {"success": b}
+        return generate
+
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        name="full", source="auto", device="cpu", accel_name=None, accel_memory_gb=16.0,
+        ram_gb=64.0, cores=8, models="on"))
+    monkeypatch.setattr(settings_router, "instruments_on", lambda: True)
+    monkeypatch.setattr(migrations, "normalize_artists", lambda db, pass1: {})
+    monkeypatch.setattr(notary, "wake", lambda *a, **kw: None)
+    monkeypatch.setattr(embeddings, "newest_file_id", lambda db: 0)
+    monkeypatch.setattr(embeddings, "sonic_work_since", lambda *a: False)
+    monkeypatch.setattr(embeddings, "AudioEmbeddingGenerator", lambda: types.SimpleNamespace(
+        sonic_pass=a_pass("sonic", "clap", made["AudioEmbeddingGenerator"])))
+    monkeypatch.setattr(audio_analysis, "AudioAnalyzer", lambda: types.SimpleNamespace(
+        instrument_pass=a_pass("instruments", "tagger", made["AudioAnalyzer"])))
+    monkeypatch.setattr(text_embeddings, "generate_text_embeddings",
+                        a_pass("titles", "text", made["TextEmbeddingGenerator"]))
+    monkeypatch.setattr(lyrics_embeddings, "generate_lyrics_embeddings", lambda **kw: {})
+    monkeypatch.setattr(enrichment_embeddings, "generate_all_enrichment_embeddings",
+                        lambda **kw: {})
+    result, cancel = {}, threading.Event()
+    ns.thread = threading.Thread(target=lambda: result.update(
+        track_enrichment.run_parallel_enrichment(skip_lastfm=True, skip_lyrics=True,
+                                                 cancel_flag=cancel.is_set,
+                                                 progress_cb=ns.lines.append)), daemon=True)
+    ns.result = result
+    yield ns
+    cancel.set()                    # a test that failed half-way leaves no run behind it
+    listening.interrupt()
+    if ns.thread.is_alive():
+        ns.thread.join(10)
+
+
+@pytest.mark.parametrize("mode", ["when needed", "kept",
+                                  "kept, then when needed during the wait",
+                                  "when needed, then kept during the wait"])
+@pytest.mark.skipif(not Path("/proc/self/smaps_rollup").exists(), reason="Linux's smaps_rollup")
+def test_a_runs_models_are_given_back_at_the_musics_wait_and_loaded_again_at_its_stop(
+        mc, weights, a_run, listening, mode):
+    """T1-T4: at each half's wait the run, held, holds its models no more —
+    in "when needed" they are given back, their memory with them, though the
+    generators that used them live on; kept, they stay. The lane stays the
+    run's. At the stop the next batch loads what it uses, and the run ends as
+    an unbroken one."""
+    import device
+    from desktop.p2p import load_meter
+    mc.set_kept(mode.startswith("kept"))
+    gc.collect()
+    base = _anonymous_mib()
+    a_run.thread.start()
+    for name, model, half in (("sonic", "clap", AUDIO), ("instruments", "tagger", AUDIO),
+                              ("titles", "text", TEXT)):
+        assert a_run.waits.get(timeout=10) == name
+        assert _until(lambda: a_run.lines and a_run.lines[-1] == load_meter.LISTENING_WAIT)
+        assert a_run.thread.is_alive() and device._lane.holder == half
+        assert mc.holders(model) == []                     # the run's hold lapsed
+        if mode == "kept, then when needed during the wait":
+            mc.set_kept(False)                              # what nothing holds goes now
+        given_back = not mc.kept()
+        if given_back:
+            assert _until(lambda: not any(mc.resident(m) for m in mc.MODELS))
+            gc.collect()
+            assert a_run.used[name][-1]() is None           # the generator kept nothing
+            assert _anonymous_mib() - base < 32
+        else:
+            assert not _until(lambda: not mc.resident(model), timeout=0.3)
+            assert a_run.used[name][-1]() is not None
+        if mode == "when needed, then kept during the wait" and given_back:
+            mc.set_kept(True)                               # loads nothing by itself
+            assert not _until(lambda: mc.resident(model), timeout=0.3)
+        loads = list(weights.loads)
+        listening.set(False)
+        assert _until(lambda: len(a_run.used[name]) == 2)
+        holders, loaded = a_run.batches[name][1]
+        assert holders == (half,)                          # taken again after the wait
+        # loaded again by the next batch where it went; kept, nothing to load
+        assert loaded == loads + ([model] if given_back else [])
+    a_run.thread.join(10)
+    assert not a_run.thread.is_alive()
+    assert a_run.result["gpu"] == {"sonic": {"success": 2}, "instruments": {"success": 2}}
+    assert a_run.result["text_embeddings"] == {"success": 2}
+    mc.set_kept(False)
+    assert _until(lambda: not any(mc.resident(m) for m in mc.MODELS))
 
 
 # -- the query: its hold across build and bind, `wait` (real DB) --------------------------

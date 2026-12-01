@@ -4,8 +4,11 @@ The node's ML models: where they are loaded, and how long they stay.
 Four models: CLAP (`clap`), BGE-M3 (`text` — one model behind the
 `enrichment` and `lyrics` wrappers), the AST+PaSST instrument tagger
 (`tagger`) and the MADLAD translator (`translate`). Their weights live in
-their modules' caches (clap_model, text_embedder, instrument_tagger) and the
-search wrappers here (`get_model`, keyed by the search's name for them).
+their modules' caches (clap_model, text_embedder, instrument_tagger), the
+translator's in its wrapper here; the other search wrappers (`get_model`,
+keyed by the search's name for them) and every generator read their module's
+cache at each use and keep no model of their own (since 2026-12-01,
+MODELS-RUN-1): that cache is the one owner a give-back empties.
 
 How long a model stays is the owner's choice (`compute.models_kept`,
 routers.settings.models_kept): **kept** — the profile's set loads at the
@@ -357,12 +360,16 @@ class Hold:
     """A piece of work's hold on models: none of them is given back while it
     lasts. A hold loads nothing itself — the work loads what it uses as
     before. `end()` is the work's end (idempotent); in "when needed" the last
-    hold of a model ending gives the model back."""
+    hold of a model ending gives the model back. `let_go()` counts the hold
+    out for a while the work waits on something not its own — the music
+    (LISTEN-YIELD-1) — as its end would, and `take_again()` counts it in
+    again: the work then loads what it uses as it did at its start."""
 
     def __init__(self, models: Union[str, Iterable[str]] = (), why: str = ""):
         self.why = why
         self.models: set = set()
         self._ended = False
+        self._lapsed = False
         self.add(models)
 
     def add(self, models: Union[str, Iterable[str]]) -> None:
@@ -370,8 +377,9 @@ class Hold:
         with _lock:
             if self._ended:
                 raise RuntimeError(f"{self.why}: the hold has ended")
-            for model in wanted - self.models:
-                _holds[model].append(self.why)
+            if not self._lapsed:
+                for model in wanted - self.models:
+                    _holds[model].append(self.why)
             self.models |= wanted
 
     def end(self) -> None:
@@ -379,13 +387,33 @@ class Hold:
             if self._ended:
                 return
             self._ended = True
+            if self._lapsed:
+                return
+            self._count_out()
+        _wake_residency_if_owed()
+
+    def let_go(self) -> None:
+        with _lock:
+            if self._ended or self._lapsed:
+                return
+            self._lapsed = True
+            self._count_out()
+        _wake_residency_if_owed()
+
+    def take_again(self) -> None:
+        with _lock:
+            if self._ended or not self._lapsed:
+                return
+            self._lapsed = False
             for model in self.models:
-                _holds[model].remove(self.why)
-                if not _holds[model] and not _kept:
-                    _owed.add(model)
-            owed = bool(_owed)
-        if owed:
-            _wake_residency()
+                _holds[model].append(self.why)
+
+    def _count_out(self) -> None:
+        # under _lock
+        for model in self.models:
+            _holds[model].remove(self.why)
+            if not _holds[model] and not _kept:
+                _owed.add(model)
 
 
 @contextlib.contextmanager
@@ -478,6 +506,13 @@ def trim() -> None:
         _trim(0)
 
 
+def _wake_residency_if_owed() -> None:
+    with _lock:
+        owed = bool(_owed)
+    if owed:
+        _wake_residency()
+
+
 def _wake_residency() -> None:
     global _residency
     with _lock:
@@ -516,11 +551,15 @@ def _give_back(model: str) -> None:
                 return
             dropped = [_cache.pop(k) for k in _WRAPPERS[model] if k in _cache]
             module = sys.modules.get(_MODULES.get(model, ""))
-            if module is not None:
-                dropped += module.release()
-        if not dropped:
+            released = module.release() if module is not None else []
+        if not dropped and not released:
             return
-        survivors = [weakref.ref(o) for o in dropped]
+        # What holds the weights: the module's copies, else (the translator)
+        # its wrapper — the other wrappers hold none, and one still in a
+        # search's frame a moment after its hold ended keeps no memory
+        survivors = [weakref.ref(o) for o in (released if module is not None else dropped)]
+        dropped += released
+        del released
         for o in dropped:
             # The instrument pair frees its two models itself
             if callable(getattr(o, "unload", None)):

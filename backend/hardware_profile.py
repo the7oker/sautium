@@ -135,15 +135,6 @@ class HardwareProfile:
         return self.ml_available and self.name != "lite"
 
     @property
-    def stream_enrich_mode(self) -> str:
-        """'full' = as today; 'trickle' = bounded queue + drop-on-backlog +
-        the instrument pair released at the queue's drain, paced by
-        listening (§2.7 HARDWARE-TIERS)."""
-        if self.name != "lite" and self.device != "cpu":
-            return "full"
-        return "trickle"
-
-    @property
     def translation_available(self) -> bool:
         """MADLAD ct2-int8 (~3GB RAM, CPU-only runtime): full pre-warms it,
         standard lazy-loads on the first non-ASCII sound query, lite never
@@ -205,7 +196,6 @@ class HardwareProfile:
                 "prewarm": list(self.prewarm_keys),
                 "local_analysis": self.local_analysis,
                 "instruments_by_default": self.instruments_by_default,
-                "stream_enrich_mode": self.stream_enrich_mode,
                 "io_workers": self.io_workers,
             },
         }
@@ -302,10 +292,10 @@ def resolve() -> HardwareProfile:
     )
     logger.info(
         "Hardware profile: %s (%s; %s %.1fGiB accel, %.1fGiB RAM, %d cores, "
-        "models=%s) — prewarm=%s local_analysis=%s stream=%s",
+        "models=%s) — prewarm=%s local_analysis=%s",
         profile.name, profile.source, profile.device, profile.accel_memory_gb,
         profile.ram_gb, profile.cores, models,
         ",".join(profile.prewarm_keys) or "none",
-        profile.local_analysis, profile.stream_enrich_mode,
+        profile.local_analysis,
     )
     return profile

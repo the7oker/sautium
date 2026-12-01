@@ -1714,8 +1714,7 @@ def _passes(monkeypatch, features=None, tagger=None):
     monkeypatch.setattr(audio_analysis.AudioAnalyzer, "features_from_array",
                         lambda self, audio, sr=48000: dict(features or {"bpm": 77.0, "energy": 0.5}))
     monkeypatch.setattr(audio_analysis, "load_full_track_48k", silence)
-    monkeypatch.setattr(audio_analysis.AudioAnalyzer, "load_model",
-                        lambda self: setattr(self, "ensemble", tagger))
+    monkeypatch.setattr(audio_analysis.AudioAnalyzer, "load_model", lambda self: tagger)
     return types.SimpleNamespace(
         sonic=lambda track, force=False: gen(model_name="clap", device="cpu").sonic_pass(
             force=force, track_ids=[uuid.UUID(track)]),
@@ -1889,7 +1888,7 @@ def test_the_instrument_pass_keeps_a_better_copys_instruments_as_the_sonic_pass_
         assert cur.fetchone() == (better,)
 
 
-def test_a_streams_analysis_saves_both_records_under_the_streams_row(conn, monkeypatch):
+def test_a_streams_analysis_saves_both_records_under_the_streams_row(conn, monkeypatch, tmp_path):
     import ensemble_instruments
     import librosa
     import notary
@@ -1920,9 +1919,10 @@ def test_a_streams_analysis_saves_both_records_under_the_streams_row(conn, monke
     monkeypatch.setattr(settings_router, "instruments_on", lambda: True)
     import analysis_pace
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)   # any track fits
-    enricher = enrichment.PreviewEnricher()
+    enricher = enrichment.PreviewEnricher(tmp_path)
     monkeypatch.setattr(enricher, "_models", lambda sonic, tag: (Embedder(), Analyzer()))
     enricher._enrich(track, b"stream", (60.0,), True, "lossless-test")
+    enricher.stop()
     with conn.cursor() as cur:
         cur.execute("""SELECT instruments, analysis_source_id, analysis_version
                          FROM track_instruments WHERE track_id = %s""", (track,))

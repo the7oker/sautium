@@ -19,12 +19,14 @@ The models are fakes (CLAP one unit vector, librosa a fixed map, the tagger
 fixed scores), as fpcalc and ffprobe are where a registration would decode."""
 
 import asyncio
+import gc
 import logging
 import math
 import sys
 import time
 import types
 import uuid
+import weakref
 from pathlib import Path
 
 import pytest
@@ -124,7 +126,8 @@ def models(monkeypatch):
     silence = np.zeros(48000 * 20, dtype=np.float32)
     gen = embeddings.AudioEmbeddingGenerator
     ns = types.SimpleNamespace(calls=calls, wakes=[], tagger=_Tagger({"piano": 0.62}),
-                               on_clap=None, tagger_load_seconds=0.0, unreadable=set(),
+                               on_clap=None, tagger_load_seconds=0.0, clap_load_seconds=0.0,
+                               unreadable=set(),
                                decode_seconds=0.0, clap_fails=set())
 
     def decoded(kind):
@@ -143,7 +146,18 @@ def models(monkeypatch):
     monkeypatch.setattr(notary, "wake", lambda reason, **kw: ns.wakes.append(reason))
     # any track fits: what this machine holds is the tests of the bound's own
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)
-    monkeypatch.setattr(gen, "load_model", lambda self: calls.append(("load", "CLAP")))
+    # The models in memory (the modules' caches, as the passes read them):
+    # a load is said once, until a test gives the model back
+    ns.loaded = set()
+
+    def clap(self):
+        if "CLAP" not in ns.loaded:
+            calls.append(("load", "CLAP"))
+            time.sleep(ns.clap_load_seconds)
+            ns.loaded.add("CLAP")
+        return None, None
+    monkeypatch.setattr(gen, "clap", clap)
+    monkeypatch.setattr(gen, "model_loaded", lambda self: "CLAP" in ns.loaded)
     monkeypatch.setattr(gen, "_load_audio", lambda self, *a: decoded("sonic decode")(*a))
     def clap(self, audio):
         calls.append(("CLAP", None))
@@ -159,15 +173,28 @@ def models(monkeypatch):
     monkeypatch.setattr(audio_analysis, "load_full_track_48k", decoded("instrument decode"))
 
     def load_tagger(self):
-        calls.append(("load", "AST+PaSST"))
-        time.sleep(ns.tagger_load_seconds)
-        self.ensemble = ns.tagger
+        if "AST+PaSST" not in ns.loaded:
+            calls.append(("load", "AST+PaSST"))
+            time.sleep(ns.tagger_load_seconds)
+            ns.loaded.add("AST+PaSST")
+        return ns.tagger
     monkeypatch.setattr(audio_analysis.AudioAnalyzer, "load_model", load_tagger)
+    monkeypatch.setattr(audio_analysis.AudioAnalyzer, "model_loaded",
+                        lambda self: "AST+PaSST" in ns.loaded)
     ns.sonic = lambda track_ids=None, **kw: gen(model_name="clap", device="cpu").sonic_pass(
         track_ids=track_ids, **kw)
     ns.instruments = lambda track_ids=None, **kw: audio_analysis.AudioAnalyzer(
         device="cpu").instrument_pass(track_ids=track_ids, **kw)
     return ns
+
+
+def _until(cond, timeout=10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not cond():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.005)
+    return True
 
 
 def _track(cur, title="t") -> str:
@@ -689,7 +716,7 @@ def test_the_coverage_rows_count_the_analysable_tracks_with_instruments(cur, mon
 # -- Streams ----------------------------------------------------------------------
 
 @pytest.fixture
-def stream(cur, prints, models, monkeypatch):
+def stream(cur, prints, models, monkeypatch, tmp_path):
     """A stream of a phantom track, its decode said in `models.calls`; the
     stream's own models are the passes' fakes."""
     import librosa
@@ -699,18 +726,81 @@ def stream(cur, prints, models, monkeypatch):
     monkeypatch.setattr(librosa, "load", lambda f, sr, mono: (
         models.calls.append(("stream decode", None)), (np.zeros(48000 * 60, dtype=np.float32), sr))[1])
     prints.update(stream=FP, stream_dur=60)
-    enricher = enrichment.PreviewEnricher()
+    enricher = enrichment.PreviewEnricher(tmp_path / "spool")
     analyzer = audio_analysis.AudioAnalyzer(device="cpu")
-    analyzer.ensemble = models.tagger
     enricher._embedder = embeddings.AudioEmbeddingGenerator(model_name="clap", device="cpu")
     enricher._analyzer = analyzer
     loads = []
     monkeypatch.setattr(enricher, "_models", lambda sonic, tag: (
         loads.append((sonic, tag)), (enricher._embedder, analyzer))[1])
-    return types.SimpleNamespace(
+    yield types.SimpleNamespace(
         run=lambda track, lengths=(60.0,), data=b"stream": enricher._enrich(
             track, data, lengths, True, "lossless-test"),
-        switch=switch, loads=loads)
+        switch=switch, loads=loads, enricher=enricher, spool=tmp_path / "spool")
+    enricher.stop()             # a job left waiting ends here, not after the test
+
+
+@pytest.fixture
+def playing():
+    """HQPlayer plays on this machine until the test stops it."""
+    from desktop.p2p import load_meter
+    load_meter.listening.set(True)
+    yield load_meter.listening
+    load_meter.listening.set(False)
+
+
+def _spooled(stream, track, data=b"stream", lossless=True):
+    stream.enricher.submit(track, data, (60.0,), lossless, "lossless-test", mime="audio/flac")
+    stream.enricher._writer.submit(lambda: None).result(10)
+
+
+def test_a_streamed_tracks_analysis_is_made_from_the_spool_after_the_musics_stop(
+        cur, models, stream, playing):
+    """MODELS-RUN-1 T7: a stream that lands while HQPlayer plays here waits on
+    disk, its bytes out of the process, nothing decoded and no model held;
+    at the stop it is analysed from there, its records under the stream's
+    own row, and its files go."""
+    import model_cache
+    track = _track(cur)
+    data = bytes(range(256)) * 400
+    refs = sys.getrefcount(data)
+    _spooled(stream, track, data)
+    assert sorted(p.name for p in stream.spool.iterdir()) == [f"{track}.audio", f"{track}.json"]
+    assert (stream.spool / f"{track}.audio").read_bytes() == data
+    assert sys.getrefcount(data) == refs                # the enricher keeps no reference to it
+    assert not _until(lambda: models.calls, timeout=0.3)
+    assert stream.enricher._hold is None and "a stream's analysis" not in model_cache.holders("clap")
+    playing.set(False)
+    assert _until(lambda: not any(stream.spool.iterdir()))
+    assert ("stream decode", None) in models.calls and models.tagger.calls == 1
+    records = _records(cur, track)
+    assert set(records) == {"embeddings", "features", "instruments"}
+    cur.execute("SELECT provider_id, media_file_id FROM analysis_sources WHERE id = %s",
+                (records["embeddings"],))
+    assert cur.fetchone() == ("lossless-test", None)
+    assert _until(lambda: stream.enricher._hold is None)
+
+
+@pytest.mark.parametrize("meanwhile", ["the canon rewrote the track", "its records arrived"])
+def test_a_spooled_stream_whose_track_changed_meanwhile_makes_nothing_and_goes(
+        cur, models, stream, playing, caplog, meanwhile):
+    """T11: what the job finds at the stop decides: a track no longer in the
+    catalogue is said and nothing is made; one that gained its records
+    meanwhile (an owned rip analysed, a peer's imported) needs nothing."""
+    caplog.set_level(logging.INFO, logger="streaming.enrichment")
+    track = _track(cur)
+    _spooled(stream, track)
+    if meanwhile == "the canon rewrote the track":
+        cur.execute("DELETE FROM tracks WHERE id = %s", (track,))
+    else:
+        imported = _source(cur, track, NEAR, imported=True, duration=60)
+        _sonic(cur, track, imported)
+        _instruments(cur, track, imported)
+    playing.set(False)
+    assert _until(lambda: not any(stream.spool.iterdir()))
+    assert models.calls == [] and models.tagger.calls == 0
+    if meanwhile == "the canon rewrote the track":
+        assert f"preview enrich SKIP {track}: the track is no longer in the catalogue" in caplog.text
 
 
 def test_a_stream_of_a_track_with_its_sonic_records_held_runs_the_tagger_alone(
@@ -1354,6 +1444,75 @@ def test_the_paces_leave_out_the_seams_waits_and_the_tagger_load(cur, prints, mo
     rows = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
     assert rows["sonic"][0] == 3 and rows["sonic"][1] < 0.5
     assert rows["instruments"][0] == 3 and rows["instruments"][1] < 0.5
+
+
+def test_a_model_given_back_at_a_seam_is_loaded_again_out_of_the_paces(cur, prints, models,
+                                                                        one_a_batch):
+    """MODELS-RUN-1 D3: a wait for the music gave CLAP and the pair back; the
+    batch after it loads them again, and that load is no part of its pace."""
+    _three(cur, prints)
+    models.clap_load_seconds = models.tagger_load_seconds = 1.0
+
+    def given_back():
+        models.loaded.clear()
+        return False
+    models.sonic(cancel_flag=given_back)
+    models.instruments(cancel_flag=given_back)
+    # CLAP at the pass's start, then by each batch; the pair by each batch
+    assert [c for c in models.calls if c[0] == "load"] == [("load", "CLAP")] * 4 + [
+        ("load", "AST+PaSST")] * 3
+    cur.execute("SELECT pass::text, batches, wall_seconds FROM analysis_pace")
+    rows = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    assert rows["sonic"][0] == 3 and rows["sonic"][1] < 0.5
+    assert rows["instruments"][0] == 3 and rows["instruments"][1] < 0.5
+
+
+def test_the_batch_decoded_ahead_is_dropped_at_the_musics_wait_and_decoded_again(
+        cur, prints, models, one_a_batch, monkeypatch):
+    """MODELS-RUN-1 Q2: the sonic pass decodes the next batch while the
+    accelerator works; a wait for the music at the seam gives that decode back
+    with the models, and it is decoded again after the wait — registered
+    once, and no pace of its own (its decode overlapped nothing)."""
+    from desktop.p2p import load_meter
+    _three(cur, prints, fixed=True)
+    registered = []
+    real = provenance.get_or_create_local
+    monkeypatch.setattr(provenance, "get_or_create_local",
+                        lambda db, track, *a: registered.append(track) or real(db, track, *a))
+    seams, arrays, at_the_wait = [], {}, []
+    decode = embeddings.AudioEmbeddingGenerator._load_audio
+
+    def load(self, *args):
+        audio = decode(self, *args).copy()           # an array of each decode's own
+        name = next(a for a in args if isinstance(a, str)).rsplit("/", 1)[-1]
+        arrays.setdefault(name, []).append(weakref.ref(audio))
+        return audio
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", load)
+
+    def the_music(held):
+        if held:
+            gc.collect()
+            at_the_wait.append([r() is None for r in arrays["a.flac"]])
+            load_meter.listening.set(False)          # ...and stops once the wait has begun
+
+    def the_run_seam():
+        seams.append(True)
+        if len(seams) == 2:          # b decoded ahead: HQPlayer starts here
+            assert _until(lambda: ("sonic decode", "b.flac") in models.calls)
+            load_meter.listening.set(True)
+        load_meter.listening.hold(on_wait=the_music)
+        return False
+    try:
+        stats = models.sonic(cancel_flag=the_run_seam)
+    finally:
+        load_meter.listening.set(False)
+    assert stats["success"] == 3
+    assert _decodes(models) == [("sonic", "a.flac"), ("sonic", "b.flac"), ("sonic", "b.flac"),
+                                ("sonic", "c.flac")]
+    assert len(registered) == len(set(registered)) == 3
+    assert at_the_wait == [[True]]                  # the batch before it held through no wait
+    cur.execute("SELECT batches FROM analysis_pace WHERE pass = 'sonic'")
+    assert cur.fetchone() == (2,)
 
 
 def test_a_batch_of_features_alone_is_no_sonic_pace(cur, prints, models):

@@ -89,18 +89,21 @@ class _BaseEnrichmentGenerator:
         self.dimension = settings.text_embedding_dimension
         from device import get_device
         self.device = device or get_device()
-        self.model = None
 
+    # Read from the module's cache at each use, never kept here: that cache
+    # is the encoder's one owner, which model_cache's give-back empties
+    # (MODELS-RUN-1, B-195)
     def load_model(self):
-        """Acquire process-wide singleton text embedding model."""
-        if self.model is not None:
-            return
+        """The process-wide text encoder, loaded if it is not."""
         import model_cache
         get_text_embedder = model_cache.model_module("text_embedder").get_text_embedder
-        self.model = get_text_embedder(self.model_name, self.device)
+        return get_text_embedder(self.model_name, self.device)
+
+    @property
+    def model(self):
+        return self.load_model()
 
     def encode(self, texts: List[str]) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
-        self.load_model()
         from text_embedder import encode
         return encode(self.model, texts, batch_size=self.batch_size, device=self.device,
                       name=self.model_name)
@@ -187,6 +190,10 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             db.commit()
             if cancel_flag and cancel_flag():
                 break
+            # A wait at the seam may have given the encoder back: it loads
+            # again here, where a load that fails ends the pass as the first
+            # one does — never once a batch inside the batch's own try
+            self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
 
@@ -319,6 +326,10 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             db.commit()
             if cancel_flag and cancel_flag():
                 break
+            # A wait at the seam may have given the encoder back: it loads
+            # again here, where a load that fails ends the pass as the first
+            # one does — never once a batch inside the batch's own try
+            self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []
 
