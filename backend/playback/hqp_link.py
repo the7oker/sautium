@@ -746,6 +746,9 @@ class HqpLink:
         self._unreachable_tries = 0
         self._unreachable_gap = 0.0
         self._unreachable_said_next = 0.0
+        # The OS's reason the last failed connect gave (refused, timed out):
+        # what a circuit it opened stands for (hqp_here.look)
+        self.unreachable_why = ""
         # An HQPlayer that takes the connection and answers nothing with no
         # build of ours behind it — wedged, as when its DAC went while it
         # played (B-231): since when (wall clock), the tries since, and when
@@ -1241,6 +1244,7 @@ class HqpLink:
         now = time.monotonic()
         new = self._unreachable_since is None or self._unreachable_at != at
         self._unreachable_at, self._unreachable_until = at, now + CIRCUIT_COOLDOWN_S
+        self.unreachable_why = why
         if new:
             self._unreachable_since = time.time()
             self._unreachable_tries = 1
@@ -1258,6 +1262,12 @@ class HqpLink:
         else:
             logger.debug("HQPlayer at %s:%d still unreachable: %s", *at, why)
 
+    def answered_elsewhere(self) -> None:
+        """HQPlayer answered on another connection of this machine's (the
+        host agent's, after a restart it made): the breaker a refusal opened
+        meanwhile closes, and the next request dials at once."""
+        self._unreachable_until = 0.0
+
     def _reached(self, at: tuple) -> None:
         """A connect to `at` went through: the breaker closes, and an HQPlayer
         unreachable until now is said back, with how long it was away — or,
@@ -1265,6 +1275,7 @@ class HqpLink:
         how long the one before failed (one that failed there first is an
         episode of its own, _unreachable)."""
         self._unreachable_until = 0.0
+        self.unreachable_why = ""
         since = self._unreachable_since
         if since is None:
             return

@@ -11079,7 +11079,13 @@
      Every read also tells a restart the node made by itself, once. Draft
      words (level C). */
   // The node's own ISO times, one form: they order as strings
-  const hqpHereWaits = (req) => !!(req && req.asked_at && (!req.answered_at || req.answered_at < req.asked_at));
+  // A request waits for its answer while none came after it — and no longer
+  // than the agent's slowest act could take (a stop systemd bounds at five
+  // minutes, a setting's stop, start and read-back): a request the agent
+  // dropped (a run that ended early) must not leave the buttons disabled for good
+  const HQP_HERE_WAIT_MS = 12 * 60 * 1000;
+  const hqpHereWaits = (req) => !!(req && req.asked_at && (!req.answered_at || req.answered_at < req.asked_at)
+    && Date.now() - Date.parse(req.asked_at) < HQP_HERE_WAIT_MS);
   const HQP_HERE_ACTS = ['hqplayer-start', 'hqplayer-stop', 'hqplayer-restart'];
   const hqpHere = {
     views: new Set(),           // the screens that show it: each read is theirs
@@ -11205,7 +11211,9 @@
       const device = v['alsa-device'];
       const deviceCard = device ? device.replace(/-\d+$/, '') : null;
       const card = cards.find(c => c.id === deviceCard);
-      const outputRow = cards.length || device ? `
+      // The DAC row is ALSA's: an HQPlayer that plays to an NAA (or nothing)
+      // keeps its device elsewhere, and choosing a card here would move it
+      const outputRow = (cards.length || device) && (v.output == null || v.output === 'alsa') ? `
           <div class="hqp-row"><span class="hqp-row-label">Output</span>
             <button class="hqp-select" type="button" data-here-set="alsa-device"${cards.length ? off : ' disabled'}>${
               escapeHtml(card ? card.name || card.id : device || '—')}</button></div>` : '';

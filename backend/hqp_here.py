@@ -36,8 +36,8 @@ Only where a host agent is installed and HQPlayer is the one the node drives
 on its own machine; the DAC only where the kernel offers the socket (Linux).
 """
 
+import errno
 import logging
-import os
 import re
 import socket
 import threading
@@ -99,25 +99,36 @@ def here() -> Optional[Tuple[str, int]]:
 # -- HQPlayer's own word -----------------------------------------------------------
 
 def look() -> Optional[str]:
-    """Ask HQPlayer here once: `running`, `stopped` (its port refused),
-    `not_answering` (it took the connection and said nothing, or the
-    connect timed out — its control thread gone), `building` (a build of
-    the node's own), or None where the node drives no HQPlayer here."""
+    """Ask HQPlayer here once: `running`; `stopped` — its port refused, or
+    the host's last word says the unit is not active; `not_answering` — it
+    took the connection and said nothing, the connect timed out (its control
+    thread gone), or a build of ours it never finished (whose own word is
+    "restart HQPlayer"); `building` — a build of ours under way; or None
+    where the node drives no HQPlayer here."""
     address = here()
     if address is None:
         return None
     from playback import hqp_link
+    link = hqp_link.link_for(*address)
     try:
-        why = hqp_link.link_for(*address).probe()
+        why = link.probe()
     except hqp_link.NotAnswering:
         return "not_answering"
     except hqp_link.Building:
-        return "building"
+        build = link.build.state or {}
+        return "not_answering" if build.get("unfinished") else "building"
     except (hqp_link.Dropped, hqp_link.NotChosen):
         return None
     if why is None:
         return "running"
-    return "stopped" if "refused" in why.lower() else "not_answering"
+    unit = ((host_view() or {}).get("unit") or {}) if host_channel.available() else {}
+    if unit.get("active") in ("inactive", "failed"):
+        return "stopped"
+    # The dial's own reason, as the link kept it (a circuit the last failed
+    # connect opened stands for that connect): refused is a port nobody
+    # listens on; a connect that timed out, a control thread gone
+    reason = f"{why} {link.unreachable_why}".lower()
+    return "stopped" if "refused" in reason else "not_answering"
 
 
 # -- the DAC ---------------------------------------------------------------------
@@ -130,6 +141,7 @@ class _Dac:
         self.cards: Dict[str, str] = {}         # "card3" → its id, while it is there
         self.heard = False                      # the uevent socket listens
         self.gone_since: Optional[str] = None   # HQPlayer's DAC left, and has not come back
+        self.gone_card: Optional[str] = None    # ... which card it was (HQPlayer may be pointed elsewhere since)
         self.restart_at: Optional[float] = None  # the node's own last restart (monotonic)
         self.dsp: Optional[Dict[str, Any]] = None  # what HQPlayer played with when the node asked a restart
         self.restarted_at: Optional[str] = None  # when the node last restarted HQPlayer by itself
@@ -152,13 +164,16 @@ def dac_state() -> Dict[str, Any]:
     card = hqplayer_device()
     with _dac.lock:
         present = None if not _dac.heard or card is None else card in _dac.cards.values()
-        return {"card": card, "heard": _dac.heard, "present": present,
-                "gone_since": _dac.gone_since if card is not None else None}
+        gone = _dac.gone_since if card is not None and card == _dac.gone_card and not present else None
+        return {"card": card, "heard": _dac.heard, "present": present, "gone_since": gone}
 
 
 def dac_gone() -> Optional[str]:
     """When HQPlayer's DAC left, while it stays away — the notice
-    `hqplayer.dac_gone` — or None."""
+    `hqplayer.dac_gone` — or None. Only for the card HQPlayer plays to now."""
+    with _dac.lock:
+        if _dac.gone_since is None:
+            return None
     return dac_state()["gone_since"]
 
 
@@ -215,18 +230,42 @@ def heard(action: str, card: str, devpath: str) -> None:
             card_id = _dac.cards.pop(card, None)
     if card_id is None or card_id != hqplayer_device():
         return
+    _present(card_id, action == "add")
+
+
+def _present(card_id: str, present: bool) -> None:
+    """HQPlayer's DAC is there or not, as the kernel or a reading of the
+    cards said: its leaving kept with when, its return said and HQPlayer
+    asked (_at_return)."""
     with _dac.lock:
-        if action == "remove":
-            if _dac.gone_since is None:
-                _dac.gone_since = _now()
+        if not present:
+            if _dac.gone_since is None or _dac.gone_card != card_id:
+                _dac.gone_since, _dac.gone_card = _now(), card_id
             back = False
         else:
-            back = _dac.gone_since is not None
-            _dac.gone_since = None
-    logger.info("HQPlayer's DAC %s %s", card_id, "left" if action == "remove" else "came back")
+            back = _dac.gone_since is not None and _dac.gone_card == card_id
+            if back:
+                _dac.gone_since = _dac.gone_card = None
+    logger.info("HQPlayer's DAC %s %s", card_id, "came back" if back else "is there" if present else "left")
     _said()
     if back:
         threading.Thread(target=_at_return, name="hqp-dac-return", daemon=True).start()
+
+
+def _read_cards() -> None:
+    """The cards read again from sysfs — at the start, and after a burst of
+    events the socket could not hold (ENOBUFS): HQPlayer's DAC said as it
+    is found."""
+    cards = _initial_cards()
+    with _dac.lock:
+        _dac.cards = cards
+    card = hqplayer_device()
+    if card is not None:
+        with _dac.lock:
+            gone = _dac.gone_since is not None and _dac.gone_card == card
+        present = card in cards.values()
+        if present == gone or not present:     # a change, or away at the start
+            _present(card, present)
 
 
 def _said() -> None:
@@ -338,12 +377,17 @@ def after_restart(outcome: str, view: Optional[Dict[str, Any]]) -> None:
     return (it hands HQPlayer the queue afresh). Once a restart."""
     with _dac.lock:
         dsp, _dac.dsp = _dac.dsp, None
-    if dsp is None or outcome != "done" or not (view or {}).get("answering"):
+    # A setting whose start failed was put back and started again: HQPlayer
+    # answers as it did before, from its file's defaults all the same
+    if dsp is None or outcome not in ("done", "failed") or (view or {}).get("answering") is not True:
         return
     if not _playing_here():
         logger.info("HQPlayer restarted; the node does not play to it, so its DSP stays as it started")
         return
-    from playback import hqp_backend
+    from playback import hqp_backend, hqp_link
+    # The host's agent heard HQPlayer answer: the refusals the node met while
+    # it restarted (the circuit they opened) are over
+    hqp_link.link_for(*here()).answered_elsewhere()
     try:
         said = hqp_backend.change_dsp(dsp)
     except (ConnectionError, OSError) as e:
@@ -364,6 +408,12 @@ def _watch(sock: socket.socket) -> None:
         try:
             data = sock.recv(1 << 16)
         except OSError as e:
+            if e.errno == errno.ENOBUFS:
+                # A burst the socket could not hold (a hub coming up, udev's
+                # own trigger): what was lost is read off sysfs
+                logger.info("sound-card events were lost in a burst: the cards read again")
+                _read_cards()
+                continue
             logger.error("the kernel's sound-card events are no longer heard: %s", e)
             with _dac.lock:
                 _dac.heard = False
@@ -384,15 +434,20 @@ def start() -> bool:
         return False
     try:
         sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, NETLINK_KOBJECT_UEVENT)
-        sock.bind((os.getpid(), _UEVENT_GROUP_KERNEL))
+        # Port 0: the kernel picks one. This process is PID 1 of its
+        # container, in the host's network namespace — where the host's own
+        # PID 1 (systemd) holds port 1
+        sock.bind((0, _UEVENT_GROUP_KERNEL))
     except OSError as e:
         logger.info("a DAC's leaving is not heard here (the kernel's events: %s)", e)
         return False
-    cards = _initial_cards()
     with _dac.lock:
-        _dac.cards, _dac.heard = cards, True
+        _dac.heard = True
+    _read_cards()
     threading.Thread(target=_watch, args=(sock,), name="hqp-dac-watch", daemon=True).start()
-    logger.info("sound cards heard: %s", ", ".join(sorted(cards.values())) or "none yet")
+    with _dac.lock:
+        cards = sorted(_dac.cards.values())
+    logger.info("sound cards heard: %s", ", ".join(cards) or "none yet")
     return True
 
 

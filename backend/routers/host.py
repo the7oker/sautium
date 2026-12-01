@@ -203,8 +203,14 @@ async def answer(body: Answer, request: Request) -> dict:
         _tell_library_streams("hqplayer_here")
     if body.verb in ("hqplayer-restart", "hqplayer-set") and not body.replayed:
         import hqp_here
-        asyncio.get_running_loop().run_in_executor(
-            None, hqp_here.after_restart, body.outcome, host_channel.read_hqplayer(body.report))
+        view = host_channel.read_hqplayer(body.report)
+
+        def put_back() -> None:
+            try:
+                hqp_here.after_restart(body.outcome, view)
+            except Exception:
+                logger.exception("HQPlayer's DSP was not put back after its restart")
+        asyncio.get_running_loop().run_in_executor(None, put_back)
     if not body.replayed:
         host_channel.answered(body.verb, body.outcome)
     if body.verb in ("check", "update"):
@@ -228,8 +234,9 @@ class HqpSettings(BaseModel):
 async def hqplayer_set(body: HqpSettings) -> dict:
     import hqp_here
     try:
+        names = host_channel.settings_names(body.settings)
         await asyncio.to_thread(hqp_here.remember_dsp)
-        host_channel.ask_settings(body.settings)
+        host_channel.ask_settings(names)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except host_channel.NoChannel as e:

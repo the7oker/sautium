@@ -3032,13 +3032,24 @@ def hqp_ask(question: str, args, default: bool = True) -> bool:
 
 
 def hqp_leave(*names: str) -> None:
-    """Requests for the host agent, left as the node leaves them: the names
-    of empty files in ./run/requests (the agent answers the node)."""
-    folder = ROOT / "run" / "requests"
-    if not folder.is_dir():
+    """Requests for the host agent, left as cmd_update leaves its own: the
+    names of empty files in ./run/requests — a folder the node's container
+    writes, so each name is made, never opened: one already there, whatever
+    a container left under it (a link, a FIFO), is the same request."""
+    try:
+        fd = os.open(ROOT / "run" / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        say(f"  The host agent was not asked (its requests folder: {e.strerror}).")
         return
-    for name in names:
-        (folder / name).touch(exist_ok=True)
+    try:
+        for name in names:
+            try:
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK
+                                 | os.O_CLOEXEC, 0o600, dir_fd=fd))
+            except FileExistsError:
+                pass
+    finally:
+        os.close(fd)
 
 
 def cmd_hqplayer(args) -> int:
@@ -3057,6 +3068,9 @@ def cmd_hqplayer(args) -> int:
         else:
             say(f"HQPlayer: your unit {record['unit']} is yours, untouched; Sautium no longer starts or stops it.")
         record_path.unlink(missing_ok=True)
+        state = load_state()
+        if state.pop("hqplayer_at_boot", None) is not None:    # asked again by the next run that makes one
+            save_state(state)
         hqp_leave("hqplayer")
         return 0
     binary = hqp_binary()
@@ -3085,8 +3099,12 @@ def cmd_hqplayer(args) -> int:
         chosen = {"unit": own[0]["unit"], "made": False, "binary": own[0]["binary"]}
         say(f"  your unit {chosen['unit']} runs it: Sautium starts and stops that one, and never changes it.")
         if made:
-            say(f"  {HQP_UNIT_MADE}, made by an earlier run, is left as it is: ./sautium hqplayer --forget "
-                "and run it again with --unit to choose")
+            # Two units of one HQPlayer would start two copies at boot: the
+            # one this command made goes, the person's stays
+            run(["systemctl", "--user", "disable", "--now", HQP_UNIT_MADE], timeout=120)
+            (agent.unit_dir() / HQP_UNIT_MADE).unlink(missing_ok=True)
+            run(["systemctl", "--user", "daemon-reload"])
+            say(f"  {HQP_UNIT_MADE}, made by an earlier run, is stopped and removed: your unit runs HQPlayer now.")
     elif foreign and not made:
         say("  No unit of yours runs HQPlayer: one of another user's or the system's controls is not Sautium's.")
         return 1
@@ -3113,11 +3131,14 @@ def cmd_hqplayer(args) -> int:
             save_state(state)
             run(["systemctl", "--user", "enable" if at_boot else "disable", HQP_UNIT_MADE])
         run(["systemctl", "--user", "start", HQP_UNIT_MADE], timeout=120)
-        if cap and not cgroup_memory():
+        if cap and not cgroup_memory() and os.path.isfile("/boot/firmware/cmdline.txt"):
+            # Raspberry Pi OS starts with the kernel's memory controller off;
+            # elsewhere its absence is the system's own choice, not ours to undo
             block("HQPlayer's memory cap (recommended)",
                   "This kernel starts with its memory controller off, which leaves HQPlayer's cap without\n"
                   "effect: a filter too heavy for the machine could then take the node's memory too.",
-                  ["sudo sed -i '1 s/$/ cgroup_enable=memory/' /boot/firmware/cmdline.txt", "sudo reboot"],
+                  ["grep -q cgroup_enable=memory /boot/firmware/cmdline.txt || "
+                   "sudo sed -i '1 s/$/ cgroup_enable=memory/' /boot/firmware/cmdline.txt", "sudo reboot"],
                   ["sudo sed -i '1 s/ cgroup_enable=memory//' /boot/firmware/cmdline.txt", "sudo reboot"])
     folder = hqplayer_folder() or str(Path.home() / ".hqplayer")
     record_new = {**chosen, "folder": folder, "conf": str(hqp_conf())}

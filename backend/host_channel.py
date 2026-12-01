@@ -131,11 +131,18 @@ def _leave(name: str) -> None:
         os.close(folder)
 
 
-def ask_settings(settings: dict) -> None:
-    """Leave the requests for HQPlayer's settings: one name each,
-    `hqplayer-set.<key>.<value>` — the value in the name, the agent reading
-    names alone. Every key and value checked here as the agent checks it, so
-    a page's mistake is a 422 and not a refusal from the host."""
+def ask_settings(names: list) -> None:
+    """Leave the requests for HQPlayer's settings (settings_names): one
+    empty file each, the value in its name — the agent reads names alone."""
+    for name in names:
+        _leave(name)
+    logger.info("asked the host agent: %s", ", ".join(names))
+
+
+def settings_names(settings: dict) -> list:
+    """The names of HQPlayer's settings, `hqplayer-set.<key>.<value>`, each
+    key and value checked as the agent checks it — a page's mistake is a 422
+    and not a refusal from the host."""
     if not settings:
         raise ValueError("no setting asked")
     names = []
@@ -147,9 +154,7 @@ def ask_settings(settings: dict) -> None:
         if (allowed is None and not HQP_DEVICE.fullmatch(value)) or (allowed is not None and value not in allowed):
             raise ValueError(f"{key} does not take {value!r}")
         names.append(f"{HQP_SET_PREFIX}{key}.{value}")
-    for name in names:
-        _leave(name)
-    logger.info("asked the host agent: %s", ", ".join(names))
+    return names
 
 
 def read_hqplayer(text: Optional[str]) -> Optional[dict]:

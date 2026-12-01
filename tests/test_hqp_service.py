@@ -396,3 +396,165 @@ def test_the_setup_finds_the_users_units_that_run_hqplayer():
     assert setup.HQP_RUNS.search(shown[1]["ExecStart"]) is None
     # The agent takes what the setup records
     assert ha.HQP_BINARY.fullmatch("/usr/bin/hqplayer6desktop") and ha.HQP_UNIT.fullmatch(setup.HQP_UNIT_MADE)
+
+
+# -- review round 1's cases ------------------------------------------------------
+
+def test_a_settings_file_is_read_after_the_stop_what_the_exit_wrote_kept(checkout, hqp, monkeypatch):
+    systemctl = ha._systemctl
+
+    def exit_writes(*args, timeout=120):
+        done = systemctl(*args, timeout=timeout)
+        if args[0] == "stop":           # HQPlayer's exit writes its own state as it goes
+            path = hqp["folder"] / "settings.xml"
+            path.write_text(path.read_text().replace('filter="40"', 'filter="41"'))
+        return done
+
+    monkeypatch.setattr(ha, "_systemctl", exit_writes)
+    assert ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])[0] == "done"
+    text = (hqp["folder"] / "settings.xml").read_text()
+    assert 'filter="41"' in text and '<log enabled="1"/>' in text
+
+
+def test_a_rollback_whose_stop_fails_writes_nothing_under_a_running_hqplayer(checkout, hqp, monkeypatch):
+    monkeypatch.setattr(ha, "hqp_wait_answering", lambda *a, **k: False)
+    systemctl, stops = ha._systemctl, []
+
+    def second_stop_fails(*args, timeout=120):
+        done = systemctl(*args, timeout=timeout)
+        if args[0] == "stop":
+            stops.append(1)
+            if len(stops) == 2:
+                hqp["unit"]["ActiveState"] = "active"
+                done.returncode = 1
+        return done
+
+    monkeypatch.setattr(ha, "_systemctl", second_stop_fails)
+    outcome, detail, _, _ = ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])
+    assert outcome == "failed" and "did not stop" in detail and "copies are beside" in detail
+    assert '<log enabled="1"/>' in (hqp["folder"] / "settings.xml").read_text()
+
+
+def test_a_refused_setting_does_not_swallow_a_restart_asked_with_it(checkout, hqp, monkeypatch):
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    for name in ("hqplayer-restart", "hqplayer-set.alsa-device.Gone-0"):
+        (checkout / "run" / "requests" / name).write_text("")
+    said = []
+    monkeypatch.setattr(ha, "answer", lambda verb, outcome, detail, *a, **k: said.append((verb, outcome)) or True)
+    ha.run(checkout, "http://127.0.0.1:9", now=100.0, start_probe=lambda: None)
+    assert dict(said) == {"hqplayer-set": "refused", "hqplayer-restart": "done"}
+    assert [c[0][0] for c in hqp["calls"]] == ["restart"]
+
+
+def test_the_copies_kept_are_the_newest_three_and_crlf_stays(checkout, hqp):
+    path = hqp["folder"] / "settings.xml"
+    path.write_bytes(PI_XML.replace("\n", "\r\n").encode())
+    for n, value in enumerate(("on", "off", "on", "off")):
+        assert ha.verb_hqplayer_set({}, 100.0 + 60 * n, checkout, names=[f"hqplayer-set.log.{value}"])[0] == "done"
+    assert len(list(hqp["folder"].glob("settings.xml.sautium-*"))) == 3
+    assert path.read_bytes() == PI_XML.replace("\n", "\r\n").encode()
+
+
+def test_the_setup_leaves_a_request_without_following_a_link(tmp_path, monkeypatch):
+    setup = _load(REPO / "scripts" / "setup.py", "sautium_setup_hqp3")
+    root = tmp_path / "co"
+    (root / "run" / "requests").mkdir(parents=True)
+    victim = tmp_path / "victim"
+    (root / "run" / "requests" / "hqplayer").symlink_to(victim)
+    monkeypatch.setattr(setup, "ROOT", root)
+    setup.hqp_leave("hqplayer", "hqplayer-set.log.on")
+    assert not victim.exists()
+    assert (root / "run" / "requests" / "hqplayer-set.log.on").is_file()
+
+
+class _Link:
+    def __init__(self, why=None, raises=None, build=None, unreachable=""):
+        self.why, self.raises, self.unreachable_why = why, raises, unreachable
+        self.build = type("B", (), {"state": build})()
+
+    def probe(self):
+        if self.raises:
+            raise self.raises
+        return self.why
+
+
+@pytest.mark.parametrize("link,unit,said", [
+    (_Link(), None, "running"),
+    (_Link(why="Cannot connect to HQPlayer at 127.0.0.1:4321",
+           unreachable="connect to 127.0.0.1:4321: [Errno 111] Connection refused"), None, "stopped"),
+    (_Link(why="HQPlayer at 127.0.0.1:4321 unreachable (circuit open)",
+           unreachable="connect to 127.0.0.1:4321: [Errno 111] Connection refused"), None, "stopped"),
+    (_Link(why="Cannot connect to HQPlayer at 127.0.0.1:4321",
+           unreachable="connect to 127.0.0.1:4321: timed out"), None, "not_answering"),
+    (_Link(why="Cannot connect to HQPlayer at 127.0.0.1:4321", unreachable="timed out"), "inactive", "stopped"),
+    ("not_answering", None, "not_answering"),
+    ("building", None, "building"),
+    ("unfinished", None, "not_answering"),
+])
+def test_hqplayers_own_word_is_read_by_the_dials_reason(monkeypatch, link, unit, said):
+    import hqp_here
+    from playback import hqp_link
+    if link == "not_answering":
+        link = _Link(raises=hqp_link.NotAnswering())
+    elif link in ("building", "unfinished"):
+        link = _Link(raises=hqp_link.Building.__new__(hqp_link.Building),
+                     build={"silent": True, "unfinished": link == "unfinished"})
+    monkeypatch.setattr(hqp_here, "here", lambda: ("127.0.0.1", 4321))
+    monkeypatch.setattr(hqp_link, "link_for", lambda host, port: link)
+    monkeypatch.setattr(hqp_here.host_channel, "available", lambda: unit is not None)
+    monkeypatch.setattr(hqp_here, "host_view", lambda: {"unit": {"active": unit}})
+    assert hqp_here.look() == said
+
+
+def test_the_kernels_events_are_bound_at_a_port_the_kernel_picks(monkeypatch):
+    import hqp_here
+    bound = []
+
+    class Sock:
+        def __init__(self, *a):
+            pass
+
+        def bind(self, address):
+            bound.append(address)
+
+        def recv(self, n):
+            raise OSError(9, "closed")
+
+    monkeypatch.setattr(hqp_here.host_channel, "available", lambda: True)
+    monkeypatch.setattr(hqp_here.socket, "socket", Sock)
+    monkeypatch.setattr(hqp_here, "_read_cards", lambda: None)
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    if not hasattr(hqp_here.socket, "AF_NETLINK"):
+        pytest.skip("no netlink here")
+    assert hqp_here.start()
+    assert bound == [(0, 1)]
+
+
+def test_a_burst_the_socket_could_not_hold_reads_the_cards_again(monkeypatch):
+    import errno
+    import hqp_here
+    reads, calls = [], iter([OSError(errno.ENOBUFS, "No buffer space"), OSError(9, "closed")])
+
+    class Sock:
+        def recv(self, n):
+            raise next(calls)
+
+    monkeypatch.setattr(hqp_here, "_read_cards", lambda: reads.append(1))
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    hqp_here._watch(Sock())
+    assert reads == [1]
+
+
+def test_a_dac_away_at_the_start_is_said_and_another_card_pointed_at_ends_it(tmp_path, monkeypatch):
+    import hqp_here
+    (tmp_path / "class" / "sound").mkdir(parents=True)
+    monkeypatch.setattr(hqp_here, "SYS", tmp_path)
+    device = ["Standa"]
+    monkeypatch.setattr(hqp_here, "hqplayer_device", lambda: device[0])
+    monkeypatch.setattr(hqp_here, "_said", lambda: None)
+    monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+    hqp_here._dac.heard = True
+    hqp_here._read_cards()
+    assert hqp_here.dac_gone() is not None
+    device[0] = "Other"
+    assert hqp_here.dac_gone() is None
