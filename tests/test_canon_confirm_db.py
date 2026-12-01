@@ -274,7 +274,8 @@ def test_a_collaboration_splits_into_musicbrainzs_credit_and_not_on_a_single_one
         s.release(mbid(), "Into the Wind", g, c, [("Into the Wind", 200000, rec)])
         cur.execute("SELECT id::text FROM tracks")
         track = cur.fetchone()[0]
-    plan = {"albums": [{"recordings": {track: rec}}]}
+    # the cascade's vote: the candidate its recordings reached _recs under
+    plan = {"albums": [{"recordings": {track: rec}}], "artist_mbids": [bei]}
     mb.recording(rec, "Into the Wind", 200000, credit(("Bei Bei", bei, " & "), ("Shawn Lee", shawn)))
 
     from canon import confirm
@@ -517,7 +518,7 @@ def test_a_collaboration_credit_the_slice_hangs_on_a_solo_artist_splits_nothing(
         track = cur.fetchone()[0]
     mb.recording(rec, "Where Do I Begin", 400000,
                  credit(("The Chemical Brothers", duo, " & "), ("Beth Orton", singer)))
-    plan = {"albums": [{"recordings": {track: rec}}]}
+    plan = {"albums": [{"recordings": {track: rec}}], "artist_mbids": [singer]}
 
     assert _collab_members(lib.id, lib.name, plan) is confirm.WAIT
     drain()

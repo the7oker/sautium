@@ -182,11 +182,146 @@ def test_the_track_layer_stamps_a_grouped_album_s_file_with_its_group_s_recordin
                   [("Song", 203000, comp)])
         s.release(str(uuid.uuid4()), "Song", s.release_group(str(uuid.uuid4()), "Song", c_guest, "Single"),
                   c_guest, [("Song", 200500, single)])
+        # an earlier stamp of this node's, which no file will carry
+        stale = str(uuid.uuid4())
+        cur.execute("UPDATE media_files SET recording_mbid = %s", (stale,))
+        cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
+                       SELECT DISTINCT %s::uuid, track_id, 'overlap_verified'::mb_match_confidence, 2
+                         FROM media_files""", (stale,))
     assert content.canonicalize_trackonly(guest.id, "A Guest")["artist_mbid"] == GUEST
     with node.cursor() as cur:
         cur.execute("""SELECT av.album_id::text, mf.recording_mbid::text FROM media_files mf
                          JOIN album_variants av ON av.id = mf.album_variant_id""")
         assert dict(cur.fetchall()) == {hits: comp, other: single}
+        # the binding the stamps moved away from is pruned, as apply_artist prunes
+        cur.execute("SELECT recording_mbid::text FROM track_mbids ORDER BY 1")
+        assert [r[0] for r in cur.fetchall()] == sorted([comp, single])
+
+
+@pytest.mark.parametrize("group_title, by_the_guest", (("Part 2", True), ("Part 8", False)))
+def test_the_track_layer_keeps_its_exact_hit_over_a_close_title_or_another_singer(node, group_title,
+                                                                                    by_the_guest):
+    """Review round 1 M1, L2: the best-of's group carries no "Part 8" of the
+    artist's, only a close "Part 2" of hers within the 10 s (trigram 0.56,
+    "Part N" no number the gate reads) — or the exact title sung by someone
+    else. The exact hit stays: a close title never displaces an exact one
+    (D2's ranking), and a group track must be credited to the artist."""
+    from canon import content
+    from uuid_utils import artist_uuid
+    with node.cursor() as cur:
+        guest = Library(cur, "A Guest")
+        hits = guest.album("Hits", [("Part 8", 200.0)])
+        owner_id = str(artist_uuid("Various Artists"))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Various Artists')", (owner_id,))
+        cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s", (owner_id, hits))
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (COMP_RG, hits))
+        s = Slice(cur)
+        c_guest = s.credit((s.artist(GUEST, "A Guest"), "A Guest"))
+        c_other = s.credit((s.artist(ARTIST, "Another Singer"), "Another Singer"))
+        single = str(uuid.uuid4())
+        s.release(str(uuid.uuid4()), "Hits", s.release_group(COMP_RG, "Hits", c_guest), c_guest,
+                  [(group_title, 203000, str(uuid.uuid4()), c_guest if by_the_guest else c_other)])
+        s.release(str(uuid.uuid4()), "Part 8", s.release_group(str(uuid.uuid4()), "Part 8", c_guest, "Single"),
+                  c_guest, [("Part 8", 200500, single)])
+    assert content.canonicalize_trackonly(guest.id, "A Guest")["artist_mbid"] == GUEST
+    with node.cursor() as cur:
+        cur.execute("SELECT recording_mbid::text FROM media_files")
+        assert cur.fetchall() == [(single,)]
+
+
+def _guest_file(cur, album, name, title, seconds, number):
+    """A file on `album` whose track is `name`'s alone: a guest with no album of
+    its own here (the track layer's)."""
+    from uuid_utils import artist_uuid, track_uuid
+    aid, tid = str(artist_uuid(name)), str(track_uuid(title, name))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (aid, name))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, title))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (tid, aid))
+    cur.execute("""INSERT INTO media_files (track_id, album_variant_id, file_path, sample_rate, bit_depth,
+                                            duration_seconds, track_number, disc_number)
+                   SELECT %s, av.id, av.directory_path || %s, 44100, 16, %s, %s, 1
+                     FROM album_variants av WHERE av.album_id = %s""",
+                (tid, f"/{number:02d}.flac", seconds, number, album))
+    return aid
+
+
+def test_an_album_s_group_set_or_changed_wakes_the_track_only_artists_of_its_files(node):
+    """M2: the event the track layer waits on. The guest is woken; the album's
+    own artist is not (its canon set the group), nor a guest with an album of
+    its own; a write of the same group wakes nobody."""
+    with node.cursor() as cur:
+        lib = Library(cur, "Artist")
+        album = lib.album("Songs", [("One", 201.0)])
+        guest = _guest_file(cur, album, "A Guest", "Two", 222.0, 2)
+        other = Library(cur, "Holder")
+        other.album("Own", [("Mine", 180.0)])
+        holder = _guest_file(cur, album, "Holder", "Three", 243.0, 3)
+        assert holder == other.id
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+
+        def woken():
+            cur.execute("SELECT name FROM artists WHERE last_mb_sync IS NULL ORDER BY name")
+            return [r[0] for r in cur.fetchall()]
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (STUDIO_RG, album))
+        assert woken() == ["A Guest"]
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, title = 'Songs!' WHERE id = %s", (STUDIO_RG, album))
+        assert woken() == []
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (LIVE_RG, album))
+        assert woken() == ["A Guest"]
+
+
+def test_one_pass_sets_the_group_before_the_track_layer_stamps(node):
+    """M2: a guest whose name sorts first and whose only file is on the
+    album artist's album; the album's group carries the guest's take. One
+    canon pass binds the album, then stamps the guest's file with the group's
+    take — not the guest's own single, which the layer reached first before."""
+    from canon.content import canonicalize_pending
+    titles, lengths = ("One", "Two", "Three", "Four"), (201000, 222000, 243000, 264000)
+    with node.cursor() as cur:
+        album = Library(cur, "Zed").album("Songs", [(t, ms / 1000) for t, ms in zip(titles, lengths)])
+        _guest_file(cur, album, "Aardvark", "Guest Song", 200.0, 5)
+        s = Slice(cur)
+        c_zed = s.credit((s.artist(ARTIST, "Zed"), "Zed"))
+        c_guest = s.credit((s.artist(GUEST, "Aardvark"), "Aardvark"))
+        group_take, single = str(uuid.uuid4()), str(uuid.uuid4())
+        s.release(str(uuid.uuid4()), "Songs", s.release_group(STUDIO_RG, "Songs", c_zed), c_zed,
+                  [(t, ms, str(uuid.uuid4())) for t, ms in zip(titles, lengths)]
+                  + [("Guest Song", 203000, group_take, c_guest)])
+        s.release(str(uuid.uuid4()), "Guest Song",
+                  s.release_group(str(uuid.uuid4()), "Guest Song", c_guest, "Single"), c_guest,
+                  [("Guest Song", 200500, single)])
+    st = canonicalize_pending(take_arriving=False)
+    assert st["errors"] == 0
+    with node.cursor() as cur:
+        cur.execute("SELECT musicbrainz_id::text FROM albums WHERE id = %s", (album,))
+        assert cur.fetchone() == (STUDIO_RG,)
+        cur.execute("SELECT recording_mbid::text FROM media_files WHERE track_number = 5")
+        assert cur.fetchone() == (group_take,)
+
+
+def test_a_collaboration_is_read_only_from_recordings_its_candidates_are_credited_on(node):
+    """M4: a pick reached through a candidate's track whose recording other
+    performers carry (D1) says who performed, not who the artist is: the two
+    performers' credit splits nothing; the candidate's own two-artist credit
+    still does."""
+    from canon.content import _collab_members
+    with node.cursor() as cur:
+        s = Slice(cur)
+        cand = s.artist(REICH, "Anna")
+        p1, p2 = s.artist(PLAYERS, "Mutter"), s.artist(GUEST, "Soloists")
+        performers = s.credit((p1, "Mutter"), (p2, "Soloists"))
+        duo = s.credit((cand, "Anna"), (p2, "Soloists"))
+        by_performers, by_duo = str(uuid.uuid4()), str(uuid.uuid4())
+        g = s.release_group(STUDIO_RG, "X", performers)
+        s.release(str(uuid.uuid4()), "X", g, performers, [("A", 200000, by_performers, performers)])
+        s.release(str(uuid.uuid4()), "Y", g, duo, [("B", 200000, by_duo, duo)])
+
+    def plan(rec):
+        return {"albums": [{"recordings": {str(uuid.uuid4()): rec}}], "artist_mbids": [REICH]}
+    assert _collab_members(str(uuid.uuid4()), "Anna & Bert", plan(by_performers)) == []
+    assert _collab_members(str(uuid.uuid4()), "Anna & Bert", plan(by_duo)) == [("Anna", REICH),
+                                                                               ("Soloists", GUEST)]
 
 
 def test_the_start_wakes_the_owned_canon_once(node, scratch_dsn, monkeypatch):

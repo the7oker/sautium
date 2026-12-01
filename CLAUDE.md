@@ -390,8 +390,11 @@ See:
   candidate's MB track whose recording another credit names is a
   candidate, and a grouped album's own tracks come first — in the
   cascade's re-pick, the one at the file's position first, and in the
-  track layer's stamp, now per file — always under the length gate;
-  `db_migrate`'s `canon_cost2_v1` woke the owned canon).
+  track layer's stamp, now per file and after the pass's album layer — a
+  group track with a length only within the layer's tolerance; an album's
+  group set or changed wakes the track-only artists of its files
+  (`trg_albums_group_wakes_track_layer`); `db_migrate`'s `canon_cost2_v1`
+  woke the owned canon).
   The gate refuses a binding without one or above this release's; an
   imported binding of a newer matcher replaces an imported one of an older,
   never this node's own, and the sync asks for no binding of a track that
