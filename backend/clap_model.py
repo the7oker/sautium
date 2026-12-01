@@ -62,6 +62,11 @@ def get_clap_model(model_name: str, device: str):
     return processor, model
 
 
+def loaded(model_name: str, device: str) -> bool:
+    with _lock:
+        return (model_name, device) in _cache
+
+
 def release() -> list:
     """Every loaded copy dropped from the cache, handed to model_cache's
     give-back, which frees them."""

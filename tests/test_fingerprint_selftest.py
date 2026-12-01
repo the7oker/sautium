@@ -10,6 +10,8 @@ fpcalc's own run is the one test that needs the image."""
 import os
 import shutil
 import sys
+import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -97,20 +99,23 @@ def test_no_fpcalc_is_missing_and_refused(monkeypatch, tmp_path):
 
 
 @shell
-def test_the_stream_enrichment_accepts_nothing_from_a_failing_fpcalc(fake_fpcalc):
+def test_the_stream_enrichment_accepts_nothing_from_a_failing_fpcalc(fake_fpcalc, tmp_path):
     pytest.importorskip("numpy")
     from streaming import enrichment
     fake_fpcalc("exit 3")
-    enricher = enrichment.PreviewEnricher()
-    enricher._max_pending = None
+    enricher = enrichment.PreviewEnricher(tmp_path)
     submitted = []
-    enricher._pool.submit = lambda *a: submitted.append(a)
-    enricher.submit("a track", b"stream", (60.0,), True, "youtube")
+    writer = enricher._writer
+    enricher._writer = types.SimpleNamespace(submit=lambda *a: submitted.append(a))
+    track = str(uuid.uuid4())
+    enricher.submit(track, b"stream", (60.0,), True, "youtube")
     assert submitted == []
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
     fake_fpcalc(f"echo {reference}")                     # a passing fpcalc installed since
-    enricher.submit("a track", b"stream", (60.0,), True, "youtube")
+    enricher.submit(track, b"stream", (60.0,), True, "youtube")
     assert len(submitted) == 1
+    enricher._writer = writer
+    enricher.stop()
 
 
 @shell

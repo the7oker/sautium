@@ -410,10 +410,17 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
     sql = (REPO / "desktop" / "migrations" / "001_initial.sql").read_text()
     enum = re.search(r"CREATE TYPE host_outcome AS ENUM \(([^)]*)\)", sql).group(1)
     assert outcomes == set(re.findall(r"'([a-z]+)'", enum))
+    sql_verbs = re.search(r"CREATE TYPE host_verb AS ENUM \(([^)]*)\)", sql).group(1)
+    assert set(ha.VERBS) == set(re.findall(r"'([a-z-]+)'", sql_verbs))
     source = BODY.read_text()
+
+    def returned(name):
+        return set(re.findall(r'return \(?"([a-z]+)"', source[source.index(f"def {name}("):].split("\ndef ", 1)[0]))
+
     for verb, allowed in host_channel.OUTCOMES.items():
-        said = set(re.findall(r'return \(?"([a-z]+)"', source[source.index(f"def verb_{verb}("):]
-                              .split("\ndef ", 1)[0]))
+        said = returned(f"verb_{verb.replace('-', '_')}")
+        if verb in ("hqplayer-start", "hqplayer-stop", "hqplayer-restart"):
+            said |= returned("_hqp_act")        # the three acts' one body
         assert said <= allowed | {"current", "refused"}, verb
 
 

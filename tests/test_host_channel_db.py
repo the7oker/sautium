@@ -159,3 +159,67 @@ def test_the_channels_key_is_read_once_and_no_child_inherits_it(monkeypatch):
     finally:
         monkeypatch.undo()
         importlib.reload(host_channel)
+
+
+# -- HQPlayer on this machine (HQP-SERVICE-1) ----------------------------------
+
+def _hqp_report(active="active", log="off", at=1.0):
+    return json.dumps({"v": 1, "at": at, "answering": True, "binary": "/usr/bin/hqplayer6desktop",
+                       "cards": [{"id": "Standa", "name": "USB-Audio - Cyan 2"}, {"id": "bad id!", "name": "x"}],
+                       "unit": {"name": "hqplayer-desktop.service", "made": False, "loaded": True,
+                                "runs_hqplayer": True, "active": active, "sub": "running", "result": "success",
+                                "boot": "disabled"},
+                       "settings": {"log": log, "alsa-device": "Standa-0", "output": "alsa",
+                                    "network": "<script>", "volume-limit": "9"}})
+
+
+def test_hqplayers_settings_are_left_as_names_one_each(node):
+    client, requests, conn, _ = node
+    response = _signed(client, "/api/host/hqplayer-set",
+                       {"settings": {"log": "on", "alsa-device": "Standa-0"}}, TOKEN.encode())
+    assert response.status_code == 200, response.text
+    assert sorted(p.name for p in requests.iterdir()) == ["hqplayer-set.alsa-device.Standa-0",
+                                                          "hqplayer-set.log.on"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT verb::text FROM host_requests")
+        assert cur.fetchall() == [("hqplayer-set",)]
+    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
+        assert _signed(client, "/api/host/hqplayer-set", {"settings": bad}, TOKEN.encode()).status_code == 422, bad
+    assert len(list(requests.iterdir())) == 2
+    # The settings' bare verb is no request of its own: names alone carry them
+    assert _signed(client, "/api/host/hqplayer-start", {}, TOKEN.encode()).status_code == 200
+    names = {p.name for p in requests.iterdir()}
+    assert "hqplayer-start" in names and "hqplayer-set" not in names
+    with pytest.raises(ValueError):
+        host_channel.ask("hqplayer-set")
+
+
+def test_what_the_host_sees_of_hqplayer_is_kept_by_its_fields_and_form(node, monkeypatch):
+    client, _, _, _ = node
+    import hqp_here
+    monkeypatch.setattr(hqp_here, "here", lambda: None)        # no HQPlayer of this machine's is driven
+    for verb, report in (("hqplayer", _hqp_report(log="off", at=1.0)), ("hqplayer-stop", None),
+                         ("hqplayer-restart", _hqp_report(log="on", at=2.0))):
+        assert _signed(client, host_channel.ANSWER_PATH, {"verb": verb, "outcome": "done", "detail": "x",
+                                                          "report": report}, KEY.encode()).status_code == 200
+    state = client.get("/api/host/hqplayer", headers=_get_headers("/api/host/hqplayer")).json()
+    assert state["agent"] is True and state["controllable"] is True and state["here"] is False
+    host = state["host"]
+    assert host["settings"]["log"] == "on" and host["settings"]["network"] is None
+    assert "volume-limit" not in host["settings"]
+    assert host["cards"] == [{"id": "Standa", "name": "USB-Audio - Cyan 2"}]
+    assert state["answer"] is None                  # asked only with ?look=1, and only of an HQPlayer here
+
+
+def test_an_answer_that_hqplayer_answers_closes_the_nodes_breaker(node, monkeypatch):
+    client, _, _, _ = node
+    import hqp_here
+    closed = []
+    monkeypatch.setattr(hqp_here, "answered_on_the_host", lambda: closed.append(1))
+    report = json.loads(_hqp_report())
+    report["at"] = 1.0
+    for answering, outcome in ((False, "done"), (True, "done")):
+        report["answering"] = answering
+        assert _signed(client, host_channel.ANSWER_PATH, {"verb": "hqplayer-start", "outcome": outcome, "detail": "x",
+                                                          "report": json.dumps(report)}, KEY.encode()).status_code == 200
+    assert closed == [1]

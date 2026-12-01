@@ -44,6 +44,11 @@ def get_instrument_tagger(device: str):
     return tagger
 
 
+def loaded(device: str) -> bool:
+    with _lock:
+        return device in _cache
+
+
 def release() -> list:
     """Every loaded pair dropped from the cache, handed to model_cache's
     give-back, which unloads them."""

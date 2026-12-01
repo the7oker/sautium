@@ -32,19 +32,40 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-VERBS = ("check", "update", "diagnostics")
+VERBS = ("check", "update", "diagnostics",
+         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
+# HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
+# unit the HOST recorded, and its settings — asked by names of their own,
+# `hqplayer-set.<key>.<value>` (HQP_SETTINGS), never by the verb's bare name
+HQP_VERBS = ("hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
+_HQP_OUTCOMES = {"done", "refused", "floor", "failed"}
 # What each verb's answer may say (the host_outcome ENUM, 001_initial.sql)
 OUTCOMES = {
     "check": {"current", "offered", "rewrite", "refused", "floor", "failed"},
     "update": {"current", "updated", "undone", "refused", "floor", "failed"},
     "diagnostics": {"done", "floor", "failed"},
+    **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
+# The settings of HQPlayer's the agent writes to its files, and their values
+# (scripts/host_agent.HQP_SETTINGS — a test holds the two together). The
+# device is a card of the host's, by its id: `<id>-<device number>`.
+HQP_SETTINGS = {
+    "auto-family": ("on", "off"),
+    "direct-sdm": ("on", "off"),
+    "log": ("on", "off"),
+    "network": ("on", "off"),
+    "dac-bits": ("0", "16", "24", "32"),
+    "alsa-device": None,
+}
+HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-\d{1,2}")
+HQP_SET_PREFIX = "hqplayer-set."
 ANSWER_PATH = "/api/host/answer"
 REQUESTS_DIR = Path(os.getenv("SAUTIUM_HOST_REQUESTS", "/run/sautium/requests"))
 # An answer's text fields, as the agent bounds them (scripts/host_agent.py)
@@ -91,8 +112,13 @@ def ask(verb: str) -> None:
     requests folder. A request already waiting is the same request. The
     folder is the bind's, and whatever is in it is the node's own; the file
     is made without following a link the name may already be."""
-    if verb not in VERBS:
+    if verb not in VERBS or verb == "hqplayer-set":
         raise ValueError(f"no such request: {verb}")
+    _leave(verb)
+    logger.info("asked the host agent: %s", verb)
+
+
+def _leave(name: str) -> None:
     if not available():
         raise NoChannel("this node has no host agent")
     try:
@@ -100,10 +126,73 @@ def ask(verb: str) -> None:
     except OSError as e:
         raise NoChannel(f"the requests folder {REQUESTS_DIR} cannot be opened: {e.strerror}") from e
     try:
-        os.close(os.open(verb, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder))
+        os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder))
     finally:
         os.close(folder)
-    logger.info("asked the host agent: %s", verb)
+
+
+def ask_settings(names: list) -> None:
+    """Leave the requests for HQPlayer's settings (settings_names): one
+    empty file each, the value in its name — the agent reads names alone."""
+    for name in names:
+        _leave(name)
+    logger.info("asked the host agent: %s", ", ".join(names))
+
+
+def settings_names(settings: dict) -> list:
+    """The names of HQPlayer's settings, `hqplayer-set.<key>.<value>`, each
+    key and value checked as the agent checks it — a page's mistake is a 422
+    and not a refusal from the host."""
+    if not settings:
+        raise ValueError("no setting asked")
+    names = []
+    for key, value in settings.items():
+        value = str(value)
+        if key not in HQP_SETTINGS:
+            raise ValueError(f"no such setting: {key}")
+        allowed = HQP_SETTINGS[key]
+        if (allowed is None and not HQP_DEVICE.fullmatch(value)) or (allowed is not None and value not in allowed):
+            raise ValueError(f"{key} does not take {value!r}")
+        names.append(f"{HQP_SET_PREFIX}{key}.{value}")
+    return names
+
+
+def read_hqplayer(text: Optional[str]) -> Optional[dict]:
+    """An HQPlayer verb's report as the node keeps it — what the host sees of
+    HQPlayer here (scripts/host_agent.hqp_state) — its known fields alone,
+    each of its form; None for anything else."""
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("v") != 1:
+        return None
+
+    def word(value, limit=120):
+        return value[:limit] if isinstance(value, str) else None
+
+    unit = data.get("unit")
+    if isinstance(unit, dict):
+        unit = {"name": word(unit.get("name")), "made": unit.get("made") is True,
+                "loaded": unit.get("loaded") is True, "runs_hqplayer": unit.get("runs_hqplayer") is True,
+                "active": word(unit.get("active"), 32), "sub": word(unit.get("sub"), 32),
+                "result": word(unit.get("result"), 32), "boot": word(unit.get("boot"), 32)}
+    else:
+        unit = None
+    cards = [{"id": word(c.get("id"), 15), "name": word(c.get("name"), 80)}
+             for c in (data.get("cards") or [])[:16]
+             if isinstance(c, dict) and isinstance(c.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_]{1,15}", c["id"])]
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    kept = {}
+    for key in (*HQP_SETTINGS, "output"):
+        value = settings.get(key)
+        kept[key] = value[:32] if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value) else None
+    answering = data.get("answering")
+    at = data.get("at")
+    return {"at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else None,
+            "binary": word(data.get("binary"), 200), "unit": unit, "cards": cards,
+            "settings": kept if unit else None,
+            "answering": answering if isinstance(answering, bool) else None}
 
 
 def read_report(text: Optional[str]) -> Optional[dict]:

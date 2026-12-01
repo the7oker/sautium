@@ -7,7 +7,7 @@ Verified live on the reference rig: profile auto-resolves to `full`
 (cuda 17.2 GB / 16.6 GB RAM / 32 cores), BGE-M3 loads bf16 (−1.1 GB weights,
 whole-GPU −0.7 GB observed), PaSST-net bf16 scores match the fp32 baseline to
 ±0.001 on a reference track, `SAUTIUM_PROFILE=lite` resolves prewarm=none /
-analysis-off (lite runs the sonic pass since 2026-11-11, §6.8a) / trickle / io=4, Discovery semantic search returns sane results
+analysis-off (lite runs the sonic pass since 2026-11-11, §6.8a) / trickle (retired 2026-12-01, §2.7) / io=4, Discovery semantic search returns sane results
 end-to-end, `/api/settings/hardware` serves the UI block.
 **Method:** full code audit (4 parallel deep-dives: ML paths, background processes,
 DB footprint, launcher/install) + live measurements on the reference rig
@@ -236,6 +236,12 @@ zero-shot + AST/PaSST windows + librosa) on a mid 4-core is ~0.5–3 min per
 - user-facing off-switch stays (`streaming_preview_analyze`), plus an optional
   "pause on battery" nicety for laptops.
 
+Since 2026-12-01 (MODELS-RUN-1) the bounded queue is retired on every profile:
+a stream's bytes wait for their analysis in the spool on disk (2 GiB, beside
+the transcode cache), the worker waits while HQPlayer plays on this machine,
+and a stream past the spool's bound is the one not analysed — the queue's
+bound was there for bytes held in RAM.
+
 ---
 
 ## 3. Broken paths that block weak hardware today (fix regardless of profiles)
@@ -284,7 +290,7 @@ wiring, not new machinery):
 | Local audio analysis — the sonic pass (CLAP+librosa) | on | on, smaller budgets | **on** (since 2026-11-11; ~10 s a 4.5-min track on a Pi 5) |
 | Instruments — the instrument pass (AST+PaSST) | the owner's switch, **on** by default | the owner's switch, **on** by default; `unload()` after each run | the owner's switch, **off** by default (since 2026-11-11; it was off with no switch) |
 | `embedding_segments` (local computation) | balanced K | balanced K | balanced K (the sonic pass); a gap a peer holds arrives by P2P import too (§2.4) |
-| Stream enrichment (`streaming_preview_analyze`) | on (GPU, as today) | on (GPU) / trickle (CPU-only) | **trickle** (§2.7) — off only by user switch or below floor; the tagger runs on a stream only while the instruments switch is on |
+| Stream enrichment (`streaming_preview_analyze`) | on (GPU) | on (GPU, or the CPU) | **on** (§2.7) — off only by user switch or below floor; the tagger runs on a stream only while the instruments switch is on; on every profile a stream waits in the spool until the music here stops (since 2026-12-01) |
 | Phantom layer (similars / missing albums) | **owner's switch, on in all profiles** — `discovery.phantom_layer` (off = nothing new minted, existing rows stay); removal only by the explicit Settings action, never by tier | | |
 | Background enrichment | on | on | on — since 2026-09-05 the manual button is analysis-only, so the loop is the sole network path on every profile |
 | Player status loop | owned by the active output backend (§2.6) — no configured output, no loop | | |
@@ -337,8 +343,8 @@ Works: library, player/HQPlayer, metadata enrichment, P2P sync/chat, text +
 semantic search (first semantic query warms the encoder for 1–3 min), similarity
 /radio over its own or imported embeddings; the sonic pass over the library
 (since 2026-11-11: CLAP segments and librosa features, about a day per 5 000
-tracks on a Pi 5); stream enrichment in CPU trickle mode (§2.7 — the node
-still contributes phantom analysis to the network); phantom discovery
+tracks on a Pi 5); stream enrichment on the CPU, from the spool (§2.7 — the
+node still contributes phantom analysis to the network); phantom discovery
 (the layer is the owner's switch, `discovery.phantom_layer`, sized by what they
 listen to — never by tier). Off by default, the owner's to switch on:
 recognising instruments (Settings › Library › "Recognise instruments",
@@ -481,7 +487,8 @@ min and 7 h 2 min.
 9. ✅ `python cli.py bench` — tracks/hour + library ETA + slower-than-realtime
    warning. The number is not shown in the UI (as of 2026-11-18).
 10. ✅ Trickle mode in `PreviewEnricher`: bounded backlog (1 running +
-    1 queued, drop = retry on next stream); AST+PaSST released at the
+    1 queued, drop = retry on next stream) — retired 2026-12-01 for the
+    spool's bound (MODELS-RUN-1); AST+PaSST released at the
     queue's drain while the models are kept (the 10-min idle timer retired
     2026-11-28 for the drain event); CLAP/BGE stay — shared with search.
 11. ✅ Segment sync (P2P) — shipped with the sync refactor: segments ride the

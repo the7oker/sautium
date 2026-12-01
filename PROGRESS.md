@@ -5117,9 +5117,10 @@ node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
   next text half takes the encoder again — once per listening, a pause
   and a play again included, its give-back in HQPlayer's first seconds: the
   trade taken over an evening's 2 GB); the stream enrichers' queues. A
-  person's analysis run waits at the same seams (since LISTEN-YIELD-1) and
-  keeps its models through the wait: its generators hold their own
-  references, and parting with them is open (MODELS-ON-DEMAND-1 §10). Every end is
+  person's analysis run waits at the same seams (since LISTEN-YIELD-1); until
+  2026-12-01 it kept its models through the wait, its generators holding
+  their own references (MODELS-ON-DEMAND-1 §10; parted since MODELS-RUN-1,
+  below). Every end is
   an event the work already has — no idle bound, and the stream enricher's
   600 s timer went for its queue's drain. A literal "no query in flight"
   would have given the model back between two keystrokes.
@@ -5642,6 +5643,61 @@ Background enrichment off took the node to ~1 %.
 - Said on the Sync screen's Background enrichment line, and on the analysis
   run's, a dump's and a waiting scan's progress: "Waiting while HQPlayer
   plays · resumes when it stops" (the owner's words).
+
+---
+
+### The music's wait gives the models back on every road (2026-12-01)
+
+LISTEN-YIELD-1 left two roads that held memory or the card through a
+listening (MODELS-RUN-1: B-195, B-183): a person's "Analyse library" run kept
+CLAP and AST/PaSST (or BGE-M3) through its waits, and a stream's analysis did
+not wait at all — on Legion it shared the card HQPlayer's CUDA offload uses.
+
+- **No generator keeps a model of its own.** `AudioEmbeddingGenerator`
+  (`clap()`), `AudioAnalyzer.ensemble` and the three text generators' `model`
+  read their module's cache at each use (a dict lookup; the load under the
+  factory lock when it is empty). That cache is the one owner the give-back
+  empties: ending a hold alone had freed nothing, since the generator's own
+  reference kept the weights (and the residency's weak-reference check said
+  so). The search wrappers are such generators too, and hold nothing either.
+- **A hold lapses for the wait.** `Hold.let_go()` / `take_again()`: the
+  run's `_waiting` counts its half's hold out before the wait and in after
+  it. In "loaded when needed" the models go back for the listening; kept,
+  nothing changes — the run reads no mode. The heavy-pass lane stays the
+  run's (it is a turn, not memory). The next batch that uses a model loads
+  it — 0.4–1.3 s warm, up to 3.8 s cold on Legion (MODELS-ON-DEMAND-1's
+  cycles) — and that load is no part of the batch's pace. On MPS the pass's
+  CPU copy of BGE-M3 goes with the encoder's give-back.
+- **The batch decoded ahead goes too.** The sonic pass decodes its next
+  batch while the accelerator works — up to the device's batch budget of
+  audio, 58–460 MB. A wait at the seam abandons that decode (the tracks not
+  yet begun are not decoded, what was is dropped) through the switch's
+  per-thread `at_wait`, and the batch is decoded again after it, its
+  registrations standing; that batch records no pace.
+- **A stream's analysis waits on disk.** Every stream the enricher takes is
+  written to `data/stream_spool/` — the bytes as fetched (the chromaprint is
+  of these) and a record of what they do not say (the provider, the fetch's
+  quality, the attested lengths), written last as the pair's commit, `0600`
+  —, by a writer of its own: a landing's hooks run before the stream plays.
+  The worker waits on the music's switch before each job and takes the
+  models' hold after the wait; it lapses at the next wait. At the stop the
+  spool drains oldest first, a play meanwhile met at the next job. The pair
+  goes at its job's end (analysed, skipped by a gate, failed — the next
+  stream tries again), and stays when the node stops first; a restart queues
+  what it finds. One pair a track: a stream of a track already spooled
+  replaces it only at a higher material rank. Beside the transcode cache,
+  not in it: that LRU evicts what it can make again, and a spent demo listen
+  cannot be fetched again. Its bound, 2 GiB (2–5 hours of streamed
+  listening), is the backlog's: a stream past it is not spooled and said, as
+  the trickle mode's drop was — that mode (1 running, 1 queued on lite) is
+  retired, its reason (bytes queued in RAM) gone. A job whose track the canon
+  rewrote meanwhile makes nothing, said. The lyrics enricher waits the same
+  way and spools nothing: its job is a track and its query.
+- **The posture.** The spool holds a demo listen's bytes from its landing to
+  its analysis, across a restart — the RAM queue held them as long before.
+  It is analysis's input and nothing else (the design session, Q8): no route,
+  token, proxy path or way in of the queue opens it, a test pins it, and an
+  excerpt is never written.
 
 ## References
 

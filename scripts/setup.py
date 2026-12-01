@@ -2459,6 +2459,12 @@ def cmd_status(args) -> int:
         say("  " + line)
     say(f"Host agent: {'installed' if (agent.host_dir(ROOT) / 'bin' / 'sautium-host-agent').exists() else 'not installed'}"
         f" · lingering {'on' if lingering() else 'off (updates run only while you are signed in)'}")
+    hqp = hqp_held()
+    if hqp is not None:
+        say(f"HQPlayer: the unit {hqp['unit']} ({'made by ./sautium hqplayer' if hqp.get('made') else 'yours'}), "
+            + out(run(["systemctl", "--user", "is-active", hqp["unit"]])))
+    elif hqp_binary():
+        say("HQPlayer: installed; ./sautium hqplayer lets the Web UI start and stop it")
     say_roots()
     swap_lines(swaps(read_line("/proc/swaps"), out(run(["lsblk", "-J", "-o", "NAME,RM,TRAN,ROTA"]))), step=False)
     tailnet = tailnet_address()
@@ -2613,6 +2619,13 @@ def cmd_remove(args) -> int:
     for reference in references:
         if isinstance(reference, str) and re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}", reference):
             run(["docker", "image", "rm", reference], timeout=300)
+    hqp = hqp_held()
+    if hqp is not None and hqp.get("made"):
+        run(["systemctl", "--user", "disable", "--now", hqp["unit"]], timeout=120)
+        (agent.unit_dir() / hqp["unit"]).unlink(missing_ok=True)
+        run(["systemctl", "--user", "daemon-reload"])
+        done.append(f"HQPlayer's unit {hqp['unit']} (made by ./sautium hqplayer) removed; HQPlayer itself stays")
+    hqp_record_path().unlink(missing_ok=True)
     if (agent.host_dir(ROOT) / "agent.env").exists() or (agent.unit_dir() / "sautium-host-agent.path").exists():
         agent.uninstall(ROOT)
         done.append("the host agent's units and starter removed")
@@ -2878,6 +2891,288 @@ def cmd_identity(args) -> int:
     return identity_export(args) if args.action == "export" else identity_import(args)
 
 
+# -- HQPlayer on this machine (./sautium hqplayer; HQP-SERVICE-1) ----------------------
+#
+# The node starts, stops and restarts HQPlayer Desktop here through the host
+# agent, on the one unit this command records in ./host/hqplayer.json — the
+# person's own unit, adopted by its name and never written, or one this
+# command makes (sautium-hqplayer.service). Either order of installing works:
+# run it after HQPlayer is installed, again after any change. It writes the
+# record, HQPlayer's line of .env and the unit it made; nothing else.
+
+HQP_UNIT_MADE = "sautium-hqplayer.service"
+HQP_BINARIES = ("/usr/bin/hqplayer6desktop", "/usr/bin/hqplayer5desktop")
+HQP_PACKAGES = ("hqplayer6desktop", "hqplayer5desktop")
+# A unit runs HQPlayer when its program or one of its words is HQPlayer's
+# binary: a unit that wraps it (xvfb-run, env, a script naming it) too
+HQP_RUNS = re.compile(r"(?:\bpath=|\bargv\[\]=[^;]*?\s|\bargv\[\]=)(/\S*/hqplayer[56]desktop)(?=\s|;|$)")
+
+
+def hqp_binary() -> Optional[str]:
+    return next((path for path in HQP_BINARIES if os.path.isfile(path)), None)
+
+
+def hqp_package() -> Optional[str]:
+    """The HQPlayer Desktop package installed, with its version."""
+    for name in HQP_PACKAGES:
+        version = out(run(["dpkg-query", "-W", "-f=${Version}", name]))
+        if version and "no packages found" not in version:
+            return f"{name} {version}"
+    return None
+
+
+def hqp_conf() -> Path:
+    """HQPlayer Desktop's Qt settings — the "Allow control from network"
+    switch among them — under HQPlayer 5's name on 6 too (read on the Pi,
+    2026-12-01, as on Windows' HKCU)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "Signalyst" / "HQPlayer 5 Desktop.conf"
+
+
+def parse_show(text: str) -> List[Dict[str, str]]:
+    """`systemctl show` of several units: one dict a unit."""
+    units, current = [], {}
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                units.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition("=")
+        current[key] = value
+    if current:
+        units.append(current)
+    return units
+
+
+def hqp_user_units() -> List[Dict[str, str]]:
+    """This user's service units that run HQPlayer Desktop: Id, the binary,
+    whether enabled."""
+    names = [line.split()[0] for line in out(run(["systemctl", "--user", "list-unit-files", "--type=service",
+                                                   "--no-legend", "--plain"])).splitlines() if line.split()]
+    names = [n for n in names if n.endswith(".service") and "@" not in n]
+    if not names:
+        return []
+    shown = parse_show(out(run(["systemctl", "--user", "show", "--property=Id,ExecStart,UnitFileState,ActiveState",
+                                *names], timeout=60)))
+    found = []
+    for unit in shown:
+        m = HQP_RUNS.search(unit.get("ExecStart", ""))
+        # A transient unit (systemd-run) is gone at its first stop: not one to record
+        if m and unit.get("UnitFileState") != "transient":
+            found.append({"unit": unit.get("Id", ""), "binary": m.group(1),
+                          "enabled": unit.get("UnitFileState", ""), "active": unit.get("ActiveState", "")})
+    return found
+
+
+def hqp_foreign() -> List[str]:
+    """An HQPlayer this user's manager does not run: a system service, or
+    one of another user's — said, never controlled."""
+    said = []
+    for line in out(run(["systemctl", "list-units", "--type=service", "--all", "--no-legend", "--plain",
+                         "*hqplayer*", "*hqp*"])).splitlines():
+        if line.split():
+            said.append(f"the system service {line.split()[0]}")
+    # By uid: ps cuts a long user name short, and the person's own HQPlayer
+    # would read as another's
+    for line in out(run(["ps", "-eo", "uid=,args="])).splitlines():
+        uid, _, cmd = line.strip().partition(" ")
+        if re.search(r"(^|/)hqplayer[56]desktop(\s|$)", cmd.strip()) and uid.isdigit() and int(uid) != os.getuid():
+            name = out(run(["id", "-nu", uid])) or uid
+            said.append(f"an HQPlayer of the user {name}")
+    return said
+
+
+def hqp_running_by_hand(units: List[Dict[str, str]]) -> bool:
+    """An HQPlayer of this user's runs that no unit of its started (a
+    terminal, a desktop session)."""
+    pids = out(run(["pgrep", "-u", str(os.getuid()), "-x", "hqplayer6deskto"])).split() + \
+        out(run(["pgrep", "-u", str(os.getuid()), "-x", "hqplayer5deskto"])).split()
+    if not pids:
+        return False
+    return not any(u["active"] == "active" for u in units)
+
+
+def hqp_unit_text(binary: str, cap: Optional[str]) -> str:
+    """The unit this command makes: HQPlayer with no display (Qt's offscreen
+    platform), its files private to the person, ended alone when it outgrows
+    the machine's cap, started again after a failure — a build at Play, not
+    at its start, so no loop."""
+    memory = f"MemoryMax={cap}\nMemorySwapMax=0\n" if cap else ""
+    return ("[Unit]\nDescription=HQPlayer Desktop with no display (made by ./sautium hqplayer)\n\n"
+            "[Service]\nEnvironment=QT_QPA_PLATFORM=offscreen\nUMask=0077\n"
+            f"ExecStart={binary}\nRestart=on-failure\nTimeoutStopSec=30\n{memory}\n"
+            "[Install]\nWantedBy=default.target\n")
+
+
+def cgroup_memory() -> bool:
+    """The kernel's memory controller is on (Raspberry Pi OS starts with it
+    off: a MemoryMax= is then without effect)."""
+    return "memory" in read_line("/sys/fs/cgroup/cgroup.controllers").split()
+
+
+def hqp_record_path() -> Path:
+    return agent.host_dir(ROOT) / agent.HQP_RECORD
+
+
+def hqp_held() -> Optional[dict]:
+    """The record this command wrote, or None — none, or one not of its
+    form (written again by the next run)."""
+    if not hqp_record_path().exists():
+        return None
+    try:
+        return agent.hqp_record(ROOT)
+    except agent.Refusal:
+        return None
+
+
+def hqp_ask(question: str, args, default: bool = True) -> bool:
+    if args.yes or not sys.stdin.isatty():
+        return default
+    try:
+        answer = input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    except EOFError:
+        return default
+    return default if not answer else answer in ("y", "yes")
+
+
+def hqp_leave(*names: str) -> None:
+    """Requests for the host agent, left as cmd_update leaves its own: the
+    names of empty files in ./run/requests — a folder the node's container
+    writes, so each name is made, never opened: one already there, whatever
+    a container left under it (a link, a FIFO), is the same request."""
+    try:
+        fd = os.open(ROOT / "run" / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as e:
+        say(f"  The host agent was not asked (its requests folder: {e.strerror}).")
+        return
+    try:
+        for name in names:
+            try:
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK
+                                 | os.O_CLOEXEC, 0o600, dir_fd=fd))
+            except FileExistsError:
+                pass
+    finally:
+        os.close(fd)
+
+
+def cmd_hqplayer(args) -> int:
+    refuse_root()
+    record_path = hqp_record_path()
+    record = hqp_held()
+    if args.forget:
+        if record is None:
+            say("HQPlayer: Sautium knows no unit of it here. Nothing to forget.")
+            return 0
+        if record.get("made"):
+            run(["systemctl", "--user", "disable", "--now", record["unit"]], timeout=120)
+            (agent.unit_dir() / record["unit"]).unlink(missing_ok=True)
+            run(["systemctl", "--user", "daemon-reload"])
+            say(f"HQPlayer: the unit {record['unit']} this command made is stopped and removed.")
+        else:
+            say(f"HQPlayer: your unit {record['unit']} is yours, untouched; Sautium no longer starts or stops it.")
+        record_path.unlink(missing_ok=True)
+        state = load_state()
+        if state.pop("hqplayer_at_boot", None) is not None:    # asked again by the next run that makes one
+            save_state(state)
+        hqp_leave("hqplayer")
+        return 0
+    binary = hqp_binary()
+    package = hqp_package()
+    if binary is None:
+        say("HQPlayer Desktop is not installed on this machine. Install its package (Signalyst's .deb for this")
+        say("system, as root), then run ./sautium hqplayer again: Sautium then starts and stops it from the Web UI.")
+        return 1
+    say(f"HQPlayer: {package or binary}")
+    foreign = hqp_foreign()
+    for who in foreign:
+        say(f"  {who} runs HQPlayer: Sautium does not start or stop it.")
+    units = hqp_user_units()
+    if args.unit:
+        units = [u for u in units if u["unit"] == args.unit]
+        if not units:
+            raise Stop(f"no unit {args.unit} of yours runs HQPlayer")
+    own = [u for u in units if u["unit"] != HQP_UNIT_MADE]
+    made = [u for u in units if u["unit"] == HQP_UNIT_MADE]
+    ram = (machine_tier.machine_memory_kib() or 0) / 1024 ** 2
+    cap = machine_tier.hqplayer_memory(ram)
+    if len(own) > 1:
+        raise Stop("more than one of your units runs HQPlayer (" + ", ".join(u["unit"] for u in own)
+                   + "): name the one Sautium starts and stops with --unit <name>")
+    if own:
+        chosen = {"unit": own[0]["unit"], "made": False, "binary": own[0]["binary"]}
+        say(f"  your unit {chosen['unit']} runs it: Sautium starts and stops that one, and never changes it.")
+        if made:
+            # Two units of one HQPlayer would start two copies at boot: the
+            # one this command made goes, the person's stays
+            run(["systemctl", "--user", "disable", "--now", HQP_UNIT_MADE], timeout=120)
+            (agent.unit_dir() / HQP_UNIT_MADE).unlink(missing_ok=True)
+            run(["systemctl", "--user", "daemon-reload"])
+            say(f"  {HQP_UNIT_MADE}, made by an earlier run, is stopped and removed: your unit runs HQPlayer now.")
+    elif foreign and not made:
+        say("  No unit of yours runs HQPlayer: one of another user's or the system's controls is not Sautium's.")
+        return 1
+    else:
+        if cap is None:
+            raise Stop(f"this machine has {ram:.1f} GiB of memory: HQPlayer Desktop beside a node needs 8 GB at "
+                       "least, and no unit is made for it here")
+        if not made and hqp_running_by_hand(units):
+            raise Stop("HQPlayer runs here started by hand: close it first (its licence lets one copy run at a "
+                       "time), then run ./sautium hqplayer again")
+        wanted = hqp_unit_text(binary, cap)
+        path = agent.unit_dir() / HQP_UNIT_MADE
+        if (agent._read_bounded(path, 64 * 1024) if path.exists() else None) != wanted.encode():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            agent._write_private(path, wanted.encode(), 0o644)
+            run(["systemctl", "--user", "daemon-reload"])
+            say(f"  the unit {HQP_UNIT_MADE} made: HQPlayer with no display, at most {cap} of memory.")
+        chosen = {"unit": HQP_UNIT_MADE, "made": True, "binary": binary}
+        state = load_state()
+        if args.at_boot is not None or "hqplayer_at_boot" not in state:
+            at_boot = args.at_boot if args.at_boot is not None else hqp_ask(
+                "Start HQPlayer when this computer starts?", args, default=True)
+            state["hqplayer_at_boot"] = at_boot
+            save_state(state)
+            run(["systemctl", "--user", "enable" if at_boot else "disable", HQP_UNIT_MADE])
+        run(["systemctl", "--user", "start", HQP_UNIT_MADE], timeout=120)
+        if cap and not cgroup_memory() and os.path.isfile("/boot/firmware/cmdline.txt"):
+            # Raspberry Pi OS starts with the kernel's memory controller off;
+            # elsewhere its absence is the system's own choice, not ours to undo
+            block("HQPlayer's memory cap (recommended)",
+                  "This kernel starts with its memory controller off, which leaves HQPlayer's cap without\n"
+                  "effect: a filter too heavy for the machine could then take the node's memory too.",
+                  ["grep -q cgroup_enable=memory /boot/firmware/cmdline.txt || "
+                   "sudo sed -i '1 s/$/ cgroup_enable=memory/' /boot/firmware/cmdline.txt", "sudo reboot"],
+                  ["sudo sed -i '1 s/ cgroup_enable=memory//' /boot/firmware/cmdline.txt", "sudo reboot"])
+    folder = hqplayer_folder() or str(Path.home() / ".hqplayer")
+    record_new = {**chosen, "folder": folder, "conf": str(hqp_conf())}
+    if record != record_new:
+        agent._write_private(record_path, json.dumps(record_new, indent=1).encode())
+    env = agent.read_env(ROOT / ".env")
+    changed = []
+    if hqplayer_folder() and "HQPLAYER_DATA_DIR" not in env:
+        changed = write_env({"HQPLAYER_DATA_DIR": folder})
+    if changed and node_running():
+        say("  HQPlayer's folder named for the node (HQPLAYER_DATA_DIR): the node starts again to read it.")
+        start()
+    if not lingering():
+        say("  Without lingering (./sautium prints its root line) HQPlayer stops when you sign out.")
+    if not agent_installed():
+        say("  The host agent is not installed: run ./sautium first, then the Web UI starts and stops HQPlayer.")
+        return 0
+    names = ["hqplayer"]
+    settings = agent.hqp_settings(record_new) if (Path(folder) / "settings.xml").exists() else {}
+    if settings.get("log") == "off" and hqp_ask(
+            "Turn HQPlayer's log on? Sautium reads it to say why a track did not play "
+            "(HQPlayer restarts to take it)", args, default=True):
+        names.append("hqplayer-set.log.on")
+    hqp_leave(*names)
+    say("  Done: the Web UI's HQPlayer screen starts, stops and restarts it, and sets its output device.")
+    say("  HQPlayer's licence is registered in its own window (docs/HQPLAYER_INTEGRATION.md).")
+    return 0
+
+
 def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(prog="./sautium", description="Sautium on this machine.")
     sub = parser.add_subparsers(dest="command")
@@ -2901,13 +3196,22 @@ def main(argv: List[str]) -> int:
     export.add_argument("--no-passphrase", action="store_true", help="the file unlocked: whoever holds it is this node")
     export.add_argument("--out", metavar="FILE", help="the file to write (default: one in your home folder)")
     action.add_parser("import", help="make this node the identity a file holds").add_argument("file", metavar="FILE")
+    hqp = sub.add_parser("hqplayer", help="let the Web UI start and stop HQPlayer Desktop on this machine")
+    hqp.add_argument("--unit", metavar="NAME", help="the unit of yours that runs HQPlayer, where you have several")
+    boot = hqp.add_mutually_exclusive_group()
+    boot.add_argument("--at-boot", dest="at_boot", action="store_true", default=None,
+                      help="start HQPlayer when this computer starts (asked once otherwise)")
+    boot.add_argument("--no-at-boot", dest="at_boot", action="store_false")
+    hqp.add_argument("--forget", action="store_true",
+                     help="Sautium no longer starts or stops HQPlayer (a unit it made is removed; yours is untouched)")
+    hqp.add_argument("--yes", action="store_true", help="take every question's default")
     sub.add_parser("update", help="move to the newest signed release")
     remove = sub.add_parser("remove", help="take Sautium off this machine")
     remove.add_argument("--data", action="store_true", help="the database, the identity and the backups too")
     args = parser.parse_args(argv)
     command = {None: cmd_setup, "setup": cmd_setup, "status": cmd_status, "roots": cmd_roots,
                "pair": cmd_pair, "identity": cmd_identity, "update": cmd_update,
-               "remove": cmd_remove}[args.command]
+               "remove": cmd_remove, "hqplayer": cmd_hqplayer}[args.command]
     try:
         return command(args)
     except Stop as e:

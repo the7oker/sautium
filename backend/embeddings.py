@@ -44,6 +44,10 @@ def _reanalyze_imported() -> bool:
 
 logger = logging.getLogger(__name__)
 
+# A track of a decode given up at a wait for the music (sonic_pass): neither
+# a failure nor a track — its batch is decoded again after the wait
+_ABANDONED = object()
+
 
 # ── Canonical segment grid ──────────────────────────────────────────────────
 # Window i covers [i*10s, i*10s+10s) from the track start. Every sampling
@@ -220,16 +224,22 @@ class AudioEmbeddingGenerator:
         if self.device == "cpu":
             logger.warning("No GPU accelerator detected, using CPU (will be slow)")
 
-        self.model = None
-        self.processor = None
-
-    def load_model(self):
-        """Acquire process-wide singleton CLAP processor + model."""
-        if self.model is not None:
-            return
+    # No generator keeps a model of its own: the module's cache is its one
+    # owner, which model_cache's give-back empties — a reference kept here
+    # would keep the weights through it (MODELS-RUN-1, B-195). Each use reads
+    # the cache, which loads the model again after a give-back.
+    def clap(self):
+        """(processor, model): the process-wide CLAP, loaded if it is not."""
         import model_cache
         get_clap_model = model_cache.model_module("clap_model").get_clap_model
-        self.processor, self.model = get_clap_model(self.model_name, self.device)
+        return get_clap_model(self.model_name, self.device)
+
+    def load_model(self):
+        self.clap()
+
+    def model_loaded(self) -> bool:
+        import model_cache
+        return model_cache.model_module("clap_model").loaded(self.model_name, self.device)
 
     def text_to_embedding(self, text: str) -> np.ndarray:
         """
@@ -245,16 +255,16 @@ class AudioEmbeddingGenerator:
             L2-normalized numpy array of shape (512,).
         """
         from device import autocast, cast_inputs
-        self.load_model()
+        processor, model = self.clap()
 
-        inputs = self.processor(text=[text], return_tensors="pt", padding=True)
+        inputs = processor(text=[text], return_tensors="pt", padding=True)
         if self.device == "mps":
-            inputs = _padded_to_rung(inputs, self.processor.tokenizer.pad_token_id)
-        inputs = cast_inputs(inputs, self.model.dtype)
+            inputs = _padded_to_rung(inputs, processor.tokenizer.pad_token_id)
+        inputs = cast_inputs(inputs, model.dtype)
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
         with torch.no_grad(), autocast(self.device):
-            text_features = self.model.get_text_features(**inputs)
+            text_features = model.get_text_features(**inputs)
 
         # L2 normalize in fp32 — normalization on fp16 saturates near zero
         text_features = torch.nn.functional.normalize(text_features.float(), p=2, dim=1)
@@ -289,17 +299,18 @@ class AudioEmbeddingGenerator:
         """
         try:
             from device import autocast, cast_inputs
-            inputs = self.processor(
+            processor, model = self.clap()
+            inputs = processor(
                 audio=audio_arrays,
                 sampling_rate=self.sample_rate,
                 return_tensors="pt",
                 padding=True,
             )
-            inputs = cast_inputs(inputs, self.model.dtype)
+            inputs = cast_inputs(inputs, model.dtype)
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
             with torch.no_grad(), autocast(self.device):
-                embeddings = self.model.get_audio_features(**inputs)
+                embeddings = model.get_audio_features(**inputs)
 
             # Diagnostic: report dtype + pre-normalize stats on first NaN to
             # distinguish fp16 attention overflow (post-encoder inf/NaN) from
@@ -315,7 +326,7 @@ class AudioEmbeddingGenerator:
             if np.isnan(result).any():
                 logger.error(
                     "NaN detected in embeddings (model_dtype=%s, pre_norm_nan=%s, pre_norm_inf=%s, batch=%d)",
-                    self.model.dtype, pre_nan, pre_inf, len(audio_arrays),
+                    model.dtype, pre_nan, pre_inf, len(audio_arrays),
                 )
                 return None
 
@@ -583,7 +594,9 @@ class AudioEmbeddingGenerator:
             from hardware_profile import resolve as _hw
             librosa_slots = threading.BoundedSemaphore(_hw().prefetch_workers)
 
-            def _load_one(item, longest):
+            def _load_one(item, longest, abandon):
+                if abandon.is_set():
+                    return item, _ABANDONED, None
                 row, _src, _embed, describe = item
                 local_path = settings.translate_to_local_path(row.file_path)
                 try:
@@ -596,6 +609,8 @@ class AudioEmbeddingGenerator:
                 except (ShortDecode, ChangedUnderDecode) as e:
                     return item, e, None
                 features = None
+                if abandon.is_set():
+                    return item, _ABANDONED, None
                 if audio is not None and describe:
                     try:
                         with librosa_slots:
@@ -604,16 +619,18 @@ class AudioEmbeddingGenerator:
                         logger.error(f"librosa failed for {row.track_id}: {e}")
                 return item, audio, features
 
-            def _load_batch(todo, longest):
+            def _load_batch(todo, longest, abandon):
                 """Decode a batch in the I/O pool: (loaded, failed count, too
                 long count, the refused (row, why), when the decode began and
-                ended)."""
+                ended). Once `abandon` is set no track of it begins."""
                 began = time.monotonic()
                 loaded, refused = [], []
                 failed = too_long = 0
-                futures = [io_pool.submit(_load_one, item, longest) for item in todo]
+                futures = [io_pool.submit(_load_one, item, longest, abandon) for item in todo]
                 for future in as_completed(futures):
                     item, audio, features = future.result()
+                    if audio is _ABANDONED:
+                        continue        # the batch is decoded again after the wait
                     if audio is TrackTooLong:
                         too_long += 1
                     elif isinstance(audio, Exception):
@@ -650,23 +667,50 @@ class AudioEmbeddingGenerator:
             # Prefetch pool runs _load_batch in background
             prefetch_pool = ThreadPoolExecutor(max_workers=1)
 
+            def _decode(todo, longest):
+                abandon = threading.Event()
+                return prefetch_pool.submit(_load_batch, todo, longest, abandon), abandon
+
+            # A wait for the music at the seam (the run's, LISTEN-YIELD-1)
+            # gives the batch decoded ahead back with the models — up to the
+            # device's whole batch budget of audio: its tracks not yet begun
+            # are not decoded, what was is dropped, and it is decoded again
+            # after the wait, its registrations standing (MODELS-RUN-1, Q2)
+            dropped = []
+
+            def _at_wait(waiting):
+                nonlocal prefetch_future
+                if waiting and prefetch_future is not None:
+                    prefetch_abandon.set()
+                    prefetch_future.cancel()
+                    prefetch_future = None
+                    dropped.append(True)
+
+            from desktop.p2p import load_meter
+            prefetch_future = None
             try:
                 # Pre-submit first batch loading; its registrations commit
                 # first, so the seam below holds no open write
                 batch_began = time.monotonic()
                 planned, outcomes, longest = _plan(batch_slices[0])
                 db.commit()
-                prefetch_future = prefetch_pool.submit(_load_batch, planned, longest)
+                prefetch_future, prefetch_abandon = _decode(planned, longest)
 
                 for batch_idx in tqdm(range(num_batches), desc="Sonic pass", unit="batch"):
                     # What the seam gave to another pass is no time of this one —
                     # but the batch's decode, under way beside it, is: the wait
                     # is left out less the part of it the decode overlapped
                     seam_began = time.monotonic()
-                    if cancel_flag and cancel_flag():
+                    with load_meter.listening.at_wait(_at_wait):
+                        cancelled = cancel_flag is not None and cancel_flag()
+                    if cancelled:
                         logger.info("Sonic pass cancelled")
                         break
                     seam_ended = time.monotonic()
+                    redecoded = bool(dropped)
+                    if redecoded:
+                        dropped.clear()
+                        prefetch_future, prefetch_abandon = _decode(planned, longest)
 
                     if max_duration_seconds:
                         elapsed = time.time() - start_time
@@ -690,14 +734,22 @@ class AudioEmbeddingGenerator:
                     # the whole pass: a batch of features alone, or of
                     # segments alone, is not the pass's pace, nor one whose
                     # decode failed (time spent on no audio)
-                    whole = not (batch_failed or batch_too_long or batch_refused) and all(
+                    whole = not (batch_failed or batch_too_long or batch_refused
+                                 or redecoded) and all(
                         embed and describe for _r, _s, embed, describe in planned)
 
                     # Register the NEXT batch and start loading it (runs while
                     # the accelerator works)
                     if batch_idx + 1 < num_batches:
                         planned, outcomes, longest = _plan(batch_slices[batch_idx + 1])
-                        prefetch_future = prefetch_pool.submit(_load_batch, planned, longest)
+                        prefetch_future, prefetch_abandon = _decode(planned, longest)
+
+                    # CLAP given back at a wait is loaded again by the first
+                    # batch that embeds — no part of the batch's pace
+                    if any(item[2] for item, _a, _f in loaded) and not self.model_loaded():
+                        load_began = time.monotonic()
+                        self.load_model()
+                        batch_began += time.monotonic() - load_began
 
                     analysed, wrote_any = 0.0, False
                     for item, audio, features in loaded:
@@ -710,6 +762,9 @@ class AudioEmbeddingGenerator:
                         wrote_any = wrote_any or bool(made)
                         whole = whole and outcome == "success" and len(made) == 2
                         analysed += len(audio) / self.sample_rate
+                    # The batch's audio goes now, not at the next seam's end:
+                    # that seam may wait as long as a listening
+                    loaded = item = audio = features = None
 
                     # A batch's wall time runs from the end of the one before:
                     # the batches overlap, and their walls add up to the pass's

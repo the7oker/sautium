@@ -8,6 +8,7 @@ wait their turn in the order they asked, the run gives way at its batch seams,
 and a stopping node tells whatever waits. The models are fakes; the lane, the
 loop, the run and the stream's jobs are the real ones."""
 
+import concurrent.futures
 import logging
 import shutil
 import sys
@@ -221,6 +222,82 @@ def test_a_long_pass_gives_way_at_its_seam_and_holds_the_accelerator_again(lane)
     assert events == [("gave way", True), ("holds again", "long")]
     # idle only once the long one ended, not while it waited its turn again
     assert lane == ["long", "short", "long"] and idle == ["idle"]
+
+
+def test_a_pass_that_waits_its_turn_is_told_before_and_after_and_keeps_its_place(lane):
+    """MODELS-RUN-1: `on_wait` around a wait for the turn runs outside the
+    lane's lock, and the waiter keeps the place it asked for."""
+    said = []
+    first = Pass("first").begin()
+
+    def second():
+        with device.heavy_pass("second", on_wait=lambda w: said.append(("second", w,
+                                                                          _holder()))):
+            said.append(("second inside", _holder()))
+    waiter = threading.Thread(target=second, daemon=True)
+    waiter.start()
+    _until(lambda: said)
+    third = Pass("third")
+    third.start()
+    _until(lambda: _waiting() == 2)
+    first.finish()
+    waiter.join(WAIT)
+    assert said == [("second", True, "first"), ("second", False, "second"),
+                    ("second inside", "second")]
+    assert third.inside.wait(WAIT)                  # after the second, as asked
+    third.finish()
+
+
+def test_a_waiter_whose_own_stop_is_set_leaves_the_queue(lane):
+    first = Pass("first").begin()
+    stopped, inside = [], []
+
+    def waiter():
+        with device.heavy_pass("a stream's analysis", stop=lambda: bool(stopped)) as held:
+            inside.append(held)
+    t = threading.Thread(target=waiter, daemon=True)
+    t.start()
+    _until(device.heavy_pass_wanted)
+    stopped.append(True)
+    device.interrupt_waits()
+    t.join(WAIT)
+    assert inside == [False] and not device.heavy_pass_wanted() and _holder() == "first"
+    first.finish()
+
+
+def test_a_stopped_enrichers_job_waiting_for_its_turn_leaves_the_queue(stream):
+    """Round 2's M1: a stream job queued behind a person's run (which keeps
+    the lane through a listening) leaves at the enricher's stop — the streaming
+    library switched off — and the spool keeps its stream."""
+    analysis = Pass(AUDIO).begin()
+    stream.submit()
+    _until(device.heavy_pass_wanted)
+    stream.enricher.stop()
+    _until(lambda: stream.enricher._jobs == {})
+    assert not device.heavy_pass_wanted() and stream.seen == []
+    assert sorted(p.suffix for p in stream.spool.iterdir()) == [".audio", ".json"]
+    analysis.finish()
+
+
+def test_a_stream_job_whose_turn_comes_while_the_music_plays_leaves_the_lane(stream, lane):
+    """Round 3: a job never waits for the music holding the lane — the run
+    behind it would wait the listening out in its give-way. Its turn is left
+    at once and asked for again at the stop."""
+    from desktop.p2p import load_meter
+    analysis = Pass(AUDIO).begin()
+    stream.submit()
+    _until(device.heavy_pass_wanted)
+    load_meter.listening.set(True)                  # the music starts while it waits its turn
+    try:
+        analysis.finish()
+        _until(lambda: _holder() is None and not device.heavy_pass_wanted())
+        assert stream.seen == [] and stream.enricher._hold is None
+        assert lane == [AUDIO, "a stream's analysis"]      # its turn, left at once
+    finally:
+        load_meter.listening.set(False)
+    _until(lambda: stream.enricher._jobs == {})
+    assert stream.seen == [("features", "a stream's analysis"),
+                           ("segments", "a stream's analysis")]
 
 
 def test_a_stopping_node_tells_the_waiting_and_lets_none_begin(lane):
@@ -480,12 +557,14 @@ def stream_db(scratch_dsn, monkeypatch):
 
 
 @pytest.fixture
-def stream(monkeypatch):
+def stream(stream_db, monkeypatch, tmp_path):
     """A stream's analysis with every model a fake that says which pass held
-    the accelerator when it ran, its audio a minute of silence."""
+    the accelerator when it ran, its audio a minute of silence, its track in
+    the catalogue."""
     import analysis_pace
     import librosa
     import provenance
+    from sqlalchemy import text
     from streaming import enrichment
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)   # any track fits
 
@@ -510,34 +589,44 @@ def stream(monkeypatch):
     monkeypatch.setattr(settings_router, "instruments_on", lambda: False)
     monkeypatch.setattr(provenance, "create_stream_source", lambda *a: 1)
     monkeypatch.setattr(provenance, "held_in_group", lambda *a, **kw: False)
-    enricher = enrichment.PreviewEnricher()
+    track = str(uuid.uuid4())
+    with stream_db.begin() as conn:
+        conn.execute(text("INSERT INTO tracks (id, title) VALUES (:id, 'demo-track')"),
+                     {"id": track})
+    _a_passing_fingerprinter(monkeypatch)
+    enricher = enrichment.PreviewEnricher(tmp_path)
     monkeypatch.setattr(enricher, "_models", lambda sonic, tag: (Models(), Models()))
-    job = threading.Thread(target=enricher._enrich, daemon=True,
-                           args=(str(uuid.uuid4()), b"stream", (60.0,), True, "youtube"))
-    return types.SimpleNamespace(enricher=enricher, seen=seen, job=job)
+    yield types.SimpleNamespace(
+        enricher=enricher, seen=seen, spool=tmp_path,
+        submit=lambda: enricher.submit(track, b"stream", (60.0,), True, "youtube"))
+    enricher.stop()
 
 
-def test_a_streams_analysis_waits_for_the_accelerator_and_works_inside_it(stream_db, stream,
-                                                                         lane):
+def test_a_streams_analysis_waits_for_the_accelerator_and_works_inside_it(stream, lane):
+    """The whole job is the accelerator's turn: nothing of it — not even its
+    decode — runs while another pass holds it."""
     analysis = Pass(AUDIO).begin()
-    stream.job.start()
+    stream.submit()
     _until(device.heavy_pass_wanted)
     assert stream.seen == []            # it waits: the track may never stream in full again
+    assert sorted(p.suffix for p in stream.spool.iterdir()) == [".audio", ".json"]
     analysis.finish()
-    stream.job.join(WAIT)
-    assert not stream.job.is_alive()
+    _until(lambda: stream.enricher._jobs == {})
     assert stream.seen == [("features", "a stream's analysis"),
                            ("segments", "a stream's analysis")]
     assert lane == [AUDIO, "a stream's analysis"]
+    assert list(stream.spool.iterdir()) == []
 
 
-def test_a_streams_analysis_waiting_when_the_node_stops_ends_without_it(stream_db, stream):
+def test_a_streams_analysis_waiting_when_the_node_stops_ends_without_it(stream):
     analysis = Pass(AUDIO).begin()
-    stream.job.start()
+    stream.submit()
     _until(device.heavy_pass_wanted)
     device.close_heavy_passes()
-    stream.job.join(WAIT)
-    assert not stream.job.is_alive() and stream.seen == []
+    _until(lambda: stream.enricher._jobs == {})
+    assert stream.seen == []
+    # its analysis did not begin: the spool keeps the stream for the next start
+    assert sorted(p.suffix for p in stream.spool.iterdir()) == [".audio", ".json"]
     analysis.finish()
 
 
@@ -547,62 +636,84 @@ def _a_passing_fingerprinter(monkeypatch):
                         lambda: provenance.Fingerprinter("ok", "/usr/bin/fpcalc"))
 
 
-def test_a_stopped_enricher_takes_no_job_and_drops_the_queued(monkeypatch):
+def _written(enricher):
+    """What was handed to the spool's writer is written."""
+    enricher._writer.submit(lambda: None).result(WAIT)
+
+
+def test_a_stopped_enricher_takes_no_job_and_keeps_the_queued_in_the_spool(monkeypatch, tmp_path):
     from streaming import enrichment
     _a_passing_fingerprinter(monkeypatch)
-    enricher = enrichment.PreviewEnricher()
-    enricher._max_pending = None
+    enricher = enrichment.PreviewEnricher(tmp_path)
     began, release = [], threading.Event()
 
     def enrich(track_id, *a):
         began.append(track_id)
         assert release.wait(WAIT)
+        return True
 
     monkeypatch.setattr(enricher, "_enrich", enrich)
-    enricher.submit("under way", b"stream", (60.0,), True, "youtube")
-    _until(lambda: began == ["under way"])
-    enricher.submit("queued", b"stream", (60.0,), True, "youtube")
+    under_way, queued, after = (str(uuid.uuid4()) for _ in range(3))
+    enricher.submit(under_way, b"stream", (60.0,), True, "youtube")
+    _until(lambda: began == [under_way])
+    enricher.submit(queued, b"stream", (60.0,), True, "youtube")
+    _written(enricher)
     enricher.stop()
-    enricher.submit("after the stop", b"stream", (60.0,), True, "youtube")
+    enricher.submit(after, b"stream", (60.0,), True, "youtube")
     release.set()
     enricher._pool.shutdown(wait=True)
-    assert began == ["under way"]
+    assert began == [under_way]
     # the cancelled job's end is said too: the queue drains and its models' hold ends
-    assert enricher._inflight == set() and enricher._hold is None
+    assert enricher._jobs == {} and enricher._hold is None
+    # the queued stream waits in the spool for the next start; the one analysed went
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{queued}.audio", f"{queued}.json"]
 
 
-def test_a_streams_job_is_handed_to_its_worker_under_the_lock_its_stop_takes(monkeypatch):
+def test_a_streams_job_is_handed_to_its_workers_under_the_lock_its_stop_takes(monkeypatch,
+                                                                               tmp_path):
     """A stop between the check and the hand-over would have the pool refuse
-    the job into the media proxy's hook."""
+    the write into the media proxy's hook, or the job into the writer."""
     from streaming import enrichment
     handed = []
     _a_passing_fingerprinter(monkeypatch)
-    enricher = enrichment.PreviewEnricher()
-    enricher._max_pending = None
+    enricher = enrichment.PreviewEnricher(tmp_path)
+    _written(enricher)
+    track = str(uuid.uuid4())
+    writer = enricher._writer
+    monkeypatch.setattr(enricher, "_writer", types.SimpleNamespace(
+        submit=lambda fn, *a: handed.append(("write", enricher._lock.locked())) or writer.submit(
+            fn, *a)))
     monkeypatch.setattr(enricher, "_pool", types.SimpleNamespace(
-        submit=lambda *a: handed.append(enricher._lock.locked())))
-    enricher.submit("a track", b"stream", (60.0,), True, "youtube")
+        submit=lambda *a: handed.append(("job", enricher._lock.locked()))))
+    enricher.submit(track, b"stream", (60.0,), True, "youtube")
+    writer.submit(lambda: None).result(WAIT)
     lyrics = enrichment.PreviewLyricsEnricher()
     monkeypatch.setattr(lyrics, "_pool", types.SimpleNamespace(
-        submit=lambda *a: handed.append(lyrics._lock.locked())))
+        submit=lambda *a: handed.append(("lyrics", lyrics._lock.locked()))))
     lyrics.submit(types.SimpleNamespace(track_id=uuid.uuid4(), title="a title", artist="an artist",
                                         album=None, duration=None))
-    assert handed == [True, True]
-    enricher._hold.end()                # the holds of jobs no pool runs
-    lyrics._hold.end()
+    assert handed == [("write", True), ("job", True), ("lyrics", True)]
+    # no hold is taken at a submit: the job takes it after the music's wait
+    assert enricher._hold is None and lyrics._hold is None
+    enricher._jobs.clear()              # the jobs no pool runs
+    lyrics._jobs.clear()
+    monkeypatch.undo()
+    enricher.stop()
+    lyrics.stop()
 
 
-def test_a_streams_analyser_takes_the_instrument_pair_anew_for_every_job(monkeypatch):
+def test_a_streams_analyser_keeps_no_model_of_its_own(monkeypatch, tmp_path):
+    """Each use reads the process-wide pair: one the run released is taken
+    anew, loaded again if so."""
     import instrument_tagger
     from streaming import enrichment
     monkeypatch.setattr(instrument_tagger, "get_instrument_tagger",
                         lambda dev: f"the pair as it is now on {dev}")
-    enricher = enrichment.PreviewEnricher()
-    enricher._embedder = object()
-    # the run released the pair this analyser was given
-    enricher._analyzer = types.SimpleNamespace(device="cpu", ensemble="a released pair")
+    enricher = enrichment.PreviewEnricher(tmp_path)
     _, analyzer = enricher._models(sonic=False, tag=True)
-    assert analyzer.ensemble == "the pair as it is now on cpu"
+    assert analyzer.ensemble == f"the pair as it is now on {analyzer.device}"
+    assert "ensemble" not in vars(analyzer)
+    enricher.stop()
 
 
 @pytest.fixture
@@ -618,13 +729,18 @@ def released(monkeypatch):
     return seen
 
 
-def _enricher():
+@pytest.fixture
+def an_enricher(tmp_path):
     from streaming import enrichment
-    return enrichment.PreviewEnricher()
+    made = []
+    yield lambda: made.append(enrichment.PreviewEnricher(tmp_path)) or made[-1]
+    for enricher in made:
+        enricher.stop()
 
 
-def test_the_drains_release_of_the_instrument_pair_comes_after_the_accelerators_passes(released):
-    enricher = _enricher()
+def test_the_drains_release_of_the_instrument_pair_comes_after_the_accelerators_passes(
+        released, an_enricher):
+    enricher = an_enricher()
     analysis = Pass(AUDIO).begin()       # the run tags with the same pair
     enricher._idle_release()
     assert released == []
@@ -632,43 +748,43 @@ def test_the_drains_release_of_the_instrument_pair_comes_after_the_accelerators_
     assert released == ["the preview's idle release"]
 
 
-def test_a_release_that_waited_leaves_the_pair_to_a_job_that_came_meanwhile(released):
-    enricher = _enricher()
+def test_a_release_that_waited_leaves_the_pair_to_a_job_that_came_meanwhile(released,
+                                                                            an_enricher):
+    enricher = an_enricher()
     analysis = Pass(AUDIO).begin()
     enricher._idle_release()
-    enricher._inflight.add("a track streamed meanwhile")
+    enricher._jobs["a track streamed meanwhile"] = concurrent.futures.Future()
     analysis.finish()
     assert released == []
 
 
-def test_the_queues_drain_releases_the_pair_where_the_profile_wants_it_back(released, monkeypatch):
-    """No timer: the drain is the work's end. The worker's own references go
-    first, and only the profiles that want the pair back release it."""
-    enricher = _enricher()
-    monkeypatch.setattr(enricher, "_enrich", lambda *a: None)
+def test_the_queues_drain_releases_the_pair_where_the_profile_wants_it_back(released, monkeypatch,
+                                                                           an_enricher):
+    """No timer: the drain is the work's end, and only the profiles that want
+    the pair back release it."""
+    enricher = an_enricher()
+    monkeypatch.setattr(enricher, "_analyse", lambda track_id: True)
     for wants_it_back, expected in ((False, []), (True, ["the preview's idle release"])):
         enricher._idle_unload = wants_it_back
-        enricher._embedder, enricher._analyzer = object(), object()
-        enricher._inflight.add("t1")
-        enricher._run("t1", b"", (), True, "demo")
-        assert released == expected
-        assert enricher._embedder is None and enricher._analyzer is None
+        enricher._jobs["t1"] = concurrent.futures.Future()
+        enricher._run("t1")
+        assert released == expected and enricher._hold is None
 
 
-def test_while_the_models_are_given_back_the_drain_leaves_the_pair_to_the_residency(released, monkeypatch):
+def test_while_the_models_are_given_back_the_drain_leaves_the_pair_to_the_residency(
+        released, monkeypatch, an_enricher):
     import model_cache
     monkeypatch.setattr(model_cache, "_kept", False)
-    _enricher()._idle_release()
+    an_enricher()._idle_release()
     assert released == []
 
 
-def test_an_idle_release_with_nothing_loaded_asks_nothing_of_torch(monkeypatch):
+def test_an_idle_release_with_nothing_loaded_asks_nothing_of_torch(monkeypatch, an_enricher):
     """A torch-less node runs no analysis, but its queue drains after every
     stream all the same."""
     import model_cache
-    from streaming import enrichment
     monkeypatch.setattr(model_cache, "_kept", True)
-    enricher = enrichment.PreviewEnricher()
+    enricher = an_enricher()
     monkeypatch.setitem(sys.modules, "device", None)     # no torch: no device module
     monkeypatch.delitem(sys.modules, "instrument_tagger", raising=False)
     enricher._idle_release()
@@ -693,6 +809,7 @@ def test_a_streams_lyrics_are_embedded_as_a_heavy_pass(stream_db, monkeypatch, l
     device.close_heavy_passes()
     lyrics._enrich(str(track), "demo-track", "demo-artist", None, None)
     assert len(seen) == 1                # the node stops: not embedded
+    lyrics._end_hold()                   # the queue's drain, which no worker said here
 
 
 # ── HQPlayer plays on this machine (LISTEN-YIELD-1) ─────────────────────────

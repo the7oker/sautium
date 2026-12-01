@@ -2961,6 +2961,32 @@ families is the one setting that ran a 16 GB Pi out of memory (engine
 6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a family
 HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
 
+**Started, stopped and set from the Web UI** (since 2026-12-01,
+HQP-SERVICE-1). On a Linux node with the host agent, `./sautium hqplayer`
+— run once HQPlayer Desktop's package is installed, before or after
+Sautium — records the unit the node may act on: your own user unit that
+runs HQPlayer is adopted by its name and never changed; with none, it makes
+`sautium-hqplayer.service` (HQPlayer with Qt's `offscreen` platform,
+`UMask=0077`, the memory cap by the machine's memory — 10G from 12 GiB,
+4G from 6 GiB, none offered below — `Restart=on-failure`) and asks once
+whether HQPlayer starts with the machine. An HQPlayer of another user or a
+system service is said and left alone. The HQPlayer screen then starts,
+stops and restarts it, and writes the settings its control protocol does
+not reach — the output DAC (by its ALSA card's name, `hw:CARD=<id>`, which
+survives the card's number moving), DAC bits, Auto rate family, Direct
+SDM, the log and "Allow control from network" — to `~/.hqplayer/settings.xml`
+and `~/.config/Signalyst/HQPlayer 5 Desktop.conf` (HQPlayer 6 keeps its Qt
+settings under 5's name), HQPlayer stopped first and started again to take
+them. The licence is still registered in HQPlayer's own window.
+
+**A DAC unplugged while HQPlayer plays wedges it** (Desktop 6.2.1, engine
+6.3.3 on ALSA, read on a Pi 2026-11-30): `ALSA output error: No such
+device`, then its output engine's stop never returns — the control port
+takes connections and answers nothing, and hours later its control thread
+ends. Plugging the DAC back revives nothing; a restart does. The node hears
+the DAC leave and return (the kernel's sound-card events), says it while
+it is away, and at its return restarts an HQPlayer that does not answer.
+
 ### Windows Firewall
 Ensure port 4321 is accessible:
 1. Open Windows Firewall settings

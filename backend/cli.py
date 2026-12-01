@@ -1733,9 +1733,10 @@ def bench(tracks):
     click.echo(f"Library ETA: {library_total} tracks ≈ {eta_hours:.1f} h "
                f"({eta_hours/24:.1f} days) of continuous analysis")
     if realtime_factor < 1.0:
-        click.echo("NOTE: slower than realtime — stream trickle-enrichment "
-                   "will drop tracks under sustained listening; P2P import "
-                   "is the right analysis source for this machine.")
+        click.echo("NOTE: slower than realtime — streams heard wait in the "
+                   "spool for their analysis, and a full spool (2 GiB) leaves "
+                   "the next ones unanalysed; P2P import is the right "
+                   "analysis source for this machine.")
 
 
 if __name__ == "__main__":

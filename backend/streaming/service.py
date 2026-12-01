@@ -198,6 +198,7 @@ def _on_track_ready(e) -> None:
             attested_lengths(e.query),
             e.audio.lossless,   # ACTUAL fetch quality (may be a degraded tier)
             e.provider.manifest.id,  # the row's provenance (stream_providers)
+            mime=e.audio.mime,
             excerpt=e.audio.excerpt,
         )
     if lyrics is not None:

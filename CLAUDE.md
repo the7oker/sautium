@@ -564,7 +564,13 @@ See:
   self-initiated pass waits on it at an item boundary — `hold()` /
   `hold_async()`, no timer, never inside a transaction or under a lock another
   party needs (the canon before `algo_canon`) — and goes on at the stop; a new
-  background loop does the same. A dump job holds before it begins and, since
+  background loop does the same. A pass that holds models lets its hold go
+  for the wait — in "loaded when needed" they are given back, a person's
+  analysis run's among them, and its next batch loads them again (since
+  2026-12-01, MODELS-RUN-1: no generator keeps a model of its own; the
+  module's cache is its one owner) —, and a stream's analysis and its
+  lyrics wait too, each job at its start, the stream's bytes on disk (below).
+  A dump job holds before it begins and, since
   2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
   connection closed and resumed by Range —, a checksum's block, a table, an
   index build, a staging batch; `dump_common.Hold`): those past the first
@@ -599,9 +605,14 @@ See:
   fallback as when the core channel is missing or has nothing. A
   bring-your-own full-length provider is never limited. An excerpt
   (`FetchedAudio.excerpt`) is refused by `PreviewEnricher` before any
-  decode or provenance row and ignored by the play tracker: no analysis,
-  no listen, no scrobble. The ledger has no settings toggle — it is the
-  product's legal posture, not a preference.
+  write, decode or provenance row and ignored by the play tracker: no
+  analysis, no listen, no scrobble. The ledger has no settings toggle — it
+  is the product's legal posture, not a preference. A stream the enricher
+  takes waits for its analysis on disk (since 2026-12-01, MODELS-RUN-1):
+  `data/stream_spool/`, beside the transcode cache and never its LRU's
+  victim, 2 GiB, its files the node's own, opened by no route, token or way
+  in of the queue — analysis's input and nothing else — and gone at its
+  job's end.
 - **P2P-facing settings** (all in `user_settings`, defaults in
   `backend/routers/settings.py` `_DEFAULTS`): `sync.pass_on` ("Pass on what
   this node holds", since 2026-11-19 — the serving side of sharing, split
@@ -713,7 +724,17 @@ See:
   `diagnostics` (its report JSON by section since 2026-11-21: the machine's
   facts apart from the containers' logs by name, so a support bundle takes
   the facts without a tick and the logs only with one — the newest kept
-  log among them, the kept logs' names among the facts) — asked by the NAME
+  log among them, the kept logs' names among the facts), and since
+  2026-12-01 HQPlayer Desktop on the machine (HQP-SERVICE-1, B-228:
+  `hqplayer` a look, `hqplayer-start|stop|restart` on the ONE unit the host
+  recorded in `./host/hqplayer.json` — written by `./sautium hqplayer`, the
+  person's own unit adopted by its name and never written, or
+  `sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>`, the
+  settings its control does not reach written to `settings.xml` and its Qt
+  `.conf` from the agent's allowlist with HQPlayer stopped, a copy kept,
+  read back, put back on a failed start; no volume key; the node hears its
+  DAC leave and return by the kernel's uevents and restarts a wedged
+  HQPlayer at the return, `backend/hqp_here.py`) — asked by the NAME
   of an empty file in `./run/requests`,
   the one folder of the agent's a container writes. **The host's side never
   opens a path a container can write**: the folder is emptied by handles

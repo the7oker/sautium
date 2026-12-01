@@ -9088,6 +9088,29 @@ def test_a_silence_no_build_of_ours_came_before_is_hqplayer_not_answering(fake, 
                  and mgr._latest_status.get("state") == "playing", timeout=10)
 
 
+def test_a_wedged_hqplayer_is_said_once_not_at_every_try(fake, output, monkeypatch, caplog):
+    """B-231: HQPlayer that takes the connection and answers nothing (its DAC
+    gone while it played: the Pi master, 761 tries in four hours, three lines
+    each) is said once as it begins — the client's own lines for each try
+    quiet meanwhile — and once as it ends, with how long it lasted."""
+    import logging
+    mgr, b = output
+    _quick_polls(monkeypatch)
+    quiet = _seen(mgr, "not_answering")
+    caplog.set_level(logging.DEBUG)
+    fake.silence(4.0)
+    assert _wait(lambda: any(quiet), timeout=10)
+    assert _wait(lambda: not mgr._latest_status.get("not_answering"), timeout=10)
+    said = [r for r in caplog.records if r.levelno >= logging.INFO]
+    begun = [r for r in said if "answers nothing" in r.getMessage()]
+    ended = [r for r in said if "answers again after" in r.getMessage()]
+    assert len(begun) == 1 and begun[0].levelno == logging.WARNING
+    assert len(ended) == 1
+    tries = [r for r in caplog.records if "did not answer within" in r.getMessage()]
+    assert tries and all(r.levelno == logging.DEBUG for r in tries[1:])
+    assert not b._link.client.quiet
+
+
 def test_picking_the_hqplayer_already_driven_leaves_it_playing(fake, listens, monkeypatch):
     """The HQPlayer the output drives, picked again in the Output picker,
     stays the output: nothing is stopped."""
@@ -17450,6 +17473,78 @@ def test_hqplayer_here_playing_is_the_listening_switch_and_its_pause_and_stop_cl
     with fake._lock:
         fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
     assert _wait(lambda: not load_meter.listening.active)
+
+
+def test_the_analysis_run_and_a_streams_analysis_wait_for_hqplayer_here_and_go_at_its_stop(
+        output, fake, monkeypatch, tmp_path):
+    """MODELS-RUN-1 through the real status funnel: HQPlayer here plays, so a
+    person's analysis run waits at its seam holding no model, and a stream
+    that landed waits in the spool holding none either; at HQPlayer's stop
+    both go, each holding its models again."""
+    pytest.importorskip("torch")
+    import shutil
+    import embeddings
+    import model_cache
+    import notary
+    import provenance
+    import text_embeddings
+    import lyrics_embeddings
+    import enrichment_embeddings
+    import track_enrichment
+    import uuid
+    from canon import migrations
+    from desktop.p2p import load_meter
+    from streaming import enrichment
+    mgr, b = output
+    assert load_meter.listening.active
+    for name, value in (("_holds", {m: [] for m in model_cache.MODELS}), ("_owed", set()),
+                        ("_kept", False)):
+        monkeypatch.setattr(model_cache, name, value)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(migrations, "normalize_artists", lambda db, pass1: {})
+    monkeypatch.setattr(notary, "wake", lambda *a, **kw: None)
+    monkeypatch.setattr(embeddings, "newest_file_id", lambda db: 0)
+    batches, analysed, lines = [], [], []
+
+    def sonic_pass(cancel_flag=None, **kw):
+        if not cancel_flag():
+            batches.append(tuple(model_cache.holders("clap")))
+        return {"success": 1}
+    monkeypatch.setattr(embeddings, "AudioEmbeddingGenerator",
+                        lambda: types.SimpleNamespace(sonic_pass=sonic_pass))
+    for module, name in ((text_embeddings, "generate_text_embeddings"),
+                         (lyrics_embeddings, "generate_lyrics_embeddings"),
+                         (enrichment_embeddings, "generate_all_enrichment_embeddings")):
+        monkeypatch.setattr(module, name, lambda **kw: {})
+    monkeypatch.setattr(provenance, "fingerprinter",
+                        lambda: provenance.Fingerprinter("ok", "/usr/bin/fpcalc"))
+    enricher = enrichment.PreviewEnricher(tmp_path)
+    enricher._enrich = lambda *a: analysed.append(tuple(model_cache.holders("clap"))) or True
+
+    def until(cond):
+        deadline = time.monotonic() + 10
+        while not cond():
+            assert time.monotonic() < deadline, "timed out"
+            time.sleep(0.005)
+    run = threading.Thread(target=track_enrichment.run_parallel_enrichment, daemon=True, kwargs=dict(
+        skip_lastfm=True, skip_lyrics=True, skip_instruments=True, progress_cb=lines.append))
+    try:
+        run.start()
+        track = str(uuid.uuid4())
+        enricher.submit(track, b"the stream", (60.0,), False, "youtube")
+        until(lambda: lines and lines[-1] == load_meter.LISTENING_WAIT)
+        until(lambda: len(list(tmp_path.iterdir())) == 2)
+        assert batches == [] and analysed == [] and model_cache.holders("clap") == []
+        with fake._lock:
+            fake.state, fake.position = int(PlaybackState.STOPPED), 0.0
+        until(lambda: not load_meter.listening.active)
+        run.join(10)
+        until(lambda: analysed and not list(tmp_path.iterdir()))
+        # the same edge woke both: each holds its own models again, whichever went first
+        assert len(batches) == 1 and "the analysis run's audio half" in batches[0]
+        assert "a stream's analysis" in analysed[0]
+    finally:
+        enricher.stop()
 
 
 def test_an_hqplayer_on_another_machine_playing_takes_nothing_from_this_one(fake, listens, monkeypatch):

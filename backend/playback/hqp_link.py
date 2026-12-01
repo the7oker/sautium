@@ -746,6 +746,18 @@ class HqpLink:
         self._unreachable_tries = 0
         self._unreachable_gap = 0.0
         self._unreachable_said_next = 0.0
+        # The OS's reason the last failed connect gave (refused, timed out):
+        # what a circuit it opened stands for (hqp_here.look)
+        self.unreachable_why = ""
+        # An HQPlayer that takes the connection and answers nothing with no
+        # build of ours behind it — wedged, as when its DAC went while it
+        # played (B-231): since when (wall clock), the tries since, and when
+        # it is said again — once as it begins, then at the doubling interval
+        # an unreachable one is said at, the client quiet meanwhile
+        self._mute_since: Optional[float] = None
+        self._mute_tries = 0
+        self._mute_gap = 0.0
+        self._mute_said_next = 0.0
 
     def __repr__(self) -> str:
         return f"HqpLink({self.host}:{self.port}, {self.state})"
@@ -1011,9 +1023,39 @@ class HqpLink:
             # Let go, lent, or another request's silence already: nothing held
             logger.debug("HQPlayer's Status after %s not held: %s", after, e)
 
+    def _mute(self, command: str) -> None:
+        """HQPlayer took the connection and answered nothing to `command`,
+        with no build of ours to explain it: said once as it begins, then
+        after UNREACHABLE_SAID_AGAIN_S doubling up to
+        UNREACHABLE_SAID_AT_MOST_S — the client's own lines for each try
+        quiet meanwhile — and its end said with how long it lasted
+        (_answered). The tries come at the poller's pace, the same as an
+        HQPlayer that does not take the connection."""
+        now = time.monotonic()
+        if self._mute_since is None:
+            self._mute_since, self._mute_tries = time.time(), 1
+            self._mute_gap = UNREACHABLE_SAID_AGAIN_S
+            self._mute_said_next = now + self._mute_gap
+            self.client.quiet = True
+            logger.warning("HQPlayer at %s:%d takes the connection and answers nothing (%s) since %s",
+                           self.host, self.port, command, _moment(self._mute_since))
+            return
+        self._mute_tries += 1
+        if now >= self._mute_said_next:
+            self._mute_gap = min(self._mute_gap * 2, UNREACHABLE_SAID_AT_MOST_S)
+            self._mute_said_next = now + self._mute_gap
+            logger.warning("HQPlayer at %s:%d answers nothing since %s, %s", self.host, self.port,
+                           _moment(self._mute_since), _tries(self._mute_tries))
+
     def _answered(self) -> None:
         """HQPlayer answered a request: a build it did not finish is over,
-        and so is a silence past a short silence's wait."""
+        and so is a silence past a short silence's wait, and a wedge (_mute)."""
+        if self._mute_since is not None:
+            away = datetime.timedelta(seconds=max(0, round(time.time() - self._mute_since)))
+            logger.info("HQPlayer at %s:%d answers again after %s (silent since %s, %s)", self.host,
+                        self.port, away, _moment(self._mute_since), _tries(self._mute_tries))
+            self._mute_since = None
+            self.client.quiet = False
         self.build.answered()
         if self.silent_since is not None:
             self.silent_since = None
@@ -1120,6 +1162,10 @@ class HqpLink:
                 if command in HANDOVER_COMMANDS:
                     hand_over = command
             elif c.timed_out and self.build.count == builds:
+                # An add owed is HQPlayer opening what it was given; a short
+                # silence (a Stop's teardown) has its own word past its wait
+                if not c.kept and short is None:
+                    self._mute(command)
                 if scope is not None:
                     scope.silent = True
                 if short is not None and not c.kept:
@@ -1200,6 +1246,7 @@ class HqpLink:
         now = time.monotonic()
         new = self._unreachable_since is None or self._unreachable_at != at
         self._unreachable_at, self._unreachable_until = at, now + CIRCUIT_COOLDOWN_S
+        self.unreachable_why = why
         if new:
             self._unreachable_since = time.time()
             self._unreachable_tries = 1
@@ -1217,6 +1264,12 @@ class HqpLink:
         else:
             logger.debug("HQPlayer at %s:%d still unreachable: %s", *at, why)
 
+    def answered_elsewhere(self) -> None:
+        """HQPlayer answered on another connection of this machine's (the
+        host agent's, after a restart it made): the breaker a refusal opened
+        meanwhile closes, and the next request dials at once."""
+        self._unreachable_until = 0.0
+
     def _reached(self, at: tuple) -> None:
         """A connect to `at` went through: the breaker closes, and an HQPlayer
         unreachable until now is said back, with how long it was away — or,
@@ -1224,6 +1277,7 @@ class HqpLink:
         how long the one before failed (one that failed there first is an
         episode of its own, _unreachable)."""
         self._unreachable_until = 0.0
+        self.unreachable_why = ""
         since = self._unreachable_since
         if since is None:
             return

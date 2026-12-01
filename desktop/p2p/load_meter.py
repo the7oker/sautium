@@ -47,6 +47,7 @@ process: `install()` / `current()`; one switch per process: `listening`.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -108,6 +109,7 @@ class Listening:
         self._closed = False
         self._subs: list = []
         self._async: set = set()            # (loop, asyncio.Event) of held tasks
+        self._thread = threading.local()    # .at_wait: this thread's (at_wait)
 
     @property
     def active(self) -> bool:
@@ -181,27 +183,44 @@ class Listening:
                 with self._cond:
                     self._async.discard((loop, event))
 
+    @contextlib.contextmanager
+    def at_wait(self, fn: Callable[[bool], None]):
+        """For the block, `fn(True)` before a `hold()` on this thread waits
+        and `fn(False)` after it, beside that hold's own `on_wait`: what a
+        pass keeps across a seam another party owns — the analysis run's —
+        is given back at the wait (MODELS-RUN-1: the sonic pass's decoded
+        batch)."""
+        fns = self._thread.__dict__.setdefault("at_wait", [])
+        fns.append(fn)
+        try:
+            yield
+        finally:
+            fns.remove(fn)
+
     def hold(self, stop: Optional[Callable[[], bool]] = None,
              on_wait: Optional[Callable[[bool], None]] = None) -> bool:
         """Wait while HQPlayer plays here. Returns False at once when it
         does not, True after a wait. `stop()` ends the wait early (its
         setter calls `interrupt()`); `on_wait(True)` runs before the wait
         and `on_wait(False)` after it — a pass's "Waiting while HQPlayer
-        plays" — both outside the switch's lock."""
+        plays" — both outside the switch's lock, and so do this thread's
+        `at_wait` functions."""
         def clear() -> bool:
             return not self._active or self._closed or (stop is not None and stop())
 
         with self._cond:
             if clear():
                 return False
-        if on_wait is not None:
-            on_wait(True)
+        told = ([on_wait] if on_wait is not None else []) + list(
+            self._thread.__dict__.get("at_wait", ()))
+        for fn in told:
+            fn(True)
         try:
             with self._cond:
                 self._cond.wait_for(clear)
         finally:
-            if on_wait is not None:
-                on_wait(False)
+            for fn in told:
+                fn(False)
         return True
 
     async def hold_async(self, on_wait: Optional[Callable[[bool], None]] = None,

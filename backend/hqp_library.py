@@ -391,9 +391,11 @@ class EngineSettings(NamedTuple):
     read: bool                        # settings.xml was read
     cuda: Optional[str]
     adaptive_rate: Optional[str]      # "not checked", "grayed", "checked"
+    alsa_card: Optional[str] = None   # its ALSA output's card by id (`hw:CARD=<id>,…`): HQPlayer's DAC
 
 
 _NOT_READ = EngineSettings(False, None, None)
+_ALSA_CARD = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15})(?:,DEV=\d{1,2})?")
 
 
 def local_engine() -> EngineSettings:
@@ -434,8 +436,11 @@ def _read_engine(path: str, mtime: int) -> EngineSettings:
         return _NOT_READ
     if node is None:
         return EngineSettings(True, None, None)
+    alsa = node.find("alsa")
+    card = _ALSA_CARD.fullmatch(alsa.get("device") or "") if alsa is not None and node.get("type") == "alsa" else None
     return EngineSettings(True, _CUDA_SETTING.get(node.get("cuda")),
-                          _ADAPTIVE_SETTING.get((node.get("adaptive_rate"), node.get("auto_family"))))
+                          _ADAPTIVE_SETTING.get((node.get("adaptive_rate"), node.get("auto_family"))),
+                          card.group(1) if card else None)
 
 
 def note_info(endpoint_id: int, info: Dict[str, str], *, here: bool) -> None:
