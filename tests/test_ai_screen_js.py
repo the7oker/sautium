@@ -4,16 +4,21 @@ app-shell.js's own `libraryWake`, `_hearAiWords`, `renderAI`, `_renderAi` and
 says.
 
 - B-218: the screen's words — a CLI agent's install, sign-in or verdict, the
-  AI canonization's batches — ride the Library stream by name. They were
-  three streams of the screen's own beside the two every page holds: two tabs
-  on the screen held eight connections, and a browser keeps six to a host
-  over HTTP/1.1, so every other request of both tabs waited in the browser,
-  signed as it was made, until a stream ended (the master's log of
-  2026-11-30: 542 s). The page's persistent streams are the four below and no
-  more.
+  AI canonization's batches — ride among the Library's words by name. They
+  were three streams of the screen's own beside the two every page then held:
+  two tabs on the screen held eight connections, and a browser keeps six to a
+  host over HTTP/1.1, so every other request of both tabs waited in the
+  browser, signed as it was made, until a stream ended (the master's log of
+  2026-11-30: 542 s).
+- B-224: the Library's words ride the page's one stream, /api/events: a tab
+  holds one connection to the node (three tabs held six while the Library had
+  a stream of its own). The page's streams are the three below and no more.
 - B-220: the provider picker offers what this install carries (the node's
   `providers`), a pick the node refused is said, and a pick the install does
   not carry — restored from another node's settings — says why.
+- B-227: the OpenAI-compatible endpoint this install's environment configures
+  is offered under its own name, shows its model and its key as the
+  install's; a pick of one this install does not configure offers no key.
 
 Skipped where Node is not.
 """
@@ -44,29 +49,28 @@ def _function(head: str, prefix: str = "") -> str:
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
-def test_the_pages_streams_are_the_four_it_needs_and_no_screen_opens_its_own():
+def test_a_tab_holds_one_stream_and_no_screen_opens_its_own():
     """Every sseStream the page opens, by its path: the multiplexed events
-    (one per tab), the Library stream (every screen's wake), the browser
-    output's channel while this tab is the output, and the Last.fm sign-in's
-    while its sheet waits. A screen's word rides the Library stream by name."""
+    (one per tab, the Library's words among them), the browser output's
+    channel while this tab is the output, and the Last.fm sign-in's while its
+    sheet waits. A screen's word rides among the Library's by name."""
     opened = set()
     for name in ("app-shell.js", "player.js", "auth.js"):
         source = (STATIC / name).read_text(encoding="utf-8")
         for call in re.finditer(r"sseStream\(\s*(['\"])(.*?)\1", source, re.S):
             opened.add(call.group(2))
-    assert opened == {"/api/events?tab=", "/api/player/browser/channel?tab=",
-                      "/api/settings/library/stream", "/lastfm/auth/stream"}
+    assert opened == {"/api/events?tab=", "/api/player/browser/channel?tab=", "/lastfm/auth/stream"}
 
 
 _WORDS_DRIVER = r"""
 'use strict';
 const fs = require('node:fs'), vm = require('node:vm');
-const [shaPath, authPath] = process.argv.slice(-2);
+const [shaPath, authPath, playerPath] = process.argv.slice(-3);
 const ORIGIN = 'http://node.test:8800';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = [];
 
-// -- the node: the Library stream as routers/settings.py says it -----------
+// -- the node: /api/events with the Library's words, as routers/player.py says them
 const live = new Set();
 const enc = new TextEncoder();
 let connections = 0;
@@ -74,20 +78,21 @@ function stream(signal) {
   let conn;
   const body = new ReadableStream({ start(c) { conn = c; } });
   live.add(conn);
-  conn.enqueue(enc.encode('data: {}\n\n'));
+  conn.enqueue(enc.encode('data: {"t": "hello"}\n\n'));
+  say('', null, conn);
   say('stream', { id: (++connections).toString(16).padStart(16, '0') }, conn);
   signal && signal.addEventListener('abort', () => live.delete(conn));
   return body;
 }
 function say(event, payload, only) {
-  const text = (event ? `event: ${event}\n` : '') + `data: ${JSON.stringify(payload)}\n\n`;
+  const text = `data: ${JSON.stringify({ t: 'library', d: { event: event || 'wake', data: payload } })}\n\n`;
   for (const conn of only ? [only] : live) conn.enqueue(enc.encode(text));
 }
 function drop() { for (const conn of live) conn.close(); live.clear(); }
 function network(input, init = {}) {
   const url = new URL(String(input), ORIGIN);
   log.push(`${(init.method || 'GET').toUpperCase()} ${url.pathname}`);
-  if (url.pathname === '/api/settings/library/stream') {
+  if (url.pathname === '/api/events') {
     return Promise.resolve(new Response(stream(init.signal), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
   }
   return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -128,17 +133,19 @@ vm.runInContext(`
   const parseHash = () => (location.hash || '').replace(/^#/, '') || 'home';
   const screenRoot = () => 'the window body';
   const renderAI = (root, opts) => { reads += 1; };
-` + %(objects)s + '\nthis.libraryWake = libraryWake; this._hearAiWords = _hearAiWords;', g);
+` + %(objects)s + '\nthis.libraryWake = libraryWake; this._hearAiWords = _hearAiWords;'
+  + "\nwindow.addEventListener('sautium:library', e => libraryWake._heard(e.detail));", g);
+// The page's one stream: player.js opens it at load and hands the Library's words on
+vm.runInContext(fs.readFileSync(playerPath, 'utf8'), g);
 
 (async () => {
   const out = {};
-  g.libraryWake.on(() => {});          // the page's stream, open before the screen is
-  await sleep(80);
+  await sleep(80);                     // the page's stream, open before the screen is
   g._hearAiWords();
   g._hearAiWords();                    // the screen drawn again: still one subscription
   for (const word of ['claude', 'codex', 'canonization']) { say(word, {}); await sleep(40); }
   out.words = g.reads;
-  say('', {});                         // a wake of the library (a scan): not this screen's
+  say('', null);                       // a wake of the library (a scan): not this screen's
   say('load', { load: {} });           // another screen's word
   await sleep(300);
   out.otherWords = g.reads;
@@ -155,17 +162,17 @@ vm.runInContext(`
   say('canonization', {}); drop();
   await sleep(1400);
   out.lateRender = g.reads;
-  out.streams = log.filter(l => l.includes('stream'));
+  out.streams = log.filter(l => l.includes('stream') || l.includes('/api/events'));
   process.stdout.write(JSON.stringify(out));
   process.exit(0);
 })();
 """
 
 
-def test_the_screens_words_ride_the_library_stream_and_leave_with_the_screen():
+def test_the_screens_words_ride_the_pages_one_stream_and_leave_with_the_screen():
     objects = json.dumps(_object("libraryWake") + "\nlet _aiWords = null;\n" + _function("_hearAiWords()"))
     proc = subprocess.run([NODE, "-e", _WORDS_DRIVER % {"objects": objects}, "--",
-                           str(STATIC / "sha256.js"), str(STATIC / "auth.js")],
+                           str(STATIC / "sha256.js"), str(STATIC / "auth.js"), str(STATIC / "player.js")],
                           capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     out = json.loads(proc.stdout)
@@ -174,7 +181,7 @@ def test_the_screens_words_ride_the_library_stream_and_leave_with_the_screen():
     assert out["reconnected"] == 4
     assert out["left"] == 4
     assert out["lateRender"] == 4
-    assert out["streams"] == ["GET /api/settings/library/stream"] * 4
+    assert out["streams"] == ["GET /api/events"] * 4
 
 
 _SCREEN_DRIVER = r"""
@@ -195,7 +202,9 @@ const escapeProfileHtml = s => String(s ?? '');
 const SETTINGS_ICONS = { chev: '' };
 const nodeHardware = async () => ({});
 const dumpsOffered = () => false;
-const _settingsHeader = () => '', _renderAiCanon = () => '', _wireBack = () => {};
+const _renderAiCanon = () => '';
+// the frame is the root itself here: what the screen paints into its body is the root's markup
+const sectionFrame = (root) => root, paintBody = (body, html) => { body.innerHTML = html; };
 const _fetchClaudeState = async () => ({ state: 'ready', signin: null });
 const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null });
 const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';
@@ -203,7 +212,9 @@ const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () =
 const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
 const refreshAiAvailability = () => {}, render = () => {}, _hearAiWords = () => {};
 const guide = { paint() {} };
-const openSettingsPicker = async ({ options }) => { picked.push(options.map(o => o.id)); return choose; };
+const pickedOptions = [];
+const openSettingsPicker = async ({ options }) => {
+  picked.push(options.map(o => o.id)); pickedOptions.push(options); return choose; };
 let choose = null;
 // a root whose buttons are the data-actions its markup names
 function screen() {
@@ -253,6 +264,26 @@ function screen() {
   root = screen();
   await renderAI(root, { look: false });
   out.carried = root.html;
+  // the endpoint the environment configures: offered by its name, picked again from the screen
+  const compat = { name: 'Lab LLM', model: 'local-model' };
+  state = { provider: 'anthropic', providers: [...carried, 'openai_compat'], compat, model: null,
+            auth_state: 'api_key_set', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  choose = null;
+  await root.handlers['pick-provider']({});
+  out.compatOffered = pickedOptions[pickedOptions.length - 1];
+  state = { provider: 'openai_compat', providers: [...carried, 'openai_compat'], compat, model: null,
+            auth_state: 'environment', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.compatPicked = root.html;
+  // its pick restored on a node whose environment configures none
+  state = { provider: 'openai_compat', providers: carried, compat: null, model: null,
+            auth_state: 'not_authenticated', canonization: {} };
+  root = screen();
+  await renderAI(root, { look: false });
+  out.compatOutside = root.html;
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -261,6 +292,7 @@ function screen() {
 def _screen() -> dict:
     code = "\n".join([
         "const " + SHELL[SHELL.index("PROVIDER_OPTIONS = ["):SHELL.index("];", SHELL.index("PROVIDER_OPTIONS = ["))] + "];",
+        SHELL[SHELL.index("const providerLabel = "):SHELL.index(";\n", SHELL.index("const providerLabel = ")) + 1],
         "const " + SHELL[SHELL.index("MODEL_OPTIONS = {"):SHELL.index("\n  };", SHELL.index("MODEL_OPTIONS = {"))] + "\n};",
         _function("_errorMessage(resp)", "async "),
         _function("_renderAi(ai, claudeState, codexState)"),
@@ -290,3 +322,18 @@ def test_a_pick_this_install_does_not_carry_stays_and_says_why():
     assert "Not in this install" in out["restored"]
     assert "set up without Codex" in out["restored"]
     assert "Not in this install" not in out["carried"]
+
+
+def test_the_endpoint_the_environment_configures_is_offered_by_its_name_and_shows_what_is_the_installs():
+    out = _screen()
+    assert {"id": "openai_compat", "label": "Lab LLM"} in out["compatOffered"]
+    assert "Lab LLM" in out["compatPicked"] and "local-model" in out["compatPicked"]
+    assert "Set up with this install" in out["compatPicked"]
+    assert 'data-action="sign-in"' not in out["compatPicked"]
+    assert 'data-action="pick-model"' not in out["compatPicked"]
+
+
+def test_an_endpoint_this_install_does_not_configure_offers_no_key():
+    out = _screen()
+    assert "Custom API" in out["compatOutside"] and "Not in this install" in out["compatOutside"]
+    assert "Sign in / set key" not in out["compatOutside"]

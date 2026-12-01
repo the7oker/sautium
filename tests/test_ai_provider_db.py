@@ -6,7 +6,12 @@ is carried where its CLI is here or the launcher can install it; an API
 provider always. A pick the install does not carry that the settings hold
 already — restored from another node's — stays as it is, for the screen to
 say why. Through the routes' functions on a real PostgreSQL built from the
-migrations."""
+migrations.
+
+B-227 (WEB-STREAMS-1): the OpenAI-compatible endpoint the environment
+configures is the screen's to show and to pick again — its name, its one
+model, its key the environment's — and a pick stored under the Anthropic API's
+old name is renamed once, so every reader takes the row as it is stored."""
 
 import sys
 from pathlib import Path
@@ -23,6 +28,7 @@ pytest.importorskip("fastapi")
 
 import claude_code  # noqa: E402
 import codex_cli  # noqa: E402
+import db_migrate  # noqa: E402
 import db_pool  # noqa: E402
 import providers  # noqa: E402
 from config import settings  # noqa: E402
@@ -105,3 +111,68 @@ def test_a_pick_restored_from_another_node_stays_for_the_screen_to_say_why(node)
     said = settings_router._ai_state()
     assert said["provider"] == "codex"
     assert "codex" not in said["providers"]
+
+
+# -- B-227 ---------------------------------------------------------------------------------------
+
+def _compat(monkeypatch, name="Lab LLM"):
+    monkeypatch.setattr(settings, "openai_compat_base_url", "http://llm.test/v1")
+    monkeypatch.setattr(settings, "openai_compat_model", "local-model")
+    monkeypatch.setattr(settings, "openai_compat_name", name)
+
+
+def test_the_endpoint_the_environment_configures_is_named_picked_and_says_its_key_is_the_installs(
+        node, monkeypatch):
+    """A node seeded with the endpoint switches away and back from the
+    screen; picked, it says its name and model, and its key as set up with
+    this install — no key to set (it would have been stored for nothing)."""
+    node.carries("claude")
+    _compat(monkeypatch)
+    settings_router.put_ai_provider(settings_router.AiProviderUpdate(provider="openai_compat"))
+    settings_router.put_ai_provider(settings_router.AiProviderUpdate(provider="anthropic"))
+    assert settings_router.put_ai_provider(settings_router.AiProviderUpdate(provider="openai_compat")) \
+        == {"provider": "openai_compat"}
+    said = settings_router._ai_state()
+    assert said["compat"] == {"name": "Lab LLM", "model": "local-model"}
+    assert said["auth_state"] == "environment" and said["masked_key"] is None
+    # the AI canonization runs on the endpoint (ai_canon._provider): offered, off until asked
+    assert said["canonization"]["available"] and not said["canonization"]["free"]
+    assert providers.get_provider("openai_compat").display_name == "Lab LLM"
+
+
+def test_an_endpoint_this_install_does_not_configure_has_no_name_and_no_key_state(node, monkeypatch):
+    node.carries("claude")
+    _compat(monkeypatch)
+    settings_router.put_ai_provider(settings_router.AiProviderUpdate(provider="openai_compat"))
+    monkeypatch.setattr(settings, "openai_compat_base_url", None)     # the settings arrive elsewhere
+    said = settings_router._ai_state()
+    assert said["provider"] == "openai_compat" and "openai_compat" not in said["providers"]
+    assert said["compat"] is None and said["auth_state"] == "not_authenticated"
+
+
+def test_a_pick_under_the_anthropic_apis_old_name_is_renamed_once(node, scratch_dsn):
+    with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES ('ai.provider', '"claude"')""")
+    node.carries("claude")
+    assert settings_router._ai_state()["provider"] == "claude"          # the row as it was stored
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        assert db_migrate._rename_ai_provider(conn) == 1
+        assert db_migrate._rename_ai_provider(conn) == 0                # nothing left to rename
+    finally:
+        conn.close()
+    said = settings_router._ai_state()
+    assert said["provider"] == "anthropic" and said["provider"] in said["providers"]
+
+
+def test_the_install_time_pick_under_the_old_name_is_seeded_under_the_registrys(node, monkeypatch):
+    node.carries("claude")
+    monkeypatch.setattr(settings, "default_provider", "claude")
+    settings_router.seed_ai_provider_from_env()
+    assert node.pick() == "anthropic"
+
+
+def test_the_step_runs_once_a_database_before_the_rest():
+    import inspect
+    source = inspect.getsource(db_migrate.apply_pending)
+    assert source.index('"ai_provider_name_v1"') < source.index('"hqp_choice_v1"')

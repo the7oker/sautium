@@ -12,7 +12,7 @@
   registry served is asked again no sooner than ten minutes later.
 - POST /api/host/answer — the agent alone: the middleware admits the
   channel's key on this path and nowhere else, and this route takes no other
-  signer. The answer is kept per verb, the page woken (the library stream's
+  signer. The answer is kept per verb, the page woken (a Library wake's
   pattern) and whoever waits on this process woken (host_channel.answered:
   the support worker); an update that failed or was taken back is recorded
   for support as `update.failed`, the launcher's kind.
@@ -27,7 +27,7 @@
   allowlist the bound); GET /api/host/hqplayer — the HQPlayer screen's
   block (hqp_here.summary), `?look=1` asking HQPlayer itself once. Every
   answer of theirs carries what the host sees, and wakes the screen by
-  name (`event: hqplayer_here` on the Library stream).
+  name (the Library's word `hqplayer_here`).
 """
 
 import asyncio

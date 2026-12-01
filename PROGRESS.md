@@ -5151,8 +5151,8 @@ nothing (B-222, OUTPUT-SCAN-1).
   the addresses asked of the total, how many answered, the /24s and the
   tailnet's peers it covers) and the last one's end (when, what it covered,
   what it found, or that it failed) — replaced at each change and told on
-  the Library stream by name (`outputs`): a screen's word rides the page's
-  stream, never one of its own (B-218). The count is told at each step of
+  the Library's words by name (`outputs`): a screen's word rides the page's
+  stream, never one of its own (B-218, B-224). The count is told at each step of
   `_SCAN_STEPS` and at each answer — coalesced by count, no timer. GET
   `/outputs` carries the same, so a page opened mid-scan or woken draws it;
   the page keeps the newest by `(boot, seq)`.

@@ -931,7 +931,7 @@ async def _unicast_sweep(found: dict, found_hqp: dict, course: "_ScanCourse") ->
 # the addresses asked of the total, how many answered, what it covers) and
 # the last one's end (when, what it covered, what it found). GET /outputs
 # carries it, so a page opened mid-scan or woken draws it; every change is
-# told on the Library stream by name (`outputs`, routers/settings.py), the
+# told among the Library's words by name (`outputs`, routers/settings.py), the
 # whole state each time, so a page takes the newest by (boot, seq) and never
 # replays a course. Replaced, never mutated: readers on other threads keep
 # the dict they started with.
@@ -1174,6 +1174,7 @@ async def _scan_look(course: _ScanCourse):
 
     fresh: dict[str, dict] = {}
     reached: dict[str, list] = {}      # every address this scan described each renderer at
+    kept: dict[str, list] = {}         # and its descriptions there, the claims refused
     pins = _dlna_pins()
     known = {**_dlna_discovered, **pins}
     from playback.dlna_backend import known_locations
@@ -1215,26 +1216,42 @@ async def _scan_look(course: _ScanCourse):
                 logger.debug("%s not taken at %s", key, ", ".join(elsewhere))
             infos = [info for info in infos if info["location"] in mine]
         reached[key] = [info["location"] for info in infos]
-        # A scan finds the device where it is TODAY; whatever we knew about
-        # where it used to be stays attached to it, so a phone found on the
-        # LAN keeps its tunnel address as a fallback and vice versa. The
-        # same renderer at another address in the same scan (a phone
-        # answering on the LAN and through the tunnel): one record, the
-        # address found first its own, the others behind it
-        first, *rest = infos
-        row = {**remember_location(known.get(key, {}), first), "udn": key}
-        for info in rest:
-            if info["location"] not in row["locations"]:
-                row = {**row, "locations": [*row["locations"], info["location"]][:4]}
-        fresh[key] = row
-    # The renderers reached now, beside those an earlier scan reached and
-    # this one did not: listed, as not answering now (_dlna_rows) — the
-    # _UNREACHED_KEPT most lately reached of them (each scan puts what it
-    # reached last, so the order is the last reach's): a renderer whose UDN
-    # changes (an app set up again) must not add a row at every scan for the
-    # process's life. Reached = this scan's, and an address added by hand
-    # that answered since the scan began.
+        kept[key] = infos
+    # A scan finds the device where it is TODAY; whatever we knew about
+    # where it used to be stays attached to it, so a phone found on the LAN
+    # keeps its tunnel address as a fallback and vice versa. The same
+    # renderer at another address in the same scan (a phone answering on
+    # the LAN and through the tunnel): one record, the address found first
+    # its own, the others behind it. What the node knows is read here, at
+    # the end, never the `known` read before describing: an address
+    # forgotten while the scan described (forget_renderer_location) or a
+    # renderer added by hand meanwhile (add_device) was put back by that
+    # older record (B-234). The pins are read under the lock too: each of
+    # those writes its pin first and its cache entry under this lock, so a
+    # pin written after this read is followed by its entry's own step.
     with _dlna_lock:
+        pins = _dlna_pins()
+        now = {**_dlna_discovered, **pins}
+        for key, infos in kept.items():
+            if key in pins and key not in held:
+                # pinned while the scan described (add_device): held now, so
+                # the UDN-claim rule above is its as well
+                mine = set(known_locations(pins[key]))
+                if any(info["location"] in mine for info in infos):
+                    infos = [info for info in infos if info["location"] in mine]
+            first, *rest = infos
+            row = {**remember_location(now.get(key, {}), first), "udn": key}
+            for info in rest:
+                if info["location"] not in row["locations"]:
+                    row = {**row, "locations": [*row["locations"], info["location"]][:4]}
+            fresh[key] = row
+        # The renderers reached now, beside those an earlier scan reached and
+        # this one did not: listed, as not answering now (_dlna_rows) — the
+        # _UNREACHED_KEPT most lately reached of them (each scan puts what it
+        # reached last, so the order is the last reach's): a renderer whose
+        # UDN changes (an app set up again) must not add a row at every scan
+        # for the process's life. Reached = this scan's, and an address added
+        # by hand that answered since the scan began.
         unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
         _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
         _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}
@@ -1503,14 +1520,23 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
     """The ONE SSE connection a web-UI tab holds.
 
     Multiplexes every push channel — player status, phantom-preview pings,
-    gear-research transitions, chat wakeups — as typed JSON messages {"t": kind, "d":
-    payload}. Browsers cap an HTTP/1.1 origin at 6 connections for the
-    WHOLE browser; three parallel streams per tab meant two tabs starved
-    every other fetch into (pending) forever (observed 2026-08-11). New
-    event kinds ride this channel for free — never add another standalone
-    SSE endpoint for the web UI. Preview/research events are payload-free
+    gear-research transitions, chat wakeups, the Library's words — as typed
+    JSON messages {"t": kind, "d": payload}. Browsers cap an HTTP/1.1 origin
+    at 6 connections for the WHOLE browser; three parallel streams per tab
+    meant two tabs starved every other fetch into (pending) forever
+    (observed 2026-08-11), and the Library's own stream beside this one
+    meant three tabs did (B-224: the fourth request waited in the browser,
+    signed as it was made, and the node refused it as stale). New event
+    kinds ride this channel for free — never add another standalone SSE
+    endpoint for the web UI. Preview/research events are payload-free
     pings by design: the open screen re-fetches its own snapshot, so
     there is no split source to race.
+
+    The Library's words (routers/settings.py, the section at its top) are
+    {"t": "library", "d": {"event": <word>, "data": <payload>}}: a wake, the
+    connection's name (`stream`, what the page quotes to say it shows the
+    load or an AI search), the guidance trail, and the words a screen hears
+    by name.
 
     `tab` names the page (one id per page load, player.js). The first message
     of every connection is `hello`: the page re-states, on this stream, what
@@ -1524,9 +1550,11 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
     from routers.gear_models import (research_sse_register,
                                      research_sse_unregister)
     from routers.p2p import chat_sse_register, chat_sse_unregister
-    from routers.settings import (_notices_state, identity_event, identity_sse_register,
-                                  identity_sse_unregister, notices_sse_register,
-                                  notices_sse_unregister)
+    from routers.settings import (_notices_state, close_library_stream, identity_event,
+                                  identity_sse_register, identity_sse_unregister,
+                                  library_connect_words, library_owed_words,
+                                  notices_sse_register, notices_sse_unregister,
+                                  open_library_stream)
     from streaming.events import preview_events
 
     loop = asyncio.get_event_loop()
@@ -1552,6 +1580,10 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
         notices_sse_register(notice_evt, loop)
         identity_sse_register(identity_evt, loop)
         meter = hqp_meter.register(tab, meter_evt, loop) if tab else None
+        library = open_library_stream(loop)
+
+        def said(event, data) -> str:
+            return "data: " + json.dumps({"t": "library", "d": {"event": event, "data": data}}) + "\n\n"
         try:
             yield 'data: {"t": "hello"}\n\n'
             # The connect-time status carries the floor of this connection's
@@ -1577,6 +1609,11 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
             # the same to the person, but may say it before the look has
             last_reach = reach_key()
             yield "data: " + json.dumps({"t": "reach", "d": {"key": last_reach}}) + "\n\n"
+            # The Library's: before the notices' and the identity's
+            # derivations, which wait for the music folder's look — the
+            # connection's name is what the page's words about it wait for
+            for word in await library_connect_words(library):
+                yield said(*word)
             # Notices travel as the whole active set, never as single
             # events: the client diffs it, so a tab that was asleep learns
             # what is true now rather than replaying what happened. The
@@ -1606,6 +1643,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     asyncio.create_task(notice_evt.wait()): "notice",
                     asyncio.create_task(identity_evt.wait()): "identity",
                     asyncio.create_task(preview_q.get()): "preview",
+                    asyncio.create_task(library.evt.wait()): "library",
                 }
                 if meter is not None:
                     waiters[asyncio.create_task(meter_evt.wait())] = "meter"
@@ -1668,6 +1706,10 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     # open artist page re-fetches its own snapshot.
                     artist_evt.clear()
                     yield 'data: {"t": "artist"}\n\n'
+                # before the derivations below, which wait on threads
+                if "library" in kinds:
+                    for word in library_owed_words(library):
+                        yield said(*word)
                 if "notice" in kinds:
                     notice_evt.clear()
                     notices = await asyncio.to_thread(_notices_state)
@@ -1699,6 +1741,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
             notices_sse_unregister(notice_evt, loop)
             identity_sse_unregister(identity_evt, loop)
             preview_events.unsubscribe(preview_q)
+            close_library_stream(library)
             if meter is not None:
                 hqp_meter.unregister(meter)
 

@@ -14,6 +14,7 @@ import pytest
 
 from desktop import api_client
 from desktop.api_client import BackendAPIClient
+from tests.conftest import REPO_ROOT
 
 KEEPALIVE_S = 30
 
@@ -67,16 +68,23 @@ def test_close_streams_ends_a_blocked_read_at_once(server):
     assert client._streams == []
 
 
-class _LibraryStream(http.server.BaseHTTPRequestHandler):
+class _PageEvents(http.server.BaseHTTPRequestHandler):
+    """/api/events as the node says it: the page's messages, the Library's
+    words among them."""
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(b"data: {}\n\n"
-                         b'event: guidance\ndata: {"tasks": [], "seq": 1, "run": "r"}\n\n'
+        self.wfile.write(b'data: {"t": "hello"}\n\n'
+                         b'data: {"t": "status", "d": {"state": "playing"}}\n\n'
+                         b'data: {"t": "library", "d": {"event": "wake", "data": null}}\n\n'
+                         b'data: {"t": "library", "d": {"event": "stream", "data": {"id": "00"}}}\n\n'
+                         b'data: {"t": "library", "d": {"event": "guidance", "data": {"tasks": []}}}\n\n'
                          b": keepalive\n\n"
-                         b'event: load\ndata: {"load": {}, "gate": null}\n\n'
-                         b"data: {}\n\n")
+                         b'data: {"t": "notice", "d": {}}\n\n'
+                         b'data: {"t": "library", "d": {"event": "load", "data": {"load": {}}}}\n\n'
+                         b'data: {"t": "library", "d": {"event": "wake", "data": null}}\n\n')
         self.wfile.flush()
         self.server.gone.wait(KEEPALIVE_S)
 
@@ -84,20 +92,20 @@ class _LibraryStream(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_a_named_event_is_no_wake_to_the_launcher(monkeypatch):
-    """The Library stream carries the trail and the load for the page as
-    named events; the launcher's reader moves its scan line on wakes alone —
-    a load event every two seconds would have asked for the scan's state
-    each time."""
+def test_the_launcher_hears_the_librarys_wakes_alone_on_the_pages_stream(monkeypatch):
+    """The Library's words ride /api/events since B-224; the launcher's
+    reader moves its scan line on the Library's wakes alone — a status, a
+    notice, the trail or a load event every two seconds would have asked for
+    the scan's state each time."""
     monkeypatch.setattr(api_client, "_cached_secret", b"test-secret")
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LibraryStream)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PageEvents)
     srv.gone = threading.Event()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     client = BackendAPIClient(base_url=f"http://127.0.0.1:{srv.server_port}")
     wakes, second = [], threading.Event()
 
     def read():
-        for _ in client.stream("/api/settings/library/stream"):
+        for _ in client.stream("/api/events", wake=api_client.library_wake):
             wakes.append(time.monotonic())
             if len(wakes) == 2:
                 second.set()
@@ -113,3 +121,10 @@ def test_a_named_event_is_no_wake_to_the_launcher(monkeypatch):
         srv.gone.set()
         srv.shutdown()
         srv.server_close()
+
+
+def test_the_launcher_reads_the_pages_stream():
+    """Its one reader, and the predicate it hands the client."""
+    source = (REPO_ROOT / "desktop" / "launcher.py").read_text(encoding="utf-8")
+    assert 'args=("/api/events", self._on_library_event, library_wake)' in source
+    assert "/api/settings/library/stream" not in source

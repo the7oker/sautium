@@ -46,9 +46,9 @@ def _codex_installed() -> bool:
 
 def carried() -> list[str]:
     """The providers this install can run, in the AI screen's order: the
-    picker offers those of them it names (an OpenAI-compatible endpoint is
-    the environment's pick, never the picker's), and PUT /ai/provider takes
-    no other. A CLI agent
+    picker offers every one of them (an OpenAI-compatible endpoint under the
+    name the environment gives it, compat_endpoint), and PUT /ai/provider
+    takes no other. A CLI agent
     is carried where its CLI is here, or where the launcher can install it;
     a container without it carries none — the CPU image's variant without
     the assistant (ASSISTANT_CLI=0) carries neither, and its state machine
@@ -69,6 +69,17 @@ def _compat_configured() -> bool:
     from config import settings
     return bool(getattr(settings, "openai_compat_base_url", None)
                 and getattr(settings, "openai_compat_model", None))
+
+
+def compat_endpoint() -> Optional[dict]:
+    """The OpenAI-compatible endpoint the environment configures, as the
+    picker and the AI screen name it — its name and its one model — or None.
+    Its key is the environment's too: the screen offers none to set."""
+    if not _compat_configured():
+        return None
+    from config import settings
+    return {"name": getattr(settings, "openai_compat_name", None) or "Custom API",
+            "model": settings.openai_compat_model}
 
 
 def _maybe_reset_for_cli_agents() -> None:
@@ -128,17 +139,14 @@ def _init_providers():
         _providers["openai"] = OpenAIProvider(api_key=openai_key)
 
     # OpenAI-compatible custom endpoint
-    if _compat_configured():
-        compat_url = settings.openai_compat_base_url
-        compat_key = getattr(settings, "openai_compat_api_key", None)
-        compat_model = settings.openai_compat_model
+    compat = compat_endpoint()
+    if compat is not None:
         from providers.openai_compat import OpenAICompatProvider
-        compat_name = getattr(settings, "openai_compat_name", None) or "Custom API"
         _providers["openai_compat"] = OpenAICompatProvider(
-            api_key=compat_key or "no-key",
-            base_url=compat_url,
-            model=compat_model,
-            display_name=compat_name,
+            api_key=getattr(settings, "openai_compat_api_key", None) or "no-key",
+            base_url=settings.openai_compat_base_url,
+            model=compat["model"],
+            display_name=compat["name"],
         )
 
     logger.info(f"Initialized LLM providers: {list(_providers.keys())}")

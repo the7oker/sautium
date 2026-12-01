@@ -470,7 +470,7 @@ def resident_names() -> list:
 
 def state() -> dict:
     """The search wrappers loaded and loading now: what a page waiting for
-    one reads (the Library stream's `models`)."""
+    one reads (the Library's word `models`)."""
     with _lock:
         return {"loaded": sorted(_cache), "loading": sorted(_load_events)}
 

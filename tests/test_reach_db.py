@@ -956,9 +956,9 @@ def test_the_look_before_a_start_never_waits_behind_a_queue_edit_in_flight(node)
 
 def test_a_landing_while_the_start_slot_is_read_ahead_is_kept(node, monkeypatch):
     """The slot a start opens, read ahead of a queue edit in flight, is
-    computed and written under the queue's own lock, as every re-read is:
-    a stream that lands on it meanwhile lands after, on what was read —
-    never to be written over with the pending mark read before it."""
+    read outside the locks and written under the queue's own, as every
+    re-read is: a stream that lands on it meanwhile is never written over
+    with the pending mark read before it."""
     from playback import substitute
     mgr, out = node["mgr"], node["out"]
     (node["root"] / "NW" / "01.flac").unlink()
@@ -1670,3 +1670,146 @@ def test_a_refused_scan_says_what_brings_the_folder_back_on_this_node(monkeypatc
     with pytest.raises(scanner.LibraryUnreachable, match="restart Sautium"):
         monkeypatch.setattr(scanner, "folder_unreachable", lambda path, wake=True: True)
         scanner.refuse_if_unreachable(["/a/folder"])
+
+
+def test_a_cue_images_source_is_looked_at_outside_every_lock_of_the_queue(node, monkeypatch):
+    """B-150: on HQPlayer the re-read looks on disk for a CUE slice's cut —
+    a stat of its image's source on the music disk, once a slice. It ran
+    under the manager's mutation and the queue's own lock: a press, the
+    output's mirror and every reader of the queue waited on the disk. It
+    runs before them now; what it read is applied under them."""
+    from streaming import transcode
+    mgr = node["mgr"]
+    node["cur"].execute("UPDATE media_files SET cue_start_seconds = (track_number - 1) * 100, "
+                        "cue_end_seconds = track_number * 100 WHERE id = ANY(%s)", (node["files"],))
+    node["out"].id = "hqplayer"
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    under_lock: list = []
+
+    def cut_cached(path, start, end):
+        free = []
+
+        def ask():
+            for lock in (mgr._mutate_lock, mgr.queue._lock):
+                took = lock.acquire(blocking=False)
+                if took:
+                    lock.release()
+                free.append(took)
+        asker = threading.Thread(target=ask)
+        asker.start()
+        asker.join(5)
+        under_lock.append(free != [True, True])
+        return False
+    monkeypatch.setattr(transcode, "cut_cached", cut_cached)
+
+    node["gone"](True)
+    mgr.reach_changed()
+    assert all(_streams(it) for it in items) and under_lock == []
+    node["gone"](False)
+    mgr.reach_changed()
+    # a look a slice (another if the lane settled a slot meanwhile), none under a lock
+    assert len(under_lock) >= 2 and not any(under_lock)
+    assert [it.opener().get("prepare") for it in items] == ["cut", "cut"]
+
+
+def test_a_slot_the_lane_settled_while_the_ways_in_were_read_is_read_again(node, monkeypatch):
+    """The read runs outside the queue's lock (B-150), so a stream can land
+    on a slot between its read and the write: that slot is not written over
+    with a read of what it held before, nor left on the stream while its
+    file is back — it is read again, alone."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    node["gone"](True)
+    mgr.reach_changed()
+    assert all(_streams(it) for it in items)
+
+    real, reads = substitute.native_plays, []
+
+    def native_plays(its, output_id, endpoint_id):
+        reads.append(len(its))
+        if len(reads) == 1:
+            landed = {"kind": "proxy", "token": "landed"}
+            assert mgr.queue.swap_play(items[0], items[0].play, landed, bump=False)
+        return real(its, output_id, endpoint_id)
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](False)
+    mgr.reach_changed()
+    # read again after the landing (the lane's own marks may race the other slot too)
+    assert reads[0] == 2 and len(reads) >= 2
+    assert [it.play for it in items] == [None, None]
+    assert [it.opener()["path"] for it in items] == [it.source["path"] for it in items]
+
+
+def test_an_older_read_landing_after_a_newer_one_never_writes_back_what_it_found_gone(node, monkeypatch):
+    """Reads of the ways in run side by side outside the locks (B-150): the
+    folder goes and a read begins — its disk slow to answer — then comes back
+    and a second read lands first, changing nothing. The first, landing last,
+    read the files gone; written, the slots would stream while their files
+    are here, and no event would come to set them right."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    real, first = substitute.native_plays, threading.Event()
+    held, release = threading.Event(), threading.Event()
+
+    def native_plays(its, output_id, endpoint_id):
+        found = real(its, output_id, endpoint_id)
+        if not first.is_set():
+            first.set()
+            held.set()
+            assert release.wait(15)         # the slow disk: read before, landing after
+        return found
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](True)
+    slow = threading.Thread(target=mgr.reach_changed)
+    slow.start()
+    assert held.wait(15)
+    node["gone"](False)
+    mgr.reach_changed()                     # the newer read lands first: nothing to change
+    release.set()
+    slow.join(15)
+    assert not slow.is_alive()
+    assert [it.play for it in items] == [None, None]
+    assert not any(_streams(it) for it in items)
+
+
+def test_what_the_sounding_slot_is_owed_survives_an_older_read_landing_last(node, monkeypatch):
+    """The slot the output sounds keeps its way in through a re-read and is
+    owed its reading until the output leaves it. A newer read owes it; an
+    older one landing after says nothing of it — it never clears the owe,
+    or the slot, left, would stream on while its file is here."""
+    from playback import substitute
+    mgr = node["mgr"]
+    items = _queue(node)
+    node["gone"](True)
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    mgr.reach_changed()
+    assert mgr.queue.swap_play(items[0], items[0].play, {"kind": "proxy", "token": "landed"}, bump=False)
+    mgr._latest_status = {"state": "playing", "track_index": 1}       # its stream sounds
+    real, first = substitute.native_plays, threading.Event()
+    held, release = threading.Event(), threading.Event()
+
+    def native_plays(its, output_id, endpoint_id):
+        found = real(its, output_id, endpoint_id)
+        if not first.is_set():
+            first.set()
+            held.set()
+            assert release.wait(15)
+        return found
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    node["gone"](False)
+    slow = threading.Thread(target=mgr.reach_changed)
+    slow.start()
+    assert held.wait(15)
+    mgr.reach_changed()
+    assert mgr._reach_owed is items[0] and items[0].play["kind"] == "proxy"
+    release.set()
+    slow.join(15)
+    assert mgr._reach_owed is items[0]
+    mgr._latest_status = {"state": "stopped", "track_index": 0}
+    mgr._reach_follows(None, "stopped")                                 # the output left it
+    assert _wait(lambda: items[0].play is None)

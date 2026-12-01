@@ -4,7 +4,7 @@ the browser away — the streams' sockets die without a word (or are cut), what
 the page sends meanwhile is held and sent when it comes back, past the replay
 window.
 
-The page that comes back re-opens both streams with fresh signatures, every
+The page that comes back re-opens its streams with fresh signatures, every
 read the node refused as stale is answered once more and no more, and what it
 shows is the node's state — never what was true when it left (B-81, the owner's
 phone on 2026-11-11). Skipped where Node is not.
@@ -62,9 +62,6 @@ function serve(method, path, init) {
   }
   if (path.startsWith('/api/player/browser/channel')) {
     return new Response(stream('channel', signal), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
-  }
-  if (path === '/api/settings/library/stream') {
-    return new Response(stream('library', signal), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
   }
   if (path === '/api/player/playlist') {
     if (node.hangPlaylist) {
@@ -155,8 +152,6 @@ for (const p of [shaPath, authPath, playerPath]) {
   // The link's grace is the page's to say; shortened here so a test waits it out
   vm.runInContext(fs.readFileSync(p, 'utf8').replace('DISCONNECT_GRACE_MS = 10000', 'DISCONNECT_GRACE_MS = 300'), g);
 }
-// The library wake channel's stream (app-shell.js), as the shell opens it.
-vm.runInContext("window.sseStream('/api/settings/library/stream', () => {}, () => {})", g);
 // The browser renderer's command channel (player.js), a claim that does not re-open on a wake.
 vm.runInContext("window.sseStream('/api/player/browser/channel?tab=t', () => {}, () => {}, { reopenOnWake: false })", g);
 
@@ -228,15 +223,14 @@ def _after(out: dict, path: str) -> list:
 
 def test_a_page_back_from_a_trip_whose_streams_died_in_silence_shows_the_node_now():
     """The sockets stay open and say nothing (no FIN: the phone slept, a NAT
-    forgot). The page that comes back re-opens both streams at once with
+    forgot). The page that comes back re-opens its stream at once with
     fresh signatures and paints the node's state — before, it showed what was
     true when it left until the 45 s idle check, with nothing said."""
     out = _run("silent")
     assert out["before"] == "A"
     assert (out["song"], out["pv"], out["queue"]) == ("B", 2, 2)
-    assert sorted(out["live"]) == ["events", "library"]
-    for path in ("/api/events", "/api/settings/library/stream"):
-        assert [r["status"] for r in _after(out, path)] == [200]
+    assert out["live"] == ["events"]
+    assert [r["status"] for r in _after(out, "/api/events")] == [200]
     # The renderer's command channel is a claim on the output: a wake does not re-open it (its dead
     # socket is found by the idle check, as before)
     assert _after(out, "/api/player/browser/channel") == []
@@ -248,12 +242,11 @@ def test_reads_held_past_the_window_are_answered_once_more_and_the_page_is_curre
     stale, each answered by one fresh signature, and the page current."""
     out = _run("cut")
     assert (out["song"], out["pv"]) == ("B", 2)
-    for path in ("/api/events", "/api/settings/library/stream"):
-        statuses = [(r.get("status"), r.get("auth")) for r in out["log"] if r["path"] == path and r["t"] > 100]
-        assert (401, "stale-ts") in statuses
-        refused = statuses.index((401, "stale-ts"))
-        assert (200, None) in statuses[refused + 1:], statuses
-    assert sorted(out["live"]) == ["channel", "events", "library"]
+    statuses = [(r.get("status"), r.get("auth")) for r in out["log"] if r["path"] == "/api/events" and r["t"] > 100]
+    assert (401, "stale-ts") in statuses
+    refused = statuses.index((401, "stale-ts"))
+    assert (200, None) in statuses[refused + 1:], statuses
+    assert sorted(out["live"]) == ["channel", "events"]
 
 
 def test_a_second_staleness_is_not_signed_again_at_once():

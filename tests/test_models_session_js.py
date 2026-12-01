@@ -56,7 +56,7 @@ def _run(scenario: str) -> list:
         _object("libraryWake"),
         _function("rerunWarmedDiscovery"),
         _line("window.addEventListener('sautium:wake'"),
-        "const heard = (type, data) => libraryWake._heard({ type, data: JSON.stringify(data) });",
+        "const heard = (event, data) => libraryWake._heard({ event, data });",
         scenario,
     ])
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)

@@ -27,6 +27,13 @@
  *   * The peak meter's interest
  *     → `window.meterWanted(bool)` from the HQPlayer screen; its readings
  *       arrive as `sautium:meter` events on this page's stream.
+ *
+ *   * The Library's words
+ *     → each `library` message is handed on as a `sautium:library` event
+ *       (app-shell.js libraryWake reads them: the wake, the connection's
+ *       name, the guidance trail, the words a screen hears by name). They
+ *       were a stream of their own until 2026-12-01 (B-224): a tab is ONE
+ *       connection to the node.
  */
 
 (() => {
@@ -122,11 +129,13 @@
   // streamed queue slot shows of its stream), 'preview' (phantom preview
   // enrichment changed — the open screen re-fetches its own snapshot),
   // 'research' (gear research transition), 'chat' (a message arrived, a
-  // thread was read, a friend came online). Browsers cap an HTTP/1.1
-  // origin at 6 connections for the whole browser; the previous three
-  // parallel streams per tab meant two tabs starved every other fetch
-  // into (pending) forever. Never open another standalone SSE here —
-  // new event kinds ride this channel. Every connection opens with
+  // thread was read, a friend came online), 'library' (the Library's
+  // words, handed to libraryWake). Browsers cap an HTTP/1.1 origin at 6
+  // connections for the whole browser, and the Web UI is plain HTTP: the
+  // previous three parallel streams per tab meant two tabs starved every
+  // other fetch into (pending) forever, and the Library's stream beside
+  // this one meant three tabs did (B-224). Never open another standalone
+  // SSE — new event kinds ride this channel. Every connection opens with
   // 'hello'; 'meter' carries the peak meter to the page that wants it.
   function connectEventsSSE() {
     if (_sseSource) _sseSource.abort();
@@ -196,6 +205,8 @@
           if (_chainRead) _chainRead.abort();
           _statusSeq++;
           meterInterest.restate();
+        } else if (msg.t === 'library') {
+          window.dispatchEvent(new CustomEvent('sautium:library', { detail: msg.d }));
         } else if (msg.t === 'meter') {
           // 'dropped': this page stopped reading long enough to lose its
           // interest (a frozen tab) — it asks anew if it still wants.

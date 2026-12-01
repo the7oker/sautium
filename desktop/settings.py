@@ -130,8 +130,9 @@ class SettingsDialog(ctk.CTkToplevel):
         from desktop.backup_task import backup_dir, export_dir
 
         # Node backup: "Create backup…" runs the same CLI a Docker node's weekly
-        # task runs (desktop/backup_task.py); the restore replaces the database
-        # with the file's (desktop/restore.py).
+        # task runs, as the person's (`--now`: beside the music;
+        # desktop/backup_task.py); the restore replaces the database with the
+        # file's (desktop/restore.py).
         self._section(tab, "Node backup", first=True)
         self._backup_status = self._status(tab, self._backup_status_text())
         row = self._button_row(tab)
@@ -150,7 +151,7 @@ class SettingsDialog(ctk.CTkToplevel):
             "Database (without the MusicBrainz catalogue) and identity documents in one file, "
             "encrypted with this node's key: it opens on a node that holds this identity. "
             "Restoring replaces this node's database; the current one is kept as "
-            "sautium__previous. The backup pauses while music plays."))
+            "sautium__previous. A backup is made at once, while music plays too."))
         self._rows["backup"].mount(tab)
 
         # Product C: what the owner did on another machine of the same account

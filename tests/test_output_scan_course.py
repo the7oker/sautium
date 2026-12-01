@@ -16,7 +16,6 @@ renderers are HTTP servers on loopback.
 import asyncio
 import contextlib
 import ipaddress
-import json
 import sys
 import threading
 from pathlib import Path
@@ -41,6 +40,8 @@ class Renderer:
 
     def __init__(self, udn: str, name: str, slow: float = 0.0) -> None:
         self.udn, self.name, self.slow = udn, name, slow
+        self.asked = threading.Event()              # its description was asked for
+        self.gate: threading.Event | None = None    # set: it answers only once this is
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.runner = None
@@ -51,6 +52,9 @@ class Renderer:
 
     async def _listen(self, port: int) -> int:
         async def described(_request):
+            self.asked.set()
+            if self.gate is not None:
+                await asyncio.get_running_loop().run_in_executor(None, self.gate.wait, 15)
             await asyncio.sleep(self.slow)          # a radio waking from power-save
             return web.Response(content_type="text/xml", text=(
                 '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
@@ -334,6 +338,45 @@ def test_a_renderer_added_by_hand_while_a_scan_runs_is_answering_at_its_end(lan,
     assert (row["pinned"], row["answering"]) == (True, True)
 
 
+def test_an_address_forgotten_while_the_scan_describes_stays_forgotten_at_its_end(lan, renderers):
+    """B-234: another device answers where a renderer was known, and its
+    address is forgotten while a scan describes the renderer — the scan's
+    end built its row from what it read before describing and put the
+    address back, to be probed at every press again."""
+    shelf = renderers()
+    taken = "http://127.0.0.1:9/d.xml"
+    lan.store["output.dlna_pinned"] = [{"udn": shelf.udn, "name": "Shelf", "location": shelf.location,
+                                        "locations": [shelf.location, taken]}]
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    assert shelf.asked.wait(15), "the scan never described the renderer"
+    player.forget_renderer_location(shelf.udn, taken)
+    shelf.gate.set()
+    scan.result(30)
+    assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location]
+    assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location]
+
+
+def test_a_renderer_added_by_hand_while_the_scan_describes_it_keeps_the_address_it_was_added_at(
+        lan, renderers):
+    """B-234: the hand-add's record of a renderer the scan reaches, made while
+    it describes, was replaced at its end by the record read before."""
+    shelf = renderers()
+    lan.answers["192.0.2.40"] = ([(f"{shelf.udn}::urn:x", shelf.location)], None)
+    asyncio.run(player._scan_run())
+    tunnel = renderers(udn=shelf.udn, name="Shelf")     # the same renderer at a second address
+    shelf.asked.clear()
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    assert shelf.asked.wait(15), "the scan never described the renderer"
+    assert asyncio.run(player.add_device(player.AddDeviceRequest(address=tunnel.location)))["kind"] == "dlna"
+    shelf.gate.set()
+    scan.result(30)
+    assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location, tunnel.location]
+    # pinned by the add, its pin is moved to where the scan reached it too
+    assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location, tunnel.location]
+
+
 def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(lan, monkeypatch):
     """Before any scan ends, its state is not known; a scan that does not
     reach it says it is not answering now; one that does, that it is."""
@@ -360,37 +403,30 @@ def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(
     assert lan.told[-1]["last"]["hqplayers"] == 1
 
 
-def test_the_library_stream_tells_each_page_the_scans_state_by_name(monkeypatch):
-    """Every connection of the Library stream is told `outputs` with the
-    scan's whole state — the page's one stream, no stream of its own."""
+def test_each_page_is_told_the_scans_state_by_name(monkeypatch):
+    """Every page's stream is told `outputs` among the Library's words, with
+    the scan's whole state — the page's one stream, no stream of its own."""
+    from tests.test_library_stream import Page
     trail = settings_router._GuidanceTrail()
     monkeypatch.setattr(settings_router, "_guidance_state", lambda: {"tasks": []})
     monkeypatch.setattr(settings_router, "_guidance", trail)
     monkeypatch.setattr(settings_router, "_library_streams", [])
+    monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
+    monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     state = {"boot": "test", "seq": 3, "running": {"id": 1, "phase": "asking", "asked": 12,
                                                    "total": 255, "answered": 0, "subnets": [],
                                                    "peers": 0, "started_at": "x"}, "last": None}
     monkeypatch.setattr(player, "_scan_said", state)
 
-    async def page():
-        events = (await settings_router.library_stream()).body_iterator
-        nxt = lambda: asyncio.wait_for(events.__anext__(), 5)  # noqa: E731
-        assert await nxt() == "data: {}\n\n"
-        assert (await nxt()).startswith("event: stream\n")
-        return events, nxt
-
     async def run():
-        one, two = await page(), await page()
+        pages = [await Page().open(), await Page().open()]
+        for page in pages:
+            await page.named("guidance")                     # the trail, at connect
         settings_router._tell_library_streams("outputs")
-        for _events, nxt in (one, two):
-            said = await nxt()
-            while said.startswith("event: guidance\n"):       # the trail, at connect
-                said = await nxt()
-            head, _, data = said.partition("\n")
-            assert head == "event: outputs", said
-            assert json.loads(data[len("data: "):]) == state
-        for events, _nxt in (one, two):
-            await events.aclose()
+        for page in pages:
+            assert await page.named("outputs") == state
+        for page in pages:
+            await page.close()
     try:
         asyncio.run(run())
     finally:

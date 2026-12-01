@@ -662,8 +662,8 @@ def _publish_load(snap: dict) -> None:
     """A band change of the load meter, for the Web UI: the snapshot kept
     (user_settings['p2p.load'] — a support bundle and the Sync screen's first
     paint read it) and said on the load's own channel, which reaches only
-    the screen that shows it (routers/settings.py, the Library stream's
-    `load` event)."""
+    the screen that shows it (routers/settings.py, the Library's word
+    `load`)."""
     try:
         from desktop.p2p import load_meter, pricing
         from routers.settings import _write
@@ -889,7 +889,7 @@ async def lifespan(app: FastAPI):
     from routers.p2p import start_chat_listener, stop_chat_listener
     start_chat_listener()
 
-    # Start sync SSE listener (bridges launcher NOTIFY → library SSE)
+    # Start sync SSE listener (bridges launcher NOTIFY → the Library's wakes)
     from routers.settings import start_sync_listener, stop_sync_listener
     start_sync_listener()
 
@@ -2057,7 +2057,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
     def progress_cb(msg: str, stats: dict):
         state["progress"] = msg
         state["stats"] = dict(stats)
-        # Push a wake event to every connected Library SSE client.
+        # A Library wake to every page's stream.
         # Throttled to scanner's existing checkpoint cadence (≈ one
         # callback per 100-256 files / phase transition), not the
         # per-row state["progress"] write.
@@ -2266,7 +2266,7 @@ async def scan_start(
     """Queue a scan (request_scan): started at once, or after the job that
     runs. `scope`: a folder inside one of the library's (its path as this
     node stores or reads it); none, every folder. Its progress is pushed on
-    the Library stream; /scan/status reads it."""
+    the page's stream as a Library wake; /scan/status reads it."""
     import library_root
     from playback import hqp_benchmark
     from scanner import scope_admitted

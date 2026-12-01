@@ -437,13 +437,18 @@ SHELF_DRIVER = WORDS + "\n" + "\n".join([
     _block("function followReach(screen, ask, text, rerender) {"),
     _block("async function refreshReach(screen) {"),
     _block("function markAlbumTile(tile, why) {"),
+    _block("function albumTiles(root) {"),
+    _block("async function askAlbumMarks(tiles) {"),
+    _block("function setAlbumMarks(tiles, said) {"),
+    _block("async function markShownAlbums(root, onSaid) {"),
+    _block("function followAlbumMarks(row, onSaid) {"),
     _block("async function homeShelf(sec, url, fill) {"),
 ]) + r"""
 // A row of album tiles as the page holds it: each tile its id, its class
 // and its mark's word — set in place, never made again.
 const made = [];
 const tile = (id, word = null) => {
-  const t = { dataset: { albumId: id }, marked: word !== null, mark: null };
+  const t = { dataset: { albumId: id }, marked: word !== null, mark: null, isConnected: true };
   made.push(id);
   t.classList = { toggle: (c, on) => { if (c !== 'is-not-here') throw new Error(c); t.marked = on; } };
   const put = el => { t.mark = el; el.remove = () => { t.mark = null; }; };
@@ -457,7 +462,7 @@ const shown = () => tiles.map(t => [t.dataset.albumId, t.marked, t.mark && t.mar
 const document = { createElement: tag => { if (tag !== 'span') throw new Error(tag); return {}; } };
 const tiles = [];
 const row = { isConnected: true,
-              querySelectorAll: sel => { if (sel !== '.album-tile[data-album-id]') throw new Error(sel); return tiles; },
+              querySelectorAll: sel => { if (sel !== '[data-album-id]') throw new Error(sel); return tiles; },
               replaceChildren: () => { throw new Error('the row was emptied'); } };
 let away = {};
 const asked = [];
@@ -510,6 +515,111 @@ def test_a_home_shelf_sets_the_marks_of_the_tiles_it_shows_in_place_whatever_pag
     home = _block("async function renderHome(root) {")
     assert "homeShelf(newSec, '/api/home/new-in-library?limit=20'," in home
     assert "homeShelf(recSec, '/api/home/recommendations?limit=20'," in home
+
+
+def test_every_row_of_album_tiles_draws_the_mark_and_follows_it_in_place():
+    """B-152, B-170: beyond Home's two shelves, every row that shows an album
+    tile draws the mark at its load and sets it again in place when what
+    opens here changes — the Listening-history row, Discovery's search
+    Albums (each page it scrolls in asked as the first is) and its shuffle,
+    Similar albums on an owned and a phantom album's page, a release
+    group's editions. The artist page's tiles draw the payload's mark, and
+    the page asks its payload again (followReach on the screen)."""
+    home = _block("async function renderHome(root) {")
+    assert "fillHomeRow(histSec.row, data.sessions, renderSessionTile);\n" \
+           "        // a card of one album wears its mark, followed as the shelves' are\n" \
+           "        followAlbumMarks(histSec.row);" in home
+    block = _block("function renderDiscoveryBlock(screen, descriptor, data, params) {")
+    assert "markShownAlbums(body);\n      followAlbumMarks(body);" in block
+    paging = _block("function attachBlockPaging(screen, descriptor, body, cursor, params, spill) {")
+    assert "if (descriptor.layout === 'albums') markShownAlbums(page);" in paging
+    assert "followAlbumMarks(row);" in _block("async function fetchShuffle(screen) {")
+    assert "followAlbumMarks(slot);" in _block("async function loadPhantomSimilar(screen, albumId) {")
+    album = _block("async function renderAlbum(root, albumId) {")
+    assert "if (similarReach !== _reachKey) markShownAlbums(slot, noteSimilarMarks);\n" \
+           "      followAlbumMarks(slot, noteSimilarMarks);" in album
+    group = _block("async function renderReleaseGroup(root, groupId) {")
+    assert "notHereWords(e.not_here).mark" in group and "followAlbumMarks(screen.querySelector('.h-scroll'));" in group
+    artist = _block("async function renderArtist(root, artistId, selectedMbid) {")
+    assert "notHereWords(a.not_here).mark" in artist and "${editionsBadge}${outBadge}</div>" in artist
+    for draw in ("function renderAlbumTile(item) {", "function renderSessionTile(item) {",
+                 "function renderAlbumRow(items) {", "function renderMosaicTile(item) {"):
+        assert "notHereWords(" in _block(draw), draw
+
+
+MEMO_DRIVER = WORDS + "\n" + "\n".join([
+    "const _reachScreens = new Set();",
+    "let _reachKey = 'k1';",
+    _block("function followReach(screen, ask, text, rerender) {"),
+    _block("async function refreshReach(screen) {"),
+    _block("function markAlbumTile(tile, why) {"),
+    _block("function albumTiles(root) {"),
+    _block("async function askAlbumMarks(tiles) {"),
+    _block("function setAlbumMarks(tiles, said) {"),
+    _block("async function markShownAlbums(root, onSaid) {"),
+    _block("function followAlbumMarks(row, onSaid) {"),
+]) + r"""
+// The album page's Similar albums, as renderAlbum keeps them: read once,
+// drawn again from what was read at every repaint of the page.
+let similarItems, similarReach;
+const noteSimilarMarks = said => {
+  const asked = new Set(said.ids);
+  (similarItems || []).forEach(a => {
+    if (asked.has(a.album_id)) a.not_here = said.not_here[a.album_id] || null;
+  });
+  similarReach = _reachKey;
+};
+const document = { createElement: () => ({}) };
+let away = {}, asked = 0;
+const fetch = (url, opts) => {
+  asked += 1;
+  const not_here = {};
+  JSON.parse(opts.body).ids.forEach(id => { if (away[id]) not_here[id] = away[id]; });
+  return Promise.resolve({ ok: true, json: () => Promise.resolve({ not_here }) });
+};
+const slotOf = () => {
+  const tiles = similarItems.map(a => {
+    const t = { dataset: { albumId: a.album_id }, isConnected: true, marked: !!a.not_here, mark: null };
+    t.classList = { toggle: (_c, on) => { t.marked = on; } };
+    const cover = { querySelector: () => t.mark, appendChild: el => { t.mark = el; el.remove = () => { t.mark = null; }; } };
+    t.querySelector = () => cover;
+    return t;
+  });
+  return { tiles, isConnected: true, querySelectorAll: () => tiles };
+};
+const fill = slot => {
+  if (similarReach !== _reachKey) markShownAlbums(slot, noteSimilarMarks);
+  followAlbumMarks(slot, noteSimilarMarks);
+};
+(async () => {
+  similarItems = [{ album_id: 'x', not_here: null }, { album_id: 'y', not_here: null }];
+  similarReach = _reachKey;
+  let slot = slotOf();
+  fill(slot);
+  const drawn = [asked];
+  // the disk is pulled: the page repaints first (its own payload changed),
+  // drawing its memo again, and the old slot's answer comes to no slot
+  _reachKey = 'k2'; away = { y: 'disk' };
+  slot.isConnected = false;
+  slot = slotOf();
+  fill(slot);
+  await new Promise(r => setTimeout(r, 0));
+  drawn.push(asked, slot.tiles.map(t => t.marked), similarItems.map(a => a.not_here));
+  // repainted again with nothing moved since: drawn from the memo, nothing asked
+  slot = slotOf();
+  fill(slot);
+  await new Promise(r => setTimeout(r, 0));
+  drawn.push(asked, slot.tiles.map(t => t.marked));
+  console.log(JSON.stringify(drawn));
+})();
+"""
+
+
+def test_similar_albums_drawn_again_from_what_was_read_never_draw_an_old_mark():
+    """The album page keeps its Similar albums once read and draws them
+    again when it repaints — which it does when what opens here changes:
+    their marks are read again then, and kept with the rows."""
+    assert _node(MEMO_DRIVER) == [0, 1, [False, True], [None, "disk"], 1, [False, True]]
 
 
 LEFT_DRIVER = REACH + r"""

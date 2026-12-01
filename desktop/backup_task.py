@@ -67,8 +67,6 @@ def describe_event(ev: dict, job: str = "Backup") -> str:
         return f"{job}: taking a snapshot and counting rows…"
     if phase == "dumping":
         return f"{job}: {fmt_bytes(int(ev.get('bytes') or 0))} written…"
-    if phase == "paused":
-        return f"{job} paused while music plays — resumes when playback stops"
     if phase == "identity":
         return f"{job}: adding identity documents…"
     if phase == "unlocking":
@@ -147,7 +145,8 @@ class CliRun:
 
     @classmethod
     def backup(cls, service_manager, on_event) -> "CliRun":
-        return cls(service_manager, ["create"], on_event, job="Backup")
+        # the person's "Create backup…": made at once, beside the music (B-214)
+        return cls(service_manager, ["create", "--now"], on_event, job="Backup")
 
     @classmethod
     def export(cls, service_manager, scope: str, artists: list, on_event) -> "CliRun":
