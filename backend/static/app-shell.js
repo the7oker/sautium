@@ -18204,6 +18204,7 @@
             <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">The account's password</span>
             ${window.Sautium.auth.passwordField('', '', 'current-password', 'data-key-pass')}
           </label>`}
+          ${another && !noPassword ? '<label class="pw-keep" hidden><input type="checkbox" data-key-keep> I understand, keep it</label>' : ''}
           <button class="profile-btn primary" data-go>${another ? 'Set up again' : 'Make the key'}</button>
           ${another ? '<button class="profile-btn destructive" data-make>Make a new identity</button>' : ''}
           <div data-line style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
@@ -18212,6 +18213,7 @@
     document.body.appendChild(overlay);
     const line = overlay.querySelector('[data-line]');
     const pass = overlay.querySelector('[data-key-pass]');
+    const keepBox = overlay.querySelector('[data-key-keep]');
     const close = () => { keySheetOpen = false; overlay.remove(); };
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const act = async (button, call) => {
@@ -18220,7 +18222,16 @@
       const r = await call(noPassword ? '' : pass.value);
       button.disabled = false;
       if (!r.ok) { line.textContent = r.error || 'That did not go through — try again.'; return; }
-      if (r.data && r.data.password) { line.textContent = r.data.password.door + ' Set the node up again with another.'; return; }
+      if (r.data && r.data.password) {
+        // The door's refusal, the phrase it drew with it; under a year, the
+        // person's word is asked here (B-161)
+        const weak = r.data.password;
+        if (keepBox) keepBox.parentElement.hidden = weak.zone !== 'word';
+        line.textContent = window.Sautium.auth.refusalWords(weak) + (weak.zone === 'word'
+          ? ' Tick the box to keep it, or set the node up again with another.'
+          : ' Set the node up again with another.');
+        return;
+      }
       close();
       if (another && r.data && r.data.key === null) { window.Sautium.auth.forget(); location.reload(); }
     };
@@ -18229,7 +18240,8 @@
       ? (pw) => window.Sautium.auth.decideNewIdentity(false, pw)
       : (pw) => window.Sautium.auth.resumeKey(pw)));
     const make = overlay.querySelector('[data-make]');
-    if (make) make.addEventListener('click', () => act(make, (pw) => window.Sautium.auth.decideNewIdentity(true, pw)));
+    if (make) make.addEventListener('click', () => act(make, (pw) =>
+      window.Sautium.auth.decideNewIdentity(true, pw, !!(keepBox && keepBox.checked))));
   }
 
   // The key's making in words: its estimate and when it began, said once —

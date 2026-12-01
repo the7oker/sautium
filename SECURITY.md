@@ -151,7 +151,10 @@ Personal facts — a pet's name, a date — are not in its dictionaries.
 
 Accepted, out of scope: a targeted attacker on the LAN who holds the account
 password, or who is answering in the node's place on a browser's very first
-sign-in; whoever holds a paired browser, or a script running in the page —
+sign-in; a listener on the LAN while a password is set or changed in the Web
+UI, who counts the meter's requests — one a keystroke — and so learns about
+how long a typed password is (not one pasted or drawn): a few bits, an
+attacker's search a few times shorter; whoever holds a paired browser, or a script running in the page —
 they can do what the owner can, the four outward changes above included,
 and can mark their report seen as the owner's own pages do, leaving the time
 on the screen that holds the change as its trace; so pair only devices you

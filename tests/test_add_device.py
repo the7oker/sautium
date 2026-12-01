@@ -105,6 +105,7 @@ def test_a_code_that_pairs_rides_the_links_and_no_other_does(links, monkeypatch)
     monkeypatch.setattr(device_auth, "_pin_prev", None)
     refused = []
     monkeypatch.setattr(device_auth, "pin_refused", lambda: refused.append(1))
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
     code = device_auth.issue_pin()
     answer = _device_links(8800, code.lower())
     assert [l["url"] for l in answer["links"]] == [f"http://10.1.2.3:8800/#pair={code}",

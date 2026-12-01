@@ -61,8 +61,8 @@ BRUTE FORCE. The two doors need different locks:
     UI"'s link), so it is long instead of guarded: 140 bits, out of reach of
     any count of guesses. It is never burned — a burn was a lever a LAN
     neighbour pulled to kill the code being scanned — and a wrong one is
-    told to the owner (pin_refused), a code this process minted and let
-    expire excepted.
+    told to the owner (pin_refused), a code this node minted and let
+    expire excepted — before a restart too (pairing_codes).
   * password — the sign-in hash's 128 MiB makes each try a memory cost, so
     an unbounded login endpoint would be a memory DoS: checks run in one of
     MEMORY_SLOTS (the key's derivation holds one for its whole run), and past
@@ -105,8 +105,9 @@ PIN_TTL_SECONDS = 5 * 60
 # How long a just-rotated code stays acceptable. Covers the gap between a
 # camera reading the QR and the phone finishing the request.
 PIN_ROTATE_GRACE = 30
-# The codes this process minted, by digest: a wrong code among them is one
-# that expired (a QR in a photo, an old tab) — not a guess, not told.
+# The codes this node minted, by digest (the table pairing_codes, read into
+# _minted at the start): a wrong code among them is one that expired (a QR in
+# a photo, an old tab, a link from before a restart) — not a guess, not told.
 _MINTED_KEEP = 1024
 
 # Every Argon2 call over a password here is 128 MiB — a sign-in's check, the
@@ -184,6 +185,7 @@ _failures_lock = threading.Lock()
 _pin: Optional[dict] = None          # {"code", "expires_at"}
 _pin_prev: Optional[dict] = None     # {"code", "valid_until"} — rotation grace
 _minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()
+_pin_issuing = threading.Lock()      # one rotation at a time (current_pin, from route threads)
 _pin_unrecorded = 0                  # wrong codes not yet in the record (pin_refused)
 _pin_recorded = 0                    # the record's count as this process last wrote it
 _pin_recording = False
@@ -220,10 +222,11 @@ def prime() -> None:
     on the event loop; the node key (a file parse), which the handshake
     signs with; and the password estimate, whose lists every door and
     sign-in reads: lists that are not this release's fail the start, not a
-    sign-in."""
+    sign-in; and the pairing codes this node minted before this start."""
     _epoch()
     _account_id()
     _expected_pubkey()
+    _load_minted()
     from desktop import password_strength  # noqa: F401
 
 
@@ -895,13 +898,16 @@ def _random_account(d, username: str, email: str, held: bool) -> dict:
             "public_key_hex": pubkey}
 
 
-async def decide_new_identity(make: bool) -> dict:
+async def decide_new_identity(make: bool, keep: bool = False) -> dict:
     """The owner's word on a key made that is not the identity this node's
     records name (key_state "another_identity"): `make` places it — the
     records the identity of record signed are another author's from then on
     — unless its password is under the estimate's edge (WeakPassword: the
-    account is made again with another); no takes the account back and the
-    setup is offered again. NothingHeld with no such key."""
+    account is made again with another), the edge the setup's own door
+    holds: refused under an hour, kept under a year on the person's word
+    (`keep`, asked where the refusal is said — the restore form, which made
+    the account, has no such box); no takes the account back and the setup
+    is offered again. NothingHeld with no such key."""
     global _held, _loop
     from desktop.node_identity import place_account_key, public_hex
     async with _create_lock:
@@ -912,8 +918,12 @@ async def decide_new_identity(make: bool) -> dict:
             _held = None
             await asyncio.to_thread(_undo_account, "another_identity")
             return {"key": None}
-        if held["weak"] is not None:
-            raise WeakPassword(held["weak"])
+        weak = held["weak"]
+        if weak is not None and (weak["zone"] == "refused" or not keep):
+            raise WeakPassword(weak)
+        if weak is not None:
+            # Written with the key's placement, as the setup's door writes it
+            held["account"]["kept"] = True
         _held = None
         pubkey = public_hex(held["key"])
         info = await asyncio.to_thread(place_account_key, _identity_dir(), held["key"],
@@ -1299,6 +1309,24 @@ def _digest(code: str) -> bytes:
     return hashlib.sha256(code.encode()).digest()
 
 
+def _load_minted() -> None:
+    """The codes the node's record keeps, newest last (prime, at the start)."""
+    from db_pool import db_query
+    rows = db_query("SELECT digest FROM (SELECT digest, minted_at FROM pairing_codes "
+                    "ORDER BY minted_at DESC LIMIT %(keep)s) newest ORDER BY minted_at",
+                    {"keep": _MINTED_KEEP})
+    _minted.clear()
+    _minted.update((bytes(row["digest"]), None) for row in rows)
+
+
+def _remember_minted(digest: bytes) -> None:
+    """A code minted, into the node's record; past _MINTED_KEEP the oldest go."""
+    from db_pool import db_execute
+    db_execute("INSERT INTO pairing_codes (digest) VALUES (%(d)s) ON CONFLICT DO NOTHING; "
+               "DELETE FROM pairing_codes WHERE digest IN (SELECT digest FROM pairing_codes "
+               "ORDER BY minted_at DESC OFFSET %(keep)s)", {"d": digest, "keep": _MINTED_KEEP})
+
+
 def issue_pin() -> str:
     """Mint a fresh pairing code, demoting the outstanding one to a short
     grace period rather than killing it outright.
@@ -1312,6 +1340,9 @@ def issue_pin() -> str:
         _pin_prev = {"code": _pin["code"],
                      "valid_until": time.time() + PIN_ROTATE_GRACE}
     code = _code(PIN_GROUPS)
+    # In the record before it is shown: a link drawn from it is one this
+    # node knows, whatever start reads it back
+    _remember_minted(_digest(code))
     _pin = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS}
     _minted[_digest(code)] = None
     while len(_minted) > _MINTED_KEEP:
@@ -1328,12 +1359,14 @@ def current_pin() -> dict:
     one replaced it. But not idempotent forever — a code past its half-life
     is replaced here, so what the host draws always has minutes left on it.
     Rotating on read rather than on a clock is what keeps the two in step:
-    the host redraws, and the redraw is itself the rotation."""
-    state = pin_state()
-    if state and state["expires_in"] > PIN_TTL_SECONDS // 2:
-        return state
-    issue_pin()
-    return pin_state()
+    the host redraws, and the redraw is itself the rotation. Off the loop:
+    a rotation writes the node's record (issue_pin)."""
+    with _pin_issuing:
+        state = pin_state()
+        if state and state["expires_in"] > PIN_TTL_SECONDS // 2:
+            return state
+        issue_pin()
+        return pin_state()
 
 
 def pin_state() -> Optional[dict]:
@@ -1363,7 +1396,7 @@ async def redeem_pin(code: str) -> bool:
     consume it, and a wrong code does not burn it: the code lives for minutes
     on the owner's own screen, so whoever can read it can pair either way,
     and at 140 bits no count of guesses reaches it. A wrong code is told
-    (pin_refused), unless it is one this process minted and let expire."""
+    (pin_refused), unless it is one this node minted and let expire."""
     if pin_seconds_left(code):
         return True
     given = (code or "").strip().upper()

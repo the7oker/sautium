@@ -478,6 +478,7 @@ def test_an_account_without_a_password_changes_on_the_code_its_host_shows(rotati
     for the change by the pairing code it shows now, carried in the box."""
     change, done = rotations
     monkeypatch.setattr(device_auth, "account_anonymous", lambda: True)
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
     code = device_auth.issue_pin()
     for wrong in ({}, {"pin": ""}, {"pin": "AAAA-AAAA"}, {"current_password": "the right one"}):
         assert change(username="named", password="a password now amber lanterns ford", **wrong).status_code == 403, wrong
@@ -771,6 +772,23 @@ def test_a_boxed_request_of_the_app_is_sealed_signed_and_carries_the_persons_wor
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_question_about_another_identity_carries_the_word_and_says_the_drawn_phrase():
+    """B-161: the owner's "make it" carries the person's word, and a refusal
+    said where no new-password block stands keeps the phrase the door drew."""
+    out = _page("return await window.Sautium.auth.decideNewIdentity(true, 'pw', true)",
+                store=dict(_SIGNED_IN), replies={"/api/auth/new-identity": [[200]]})
+    assert out["sent"]["/api/auth/new-identity"] == [{"make": True, "keep": True, "password": "pw", "pin": ""}]
+    weak = {"door": "One GPU would find this password in about 2 minutes.",
+            "offer": {"phrase": "tundra-maple-orbit-kettle", "count": "4 words from 7,776."}}
+    out = _page(f"return window.Sautium.auth.refusalWords({json.dumps(weak)})", store=dict(_SIGNED_IN))
+    assert out["result"] == ("One GPU would find this password in about 2 minutes. A phrase drawn for you: "
+                             "tundra-maple-orbit-kettle — 4 words from 7,776.")
+    out = _page(f"return window.Sautium.auth.refusalWords({json.dumps({'door': 'Yours.'})})",
+                store=dict(_SIGNED_IN))
+    assert out["result"] == "Yours."
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_a_node_with_no_identity_signs_no_browser_in_and_pins_nothing():
     """An answer without an identity is refused at the password and pairing
     doors before anything is sent; creating an account takes it — asking
@@ -841,6 +859,7 @@ def test_the_pairing_code_is_the_hosts_to_read(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_hmac, "_seen_wall", [])
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     monkeypatch.setattr(device_auth, "_pin", None)
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
     app = FastAPI()
     app.include_router(auth.router)
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
@@ -955,6 +974,7 @@ def test_a_try_let_in_holds_the_door_until_its_answer_however_long_it_takes(logi
 def test_a_change_without_the_hosts_code_costs_its_code_nothing(rotations, monkeypatch):
     change, _done = rotations
     monkeypatch.setattr(device_auth, "account_anonymous", lambda: True)
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
     code = device_auth.issue_pin()
     told = []
 
@@ -1369,6 +1389,27 @@ def test_the_door_asks_about_another_identity_when_its_key_is_made(lost_key, fre
     assert (fresh_node / "node_ed25519.key").exists() and lost_key.arrived
     with pytest.raises(device_auth.NothingHeld):                         # nothing waits any more
         asyncio.run(device_auth.decide_new_identity(True))
+
+
+def test_the_owner_s_make_carries_the_person_s_word_for_a_password_under_a_year(lost_key, fresh_node,
+                                                                                doors, monkeypatch):
+    """B-161: where the restore form made the account, the word for a password
+    one GPU would find within a year is asked at the question — and rides it."""
+    from routers import auth
+    monkeypatch.setattr(auth, "_secret", lambda: b"node secret")
+    lost_key.signed_by(_key_of("owner", "the right one"))
+    doors.post("/api/auth/create-account", json=_seal(doors.get("/api/auth/handshake").json(), {
+        "username": "owner", "password": "Sunshine1!", "setup_code": lost_key.code}))
+    lost_key.births.finish()
+    monkeypatch.setattr(device_auth, "_doors", {name: {"failures": 0, "shut_until": 0.0, "in_flight": 0}
+                                              for name in ("login", "signed")})
+    monkeypatch.setattr(device_auth, "_record_failure", lambda _key, n=1: n)
+
+    def answer(**keep):
+        return doors.post("/api/auth/new-identity", json=_seal(doors.get("/api/auth/handshake").json(),
+                                                               {"make": True, "password": "Sunshine1!", **keep}))
+    assert answer().status_code == 200 and not (fresh_node / "node_ed25519.key").exists()
+    assert answer(keep=True).status_code == 200 and (fresh_node / "node_ed25519.key").exists()
 
 
 def _disk_full(*_a):

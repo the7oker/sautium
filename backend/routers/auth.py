@@ -333,6 +333,8 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
 
 class NewIdentityRequest(IdentityWord):
     make: bool
+    # The person's word for a password one GPU would find within a year
+    keep: bool = False
 
 
 @router.post("/new-identity")
@@ -347,7 +349,7 @@ async def new_identity(opened=boxed(NewIdentityRequest)) -> dict:
     req, reply = opened
     await vouch_identity(req)
     try:
-        return reply(await device_auth.decide_new_identity(req.make))
+        return reply(await device_auth.decide_new_identity(req.make, req.keep))
     except device_auth.NothingHeld:
         raise HTTPException(status_code=409, detail="no key waits for that answer")
     except device_auth.WeakPassword as e:
@@ -581,4 +583,4 @@ async def get_pin(request: Request) -> dict:
     Signed by the host alone (_host_only): the launcher holds the server
     secret; a browser's device token is refused."""
     _host_only(request)
-    return device_auth.current_pin()
+    return await asyncio.to_thread(device_auth.current_pin)

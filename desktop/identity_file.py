@@ -706,7 +706,8 @@ def import_(identity_dir: Path, data: bytes, passphrase: Optional[str]) -> dict:
 # ---------------------------------------------------------------------------
 # The console (scripts/setup.py) speaks to it through stdin and stdout alone:
 #   phrase   → a phrase drawn (password_strength.phrase_offer) and the words, as JSON
-#   check    ← the passphrase's line; → its verdict and the lock's estimate
+#   check    ← the passphrase's line; → its verdict, the note beside it and the
+#            lock's estimate
 #   export   ← the passphrase's line (none with --no-passphrase); → the file
 #   peek     ← the file; → its summary, the folder's refusal, the database's word
 #   import   ← the passphrase's line, the file's length's line, the file;
@@ -729,7 +730,8 @@ def _reply(obj: dict) -> None:
     sys.stdout.flush()
 
 
-def _ask_twice() -> str:
+def _ask_twice() -> Tuple[str, dict]:
+    """The passphrase typed twice, and the phrase offered before it."""
     import getpass
     from desktop import password_strength
     offer = password_strength.phrase_offer()
@@ -738,7 +740,14 @@ def _ask_twice() -> str:
     first = getpass.getpass("Passphrase — the phrase above, or your own: ")
     if getpass.getpass("The passphrase again: ") != first:
         raise IdentityFileError("The two passphrases are not the same: nothing was written.")
-    return first
+    return first, offer
+
+
+def strength_line(passphrase: str, verdict: dict, offer: dict) -> str:
+    """What the meter says of an accepted passphrase, as the Web UI's does
+    (B-201): the drawn phrase's own count while it is the phrase drawn, the
+    estimate's line otherwise."""
+    return offer["meter"] if passphrase == offer.get("phrase") else verdict["meter"]
 
 
 def _node() -> Tuple[Path, str]:
@@ -813,17 +822,20 @@ def main(argv=None) -> int:
         if args.command == "check":
             verdict = password_strength.verdict(_line(stdin), estimate_inputs(d))
             seconds = expected_seconds()
-            _reply({**verdict, "expected_s": round(seconds),
+            _reply({**verdict, "note": ESTIMATE_NOTE, "expected_s": round(seconds),
                     "expected_words": password_strength.words(seconds)})
             return 0
         if args.command == "export":
             interactive = args.out is not None and sys.stdin.isatty()
-            passphrase = None if args.no_passphrase else _ask_twice() if interactive else _line(stdin)
+            passphrase, offer = (None, None) if args.no_passphrase else _ask_twice() if interactive \
+                else (_line(stdin), None)
             if args.out is None and sys.stdout.isatty():
                 raise IdentityFileError("The file is bytes: send it to a file (> FILE, or --out FILE).")
             if passphrase is not None:
-                check_passphrase(passphrase, estimate_inputs(d), args.keep)
+                verdict = check_passphrase(passphrase, estimate_inputs(d), args.keep)
                 if interactive:
+                    _say(strength_line(passphrase, verdict, offer))
+                    _say(ESTIMATE_NOTE)
                     _say(f"Locking the file: {password_strength.words(expected_seconds())}.")
             data = export(d, passphrase, keep=args.keep)
             if args.out is not None:
