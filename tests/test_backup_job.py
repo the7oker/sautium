@@ -99,7 +99,8 @@ def test_the_job_gets_no_password_and_the_databases_login(job):
     assert "POSTGRES_PASSWORD" not in os.environ
     assert seen["argv"] == ["create"]
     source = (BACKEND / "backup_job.py").read_text(encoding="utf-8")
-    assert '"create", "--progress-json", "--cancel-on-stdin"' in source
+    # a person's backup: made at once, beside the music (B-214)
+    assert '"create", "--now", "--progress-json", "--cancel-on-stdin"' in source
     assert "--password" not in source and "stdin.write" not in source
     assert "p2p_password" not in source and "P2P_" not in source
 
