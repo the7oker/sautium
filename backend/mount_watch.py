@@ -5,7 +5,7 @@ mounts beneath one reaches the container's own mount table. The kernel says
 when that table changes — a `poll()` on /proc/self/mountinfo wakes with
 POLLERR|POLLPRI — so one thread blocks there, with no timer and no door of
 the host channel. On each change it runs what depends on the table: the
-folder sheet's list (the Library stream), each folder's look (a card pulled
+folder sheet's list (a Library wake), each folder's look (a card pulled
 or put back: the notice, and through it the folder watcher's re-arm), and a
 disk the library never had, counted once to be offered for one tap
 (library_root.count_new_disks, LIBRARY-FOLDERS-1 §3.2).

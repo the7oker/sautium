@@ -499,7 +499,6 @@ def _resolve_provider(req_provider: Optional[str]) -> str:
          undone by the launcher rewriting backend.env,
       3. first available provider in the registry."""
     from providers import available_providers, get_provider
-    from routers.settings import _canon_provider
 
     providers = available_providers()
     if not providers:
@@ -508,7 +507,7 @@ def _resolve_provider(req_provider: Optional[str]) -> str:
             detail="No LLM providers configured. Set CLAUDE_CODE_ENABLED, ANTHROPIC_API_KEY, or OPENAI_API_KEY.",
         )
 
-    name = _canon_provider(req_provider or _user_settings_value("ai.provider"))
+    name = req_provider or _user_settings_value("ai.provider")
     if get_provider(name) is None:
         # Requested provider isn't available — pick whatever first
         # appears in the registry (claude_code wins when it's ready).
@@ -523,8 +522,7 @@ def picked_provider() -> Optional[str]:
     sent it. _resolve_provider's fall-through to the first registered
     provider is for a chat the owner is having."""
     from providers import get_provider
-    from routers.settings import _canon_provider
-    name = _canon_provider(_user_settings_value("ai.provider"))
+    name = _user_settings_value("ai.provider")
     return name if name and get_provider(name) else None
 
 

@@ -20,7 +20,7 @@ from typing import Optional
 
 import customtkinter as ctk
 
-from desktop.api_client import BackendAPIClient
+from desktop.api_client import BackendAPIClient, library_wake
 from desktop.config_manager import load_config, save_config, update_config
 from desktop.node_identity import IdentitySettling
 from desktop.service_manager import ServiceManager
@@ -608,8 +608,8 @@ class LauncherApp(ctk.CTk):
             return
         self._streams_started = True
 
-        def _consume(path: str, handler):
-            for _ in self.api_client.stream(path):
+        def _consume(path: str, handler, wake):
+            for _ in self.api_client.stream(path, wake=wake):
                 if self._shutting_down:
                     return
                 try:
@@ -617,8 +617,10 @@ class LauncherApp(ctk.CTk):
                 except RuntimeError:
                     return          # main loop gone
 
+        # The Library's wakes ride the page's one stream (routers/player.py
+        # events_stream) among its other messages
         threading.Thread(target=_consume,
-                         args=("/api/settings/library/stream", self._on_library_event),
+                         args=("/api/events", self._on_library_event, library_wake),
                          daemon=True).start()
 
     def _on_library_event(self):

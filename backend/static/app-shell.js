@@ -947,27 +947,29 @@
     updateFabVisibility(currentRoute);
   }
 
-  /* ---------- Library wake channel ----------
-     One SSE connection for every surface that reacts to scan / enrich /
-     sync / settings movement. Each screen used to open its own copy of
-     /api/settings/library/stream — Library, Streaming library, Sync &
-     P2P — and the guidance trail below needs one open on every route,
-     which would have made a fourth connection to a single endpoint
-     against the browser's six-per-origin budget. Subscribers get the
-     same abort() shape sseStream returns, so leaving a screen still
-     reads the same at the call site.
+  /* ---------- The Library's words ----------
+     Every surface that reacts to scan / enrich / sync / settings movement,
+     and every screen that hears a word of the node by name, reads them here.
+     They come on the page's one stream (player.js, /api/events, as
+     `sautium:library`): a tab holds ONE connection to the node. Until
+     2026-12-01 they were a stream of their own beside it, and three tabs
+     held six — all the browser keeps to a host over HTTP/1.1 — so the
+     fourth request waited in the browser, signed as it was made, and the
+     node refused it as stale (B-224). Subscribers get the abort() shape
+     sseStream returns, so leaving a screen reads the same at the call site.
 
-     Two kinds of word come down it. A wake (`on`) says "something a screen
-     here shows moved" and carries nothing: the screen reads its own state
-     again. A named event (`onEvent`) carries its payload — `guidance`, the
-     trail; `load`, the node's load; `claude`, `codex` and `canonization`,
-     the AI screen's words; `stream`, a connection's name at its connect —
-     and is no wake: only who asked for it by name hears it.
+     Two kinds of word come. A wake (`on`) says "something a screen here
+     shows moved" and carries nothing: the screen reads its own state again.
+     A named word (`onEvent`) carries its payload — `guidance`, the trail;
+     `load`, the node's load; `claude`, `codex` and `canonization`, the AI
+     screen's words; `hqplayer_here`, `outputs`; `stream`, a connection's
+     name at its connect — and is no wake: only who asked for it by name
+     hears it.
 
      The node sends `load` only to a connection whose page shows it: the
-     stream names its connection at connect (`stream`), and this side says
-     "this connection shows the load" while something here listens for it,
-     and takes it back when nothing does (_sayLoad). A connection that drops
+     connection is named at its connect (`stream`), and this side says "this
+     connection shows the load" while something here listens for it, and
+     takes it back when nothing does (_sayLoad). A connection that drops
      takes its interest with it; the next one's name has it said again.
 
      `models` the same way: the page's search session (sayModels — Discovery
@@ -977,7 +979,6 @@
   const libraryWake = {
     subs: new Set(),
     named: new Map(),
-    ctrl: null,
     timer: null,
     id: null,                               // this connection's name
     _loadSaid: { id: null, on: false },     // the last word sent about the load, and for which connection
@@ -986,21 +987,13 @@
     _modelsSaid: { id: null, word: 'null' },
     _modelsSeq: 0,
     models: null,                           // the last `models` heard: { loaded, loading }
-    _open() {
-      if (this.ctrl) return;
-      this.ctrl = window.sseStream('/api/settings/library/stream',
-        (event) => this._heard(event),
-        (_err) => { /* sseStream auto-reconnects with backoff */ });
-    },
     on(fn) {
       this.subs.add(fn);
-      this._open();
       return { abort: () => this.subs.delete(fn) };
     },
     onEvent(name, fn) {
       if (!this.named.has(name)) this.named.set(name, new Set());
       this.named.get(name).add(fn);
-      this._open();
       if (name === 'load') this._sayLoad();
       return {
         abort: () => {
@@ -1032,7 +1025,6 @@
        new connection while there is one — the words ordered as the load's. */
     sayModels(word) {
       this._modelsWord = word;
-      this._open();
       this._sendModels();
     },
     _sendModels() {
@@ -1055,18 +1047,17 @@
                                non_ascii: !!(w && w.non_ascii), seq: this._modelsSeq }),
       }).catch(err => console.debug('search session not delivered; the next connection says it again:', err));
     },
-    _heard(event) {
-      if (event.type === 'message') { this._fanOut(); return; }
-      if (event.type === 'stream') {
-        this.id = JSON.parse(event.data).id;
+    _heard({ event, data }) {
+      if (event === 'wake') { this._fanOut(); return; }
+      if (event === 'stream') {
+        this.id = data.id;
         this._sayLoad();
         this._sendModels();
       }
-      const payload = JSON.parse(event.data);
-      if (event.type === 'models') this.models = payload;
-      const subs = this.named.get(event.type);
+      if (event === 'models') this.models = data;
+      const subs = this.named.get(event);
       if (!subs || !subs.size) return;
-      subs.forEach(f => f(payload));
+      subs.forEach(f => f(data));
     },
     // A single enrichment run hits the server's progress callback a dozen
     // times in the first second (GPU init, text embeddings, lyrics
@@ -1082,8 +1073,9 @@
       }, 200);
     },
   };
+  window.addEventListener('sautium:library', e => libraryWake._heard(e.detail));
 
-  // A page back from a trip re-opens every stream (auth.js `sautium:wake`,
+  // A page back from a trip re-opens its stream (auth.js `sautium:wake`,
   // raised before this page's own visibilitychange handlers run): the
   // connection it had is being dropped, and the node may still list it — a
   // word said to it would hold models for a connection nobody reads. The
@@ -1092,7 +1084,7 @@
 
   /* ---------- Guidance trail ----------
      The node knows what still needs a human; this side knows where that
-     thing lives. The node says the trail on the Library stream (`guidance`:
+     thing lives. The node says the trail among the Library's words (`guidance`:
      at connect, and whenever its set of tasks changes), so the page asks for
      it once, for the first paint, and never at a wake — until 2026-11-24 it
      asked GET /api/settings/guidance at every wake of the stream, which
@@ -11074,7 +11066,7 @@
      written to its files (it restarts to take them), its DAC heard leaving
      and coming back. GET /api/host/hqplayer says it, the host agent's
      requests (GET /api/host) which act is under way. Read when a screen that
-     shows it opens and at every `hqplayer_here` on the Library stream —
+     shows it opens and at every `hqplayer_here` among the Library's words —
      HQPlayer itself asked (`look`) while one shows it — never on a timer.
      Every read also tells a restart the node made by itself, once. Draft
      words (level C). */
@@ -11291,9 +11283,7 @@
           </svg>
         </button>
       </header>
-      <div class="hqp-body" id="hqpBody">
-        <div class="hqp-loading">Loading…</div>
-      </div>
+      <div class="hqp-body" id="hqpBody"></div>
     `;
     screen.querySelector('[data-action="back"]').addEventListener('click', () => {
       goBack('home');
@@ -11479,14 +11469,9 @@
     async function load() {
       const fresh = claimFresh('hqp.load');
       const body = screen.querySelector('#hqpBody');
-      // First-time render shows the Loading placeholder; subsequent
-      // refreshes (filter pick, refresh button) keep current content
-      // visible while the fetch is in flight so the screen doesn't
-      // flash to "Loading…" and back. Without this guard, every
-      // small DSP change strobed the entire panel.
-      if (!body.firstElementChild) {
-        body.innerHTML = `<div class="hqp-loading">Loading…</div>`;
-      }
+      // The header is drawn at the mount and the body when the state comes
+      // (B-223): no placeholder word stands in for it, and a refresh (a filter
+      // pick, the refresh button) keeps what is drawn while it reads
       let s;
       // The Diagnostics block is optional: its fetch failing leaves the
       // block out, never the screen.
@@ -13653,14 +13638,24 @@
       </div>`;
   }
 
+  // The gear screens' header: back to Profile where there is no history
+  const GEAR_HEAD = (title) => `
+      <div class="profile-header">
+        <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
+        <h1>${escapeProfileHtml(title)}</h1>
+        <span></span>
+      </div>`;
+
   async function renderGearSystem(root) {
+    const body = sectionFrame(root, 'System analysis', { cls: 'gsys-screen', back: 'more/profile',
+                                                         head: GEAR_HEAD('System analysis') });
     let data = null;
     try {
       const r = await fetch('/api/profile/gear/system');
       if (r.ok) data = await r.json();
     } catch (_) { /* fall through */ }
     if (!data) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">System analysis</h2></div><div class="placeholder">Could not load the system analysis.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load the system analysis.</div>');
       return;
     }
 
@@ -13731,13 +13726,7 @@
       ? `Peak target ${data.peak_target_db} dB SPL · your library DR p50 ${lib.dr_p50} / p90 ${lib.dr_p90} dB`
       : `Peak target ${data.peak_target_db} dB SPL`;
 
-    root.innerHTML = `
-      <section class="screen gsys-screen">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-gsys-back>${PROFILE_ICONS.back}</button>
-          <h1>System analysis</h1>
-          <span></span>
-        </div>
+    paintBody(body, `
         <p class="gsys-context">${libLine}. Deterministic layer only — spec math with
           audibility thresholds; community sentiment lives on each model's sheet.</p>
         ${groups}
@@ -13746,12 +13735,7 @@
           <span class="gsys-tier gsys-tier-m">M</span> measured ·
           <span class="gsys-tier gsys-tier-d">D</span> derived by the engine ·
           <span class="gsys-tier gsys-tier-f">F</span> community voice (informs, never gates)
-        </p>
-      </section>`;
-    const back = root.querySelector('[data-gsys-back]');
-    if (back) back.addEventListener('click', () => {
-      goBack('more/profile');
-    });
+        </p>`);
     root.querySelectorAll('[data-gear-nav]').forEach(el =>
       el.addEventListener('click', () => navigate('more/gear/' + el.dataset.gearNav)));
   }
@@ -13768,6 +13752,8 @@
 
   async function renderGearAdvisor(root, opts) {
     opts = Object.assign({ target: 'harman', spkType: '', spkShape: '' }, opts || {});
+    const body = sectionFrame(root, 'Upgrade advisor', { cls: 'gsys-screen', back: 'more/profile',
+                                                         head: GEAR_HEAD('Upgrade advisor') });
     const targetVariant = opts.target;
     let data = null;
     try {
@@ -13778,7 +13764,7 @@
       if (r.ok) data = await r.json();
     } catch (_) { /* fall through */ }
     if (!data) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">Upgrade advisor</h2></div><div class="placeholder">Could not load.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load.</div>');
       return;
     }
 
@@ -13868,13 +13854,7 @@
         </div>`;
     }).join('');
 
-    root.innerHTML = `
-      <section class="screen gsys-screen">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-gadv-back>${PROFILE_ICONS.back}</button>
-          <h1>Upgrade advisor</h1>
-          <span></span>
-        </div>
+    paintBody(body, `
         <p class="gsys-context">Your listening axes (share of genre weight) — candidate traits are
           matched against these, and against your library's dynamics
           (DR p50 ${lib.dr_p50 ?? '—'} / p90 ${lib.dr_p90 ?? '—'} dB).</p>
@@ -13968,12 +13948,7 @@
         <p class="gsys-legend">▲ addresses a criticized spot in your gear · + adds something yours isn't praised for ·
           ≈ parity · ▼ trade-off. Terms are attributed community voice (forum tier), never converted to scores;
           compatibility comes from the deterministic pair engine — see System.</p>
-        <p class="gsys-legend">${escapeProfileHtml(data.pool_note || '')}</p>
-      </section>`;
-    const back = root.querySelector('[data-gadv-back]');
-    if (back) back.addEventListener('click', () => {
-      goBack('more/profile');
-    });
+        <p class="gsys-legend">${escapeProfileHtml(data.pool_note || '')}</p>`);
     root.querySelectorAll('[data-gear-nav]').forEach(el =>
       el.addEventListener('click', () => navigate('more/gear/' + el.dataset.gearNav)));
     root.querySelectorAll('[data-registry-want]').forEach(btn => {
@@ -14057,6 +14032,13 @@
   }
 
   async function renderProfile(root) {
+    // Its edit opens on the profile read below: there is none to edit before it
+    const body = sectionFrame(root, 'Profile', { cls: 'screen-profile', head: `
+      <div class="profile-header">
+        <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
+        <h1>Profile</h1>
+        <button class="icon-btn" aria-label="edit" data-edit-toggle disabled>${PROFILE_ICONS.edit}</button>
+      </div>` });
     let profile = null, account = null, config = null, scrobbling = null;
     // emailStatus stays null at first paint — fetched in background
     // after render so a slow Worker can't hang the page. The verify
@@ -14082,7 +14064,7 @@
     } catch (_) { /* fall through */ }
 
     if (!profile) {
-      root.innerHTML = '<section class="screen"><div class="screen-head"><h2 class="screen-title">Profile</h2></div><div class="placeholder">Could not load the profile.</div></section>';
+      paintBody(body, '<div class="placeholder">Could not load the profile.</div>');
       return;
     }
 
@@ -14130,14 +14112,7 @@
           </div>
         `).join('');
 
-    root.innerHTML = `
-      <section class="screen screen-profile">
-        <div class="profile-header">
-          <button class="icon-btn" aria-label="back" data-back>${PROFILE_ICONS.back}</button>
-          <h1>Profile</h1>
-          <button class="icon-btn" aria-label="edit" data-edit-toggle>${PROFILE_ICONS.edit}</button>
-        </div>
-
+    paintBody(body, `
         <div class="identity-block">
           <button class="avatar-big" data-avatar-upload type="button" aria-label="upload avatar">
             ${profile.avatar_cover_id
@@ -14255,16 +14230,12 @@
           </span>
         </button>` : ''}
 
-      </section>
-    `;
+    `);
 
     _loadHwBlock(root);
     _loadLfmHistoryBlock(root);
     wireIdentityCopy(root);
 
-    root.querySelector('[data-back]').addEventListener('click', () => {
-      goBack('home');
-    });
     root.querySelectorAll('[data-gear-id]').forEach(btn => {
       btn.addEventListener('click', () => {
         const item = gear.find(g => g.id === btn.dataset.gearId);
@@ -14276,7 +14247,11 @@
     if (sysEntry) sysEntry.addEventListener('click', () => navigate('more/gear-system'));
     const advEntry = root.querySelector('[data-go-advisor]');
     if (advEntry) advEntry.addEventListener('click', () => navigate('more/gear-advisor'));
-    root.querySelector('[data-edit-toggle]').addEventListener('click', () => openInlineProfileEditor(profile));
+    // The header is the frame's, kept across redraws: its one handler is
+    // this read's profile
+    const edit = root.querySelector('[data-edit-toggle]');
+    edit.disabled = false;
+    edit.onclick = () => openInlineProfileEditor(profile);
 
     // No verify-email handler attached here — the email row starts in
     // "checking…" state with no clickable affordance, _refreshEmailRow
@@ -16163,7 +16138,13 @@
   // link points at gear that's in your chain, so the page resolves the
   // user_gear row for status + notes + Remove; a model that isn't yours
   // (only via a hand-typed URL) hits the placeholder fallback.
+  // One device's page: its frame drawn at the mount under the word "Gear",
+  // the device's category put in that title when the device is read
+  const gearFrame = (root, modelId) => sectionFrame(root, 'Gear', {
+    cls: 'screen-gear-detail', back: 'more/profile', head: GEAR_HEAD('Gear'), frame: `gear/${modelId}` });
+
   async function renderGearDetail(root, modelId) {
+    const body = gearFrame(root, modelId);
     let detail = null, userRow = null;
     try {
       const [dr, gr] = await Promise.all([
@@ -16181,9 +16162,7 @@
     // A hand-typed URL for a model you don't own lands on the fallback.
     if (!detail || !userRow) {
       const msg = detail ? 'This device is not in your chain.' : 'Could not load the device.';
-      root.innerHTML = `<section class="screen screen-gear-detail"><div class="profile-header"><button class="icon-btn" aria-label="back" data-gear-back>${PROFILE_ICONS.back}</button><h1>Gear</h1><span></span></div><div class="placeholder">${msg}</div></section>`;
-      const b = root.querySelector('[data-gear-back]');
-      if (b) b.addEventListener('click', () => { goBack('more/profile'); });
+      paintBody(body, `<div class="placeholder">${msg}</div>`);
       return;
     }
     // detail.id is gear_models.id (canonical); status / notes / DELETE key off
@@ -16374,13 +16353,9 @@
           </div>`;
       }
 
-      root.innerHTML = `
-        <section class="screen screen-gear-detail">
-          <div class="profile-header">
-            <button class="icon-btn" aria-label="back" data-gear-back>${PROFILE_ICONS.back}</button>
-            <h1>${escapeProfileHtml(categoryLabel(g.category))}</h1>
-            <span></span>
-          </div>
+      const body = gearFrame(root, modelId);
+      body.parentElement.querySelector('.profile-header h1').textContent = categoryLabel(g.category);
+      paintBody(body, `
           <div class="gear-sheet-title-block">
             <div class="gear-sheet-brand">${escapeProfileHtml(g.brand)}</div>
             <h2 class="gear-sheet-model">
@@ -16401,12 +16376,8 @@
           <div class="gear-detail-actions">
             <button class="profile-btn secondary" data-remove>Remove from chain</button>
           </div>
-        </section>
-      `;
+      `);
 
-      root.querySelector('[data-gear-back]').addEventListener('click', () => {
-        goBack('more/profile');
-      });
       const renameBtn = root.querySelector('[data-rename]');
       if (renameBtn) renameBtn.addEventListener('click',
         () => openGearRenameForm(g, () => renderGearDetail(root, modelId)));
@@ -16643,11 +16614,16 @@
   };
 
   const PROVIDER_OPTIONS = [
-    { id: 'claude_code', label: 'Claude Code (subscription)' },
-    { id: 'codex',       label: 'OpenAI Codex (subscription)' },
-    { id: 'anthropic',   label: 'Claude API' },
-    { id: 'openai',      label: 'OpenAI' },
+    { id: 'claude_code',   label: 'Claude Code (subscription)' },
+    { id: 'codex',         label: 'OpenAI Codex (subscription)' },
+    { id: 'anthropic',     label: 'Claude API' },
+    { id: 'openai',        label: 'OpenAI' },
+    // the endpoint this install's environment configures: its own name
+    // where the node says it (`compat`), this one where it does not
+    { id: 'openai_compat', label: 'Custom API' },
   ];
+  const providerLabel = (ai, id) => (id === 'openai_compat' && ai.compat && ai.compat.name)
+    || (PROVIDER_OPTIONS.find(p => p.id === id) || {}).label || id;
   // IDs here must match what each provider's models() method returns —
   // _resolve_model on the backend bails to models[0] when the picked
   // id isn't in the list, which silently flipped Anthropic users from
@@ -16970,9 +16946,7 @@
     const hasProvider = !!provider;
     const isClaudeCode = provider === 'claude_code';
     const isCodex = provider === 'codex';
-    const providerLabel = hasProvider
-      ? ((PROVIDER_OPTIONS.find(p => p.id === provider) || {}).label || provider)
-      : 'Not selected';
+    const pickedLabel = hasProvider ? providerLabel(ai, provider) : 'Not selected';
     const model = ai.model || '';
     const modelLabel = ((MODEL_OPTIONS[provider] || []).find(m => m.id === model) || {}).label || model || '—';
     const auth = ai.auth_state || 'not_authenticated';
@@ -16980,11 +16954,20 @@
     // A pick this install does not carry (restored from another node's
     // settings): its row stays, and the agent's block says why
     const outside = hasProvider && !(ai.providers || []).includes(provider);
+    // The OpenAI-compatible endpoint is the environment's whole: its model
+    // and its key are this install's, none to pick or set here
+    const isCompat = provider === 'openai_compat';
 
     // An OAuth sign-in is a CLI agent's, and those render their own block
     // (cliBlock below): this row is the API providers' key or its absence.
     let authRow;
-    if (auth === 'api_key_set') {
+    if (auth === 'environment') {
+      authRow = `
+        <div class="form-row">
+          <span class="form-label">Authentication</span>
+          <span class="form-value muted">Set up with this install</span>
+        </div>`;
+    } else if (auth === 'api_key_set') {
       authRow = `
         <div class="form-row stacked">
           <div class="row-stack">
@@ -17040,7 +17023,7 @@
         <div class="form-row">
           <span class="form-label">Provider</span>
           <button class="select-trigger ${hasProvider ? '' : 'muted'}" data-action="pick-provider">
-            ${escapeProfileHtml(providerLabel)}
+            ${escapeProfileHtml(pickedLabel)}
             <span class="chev">${SETTINGS_ICONS.chev}</span>
           </button>
         </div>
@@ -17050,6 +17033,8 @@
             ? '<span class="form-value muted">Select provider first</span>'
             : outside
             ? '<span class="form-value muted">Not in this install</span>'
+            : isCompat
+            ? `<span class="form-value">${escapeProfileHtml((ai.compat || {}).model || '')}</span>`
             : cliBlocksAuth
               ? '<span class="form-value muted">Sign in to choose</span>'
               : (isCli && cliReady)
@@ -17064,8 +17049,8 @@
                        <span class="chev">${SETTINGS_ICONS.chev}</span>
                      </button>`}
         </div>
-        ${isCli ? cliBlock : (hasProvider ? authRow : '')}
-        ${hasProvider && !isCli ? usageRow : ''}
+        ${isCli ? cliBlock : (hasProvider && !outside ? authRow : '')}
+        ${hasProvider && !isCli && !outside ? usageRow : ''}
       </div>
     `;
   }
@@ -17861,7 +17846,7 @@
   /* "Back up now" (backend/backup_job.py): the making only. Nothing is
      typed — the file is keyed on the node's own key (SEC-S5); it stays on
      the node — said where it is, with what that means — and nothing here
-     downloads it. The job's progress follows the Library stream. Old backups are counted, and
+     downloads it. The job's progress follows the Library's wakes. Old backups are counted, and
      "Keep the newest" is the owner's confirmed act, never the node's rule.
      Draft words for the owner's words review. */
   function backupLine(b) {
@@ -18339,6 +18324,7 @@
   // rescan: true = full (PortAudio reinit + fresh DLNA cache, the button);
   // 'soft' = re-render only (a scan's end, a wake); falsy = initial mount.
   async function renderOutputSettings(root, rescan) {
+    const body = sectionFrame(root, 'Audio output');
     const fresh = claimFresh('output.render');
     // heard before the read: a word that comes while it is in flight is kept
     // (_takeOutputScan orders it against the read's own)
@@ -18355,18 +18341,13 @@
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
     }
     if (!data) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Audio output')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Audio output')}
+    paintBody(body, `
         <div data-output-content>${_renderOutputs(data)}</div>
         <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide')}</div>
-      </section>`;
-    _wireBack(root);
+        <div class="form-group">${linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide')}</div>`);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
     if (root.querySelector('[data-hqp-here-line]')) {
@@ -18394,7 +18375,7 @@
      { boot, seq, running, last } — the scan under way (its phase, the
      addresses asked of the total, how many answered, what it covers) and the
      last one's end (when, what it covered, what it found, or that it failed).
-     GET /outputs carries it, and every change rides the Library stream by
+     GET /outputs carries it, and every change rides the Library's words by
      name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
      whoever started the scan — this page, another, or a play press. While it
      runs its line and bar are redrawn in place, never the list under them;
@@ -18411,7 +18392,7 @@
     return true;
   }
 
-  // The screen's words ride the Library stream by name; a connection that
+  // The screen's words are among the Library's, by name; a connection that
   // opens anew (`stream`) may have missed one, so the screen reads again.
   // The subscription leaves with the screen.
   function _hearOutputScan() {
@@ -19140,10 +19121,54 @@
       <span></span>
     </div>`;
 
-  function _wireBack(root) {
-    root.querySelector('[data-back]').addEventListener('click', () => {
-      goBack('home');
-    });
+  /* A section draws its header — the title and the way back — at its mount,
+     and its body when its data comes (B-223): a window is never a scrim over
+     an empty card while a first read is on its way, no "Loading…" stands in
+     for the body, and the header, once drawn, is never drawn over — a tap on
+     its back lands on the element it went down on. `sectionFrame` returns
+     the body, the header kept where this root shows the same section (an
+     in-place redraw, a window reused); a refusal is said in the body
+     (`paintBody`). `head` is the header's markup where the section's is its
+     own (Profile's, the gear screens'), with a `[data-back]` that goes back
+     to `back` where there is no history; `frame` names what the frame shows
+     where the title alone does not (one device's page). HQPlayer's screen
+     draws its own header at its mount the same way. */
+  function sectionFrame(root, title, { cls = 'screen-settings', head = null, back = 'home', frame = title } = {}) {
+    const shown = root.children.length === 1 ? root.firstElementChild : null;
+    if (shown && shown.dataset.frame === frame) return shown.querySelector(':scope > .section-body');
+    root.innerHTML = `<section class="screen ${cls}" data-frame="${escapeHtml(frame)}">`
+      + `${head === null ? _settingsHeader(title) : head}<div class="section-body"></div></section>`;
+    root.querySelector('[data-back]').addEventListener('click', () => goBack(back));
+    return root.firstElementChild.querySelector(':scope > .section-body');
+  }
+
+  /* The body drawn again keeps what a person typed (B-223): a field whose
+     text differs from what the markup gave it — read by its id — has that
+     text, its focus and its selection again in the new markup, where the
+     new markup has the field. A word of the node that redraws a screen (the
+     AI screen's `codex` while the Claude sign-in's code is pasted) never
+     empties a field under the fingers. */
+  const _TYPED = 'input:not([type]), input[type="text"], input[type="search"], input[type="password"], '
+    + 'input[type="email"], input[type="url"], input[type="tel"], input[type="number"], textarea';
+  function paintBody(body, html) {
+    const typed = [...body.querySelectorAll(_TYPED)]
+      .filter(el => el.id && el.value !== el.defaultValue)
+      .map(el => ({ id: el.id, value: el.value, focused: el === document.activeElement,
+                    start: el.selectionStart, end: el.selectionEnd }));
+    body.innerHTML = html;
+    // A puck whose target this paint removed goes now, a refusal's paint
+    // included (the frame's rail outlives its body)
+    guide.paint();
+    if (!typed.length) return;
+    const fields = [...body.querySelectorAll(_TYPED)];
+    for (const t of typed) {
+      const el = fields.find(f => f.id === t.id);
+      if (!el) continue;
+      el.value = t.value;
+      if (!t.focused) continue;
+      el.focus();
+      if (t.start !== null) el.setSelectionRange(t.start, t.end);
+    }
   }
 
   /* An outbound link as a settings row — the "learn more" hooks. A real
@@ -19404,32 +19429,23 @@
   }
 
   async function renderDatabases(root) {
+    const body = sectionFrame(root, 'Offline databases');
     const data = await _fetchDumps();
     if (!data) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Offline databases')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
     const families = Object.keys(DUMP_FAMILIES);
     if (!dumpsOffered(data)) {
-      root.innerHTML = `
-        <section class="screen screen-settings">
-          ${_settingsHeader('Offline databases')}
+      paintBody(body, `
           <div class="form-group">
             <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMPS_NOT_ON_NANO)}</div></div>
-          </div>
-        </section>`;
-      _wireBack(root);
+          </div>`);
       return;
     }
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Offline databases')}
+    paintBody(body, `
         ${families.map(f => `<div data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key], data.window)}</div>`).join('')}
-        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>
-      </section>
-    `;
-    _wireBack(root);
+        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>`);
     families.forEach(f => _wireDump(root, f));
     _wireDumpWindow(root, data.window);
     _subscribeDumpStream(root);
@@ -19626,13 +19642,13 @@
      SAUTIUM_PROFILE env its only override, for diagnostics — the owner's
      model switch, what it runs, and on a node its image holds the update
      (through the host agent) and the restart. Loads itself after render and
-     follows the host agent's answers over the Library stream. */
+     follows the host agent's answers among the Library's words. */
   let _hwBlockSub = null;
   async function _loadHwBlock(root) {
     const holder = root.querySelector('[data-hw-block]');
     if (!holder) return;
     if (_hwBlockSub) _hwBlockSub.abort();
-    // A wake of the Library stream is also a scan's or a backup's progress,
+    // A Library wake is also a scan's or a backup's progress,
     // several a second: it re-reads the host's side alone — the agent's
     // answers and which run of the node answers — and reads the node's own
     // state again only when that moved (an update ended, the node
@@ -19809,7 +19825,7 @@
   /* Last.fm listening history (Profile screen, when Last.fm is connected).
      The connection starts the import; Sync reads what Last.fm gained since —
      other players and services too. Loads itself after render and follows
-     the walk over the shared library stream, in place: the counts, the
+     the walk over the Library's shared wake, in place: the counts, the
      progress line and the bar change; the block re-renders only when a walk
      ends. Remove is the owner's explicit, confirmed removal of everything
      the import brought in. */
@@ -20103,22 +20119,17 @@
   }
 
   async function renderPhantoms(root) {
+    const body = sectionFrame(root, 'Streaming library');
     const ph = await _fetchPhantoms();
     if (!ph) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Streaming library')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
     _phantomsLast = ph;
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Streaming library')}
+    paintBody(body, `
         <div data-phantom-block>${_phantomBlockHTML(ph)}</div>
         <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide')}</div>
-      </section>
-    `;
-    _wireBack(root);
+        <div class="form-group">${linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide')}</div>`);
     _wirePhantoms(root);
     _subscribePhantomStream(root);
   }
@@ -20514,7 +20525,7 @@
      folder's name): escaped, never part of a path the page builds — the
      server hands each row's path, and resolves it again when it is sent.
      The list of places follows the mount table live: a disk plugged in
-     while the sheet is open appears in it (the Library stream wakes it).
+     while the sheet is open appears in it (a Library wake reads it).
      Draft words for the owner's words review. */
   function openMusicFolderSheet(onChosen, startAt) {
     if (document.querySelector('[data-folder-sheet]')) return;
@@ -20606,7 +20617,7 @@
       const btn = e.target.closest('[data-path]');
       if (btn) show(btn.dataset.path || null);
     });
-    // The Library stream wakes on the mount table's changes among much else
+    // The Library wakes on the mount table's changes among much else
     // (a scan's progress): only the list of places follows it — a folder's
     // own listing counts its files, and is asked for by a tap alone.
     const sub = libraryWake.on(() => { if (at === null) show(null); });
@@ -20628,14 +20639,14 @@
   }
 
   async function renderLibrary(root) {
+    const body = sectionFrame(root, 'Library');
     let lib = null;
     try {
       const r = await fetch('/api/settings/library');
       if (r.ok) lib = await r.json();
     } catch (_) {}
     if (!lib) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Library')}<div class="placeholder">Could not load the statistics.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
       return;
     }
 
@@ -20780,10 +20791,7 @@
     // a node with no local files at all, which is the "disk on the HQPlayer
     // box" case this exists for. The first import is always this button;
     // after it the output re-checks the library on every attach.
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Library')}
-
+    paintBody(body, `
         ${_foldersBlock(lib)}
 
         ${isEmpty ? '' : `
@@ -20807,10 +20815,8 @@
         ${emptyState}
         ${instrumentsRow}
         ${actions}
-      </section>
-    `;
+    `);
     paintLibraryFolders(lib);
-    _wireBack(root);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
@@ -20898,9 +20904,9 @@
     _askPrunePlan(lib.scan && lib.scan.prune_plan);
   }
 
-  /* Live Library updates over SSE. Replaces 1.5s polling per
+  /* Live Library updates by the Library's wakes. Replaces 1.5s polling per
      CLAUDE.md "Event-driven over polling" rule. Worker side wakes
-     /api/settings/library/stream subscribers at meaningful
+     every page's stream (/api/events, libraryWake) at meaningful
      checkpoints (start / progress callback / completion). Client
      re-fetches /api/settings/library on each wake and updates the
      same in-place targets that the old poll used. */
@@ -20917,7 +20923,7 @@
   // finds them moved — the counts, the size, the last scan's time, how much
   // is away. A scan too short to be seen running changes only these (the
   // folder watcher's, of a folder that left or came back), and so do other
-  // producers of the Library stream's wakes while no worker of this screen
+  // producers of the Library's wakes while no worker of this screen
   // runs (an HQPlayer library's import, a background pass): never a redraw.
   // While a scan runs, "Last scan" keeps its "running…".
   function _refreshLibraryNumbers(root, lib, scanRunning) {
@@ -21031,12 +21037,12 @@
   }
 
   /* ============ AI assistant screen — #more/ai ============ */
-  // The screen's words ride the Library stream by name (libraryWake):
+  // The screen's words are among the Library's (libraryWake), by name:
   // `claude` and `codex` — a CLI agent's install, sign-in or verdict moved —
   // and `canonization`, a batch of the AI canonization ran. Each reads the
-  // screen again in place; a connection of the stream that opens anew
+  // screen again in place; the page's stream connected anew
   // (`stream`) may have missed one, so it reads too. They were three streams
-  // of their own until 2026-11-30 (B-218): with the two every page holds,
+  // of their own until 2026-11-30 (B-218): with the two every page then held,
   // two tabs on this screen held eight connections, and the browser — six
   // to a host over HTTP/1.1 — held every other request of both tabs, signed
   // as it was made, until a stream ended; the node then refused them as
@@ -21151,6 +21157,7 @@
   // again. The screen's own re-renders (a stream wake, a canon batch, the
   // sign-in notice coming or going) read the verdict it holds.
   async function renderAI(root, { look = true } = {}) {
+    const body = sectionFrame(root, 'AI assistant');
     // The answer the page already asked for at its start: the canonization's
     // need names the offline databases only where they are offered
     const hardware = nodeHardware();
@@ -21160,8 +21167,7 @@
       if (r.ok) ai = await r.json();
     } catch (_) {}
     if (!ai) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('AI assistant')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
 
@@ -21186,17 +21192,12 @@
     });
     _signinOutcome('codex', 'Codex', codexState, cx => `${_codexVia(cx)}.`);
 
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('AI assistant')}
+    paintBody(body, `
         <div style="margin-top:calc(14*var(--px));">${_renderAi(ai, claudeState, codexState)}</div>
         ${researchNeedsClaude && claudeState ? `
           <div class="profile-group-label">Claude Code · gear research</div>
           <div class="form-group">${_renderClaudeCodeBlock(claudeState)}</div>` : ''}
-        ${_renderAiCanon(ai, dumpsOffered(hw))}
-      </section>
-    `;
-    _wireBack(root);
+        ${_renderAiCanon(ai, dumpsOffered(hw))}`);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));
     // A pick the node refused is said: the screen would otherwise show the
@@ -21218,7 +21219,8 @@
       }
     };
     onAction('[data-action="pick-provider"]', async () => {
-      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id));
+      const options = PROVIDER_OPTIONS.filter(p => (ai.providers || []).includes(p.id))
+        .map(p => ({ id: p.id, label: providerLabel(ai, p.id) }));
       const id = await openSettingsPicker({ title: 'Provider', options, currentId: ai.provider });
       if (id && id !== ai.provider) {
         await putPick('Provider', '/api/settings/ai/provider', { provider: id });
@@ -21251,7 +21253,7 @@
         const r = await fetch('/api/settings/ai/claude/install', { method: 'POST' });
         if (!r.ok) { await _ccError('Claude Code install failed', r); return; }
       } catch (err) { await _ccError('Claude Code install failed', null, err); return; }
-      // The install's transitions come as the Library stream's `claude`
+      // The install's transitions come as the Library's word `claude`
       render();
     });
     // Sign-in: start / paste the code / cancel. Each call returns the
@@ -21356,25 +21358,20 @@
   let _syncStreamCtrl = null;
 
   async function renderSync(root) {
+    const body = sectionFrame(root, 'Sync & P2P');
     const sync = await _fetchSyncState();
     if (!sync) {
-      root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Sync & P2P')}<div class="placeholder">Could not load the settings.</div></section>`;
-      _wireBack(root);
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
     }
 
-    root.innerHTML = `
-      <section class="screen screen-settings">
-        ${_settingsHeader('Sync & P2P')}
+    paintBody(body, `
         <div data-sync-content style="margin-top:calc(14*var(--px));">${_renderSync(sync)}</div>
         <div class="profile-group-label">Learn more</div>
         <div class="form-group">
           <div class="form-row stacked"><div class="row-stack-sub">This node keeps a local record of the identities it meets, and never shares it. The analysis it passes on carries its authors' public certificates, with their proof of work where this node holds it.</div></div>
           ${linkRow('What leaves your machine', siteLink(SITE_PATHS.privacy))}
-        </div>
-      </section>
-    `;
-    _wireBack(root);
+        </div>`);
     _wireSyncActions(root, sync);
     guide.paint();
     // A notice row's button (_renderNoticeRows) does what its toast's button
@@ -21447,7 +21444,7 @@
      Identity and Reachable rows, the Support row's moments; the notices on
      the same stream — a support request that waits or was withdrawn; the
      chat's events there — a friend came online; and the node's load as the
-     Library stream's `load` event, which carries the Headroom and Market
+     Library's word `load`, which carries the Headroom and Market
      rows' values and is painted in place, nothing fetched. Until 2026-11-24
      the identity's state and the notices arrived as Library wakes, the load
      as one of them every two seconds, and the friends online were read at

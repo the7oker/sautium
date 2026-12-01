@@ -4385,7 +4385,7 @@ a.am-kind { text-decoration: none; }
 .hqp-body {
   padding: calc(8 * var(--px)) 0 calc(40 * var(--px));
 }
-.hqp-loading, .hqp-error {
+.hqp-error {
   padding: calc(24 * var(--px)) calc(16 * var(--px));
   font-size: calc(13 * var(--px));
   color: var(--color-text-muted);
@@ -7307,6 +7307,10 @@ html { -webkit-tap-highlight-color: transparent; }
   padding: 0 0 calc(28 * var(--px));
   gap: 0;
 }
+/* A section's body under the header drawn at its mount (app-shell.js
+   sectionFrame): no box of its own, so its children lay out as the
+   screen's own did before it had one (a .screen is a flex column). */
+.section-body { display: contents; }
 
 /* Stacked-row modifier: label row on top, value/CTA row below. */
 .form-row.stacked {

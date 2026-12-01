@@ -148,6 +148,10 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      fed by slices; from then on a dump's arrival wakes every owned artist
      (mb_dump_load) and a pass stamps no artist its rows name no candidate
      for while its slice is unanswered (canon.content.canonicalize_pending).
+     The provider step (`ai_provider_name_v1`, 2026-12-01, WEB-STREAMS-1
+     B-227) renames once a pick stored under the Anthropic API's old name
+     (`ai.provider` = 'claude', the Web UI's until 2026-05-21) to its
+     registry's, `anthropic`: every reader takes the row as it is stored.
 
 Right after the schema deltas, once per database, the birth preset
 (`birth_preset_v1`, _apply_birth_preset): the switches a node's setup chose
@@ -290,6 +294,19 @@ def _save_hqp_choice(conn) -> dict:
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (key, json.dumps(value)))
     conn.commit()
     return {"chosen": chosen, "written": written}
+
+
+def _rename_ai_provider(conn) -> int:
+    """The Anthropic API's pick under the name the Web UI gave it before
+    the providers' registry named it (2026-05-21): every reader of
+    `ai.provider` takes the registry's name. Its key and model buckets
+    were never written under the old name."""
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE user_settings SET value = '"anthropic"'::jsonb
+                       WHERE key = 'ai.provider' AND value = '"claude"'::jsonb""")
+        renamed = cur.rowcount
+    conn.commit()
+    return renamed
 
 
 def _renormalize_identities() -> dict:
@@ -956,6 +973,10 @@ def apply_pending() -> dict:
         if not _marked(conn, "birth_preset_v1"):
             out["birth_preset"] = _apply_birth_preset(conn)
             _mark(conn, "birth_preset_v1")
+
+        if not _marked(conn, "ai_provider_name_v1"):
+            out["ai_provider_renamed"] = _rename_ai_provider(conn)
+            _mark(conn, "ai_provider_name_v1")
 
         if not _marked(conn, "hqp_choice_v1"):
             out["hqp_choice"] = _save_hqp_choice(conn)

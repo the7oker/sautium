@@ -39,7 +39,6 @@ from config import settings as app_settings
 from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn
 from desktop.p2p import load_meter
-from serving import EventStream
 from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED
 
@@ -49,59 +48,68 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
 # ============================================================
-# SSE: the Library stream
+# The Library's words, carried on the page's one stream
 # ============================================================
 #
-# The one connection a page holds on every route (app-shell.js
-# libraryWake). Three things ride it:
+# Every page hears them on its /api/events connection (routers/player.py
+# events_stream, player.js), as {"t": "library", "d": {"event", "data"}}
+# (app-shell.js libraryWake). Until 2026-12-01 they were a stream of their
+# own, /api/settings/library/stream, held by every tab beside /api/events:
+# three tabs of a node held six connections — all a browser keeps to a host
+# over HTTP/1.1, and the Web UI is plain HTTP (CLAUDE.md rule 8) — and every
+# other request of those tabs waited in the browser, signed as it was made,
+# until a stream ended; the node then refused it as stale (WEB-STREAMS-1,
+# B-224). The words:
 #
-#   a wake ("data: {}") — workers (scan / enrich) mutate _scan_state /
-#     _enrich_state in main.py and call notify_library_subscribers() at a
-#     meaningful checkpoint; the page re-fetches what its open screen shows.
-#     Wake-event, not payload queue, so workers don't pay serialization
-#     cost on every progress tick.
-#   `event: guidance` — the guidance trail, at connect and whenever its set
+#   `wake` — workers (scan / enrich) mutate _scan_state / _enrich_state in
+#     main.py and call notify_library_subscribers() at a meaningful
+#     checkpoint; the page re-fetches what its open screen shows. A wake,
+#     not a payload queue, so workers don't pay serialization cost on every
+#     progress tick. Said at connect too: a page that reconnects reads what
+#     it may have missed.
+#   `stream` — the connection's name, {"id"}, once, at connect: what the
+#     page quotes to say what this connection shows (the load, the models
+#     below).
+#   `guidance` — the guidance trail, at connect and whenever its set
 #     of tasks changes (_GuidanceTrail).
-#   `event: load` — the node's load as its meter published it (NOTIFY
+#   `load` — the node's load as its meter published it (NOTIFY
 #     sautium_load), sent only to a connection whose page said it shows the
-#     load (PUT …/library/stream/load, by the name `event: stream` gave the
+#     load (PUT …/library/stream/load, by the name `stream` gave the
 #     connection): the Sync screen, while it is open. A connection that
 #     drops takes its interest with it.
-#   `event: models` — the search models loaded and loading now
+#   `models` — the search models loaded and loading now
 #     (model_cache.state), sent only to a connection whose page said it
 #     shows an AI search (PUT …/library/stream/models): at the word, and at
 #     every load's start and end and every give-back. The same word is the
 #     page's search session: the scope's models are held from it to the
 #     page's next word or the connection's end (MODELS-ON-DEMAND-1).
-#   `event: claude`, `event: codex`, `event: canonization` — the AI
-#     assistant screen's words: a CLI agent's install, sign-in or verdict
-#     moved, a batch of the AI canonization ran. Payload-free; the screen
-#     reads GET /ai and the agent's state again. Each was a stream of its own
-#     until 2026-11-30 (WEB-FIXES-1, B-218): with the two every page holds,
-#     two tabs on that screen held eight connections, and the browser — six
-#     to a host over HTTP/1.1 — held every other request of both tabs, signed,
-#     until a stream ended; the node then refused them as stale. A page opens
-#     no stream of its own for a screen's wake: it rides this one by name.
-#   `event: hqplayer_here` — HQPlayer on this machine moved (hqp_here): a
-#     host agent's answer to an HQPlayer verb, its request left, its DAC
-#     heard leaving or coming back. Payload-free; the HQPlayer screen and the
+#   `claude`, `codex`, `canonization` — the AI assistant screen's words: a
+#     CLI agent's install, sign-in or verdict moved, a batch of the AI
+#     canonization ran. Payload-free; the screen reads GET /ai and the
+#     agent's state again. Each was a stream of its own until 2026-11-30
+#     (WEB-FIXES-1, B-218).
+#   `hqplayer_here` — HQPlayer on this machine moved (hqp_here): a host
+#     agent's answer to an HQPlayer verb, its request left, its DAC heard
+#     leaving or coming back. Payload-free; the HQPlayer screen and the
 #     Output picker read GET /api/host/hqplayer again (HQP-SERVICE-1).
-#   `event: outputs` — the Output scan's state (routers/player.py
-#     scan_said: the scan under way, its phase and the addresses asked of
-#     the total; the last one's end): at its start, each step of its count,
-#     each phase and its end, whole each time — the picker draws it in place
-#     (OUTPUT-SCAN-1, B-222).
+#   `outputs` — the Output scan's state (routers/player.py scan_said: the
+#     scan under way, its phase and the addresses asked of the total; the
+#     last one's end): at its start, each step of its count, each phase and
+#     its end, whole each time — the picker draws it in place (OUTPUT-SCAN-1,
+#     B-222).
 #
-# A named event is no wake: a page acts on one only where it subscribed to
-# it by name. Until 2026-11-24 every NOTIFY on sautium_identity and
-# sautium_notices woke this stream too, the load meter said its band changes
-# on sautium_identity, and the page asked GET /guidance at every wake: under
-# any activity, a request every two seconds from every open page (B-138).
+# A page opens no stream of its own for a screen's word: it rides here by
+# name, and a named word is no wake — a page acts on one only where it
+# subscribed to it by name. Until 2026-11-24 every NOTIFY on
+# sautium_identity and sautium_notices woke the Library too, the load meter
+# said its band changes on sautium_identity, and the page asked
+# GET /guidance at every wake: under any activity, a request every two
+# seconds from every open page (B-138).
 
 
 class _LibraryStream:
-    """One connection of the Library stream: what it is owed, said from any
-    thread (a worker, a listener), read on its own loop."""
+    """One connection's share of the Library's words: what it is owed, said
+    from any thread (a worker, a listener), read on its own loop."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
@@ -112,6 +120,7 @@ class _LibraryStream:
         self.load_seq = 0               # ... and the number of that word: two in flight apply in order
         self.models_hold = None         # its page's search session (put_stream_models), under the same lock
         self.models_seq = 0
+        self.guidance_sent = None       # the tasks of the last `guidance` said to it (the loop's alone)
 
     def owe(self, kind: str) -> None:
         self.loop.call_soon_threadsafe(self._owe, kind)
@@ -293,7 +302,7 @@ def _identity_row() -> Dict[str, Any]:
 
 
 def notify_library_subscribers() -> None:
-    """Thread-safe wake of every connected Library SSE client.
+    """Thread-safe Library wake of every page's stream.
     Workers call this after start / phase transition / completion. What
     moved may be something the guidance trail reads: it is computed again."""
     _tell_library_streams("wake")
@@ -301,13 +310,15 @@ def notify_library_subscribers() -> None:
 
 
 class _GuidanceTrail:
-    """The guidance trail (_guidance_state) as the Library streams hear it.
+    """The guidance trail (_guidance_state) as the pages hear it (the Library's words).
 
     One thread computes it, once for every stream, whenever something it
     reads moved — a Library wake, the node's identity, the notices — and the
-    streams are told only when the set of tasks changed. The routes that
-    answer with the trail and a stream's connect compute it through here
-    too, under the same lock: computations never overlap, so a later one
+    streams are told only when the set of tasks changed. With no page open
+    nothing is computed; the first connection after such a gap moves it
+    (open_library_stream), and a connect is told what it said last (a
+    process's first page computes). The routes that answer with the trail
+    compute it through here too, under the same lock: computations never overlap, so a later one
     read later state, and `seq` orders every answer a page gets — on its
     stream, to its first read, to a "seen" — whichever arrives first. `run`
     names this process: a node started again counts from one."""
@@ -362,7 +373,7 @@ class _GuidanceTrail:
             self._moved.clear()
             with _library_sse_lock:
                 listened = bool(_library_streams)
-            # With no page open nobody is told: a stream's connect computes
+            # With no page open nobody is told: the next connection moves it
             if listened:
                 try:
                     self.compute()
@@ -397,14 +408,14 @@ codex_cli.auth.on_change(_codex_signin_changed)
 # launcher's P2PManager, a CLI) or another thread of this one, and the
 # pages. Each channel wakes the readers of what changed, and no others:
 #
-#   sautium_sync_done — a P2P sync ended (sync_walk): the Library stream, so
+#   sautium_sync_done — a P2P sync ended (sync_walk): a Library wake, so
 #     the Settings screen re-fetches last_sync_at / items_received.
 #   sautium_library — the Library's state moved where no thread of this
 #     backend's could call notify_library_subscribers(): records an import
 #     landed (sync_client.SyncClient._import_items — a pull's batch, a peer's
 #     push, a share file, in the launcher's process, this one's or a CLI's),
-#     a file's structural rows (seed_import.insert_structural): the Library
-#     stream.
+#     a file's structural rows (seed_import.insert_structural): a Library
+#     wake.
 #   sautium_identity — the node's network state for its pages (identity
 #     proof progress, the reachability verdict, what Support knows, the
 #     Support row's moments, the account's email verified): the identity
@@ -412,8 +423,8 @@ codex_cli.auth.on_change(_codex_signin_changed)
 #   sautium_notices — a condition began or ended: the notices subscribers
 #     of /api/events.
 #   sautium_load — the load meter's band change, with its snapshot
-#     (desktop/p2p/load_meter.message): the `load` event of the Library
-#     streams whose page shows the load.
+#     (desktop/p2p/load_meter.message): the Library's word `load`, to the
+#     connections whose page shows the load.
 #
 # The guidance trail reads the identity state and the notices, so those two
 # also have it computed again; a page hears of it only when its set changed.
@@ -740,8 +751,8 @@ nightly = NightlyCheck((mb_job, lb_job), read=_read)
 # ============================================================
 
 # In-memory progress for the (single) running removal. Surfaced in the
-# Library payload and woken over the shared library SSE channel, like the
-# MB job above.
+# Library payload and said by a Library wake on every page's stream, like
+# the MB job above.
 _phantom_state: Dict[str, Any] = {"running": False, "cancel_requested": False,
                                   "progress": "", "pct": None, "error": None}
 _phantom_lock = threading.Lock()
@@ -1036,7 +1047,7 @@ def _hqp_library_state() -> Dict[str, Any]:
     synced it (only then does the output re-check it on attach), and the
     running job. Read from the registry alone — it asks no HQPlayer
     anything: with none chosen there is no row and no connection (it dialled
-    the config's default address at every wake of the Library stream until
+    the config's default address at every Library wake until
     2026-11-22), and a row's product is what its first contact stored."""
     import hqp_library
     host, port = hqp_library.driven() or (None, None)
@@ -1122,7 +1133,9 @@ def _ai_state() -> Dict[str, Any]:
         signed in, by its own verdict (claude_code.auth, codex_cli.auth).
       - 'api_key_set'    — user has provided a raw API key.
         masked_key shows last 4 chars.
-      - 'not_authenticated' — neither.
+      - 'environment'    — the OpenAI-compatible endpoint picked, which this
+        install's environment configures, its key included (`compat`).
+      - 'not_authenticated' — none of them.
 
     Usage (balance, monthly spent, limit, days_left) is null when the
     provider doesn't expose a billing API for the current credential
@@ -1130,8 +1143,12 @@ def _ai_state() -> Dict[str, Any]:
 
     `providers` is what this install carries (providers.carried): the
     picker offers those alone, and a pick outside them — one restored from
-    another node's settings — is shown with why it is not there."""
+    another node's settings — is shown with why it is not there. `compat` is
+    the OpenAI-compatible endpoint's name and model where the environment
+    configures one, else null."""
+    from providers import carried, compat_endpoint
     provider = _read("ai.provider")
+    compat = compat_endpoint()
     model    = _read("ai.model")
     api_key  = _read("ai.api_key")
 
@@ -1141,7 +1158,10 @@ def _ai_state() -> Dict[str, Any]:
     # picked. Without one we leave auth_state at the default so the UI
     # hides the auth/usage rows entirely.
     if provider:
-        if api_key:
+        if provider == "openai_compat":
+            if compat is not None:
+                auth_state = "environment"
+        elif api_key:
             auth_state = "api_key_set"
             masked_key = "●" * 8 + (api_key[-4:] if len(api_key) >= 4 else api_key)
         elif provider == "claude_code":
@@ -1180,9 +1200,11 @@ def _ai_state() -> Dict[str, Any]:
 
     # AI canonization: default On only when the AI is "free" (subscription /
     # OAuth) — a paid API key bills per token, so default Off + the user opts in.
-    # The tier runs on claude_code/anthropic only (ai_canon._provider skips
-    # codex), so with codex selected it is available exactly when Claude Code
-    # is ready underneath; codex auth alone must not enable it.
+    # The tier runs on the pick itself, but for codex (ai_canon._provider
+    # skips it and falls through to claude_code, then anthropic), so with
+    # codex selected it is available exactly when Claude Code is ready
+    # underneath; codex auth alone must not enable it. An API key or the
+    # environment's endpoint runs it on that provider, off until asked.
     if provider == "codex":
         try:
             import claude_code
@@ -1203,10 +1225,10 @@ def _ai_state() -> Dict[str, Any]:
     with _aicanon_lock:
         canon_job = dict(_aicanon)
 
-    from providers import carried
     return {
         "provider":       provider,
         "providers":      carried(),
+        "compat":         compat,
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
@@ -1378,7 +1400,7 @@ def _diag_signin_opened(agent: str, state: str, flow: str) -> None:
 
 def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
     """The sign-in driver's on_change, on its reader thread: every parsed
-    change is said to the AI screen (the Library stream's `claude` or
+    change is said to the AI screen (the Library's word `claude` or
     `codex`); the exit also observes the new auth state right here — the
     tab that started the sign-in may be gone,
     so the state read that used to notice cannot be relied on — and keeps
@@ -1743,7 +1765,7 @@ def _key_changed_at(provider: Optional[str]) -> Optional[str]:
     report's time only when its key was this provider's — a switch back
     restores an older key the latest report does not name."""
     record = _read("change.ai_key") or {}
-    return record.get("at") if record.get("provider") == _canon_provider(provider) else None
+    return record.get("at") if record.get("provider") == provider else None
 
 
 def _change_notice(key: str) -> Optional[Dict[str, Any]]:
@@ -2069,7 +2091,7 @@ def _notice_items() -> List[Dict[str, Any]]:
 @router.get("/guidance")
 def get_guidance() -> Dict[str, Any]:
     """The trail for a page's first paint — {"tasks", "seq", "run"}; every
-    change after it comes on the page's Library stream."""
+    change after it comes among the Library's words on the page's stream."""
     return _guidance.compute()
 
 
@@ -2163,83 +2185,83 @@ async def get_library_state() -> Dict[str, Any]:
     return await _library_state()
 
 
-@router.get("/library/stream")
-async def library_stream() -> EventStream:
-    """The Library stream (the section at this module's top). A wake —
-    "data: {}" — whenever scan / enrich workers transition state: the client
-    pulls fresh state via GET /api/settings/library. Replaces 1.5s polling.
+def open_library_stream(loop: asyncio.AbstractEventLoop) -> _LibraryStream:
+    """A page's connection joins the Library's words (the section at this
+    module's top): owed from now on whatever any thread tells the streams."""
+    stream = _LibraryStream(loop)
+    with _library_sse_lock:
+        alone = not _library_streams
+        _library_streams.append(stream)
+    if alone:
+        # What moved while no page was open was computed for nobody: the
+        # trail's thread computes it now and tells this connection a change
+        _guidance.moved()
+    return stream
 
-    `event: stream` names the connection, {"id"}, once, at connect: what
-    the page quotes to say what this connection shows (put_stream_load).
-    `event: guidance` carries the trail, {"tasks", "seq", "run"}: at
-    connect and whenever the set differs from the last one this connection
-    sent. `event: load` carries the node's load, {"load", "gate"} — to a
-    connection that asked: at once, and at each band change of the meter."""
-    stream = _LibraryStream(asyncio.get_event_loop())
 
-    def named(event: str, payload: Dict[str, Any]) -> str:
-        return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+def close_library_stream(stream: _LibraryStream) -> None:
+    """The connection is gone, and what its page said of it with it: the
+    load is sent to it no more, and its search session ends."""
+    with _library_sse_lock:
+        _library_streams[:] = [s for s in _library_streams if s is not stream]
+        hold, stream.models_hold = stream.models_hold, None
+    if hold is not None:
+        hold.end()
 
-    async def event_generator():
-        sent = None                     # the tasks of this connection's last `guidance`
 
-        def guidance() -> Optional[str]:
-            nonlocal sent
-            said = _guidance.said
-            if said is None or said["tasks"] == sent:
-                return None
-            sent = said["tasks"]
-            return named("guidance", said)
+def _guidance_word(stream: _LibraryStream) -> Optional[Tuple[str, Any]]:
+    """The trail, where its set differs from the last one this connection
+    was sent."""
+    said = _guidance.said
+    if said is None or said["tasks"] == stream.guidance_sent:
+        return None
+    stream.guidance_sent = said["tasks"]
+    return ("guidance", said)
 
+
+async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
+    """What a connection is told at its start: a wake (it may have missed
+    some), its name, the trail."""
+    words: List[Tuple[str, Any]] = [("wake", None), ("stream", {"id": stream.id})]
+    # What the trail last said stands until its thread says a change, to
+    # every connection registered by then, this one included: computed here
+    # only while nothing was ever said (a process's first page). A compute
+    # waits for the trail's lock, which a burst of wakes holds, and the
+    # page's whole stream would wait with it.
+    if _guidance.said is None:
         try:
-            with _library_sse_lock:
-                _library_streams.append(stream)
+            await asyncio.to_thread(_guidance.compute)
+        except Exception:
+            # The connection stands without it: the next wake computes
+            logger.exception("The guidance trail was not computed for a stream's connect")
+    word = _guidance_word(stream)
+    if word:
+        words.append(word)
+    return words
 
-            # Initial ping so the client knows the channel is live.
-            yield "data: {}\n\n"
-            yield named("stream", {"id": stream.id})
-            try:
-                await asyncio.to_thread(_guidance.compute)
-            except Exception:
-                # The stream stands without it: the next wake computes
-                logger.exception("The guidance trail was not computed for a stream's connect")
-            message = guidance()
-            if message:
-                yield message
 
-            while True:
-                try:
-                    await asyncio.wait_for(stream.evt.wait(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-                    continue
-                owed = stream.take()
-                if "wake" in owed:
-                    yield "data: {}\n\n"
-                if "guidance" in owed:
-                    message = guidance()
-                    if message:
-                        yield message
-                if "load" in owed and stream.shows_load:    # not one owed before its page took it back
-                    yield named("load", _load_said)
-                if "models" in owed and stream.models_hold is not None:
-                    yield named("models", model_cache.state())
-                for screen in ("claude", "codex", "canonization", "hqplayer_here"):
-                    if screen in owed:
-                        yield named(screen, {})
-                if "outputs" in owed:
-                    from routers.player import scan_said
-                    yield named("outputs", scan_said())
-        except asyncio.CancelledError:
-            pass
-        finally:
-            with _library_sse_lock:
-                _library_streams[:] = [s for s in _library_streams if s is not stream]
-                hold, stream.models_hold = stream.models_hold, None
-            if hold is not None:            # the page's search session ends with its connection
-                hold.end()
-
-    return EventStream(event_generator())
+def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
+    """What the connection is owed now, in the order the page reads it; a
+    load or models owed before its page took the interest back is not sent."""
+    owed = stream.take()
+    words: List[Tuple[str, Any]] = []
+    if "wake" in owed:
+        words.append(("wake", None))
+    if "guidance" in owed:
+        word = _guidance_word(stream)
+        if word:
+            words.append(word)
+    if "load" in owed and stream.shows_load:
+        words.append(("load", _load_said))
+    if "models" in owed and stream.models_hold is not None:
+        words.append(("models", model_cache.state()))
+    for screen in ("claude", "codex", "canonization", "hqplayer_here"):
+        if screen in owed:
+            words.append((screen, {}))
+    if "outputs" in owed:
+        from routers.player import scan_said
+        words.append(("outputs", scan_said()))
+    return words
 
 
 class StreamLoad(BaseModel):
@@ -2250,7 +2272,7 @@ class StreamLoad(BaseModel):
 
 @router.put("/library/stream/load")
 def put_stream_load(req: StreamLoad) -> Dict[str, Any]:
-    """The page's word that its connection of the Library stream shows the
+    """The page's word that its connection (the name `stream` gave it) shows the
     node's load — the Sync screen's Headroom and Market rows, drawn — or no
     longer does. A connection that asks is sent the snapshot at once (a
     screen opened between two band changes shows the load, not nothing) and
@@ -2265,7 +2287,7 @@ def put_stream_load(req: StreamLoad) -> Dict[str, Any]:
         else:
             said = False
     if stream is None:
-        raise HTTPException(status_code=404, detail="No such connection of the Library stream")
+        raise HTTPException(status_code=404, detail="No such connection")
     if said and req.on:
         _load_now()
         stream.owe("load")
@@ -2281,7 +2303,7 @@ class StreamModels(BaseModel):
 
 @router.put("/library/stream/models")
 def put_stream_models(req: StreamModels) -> Dict[str, Any]:
-    """The page's word that its connection of the Library stream shows an AI
+    """The page's word that its connection (the name `stream` gave it) shows an AI
     search — Discovery in the Bio, Sound or Lyrics scope, on a page the
     person sees — or no longer does (`scope` null: another scope, the screen
     left, the page hidden). It is the page's search session: the scope's
@@ -2305,7 +2327,7 @@ def put_stream_models(req: StreamModels) -> Dict[str, Any]:
                                                    f"a {req.scope} search on a page")
                                   if req.scope else None)
     if stream is None:
-        raise HTTPException(status_code=404, detail="No such connection of the Library stream")
+        raise HTTPException(status_code=404, detail="No such connection")
     if old is not None:
         old.end()
     if said and keys:
@@ -2363,10 +2385,11 @@ class AiKeySubmit(BaseModel):
     act: str = Field(default="", max_length=64)
 
 
-def _canon_provider(p: Optional[str]) -> Optional[str]:
-    """Web UI used to expose the Anthropic API provider as 'claude';
-    backend registers it as 'anthropic'. Mapping at this layer keeps
-    per-provider key/model buckets coherent across the rename."""
+def _env_provider(p: Optional[str]) -> Optional[str]:
+    """The install-time pick as the environment names it: an install made
+    before the providers' registry (2026-05-21) named the Anthropic API
+    'claude'. The row is the registry's name alone (db_migrate's
+    ai_provider_name_v1)."""
     return "anthropic" if p == "claude" else p
 
 
@@ -2378,7 +2401,7 @@ def _select_provider(new_provider: str) -> None:
     there's nothing saved). The single `ai.api_key` / `ai.model` rows stay
     the source of truth for `_ai_state()` and `_resolve_*()` — switching
     just swaps what lives in them."""
-    cur_provider = _canon_provider(_read("ai.provider"))
+    cur_provider = _read("ai.provider")
 
     # Stash the current pair under the *outgoing* provider's bucket
     # before overwriting the active slot.
@@ -2410,17 +2433,16 @@ def _select_provider(new_provider: str) -> None:
 @router.put("/ai/provider")
 def put_ai_provider(req: AiProviderUpdate) -> Dict[str, Any]:
     from providers import carried
-    new_provider = _canon_provider(req.provider)
-    if new_provider not in carried():
+    if req.provider not in carried():
         raise HTTPException(status_code=409, detail="This install does not carry that assistant.")
-    _select_provider(new_provider)
-    return {"provider": new_provider}
+    _select_provider(req.provider)
+    return {"provider": req.provider}
 
 
 @router.put("/ai/model")
 def put_ai_model(req: AiModelUpdate) -> Dict[str, Any]:
     _write("ai.model", req.model)
-    provider = _canon_provider(_read("ai.provider"))
+    provider = _read("ai.provider")
     if provider:
         _write(f"ai.{provider}.model", req.model)
     return {"model": req.model}
@@ -2451,7 +2473,7 @@ def _apply_api_key_to_runtime(key: Optional[str]) -> None:
 
 def _store_ai_key(key: Optional[str]) -> Dict[str, Any]:
     _write("ai.api_key", key)
-    provider = _canon_provider(_read("ai.provider"))
+    provider = _read("ai.provider")
     if provider:
         _write(f"ai.{provider}.api_key", key)
     _apply_api_key_to_runtime(key)
@@ -2474,7 +2496,7 @@ async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, A
         raise HTTPException(status_code=422, detail="Paste a key first")
     state = await asyncio.to_thread(_store_ai_key, key)
     await asyncio.to_thread(report_change, "change.ai_key", _said_address(request), act=req.act,
-                            provider=_canon_provider(_read("ai.provider")))
+                            provider=_read("ai.provider"))
     return reply(state)
 
 
@@ -2498,7 +2520,7 @@ def put_ai_canonization(req: AiCanonUpdate) -> Dict[str, Any]:
 @router.post("/ai/canonization/run")
 def run_ai_canonization() -> Dict[str, Any]:
     """Manual single-flight AI canonization run over the full residue. Returns
-    immediately; progress is the Library stream's `canonization` + GET /ai. force=
+    immediately; progress is the Library's word `canonization` + GET /ai. force=
     True so the manual button works even if the auto-trigger gate is off."""
     started = start_aicanon_job(force=True)
     return {"started": started, "running": not started}
@@ -2524,7 +2546,7 @@ def seed_ai_provider_from_env() -> None:
     said "Not selected" and the canon tier stayed off."""
     if db_query_one("SELECT 1 FROM user_settings WHERE key = 'ai.provider'"):
         return
-    provider = _canon_provider(app_settings.default_provider)
+    provider = _env_provider(app_settings.default_provider)
     if provider not in _SEEDABLE_PROVIDERS:
         return
     key = {"anthropic": app_settings.anthropic_api_key,
@@ -2685,7 +2707,7 @@ def _start_claude_signin() -> Dict[str, Any]:
 async def post_claude_signin(request: Request, opened=boxed(SigninStart)) -> Dict[str, Any]:
     """Start the headless `claude auth login` (desktop/agent_login.py).
     Returns, sealed, the sign-in snapshot; every later change — the link and
-    the paste prompt, the exit — is said as the Library stream's `claude`.
+    the paste prompt, the exit — is said as the Library's word `claude`.
     Idempotent while a sign-in runs (the latest start's page is the one its
     end is told to as its own)."""
     req, reply = opened

@@ -1,6 +1,7 @@
-"""The page's side of the Library stream, under Node: backend/static/auth.js
-as written, and app-shell.js's own `libraryWake` and `guide`, against a node
-that says what the backend's stream says (B-138).
+"""The page's side of the Library's words, under Node: backend/static/auth.js
+and player.js as written, and app-shell.js's own `libraryWake` and `guide`,
+against a node that says what the backend's /api/events says (B-138; the
+page's one stream since B-224).
 
 The page asks GET /api/settings/guidance once, for its first paint, and never
 at a wake: the trail comes as the stream's `guidance` event. A named event is
@@ -32,7 +33,7 @@ def _object(name: str) -> str:
 _DRIVER = r"""
 'use strict';
 const fs = require('node:fs'), vm = require('node:vm');
-const [shaPath, authPath, scenario] = process.argv.slice(-3);
+const [shaPath, authPath, playerPath, scenario] = process.argv.slice(-4);
 const ORIGIN = 'http://node.test:8800';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = [];                       // what reached the node
@@ -42,7 +43,8 @@ const node = { tasks: ['audio_output'], seq: 0, run: 'r1', holdRead: scenario ==
 const answer = () => ({ tasks: [...node.tasks], seq: ++node.seq, run: node.run });
 const live = new Set();
 const enc = new TextEncoder();
-// As the node's stream: each connection is named at connect, and `load` goes to the ones whose page asked
+// As the node's /api/events: each connection is named at connect among the Library's words, and `load`
+// goes to the ones whose page asked
 let connections = 0;
 const shows = new Map();              // a connection's name → { on, seq }
 node.load = { load: { headroom: 1 }, gate: null };
@@ -51,14 +53,15 @@ function stream(signal) {
   const body = new ReadableStream({ start(c) { conn = c; } });
   conn.name = (++connections).toString(16).padStart(16, '0');
   live.add(conn);
-  conn.enqueue(enc.encode('data: {}\n\n'));
+  conn.enqueue(enc.encode('data: {"t": "hello"}\n\n'));
+  say('', null, conn);
   say('stream', { id: conn.name }, conn);
   if (!node.holdRead) say('guidance', answer(), conn);
   signal && signal.addEventListener('abort', () => { live.delete(conn); shows.delete(conn.name); });
   return body;
 }
 function say(event, payload, only) {
-  const text = (event ? `event: ${event}\n` : '') + `data: ${JSON.stringify(payload)}\n\n`;
+  const text = `data: ${JSON.stringify({ t: 'library', d: { event: event || 'wake', data: payload } })}\n\n`;
   for (const conn of only ? [only] : live) conn.enqueue(enc.encode(text));
 }
 function band(load) {                 // the meter's band change
@@ -74,7 +77,7 @@ function network(input, init = {}) {
   const url = new URL(String(input), ORIGIN);
   const method = (init.method || 'GET').toUpperCase();
   log.push(`${method} ${url.pathname}`);
-  if (url.pathname === '/api/settings/library/stream') {
+  if (url.pathname === '/api/events') {
     return Promise.resolve(new Response(stream(init.signal), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
   }
   if (url.pathname === '/api/settings/library/stream/load') {
@@ -96,7 +99,7 @@ function network(input, init = {}) {
   if (url.pathname === '/api/settings/guidance/audio_output/seen') {
     node.tasks = node.tasks.filter(t => t !== 'audio_output');
     const computed = answer();
-    say('', {});                       // the write's own wake,
+    say('', null);                     // the write's own wake,
     say('guidance', computed);         // and the trail it changed
     return Promise.resolve(json(computed));
   }
@@ -133,7 +136,10 @@ g.Sautium = {};
 vm.createContext(g);
 for (const p of [shaPath, authPath]) vm.runInContext(fs.readFileSync(p, 'utf8'), g);
 // app-shell.js's own objects; the fan-out's 200 ms is the page's to say, shortened so ten wakes are ten
-vm.runInContext(%(objects)s.replace('}, 200);', '}, 20);') + '\nthis.libraryWake = libraryWake; this.guide = guide;', g);
+vm.runInContext('const _guidePucks = new Map();\n' + %(objects)s.replace('}, 200);', '}, 20);') + '\nthis.libraryWake = libraryWake; this.guide = guide;'
+                + "\nwindow.addEventListener('sautium:library', e => libraryWake._heard(e.detail));", g);
+// The page's one stream: player.js opens it at load and hands the Library's words on
+vm.runInContext(fs.readFileSync(playerPath, 'utf8'), g);
 
 (async () => {
   const heard = { wakes: 0, loads: [] };
@@ -167,8 +173,8 @@ vm.runInContext(%(objects)s.replace('}, 200);', '}, 20);') + '\nthis.libraryWake
     band({ load: { headroom: 0.5 }, gate: null });
     await sleep(60);
     out.again = { words: words(), loads: [...heard.loads] };
-    out.streams = log.filter(l => l === 'GET /api/settings/library/stream').length;
-    out.fetched = log.filter(l => l.startsWith('GET ') && l !== 'GET /api/settings/library/stream');
+    out.streams = log.filter(l => l === 'GET /api/events').length;
+    out.fetched = log.filter(l => l.startsWith('GET ') && l !== 'GET /api/events' && l !== 'GET /api/player/playlist');
     out.said = log.filter(l => l.startsWith('PUT ')).length;
     process.stdout.write(JSON.stringify(out));
     process.exit(0);
@@ -178,7 +184,7 @@ vm.runInContext(%(objects)s.replace('}, 200);', '}, 20);') + '\nthis.libraryWake
   await sleep(120);
   const out = { first: [...g.guide.tasks] };
   if (scenario === 'wakes') {
-    for (let i = 0; i < 10; i++) { say('', {}); await sleep(50); }
+    for (let i = 0; i < 10; i++) { say('', null); await sleep(50); }
     out.afterWakes = { gets: log.filter(l => l === 'GET /api/settings/guidance').length, wakes: heard.wakes };
     // a task appears: said on the stream, painted, nothing asked
     node.tasks.push('support_request');
@@ -219,7 +225,8 @@ vm.runInContext(%(objects)s.replace('}, 200);', '}, 20);') + '\nthis.libraryWake
 def _run(scenario: str) -> dict:
     objects = json.dumps(_object("libraryWake") + "\n" + _object("guide"))
     proc = subprocess.run([NODE, "-e", _DRIVER % {"objects": objects}, "--", str(STATIC / "sha256.js"),
-                           str(STATIC / "auth.js"), scenario], capture_output=True, timeout=30)
+                           str(STATIC / "auth.js"), str(STATIC / "player.js"), scenario],
+                          capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     return json.loads(proc.stdout)
 
@@ -235,7 +242,7 @@ def test_the_page_asks_for_the_trail_once_and_never_at_a_wake():
                                      {"load": {"headroom": 0.7}, "gate": None}], "wakes": 0}
     assert out["seen"] == ["support_request"]
     assert out["log"].count("GET /api/settings/guidance") == 1
-    assert out["log"].count("GET /api/settings/library/stream") == 1
+    assert out["log"].count("GET /api/events") == 1
 
 
 def test_the_page_says_which_connection_shows_the_load_and_no_other_is_sent_it():
