@@ -262,7 +262,7 @@ def test_a_random_key_not_placed_before_a_stop_is_made_again_at_the_start(unborn
     (unborn.folder / "node_info.json").unlink()
     monkeypatch.setattr(device_auth, "_holds_identity", lambda pubkey=None: True)
     device_auth.say_key_at_start()
-    assert unborn.said == [{"status": "another_identity", "weak": None}]
+    assert unborn.said == [{"status": "another_identity"}]
     assert device_auth._held is not None and not (unborn.folder / "node_ed25519.key").exists()
 
 

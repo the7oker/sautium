@@ -32,6 +32,7 @@ digests pinned here.
 """
 
 import collections
+import contextvars
 import hashlib
 import math
 import re
@@ -112,13 +113,29 @@ def _phrase_forms() -> dict:
     return ranked
 
 
-# zxcvbn's own tables, widened once at import. They are module globals: its
-# repeat matcher reads them directly whatever dictionaries a call passes, so
-# the lists go in there; only `user_inputs` is per call (estimate), and
-# zxcvbn() itself — which writes the global one — is never called.
+# zxcvbn's own tables, widened once at import. They are module globals, the
+# default of every matcher, so the lists go in there; only `user_inputs` is
+# per call (estimate) — handed to the repeat matcher, which passes no
+# dictionaries, through _call_dictionaries below — and zxcvbn() itself, which
+# writes the global one, is never called.
 matching.REGEXEN["recent_year"] = re.compile(r"19\d\d|20[0-4]\d|2050")
 matching.RANKED_DICTIONARIES["eff_long"] = {word: len(EFF_WORDS) for word in EFF_WORDS}
 matching.RANKED_DICTIONARIES["phrases"] = _phrase_forms()
+
+# zxcvbn's repeat matcher prices a repeat's base with `omnimatch(base)`, the
+# dictionaries a call passed left out — `zorbulonzorbulon` was priced as
+# brute force beside the nickname `zorbulon` (B-161). The call's dictionaries
+# ride a context variable instead, which no other thread or task reads.
+_call_dictionaries: contextvars.ContextVar = contextvars.ContextVar("password_strength_dictionaries")
+_omnimatch = matching.omnimatch
+
+
+def _omnimatch_with_the_call_s(password, _ranked_dictionaries=None):
+    return _omnimatch(password, _ranked_dictionaries
+                      or _call_dictionaries.get(matching.RANKED_DICTIONARIES))
+
+
+matching.omnimatch = _omnimatch_with_the_call_s
 
 _PIECES = re.compile(r"[._+\-]+")
 _APOSTROPHES = re.compile(r"['’ʼ`]")
@@ -209,11 +226,15 @@ def estimate(password: str, user_inputs=()) -> Estimate:
         return Estimate(guesses=1.0, seconds=1 / guesses_per_second(), zone="refused")
     dictionaries = {**matching.RANKED_DICTIONARIES,
                     "user_inputs": matching.build_ranked_dict(_inputs(user_inputs))}
-    guesses = _guesses(password, dictionaries)
-    joined = "".join(words_of(password))
-    if joined and joined != password:
-        choices = SEPARATOR_CHOICES ** _separator_price(password)
-        guesses = min(guesses, _guesses(joined, dictionaries) * choices)
+    token = _call_dictionaries.set(dictionaries)
+    try:
+        guesses = _guesses(password, dictionaries)
+        joined = "".join(words_of(password))
+        if joined and joined != password:
+            choices = SEPARATOR_CHOICES ** _separator_price(password)
+            guesses = min(guesses, _guesses(joined, dictionaries) * choices)
+    finally:
+        _call_dictionaries.reset(token)
     seconds = guesses / guesses_per_second()
     return Estimate(guesses=guesses, seconds=seconds, zone=zone(seconds))
 
