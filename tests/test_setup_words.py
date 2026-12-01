@@ -20,6 +20,7 @@ from tests.conftest import REPO_ROOT
 
 WIZARD = (REPO_ROOT / "desktop" / "wizard.py").read_text(encoding="utf-8")
 AUTH = (REPO_ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
+SHELL = (REPO_ROOT / "backend" / "static" / "app-shell.js").read_text(encoding="utf-8")
 
 
 def _all_words() -> list:
@@ -68,4 +69,5 @@ def test_the_wizard_holds_no_copy_of_the_shared_words():
     reads them, never restates them."""
     for shared in (setup_words.PASSWORD_MAKES, setup_words.RANDOM_KEY, setup_words.PHRASE,
                    setup_words.NICKNAME[1], setup_words.EMAIL_WIZARD, setup_words.EMAIL_SUMMARY):
-        assert shared not in WIZARD and shared not in AUTH
+        assert shared not in WIZARD and shared not in AUTH and shared not in SHELL
+    assert "it sits inside your invite code" not in SHELL      # Profile's change sheet reads the node's

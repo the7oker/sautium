@@ -272,7 +272,7 @@ def test_the_other_surfaces_use_the_channel_the_design_gives():
         assert title not in src, title
     dialogs = re.findall(r"notifyDialog\(\{\s*title: '([^']+)'", src)
     assert set(dialogs) == {"Your new key is being made", "Restart the backend", "Restart Sautium",
-                            "Restart Sautium to finish", "This password can be found"}, dialogs
+                            "One step left, on the computer that runs Sautium", "This password can be found"}, dialogs
     _cc = re.search(r"const _ccError = async \(title, r, err\) => \{\n(.*?)\n    \};", src, re.S).group(1)
     assert "notices.toast" in _cc and "notifyDialog" not in _cc
     hint = re.search(r"\n    function showHint\(text\) \{\n.*?\n    \}\n", src, re.S).group(0)

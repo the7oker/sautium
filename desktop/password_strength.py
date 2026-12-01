@@ -62,11 +62,12 @@ PHRASE_WORDS = 4
 
 # How the meter's time is counted, and what an attacker holds: behind the
 # meter's ⓘ where it has one (the wizard; the Web UI, which reads it from the
-# node, desktop/setup_words); a meter with no ⓘ (the launcher's Export
-# identity) says MEASURED_ON after its sentence. The meter's own sentence is
-# the time and the door's word
-MEASURED_ON = ("Measured on an RTX 4090 Laptop GPU and counted for a faster card; "
-               "more or faster cards take less.")
+# node, desktop/setup_words). A meter with no ⓘ (the launcher's Export
+# identity) says the verdict's `measured`: the time, how it is counted, the
+# door's word. The meter's own sentence is the time and the door's word
+_MEASURED = ("measured on an RTX 4090 Laptop GPU and counted for a faster card; "
+             "more or faster cards take less")
+MEASURED_ON = f"{_MEASURED[0].upper()}{_MEASURED[1:]}."
 PASSWORD_NOTE = ("Anyone who has your invite code can test guesses at home, unseen and without a "
                  "limit. The time above is how long one GPU would take to find this password; a "
                  "hundred rented ones take a hundredth of it. Do not use this password anywhere "
@@ -256,6 +257,7 @@ def verdict(password: str, user_inputs=()) -> dict:
     said = words(e.seconds)
     return {"zone": e.zone, "seconds": e.seconds, "words": said,
             "meter": f"One GPU would find it in {said}." + _ZONE_TAIL[e.zone],
+            "measured": f"One GPU would find it in {said} — {_MEASURED}." + _ZONE_TAIL[e.zone],
             "door": (f"One GPU would find this password in {said}. Sautium takes none it would find "
                      "within an hour." if e.zone == "refused" else
                      f"One GPU would find this password in {said} — and with it your identity and your "

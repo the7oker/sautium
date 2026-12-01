@@ -89,6 +89,10 @@ class Info:
         tkinter.Frame.configure(self.button, takefocus=1)
         for key in ("<space>", "<Return>"):
             tkinter.Misc.bind(self.button, key, lambda _e: self.toggle())
+        # The second click of a double-click repeats the wish to open: a
+        # double-click binding is the more specific one, so that press is its
+        # and not the button's (Tk picks one binding per event and tag)
+        self.button.bind("<Double-Button-1>", lambda _e: "break")
         tkinter.Misc.bind(self.button, "<FocusIn>", lambda _e: self.button.configure(border_width=1))
         tkinter.Misc.bind(self.button, "<FocusOut>", lambda _e: self.button.configure(border_width=0))
 

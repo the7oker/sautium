@@ -184,8 +184,11 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
     """The email is optional, validated before anything is made, and sent
     with the account: it is kept there until the key is made (SEC-S5), and
     its code goes from Profile then — no grant rides to the next page."""
-    assert 'input("auth-email", "email", "email (optional)")' in AUTH
-    assert "This machine is too small to earn its network identity by computing." in AUTH
+    assert 'input("auth-email", "email", "email (optional)", "", true)' in AUTH
+    # its sentence the node's (desktop/setup_words): on a node that never
+    # computes its identity, the way to one — a warning, in sight
+    assert "const [email, emailMore] = (emailRoad ? w.email_road : w.email) || [\"\", \"\"];" in AUTH
+    assert 'said(say(email, emailMore, { warn: emailRoad, about: "the email" }))' in AUTH
     assert AUTH.index("That email does not look right") < AUTH.index(
         "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH

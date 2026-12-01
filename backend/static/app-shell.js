@@ -15331,7 +15331,10 @@
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
     // The mail did not come: one tap sends another code on this sheet's own
-    // grant (the code before it stops working — the Worker keeps the latest)
+    // grant (the code before it stops working — the Worker keeps the latest).
+    // The grant lives the flow's time (EMAIL_FLOW_SECONDS); past it the node
+    // asks for what the Verify row asks, which this sheet does not: said as
+    // the sheet's age, never as a password nobody typed
     const resend = overlay.querySelector('[data-resend]');
     resend.addEventListener('click', () => onceInFlight(resend, async () => {
       msg.style.color = 'var(--color-text-muted)';
@@ -15344,7 +15347,7 @@
       }
       if (!r.ok) {
         msg.style.color = 'var(--color-negative)';
-        msg.textContent = r.error;
+        msg.textContent = r.stepUp ? 'This sheet has been open too long: close it and tap Verify again.' : r.error;
         return;
       }
       codeGrant = r.data.grant;
@@ -15468,7 +15471,7 @@
             <input class="add-gear-input" id="idName" type="text" maxlength="32" autocomplete="username" value="${escapeProfileHtml(current)}">
           </label>
           <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
-            Latin letters, digits, - or _ — it sits inside your invite code.
+            ${window.Sautium.say(...((window.Sautium.auth.words() || {}).nickname || ['', '']).slice(0, 2), { about: 'the nickname' })}
           </p>
           <div style="display:flex;flex-direction:column;gap:calc(4*var(--px));">
             <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">Password — optional</span>
@@ -17772,9 +17775,12 @@
         shown.innerHTML = p('This node does not know an address another device could open. Use the address this page was opened at.');
         return;
       }
-      // The code's own time: its life, or the grace of one just replaced
+      // The code's time is an upper bound: its life, or the grace of one just
+      // replaced — the host replaces a code past half its life when it draws
+      // its own again, and the one before lives 30 s more
       const minutes = Math.floor(data.pair_seconds / 60);
-      const lasts = minutes >= 2 ? `${minutes} more minutes` : minutes === 1 ? '1 more minute' : 'under a minute';
+      const lasts = minutes >= 2 ? `at most ${minutes} more minutes` : minutes === 1 ? 'at most 1 more minute'
+        : 'under a minute';
       const lanSays = noPassword
         ? say('Scan this on the other device — it signs in at once.',
               `The code is good for ${lasts}; anyone who can read it in that time can sign in, so show it `

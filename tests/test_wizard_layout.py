@@ -19,11 +19,12 @@ says where it ran.
 
 import os
 import sys
-import tkinter
 import types
 
 import pytest
 
+# The lab image has neither Tk nor customtkinter: skipped there, by name
+tkinter = pytest.importorskip("tkinter")
 ctk = pytest.importorskip("customtkinter")
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
@@ -207,3 +208,24 @@ def test_the_summary_says_where_to_verify_an_email_and_names_the_provider(wizard
     assert "OpenAI Codex" in said and "codex" not in said
     _summary(w, email="")
     assert not any("verified" in t for t in _texts(w.content_frame))
+
+
+def test_a_double_click_on_info_opens_it_once(wizard):
+    """The second click of a double-click repeats the wish to open (the Web
+    UI's e.detail > 1): the ⓘ stays open."""
+    w = wizard
+    _settle(w)
+    button = next(c for c in _all(w.content_frame) if isinstance(c, ctk.CTkButton) and c.cget("text") == "ⓘ")
+    for event in ("<ButtonPress-1>", "<ButtonRelease-1>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+        button._canvas.event_generate(event, x=5, y=5, when="now")
+    _settle(w)
+    opened = [c for c in _all(w.content_frame) if isinstance(c, ctk.CTkLabel) and c.winfo_ismapped()
+              and c.cget("text").startswith("Search your music by sound")]
+    assert len(opened) == 1
+
+
+def _all(widget) -> list:
+    out = []
+    for child in widget.winfo_children():
+        out += [child] + _all(child)
+    return out

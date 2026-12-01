@@ -613,16 +613,15 @@
   // sight; the rest is behind ⓘ at its end, unfolded under it by a tap and
   // folded by the next (WIZARD-WORDS-1 §4). A warning is never behind it.
   // `more` may be empty: the sentence alone. `about` names the subject for a
-  // screen reader ("More about the email"). Text is escaped; `html` passes
-  // markup the caller made safe. Spans, so a sentence may stand in a <p>.
+  // screen reader ("More about the email"). Text is escaped. Spans, so a
+  // sentence may stand in a <p>.
   let saidSeq = 0;
-  function say(text, more = "", { warn = false, about = "", html = false } = {}) {
+  function say(text, more = "", { warn = false, about = "" } = {}) {
     const id = `said-more-${++saidSeq}`;
-    const put = (t) => html ? t : htmlText(t);
-    return `<span class="say${warn ? " warn" : ""}"><span data-said>${put(text)}</span>` +
+    return `<span class="say${warn ? " warn" : ""}"><span data-said>${htmlText(text)}</span>` +
       `<button type="button" class="info-btn" aria-expanded="false" aria-controls="${id}"
                aria-label="${htmlText(about ? `More about ${about}` : "More")}"${more ? "" : " hidden"}>ⓘ</button></span>` +
-      `<span class="info-more" id="${id}" hidden>${put(more)}</span>`;
+      `<span class="info-more" id="${id}" hidden>${htmlText(more)}</span>`;
   }
 
   // The sentence `root` holds with its ⓘ (`say` inside it), told anew: its words, and
@@ -682,15 +681,16 @@
   // tries first. `onUse(phrase)`: a confirmation field to fill as well.
   // The words are the node's, from the status every form is drawn after.
   function newPassword(root, { signed, id, placeholder, inputs, onUse }) {
-    const w = pageWords || {};
-    const [randomSays, randomMore] = w.random_key || ["", ""];
+    // The words as the node said them last; read at each telling, so words
+    // that arrive after the block is built (below) are the ones said
+    const W = () => pageWords || {};
     root.innerHTML = `
-      <p class="pw-offer" hidden>${say(w.phrase || "", "", { about: "the phrase" })}</p>
+      <p class="pw-offer" hidden>${say("", "", { about: "the phrase" })}</p>
       <p class="pw-phrase-row" hidden><b class="pw-phrase"></b>
         <button type="button" class="pw-link" data-pw-use>Use it</button>
         <button type="button" class="pw-link" data-pw-another>Another</button></p>
       ${passwordField(id, placeholder, "new-password")}
-      <p class="pw-meter" aria-live="polite" hidden>${say("", w.meter_more || "", { about: "this time" })}</p>
+      <p class="pw-meter" aria-live="polite" hidden>${say("", "", { about: "this time" })}</p>
       <label class="pw-keep" hidden><input type="checkbox" data-pw-keep> I understand, keep it</label>
       <p class="pw-what">${say("", "", { about: "a random key" })}</p>`;
     const field = root.querySelector("input.add-gear-input");
@@ -703,11 +703,15 @@
     let drawn = null;               // {phrase, words}
     let inFlight = false;
     let changed = false;
+    let told = ["", ""];
 
     const tell = (zone, text) => {
+      told = [zone, text];
+      const w = W();
+      const [randomSays, randomMore] = w.random_key || ["", ""];
       meter.dataset.zone = zone;
       meter.hidden = !text;
-      sayAgain(meter, text);
+      sayAgain(meter, text, w.meter_more || "");
       keepRow.hidden = zone !== "word";
       if (zone !== "word") keepBox.checked = false;
       // Which identity the field makes (SEC-S5 §20): empty, a random key —
@@ -719,7 +723,7 @@
     const showOffer = (o) => {
       drawn = o;
       phraseRow.querySelector(".pw-phrase").textContent = o.phrase;
-      sayAgain(offer, w.phrase || "", o.count);
+      sayAgain(offer, W().phrase || "", o.count);
       offer.hidden = phraseRow.hidden = false;
     };
     let drawing = false;
@@ -776,6 +780,15 @@
     });
     draw();
     tell("", "");
+    // A page whose last status did not come (Profile asks one before its
+    // sheet, and a failed answer is no words): asked now, and the block says
+    // its words — the random key's warning among them — once it is answered
+    if (!pageWords) {
+      window.Sautium.auth.status().then(() => {
+        tell(...told);
+        if (drawn) showOffer(drawn);
+      }, (e) => console.warn("auth status:", e));
+    }
     return {
       field,
       keep: () => keepBox.checked,
@@ -917,8 +930,8 @@
               "before, the record of the identities it replaced comes back only with a copy of the " +
               "identity folder or a backup; without it, what they signed is another author's here.",
               { about: "bringing it back" }) +
-          say("An identity whose password you never typed — made without one, or made in Sautium's " +
-              "window — comes back only from a copy of its identity folder.", "", { warn: true });
+          say("An identity made without a password, or made as a new identity in Sautium's window, " +
+              "comes back only from a copy of its identity folder.", "", { warn: true });
         fields.innerHTML = input("auth-user", "text", "nickname",
                                  /^[A-Za-z0-9_-]{3,32}$/.test(username) ? username : "") +
                            passwordField("auth-pass", "password", "current-password") +

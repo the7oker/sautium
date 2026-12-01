@@ -200,6 +200,9 @@ def test_every_surface_says_the_node_s_sentences():
     (WIZARD-WORDS-1 §2.2a) — the same sentence never twice in a row."""
     v = ps.verdict("Sunshine1!")
     assert v["meter"] == "One GPU would find it in about 1 day. It is yours to keep."
+    # a meter with no ⓘ (the launcher's Export identity) says how it is counted
+    assert v["measured"] == ("One GPU would find it in about 1 day — measured on an RTX 4090 Laptop GPU and "
+                             "counted for a faster card; more or faster cards take less. It is yours to keep.")
     assert v["door"].startswith("One GPU would find this password in about 1 day — and with it")
     offer = ps.phrase_offer()
     assert offer["count"] == "4 words from 7,776, more than ten thousand years for one GPU."

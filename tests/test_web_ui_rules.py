@@ -338,24 +338,22 @@ def test_the_info_button_says_what_it_opens_and_unfolds_in_place():
     """§4: ⓘ is a real button after its sentence — out of any form's submit,
     named for its subject, `aria-expanded` and `aria-controls` the paragraph
     it unfolds; a sentence with nothing more has none to press. Text is
-    escaped; markup passes only where the caller says so."""
+    escaped."""
     src = AUTH.read_text(encoding="utf-8")
     fns = "\n".join(src[src.index(f"  {head}"):src.index("\n  }\n", src.index(f"  {head}")) + 4]
                     for head in ("let saidSeq = 0;\n  function say(", ))
     html_text = re.search(r"  const htmlText = .*?\n.*?;\n", src, re.S).group(0)
     script = html_text + fns + r"""
-    const out = [say("Pick <one>", "The rest & more", { about: "the email" }), say("A warning", "", { warn: true }),
-                 say("<b>x</b>", "", { html: true })];
+    const out = [say("Pick <one>", "The rest & more", { about: "the email" }), say("A warning", "", { warn: true })];
     process.stdout.write(JSON.stringify(out));
     """
     out = json.loads(subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True).stdout)
-    first, warning, marked = out
+    first, warning = out
     ids = re.findall(r'aria-controls="([\w-]+)"', first)
     assert len(ids) == 1 and f'<span class="info-more" id="{ids[0]}" hidden>The rest &amp; more</span>' in first
     assert '<button type="button" class="info-btn" aria-expanded="false"' in first
     assert 'aria-label="More about the email"' in first and "Pick &lt;one&gt;" in first
     assert re.search(r'class="info-btn"[^>]*\shidden>', warning) and 'class="say warn"' in warning
-    assert "<b>x</b>" in marked
     # the one listener: a second click of a double-click does not fold what it opened
     listener = src[src.index('const btn = e.target.closest && e.target.closest(".info-btn");'):]
     assert "if (!btn || e.detail > 1) return;" in listener[:200]
