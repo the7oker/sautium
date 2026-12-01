@@ -6,6 +6,7 @@ against the live database as `python -m backup selftest`."""
 
 import io
 import json
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -56,6 +57,56 @@ def test_human_progress_keeps_the_words_the_weekly_filter_strips(backup_mod, cap
     out = capsys.readouterr().out.replace("\r", "\n")
     kept = [ln.strip() for ln in out.splitlines() if ln.strip()]
     assert kept == ["counting…", "dumping… 5 MB", "identity…"]
+
+
+def test_a_restore_says_each_step_on_a_line_no_log_line_shares(backup_mod, capsys, monkeypatch):
+    """B-207 (MASTER-PI §23.5): the restore's counter stood at `3,557 MB /
+    3,560 MB` for the whole index phase with a log line glued to it, and the
+    restore looked hung. Its first lines say what it may take and not to
+    stop it; the data's counter ends at its total on a line of its own; each
+    step after it is said as it begins, with the time since the start; a
+    log line ends a redrawn line before it."""
+    monkeypatch.setenv("COLUMNS", "120")
+    p = backup_mod.HumanProgress()
+    log = logging.getLogger("console-words-test")
+    handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(backup_mod.TERMINAL.before_log)
+    log.addHandler(handler)
+    log.propagate = False
+    try:
+        p("preparing", up_to_minutes=20)
+        p("restoring", bytes=0, total=3_560_000_000, elapsed=0.4)
+        log.warning("the restore's index builds run at maintenance_work_mem 2097152kB")
+        p("restoring", bytes=1_200_000_000, total=3_560_000_000, elapsed=61.0)
+        p("restoring", bytes=3_557_000_000, total=3_560_000_000, elapsed=170.2, done=True)
+        p("building", kind="CONSTRAINT", name="albums_pkey", n=1, of=2, elapsed=171.0)
+        p("building", kind="CONSTRAINT", name="tracks_pkey", n=2, of=2, elapsed=183.5)
+        p("building", kind="INDEX", name="idx_embedding_segments_vector", n=47, of=223, elapsed=272.9)
+        p("migrating", elapsed=716.0)
+        p("swapping", elapsed=717.0)
+    finally:
+        log.removeHandler(handler)
+    out = capsys.readouterr().out
+    assert out.endswith("\n")
+    # what stays on the screen of each line: the last redraw of it
+    seen = [line.rsplit("\r", 1)[-1].rstrip() for line in out.split("\n")[:-1]]
+    assert seen == [
+        "This restore may take up to about 20 minutes on this machine. Do not stop it: a restore stopped "
+        "half-way keeps nothing, and the next one starts from the beginning.",
+        "Some of its steps stand on one line for minutes; the line moves when the next step begins.",
+        "loading the data… 0 MB / 3,560 MB · 0 s",
+        "the restore's index builds run at maintenance_work_mem 2097152kB",
+        "loading the data… 3,560 MB / 3,560 MB · 2 min 50 s",
+        "building keys… 2 of 2 · 3 min 03 s · tracks_pkey",
+        "building indexes… 47 of 223 · 4 min 32 s · idx_embedding_segments_vector",
+        "bringing the database to this version and this machine… · 11 min 56 s",
+        "putting the restored database in place… · 11 min 57 s",
+    ]
+    # a redrawn line never wraps: \r redraws only a wrapped line's last part
+    monkeypatch.setenv("COLUMNS", "40")
+    p("building", kind="INDEX", name="idx_a_name_far_longer_than_the_window_is_wide", n=48, of=223, elapsed=273.0)
+    assert max(len(part) for part in capsys.readouterr().out.split("\r")) <= 39
+    backup_mod.TERMINAL.end()
 
 
 def test_stdin_cancel_on_the_word_and_on_eof(backup_mod):

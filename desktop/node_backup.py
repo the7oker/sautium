@@ -58,6 +58,7 @@ A restore says what it did not bring and fits the database to the machine
 it lands on (fit_to_machine): the dump markers go, and onto another
 machine the settings that describe a machine stay as that machine has them.
 """
+import errno
 import hashlib
 import json
 import logging
@@ -1214,7 +1215,7 @@ _BUILD_PROBE = "sautium_restore_build_probe"
 _BUILD_SETTINGS = ("maintenance_work_mem", "max_parallel_maintenance_workers")
 
 
-def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> Dict[str, str]:
+def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> Optional[Dict[str, str]]:
     """The index builds' settings as this server takes them for one session:
     `memory` and `workers` where they are MORE than the server's own (cut to
     the most it allows; never a session below what the server gives every
@@ -1228,7 +1229,7 @@ def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> D
     a server that dies of it included — the settings set, and an index built
     under them on an empty table: the server's own answer, whatever it keeps
     shared memory in. Whatever the server refuses of it means its own
-    settings, said once: {}."""
+    settings, said once: None ({}: the server gives as much already)."""
     conn = target.connect(dbname)
     try:
         with conn.cursor() as cur:
@@ -1264,18 +1265,19 @@ def _server_takes(target: PgTarget, dbname: str, memory: str, workers: int) -> D
                                "indexes at the server's own settings%s",
                                ", ".join(f"{name} {value}" for name, value in session.items())
                                or f"maintenance_work_mem {memory}", str(e).strip().splitlines()[0], room)
-                return {}
+                return None
             return session
     finally:
         conn.close()            # the open transaction goes with it: rolled back
 
 
-def _build_session(target: PgTarget, dbname: str) -> Dict[str, str]:
+def _build_session(target: PgTarget, dbname: str) -> Optional[Dict[str, str]]:
     """The settings pg_restore's own session builds the dump's indexes
     under — more memory and more parallel workers than the server gives
     every session, by the machine's memory (machine_tier.restore_build) and
     as far as the server takes them (_server_takes); {} keeps the server's
-    own. The index builds are the restore's longest step."""
+    own, None where the server refused the machine's (and so keeps its
+    own). The index builds are the restore's longest step."""
     from desktop import machine_tier
     kib = machine_tier.machine_memory_kib()
     build = machine_tier.restore_build(kib / 1024 ** 2) if kib else None
@@ -1287,6 +1289,191 @@ def _build_session(target: PgTarget, dbname: str) -> Dict[str, str]:
         logger.info("the restore's index builds run at %s (this session's own; the server keeps its settings)",
                     ", ".join(f"{name} {value}" for name, value in session.items()))
     return session
+
+
+def said_duration(seconds: float) -> str:
+    """A span as a person reads it: `38 s`, `4 min 51 s`, `1 h 02 min`."""
+    s = int(seconds)
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        return f"{s // 60} min {s % 60:02d} s"
+    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+
+
+# What each kind of pg_restore's items after the data is to a person — the
+# terminal's and the launcher's words, one source. pg_dump orders them so:
+# primary and unique keys, indexes, triggers, then the references checked.
+RESTORE_STEPS = {"CONSTRAINT": "building keys", "INDEX": "building indexes",
+                 "TRIGGER": "adding triggers", "FK CONSTRAINT": "checking references"}
+
+
+def restore_step(kind: str) -> str:
+    return RESTORE_STEPS.get(kind) or f"restoring {kind.lower()} items"
+
+
+def restore_up_to(file_size: int, refused: bool = False) -> Optional[int]:
+    """Up to how many minutes a restore of a file of `file_size` bytes may
+    take on this machine (`refused`: machine_tier.restore_minutes); None
+    where its memory cannot be read."""
+    from desktop import machine_tier
+    kib = machine_tier.machine_memory_kib()
+    return machine_tier.restore_minutes(kib / 1024 ** 2, file_size, refused) if kib else None
+
+
+def _untranslated(env: dict) -> dict:
+    """pg_restore's own words, as the restore reads them: a build with its
+    translations (the launcher's Windows binaries) speaks the person's
+    language, and its lines would match nothing."""
+    env.pop("LC_ALL", None)
+    env["LC_MESSAGES"], env["LANGUAGE"] = "C", ""
+    return env
+
+
+# How often the bytes handed to pg_restore are said, in seconds
+SAY_BYTES_EVERY = 0.5
+
+# pg_restore --verbose names every item as it starts it, on stderr
+_RESTORE_ITEM = re.compile(r'^pg_restore: creating (?P<kind>[A-Z][A-Z ]*?) "(?P<tag>.*)"$')
+# The kinds of item pg_dump puts after the data (its post-data section)
+_AFTER_DATA = frozenset({"CONSTRAINT", "FK CONSTRAINT", "INDEX", "INDEX ATTACH", "TRIGGER", "EVENT TRIGGER",
+                         "RULE", "POLICY", "STATISTICS", "MATERIALIZED VIEW DATA", "PUBLICATION",
+                         "PUBLICATION TABLE"})
+# A kind in a `pg_restore -l` line is followed by its schema — or by the rest
+# of a longer kind's name (INDEX ATTACH, TABLE DATA, SEQUENCE SET …)
+_LONGER_KIND = r"(?!(?:ATTACH|DATA|SET|OWNED) )"
+_RESTORE_DATA = re.compile(r"^pg_restore: (processing data for table|executing SEQUENCE SET) ")
+_RESTORE_NOISE = re.compile(r"^pg_restore: (creating|processing data|executing|connecting|implied data-only) ")
+
+
+class _RestoreReport:
+    """The restore's phases as they happen, from two threads in one order:
+    the bytes handed to pg_restore (the restore's own thread) and pg_restore's
+    verbose lines (a reader's). The data's end is said once — by the first
+    item after the data, which pg_restore starts only once it has read every
+    byte, or by the restore when there is none — and no count of bytes is
+    said after it. Each item after the data is said as pg_restore starts it:
+    its kind, its place among the items of that kind in the dump's own table
+    of contents (`pg_restore -l`), its name, the time since the restore began
+    — an event a line, never a timer."""
+
+    def __init__(self, progress: ProgressFn, reader: "BackupReader", total: Optional[int],
+                 started: float):
+        self._progress, self._reader, self._total, self._started = progress, reader, total, started
+        self._lock = threading.Lock()
+        self._data_done = False
+        self._past_data = False
+        self._listing: Optional[List[str]] = None
+        self._of: Dict[str, Optional[int]] = {}
+        self._n: Dict[str, int] = {}
+        self.tail: List[str] = []
+        self.error: Optional[str] = None
+        self.failure: Optional[BaseException] = None
+
+    def read(self, proc: subprocess.Popen) -> None:
+        """pg_restore's stderr to its end, whatever saying a line does: a
+        pipe nobody drains stops pg_restore mid-write, and the restore with
+        it. What saying raised ends pg_restore and is the restore's error."""
+        for raw in iter(proc.stderr.readline, b""):
+            if self.failure is not None:
+                continue
+            try:
+                self.line(raw.decode("utf-8", "replace").rstrip("\r\n"))
+            except BaseException as e:      # raised again on the restore's thread
+                self.failure = e
+                proc.kill()
+
+    def _elapsed(self) -> float:
+        return time.monotonic() - self._started
+
+    def said_error(self) -> str:
+        """pg_restore's last words, its error line first: the statement it
+        quotes after it (`Command was: …`, a whole function's body) can be
+        longer than the tail."""
+        tail = "\n".join(self.tail).strip()
+        if self.error is None or self.error in self.tail:
+            return tail[-2000:]
+        return f"{self.error}\n…\n{tail[-1500:]}"
+
+    def data(self) -> None:
+        with self._lock:
+            if not self._data_done:
+                self._progress("restoring", bytes=self._reader.bytes_read, total=self._total,
+                               elapsed=self._elapsed())
+
+    def data_end(self) -> None:
+        with self._lock:
+            self._end_data()
+
+    def _end_data(self) -> None:
+        if not self._data_done:
+            self._data_done = True
+            self._progress("restoring", bytes=self._reader.bytes_read, total=self._total,
+                           elapsed=self._elapsed(), done=True)
+
+    def listed(self, listing: Optional[List[str]]) -> None:
+        with self._lock:
+            self._listing = listing
+
+    def _count(self, kind: str) -> Optional[int]:
+        if self._listing is None:
+            return None
+        if kind not in self._of:
+            entry = re.compile(r"^\d+; \d+ \d+ " + re.escape(kind) + " " + _LONGER_KIND)
+            self._of[kind] = sum(1 for line in self._listing if entry.match(line)) or None
+        return self._of[kind]
+
+    def line(self, text: str) -> None:
+        with self._lock:
+            if _RESTORE_DATA.match(text):
+                self._past_data = True
+                return
+            item = _RESTORE_ITEM.match(text)
+            if item is None:
+                if not _RESTORE_NOISE.match(text):
+                    self.tail = (self.tail + [text])[-20:]
+                    if text.startswith("pg_restore: error:"):
+                        self.error = text
+                return
+            kind, tag = item["kind"], item["tag"]
+            if not self._past_data or kind not in _AFTER_DATA:
+                return
+            self._end_data()
+            self._n[kind] = self._n.get(kind, 0) + 1
+            # the tag of a key, a reference or a trigger is "<table> <name>"
+            name = tag.split(".", 1)[-1].rsplit(" ", 1)[-1]
+            self._progress("building", kind=kind, name=name, n=self._n[kind], of=self._count(kind),
+                           elapsed=self._elapsed())
+
+
+def _list_contents(cmd: List[str], env: dict, report: _RestoreReport) -> subprocess.Popen:
+    """`pg_restore -l` of the dump as it streams by: it reads the dump's
+    table of contents, at its start, and exits — `report` then knows how
+    many items of each kind follow the data. Fed the restore's own blocks
+    until it goes; a listing that fails costs the counts alone."""
+    lister = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env, **_spawn_kwargs(False))
+
+    def collect() -> None:
+        out = lister.stdout.read()
+        report.listed(out.decode("utf-8", "replace").splitlines() if lister.wait() == 0 else None)
+
+    threading.Thread(target=collect, daemon=True, name="restore-list").start()
+    return lister
+
+
+def _pipe_left(e: OSError) -> bool:
+    """A write into a pipe whose reader has gone: EPIPE, or Windows' EINVAL
+    (bpo-19612)."""
+    return e.errno in (errno.EPIPE, errno.EINVAL)
+
+
+def _close_pipe(stream) -> None:
+    try:
+        stream.close()
+    except OSError as e:    # the flush into a pipe its reader left, which has said why on its own
+        if not _pipe_left(e):
+            raise
 
 
 def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Optional[dict] = None,
@@ -1308,8 +1495,18 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
     Before the swap the restored database is fitted to this machine
     (fit_to_machine; `machine` is machine_facts of it, the replaced
     database's machine_state read first): `result["fit"]`, its `notes`
-    what the caller shows the person."""
+    what the caller shows the person.
+
+    `progress` hears the phases as they begin: `preparing` (`up_to_minutes`,
+    what it may take here), `restoring` (`bytes` of `total` handed over;
+    `done` once, at the data's end), `building` for every item pg_restore
+    starts after the data (`kind`, `name`, `n` of `of`), `migrating`,
+    `swapping` — each with `elapsed`, the seconds since the restore began.
+    The items are said from a second thread (the reader of pg_restore's
+    lines), in one order with the rest; what `progress` raises there ends
+    the restore with that error."""
     progress = progress or (lambda *_a, **_k: None)
+    started = time.monotonic()
     manifest = manifest or reader.read_manifest()
     check_compatible(manifest)
     if not target.admin_user:
@@ -1337,7 +1534,6 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                 raise Refused(f"database {target.dbname} already holds this node's data "
                               "— restoring replaces it (pass --replace / confirm)")
 
-        progress("preparing")
         _drop_database(admin, staging)
         _create_database(admin, staging, target.user, (manifest.get("database") or {}).get("locale"),
                          fallback=_database_locale(admin, target.dbname) if exists else None)
@@ -1350,37 +1546,65 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         finally:
             stage_admin.close()
 
-        progress("restoring", bytes=reader.bytes_read, total=file_size)
-        stderr = tempfile.TemporaryFile()
         cmd = [target.tool("pg_restore"), "-h", target.host, "-p", str(target.port),
                "-U", target.user, "-d", staging, "--no-owner", "--no-privileges",
-               "--no-comments", "--exit-on-error"]
-        env = target.tool_env()
+               "--no-comments", "--exit-on-error", "--verbose"]
+        env = _untranslated(target.tool_env())
         session = _build_session(target, staging)
+        # Said before the first byte, from the session the server took: the
+        # bound is the row's where its index builds run as the row asks
+        progress("preparing", up_to_minutes=restore_up_to(file_size, refused=session is None)
+                 if file_size else None)
         if session:
             env["PGOPTIONS"] = " ".join([env.get("PGOPTIONS", ""),
                                          *(f"-c {name}={value}" for name, value in session.items())]).strip()
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=stderr, env=env, **_spawn_kwargs(False))
+        report = _RestoreReport(progress, reader, file_size, started)
+        report.data()
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                **_spawn_kwargs(False))
+        said = threading.Thread(target=report.read, args=(proc,), daemon=True, name="restore-said")
+        said.start()
+        lister: Optional[subprocess.Popen] = None
         dump_seen = False
         identity_seen: List[str] = []
         try:
             for member in reader.remaining_members():
                 if member.name == DB_MEMBER:
                     dump_seen = True
+                    lister = _list_contents([target.tool("pg_restore"), "-l"], _untranslated(target.tool_env()),
+                                            report)
                     last_report = time.monotonic()
-                    try:
-                        for block in member.chunks():
+                    for block in member.chunks():
+                        # said before its block goes: once the last block is
+                        # written, the data's end is pg_restore's to say
+                        now = time.monotonic()
+                        if now - last_report >= SAY_BYTES_EVERY:
+                            last_report = now
+                            report.data()
+                        if lister is not None:
+                            try:
+                                lister.stdin.write(block)
+                            except OSError:     # it has read the contents and gone
+                                _close_pipe(lister.stdin)
+                                lister = None
+                        try:
                             proc.stdin.write(block)
-                            now = time.monotonic()
-                            if now - last_report >= 0.5:
-                                last_report = now
-                                progress("restoring", bytes=reader.bytes_read, total=file_size)
-                    except BrokenPipeError:
-                        pass
-                    proc.stdin.close()
+                        except OSError as e:
+                            # pg_restore stopped reading: its own error, or
+                            # the reader's, is the restore's
+                            if not _pipe_left(e):
+                                raise
+                            break
+                    _close_pipe(proc.stdin)
+                    if lister is not None:
+                        _close_pipe(lister.stdin)
                     rc = proc.wait()
+                    said.join()
+                    if report.failure is not None:
+                        raise report.failure
                     if rc != 0:
-                        raise BackupError(f"pg_restore failed (exit {rc}): {_stderr_tail(stderr)}")
+                        raise BackupError(f"pg_restore failed (exit {rc}): {report.said_error()}")
+                    report.data_end()
                 elif member.name.startswith(IDENTITY_PREFIX):
                     rel = member.name[len(IDENTITY_PREFIX):]
                     if not identity_member(rel):
@@ -1395,15 +1619,17 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
             if not dump_seen:
                 raise Tampered("the backup has no database dump")
         except BaseException:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            for child in (proc, lister):
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    child.wait()
+            for child in (proc, lister):
+                if child is not None:
+                    _close_pipe(child.stdin)
+            said.join()             # nothing of its steps said after the failure
             raise
-        finally:
-            stderr.close()
-        progress("restoring", bytes=reader.bytes_read, total=file_size)
 
-        progress("migrating")
+        progress("migrating", elapsed=time.monotonic() - started)
         from desktop import db_init
         app_conn = target.connect(staging)
         app_conn.autocommit = False
@@ -1423,7 +1649,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
         finally:
             admin_conn.close()
 
-        progress("swapping")
+        progress("swapping", elapsed=time.monotonic() - started)
         if exists:
             if had_data:
                 _drop_database(admin, previous)
@@ -1455,7 +1681,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
                 fit["settings_reset"], [u["id"] for u in fit["hqp_unaddressed"]])
     return {"database": target.dbname, "previous": kept_previous,
             "migrations_applied": applied, "identity_files": identity_seen,
-            "manifest": manifest, "fit": fit}
+            "manifest": manifest, "fit": fit, "elapsed": time.monotonic() - started}
 
 
 def _subject(data: bytes) -> str:
@@ -1577,6 +1803,9 @@ def selftest(target: PgTarget, *, test_db: str, identity_dir: Optional[Path],
             mb = f["bytes"] / 1e6
             total = f.get("total")
             log(f"[selftest] {phase} {mb:,.0f} MB" + (f" / {total / 1e6:,.0f} MB" if total else ""))
+        elif phase == "building":
+            if f["n"] == 1:
+                log(f"[selftest] {restore_step(f['kind'])}: {f.get('of') or '?'}")
         else:
             log(f"[selftest] {phase}")
 

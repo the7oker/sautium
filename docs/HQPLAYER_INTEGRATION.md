@@ -2378,7 +2378,9 @@ answers. Where it lives:
 A Docker node reads the Desktop's folder through a read-only mount
 (`HQPLAYER_DATA_DIR` in `.env` — `%LOCALAPPDATA%\HQPlayer` on a Windows host,
 `~/.hqplayer` on a Linux or macOS one — → `/hqplayer`; only `settings.xml` and
-`HQPlayer*Desktop.log` are opened); the launcher reads its platform's own
+`HQPlayer*Desktop.log` are opened; the Linux console setup writes the line
+where the person running it has a `~/.hqplayer`, and leaves a line of
+.env's own alone, since 2026-11-30); the launcher reads its platform's own
 place. Recognised causes — every pattern seen in the maintainer's Desktop 5/6
 and Embedded logs, anything else shown raw: a file not found
 (`AddURI(…): … CreateFile(): The system cannot find the path specified`), the

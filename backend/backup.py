@@ -421,41 +421,122 @@ def create(*, out_dir: Optional[Path] = None,
 # CLI
 # ---------------------------------------------------------------------------
 
+class _Terminal:
+    """stdout as a person sees it: one line redrawn in place (a counter), or
+    lines of their own. A log line goes to the same screen on stderr, and the
+    logging handler ends a redrawn line before it (main), so the two never
+    share a line."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._drawn = 0
+
+    def draw(self, text: str) -> None:
+        with self._lock:
+            # a line wider than the window wraps, and \r then redraws only its last part
+            width = shutil.get_terminal_size((100, 24)).columns - 1
+            text = text[:width]
+            sys.stdout.write("\r" + text.ljust(min(self._drawn, width)))
+            sys.stdout.flush()
+            self._drawn = len(text)
+
+    def end(self) -> None:
+        with self._lock:
+            if self._drawn:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                self._drawn = 0
+
+    def say(self, text: str) -> None:
+        with self._lock:
+            self.end()
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+
+    def before_log(self, _record) -> bool:
+        self.end()
+        return True
+
+
+TERMINAL = _Terminal()
+
+# The restore's words for its steps around the data (node_backup.restore_step
+# names the items after it)
+_RESTORE_SAYS = {"migrating": "bringing the database to this version and this machine",
+                 "swapping": "putting the restored database in place"}
+
+
+def restore_start_words(up_to_minutes: Optional[int]) -> List[str]:
+    """The restore's first lines, before its first byte: what it may take
+    here, and that it must not be stopped — a stopped restore keeps nothing
+    of its work (node_backup.restore_database drops its scratch database and
+    leaves the node's as it was)."""
+    return [(f"This restore may take up to about {up_to_minutes} minutes on this machine."
+             if up_to_minutes else "This restore may take a while.")
+            + " Do not stop it: a restore stopped half-way keeps nothing, and the next one starts from the beginning.",
+            "Some of its steps stand on one line for minutes; the line moves when the next step begins."]
+
+
 class HumanProgress:
-    """The terminal form: a redrawn byte counter (the weekly task's log filter
+    """The terminal form: redrawn counters (the weekly task's log filter
     strips `counting…` / `dumping…` / `identity…` lines — keep those words)."""
 
+    def __init__(self):
+        self._step: Optional[str] = None
+
     def __call__(self, phase: str, **f) -> None:
-        if phase in ("dumping", "restoring", "reading"):
+        if phase == "preparing" and "up_to_minutes" in f:
+            for line in restore_start_words(f["up_to_minutes"]):
+                TERMINAL.say(line)
+            return
+        if phase == "restoring":
+            total = f.get("total")
+            # Its end is the dump's: what follows it in the file, the identity
+            # documents, is a few KB read at once
+            b = total if f.get("done") and total else (f.get("bytes") or 0)
+            TERMINAL.draw(f"loading the data… {b / 1e6:,.0f} MB" + (f" / {total / 1e6:,.0f} MB" if total else "")
+                          + f" · {nb.said_duration(f.get('elapsed') or 0)}")
+            if f.get("done"):
+                TERMINAL.end()
+        elif phase == "building":
+            if f["kind"] != self._step:
+                TERMINAL.end()
+                self._step = f["kind"]
+            of = f" of {f['of']:,}" if f.get("of") else ""
+            TERMINAL.draw(f"{nb.restore_step(f['kind'])}… {f['n']:,}{of} · "
+                          f"{nb.said_duration(f['elapsed'])} · {f['name']}")
+        elif phase in _RESTORE_SAYS:
+            TERMINAL.say(f"{_RESTORE_SAYS[phase]}… · {nb.said_duration(f['elapsed'])}")
+        elif phase in ("dumping", "reading"):
             b = f.get("bytes") or 0
             total = f.get("total")
-            line = f"\r{phase}… {b / 1e6:,.0f} MB" + (f" / {total / 1e6:,.0f} MB" if total else "")
-            sys.stdout.write(line.ljust(60))
+            TERMINAL.draw(f"{phase}… {b / 1e6:,.0f} MB" + (f" / {total / 1e6:,.0f} MB" if total else ""))
         elif phase in ("writing", "importing") and f.get("tracks"):
-            sys.stdout.write(f"\r{phase}… {f.get('tracks_done', 0):,} / {f['tracks']:,} tracks".ljust(60))
+            TERMINAL.draw(f"{phase}… {f.get('tracks_done', 0):,} / {f['tracks']:,} tracks")
         elif phase == "scope" and f:
-            sys.stdout.write(f"\nscope: {f.get('albums', 0):,} albums, {f.get('tracks', 0):,} tracks, "
-                             f"{f.get('artists', 0):,} artists")
+            TERMINAL.say(f"scope: {f.get('albums', 0):,} albums, {f.get('tracks', 0):,} tracks, "
+                         f"{f.get('artists', 0):,} artists")
         elif phase == "verifying":
-            sys.stdout.write(f"\rverifying… {f.get('lines', 0):,} lines".ljust(60))
+            TERMINAL.draw(f"verifying… {f.get('lines', 0):,} lines")
         elif phase == "loading":
-            sys.stdout.write(f"\n{f.get('table')}: {f.get('rows', 0):,} rows")
+            TERMINAL.say(f"{f.get('table')}: {f.get('rows', 0):,} rows")
         elif phase == "merging" and f.get("what"):
-            sys.stdout.write(f"\nmerging {f['what']}…")
+            TERMINAL.say(f"merging {f['what']}…")
         elif phase == "paused":
-            sys.stdout.write("\npaused while playing…")
+            TERMINAL.say("paused while playing: HQPlayer plays on this machine, and the backup goes on by itself when "
+                         "the music stops…")
         else:
-            sys.stdout.write(f"\n{phase}…")
-        sys.stdout.flush()
+            TERMINAL.say(f"{phase}…")
 
     def done(self, result: dict) -> None:
-        print(f"\n{result['path']}  {result['size']:,} bytes  sha256 {result['sha256']}")
+        TERMINAL.say(f"{result['path']}  {result['size']:,} bytes  sha256 {result['sha256']}")
 
     def failed(self, message: str) -> None:
-        print(f"\nerror: {message}", file=sys.stderr)
+        TERMINAL.end()
+        print(f"error: {message}", file=sys.stderr)
 
     def cancelled(self) -> None:
-        print("\ncancelled")
+        TERMINAL.say("cancelled")
 
 
 class JsonProgress:
@@ -565,8 +646,9 @@ def _cmd_restore(args) -> int:
         result = nb.restore_database(reader, target, manifest=manifest, replace=args.replace,
                                      progress=printer, file_size=path.stat().st_size,
                                      identity_sink=identity.__setitem__, machine=this_machine())
-    print(f"\nrestored {result['database']}; {result['migrations_applied']} newer migration(s) applied"
-          + (f"; previous database kept as {result['previous']}" if result["previous"] else ""))
+    TERMINAL.say(f"restored {result['database']} in {nb.said_duration(result['elapsed'])}; "
+                 f"{result['migrations_applied']} newer migration(s) applied"
+                 + (f"; previous database kept as {result['previous']}" if result["previous"] else ""))
     for line in result["fit"]["notes"]:
         print(line)
     d = identity_dir()
@@ -638,7 +720,8 @@ def _cmd_export(args) -> int:
         printer._emit({"phase": "done", "path": str(result["path"]), "name": result["path"].name,
                        "size": result["size"], "summary": summ})
     else:
-        print(f"\n{result['path']}  {result['size']:,} bytes  {summ['albums']:,} albums, "
+        TERMINAL.end()
+        print(f"{result['path']}  {result['size']:,} bytes  {summ['albums']:,} albums, "
               f"{summ['tracks']:,} tracks, {summ['analysed_tracks']:,} with audio analysis")
     return 0
 
@@ -681,7 +764,8 @@ def _cmd_import(args) -> int:
                        "imported": plan.get("imported")})
     else:
         ex_, nm = plan["existing"], plan["named"]
-        print(f"\npacked by {ex.get('username')} ({str(ex.get('pubkey'))[:16]}…) on "
+        TERMINAL.end()
+        print(f"packed by {ex.get('username')} ({str(ex.get('pubkey'))[:16]}…) on "
               f"{str(ex.get('created_at'))[:10]}: {summ['albums']:,} albums, {summ['tracks']:,} "
               f"tracks, {summ['analysed_tracks']:,} with analysis (carry budget {plan['budget']:,})")
         print(f"already here: {ex_['artists']:,}/{nm['artists']:,} artists, "
@@ -738,7 +822,8 @@ def _cmd_merge(args) -> int:
     else:
         got = result["merged"]
         parts = [f"{got[k]:,} {label}" for k, label in MERGE_LABELS if got.get(k)]
-        print(f"\nbackup of {manifest['node']['username']} from {manifest['created_at'][:10]}: "
+        TERMINAL.end()
+        print(f"backup of {manifest['node']['username']} from {manifest['created_at'][:10]}: "
               + (("would add " if args.dry_run else "added ") + ", ".join(parts) if parts
                  else "nothing new here"))
         w = result["waiting"]
@@ -819,7 +904,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     # after, inherit no credential of the environment
     from serving import hold_secrets
     hold_secrets()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    said = logging.StreamHandler()
+    said.addFilter(TERMINAL.before_log)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", handlers=[said])
     # A Windows console on a legacy code page cannot encode the arrows and
     # ellipses in the help and progress text; a hand-run CLI must not die on
     # its own output (the launcher's child runs with PYTHONUTF8=1 anyway).
@@ -833,6 +920,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "export": _cmd_export, "import": _cmd_import,
                 "merge": _cmd_merge}[args.cmd](args)
     except nb.BackupError as e:
+        TERMINAL.end()
         sys.exit(f"error: {e}")
 
 
