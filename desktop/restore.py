@@ -100,11 +100,16 @@ def restore_launcher_node(path: Path, *, config: Optional[dict] = None, replace:
     target = launcher_target(config)
     total = path.stat().st_size
 
+    bound = {}
+
     def show(phase: str, **f) -> None:
-        when = f" · {nb.said_duration(f['elapsed'])}" if f.get("elapsed") is not None else ""
+        # One label: the bound said once would be overwritten within a second,
+        # so every row carries it
+        when = (f" · {nb.said_duration(f['elapsed'])}" if f.get("elapsed") is not None else "") + (
+            f" of up to about {bound['minutes']} min — keep Sautium open" if bound.get("minutes") else "")
         if phase == "preparing":
-            minutes = f.get("up_to_minutes")
-            progress((f"Restoring: up to about {minutes} minutes on this machine." if minutes
+            bound["minutes"] = f.get("up_to_minutes")
+            progress((f"Restoring: up to about {bound['minutes']} minutes on this machine." if bound["minutes"]
                       else "Restoring.") + " Keep Sautium open until it ends.")
         elif phase == "restoring":
             done = total if f.get("done") else (f.get("bytes") or 0)

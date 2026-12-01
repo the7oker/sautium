@@ -332,9 +332,12 @@ def backend_ids(*status: str) -> List[str]:
     ids = out(run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"])).split()
     if not ids:
         return []
-    oneoff = out(run(["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.oneoff"}}',
-                      *ids])).split()
-    return [i for i, label in zip(ids, oneoff) if label == "False"]
+    # one line a container, its full id beside the label: matched by id, so
+    # a container gone between the two reads drops out without shifting any
+    labelled = out(run(["docker", "inspect", "--format",
+                        '{{.Id}} {{index .Config.Labels "com.docker.compose.oneoff"}}', *ids]))
+    own = {full for full, _, label in (line.partition(" ") for line in labelled.splitlines()) if label == "False"}
+    return [i for i in ids if any(full.startswith(i) for full in own)]
 
 
 def node_running() -> bool:
@@ -2812,7 +2815,9 @@ def identity_import(args) -> int:
     # The node is left as it was found: a node that ran starts again on the
     # identity, one that did not stays down (the move's form: nothing may
     # run between the import and the restore)
-    ran = node_running()
+    # A backend docker restarts by itself (restart: unless-stopped) runs for this: it would come up
+    # on the identity, before a restore
+    ran = bool(backend_ids("--status", "running", "--status", "restarting"))
     say("Opened. The node stops while the identity is placed, and starts again on it." if ran
         else "Opened. The node is not running, and stays so.")
     if ran:
@@ -2831,7 +2836,8 @@ def identity_import(args) -> int:
         raise Stop((printable(lines[-1]) if lines else "the identity was not placed")
                    + ("; the node was started again as it was" if ran else "; nothing was changed"))
     if not ran:
-        say(f"This node's identity is {named} now; the node is not running. docker compose up -d starts it.")
+        say(f"This node's identity is {named} now. The node was not running and is not started: docker compose "
+            "up -d starts it — after the restore, where one is to come.")
         return 0
     # compose's own exit is no answer: a service with no container "starts" with 0 on some releases
     if not node_running():

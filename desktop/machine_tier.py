@@ -353,8 +353,14 @@ def restore_build(ram_gib: float) -> Optional[Tuple[str, int]]:
     return _pg_row(ram_gib)[2]
 
 
-def restore_minutes(ram_gib: float, file_bytes: int) -> int:
+def restore_minutes(ram_gib: float, file_bytes: int, refused: bool = False) -> int:
     """Up to how many minutes a restore of a backup file of `file_bytes` may
-    take on a machine of `ram_gib`, rounded up to five."""
-    minutes = _pg_row(ram_gib)[3] * file_bytes / 1e9
+    take on a machine of `ram_gib`, rounded up to five. `refused`: the
+    server took no index build of the row's size (node_backup._server_takes:
+    a /dev/shm smaller than it) — the builds run at the server's own
+    settings, and the row below's minutes are said."""
+    row = _PG_BY_RAM.index(_pg_row(ram_gib))
+    if refused:
+        row = min(row + 1, len(_PG_BY_RAM) - 1)
+    minutes = _PG_BY_RAM[row][3] * file_bytes / 1e9
     return max(5, 5 * math.ceil(minutes / 5))

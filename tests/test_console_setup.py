@@ -875,7 +875,7 @@ class _Docker:
         if args[-1] == "postgres":                      # PostgreSQL's own container: none in these cases
             return subprocess.CompletedProcess(args, 0, b"", b"")
         if args[:2] == ["docker", "inspect"]:           # the backend's own container, never a one-off run
-            return subprocess.CompletedProcess(args, 0, b"False\n" * len(args[4:]), b"")
+            return subprocess.CompletedProcess(args, 0, "".join(f"{i} False\n" for i in args[4:]).encode(), b"")
         self.asked.append("ps" if " ps " in text else "logs" if " logs " in text else "up" if " up " in text else text)
         out = b""
         if " ps " in text:
@@ -959,7 +959,7 @@ class _Compose:
         elif args[:4] == ["docker", "compose", "config", "--hash"]:
             out = f"postgres {self.hash()}\n".encode()
         elif args[:2] == ["docker", "inspect"] and "com.docker.compose.oneoff" in args[3]:
-            out = b"".join(b"False\n" for _ in args[4:])
+            out = "".join(f"{i} False\n" for i in args[4:]).encode()
         elif args[:2] == ["docker", "inspect"]:
             assert args[-1] == "pg1" and "com.docker.compose.config-hash" in args[3]
             out = (self.label or "").encode() + b"\n"
@@ -3126,6 +3126,7 @@ class _ImportNode:
              "expected_words": "about 10 minutes"}
 
     def __init__(self, monkeypatch, service, starts=True):
+        # service: None (removed), "running", "restarting" (a crash loop docker keeps restarting), "exited"
         self.service, self.starts, self.asked = service, starts, []
         monkeypatch.setattr(setup, "run", self.run)
         monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
@@ -3136,10 +3137,12 @@ class _ImportNode:
     def run(self, args, **kw):
         out = b""
         if args[:3] == ["docker", "compose", "ps"]:
-            ids = (["be1"] if self.service == "running" or (self.service and "--all" in args) else []) + ["run1"]
-            out = "\n".join(ids).encode()
+            shown = self.service is not None and ("--all" in args or self.service in args)
+            out = "\n".join((["be1"] if shown else []) + ["run1"]).encode()
         elif args[:2] == ["docker", "inspect"]:
-            out = "".join("False\n" if i == "be1" else "True\n" for i in args[4:]).encode()
+            # one id gone between the two reads, as docker says it: not in the answer
+            out = "".join(f"{i}0123456789abcdef {'False' if i == 'be1' else 'True'}\n"
+                          for i in args[4:] if i != "gone").encode()
         elif args[:3] == ["docker", "compose", "stop"]:
             self.asked.append("stop")
             self.service = self.service and "exited"
@@ -3175,6 +3178,8 @@ def test_a_backend_is_the_services_own_container_never_a_one_off_run(checkout, m
     assert not setup.node_running() and setup.backend_container() == "be1"
     node.service = "running"
     assert setup.node_running()
+    node.service = "restarting"
+    assert not setup.node_running() and setup.backend_container() == "be1"
 
 
 def test_an_import_on_a_node_that_does_not_run_leaves_it_down_and_says_so(checkout, monkeypatch, tmp_path,
@@ -3189,8 +3194,9 @@ def test_an_import_on_a_node_that_does_not_run_leaves_it_down_and_says_so(checko
     assert node.asked == []
     assert "Opening it: about 10 minutes on this machine.\n" in said             # no node that "keeps running"
     assert "Opened. The node is not running, and stays so." in said
-    assert said.rstrip().endswith("This node's identity is Sautium#AAAA-BBBB-CCCC now; the node is not running. "
-                                  "docker compose up -d starts it.")
+    assert said.rstrip().endswith("This node's identity is Sautium#AAAA-BBBB-CCCC now. The node was not running and "
+                                  "is not started: docker compose up -d starts it — after the restore, where one is "
+                                  "to come.")
 
 
 def test_an_import_on_a_running_node_starts_it_again_and_reads_that_it_runs(checkout, monkeypatch, tmp_path,
@@ -3207,6 +3213,16 @@ def test_an_import_on_a_running_node_starts_it_again_and_reads_that_it_runs(chec
     assert setup.main(["identity", "import", _identity_file(tmp_path)]) == 1
     assert capsys.readouterr().out.rstrip().endswith(
         "./sautium: the identity is placed, but the node did not start. docker compose up -d starts it")
+
+
+def test_an_import_stops_a_backend_docker_keeps_restarting(checkout, monkeypatch, tmp_path, capsys):
+    """Review round 1 (M3): a backend in a crash loop is not running at the
+    moment it is read, and docker starts it again by itself — on the
+    identity, before a restore. It is stopped like a running one."""
+    node = _ImportNode(monkeypatch, "restarting", starts=False)
+    setup.main(["identity", "import", _identity_file(tmp_path)])
+    assert node.asked == ["stop", "start"]
+    assert "Opened. The node stops while the identity is placed" in capsys.readouterr().out
 
 
 def test_the_docker_group_takes_effect_by_a_restart_where_this_users_services_linger(monkeypatch):
