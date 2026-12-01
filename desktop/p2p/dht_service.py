@@ -292,6 +292,13 @@ class DHTService:
         # moment the client's wake subscription closes; the voucher (held by
         # the sync server) is what makes the claim provable to senders.
         self._client_invites: set[str] = set()
+        # Their infohashes (hex) -> the invite, and who hears the replies an
+        # announce of one brings back: libtorrent answers an announce, as a
+        # lookup, with the announcers each node it asks stores (measured
+        # 2026-12-01, RELAY-ADMIT-1-PROPOSAL §11.1) — the relay's count of
+        # the other relays carrying its client (desktop/p2p/relay_admit.py).
+        self._client_hashes: dict[str, str] = {}
+        self._client_announcers_cb: Optional[Callable[[str, list], None]] = None
         self._peer_cache: dict[str, list[tuple[str, int, float]]] = {}
         self._running = False
         self._alert_task: Optional[asyncio.Task] = None
@@ -510,12 +517,19 @@ class DHTService:
         return await self._lookup(user_infohash(invite_code),
                                   f"user:{invite_code}")
 
+    def set_client_announcers_listener(self, cb: Callable[[str, list], None]) -> None:
+        """`cb(invite, [(ip, port), ...])` for each reply to this node's
+        announce of a relay client's invite — at its first announce and at
+        every re-announce. On the loop the alerts are read on."""
+        self._client_announcers_cb = cb
+
     async def announce_user_for(self, invite_code: str):
         """Announce a relay CLIENT's invite code from this node (Phase D).
         Idempotent; joins the periodic re-announce cycle until withdrawn."""
         if invite_code in self._client_invites:
             return
         self._client_invites.add(invite_code)
+        self._client_hashes[user_infohash(invite_code).hex()] = invite_code
         if not self._session or not self._announces_enabled:
             return
         sha1 = lt.sha1_hash(user_infohash(invite_code))
@@ -528,6 +542,7 @@ class DHTService:
         dead announce has, and senders survive it by trying the next
         candidate."""
         self._client_invites.discard(invite_code)
+        self._client_hashes.pop(user_infohash(invite_code).hex(), None)
 
     async def announce_node(self):
         """Announce this node on the discovery key — the highway a peer
@@ -615,8 +630,8 @@ class DHTService:
 
         The default stays first-reply: the chat paths run this on the
         critical path of every message and must not wait, and they do have
-        further tiers. They still profit — every reply lands in the buffer
-        and the cache, so their NEXT call sees the fuller set.
+        further tiers. They still profit from a lookup of the same key in
+        flight: what it gathered so far is their answer.
         """
         cached = self._get_cached_peers(cache_key)
         if cached is not None:
@@ -827,12 +842,21 @@ class DHTService:
                 f"DHT get_peers reply: {ih_hex[:16]}... "
                 f"→ {len(peers)} peers"
             )
-            buffered = self._lookup_buffers.setdefault(ih_hex, set())
-            buffered.update(peers)
+            invite = self._client_hashes.get(ih_hex)
+            if invite is not None and self._client_announcers_cb is not None:
+                try:
+                    self._client_announcers_cb(invite, peers)
+                except Exception as e:
+                    logger.warning("DHT: the client announcers' listener failed: %s", e)
 
+            # Buffered only for a lookup in flight: an announce's replies
+            # (every key this node announces) would otherwise stay here for
+            # good.
             waiters = self._pending_lookups.get(ih_hex)
             if not waiters:
                 return
+            buffered = self._lookup_buffers.setdefault(ih_hex, set())
+            buffered.update(peers)
             snapshot = sorted(buffered)
             still_waiting = [(fut, want_all) for fut, want_all in waiters
                              if want_all]

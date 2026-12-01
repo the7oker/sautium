@@ -1196,6 +1196,55 @@ decays back to base. The signal is binary and the reaction one-sided on the
 re-announce cadence — no oscillation. Existing clients are never shed by a cap
 change.
 
+**A slot only for a node that needs one, one key on four relays at most**
+(since 2026-12-01, RELAY-ADMIT-1, `desktop/p2p/relay_admit.py`, both relay
+surfaces). Before it nothing checked that a client was unreachable, and a
+modified client was not held to K. A voucher's slot still opens as before; two
+checks run beside it, and either keeps it or ends the stream with a last frame,
+`relay_refused`, after which the key's every dial meets a **409** with the same
+body and `Retry-After` for an hour — read after the subscription's signature
+(nobody without the key learns of a refusal or causes one) and before room and
+the gate, which it spends nothing of:
+
+- **The knock.** The client names the port it announces (`port=` on the wake
+  stream, validated as `probe-connect` validates its own: anything else is no
+  port, no knock). The relay dials the stream's own source there, pinned to
+  the client's key — the probe's call-back, one function both probe routes
+  call too. The pin is checked inside the TLS handshake, so a source address
+  shared by many (a carrier's NAT) can make the relay complete a handshake
+  with someone else's port, never send them a request. A client that answers
+  as its own peer surface needs no relay (`reason: "reachable"`). The vantage
+  rule holds: no knock from a relay that is no internet vantage, none at the
+  relay's own address. The knock's request is itself an inbound request from
+  an internet vantage, so the client's passive tell turns its verdict; the
+  refusal only says where it was reached (a client whose verdict the knock did
+  not turn probes again — it never takes the relay's word). The knock corrects
+  an honest node with a stale verdict: a modified one can always not answer.
+- **The count.** The relay's own announce of the client's invite, and its
+  15-minute re-announce, hand back the other announcers (libtorrent answers an
+  announce as it answers a lookup — measured 2026-12-01 on 2.1.3 and 2.1.1, so
+  no traversal of its own). Only a relay that PROVES the client's voucher — the
+  senders' own test — counts: a dead relay's entry outlives it, and anyone can
+  announce anyone's invite from many ports but cannot sign its voucher, so a
+  flood hides relays (the count fails open) and never refuses a victim; one
+  endpoint per address is tried before a second, eight at most. Past **K+1 = 3
+  other** relays the slot ends (`reason: "too_many_relays"`): the master and K
+  peer relays are the honest set, and the one place more is a second machine of
+  the same account (one key, its own K — it keeps one peer relay beside the
+  master's slot) or a relay whose stream to the client died unnoticed. A key
+  is counted again whenever a new announcer appears, so a client that dialled
+  many relays at once is let go by them at the next re-announce.
+
+A pass is remembered 24 h (the voucher's life; the next dials knock no more),
+a refusal 1 h, in the process: a restart forgets both. A friend's bare stream
+— every node's stream to the master — is never checked. The client lets a
+refusing peer relay go for its `retry_after`; the master's refusal keeps its
+stream as the bare wake channel. Left open: a released relay keeps its
+voucher until `until` and can still prove it (a voucher the client can revoke
+is BACKLOG B-225); the knock dials the family the client came in on (a
+dual-stack verdict is B-226). A relay is no anonymity layer: it hides a node's
+address from the senders of chat alone.
+
 Live test on 8801: no voucher → 403; voucher registration → 200 plus the
 invite announced in the DHT; GET /voucher verifies against the client's key; a
 stranger's forward → deliver frame → ack → delivered:true with a verified

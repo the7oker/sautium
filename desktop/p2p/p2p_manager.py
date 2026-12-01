@@ -967,6 +967,8 @@ class P2PManager:
                 lambda code: asyncio.get_event_loop().create_task(
                     self._dht_service.announce_user_for(code)),
                 self._dht_service.withdraw_user_for)
+            self._dht_service.set_client_announcers_listener(
+                self._sync_server.admissions.announced)
             if self._sync_server.relay_has_room():
                 await self._dht_service.announce_capability("relay")
         else:

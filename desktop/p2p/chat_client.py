@@ -30,6 +30,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import secrets
 import time
 import uuid as uuid_mod
@@ -44,7 +45,7 @@ from urllib.parse import quote
 
 import psycopg2
 
-from desktop.p2p import chat_wire, diag_protocol, master_node, wire
+from desktop.p2p import chat_wire, diag_protocol, master_node, relay_admit, wire
 from desktop.p2p.addrs import canon_host, fmt_addr, is_internet_vantage
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, VOUCHER_TTL,
                                    delivery_payload, voucher_payload)
@@ -127,6 +128,10 @@ def public_addresses(upnp, dht) -> frozenset:
              getattr(dht, "observed_external_ip", None) if dht else None)
     return frozenset(canon_host(a) for a in known if a and is_internet_vantage(a))
 
+
+# Where a relay's knock reached us, as its refusal says it: an address and a
+# port, nothing else into the log or the verdict's detail.
+_SEEN_AT = re.compile(r"\[?[0-9A-Fa-f:.]{2,45}\]?:[0-9]{1,5}")
 
 # The verdict's detail (shown on the Sync & P2P screen's reachability row)
 # when the only node that could look stands behind this node's own router
@@ -261,7 +266,7 @@ def verify_delivery_receipt(ack: dict, expected_pubkey: str,
 class ChatClient:
     """The client half of chat for one node (module docstring)."""
 
-    PEER_RELAY_K = 2          # peer relays held on top of the master
+    PEER_RELAY_K = relay_admit.PEER_RELAY_K   # peer relays held on top of the master
     RELAY_SCAN_INTERVAL = 10 * 60
 
     def __init__(self, store, *,
@@ -340,6 +345,12 @@ class ChatClient:
         # Live peer-relay subscriptions: relay_pubkey -> asyncio.Task
         self._peer_relay_subs: dict[str, asyncio.Task] = {}
         self._relay_refused_until: dict[str, float] = {}     # peer relay key -> when to ask again
+        # Until when the master's stream goes bare: it refused our voucher
+        # (full, or relay_admit's refusal) — the wake channel stays.
+        self._master_relay_denied_until = 0.0
+        # Set when the verdict changes: the peer-relay manager acts on it
+        # at once instead of at its next scan.
+        self._relay_need: Optional[asyncio.Event] = None
         self._peer_relay_addrs: dict[str, tuple] = {}
         # This node among the nodes of its account: every relay keeps one
         # wake stream per instance, so a second machine signed into the same
@@ -375,6 +386,7 @@ class ChatClient:
         self._notify = asyncio.Event()
         self._resolve_nudge = asyncio.Event()
         self._recheck = asyncio.Event()
+        self._relay_need = asyncio.Event()
         self.running = True
         try:
             await self._reintroduce_after_identity_change()
@@ -1331,7 +1343,11 @@ class ChatClient:
                 raise
             except Exception as e:
                 logger.debug(f"peer relay manager: {e}")
-            await asyncio.sleep(self.RELAY_SCAN_INTERVAL)
+            try:
+                await asyncio.wait_for(self._relay_need.wait(), self.RELAY_SCAN_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
+            self._relay_need.clear()
 
     async def _recruit_peer_relays(self, ident: ClientIdentity) -> None:
         """Find relay-capable nodes and subscribe until K are held.
@@ -1425,7 +1441,6 @@ class ChatClient:
         degrade to no-ops instead of a history pull."""
         import aiohttp
         backoff = 5.0
-        relay_denied_until = 0.0
         while self.running:
             addr, connected = None, False
             try:
@@ -1458,11 +1473,14 @@ class ChatClient:
                 wants_relay = (not is_master
                                or self.reachability in ("cgnat", "unreachable"))
                 headers = {}
-                if wants_relay and time.time() >= relay_denied_until:
+                if wants_relay and (not is_master or time.time() >= self._master_relay_denied_until):
                     until = int(time.time()) + VOUCHER_TTL
                     v_sig = ident.sign(voucher_payload(own, relay_pubkey, until).encode("utf-8")).hex()
+                    # The port peers dial us on: the relay knocks there, and a
+                    # node that answers needs no relay (relay_admit).
                     url += (f"&invite={quote(ident.invite_code)}"
-                            f"&voucher_until={until}&voucher_sig={v_sig}")
+                            f"&voucher_until={until}&voucher_sig={v_sig}"
+                            f"&port={self._announce_port()}")
                 if wants_relay or is_master:
                     # A relay that is not our friend relays for a verified
                     # identity only, and the master vouchers for its mailbox
@@ -1479,8 +1497,16 @@ class ChatClient:
                     timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=45),
                 ) as session:
                     async with session.get(url, headers=headers) as resp:
+                        if resp.status == 409 and "voucher_sig" in url:
+                            refused = await self._refused_body(resp)
+                            if refused is not None:
+                                await self._relay_refused(relay_pubkey, refused, is_master)
+                                if not is_master:
+                                    return
+                                raise ConnectionError("the master will not relay for us — "
+                                                      "falling back to the bare wake channel")
                         if resp.status == 429 and is_master and "voucher_sig" in url:
-                            relay_denied_until = time.time() + 3600
+                            self._master_relay_denied_until = time.time() + 3600
                             raise ConnectionError(
                                 "master relay full — falling back to the bare wake channel")
                         if not is_master and (resp.status in (403, 429)
@@ -1525,6 +1551,11 @@ class ChatClient:
                             if line.startswith("data:"):
                                 outcome = await self._handle_relay_frame(
                                     line[5:], relay_row, relay_pubkey, ip, port)
+                            if outcome == "refused":
+                                # The relay's last frame: it ends the stream.
+                                if not is_master:
+                                    return
+                                break
                             # Every line counts, keepalives and blank ones too.
                             if not is_master and self._over_budget(frames, refusals, outcome):
                                 self._relay_refused_until[relay_pubkey] = time.time() + 3600
@@ -1633,8 +1664,8 @@ class ChatClient:
         (the master): the two are separately deployed binaries, so an
         unknown frame must degrade, not break. A peer relay is not a friend
         and holds no history — there the degradation is a no-op. → the
-        delivery's outcome (stored | duplicate | rejected), None for any
-        other frame."""
+        delivery's outcome (stored | duplicate | rejected), "refused" for a
+        relay's refusal (its last frame), None for any other frame."""
         try:
             frame = json.loads(data)
         except ValueError:
@@ -1654,6 +1685,10 @@ class ChatClient:
                     logger.info("Support warrant on the master's stream dropped: "
                                 "this node answers no warrant")
             return
+        if frame.get("type") == relay_admit.FRAME_TYPE:
+            await self._relay_refused(relay_pubkey, frame,
+                                      relay_pubkey == master_node.MASTER_PUBKEY_HEX)
+            return "refused"
         if frame.get("type") != "deliver":
             if relay:
                 await self._sync_chat_history(relay, [(ip, port)])
@@ -1688,6 +1723,63 @@ class ChatClient:
         if self._on_incoming:
             self._incoming(result)
         return "stored"
+
+    @staticmethod
+    async def _refused_body(resp) -> Optional[dict]:
+        """A 409's body when it is a relay's refusal (relay_admit.refusal) —
+        None for anything else, which stays a failed dial as before."""
+        try:
+            body = await wire.read_json(resp, PEER_SMALL_CAP)
+        except Exception:
+            return None
+        return body if body.get("reason") in (relay_admit.REACHABLE, relay_admit.TOO_MANY) else None
+
+    async def _relay_refused(self, relay_pubkey: str, body: dict, is_master: bool) -> None:
+        """A relay will not carry this node (relay_admit): its stream's last
+        frame, or a dial's 409, alike. The relay is asked again after its
+        `retry_after` — a peer relay is let go meanwhile, the master's stream
+        stays as the bare wake channel.
+
+        "reachable": its knock reached our peer surface. The knock's own
+        request is what proves it — an internet vantage reached us, and the
+        surface's passive tell already turned the verdict — so the relay's
+        word adds only where it reached us; a verdict not turned by then (a
+        node that cannot see its inbound sources, a relay that says what did
+        not happen) is probed again now, never taken from the word."""
+        try:
+            retry = int(body.get("retry_after"))
+        except (TypeError, ValueError):
+            retry = relay_admit.REFUSAL_TTL
+        retry = min(max(retry, 60), 24 * 3600)
+        if is_master:
+            self._master_relay_denied_until = time.time() + retry
+        else:
+            self._relay_refused_until[relay_pubkey] = time.time() + retry
+        if body.get("reason") == relay_admit.REACHABLE:
+            seen_at = body.get("seen_at")
+            if not isinstance(seen_at, str) or not _SEEN_AT.fullmatch(seen_at):
+                seen_at = "an address it did not say"
+            if is_master:
+                logger.info("The master will not relay for us: it reached us at %s — "
+                            "the wake channel stays", seen_at)
+            else:
+                logger.info("Peer relay %s… let us go: it reached us at %s — no relay needed",
+                            relay_pubkey[:8], seen_at)
+            if self.reachability == "reachable":
+                await self._apply_reachability("reachable", f"a relay reached this node at {seen_at}")
+            else:
+                self.recheck_reachability()
+            return
+        try:
+            relays = int(body.get("relays"))
+        except (TypeError, ValueError):
+            relays = 0
+        if is_master:
+            logger.info("The master will not relay for us: %d other relays already carry our "
+                        "invite — the wake channel stays", relays)
+        else:
+            logger.info("Peer relay %s… let us go: %d other relays already carry our invite",
+                        relay_pubkey[:8], relays)
 
     async def _send_delivery_receipt(self, envelope: dict, relay_pubkey: str,
                                      ip: str, port: int) -> None:
@@ -1731,9 +1823,13 @@ class ChatClient:
         if self.reachability == "reachable" or not self.running:
             return
         self.reachability = "reachable"
+        if self._relay_need is not None:
+            self._relay_need.set()
         asyncio.ensure_future(self._apply_reachability("reachable", "inbound request observed"))
 
     async def _apply_reachability(self, status: str, detail: str) -> None:
+        if status != self.reachability and self._relay_need is not None:
+            self._relay_need.set()
         self.reachability = status
         if self._on_reachability:
             await self._on_reachability(status, detail)
@@ -2148,15 +2244,11 @@ class ChatClient:
                 hits = await self.dht.lookup_user(invite)
             except Exception:
                 hits = []
-            import aiohttp
-            async with aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(),
-                timeout=aiohttp.ClientTimeout(total=5),
-            ) as session:
-                for ip, port in hits[:6]:
-                    relay_pk = await self._voucher_checks_out(session, ip, port, invite, friend_pubkey)
-                    if relay_pk:
-                        candidates.append((relay_pk, [(ip, port)], None))
+            # One endpoint per address first: fifty ports of one address
+            # announcing the invite hide no relay behind them.
+            for relay_pk, at in await relay_admit.proven_relays(hits, invite, friend_pubkey,
+                                                                limit=6):
+                candidates.append((relay_pk, [at], None))
 
         if master_node.master_configured() and friend_pubkey != master_node.MASTER_PUBKEY_HEX:
             master = await self.master_contact()
@@ -2165,40 +2257,6 @@ class ChatClient:
                 if peers:
                     candidates.append((master_node.MASTER_PUBKEY_HEX, peers, master))
         return candidates
-
-    async def _voucher_checks_out(self, session, ip: str, port: int,
-                                  invite: str, friend_pubkey: str):
-        """Full voucher verification against one relay candidate. Returns
-        the relay's pubkey, or None when anything fails — a black-hole
-        impostor dies here."""
-        from desktop.node_identity import verify_signature
-        channel_ctx = pinned_ssl_context()
-        try:
-            async with session.get(f"https://{fmt_addr(ip, port)}/health",
-                                   ssl=channel_ctx) as r:
-                node_id = (await wire.read_json(r, PEER_HEALTH_CAP)).get("node_id", "")
-            if (not node_id
-                    or node_id.lower() != pinned_pubkey(channel_ctx)
-                    or node_id.lower() == friend_pubkey.lower()):
-                return None      # impostor — or the friend itself, which
-                                 # is direct path territory
-            async with session.get(
-                    f"https://{fmt_addr(ip, port)}/api/relay/voucher"
-                    f"?invite={quote(invite)}", ssl=channel_ctx) as r:
-                if r.status != 200:
-                    return None
-                v = await wire.read_json(r, PEER_SMALL_CAP)
-            if (v.get("client_pubkey", "").lower() != friend_pubkey.lower()
-                    or v.get("relay_pubkey", "").lower() != node_id.lower()
-                    or int(v.get("until") or 0) <= int(time.time())):
-                return None
-            if not verify_signature(
-                    voucher_payload(friend_pubkey, node_id, int(v["until"])).encode("utf-8"),
-                    bytes.fromhex(v.get("signature") or ""), friend_pubkey):
-                return None
-            return node_id
-        except Exception:
-            return None
 
     def _deliver_now(self, friend_ids: set) -> None:
         """Push what is pending for these friends at once, on the stored

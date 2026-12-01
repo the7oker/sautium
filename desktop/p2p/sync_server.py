@@ -29,7 +29,7 @@ import psycopg2.pool
 from aiohttp import web
 
 from desktop.p2p import (addrs, admission, chat_wire, contact_log, lb_slice_queries,
-                         mb_slice_queries, peer_auth, sync_queries, wire, witness)
+                         mb_slice_queries, peer_auth, relay_admit, sync_queries, wire, witness)
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, delivery_payload,
                                  voucher_payload)
 from desktop.p2p.wake_registry import WakeRegistry, valid_instance
@@ -93,8 +93,6 @@ TOKEN_FRIENDS_PER_HOUR = 600
 # invite, whoever nudges with it.
 NUDGE_PICKUPS_PER_INVITE = 3
 PROBE_COOLDOWN = 60
-PROBE_TIMEOUT = 3
-PROBE_HEALTH_CAP = 256 * 1024
 # Forwarding caps — mirror backend/routers/peer_chat.py, keep in step (the
 # stream caps live in desktop/p2p/wake_registry.py, which both import).
 FORWARD_INFLIGHT_PER_SENDER = 10
@@ -172,6 +170,11 @@ class SyncServer:
         # () -> this node's own public addresses (chat_client.public_addresses);
         # the manager's, once it has a router and a DHT to ask
         self.own_addresses: Callable[[], frozenset] = frozenset
+        # The checks beside a voucher's slot (desktop/p2p/relay_admit.py);
+        # p2p_manager hands it the DHT's replies to the client announces.
+        self.admissions = relay_admit.Admissions(
+            own_pubkey=lambda: (self.account_info or {}).get("public_key_hex", ""),
+            own_addresses=lambda: self.own_addresses())
         # In-flight forwards awaiting a receipt: uuid -> (recipient, sender,
         # Future).
         # The ONLY state a relay holds for a forwarded message, and only
@@ -1676,8 +1679,10 @@ class SyncServer:
         return bool(self._wake.keys())
 
     async def handle_wake_stream(self, request: web.Request) -> web.Response:
-        """GET /api/relay/wake-stream?pubkey=&ts=&sig=&instance= — SSE wake
-        channel, one stream per node of a key (desktop/p2p/wake_registry.py)."""
+        """GET /api/relay/wake-stream?pubkey=&ts=&sig=&instance=[&invite=
+        &voucher_until=&voucher_sig=&port=] — SSE wake channel, one stream per
+        node of a key (desktop/p2p/wake_registry.py); a voucher takes a relay
+        slot, checked beside it (desktop/p2p/relay_admit.py)."""
         ip = request.remote or "unknown"
         if not self.account_info or not self._chat_service:
             return self._json_response(
@@ -1739,6 +1744,15 @@ class SyncServer:
                 return self._json_response(
                     request, {"error": "not relaying"}, status=403)
             if relaying:
+                # A key refused here lately meets its refusal again — after
+                # the signature, so nobody without the key learns of it or
+                # causes it, and before room and the gate, which it spends
+                # nothing of (mirror of backend/routers/peer_chat.wake_stream).
+                refused = self.admissions.refused(pubkey)
+                if refused is not None:
+                    return self._json_response(
+                        request, refused, status=409,
+                        headers={"Retry-After": str(refused["retry_after"])})
                 if pubkey not in self._relay_clients \
                         and self.relay_client_count() >= self._relay_cap:
                     return self._json_response(
@@ -1770,6 +1784,9 @@ class SyncServer:
                     self._client_announce_cb(voucher["invite_code"])
                 except Exception as e:
                     logger.warning("client announce failed: %s", e)
+            self.admissions.opened(
+                pubkey, invite, ip, relay_admit.valid_port(request.query.get("port")),
+                lambda frame: self._wake.close(pubkey, frame))
 
         headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                    "X-Accel-Buffering": "no"}
@@ -1814,6 +1831,9 @@ class SyncServer:
                 if cycles >= 8:          # ~2 min — passive presence bump
                     self._chat_service.update_friend_last_seen(pubkey)
                     cycles = 0
+            if sub.last_frame is not None:
+                frame = json.dumps(sub.last_frame, ensure_ascii=False)
+                await resp.write(b"data: %s\n\n" % frame.encode("utf-8"))
         except (ConnectionResetError, ConnectionError):
             pass  # subscriber went away — normal churn, not an error
         finally:
@@ -1823,6 +1843,8 @@ class SyncServer:
             # account leaving as another stays, must not withdraw it.
             if self._wake.unregister(pubkey, instance, sub):
                 rec = self._relay_clients.pop(pubkey, None)
+                if rec:
+                    self.admissions.closed(pubkey)
                 if rec and self._client_withdraw_cb:
                     try:
                         self._client_withdraw_cb(rec["invite_code"])
@@ -1845,13 +1867,13 @@ class SyncServer:
         try:
             body = await request.json()
             pubkey = body.get("public_key_hex", "")
-            port = int(body.get("port", 0))
+            port = relay_admit.valid_port(body.get("port", 0))
             ts = body.get("ts")
             sig = body.get("signature", "")
         except (json.JSONDecodeError, ValueError, Exception):
             return self._json_response(
                 request, {"error": "invalid JSON"}, status=400)
-        if not pubkey or not (0 < port < 65536):
+        if not pubkey or port is None:
             return self._json_response(
                 request, {"error": "missing fields"}, status=400)
         if not self._ts_ok(ts):
@@ -1868,23 +1890,15 @@ class SyncServer:
                 request, {"error": "not a friend"}, status=403)
 
         source_ip = request.remote or ""
-        if not addrs.is_internet_vantage(source_ip):
-            # A call-back from here would test the LAN — or, for a node on
-            # this very host, our own loopback — so either verdict would be
-            # about the wrong network. No verdict and no cooldown spent: the
-            # prober's try through our public address is the real one.
-            return self._json_response(request, {
-                "reachable": None, "observed_ip": source_ip,
-                "tested_port": port, "error": "source not globally routable"})
-
-        # The prober reached us from our own public address: it stands
-        # behind our router, and a call-back to that address lands on the
-        # router's forward of the port — ours, or nobody's — whatever the
-        # prober serves.
-        same_router = {"reachable": None, "same_router": True, "observed_ip": source_ip,
-                       "tested_port": port, "error": "the address is this node's own"}
-        if addrs.canon_host(source_ip) in self.own_addresses():
-            return self._json_response(request, same_router)
+        # No verdict from a source that is no internet vantage — a call-back
+        # from here would test the LAN or, for a node on this very host, our
+        # own loopback — nor from one at our own public address, behind our
+        # router: a call-back there lands on the router's forward of the
+        # port, ours or nobody's. No cooldown spent: the prober's try
+        # through our public address is the real one.
+        unseen = relay_admit.no_vantage(source_ip, self.own_addresses)
+        if unseen is not None:
+            return self._json_response(request, relay_admit.probe_answer(unseen, source_ip, port))
 
         now = time.monotonic()
         last = self._probe_last.get(pubkey, 0)
@@ -1897,41 +1911,15 @@ class SyncServer:
                       if now - v > PROBE_COOLDOWN]:
                 self._probe_last.pop(k, None)
 
-        host = f"[{source_ip}]" if ":" in source_ip else source_ip
-        reachable, error = False, None
-        import aiohttp as _aiohttp
-        # Pinned to the prober's key: "reachable" must mean THE PROBER
-        # answers at that address, not whoever squats on the port.
-        channel = peer_auth.pinned_ssl_context(pubkey)
-        try:
-            async with _aiohttp.ClientSession(
-                connector=_aiohttp.TCPConnector(ssl=channel),
-                timeout=_aiohttp.ClientTimeout(total=PROBE_TIMEOUT),
-            ) as session:
-                async with session.get(
-                        f"https://{host}:{port}/health") as r:
-                    data = await wire.read_json(r, PROBE_HEALTH_CAP)
-                    reachable = (r.status == 200
-                                 and data.get("node_id") == pubkey)
-                    if not reachable:
-                        error = "identity mismatch"
-        except Exception as e:
-            error = type(e).__name__
-
-        if not reachable and peer_auth.seen_pubkey(channel) == own_pubkey.lower():
+        result = await relay_admit.call_back(source_ip, port, pubkey, own_pubkey)
+        if result.same_router:
             # The call-back met this node itself: no probe was made of the
             # prober, so none is counted against it.
             if last:
                 self._probe_last[pubkey] = last
             else:
                 self._probe_last.pop(pubkey, None)
-            return self._json_response(request, same_router)
-
-        payload = {"reachable": reachable, "observed_ip": source_ip,
-                   "tested_port": port}
-        if error and not reachable:
-            payload["error"] = error
-        return self._json_response(request, payload)
+        return self._json_response(request, relay_admit.probe_answer(result, source_ip, port))
 
     # -----------------------------------------------------------------------
     # Relay protocol: forwarding
