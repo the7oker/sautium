@@ -98,10 +98,13 @@ class _StreamWorker:
 
     def _turn(self) -> bool:
         """A job's start: wait for the stop of the music. False when the
-        worker stops."""
+        worker stops, or when the services that hold on the music close
+        (`listening.closed`, music or none: the switch's contract — a pass a
+        hold let go for this ends; with the music on, a job taken then would
+        find it playing at every turn and never rest)."""
         from desktop.p2p import load_meter
         load_meter.listening.hold(stop=lambda: self._stopped, on_wait=self._waiting)
-        return not self._stopped
+        return not (self._stopped or load_meter.listening.closed)
 
     @contextlib.contextmanager
     def _accelerator(self):

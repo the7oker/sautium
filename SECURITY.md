@@ -145,16 +145,17 @@ protection. The disk is not: it holds the key itself (or an identity file
 does, under its own optional passphrase), and whoever holds the key opens the
 node's backups, which are keyed on it. The node refuses
 one that a single GPU would find within about an hour at the key's cost,
-asks the person's own word up to about a year, shows the time while it is
-typed, and offers a generated phrase first (`desktop/password_strength.py`).
+asks the person's own word up to about a year, shows the time — in the Web
+UI once the field is left, the node asked then and never at a keystroke, whose
+count would tell a listener on the LAN the password's length (since
+2026-12-01); in the launcher's window, which asks nothing over the network, as
+it is typed — and offers a generated phrase first
+(`desktop/password_strength.py`).
 Personal facts — a pet's name, a date — are not in its dictionaries.
 
 Accepted, out of scope: a targeted attacker on the LAN who holds the account
 password, or who is answering in the node's place on a browser's very first
-sign-in; a listener on the LAN while a password is set or changed in the Web
-UI, who counts the meter's requests — one a keystroke — and so learns about
-how long a typed password is (not one pasted or drawn): a few bits, an
-attacker's search a few times shorter; whoever holds a paired browser, or a script running in the page —
+sign-in; whoever holds a paired browser, or a script running in the page —
 they can do what the owner can, the four outward changes above included,
 and can mark their report seen as the owner's own pages do, leaving the time
 on the screen that holds the change as its trace; so pair only devices you

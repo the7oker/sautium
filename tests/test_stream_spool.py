@@ -91,6 +91,28 @@ def test_a_stream_is_spooled_as_its_bytes_and_a_record_of_what_they_do_not_say(s
     assert spool.analysed == []                     # HQPlayer plays: it waits
 
 
+def test_a_job_ends_without_its_analysis_when_the_switch_closes_during_the_music(spool, monkeypatch):
+    """The switch closed while the music plays (the services stopping, the
+    worker not yet): a hold no longer waits and the music is still on, so a
+    job that took its turn then would ask for it again at once, forever. It
+    ends instead, its stream kept on the spool for the next start
+    (RELEASE-READ-1, MODELS-RUN-1's review)."""
+    import device
+    from desktop.p2p import load_meter
+    monkeypatch.setattr(device, "_lane", device._Lane())     # an open lane, whatever ran before
+    enricher = spool.make()
+    track = _track()
+    load_meter.listening.close()
+    try:
+        enricher.submit(track, b"the stream", (181.0,), False, "youtube")
+        spool.written(enricher)
+        assert _until(lambda: enricher._jobs == {})
+        assert spool.analysed == []
+        assert spool.files() == [f"{track}.audio", f"{track}.json"]
+    finally:
+        load_meter.listening.open()
+
+
 def test_an_excerpt_is_never_spooled(spool):
     """T9: CLAUDE.md, an excerpt is nothing — refused before any write."""
     enricher = spool.make()
