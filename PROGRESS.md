@@ -2980,6 +2980,29 @@ user brings.
   nothing behind it yet were mapped. Now a TCP port is mapped only when it
   answers /health over TLS saying `sautium-peer` (start the node, then
   map), and a UDP mapping is never the LAN beacon's port.
+- **A paired browser is the owner: changes are said and undone, not asked
+  (2026-12-01, STEP-UP-PIN-1 §7, the owner's decision).** Since 2026-11-18
+  (B-93) four changes that act outside the node and outlast "Sign out
+  everywhere" — the AI key, an agent's sign-in, the account's email, an
+  invite link with rights or widened — took the account's password, and on
+  a node with no password the host's pairing code: a page opened from the
+  host, or nothing. On the master (no password since 0.3.1) Claude's
+  sign-in met a sheet that let nothing be typed. A four-digit PIN with a
+  lockout was designed and declined: the friction blocks an inexperienced
+  person, and the step-up guarded little the token does not open already.
+  The pairing door is the boundary — a browser gets its token only by the
+  host's code or the password — and the node cannot tell paired browsers
+  apart (one token), so it can never give a guest less than the owner;
+  WebAuthn, the one OS check a page could ask, needs a secure context the
+  LAN Web UI never has. So the four ask for nothing more, and each is a
+  report on every page until seen (`report_change`: what, when, how many,
+  the address only where the node sees the real one), its action opening
+  where it is undone; the page that made it names it (`act`) and neither
+  tells it again nor marks it seen. Accepted: a script running in the page,
+  or whoever holds a paired browser, can make them — the owner learns of
+  each and reverses it. Still asked: a change of who the node is
+  (`vouch_identity`) — on the master a key that is not the pin stops the
+  node. Pairing now says what it gives, wherever a device is paired.
 
 ### Streaming is a demo channel (2026-09-17)
 
