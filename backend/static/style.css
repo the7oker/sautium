@@ -6568,7 +6568,8 @@ a.am-kind { text-decoration: none; }
 /* One sentence a field, and ⓘ at its end for the rest (auth.js `say`,
    WIZARD-WORDS-1 §4): the rest unfolds under it, in place. A warning is the
    amber sentence itself, never behind ⓘ. The ⓘ is a 22 design-px glyph with
-   a 44 px target, as the HQPlayer picker's (B-88). */
+   a 44 px wide target, 28 tall: a field stands 6 px above its sentence, and a
+   taller target took the field's bottom edge. */
 .say, .info-more { display: block; }
 .info-more + .say { margin-top: calc(8 * var(--px)); }
 .say.warn, .pw-what.warn { color: var(--color-amber); }
@@ -6581,7 +6582,7 @@ a.am-kind { text-decoration: none; }
   color: var(--color-text-dim); font: inherit; font-size: calc(15 * var(--px)); line-height: 1;
   cursor: pointer;
 }
-.info-btn::after { content: ""; position: absolute; inset: calc(-11 * var(--px)); }
+.info-btn::after { content: ""; position: absolute; inset: calc(-3 * var(--px)) calc(-11 * var(--px)); }
 .info-btn[aria-expanded="true"] { color: var(--color-text); }
 .info-btn:focus-visible { outline: 1px solid var(--color-blue); }
 .info-more {
@@ -6591,7 +6592,7 @@ a.am-kind { text-decoration: none; }
 }
 /* A field's own sentence, under it (the first-run setup's fields) */
 .field-say {
-  margin: calc(4 * var(--px)) 0 calc(12 * var(--px));
+  margin: calc(6 * var(--px)) 0 calc(12 * var(--px));
   font-size: calc(12 * var(--px)); line-height: 1.5;
   color: var(--color-text-dim);
 }

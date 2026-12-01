@@ -659,7 +659,9 @@ class IdentityExportDialog(ctk.CTkToplevel):
             self._keep_box.pack_forget()
             return
         v = password_strength.verdict(text, self._inputs)
-        self._meter.configure(text=v["meter"], text_color={"refused": _RED, "word": _AMBER}.get(v["zone"], "gray"))
+        # No ⓘ here: how the time is counted follows the sentence
+        self._meter.configure(text=f"{v['meter']} {password_strength.MEASURED_ON}",
+                              text_color={"refused": _RED, "word": _AMBER}.get(v["zone"], "gray"))
         if v["zone"] == "word":
             self._keep_box.pack(padx=48, anchor="w", after=self._meter)
         else:

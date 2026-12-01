@@ -60,9 +60,11 @@ WORD_BELOW = YEAR               # to a year: the person's own word
 
 PHRASE_WORDS = 4
 
-# The words behind the meter's ⓘ, on every surface (the Web UI reads them
-# from the node, desktop/setup_words): the hardware the rate was measured
-# on, and what an attacker holds. The meter's own sentence is the time alone
+# How the meter's time is counted, and what an attacker holds: behind the
+# meter's ⓘ where it has one (the wizard; the Web UI, which reads it from the
+# node, desktop/setup_words); a meter with no ⓘ (the launcher's Export
+# identity) says MEASURED_ON after its sentence. The meter's own sentence is
+# the time and the door's word
 MEASURED_ON = ("Measured on an RTX 4090 Laptop GPU and counted for a faster card; "
                "more or faster cards take less.")
 PASSWORD_NOTE = ("Anyone who has your invite code can test guesses at home, unseen and without a "

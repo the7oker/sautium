@@ -625,13 +625,14 @@
       `<span class="info-more" id="${id}" hidden>${put(more)}</span>`;
   }
 
-  // The sentence `root` holds (said by `say`), told anew: its words, and
+  // The sentence `root` holds with its ⓘ (`say` inside it), told anew: its words, and
   // whether its ⓘ has anything more (`more` null keeps the one it has; ""
   // takes the ⓘ away and folds it).
   function sayAgain(root, text, more = null) {
     root.querySelector("[data-said]").textContent = text;
     const btn = root.querySelector(".info-btn");
-    const unfolded = document.getElementById(btn.getAttribute("aria-controls"));
+    // Read in `root`, so a block built before it is attached says its words too
+    const unfolded = root.querySelector(`#${btn.getAttribute("aria-controls")}`);
     if (more !== null) {
       unfolded.textContent = more;
       btn.hidden = !more;

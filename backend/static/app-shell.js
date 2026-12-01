@@ -17742,10 +17742,15 @@
     const say = (text, more, about) => p(window.Sautium.say(text, more, { about }));
     const shown = overlay.querySelector('[data-links]');
     (async () => {
-      const st = await window.Sautium.auth.status().catch(() => null);
-      const noPassword = !!st && st.password_login === false;
+      // Which words fit depends on the account: with no answer, none is said
+      const st = await window.Sautium.auth.status();
+      const noPassword = st.password_login === false;
       const r = await window.Sautium.auth.deviceLinks(noPassword);
-      const data = r.ok ? r.data : { links: [], pair_seconds: 0 };
+      if (!r.ok) {
+        shown.innerHTML = p(`Could not read this node's addresses: ${escapeProfileHtml(r.error)}`);
+        return;
+      }
+      const data = r.data;
       const links = data.links || [];
       const block = (link, label) => `
         <div style="font-size:calc(13*var(--px));color:var(--color-text);">${label}</div>
@@ -17767,12 +17772,14 @@
         shown.innerHTML = p('This node does not know an address another device could open. Use the address this page was opened at.');
         return;
       }
-      const minutes = Math.max(1, Math.floor(data.pair_seconds / 60));
+      // The code's own time: its life, or the grace of one just replaced
+      const minutes = Math.floor(data.pair_seconds / 60);
+      const lasts = minutes >= 2 ? `${minutes} more minutes` : minutes === 1 ? '1 more minute' : 'under a minute';
       const lanSays = noPassword
         ? say('Scan this on the other device — it signs in at once.',
-              `The code is good for ${minutes} more minute${minutes === 1 ? '' : 's'}; anyone who can read it `
-              + 'in that time can sign in, so show it only to your own devices. It must be on the same '
-              + 'Wi-Fi, and a VPN on it must allow local network access or be off.', 'the code')
+              `The code is good for ${lasts}; anyone who can read it in that time can sign in, so show it `
+              + 'only to your own devices. It must be on the same Wi-Fi, and a VPN on it must allow local '
+              + 'network access or be off.', 'the code')
         : say('Open this address on the other device and sign in with your nickname and password.',
               'It must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.',
               'the address');
@@ -17780,7 +17787,8 @@
         + (lan.length ? lanSays : '')
         + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
         + (tailnet.length ? say('Tailscale must be on on that device.',
-                                'A phone runs one VPN at a time. It is a separate address: sign in there once more.',
+                                noPassword ? 'A phone runs one VPN at a time.'
+                                  : 'A phone runs one VPN at a time. It is a separate address: sign in there once more.',
                                 'Tailscale') : '');
     })().catch(() => {
       shown.innerHTML = p('Could not read this node\'s addresses.');
