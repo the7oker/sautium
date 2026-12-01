@@ -2779,10 +2779,12 @@ def identity_export(args) -> int:
             if input("Type keep to keep it, anything else to choose another: ").strip().lower() != "keep":
                 raise Stop("nothing was written")
             keep = True
-        # What the meter says of it, as the Web UI's: the drawn phrase's own count while
-        # it is the phrase drawn (desktop/identity_file.strength_line), then how it is read
-        said = offer.get("meter") if first == offer.get("phrase") else verdict.get("meter")
-        say(printable(str(said)))
+        # What the meter says of it, as the Web UI's — the drawn phrase's own count while
+        # it is the phrase drawn (desktop/identity_file.strength_line); a kept one's time
+        # the door said above — then how it is read
+        if verdict.get("zone") != "word":
+            said = offer.get("meter") if first == offer.get("phrase") else verdict.get("meter")
+            say(printable(str(said)))
         say(printable(str(verdict.get("note"))))
         expected = int(verdict.get("expected_s") or 0)
         timeout = max(600, 3 * expected + 300)

@@ -739,7 +739,10 @@ def _born(account: dict, held: bool, weak: Optional[dict]):
             _held = {"key": key, "account": account, "weak": weak}
             logger.warning("The account's key is not the identity this node's records name: "
                            "the owner is asked")
-            _publish_birth({"status": "another_identity", "weak": weak})
+            # No verdict in it: the state is read in the clear (the identity
+            # line), and the password's time is said only through the box —
+            # the reply to the owner's "make it" (routers/auth._weak)
+            _publish_birth({"status": "another_identity"})
             return
         try:
             place_account_key(d, key, account)
@@ -889,7 +892,7 @@ def _random_account(d, username: str, email: str, held: bool) -> dict:
         return {"username": username, "key": "interrupted"}
     if held:
         _held = {"key": key, "account": account, "weak": None}
-        _publish_birth({"status": "another_identity", "weak": None})
+        _publish_birth({"status": "another_identity"})
         return {"username": username, "key": "another_identity"}
     info = place_account_key(d, key, account)
     _record_signing_key(pubkey)
@@ -905,9 +908,10 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
     — unless its password is under the estimate's edge (WeakPassword: the
     account is made again with another), the edge the setup's own door
     holds: refused under an hour, kept under a year on the person's word
-    (`keep`, asked where the refusal is said — the restore form, which made
-    the account, has no such box); no takes the account back and the setup
-    is offered again. NothingHeld with no such key."""
+    (`keep`, asked where the refusal is said: the restore form's door took
+    the pair without asking, the identity of record being one it brings back
+    whatever its password); no takes the account back and the setup is
+    offered again. NothingHeld with no such key."""
     global _held, _loop
     from desktop.node_identity import place_account_key, public_hex
     async with _create_lock:
@@ -956,7 +960,7 @@ def say_key_at_start() -> None:
         key = Ed25519PrivateKey.generate()
         if _holds_identity():
             _held = {"key": key, "account": account, "weak": None}
-            _publish_birth({"status": "another_identity", "weak": None})
+            _publish_birth({"status": "another_identity"})
             return
         place_account_key(_identity_dir(), key, account)
         _record_signing_key(public_hex(key))
@@ -1312,8 +1316,8 @@ def _digest(code: str) -> bytes:
 def _load_minted() -> None:
     """The codes the node's record keeps, newest last (prime, at the start)."""
     from db_pool import db_query
-    rows = db_query("SELECT digest FROM (SELECT digest, minted_at FROM pairing_codes "
-                    "ORDER BY minted_at DESC LIMIT %(keep)s) newest ORDER BY minted_at",
+    rows = db_query("SELECT digest FROM (SELECT digest, seq FROM pairing_codes "
+                    "ORDER BY seq DESC LIMIT %(keep)s) newest ORDER BY seq",
                     {"keep": _MINTED_KEEP})
     _minted.clear()
     _minted.update((bytes(row["digest"]), None) for row in rows)
@@ -1324,7 +1328,7 @@ def _remember_minted(digest: bytes) -> None:
     from db_pool import db_execute
     db_execute("INSERT INTO pairing_codes (digest) VALUES (%(d)s) ON CONFLICT DO NOTHING; "
                "DELETE FROM pairing_codes WHERE digest IN (SELECT digest FROM pairing_codes "
-               "ORDER BY minted_at DESC OFFSET %(keep)s)", {"d": digest, "keep": _MINTED_KEEP})
+               "ORDER BY seq DESC OFFSET %(keep)s)", {"d": digest, "keep": _MINTED_KEEP})
 
 
 def issue_pin() -> str:

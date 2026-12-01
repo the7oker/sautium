@@ -113,10 +113,11 @@ def _phrase_forms() -> dict:
     return ranked
 
 
-# zxcvbn's own tables, widened once at import. They are module globals: its
-# repeat matcher reads them directly whatever dictionaries a call passes, so
-# the lists go in there; only `user_inputs` is per call (estimate), and
-# zxcvbn() itself — which writes the global one — is never called.
+# zxcvbn's own tables, widened once at import. They are module globals, the
+# default of every matcher, so the lists go in there; only `user_inputs` is
+# per call (estimate) — handed to the repeat matcher, which passes no
+# dictionaries, through _call_dictionaries below — and zxcvbn() itself, which
+# writes the global one, is never called.
 matching.REGEXEN["recent_year"] = re.compile(r"19\d\d|20[0-4]\d|2050")
 matching.RANKED_DICTIONARIES["eff_long"] = {word: len(EFF_WORDS) for word in EFF_WORDS}
 matching.RANKED_DICTIONARIES["phrases"] = _phrase_forms()

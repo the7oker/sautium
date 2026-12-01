@@ -175,13 +175,19 @@ def test_another_identity_over_the_records_is_gated_at_the_owner_s_word(db, setu
     assert setup.info()["public_key_hex"] == _pubkey("alice", CLEAR)
 
 
-def test_another_identity_under_a_year_is_made_on_the_person_s_word_where_it_is_asked(db, setup):
-    """B-161: the restore form has no box for the person's word, so the
-    owner's "make it" carries it — refused without it, made with it and
-    written as the setup's own door writes it; under an hour, never."""
+def test_another_identity_under_a_year_is_made_on_the_person_s_word_where_it_is_asked(db, setup,
+                                                                                    monkeypatch):
+    """B-161: the restore form's door takes the pair without asking, so the
+    owner's "make it" carries the person's word — refused without it, made
+    with it and written as the setup's own door writes it; under an hour,
+    never. The question the pages read in the clear holds no verdict."""
+    from routers import p2p as p2p_router
+    published = []
+    monkeypatch.setattr(p2p_router, "_publish_identity_state", published.append)
     _record(db, _Key("alice").pub)
     setup.create("alice", WORD)
     setup.births.finish()
+    assert published[-1] == {"status": "another_identity"}
     with pytest.raises(device_auth.WeakPassword) as e:
         asyncio.run(device_auth.decide_new_identity(True))
     assert e.value.verdict["zone"] == "word"

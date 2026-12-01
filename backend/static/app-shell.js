@@ -18227,8 +18227,10 @@
         // person's word is asked here (B-161)
         const weak = r.data.password;
         if (keepBox) keepBox.parentElement.hidden = weak.zone !== 'word';
+        // "Set up again" reloads the page: a phrase offered here is noted first
         line.textContent = window.Sautium.auth.refusalWords(weak) + (weak.zone === 'word'
           ? ' Tick the box to keep it, or set the node up again with another.'
+          : weak.offer ? ' Note it down, then set the node up again with it or another.'
           : ' Set the node up again with another.');
         return;
       }
