@@ -263,8 +263,8 @@ assistant and the output are then chosen in the Web UI. `./sautium status`,
 `roots` (since 2026-11-22: the folders it may read music from, and
 `--forget <folder>`), `pair`, `identity export|import` (the identity file),
 `hqplayer` (HQPlayer Desktop on this machine, as a unit the host agent may
-start and stop), `update` and `remove` are its other commands. On a Docker host `./sautium`
-does not serve, `docker compose exec backend python -m pairing` prints the
+start and stop), `update` and `remove` are its other commands. On a Docker
+host `./sautium` does not serve, `docker compose exec backend python -m pairing` prints the
 pairing code's QR and its link.
 
 The CPU image (`backend/Dockerfile.mac`) takes three build arguments, read

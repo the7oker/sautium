@@ -307,9 +307,9 @@ word the page says about its connection (the load it shows, its AI search)
 names the connection by the `stream` word's id. The browser output's
 channel (only while that tab is the output) and the Last.fm sign-in's
 (only while its sheet waits) are the only others, and
-`tests/test_ai_screen_js.py` lists them; a chat turn's reply is no
-stream of the page's — its own request, read while the turn runs and
-reattached by `/api/chat/sessions/{id}/stream`.
+`tests/test_ai_screen_js.py` lists them; a chat turn's reply is its
+own request, which holds a connection only while the turn runs
+(reattached by `/api/chat/sessions/{id}/stream`).
 
 Keep transport primitives in `player.js` and screen logic in
 `app-shell.js` — don't reintroduce a third catch-all module. The view

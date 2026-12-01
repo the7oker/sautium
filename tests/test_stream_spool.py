@@ -91,13 +91,15 @@ def test_a_stream_is_spooled_as_its_bytes_and_a_record_of_what_they_do_not_say(s
     assert spool.analysed == []                     # HQPlayer plays: it waits
 
 
-def test_a_job_ends_without_its_analysis_when_the_switch_closes_during_the_music(spool):
+def test_a_job_ends_without_its_analysis_when_the_switch_closes_during_the_music(spool, monkeypatch):
     """The switch closed while the music plays (the services stopping, the
     worker not yet): a hold no longer waits and the music is still on, so a
     job that took its turn then would ask for it again at once, forever. It
     ends instead, its stream kept on the spool for the next start
     (RELEASE-READ-1, MODELS-RUN-1's review)."""
+    import device
     from desktop.p2p import load_meter
+    monkeypatch.setattr(device, "_lane", device._Lane())     # an open lane, whatever ran before
     enricher = spool.make()
     track = _track()
     load_meter.listening.close()
