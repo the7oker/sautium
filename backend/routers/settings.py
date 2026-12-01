@@ -39,7 +39,6 @@ from config import settings as app_settings
 from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn
 from desktop.p2p import load_meter
-from serving import EventStream
 from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED
 
@@ -303,7 +302,7 @@ def _identity_row() -> Dict[str, Any]:
 
 
 def notify_library_subscribers() -> None:
-    """Thread-safe wake of every connected Library SSE client.
+    """Thread-safe Library wake of every page's stream.
     Workers call this after start / phase transition / completion. What
     moved may be something the guidance trail reads: it is computed again."""
     _tell_library_streams("wake")
@@ -413,8 +412,8 @@ codex_cli.auth.on_change(_codex_signin_changed)
 #     backend's could call notify_library_subscribers(): records an import
 #     landed (sync_client.SyncClient._import_items — a pull's batch, a peer's
 #     push, a share file, in the launcher's process, this one's or a CLI's),
-#     a file's structural rows (seed_import.insert_structural): the Library
-#     stream.
+#     a file's structural rows (seed_import.insert_structural): a Library
+#     wake.
 #   sautium_identity — the node's network state for its pages (identity
 #     proof progress, the reachability verdict, what Support knows, the
 #     Support row's moments, the account's email verified): the identity
@@ -422,8 +421,8 @@ codex_cli.auth.on_change(_codex_signin_changed)
 #   sautium_notices — a condition began or ended: the notices subscribers
 #     of /api/events.
 #   sautium_load — the load meter's band change, with its snapshot
-#     (desktop/p2p/load_meter.message): the `load` event of the Library
-#     streams whose page shows the load.
+#     (desktop/p2p/load_meter.message): the Library's word `load`, to the
+#     connections whose page shows the load.
 #
 # The guidance trail reads the identity state and the notices, so those two
 # also have it computed again; a page hears of it only when its set changed.
@@ -750,8 +749,8 @@ nightly = NightlyCheck((mb_job, lb_job), read=_read)
 # ============================================================
 
 # In-memory progress for the (single) running removal. Surfaced in the
-# Library payload and woken over the shared library SSE channel, like the
-# MB job above.
+# Library payload and said by a Library wake on every page's stream, like
+# the MB job above.
 _phantom_state: Dict[str, Any] = {"running": False, "cancel_requested": False,
                                   "progress": "", "pct": None, "error": None}
 _phantom_lock = threading.Lock()
@@ -1199,9 +1198,11 @@ def _ai_state() -> Dict[str, Any]:
 
     # AI canonization: default On only when the AI is "free" (subscription /
     # OAuth) — a paid API key bills per token, so default Off + the user opts in.
-    # The tier runs on claude_code/anthropic only (ai_canon._provider skips
-    # codex), so with codex selected it is available exactly when Claude Code
-    # is ready underneath; codex auth alone must not enable it.
+    # The tier runs on the pick itself, but for codex (ai_canon._provider
+    # skips it and falls through to claude_code, then anthropic), so with
+    # codex selected it is available exactly when Claude Code is ready
+    # underneath; codex auth alone must not enable it. An API key or the
+    # environment's endpoint runs it on that provider, off until asked.
     if provider == "codex":
         try:
             import claude_code
@@ -2215,11 +2216,17 @@ async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]
     """What a connection is told at its start: a wake (it may have missed
     some), its name, the trail."""
     words: List[Tuple[str, Any]] = [("wake", None), ("stream", {"id": stream.id})]
-    try:
-        await asyncio.to_thread(_guidance.compute)
-    except Exception:
-        # The connection stands without it: the next wake computes
-        logger.exception("The guidance trail was not computed for a stream's connect")
+    # What the trail last said stands until its thread says a change, to
+    # every connection registered by then, this one included: computed here
+    # only while nothing was ever said (a process's first page). A compute
+    # waits for the trail's lock, which a burst of wakes holds, and the
+    # page's whole stream would wait with it.
+    if _guidance.said is None:
+        try:
+            await asyncio.to_thread(_guidance.compute)
+        except Exception:
+            # The connection stands without it: the next wake computes
+            logger.exception("The guidance trail was not computed for a stream's connect")
     word = _guidance_word(stream)
     if word:
         words.append(word)

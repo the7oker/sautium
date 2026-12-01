@@ -889,7 +889,7 @@ async def lifespan(app: FastAPI):
     from routers.p2p import start_chat_listener, stop_chat_listener
     start_chat_listener()
 
-    # Start sync SSE listener (bridges launcher NOTIFY → library SSE)
+    # Start sync SSE listener (bridges launcher NOTIFY → the Library's wakes)
     from routers.settings import start_sync_listener, stop_sync_listener
     start_sync_listener()
 
@@ -2057,7 +2057,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
     def progress_cb(msg: str, stats: dict):
         state["progress"] = msg
         state["stats"] = dict(stats)
-        # Push a wake event to every connected Library SSE client.
+        # A Library wake to every page's stream.
         # Throttled to scanner's existing checkpoint cadence (≈ one
         # callback per 100-256 files / phase transition), not the
         # per-row state["progress"] write.

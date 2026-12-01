@@ -535,7 +535,7 @@ min and 7 h 2 min.
     The layer is the owner's switch `discovery.phantom_layer` (default on,
     every tier; off = no minting, existing rows stay) and removal is the
     explicit, confirmed "Remove phantom layer" job in Settings › Library
-    (`prune_phantom_layer` with progress over the library SSE channel).
+    (`prune_phantom_layer` with progress said by Library wakes).
 15. ✅ UPnP lease renewal (SHIPPED 2026-07-10): `renew_ports()` re-adds each
     mapping at 75% of the 1h lease from a p2p_manager task; falls back to
     full re-discover on failure and pushes a changed external port into the

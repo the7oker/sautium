@@ -1381,9 +1381,8 @@
   // request signing. Returns an AbortController — call .abort() to
   // close the stream. Callbacks mirror EventSource semantics so we
   // can swap call sites with minimal change — but for a named event
-  // (`event: x`), which onMessage gets too, as { data, type: "x" }: the
-  // one stream that carries any tells them apart by `type` (app-shell.js
-  // libraryWake). Reconnects with a doubling
+  // (`event: x`), which onMessage gets too, as { data, type: "x" }: a
+  // stream that carries any tells them apart by `type`. Reconnects with a doubling
   // backoff (1 s … 30 s) that restarts from 1 s whenever a wake or
   // `online` cut a wait short: the network that just came back needs a
   // few quick tries, not one attempt and then the long tail.

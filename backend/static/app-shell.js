@@ -20887,9 +20887,9 @@
     _askPrunePlan(lib.scan && lib.scan.prune_plan);
   }
 
-  /* Live Library updates over SSE. Replaces 1.5s polling per
+  /* Live Library updates by the Library's wakes. Replaces 1.5s polling per
      CLAUDE.md "Event-driven over polling" rule. Worker side wakes
-     /api/settings/library/stream subscribers at meaningful
+     every page's stream (/api/events, libraryWake) at meaningful
      checkpoints (start / progress callback / completion). Client
      re-fetches /api/settings/library on each wake and updates the
      same in-place targets that the old poll used. */

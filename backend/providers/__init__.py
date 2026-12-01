@@ -46,9 +46,9 @@ def _codex_installed() -> bool:
 
 def carried() -> list[str]:
     """The providers this install can run, in the AI screen's order: the
-    picker offers those of them it names (an OpenAI-compatible endpoint is
-    the environment's pick, never the picker's), and PUT /ai/provider takes
-    no other. A CLI agent
+    picker offers every one of them (an OpenAI-compatible endpoint under the
+    name the environment gives it, compat_endpoint), and PUT /ai/provider
+    takes no other. A CLI agent
     is carried where its CLI is here, or where the launcher can install it;
     a container without it carries none — the CPU image's variant without
     the assistant (ASSISTANT_CLI=0) carries neither, and its state machine

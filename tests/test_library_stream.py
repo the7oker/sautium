@@ -277,6 +277,27 @@ def test_the_stream_says_the_trail_at_connect_and_when_its_set_changes(trail):
     asyncio.run(scenario())
 
 
+def test_a_connect_is_told_what_the_trail_said_without_waiting_for_a_computation(trail):
+    """The trail's compute holds its lock, which a burst of wakes keeps busy;
+    the page's whole stream waited for it at every connect. What the trail
+    last said stands until its thread says a change, so a connect after the
+    first is told that and computes nothing (review round 1, L5)."""
+    async def scenario():
+        first = await Page().open()
+        await first.named("guidance")
+        computed = trail.computed
+        trail._lock.acquire()                   # a computation under way elsewhere
+        try:
+            second = await Page().open()
+            assert (await second.named("guidance"))["tasks"] == ["audio_output"]
+        finally:
+            trail._lock.release()
+        assert trail.computed == computed
+        await first.close()
+        await second.close()
+    asyncio.run(scenario())
+
+
 def test_a_stream_stands_when_its_connect_cannot_compute_the_trail(trail, monkeypatch, caplog):
     """The database away at a connect: the stream wakes its page as before,
     and the trail is said at the first computation that succeeds."""
