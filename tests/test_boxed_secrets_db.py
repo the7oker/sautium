@@ -235,6 +235,12 @@ def test_a_key_set_is_said_until_seen_and_its_time_stands_on_the_ai_screen(node)
     assert said["data"]["act"] == _act("page-1") and said["data"]["provider"] == "anthropic"
     assert said["data"]["count"] == 1 and said["data"]["first"] == said["since"] == said["data"]["at"]
     assert node.client.get("/api/settings/ai").json()["key_changed_at"] == said["since"]
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:       # another provider's key holds now
+        cur.execute("""UPDATE user_settings SET value = '"openai"' WHERE key = 'ai.provider'""")
+    state = node.client.get("/api/settings/ai").json()
+    assert state["masked_key"] and state["key_changed_at"] is None
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("""UPDATE user_settings SET value = '"anthropic"' WHERE key = 'ai.provider'""")
     _send(node.client, "PUT", "/api/settings/ai/key", {"api_key": API_KEY + "x", "act": "page-2"})
     again = _report(node, "change.ai_key")
     assert again["data"]["count"] == 2 and again["data"]["act"] == _act("page-2")

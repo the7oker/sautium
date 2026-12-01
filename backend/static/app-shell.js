@@ -14571,8 +14571,10 @@
     const d = n.data || {};
     return {
       title: 'Account email changed',
-      text: `This node's email was set to <b>${escapeHtml(d.email || '')}</b> ${changeWhen(d)}. Invites and ` +
-            'friends\' adds are mailed there. Not you? Change it back in Profile.',
+      text: (Number(d.count) > 1
+        ? `This node's email was changed ${changeWhen(d)}; it is <b>${escapeHtml(d.email || '')}</b> now. `
+        : `This node's email was set to <b>${escapeHtml(d.email || '')}</b> ${changeWhen(d)}. `) +
+            'Invites and friends\' adds are mailed there. Not you? Change it back in Profile.',
       action: { label: 'Profile', run: () => navigate('more/profile') },
     };
   };
@@ -14586,7 +14588,7 @@
     const what = count === 1
       ? `The invite link “${label}” was ${d.change === 'widened' ? 'widened' : 'made'} ${changeWhen(d)}${reach}.`
       // Several links, made or widened: the latest is the one named
-      : `Invite links were made or widened ${changeWhen(d)}; the last, “${label}”, ` +
+      : `Invite links were made or widened ${changeWhen(d)}; the latest, “${label}”, ` +
         `${d.change === 'widened' ? 'widened' : 'made'}${reach}.`;
     return {
       title: count > 1 ? 'Invite links changed' : d.change === 'widened' ? 'Invite link widened' : 'Invite link made',
@@ -14790,9 +14792,7 @@
     _report(n) {
       if (this._told.get(n.key) === n.since) return;
       this._told.set(n.key, n.since);
-      // This page's own change, alone in its report: its confirmation said
-      // it already. With another's before it, the report tells that one.
-      if (this._ownChange(n.data && n.data.act) && Number(n.data.count) === 1) return;
+      if (this._quietOwn(n)) return;
       const c = noticeCopy(n);
       const seen = () => this._seen(n.key, n.since);
       const over = n.key === 'update.result';
@@ -14818,6 +14818,36 @@
       mine.push(toHex(sha256(new TextEncoder().encode(id))));
       this._keepMine(mine.slice(-32));
       return id;
+    },
+    /* Whether report `n` is this page's own changes alone — its
+       confirmations said them already: one of its own names, and either the
+       report's first change (count 1) or the next of a run of changes this
+       page kept quiet (the same `first`, the count one on — the server
+       counts in order, so anyone else's change between breaks the run); or
+       the very onset this page kept quiet before a reload. With another's
+       change in it, the report tells that one. */
+    _quietOwn(n) {
+      const d = n.data || {};
+      const quiet = this._quiet();
+      const was = quiet[n.key];
+      if (was && was.since === n.since) return true;
+      if (!this._ownChange(d.act)) return false;
+      const count = Number(d.count);
+      if (!(count === 1 || (was && was.first === d.first && count === was.count + 1))) return false;
+      quiet[n.key] = { first: d.first, count, since: n.since };
+      try { sessionStorage.setItem('sautiumQuietChanges', JSON.stringify(quiet)); }
+      catch (_) { /* memory alone */ }
+      return true;
+    },
+    _quietMemory: null,
+    _quiet() {
+      if (this._quietMemory === null) {
+        let kept = null;
+        try { kept = JSON.parse(sessionStorage.getItem('sautiumQuietChanges')); }
+        catch (_) { /* refused, or not ours to read: memory alone */ }
+        this._quietMemory = kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+      }
+      return this._quietMemory;
     },
     _ownChange(hash) {
       if (!hash) return false;

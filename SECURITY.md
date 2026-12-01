@@ -81,8 +81,9 @@ outside the node and outlast "Sign out everywhere" (the account email, an
 invite link with rights or any widening of a link, the AI key, an agent's
 sign-in) ask for nothing more, but each is said on every open page until it
 is seen, with its time and, where the node sees it, the address it came
-from, and is undone where it is said; the screen that holds it keeps the
-time it was last made;
+from, and is undone where it is said; the screen that holds it shows when
+it was last set from a page (a link, when it was made); a sign-in started
+on a page is told as that page's own, whoever finishes it;
 the peer
 surface writes to P2P tables only and never reveals configuration or
 secrets; a source address is a signal, never an authentication input.

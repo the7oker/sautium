@@ -2997,8 +2997,9 @@ user brings.
   LAN Web UI never has. So the four ask for nothing more, and each is a
   report on every page until seen (`report_change`: what, when, how many,
   the address only where the node sees the real one), its action opening
-  where it is undone; the page that made it names it (`act`) and neither
-  tells it again nor marks it seen (the report carries the name's SHA-256
+  where it is undone; the page that made it names it (`act`) and, while the
+  report holds its own changes alone, neither tells it again nor marks it
+  seen (the report carries the name's SHA-256
   alone, so no page can pass its change off as another's). Accepted: a
   script running in the page, or whoever holds a paired browser, can make
   them — and can mark their report seen, as the owner's pages do; the time

@@ -307,7 +307,7 @@ holds the account password, or who answers in the node's place on a
 browser's very first sign-in; whoever holds a paired browser, or a script
 running in the page — a paired browser is the owner (since 2026-12-01): it
 makes the outward changes (the AI key, an agent's sign-in, the account
-email, an invite link with rights) with no further word, each said as a
+email, an invite link with rights or widened) with no further word, each said as a
 report it can also mark seen; a malicious process or browser extension on the
 host; a compromised build of the client; exposure beyond the LAN, "headless"
 or multi-user deployments. A report that flags these is repeating the

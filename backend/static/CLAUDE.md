@@ -592,10 +592,12 @@ and stop for the design session.
   button posts `POST /api/settings/notices/{key}/seen {since}` (`toast({
   heard })`), so every page drops it. "Updated to 0.2.20" is over: a timed
   toast, seen as it is told. A change report is not told on the page that
-  made the change, alone in its report — that page's confirmation said it
-  (`notices.ownChange`: the request carries a name the report brings back
-  as its SHA-256); it is not marked seen there either, so the person's
-  other pages still tell it.
+  made the change while it holds that page's own changes alone — the
+  first, or the next of a run nobody else's change broke; that page's
+  confirmations said them (`notices.ownChange`: the request carries a name
+  the report brings back as its SHA-256; `_quietOwn` keeps the run over a
+  reload); it is not marked seen there either, so the person's other pages
+  still tell it.
 - **Explain at the point of consequence** where one exists: the bare
   artist card carries `[data-discography-pending]`, not only a toast.
 

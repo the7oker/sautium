@@ -1206,7 +1206,7 @@ def _ai_state() -> Dict[str, Any]:
         "model":          model,
         "auth_state":     auth_state,
         "masked_key":     masked_key,
-        "key_changed_at": changed_at("change.ai_key") if masked_key else None,
+        "key_changed_at": _key_changed_at(provider) if masked_key else None,
         "usage":          usage,
         "canonization": {
             "enabled":   canon_enabled,
@@ -1732,6 +1732,14 @@ def changed_at(key: str) -> Optional[str]:
     screen that holds what it changed — the report's own time, seen or not;
     None before the first."""
     return (_read(key) or {}).get("at")
+
+
+def _key_changed_at(provider: Optional[str]) -> Optional[str]:
+    """When the key the current provider holds was set from a page here: the
+    report's time only when its key was this provider's — a switch back
+    restores an older key the latest report does not name."""
+    record = _read("change.ai_key") or {}
+    return record.get("at") if record.get("provider") == _canon_provider(provider) else None
 
 
 def _change_notice(key: str) -> Optional[Dict[str, Any]]:
