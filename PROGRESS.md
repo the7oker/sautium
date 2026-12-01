@@ -2980,6 +2980,32 @@ user brings.
   nothing behind it yet were mapped. Now a TCP port is mapped only when it
   answers /health over TLS saying `sautium-peer` (start the node, then
   map), and a UDP mapping is never the LAN beacon's port.
+- **A paired browser is the owner: changes are said and undone, not asked
+  (2026-12-01, STEP-UP-PIN-1 §7, the owner's decision).** Since 2026-11-18
+  (B-93) four changes that act outside the node and outlast "Sign out
+  everywhere" — the AI key, an agent's sign-in, the account's email, an
+  invite link with rights or widened — took the account's password, and on
+  a node with no password the host's pairing code: a page opened from the
+  host, or nothing. On the master (no password since 0.3.1) Claude's
+  sign-in met a sheet that let nothing be typed. A four-digit PIN with a
+  lockout was designed and declined: the friction blocks an inexperienced
+  person, and the step-up guarded little the token does not open already.
+  The pairing door is the boundary — a browser gets its token only by the
+  host's code or the password — and the node cannot tell paired browsers
+  apart (one token), so it can never give a guest less than the owner;
+  WebAuthn, the one OS check a page could ask, needs a secure context the
+  LAN Web UI never has. So the four ask for nothing more, and each is a
+  report on every page until seen (`report_change`: what, when, how many,
+  the address only where the node sees the real one), its action opening
+  where it is undone; the page that made it names it (`act`) and, while the
+  report holds its own changes alone, neither tells it again nor marks it
+  seen (the report carries the name's SHA-256
+  alone, so no page can pass its change off as another's). Accepted: a
+  script running in the page, or whoever holds a paired browser, can make
+  them — and can mark their report seen, as the owner's pages do; the time
+  stays on the screen that holds the change. Still asked: a change of who the node is
+  (`vouch_identity`) — on the master a key that is not the pin stops the
+  node. Pairing now says what it gives, wherever a device is paired.
 
 ### Streaming is a demo channel (2026-09-17)
 
@@ -5110,6 +5136,49 @@ node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
   the models'; when needed on lite. The choice applies at once and removes
   nothing stored. A warming Discovery search runs again by itself when its
   model is in (B-173), and the assistant's search waits for its load.
+
+### The Output scan says itself (2026-12-01)
+
+The owner, on the master's first day on the Pi, opened Audio output to play
+to a phone and saw no renderer: the KANN was off and the phone, its screen
+off, answered no search. The scan the opening started said nothing, and "No
+renderers found yet" read the same before it, during it and after it found
+nothing (B-222, OUTPUT-SCAN-1).
+
+- **The scan is a state the node says, its course events.** `scan_said()`
+  (`routers/player.py`) is the whole state — the scan under way (its phase,
+  the addresses asked of the total, how many answered, the /24s and the
+  tailnet's peers it covers) and the last one's end (when, what it covered,
+  what it found, or that it failed) — replaced at each change and told on
+  the Library stream by name (`outputs`): a screen's word rides the page's
+  stream, never one of its own (B-218). The count is told at each step of
+  `_SCAN_STEPS` and at each answer — coalesced by count, no timer. GET
+  `/outputs` carries the same, so a page opened mid-scan or woken draws it;
+  the page keeps the newest by `(boot, seq)`.
+- **A device appears at the scan's end, not as it is described.** The
+  descriptions are read together after the sweep, so drawing them as they
+  come would gain a second or two, and rows drawn then could be taken back
+  at the end: the UDN-claim rule decides an address only once every answer
+  for that UDN is in, and an HQPlayer's own renderer is dropped only once
+  the sweep has heard every HQPlayer. The count says "N answered" while the
+  list waits.
+- **A known device the last scan did not reach stays, dimmed, "not
+  answering now"** — a renderer an earlier scan in this process found,
+  pinned or chosen; a registered HQPlayer. The discovered set keeps the
+  `_UNREACHED_KEPT` (32) most lately reached of those the last scan missed
+  (Forget or a restart takes one out sooner: a renderer whose UDN changes
+  must not add a row at every scan); `_dlna_reached` and `_hqp_scanned` say
+  what the last scan reached, an address added by hand counting as reached.
+  For that to be true on a node behind the docker bridge — which passes no
+  SSDP reply from an ephemeral port — the scan also asks every address it
+  remembers a renderer at directly (its description, as the attach would):
+  a renderer there is answering whether or not its search answer arrived.
+  One the node holds (pinned, or the output) within the whole 5 s — a KANN
+  in Wi-Fi power-save wakes its radio seconds after the first packet; one an
+  earlier scan alone found within 2 s, so a sleeping phone holds no scan.
+  Within the bounds the answers on known hosts and each known renderer's
+  last address go first, the older addresses last: neither a flood of
+  answers nor a pile of old addresses pushes the other out.
 
 ## Known Gotchas
 

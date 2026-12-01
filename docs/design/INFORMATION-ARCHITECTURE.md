@@ -133,7 +133,14 @@ A **bottom-up sheet** with a vertical list of entries:
   (WASAPI / ASIO / CoreAudio; listed only where the backend runs
   natively) with an exclusive-mode toggle, DLNA renderers, and "This
   device" (browser playback); one scan on open + Rescan, and one "Add
-  device by address" for HQPlayers and renderers alike. The drawer
+  device by address" for HQPlayers and renderers alike. The scan says
+  itself under the Rescan button (since 2026-12-01, OUTPUT-SCAN-1), whoever
+  started it: while it runs a line and a bar of the addresses asked of the
+  total, the button busy, redrawn in place; after it what it looked through,
+  when and what answered, and — where nothing answered or a device the node
+  knows did not — why a device is often missed (it sleeps). A renderer an
+  earlier scan found, pinned or chosen, and a registered HQPlayer, that the
+  last scan did not reach stay listed, dimmed, "not answering now". The drawer
   row's hint shows the active output's label from the SSE `output` field.
   Browser-renderer semantics: the tab that taps "This device" becomes
   the renderer (its tap doubles as the autoplay-unlock gesture); a

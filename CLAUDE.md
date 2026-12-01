@@ -1037,12 +1037,19 @@ below bind with or without it.
    that node's bearer token); the Codex device code comes back only
    sealed — through
    one helper each side (`routers/auth.boxed`, `Sautium.auth.boxed`),
-   and the route refuses the plain body; the changes that act outside
-   the node and outlast "Sign out everywhere" — the account email, an
-   invite link with rights or any widening of a link, the AI key, an
-   agent's sign-in — take the
-   account's password through it (on an account with no password, on any
-   node, the host's pairing code), `routers/auth.step_up`. Signing
+   and the route refuses the plain body. **A paired browser is the
+   owner** (the owner's decision of 2026-12-01, STEP-UP-PIN-1 §7; it
+   replaced the step-up of 2026-11-18): the changes that act outside the
+   node and outlast "Sign out everywhere" — the account email, an invite
+   link with rights or any widening of a link, the AI key, an agent's
+   sign-in — ask for nothing more than the device token; each is said on
+   every page as a report (`routers/settings.report_change`: what, when,
+   the address only where the node sees the real one) and undone where
+   it shows, and pairing says what it gives. Only a change of who the
+   node is still asks — the account's password, or on an account with no
+   password the host's pairing code (`routers/auth.vouch_identity`). The
+   pairing door stays the boundary: a browser gets its token only by the
+   host's code or the password. Signing
    itself never needed the transport — the token never travels. Do
    not add a self-signed listener back "for security": it adds a
    warning and no protection the box does not give. TLS for the Web
@@ -1155,7 +1162,7 @@ toast takes no pointer events and never blocks the user (see
 | `backend/library_root.py` + `backend/mount_watch.py` | The library's folders (`library_folders`, several at once since 2026-11-26: given, added — the inner refused, the outer merged —, named; the roots, the boundary every named path is resolved against; the picker's listing — a disk is a point a whole filesystem is mounted at, "safe to pull" the superblock's read-only word —; a disk the library never had, counted once a mount and offered for one tap), the mount table's wake for a disk plugged in later and, since 2026-11-22, the automount's word of a volume nothing mounted (`<the automount's folder>/.unread/<kernel name>`: the boot, the type — or, since 2026-11-24, `ambivalent` / `unknown` for a volume no one filesystem is found on —, the label, read bounded and never through a link; its folder watched by inotify; the notice `disk.unread.<name>` and the folder sheet's row) |
 | `backend/backup_job.py` + `backend/routers/backup.py` | "Back up now" in the Web UI: the backup CLI as a child of the backend, no password and no step-up (the file is keyed on the node's own seed, since 2026-11-26), the file kept on the node — no route serves it |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`) |
-| `backend/device_auth.py` | Device tokens (derived from the epoch + the account's random id, `account.json`'s — born with the account, before its key — never stored); a password checked by the account's sign-in hash, never by deriving the key; the account made at once and its key made in the background and followed on its arrival (`create_account`, `rotate_identity`, `decide_new_identity`, `_key_arrived`; desktop/identity_birth) and the boxed credential channel every login/pair/create-account/logout-all/change-identity exchange — and every secret typed in the Web UI — rides, padded to a whole bucket both ways; `step_up` (the password, or the host's code for an account with no password) and the grants a multi-step flow quotes — the Web UI has no TLS (rule 8); the new password's edge at every door (`check_new_password`), the time said once at a sign-in (`told_once`), the 140-bit pairing code nobody types |
+| `backend/device_auth.py` | Device tokens (derived from the epoch + the account's random id, `account.json`'s — born with the account, before its key — never stored); a password checked by the account's sign-in hash, never by deriving the key; the account made at once and its key made in the background and followed on its arrival (`create_account`, `rotate_identity`, `decide_new_identity`, `_key_arrived`; desktop/identity_birth) and the boxed credential channel every login/pair/create-account/logout-all/change-identity exchange — and every secret typed in the Web UI — rides, padded to a whole bucket both ways — the Web UI has no TLS (rule 8); `vouch_identity` (the password, or the host's code for an account with no password), asked only for a change of who the node is — a paired browser is the owner otherwise (since 2026-12-01); the new password's edge at every door (`check_new_password`), the time said once at a sign-in (`told_once`), the 140-bit pairing code nobody types |
 | `desktop/password_strength.py` + `desktop/password_lists/` | The one password estimate (since 2026-11-25, SEC-S2): zxcvbn 4.5.0 pinned, widened language-free (years to 2050, the account's own words, EFF's list at its uniform rank, Wikidata's famous phrases, a separators pass), turned into the time one GPU takes at the key's actual cost (`node_identity.ONE_GPU_GUESSES_PER_SECOND`, scaled by t·m); refused under an hour, the person's word under a year; the four-word EFF phrase drawn by `secrets`. Every door, the wizard and the Web UI's meter (asked through the box) read it; the lists come from `scripts/make_password_lists.py` under pinned digests |
 | `desktop/agent_login.py` | Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event |
 | `docs/design/POSITIONING.md` | Product positioning + UI design principles (source of truth) |

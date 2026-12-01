@@ -9963,7 +9963,7 @@ def test_the_scan_lists_a_busy_hqplayer_as_answering(monkeypatch):
     async def no_search(*a, **k):
         return None
 
-    async def sweep(found, found_hqp):
+    async def sweep(found, found_hqp, course):
         found_hqp["192.0.2.7"] = {"name": "box", "product": "Signalyst HQPlayer Embedded 6"}
 
     def building(host, port):
@@ -9977,6 +9977,9 @@ def test_the_scan_lists_a_busy_hqplayer_as_answering(monkeypatch):
     monkeypatch.setattr(player, "_dlna_pins", lambda: {})
     monkeypatch.setattr(player, "_hqplayer_entries", lambda: [])
     monkeypatch.setattr(player, "_hqp_discovered", {})
+    monkeypatch.setattr(player, "_dlna_reached", None)
+    monkeypatch.setattr(player, "_hqp_scanned", False)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     monkeypatch.setattr(settings_router, "_read", lambda key, *a, **k: None)
     asyncio.run(player._scan_run())
     entry = player._hqp_discovered[("192.0.2.7", 4321)]
@@ -11929,7 +11932,7 @@ def test_the_scan_reads_an_unfinished_build_as_busy(fake, monkeypatch):
     async def no_search(*a, **k):
         return None
 
-    async def sweep(found, found_hqp):
+    async def sweep(found, found_hqp, course):
         found_hqp["127.0.0.1"] = {"name": "fake", "product": "Signalyst HQPlayer Fake"}
     real = hqp_library.resolve_endpoint
     monkeypatch.setattr(hqp_library, "_HASH_TIMEOUT", 0.5)
@@ -11942,6 +11945,9 @@ def test_the_scan_reads_an_unfinished_build_as_busy(fake, monkeypatch):
     monkeypatch.setattr(player, "_dlna_pins", lambda: {})
     monkeypatch.setattr(player, "_hqplayer_entries", lambda: [])
     monkeypatch.setattr(player, "_hqp_discovered", {})
+    monkeypatch.setattr(player, "_dlna_reached", None)
+    monkeypatch.setattr(player, "_hqp_scanned", False)
+    monkeypatch.setattr(player, "_scan_said", {"boot": "test", "seq": 0, "running": None, "last": None})
     monkeypatch.setattr(settings_router, "_read", lambda key, *a, **k: None)
     n = len(fake.arrivals)
     asyncio.run(player._scan_run())

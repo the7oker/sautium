@@ -191,7 +191,6 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     with psycopg2.connect(scratch_dsn) as reset, reset.cursor() as cur:
         cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
     monkeypatch.setattr(device_auth, "_epoch_cache", None)
-    monkeypatch.setattr(device_auth, "_grants", {})
 
     async def nothing():
         return None
@@ -474,14 +473,12 @@ def test_an_email_verified_ends_the_mining_and_says_ready(node, scratch_dsn, mon
             # The routes as their box opens them (routers/auth.boxed): the
             # payload, and a reply that seals nothing here
             if how == "verify-code":
-                grant = device_auth.grant("email", 60)
                 answer = await p2p_router.email_verify_code(opened=(
-                    p2p_router.VerifyCodeRequest(code="ABC123", grant=grant), lambda body: body))
+                    p2p_router.VerifyCodeRequest(code="ABC123"), lambda body: body))
                 assert answer["verified"]
             else:
-                answer = await p2p_router.set_account_email(opened=(
-                    p2p_router.SetEmailRequest(email="owner@example.org", password="a password amber lanterns ford"),
-                    lambda body: body))
+                answer = await p2p_router.set_account_email(None, opened=(
+                    p2p_router.SetEmailRequest(email="owner@example.org"), lambda body: body))
                 assert answer["email_verified"]
             await asyncio.to_thread(_await_identity, scratch_dsn,
                                     lambda s: _ready(s) and s["detail"] == "email")
@@ -848,9 +845,8 @@ def test_the_code_from_the_mail_gives_such_a_node_its_identity_with_no_restart(n
             await p2p_router.start_identity_worker()
             await p2p_router._identity_worker.task
             assert _state(node.conn)["status"] == "needs_email" and node.worker.calls == []
-            grant = device_auth.grant("email", 60)
             answer = await p2p_router.email_verify_code(opened=(
-                p2p_router.VerifyCodeRequest(code="ABC123", grant=grant), lambda body: body))
+                p2p_router.VerifyCodeRequest(code="ABC123"), lambda body: body))
             assert answer["verified"]
             await asyncio.to_thread(_await_identity, scratch_dsn,
                                     lambda s: _ready(s) and s["detail"] == "email")
@@ -905,7 +901,8 @@ def test_an_address_already_verified_brings_its_certificate_with_no_new_code(nod
     node.worker.verified_elsewhere.add(info["public_key_hex"].lower())
     cur.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
     assert run_worker()["status"] == "needs_email"
-    assert asyncio.run(p2p_router.email_status()) == {"email": "owner@example.org", "verified": False}
+    assert asyncio.run(p2p_router.email_status()) == {"email": "owner@example.org", "verified": False,
+                                                      "changed_at": None}
     cur.execute("SELECT email_verified FROM user_profile WHERE id = 1")
     assert cur.fetchone()[0] is False
     node.worker.verified_elsewhere.clear()

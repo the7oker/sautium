@@ -9444,7 +9444,10 @@
         const state = t.revoked_at ? 'revoked'
           : (t.expires_at && new Date(t.expires_at) < new Date()) ? 'expired'
           : 'active';
+        const made = new Date(t.created_at);
         const meta = [
+          `made ${made.toLocaleDateString([], { month: 'short', day: 'numeric' })} ` +
+            made.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           `uses ${uses}`,
           t.expires_at ? `expires ${new Date(t.expires_at).toLocaleDateString()}` : null,
           t.rights.join(', ') || 'no rights',
@@ -9482,16 +9485,11 @@
   }
 
   // A link with rights is spent later by whoever holds it: minting one, or
-  // widening any link (a right added, more uses), takes the account's
-  // password (routers/p2p._widens decides; this only says when to ask).
-  function _tokenWidens(token, rights, maxUses) {
-    if (!token) return rights.length > 0;
-    const more = maxUses != null && token.max_uses != null && maxUses > token.max_uses;
-    return rights.some(r => !token.rights.includes(r)) || more;
-  }
+  // widening any link, is said on the person's other pages
+  // (routers/p2p._widens decides) — this sheet's own confirmation says it
+  // here (notices.ownChange).
   async function openTokenEditor(token, onSaved) {
     const isNew = !token;
-    const field = await stepUpField();
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -9537,7 +9535,6 @@
             <input class="add-gear-input" id="tkId" type="text" autocomplete="off"
                    spellcheck="false" placeholder="UUID from your old share string">
           </details>` : ''}
-          <div id="tkStepUp">${field.html}</div>
           <button class="profile-btn primary" data-confirm>${isNew ? 'Create' : 'Save'}</button>
           ${!isNew && !token.revoked_at
             ? '<button class="profile-btn destructive" data-revoke>Revoke link</button>' : ''}
@@ -9553,17 +9550,6 @@
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const msg = overlay.querySelector('#tkMsgLine');
-    const stepUpRow = overlay.querySelector('#tkStepUp');
-    const asked = () => {
-      const rights = overlay.querySelector('#tkMsg').checked ? ['can_message'] : [];
-      const usesRaw = overlay.querySelector('#tkUses').value.trim();
-      return _tokenWidens(token, rights, usesRaw ? Number(usesRaw) : null);
-    };
-    // The server may still ask (an edit that landed meanwhile): it shows then
-    let mustAsk = false;
-    const showStepUp = () => { stepUpRow.hidden = !(mustAsk || asked()); };
-    showStepUp();
-    for (const id of ['#tkMsg', '#tkUses']) overlay.querySelector(id).addEventListener('input', showStepUp);
 
     overlay.querySelector('[data-confirm]').addEventListener('click', () => onceInFlight(overlay, async () => {
       const rights = [];
@@ -9574,6 +9560,7 @@
         rights,
         max_uses: usesRaw ? Number(usesRaw) : null,
         welcome_message: overlay.querySelector('#tkWelcome').value.trim() || null,
+        act: notices.ownChange(),
       };
       if (isNew) {
         const preset = TOKEN_EXPIRY_PRESETS.find(
@@ -9585,27 +9572,16 @@
         const customId = (overlay.querySelector('#tkId') || {value: ''}).value.trim();
         if (customId) body.id = customId;
       }
-      let password;
-      if (!stepUpRow.hidden) {
-        const word = field.read(overlay);
-        if (word.error) {
-          msg.style.color = 'var(--color-negative)';
-          msg.textContent = word.error;
-          return;
-        }
-        password = word.password;
-      }
       msg.style.color = 'var(--color-text-muted)';
       msg.textContent = isNew ? 'Creating…' : 'Saving…';
       try {
         const r = await window.Sautium.auth.boxed(
           isNew ? '/api/p2p/tokens' : `/api/p2p/tokens/${token.id}`, body,
-          { method: isNew ? 'POST' : 'PATCH', password });
+          { method: isNew ? 'POST' : 'PATCH' });
         const data = r.ok ? r.data : {};
         if (!r.ok) {
           msg.style.color = 'var(--color-negative)';
           msg.textContent = r.error || 'Failed.';
-          if (r.stepUp) { mustAsk = true; showStepUp(); field.refused(overlay); }
           return;
         }
         if (onSaved) onSaved();
@@ -13309,7 +13285,8 @@
     const verifyRow = root.querySelector('[data-action="verify-email"]');
     if (verifyRow) verifyRow.addEventListener('click', () => openEmailVerifyFlow());
     const setRow = root.querySelector('[data-action="set-email"]');
-    if (setRow) setRow.addEventListener('click', () => openSetEmailFlow((data && data.email) || ''));
+    if (setRow) setRow.addEventListener('click', () => openSetEmailFlow((data && data.email) || '',
+                                                                        data && data.changed_at));
     paintEmailLine(root, data);
     guide.paint();
   }
@@ -13331,11 +13308,18 @@
       return 'Not verified. Support works; connections from outside your network and invites by email '
         + 'wait for a verified email.';
     }
-    return nano
-      ? 'Not verified. This node has no network identity yet: no Support, no connections from '
-        + 'outside your network, no invites by email.'
-      // (a second sentence, of small nodes that cannot check an identity
-      // earned by computing, waits for the measurement that names their size)
+    if (nano) {
+      return 'Not verified. This node has no network identity yet: no Support, no connections from '
+        + 'outside your network, no invites by email.';
+    }
+    // While the node is still computing its identity a verified address
+    // spares it that; once the calculation is done, only the invites are
+    // left to say (WIZARD-WORDS-1 Q10). (A second sentence, of small nodes
+    // that cannot check an identity earned by computing, waits for the
+    // measurement that names their size.)
+    const s = nodeIdentity.state;
+    return s && (s.status === 'mining' || s.status === 'paused')
+      ? 'Not verified. Verify it to skip the identity calculation and to invite friends by email.'
       : 'Not verified. Needed to invite friends by email.';
   }
 
@@ -14029,7 +14013,7 @@
       paintBackupLine(root);
     }
     const deviceRow = root.querySelector('[data-action="add-device"]');
-    if (deviceRow) deviceRow.addEventListener('click', () => openAddDeviceSheet());
+    if (deviceRow) deviceRow.addEventListener('click', () => openDeviceLinksSheet());
 
     const signOutRow = root.querySelector('[data-action="logout-all"]');
     if (signOutRow) signOutRow.addEventListener('click', () => onceInFlight(signOutRow, async () => {
@@ -14564,6 +14548,61 @@
             'link of yours, someone on your network is trying to guess one.',
     };
   };
+  // A change a paired browser made that acts outside the node and outlasts
+  // "Sign out everywhere" (routers/settings.py report_change; STEP-UP-PIN-1
+  // §7: nothing asks for it, so it is said): what, when, from where when the
+  // node sees the real address, and where it is undone. A report, gone once
+  // seen. Draft words for the owner's words review.
+  function changeWhen(d) {
+    const from = d.address ? ` (from <span class="num">${escapeHtml(d.address)}</span>)` : '';
+    const count = Number(d.count) || 1;
+    return count === 1 ? `on ${fmtDayHm(d.at)}${from}`
+      : `<span class="num">${count}</span> times since ${fmtDayHm(d.first)}, the last on ${fmtDayHm(d.at)}${from}`;
+  }
+  const AI_SCREEN = { label: 'AI assistant', run: () => navigate('more/ai') };
+  NOTICE_COPY['change.ai_key'] = n => ({
+    title: 'AI key changed',
+    text: `The AI provider's key was changed ${changeWhen(n.data || {})}. The assistant works through that ` +
+          'key\'s account now. Not you? Set your own key back on the AI screen.',
+    action: AI_SCREEN,
+  });
+  for (const [agent, name] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
+    NOTICE_COPY[`change.signin.${agent}`] = n => ({
+      title: `${name} signed in`,
+      text: `The assistant's ${name} was signed in to an account ${changeWhen(n.data || {})}, and works ` +
+            'through it now. Not you? Switch it back to your account on the AI screen.',
+      action: AI_SCREEN,
+    });
+  }
+  NOTICE_COPY['change.email'] = n => {
+    const d = n.data || {};
+    return {
+      title: 'Account email changed',
+      text: (Number(d.count) > 1
+        ? `This node's email was changed ${changeWhen(d)}; it is <b>${escapeHtml(d.email || '')}</b> now. `
+        : `This node's email was set to <b>${escapeHtml(d.email || '')}</b> ${changeWhen(d)}. `) +
+            'Invites and friends\' adds are mailed there. Not you? Change it back in Profile.',
+      action: { label: 'Profile', run: () => navigate('more/profile') },
+    };
+  };
+  const RIGHT_WORDS = { can_message: 'can message you', can_search: 'can search your library' };
+  NOTICE_COPY['change.invite_link'] = n => {
+    const d = n.data || {};
+    const label = escapeHtml(d.label || 'Untitled link');
+    const rights = (d.rights || []).map(r => RIGHT_WORDS[r] || escapeHtml(r));
+    const reach = rights.length ? `: whoever joins with it ${rights.join(' and ')}` : '';
+    const count = Number(d.count) || 1;
+    const what = count === 1
+      ? `The invite link “${label}” was ${d.change === 'widened' ? 'widened' : 'made'} ${changeWhen(d)}${reach}.`
+      // Several links, made or widened: the latest is the one named
+      : `Invite links were made or widened ${changeWhen(d)}; the latest, “${label}”, ` +
+        `${d.change === 'widened' ? 'widened' : 'made'}${reach}.`;
+    return {
+      title: count > 1 ? 'Invite links changed' : d.change === 'widened' ? 'Invite link widened' : 'Invite link made',
+      text: `${what} Whoever holds a link becomes your friend without asking. Not you? Revoke it in Invite links.`,
+      action: { label: 'Invite links', run: () => openInviteTokensSheet() },
+    };
+  };
   // A Raspberry Pi whose supply dropped under its voltage since the node's
   // start (backend/power_watch.py): a report, gone once seen. Draft words
   // for the owner's words review.
@@ -14760,6 +14799,7 @@
     _report(n) {
       if (this._told.get(n.key) === n.since) return;
       this._told.set(n.key, n.since);
+      if (this._quietOwn(n)) return;
       const c = noticeCopy(n);
       const seen = () => this._seen(n.key, n.since);
       const over = n.key === 'update.result';
@@ -14769,6 +14809,77 @@
       if (over) seen();
     },
     _told: new Map(),
+
+    /* A name for a change this page is about to make that the node reports
+       to every page (routers/settings.report_change): sent with the change,
+       it comes back in the report's data as its SHA-256, and this page —
+       whose own confirmation says the change — neither tells it again nor
+       marks it seen: the person's other pages still tell it. The report
+       carries the hash alone, so a page that reads it holds no name to pass
+       its own change off as this page's; each name is spent at its match,
+       and sessionStorage keeps the unspent over a reload (as _known). */
+    ownChange() {
+      const { sha256, toHex } = window.Sautium.hash;
+      const id = toHex(crypto.getRandomValues(new Uint8Array(16)));
+      const mine = this._mine();
+      mine.push(toHex(sha256(new TextEncoder().encode(id))));
+      this._keepMine(mine.slice(-32));
+      return id;
+    },
+    /* Whether report `n` is this page's own changes alone — its
+       confirmations said them already: one of its own names, and either the
+       report's first change (count 1) or the next of a run of changes this
+       page kept quiet (the same `first`, the count one on — the server
+       counts in order, so anyone else's change between breaks the run); or
+       the very onset this page kept quiet before a reload. With another's
+       change in it, the report tells that one. */
+    _quietOwn(n) {
+      const d = n.data || {};
+      const quiet = this._quiet();
+      const was = quiet[n.key];
+      if (was && was.since === n.since) return true;
+      if (!this._ownChange(d.act)) return false;
+      const count = Number(d.count);
+      if (!(count === 1 || (was && was.first === d.first && count === was.count + 1))) return false;
+      quiet[n.key] = { first: d.first, count, since: n.since };
+      try { sessionStorage.setItem('sautiumQuietChanges', JSON.stringify(quiet)); }
+      catch (_) { /* memory alone */ }
+      return true;
+    },
+    _quietMemory: null,
+    _quiet() {
+      if (this._quietMemory === null) {
+        let kept = null;
+        try { kept = JSON.parse(sessionStorage.getItem('sautiumQuietChanges')); }
+        catch (_) { /* refused, or not ours to read: memory alone */ }
+        this._quietMemory = kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+      }
+      return this._quietMemory;
+    },
+    _ownChange(hash) {
+      if (!hash) return false;
+      const mine = this._mine();
+      const at = mine.indexOf(hash);
+      if (at < 0) return false;
+      mine.splice(at, 1);
+      this._keepMine(mine);
+      return true;
+    },
+    _mineMemory: null,
+    _mine() {
+      if (this._mineMemory === null) {
+        let kept = null;
+        try { kept = JSON.parse(sessionStorage.getItem('sautiumOwnChanges')); }
+        catch (_) { /* refused, or not ours to read: memory alone */ }
+        this._mineMemory = Array.isArray(kept) ? kept.filter(h => typeof h === 'string') : [];
+      }
+      return this._mineMemory;
+    },
+    _keepMine(mine) {
+      this._mineMemory = mine;
+      try { sessionStorage.setItem('sautiumOwnChanges', JSON.stringify(mine)); }
+      catch (_) { /* memory alone: after a reload this page tells its own change */ }
+    },
 
     async _seen(key, since) {
       try {
@@ -15108,116 +15219,13 @@
     return `Listening statistics are on their way. ${noticeCopy(n).text}`;
   }
 
-  /* The person's word for a change a device token alone does not make — the
-     account email, an invite link with rights, the AI provider's key, an
-     agent's sign-in (routers/auth.step_up; auth.js Sautium.auth.boxed): the
-     account's password in one field on the sheet's submit — or, on an
-     account with no password, the code the computer that runs Sautium
-     opened this page with, which no field asks for. */
-  const STEP_UP_LABEL = 'Account password';
+  // A decision on who the node is, on an account with no password: its
+  // host vouches, by the code a page opened from it carries (auth.js;
+  // routers/auth.vouch_identity) — the one change a paired browser does not
+  // make on its token alone (STEP-UP-PIN-1 §7).
   const STEP_UP_HOST_NOTE = 'This node has no password, so the computer that runs Sautium vouches for this: ' +
     'open this page from there (on a Docker node, the link ./sautium pair or python -m pairing prints), ' +
     'or scan its QR code, and do it within a few minutes.';
-  const STEP_UP_HOST_MISSING = 'Open this page from the computer that runs Sautium (on a Docker node, the link ' +
-    './sautium pair prints), or scan its QR code, then try again.';
-  async function stepUpField() {
-    // Without the status the field is shown: a node whose host vouches
-    // instead answers with the words that say so
-    let st = null;
-    try { st = await window.Sautium.auth.status(); } catch (err) { console.warn('auth status:', err); }
-    const hostVouches = !!st && st.password_login === false && st.pin_door === true;
-    return {
-      hostVouches,
-      html: hostVouches ? `
-          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">${STEP_UP_HOST_NOTE}</p>` : `
-          <label style="display:flex;flex-direction:column;gap:calc(4*var(--px));">
-            <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">${STEP_UP_LABEL}</span>
-            ${window.Sautium.auth.passwordField('', '', 'current-password', 'data-step-up')}
-          </label>`,
-      // {password} to send, or {error}: what is missing, in words
-      read(root) {
-        if (hostVouches) {
-          return window.Sautium.auth.hasHostCode() ? { password: '' } : { error: STEP_UP_HOST_MISSING };
-        }
-        const input = root.querySelector('[data-step-up]');
-        return input && input.value ? { password: input.value } : { error: 'Enter the account password.' };
-      },
-      // A refused password goes; the field waits for the next
-      refused(root) {
-        const input = root.querySelector('[data-step-up]');
-        if (input) { input.value = ''; input.focus(); }
-      },
-    };
-  }
-
-  // An action with no sheet of its own (a sign-in's start, the code sent for
-  // an address set earlier) asks the password on one: `act(password)` is the
-  // boxed request (Sautium.auth.boxed's answer). Resolves its answer once it
-  // is ok, or null when the sheet is closed. An account its host vouches for
-  // opens no sheet: the code rides along, or the words say where it is.
-  async function askStepUp({ title, text, confirm }, act) {
-    const field = await stepUpField();
-    if (field.hostVouches) {
-      const word = field.read(document);
-      let res;
-      try {
-        res = word.error ? { ok: false, error: word.error } : await act(word.password);
-      } catch (err) {
-        res = { ok: false, error: 'Could not reach the node — try again.' };
-      }
-      if (res.ok) return res;
-      await notifyDialog({ title, message: escapeProfileHtml(res.error), kind: 'error' });
-      return null;
-    }
-    return new Promise((resolve) => {
-      const overlay = document.createElement('div');
-      overlay.className = 'add-gear-overlay';
-      overlay.innerHTML = `
-        <div class="add-gear-sheet">
-          <div class="sheet-handle"></div>
-          <div class="add-gear-head">
-            <h2 class="add-gear-title">${escapeProfileHtml(title)}</h2>
-            <button class="icon-btn" data-cancel aria-label="close">${PROFILE_ICONS.close}</button>
-          </div>
-          <div class="add-gear-row">
-            <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">${text}</p>
-            ${field.html}
-            <button class="profile-btn primary" data-confirm>${escapeProfileHtml(confirm)}</button>
-            <div data-msg style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
-          </div>
-        </div>`;
-      document.body.appendChild(overlay);
-      const msg = overlay.querySelector('[data-msg]');
-      const btn = overlay.querySelector('[data-confirm]');
-      const close = (value) => { overlay.remove(); resolve(value); };
-      overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
-      overlay.querySelector('[data-cancel]').addEventListener('click', () => close(null));
-      const input = overlay.querySelector('[data-step-up]');
-      setTimeout(() => input.focus(), 100);
-      const submit = async () => {
-        if (btn.disabled) return;
-        const word = field.read(overlay);
-        msg.style.color = 'var(--color-negative)';
-        if (word.error) { msg.textContent = word.error; return; }
-        btn.disabled = true;
-        msg.style.color = 'var(--color-text-muted)';
-        msg.textContent = 'Checking…';
-        let res;
-        try {
-          res = await act(word.password);
-        } catch (err) {
-          res = { ok: false, error: 'Could not reach the node — try again.' };
-        }
-        btn.disabled = false;
-        if (res.ok) { close(res); return; }
-        msg.style.color = 'var(--color-negative)';
-        msg.textContent = res.error;
-        if (res.stepUp) field.refused(overlay);
-      };
-      btn.addEventListener('click', submit);
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-    });
-  }
 
   /* Email verification — two-step Worker-mediated flow.
      POST /api/p2p/email/send-code sends a 6-char code to the
@@ -15226,37 +15234,29 @@
      email go out only from a verified address. */
   // One flow at a time: each call mails a code and the Worker keeps only
   // the latest hash per invite code, so a double-tap killed its own code.
-  // The address's own setting hands back a grant (`grant`), and the code
-  // is sent on it at once; a flow opened from the Verify row asks the
-  // password first. The send's answer carries the grant the code is
-  // verified with.
   let _emailVerifyFlow = null;
-  function openEmailVerifyFlow(grant = '') {
+  function openEmailVerifyFlow() {
     if (!_emailVerifyFlow) {
-      _emailVerifyFlow = _openEmailVerifyFlow(grant).finally(() => { _emailVerifyFlow = null; });
+      _emailVerifyFlow = _openEmailVerifyFlow().finally(() => { _emailVerifyFlow = null; });
     }
     return _emailVerifyFlow;
   }
 
-  async function _openEmailVerifyFlow(grant) {
-    const sendCode = (password) => window.Sautium.auth.boxed('/api/p2p/email/send-code', { grant },
-                                                              password === undefined ? {} : { password });
+  async function _openEmailVerifyFlow() {
     let sent;
     try {
-      sent = grant ? await sendCode()
-        : await askStepUp({ title: 'Verify email', confirm: 'Send the code',
-                            text: 'Sautium sends a 6-character code to the account email.' }, sendCode);
+      sent = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
     } catch (err) {
       sent = { ok: false, error: String(err) };
     }
-    if (!sent) return;
     if (!sent.ok) {
       notices.toast({ kind: 'error', key: 'email.verify', title: 'Verification code not sent',
                       text: escapeProfileHtml(sent.error) });
       return;
     }
     const sentTo = sent.data.email || '';
-    const codeGrant = sent.data.grant;
+    // Who sends it, by the node's own word (desktop/setup_words)
+    const sender = (window.Sautium.auth.words() || {}).email_sender || 'Sautium';
 
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
@@ -15269,11 +15269,14 @@
         </div>
         <div class="add-gear-row">
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
-            We sent a 6-character code to <b style="color:var(--color-text);">${escapeProfileHtml(sentTo)}</b>. Enter it below to confirm the address.
+            Enter the 6-character code ${escapeProfileHtml(sender)} sent to <b style="color:var(--color-text);">${escapeProfileHtml(sentTo)}</b>.
           </p>
           <input class="add-gear-input" id="verifyCode" placeholder="ABC123" maxlength="6"
                  style="text-transform:uppercase;letter-spacing:0.2em;font-family:var(--font-mono);text-align:center;">
           <button class="profile-btn primary" data-confirm>Confirm</button>
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
+            No email? <button type="button" class="pw-link" data-resend>Send it again</button>
+          </p>
           <div id="verifyMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>
@@ -15296,7 +15299,7 @@
       msg.style.color = 'var(--color-text-muted)';
       msg.textContent = 'Verifying…';
       try {
-        const r = await window.Sautium.auth.boxed('/api/p2p/email/verify-code', { code, grant: codeGrant });
+        const r = await window.Sautium.auth.boxed('/api/p2p/email/verify-code', { code });
         if (!r.ok) {
           msg.style.color = 'var(--color-negative)';
           msg.textContent = r.error;
@@ -15318,10 +15321,32 @@
     };
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
     codeInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    // The mail did not come: one tap sends another code (the code before it
+    // stops working — the Worker keeps the latest)
+    const resend = overlay.querySelector('[data-resend]');
+    resend.addEventListener('click', () => onceInFlight(resend, async () => {
+      msg.style.color = 'var(--color-text-muted)';
+      msg.textContent = 'Sending…';
+      let r;
+      try {
+        r = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
+      } catch (err) {
+        r = { ok: false, error: String(err) };
+      }
+      if (!r.ok) {
+        msg.style.color = 'var(--color-negative)';
+        msg.textContent = r.error;
+        return;
+      }
+      msg.textContent = 'Sent again — the code before it no longer works.';
+      codeInput.value = '';
+      codeInput.focus();
+    }));
   }
 
-  async function openSetEmailFlow(current = '') {
-    const field = await stepUpField();
+  // `changedAt`: when the address was last set from a page here — said
+  // where it is changed back (STEP-UP-PIN-1 §7)
+  async function openSetEmailFlow(current = '', changedAt = null) {
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -15337,8 +15362,11 @@
             invites you send. Verification is a separate step — saving an
             address here doesn't send any email yet.
           </p>
+          ${current && changedAt ? `
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
+            Last set from a Sautium page on ${fmtDayHm(changedAt)}.
+          </p>` : ''}
           <input class="add-gear-input" id="setEmailInput" type="email" placeholder="you@example.com" maxlength="320" autocomplete="email" value="${escapeProfileHtml(current)}">
-          ${field.html}
           <button class="profile-btn primary" data-confirm>Save</button>
           <div id="setEmailMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
@@ -15359,21 +15387,14 @@
         msg.textContent = 'Enter a valid email address.';
         return;
       }
-      const word = field.read(overlay);
-      if (word.error) {
-        msg.style.color = 'var(--color-negative)';
-        msg.textContent = word.error;
-        return;
-      }
       msg.style.color = 'var(--color-text-muted)';
       msg.textContent = 'Saving…';
       try {
-        const r = await window.Sautium.auth.boxed('/api/p2p/account/email', { email },
-                                                  { method: 'PUT', password: word.password });
+        const r = await window.Sautium.auth.boxed('/api/p2p/account/email', { email, act: notices.ownChange() },
+                                                  { method: 'PUT' });
         if (!r.ok) {
           msg.style.color = 'var(--color-negative)';
           msg.textContent = r.error;
-          if (r.stepUp) field.refused(overlay);
           return;
         }
         const saved = r.data;
@@ -15386,7 +15407,7 @@
         // re-added), the same check the wizard makes. The screen re-renders
         // afterwards either way, so the row reflects the outcome.
         close();
-        if (!saved.email_verified) await openEmailVerifyFlow(saved.grant);
+        if (!saved.email_verified) await openEmailVerifyFlow();
         render();
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
@@ -15394,9 +15415,7 @@
       }
     };
     overlay.querySelector('[data-confirm]').addEventListener('click', submit);
-    for (const input of [emailInput, overlay.querySelector('[data-step-up]')].filter(Boolean)) {
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-    }
+    emailInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
   }
 
   // Name and password are both KDF inputs, so either change is a new key;
@@ -15434,7 +15453,7 @@
             <input class="add-gear-input" id="idName" type="text" maxlength="32" autocomplete="username" value="${escapeProfileHtml(current)}">
           </label>
           <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">
-            Latin letters, digits, - or _ — it sits inside your invite code.
+            ${window.Sautium.say(...((window.Sautium.auth.words() || {}).nickname || ['', '']).slice(0, 2), { about: 'the nickname' })}
           </p>
           <div style="display:flex;flex-direction:column;gap:calc(4*var(--px));">
             <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">Password — optional</span>
@@ -15542,7 +15561,7 @@
       }
       // The Worker knew the old invite code — the mailbox is verified again
       // from the new key, which is what records the succession.
-      if (result.email_needs_verification) await openEmailVerifyFlow(result.email_grant);
+      if (result.email_needs_verification) await openEmailVerifyFlow();
       render();
     };
     confirmBtn.addEventListener('click', submit);
@@ -16504,7 +16523,6 @@
 
   /* API-key entry modal. Provider-aware helper link. */
   async function openApiKeyModal(provider, onSaved) {
-    const field = await stepUpField();
     const isAnthropic = provider === 'anthropic';
     const placeholder = isAnthropic ? 'sk-ant-...' : 'sk-...';
     const helpLink = isAnthropic
@@ -16525,7 +16543,6 @@
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.45;">
             Get a key at ${helpLink}. Stored locally; sent only to ${escapeProfileHtml(isAnthropic ? 'Anthropic' : 'OpenAI')}.
           </p>
-          ${field.html}
           <div id="apiKeyMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
           <button class="btn btn-primary" data-save>Save</button>
         </div>
@@ -16547,21 +16564,14 @@
         msg.textContent = 'Paste a key first.';
         return;
       }
-      const word = field.read(overlay);
-      if (word.error) {
-        msg.style.color = 'var(--color-negative)';
-        msg.textContent = word.error;
-        return;
-      }
       msg.style.color = 'var(--color-text-muted)';
       msg.textContent = 'Saving…';
       try {
-        const r = await window.Sautium.auth.boxed('/api/settings/ai/key', { api_key: key },
-                                                  { method: 'PUT', password: word.password });
+        const r = await window.Sautium.auth.boxed('/api/settings/ai/key', { api_key: key, act: notices.ownChange() },
+                                                  { method: 'PUT' });
         if (!r.ok) {
           msg.style.color = 'var(--color-negative)';
           msg.textContent = r.error || 'Save failed.';
-          if (r.stepUp) field.refused(overlay);
           return;
         }
         close();
@@ -16572,9 +16582,7 @@
       }
     };
     overlay.querySelector('[data-save]').addEventListener('click', submit);
-    for (const el of [input, overlay.querySelector('[data-step-up]')].filter(Boolean)) {
-      el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-    }
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
   }
 
   /* 2×2 stat cell builders for the Library screen. */
@@ -16691,6 +16699,7 @@
             <span style="color:var(--color-positive);font-family:var(--font-mono);font-size:calc(12*var(--px));letter-spacing:0.02em;"><span class="status-dot green"></span>API key set</span>
             <span style="font-family:var(--font-mono);color:var(--color-blue);font-size:calc(12*var(--px));letter-spacing:0.04em;">${escapeProfileHtml(ai.masked_key || '')}</span>
           </div>
+          ${ai.key_changed_at ? `<div class="row-stack-sub">Last set from a Sautium page on ${fmtDayHm(ai.key_changed_at)}.</div>` : ''}
         </div>`;
     } else {
       authRow = `
@@ -16941,6 +16950,13 @@
       : '';
   }
 
+  // When a page here signed the agent in (routers/settings.py changed_at):
+  // the standing state of a change the person's other pages are told of
+  function _signedInSince(st) {
+    return st.signed_in_at
+      ? `<div class="row-stack-sub">Last signed in from a Sautium page on ${fmtDayHm(st.signed_in_at)}.</div>` : '';
+  }
+
   function _renderClaudeCodeBlock(cc) {
     const s = cc.state;
     const installing = cc.install && cc.install.running;
@@ -16961,6 +16977,7 @@
             <span style="color:var(--color-positive);font-family:var(--font-mono);font-size:calc(12*var(--px));letter-spacing:0.02em;"><span class="status-dot green"></span>Signed in via subscription</span>
           </div>
           <div class="row-stack-sub">${who ? `${who} — no API key needed.` : 'No API key needed.'}</div>
+          ${_signedInSince(cc)}
           ${_signinFailureLine(sg)}
         </div>`;
     }
@@ -17031,8 +17048,6 @@
     return '';
   }
 
-  const SIGNIN_CODE_ELSEWHERE = 'This sign-in was started on another device, or before this page was opened: ' +
-    'its code shows there only. Cancel it and sign in again here to see the code.';
   function _renderCodexSigninPanel(cx) {
     const sg = cx.signin;
     const link = _signinLink(sg.url, 'Open the sign-in page');
@@ -17042,12 +17057,10 @@
       // polls for the result — nothing comes back through this host.
       body = `
           <div class="row-stack-value" style="${_cliSigninProse}">${link}, sign in to ChatGPT and enter this one-time code:</div>
-          ${sg.code_elsewhere ? `
-          <div class="row-stack-sub">${SIGNIN_CODE_ELSEWHERE}</div>` : `
           <div class="copy-inline">
             <div class="signin-device-code">${sg.code ? escapeProfileHtml(sg.code) : '…'}</div>
             ${sg.code ? copyButtonHtml(`data-copy-text="${escapeProfileHtml(sg.code)}"`, 'Copy') : ''}
-          </div>`}
+          </div>
           <div class="row-stack-sub">The code expires in 15 minutes. Sautium finishes on its own once you enter it.</div>`;
     } else {
       body = `
@@ -17090,6 +17103,7 @@
             <span style="color:var(--color-positive);font-family:var(--font-mono);font-size:calc(12*var(--px));letter-spacing:0.02em;"><span class="status-dot green"></span>${_codexVia(cx)}</span>
           </div>
           <div class="row-stack-sub">ChatGPT subscription preferred; an OPENAI_API_KEY works as fallback. Signing in again removes the stored sign-in first — a cancelled one leaves none.</div>
+          ${_signedInSince(cx)}
           ${_signinFailureLine(sg)}
         </div>`;
     }
@@ -17660,11 +17674,21 @@
     refresh();
   }
 
-  /* "Add a device" (backend/device_links.py): this node's own addresses as
-     QR codes — the other device opens one and signs in with the account's
-     nickname and password. Nothing is minted here. The codes are drawn as
-     inline SVG from the matrix the node sends: no image is fetched. Draft
-     words for the owner's words review. */
+  /* Profile's "Add a device" (backend/device_links.py) — named apart from
+     the Output picker's openAddDeviceSheet, which a second declaration of
+     one name had made the one both rows opened (B-204): this node's own
+     addresses as QR codes — the other device opens one and signs in with
+     the account's nickname and password. On a node with no password there
+     is no password to sign in with: a page opened from the host draws the
+     links with the pairing code it holds (while that still pairs), and any
+     other page says where that code is shown (WIZARD-WORDS-1 §7.3). Nothing
+     is minted here. The codes are drawn as inline SVG from the matrix the
+     node sends: no image is fetched. Draft words for the owner's words
+     sitting. */
+  // What pairing gives: backend/pairing.PAIRED_DEVICE's words, said wherever
+  // a device is paired (STEP-UP-PIN-1 §7.3; tests/test_pairing_words.py)
+  const PAIRED_DEVICE = 'A paired device can do everything you can here. Pair your own devices, ' +
+    'and those of people you trust as yourself.';
   function qrSvg(rows) {
     const n = rows.length, quiet = 4, size = n + 2 * quiet;
     let d = '';
@@ -17678,7 +17702,7 @@
       + `shape-rendering="crispEdges" style="max-width:calc(220*var(--px));display:block;margin:0 auto;">`
       + `<rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
   }
-  function openAddDeviceSheet() {
+  function openDeviceLinksSheet() {
     if (document.querySelector('[data-device-sheet]')) return;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
@@ -17698,25 +17722,65 @@
     const close = () => overlay.remove();
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
-    const p = text => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${text}</p>`;
-    fetch('/api/auth/device-links').then(r => r.ok ? r.json() : { links: [] }).then(data => {
+    const p = html => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${html}</p>`;
+    const say = (text, more, about) => p(window.Sautium.say(text, more, { about }));
+    const shown = overlay.querySelector('[data-links]');
+    (async () => {
+      // Which words fit depends on the account: with no answer, none is said
+      const st = await window.Sautium.auth.status();
+      const noPassword = st.password_login === false;
+      const r = await window.Sautium.auth.deviceLinks(noPassword);
+      if (!r.ok) {
+        shown.innerHTML = p(`Could not read this node's addresses: ${escapeProfileHtml(r.error)}`);
+        return;
+      }
+      const data = r.data;
       const links = data.links || [];
       const block = (link, label) => `
         <div style="font-size:calc(13*var(--px));color:var(--color-text);">${label}</div>
         ${qrSvg(link.qr)}
-        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);">${escapeProfileHtml(link.url)}</div>`;
+        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);overflow-wrap:anywhere;">${escapeProfileHtml(link.url)}</div>`;
       const lan = links.filter(l => l.kind === 'lan');
       const tailnet = links.filter(l => l.kind === 'tailnet');
-      overlay.querySelector('[data-links]').innerHTML = !links.length
-        ? p('This node does not know an address another device could open. Use the address this page was opened at.')
-        : lan.map(l => block(l, 'In this network')).join('')
-          + (lan.length ? p('Open the address on the other device and sign in with your nickname and password. '
-              + 'If the page does not open: the device must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.') : '')
-          + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
-          + (tailnet.length ? p('Tailscale must be on on that device; a phone runs one VPN at a time. '
-              + 'It is a separate address: sign in there once more.') : '');
-    }).catch(() => {
-      overlay.querySelector('[data-links]').innerHTML = p('Could not read this node\'s addresses.');
+      if (noPassword && !data.pair_seconds) {
+        // No password to sign in with, and no code this page holds that
+        // still pairs: the other device takes the host's own
+        shown.innerHTML = p(st.launcher
+          ? 'This node has no password: the other device signs in with a pairing code from the computer '
+            + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
+          : 'This node has no password: the other device signs in with a pairing code from the machine that '
+            + 'runs it — run ./sautium pair (or python -m pairing in its container) and scan its QR code.')
+          + p(PAIRED_DEVICE);
+        return;
+      }
+      if (!links.length) {
+        shown.innerHTML = p('This node does not know an address another device could open. Use the address this page was opened at.');
+        return;
+      }
+      // The code's time is an upper bound: its life, or the grace of one just
+      // replaced — the host replaces a code past half its life when it draws
+      // its own again, and the one before lives 30 s more
+      const minutes = Math.floor(data.pair_seconds / 60);
+      const lasts = minutes >= 2 ? `at most ${minutes} more minutes` : minutes === 1 ? 'at most 1 more minute'
+        : 'under a minute';
+      const lanSays = noPassword
+        ? say('Scan this on the other device — it signs in at once.',
+              `The code is good for ${lasts}; anyone who can read it in that time can sign in, so show it `
+              + 'only to your own devices. It must be on the same Wi-Fi, and a VPN on it must allow local '
+              + 'network access or be off.', 'the code')
+        : say('Open this address on the other device and sign in with your nickname and password.',
+              'It must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.',
+              'the address');
+      shown.innerHTML = lan.map(l => block(l, 'In this network')).join('')
+        + (lan.length ? lanSays : '')
+        + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
+        + (tailnet.length ? say('Tailscale must be on on that device.',
+                                noPassword ? 'A phone runs one VPN at a time.'
+                                  : 'A phone runs one VPN at a time. It is a separate address: sign in there once more.',
+                                'Tailscale') : '')
+        + p(PAIRED_DEVICE);
+    })().catch(() => {
+      shown.innerHTML = p('Could not read this node\'s addresses.');
     });
   }
 
@@ -17963,15 +18027,23 @@
      reference Settings.html "Audio output" group. */
 
   // rescan: true = full (PortAudio reinit + fresh DLNA cache, the button);
-  // 'soft' = re-render only (post-auto-scan refresh); falsy = initial mount.
+  // 'soft' = re-render only (a scan's end, a wake); falsy = initial mount.
   async function renderOutputSettings(root, rescan) {
     const fresh = claimFresh('output.render');
+    // heard before the read: a word that comes while it is in flight is kept
+    // (_takeOutputScan orders it against the read's own)
+    _hearOutputScan();
     let data = null;
     try {
       const r = await fetch('/api/player/outputs' + (rescan === true ? '?rescan=1' : ''));
       if (r.ok) data = await r.json();
     } catch (_) {}
     if (!fresh()) return;            // a newer render owns the screen
+    if (data) {
+      _takeOutputScan(data.scan);
+      // the scan the drawn list was read after: a later end reads it again
+      _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
+    }
     if (!data) {
       root.innerHTML = `<section class="screen screen-settings">${_settingsHeader('Audio output')}<div class="placeholder">Could not load the settings.</div></section>`;
       _wireBack(root);
@@ -17987,45 +18059,200 @@
     _wireBack(root);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
+    _drawOutputScan(root);
     guide.seen('audio_output');
-    // Opening the picker IS the discovery intent: kick a network scan in the
-    // background (renderers and HQPlayers, multi-interface, ~10 s) and
-    // refresh the list once it lands — but only if the user is still on
-    // this screen.
-    if (!rescan) _scanOnce(root);
+    // Opening the picker IS the discovery intent: a network scan starts
+    // (renderers and HQPlayers, multi-interface, ~10 s) — or the one under
+    // way is joined — and its course is drawn as it goes.
+    if (!rescan) _startOutputScan(false);
   }
 
   // A page back from the background shows the outputs as they were when it
-  // left; the open picker reads them again (auth.js, `sautium:wake`).
+  // left; the open picker reads them again (auth.js, `sautium:wake`), the
+  // scan's state with them.
   window.addEventListener('sautium:wake', () => {
     const root = screenRoot();
-    // A scan in flight repaints the picker when it lands (_scanOnce)
-    if (_scanInFlight || !root || !root.querySelector('[data-output-content]')) return;
+    if (!root || !root.querySelector('[data-output-content]')) return;
     renderOutputSettings(root, 'soft');
   });
 
-  // Opening the picker starts a scan and so does the Rescan button. Both share
-  // one request and one repaint: two would race to replace the same list, and
-  // the loser's repaint would land after the button had already gone idle.
-  let _scanInFlight = null;
-  function _scanOnce(root) {
-    if (!_scanInFlight) {
-      _scanInFlight = fetch('/api/player/outputs/scan', { method: 'POST' })
-        .catch(() => {})
-        .then(() => {
-          _scanInFlight = null;
-          if (root.querySelector('[data-output-content]')) {
-            renderOutputSettings(root, 'soft');
-          }
-        });
+  /* The Output scan as the node says it (routers/player.py scan_said):
+     { boot, seq, running, last } — the scan under way (its phase, the
+     addresses asked of the total, how many answered, what it covers) and the
+     last one's end (when, what it covered, what it found, or that it failed).
+     GET /outputs carries it, and every change rides the Library stream by
+     name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
+     whoever started the scan — this page, another, or a play press. While it
+     runs its line and bar are redrawn in place, never the list under them;
+     its end reads the list again, once (B-222, OUTPUT-SCAN-1). */
+  let _outputScan = null;          // the newest state this page holds
+  let _outputListScan = null;      // the id of the last scan the drawn list was read after
+  let _outputScanSubs = null;
+
+  function _takeOutputScan(scan) {
+    if (!scan) return false;
+    const held = _outputScan;
+    if (held && held.boot === scan.boot && scan.seq <= held.seq) return false;
+    _outputScan = scan;
+    return true;
+  }
+
+  // The screen's words ride the Library stream by name; a connection that
+  // opens anew (`stream`) may have missed one, so the screen reads again.
+  // The subscription leaves with the screen.
+  function _hearOutputScan() {
+    if (_outputScanSubs || !parseHash().startsWith('more/output')) return;
+    const heard = (scan) => {
+      const root = screenRoot();
+      if (_takeOutputScan(scan) && root) _drawOutputScan(root);
+    };
+    const reconnected = () => {
+      const root = screenRoot();
+      if (root && root.querySelector('[data-output-content]')) renderOutputSettings(root, 'soft');
+    };
+    _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected)];
+    const left = () => {
+      if (parseHash().startsWith('more/output')) return;
+      window.removeEventListener('sautium:route', left);
+      _outputScanSubs.forEach(sub => sub.abort());
+      _outputScanSubs = null;
+    };
+    window.addEventListener('sautium:route', left);
+  }
+
+  // Opening the picker starts a scan and so does the Rescan button: the
+  // node's single flight joins a scan under way, never runs a second. What
+  // the scan does is drawn from its course (above), not from this request,
+  // which answers only at the scan's end — a phone that sleeps meanwhile
+  // drops it, and the scan goes on. A refusal (no scan can run here) is said
+  // to the tap that asked.
+  function _startOutputScan(tapped) {
+    return fetch('/api/player/outputs/scan', { method: 'POST' })
+      .then(async (r) => {
+        if (r.ok || !tapped) return;
+        const err = await r.json().catch(() => ({}));
+        notices.toast({ kind: 'error', key: 'output.scan', title: 'Rescan network',
+                        text: escapeProfileHtml(err.detail || 'The scan did not run.') });
+      })
+      .catch(err => console.debug('the scan request was not answered; its course says how it went:', err));
+  }
+
+  const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+  // An HQPlayer row's dot and its word
+  function _hqpDot(state) {
+    const cls = state === 'online' ? 'green' : 'dim';
+    const text = { online: 'Online', offline: 'Offline', silent: 'Not answering',
+                   asleep: 'Not answering now', checking: 'checking…' }[state];
+    return `<span class="status-dot ${cls}"></span>${text}`;
+  }
+
+  // What the scan looked through, in a few words: the LAN's /24s and the
+  // tailnet's peers
+  function _scanCovered(s) {
+    const peers = s.peers ? _plural(s.peers, 'tailnet device', 'tailnet devices') : '';
+    if (s.subnets && s.subnets.length) return `Looked through ${s.subnets.join(', ')}${peers ? ' and ' + peers : ''}`;
+    return peers ? `Looked through ${peers}` : 'Listened on the network';
+  }
+
+  // The words of an empty section, by the scan: still looking, nothing
+  // answered, or none known yet
+  function _outputEmptyWords(kind, scan) {
+    if (scan && scan.running) return 'None so far — the scan is still looking.';
+    const last = scan && scan.last;
+    if (last && !last.failed) {
+      return kind === 'hqp'
+        ? 'None answered this scan — HQPlayer answers with "Allow control from network" on. Turn it on and Rescan, or add it by address below.'
+        : 'None answered this scan.';
     }
-    return _scanInFlight;
+    return kind === 'hqp'
+      ? 'None found yet — turn on "Allow control from network" in HQPlayer and Rescan, or add it by address below.'
+      : "No renderers found yet — enable the device's network mode (e.g. AK Connect) and Rescan.";
+  }
+
+  // The scan's block under the Rescan button, drawn from the newest state:
+  // while a scan runs, its line and bar, mutated in place; after it, what it
+  // looked through, when, and what answered — with why a device is often
+  // missed where one known did not answer or nothing did (`data-quiet`, the
+  // list's word). A scan that ended after the list was read reads it again.
+  function _drawOutputScan(root) {
+    const block = root.querySelector('[data-output-scan]');
+    if (!block) return;
+    const scan = _outputScan;
+    const running = scan && scan.running;
+    const last = scan && scan.last;
+    if (!running && (last ? last.id : null) !== _outputListScan) {
+      renderOutputSettings(root, 'soft');
+      return;
+    }
+    const btn = root.querySelector('[data-action="refresh-outputs"]');
+    if (btn) {
+      btn.disabled = !!running;
+      btn.textContent = running ? 'Scanning…' : 'Rescan network';
+    }
+    root.querySelectorAll('[data-scan-empty]').forEach(el => {
+      el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
+    });
+    // an HQPlayer no scan has reached or missed: looked for until one ends
+    root.querySelectorAll('[data-scan-unknown]').forEach(el => {
+      el.innerHTML = _hqpDot(running || !last ? 'checking' : 'offline');
+    });
+    if (running) {
+      if (block.dataset.state !== 'running') {
+        block.dataset.state = 'running';
+        block.innerHTML = '<div class="action-progress" data-scan-line></div>'
+          + '<div class="enrich-bar" data-scan-bar><div class="fill"></div></div>';
+      }
+      const counted = running.phase === 'asking' && running.total;
+      let line;
+      if (running.phase === 'asking') {
+        line = `Asked ${running.asked} of ${_plural(running.total || 0, 'address', 'addresses')}`
+          + (running.answered ? ` · ${running.answered} answered` : '');
+      } else if (running.phase === 'reading') {
+        line = 'Reading the devices that answered…';
+      } else {
+        line = 'Listening for players on the network…';
+      }
+      block.querySelector('[data-scan-line]').textContent = line;
+      const bar = block.querySelector('[data-scan-bar]');
+      bar.classList.toggle('indeterminate', !counted);
+      bar.querySelector('.fill').style.width = counted
+        ? `${Math.round((running.asked / running.total) * 100)}%` : '';
+      return;
+    }
+    block.dataset.state = last ? 'ended' : '';
+    if (!last) { block.innerHTML = ''; return; }
+    const at = new Date(last.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let said;
+    if (last.failed) {
+      said = `The scan at ${at} did not finish — Rescan to look again.`;
+    } else {
+      const answered = [last.renderers ? _plural(last.renderers, 'renderer', 'renderers') : '',
+                        last.hqplayers ? _plural(last.hqplayers, 'HQPlayer', 'HQPlayers') : '']
+        .filter(Boolean).join(' and ');
+      said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
+    }
+    const why = !last.failed && block.dataset.quiet === '1'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). Wake it and Rescan — or add it by address.'
+      : '';
+    block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
+      + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
   }
 
   function _renderOutputs(data) {
     const active = data.active || {};
     const hqp = (data.outputs || []).find(o => o.type === 'hqplayer') || {};
     const local = (data.outputs || []).find(o => o.type === 'local');
+    const dlna = (data.outputs || []).find(o => o.type === 'dlna');
+    // A scan needs the UPnP library; without it no row is ever looked for
+    const scannable = !!(dlna && dlna.available);
+    // Whether a device the node knows did not answer the last scan: the
+    // scan's block then says why a device is often missed
+    let quiet = false;
+    // looked for: a scan runs, or none has ended yet (opening the picker
+    // starts one); "Offline" only once one has ended without it
+    const said = _outputScan || data.scan || {};
+    const lookedFor = scannable && !!(said.running || !said.last);
     const mark = (sel) => sel
       ? `<span style="color:var(--color-amber);display:inline-flex;">${SETTINGS_ICONS.check}</span>`
       : `<span style="color:var(--color-text-dim);display:inline-flex;">${SETTINGS_ICONS.rightCh}</span>`;
@@ -18036,13 +18263,9 @@
     // state dot and where it is. The check marks the selection; the dot
     // says whether the box answers, which two boxes can at once. The
     // selected one is asked live (the gear to its screen appears when it
-    // answers); the others carry the last scan's word, or "checking…"
-    // while a scan is on its way.
-    const hqpDot = (state) => {
-      const cls = state === 'online' ? 'green' : 'dim';
-      const text = { online: 'Online', offline: 'Offline', silent: 'Not answering', checking: 'checking…' }[state];
-      return `<span class="status-dot ${cls}"></span>${text}`;
-    };
+    // answers); the others carry the last scan's word — a registered one
+    // the last scan did not reach is dimmed, "Not answering now" — or
+    // "checking…" before any scan has ended (opening the picker starts one).
     const hqpRows = (hqp.hqplayers || []).map(h => {
       const sel = active.type === 'hqplayer' && h.configured;
       const where = h.here ? 'this computer' : `${h.host}${h.port && h.port !== 4321 ? ':' + h.port : ''}`;
@@ -18053,8 +18276,13 @@
       // check refines it — a control port that closes at once takes
       // seconds to give up on, and "checking…" that long reads as broken.
       const scanned = h.seen ? (h.control === false ? 'silent' : 'online') : null;
+      const asleep = !scanned && h.answering === false;
+      // the selected one is asked live: its own check says whether it is quiet
+      if (asleep && !sel) quiet = true;
+      // no scan has reached or missed it: redrawn as the scan goes
+      const unknown = scannable && !sel && !scanned && !asleep;
       const state = sel ? (scanned || 'checking')
-        : scanned || (_scanInFlight ? 'checking' : 'offline');
+        : scanned || (asleep ? 'asleep' : lookedFor ? 'checking' : 'offline');
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"
@@ -18063,7 +18291,7 @@
               style="background:none;border:none;color:var(--color-text-dim);font-size:calc(15*var(--px));padding:0 calc(4*var(--px));cursor:pointer;line-height:1;"
               title="Forget this HQPlayer">&times;</button>` : '';
       return `
-      <div class="form-row stacked is-clickable" data-action="select-hqp" data-host="${escapeProfileHtml(h.host)}"
+      <div class="form-row stacked is-clickable${asleep && !sel ? ' is-quiet' : ''}" data-action="select-hqp" data-host="${escapeProfileHtml(h.host)}"
            data-port="${escapeProfileHtml(String(h.port || 4321))}">
         <div class="row-stack">
           <span class="row-stack-lead">
@@ -18074,14 +18302,14 @@
           <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${forget}${mark(sel)}</span>
         </div>
         <div class="row-stack-value">
-          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '"' : ''}>${hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
+          <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
       </div>`;
     }).join('');
     const hqpRow = hqpRows || `
       <div class="form-row stacked">
         <div class="row-stack"><span class="row-stack-label">HQPlayer</span><span></span></div>
-        <div class="row-stack-sub">None found yet — turn on "Allow control from network" in HQPlayer and Rescan, or add it by address below.</div>
+        <div class="row-stack-sub" data-scan-empty="hqp">${escapeProfileHtml(_outputEmptyWords('hqp', data.scan))}</div>
       </div>`;
 
     let deviceRows;
@@ -18129,11 +18357,14 @@
         </div>`;
     }
 
-    const dlna = (data.outputs || []).find(o => o.type === 'dlna');
     let dlnaRows = '';
     if (dlna && dlna.available) {
       const rows = (dlna.renderers || []).map(r => {
         const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
+        // Known — an earlier scan reached it, it is pinned or chosen — and
+        // not reached by the last one: listed, dimmed, instead of vanishing
+        const asleep = r.answering === false;
+        if (asleep) quiet = true;
         // Removable whatever put it in the list. A renderer that was
         // discovered once and has since moved networks is exactly the entry a
         // user most wants gone, and it used to be the one entry they couldn't
@@ -18148,19 +18379,19 @@
         let host = '';
         try { host = new URL(r.location || '').hostname; } catch (e) { host = ''; }
         return `
-        <div class="form-row stacked is-clickable" data-action="select-renderer" data-udn="${escapeProfileHtml(r.udn)}">
+        <div class="form-row stacked is-clickable${asleep ? ' is-quiet' : ''}" data-action="select-renderer" data-udn="${escapeProfileHtml(r.udn)}">
           <div class="row-stack">
             <span class="row-stack-label">${escapeProfileHtml(r.name || 'Renderer')}</span>
             <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
           </div>
           <div class="row-stack-value">
-            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}</span>
+            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}${asleep ? ' · not answering now' : ''}</span>
           </div>
         </div>`;
       }).join('');
       const empty = (dlna.renderers || []).length ? '' : `
         <div class="form-row stacked">
-          <div class="row-stack-sub">No renderers found yet — enable the device's network mode (e.g. AK Connect) and Rescan.</div>
+          <div class="row-stack-sub" data-scan-empty="dlna">${escapeProfileHtml(_outputEmptyWords('dlna', data.scan))}</div>
         </div>`;
       dlnaRows = rows + empty;
     } else if (dlna) {
@@ -18182,11 +18413,16 @@
           <div class="row-stack-sub">When the scan can't see it: enter its IP — an HQPlayer or a DLNA renderer, Sautium works out which.</div>
         </div>`;
     // The scan fills the HQPlayer and renderer rows above it, so it sits
-    // under the device list.
+    // under the device list, its course and its end under it
+    // (_drawOutputScan). Nothing answered at all is as quiet as a known
+    // device that did not.
+    const last = data.scan && data.scan.last;
+    if (last && !last.failed && !last.renderers && !last.hqplayers) quiet = true;
     const rescanRow = `
       <div class="btn-row single">
         <button class="btn btn-secondary" data-action="refresh-outputs">Rescan network</button>
-      </div>`;
+      </div>
+      <div class="output-scan" data-output-scan data-quiet="${quiet ? '1' : '0'}"></div>`;
 
     const browserSel = active.type === 'browser';
     const isRendererTab = browserSel && window.browserRenderer && window.browserRenderer.active;
@@ -18383,16 +18619,12 @@
     }
     const refresh = root.querySelector('[data-action="refresh-outputs"]');
     if (refresh) {
-      refresh.addEventListener('click', async () => {
-        refresh.disabled = true;
-        refresh.textContent = 'Scanning…';
-        // Joins a scan already running rather than starting a second, and the
-        // repaint that clears this button happens inside — so "Scanning…"
-        // lasts exactly as long as the scan whose results it is waiting for.
-        // The scan alone is what this does: reloading the machine's audio
-        // drivers belongs to the Re-detect row in the device list.
-        await _scanOnce(root);
-      });
+      // Joins a scan already running rather than starting a second; the
+      // button reads "Scanning…" while the node says a scan runs, whoever
+      // started it (_drawOutputScan). The scan alone is what this does:
+      // reloading the machine's audio drivers belongs to the Re-detect row
+      // in the device list.
+      refresh.addEventListener('click', () => onceInFlight(refresh, () => _startOutputScan(true)));
     }
     const redetect = root.querySelector('[data-action="redetect-devices"]');
     if (redetect) {
@@ -18526,9 +18758,13 @@
       const r = await fetch('/api/hqplayer/state');
       if (r.ok) connected = !!(await r.json()).connected;
     } catch (_) {}
-    const state = connected ? 'online' : el.dataset.seen === '1' ? 'silent' : 'offline';
-    const text = { online: 'Online', silent: 'Not answering', offline: 'Offline' }[state];
+    // the last scan's word stands where the live check finds no connection
+    const asleep = !connected && el.dataset.asleep === '1';
+    const state = connected ? 'online' : el.dataset.seen === '1' ? 'silent' : asleep ? 'asleep' : 'offline';
+    const text = { online: 'Online', silent: 'Not answering', asleep: 'Not answering now', offline: 'Offline' }[state];
     el.innerHTML = `<span class="status-dot ${connected ? 'green' : 'dim'}"></span>${text}`;
+    const row = el.closest('.form-row');
+    if (row) row.classList.toggle('is-quiet', asleep);
     if (gear) gear.hidden = !connected;
   }
 
@@ -20464,25 +20700,28 @@
     } catch (_) {}
     return null;
   }
-  // A sign-in starts on the account's password (askStepUp); the start's
-  // sealed answer carries the grant the rest of that sign-in quotes — the
-  // Claude code pasted in, the Codex device code read out. Kept for the
-  // page's life: a reload, or another device, starts it again.
-  const _signinGrants = {};            // agent → grant
+  // A sign-in that ends signed in is said on the person's other pages
+  // (routers/settings.py report_change); this page's AI screen says it here
+  // (notices.ownChange). Its start's answer is sealed: the Codex device code rides
+  // in it.
   async function _startSignin(agent, title, payload) {
-    const res = await askStepUp({
-      title, confirm: 'Continue',
-      text: 'The assistant signs in to the account you choose next, and works through it until you sign it out.',
-    }, (password) => window.Sautium.auth.boxed(`/api/settings/ai/${agent}/signin`, payload, { password }));
-    if (!res) return false;
-    _signinGrants[agent] = res.data.grant;
+    let res;
+    try {
+      res = await window.Sautium.auth.boxed(`/api/settings/ai/${agent}/signin`, { ...payload, act: notices.ownChange() });
+    } catch (err) {
+      res = { ok: false, error: 'Could not reach the node — try again.' };
+    }
+    if (!res.ok) {
+      await notifyDialog({ title, message: escapeProfileHtml(res.error), kind: 'error' });
+      return false;
+    }
     if (agent === 'codex' && res.data.code) _codexCode = { started_at: res.data.started_at, code: res.data.code };
     return true;
   }
   // The Codex device code is a way in — whoever types it first at OpenAI
   // signs the node into his account — so the state every browser reads in
-  // the clear says only `code_ready`; the browser that started the sign-in
-  // reads the code sealed, with its grant, once per sign-in (its started_at).
+  // the clear says only `code_ready`, and a page reads the code sealed, once
+  // per sign-in (its started_at).
   let _codexCode = null;               // {started_at, code}
   async function _fetchCodexState(look) {
     let st = null;
@@ -20493,22 +20732,17 @@
     const sg = st && st.signin;
     if (sg && sg.running && sg.code_ready) {
       // A read that failed leaves the code to the next render (the stream
-      // wakes it); only a sign-in this page holds no grant for is elsewhere
-      if ((!_codexCode || _codexCode.started_at !== sg.started_at) && _signinGrants.codex) {
+      // wakes it)
+      if (!_codexCode || _codexCode.started_at !== sg.started_at) {
         try {
-          const res = await window.Sautium.auth.boxed('/api/settings/ai/codex/signin/code',
-                                                      { grant: _signinGrants.codex });
+          const res = await window.Sautium.auth.boxed('/api/settings/ai/codex/signin/code', {});
           if (res.ok && res.data.code) _codexCode = { started_at: sg.started_at, code: res.data.code };
-          // Another page's start replaced this page's grant
-          else if (res.status === 403) _codexCode = { started_at: sg.started_at, code: null };
           else if (!res.ok) console.warn('the device code could not be read:', res.error);
         } catch (err) {
           console.warn('the device code could not be read:', err);
         }
       }
-      const held = _codexCode && _codexCode.started_at === sg.started_at;
-      if (held && _codexCode.code) sg.code = _codexCode.code;
-      else if (held || !_signinGrants.codex) sg.code_elsewhere = true;
+      if (_codexCode && _codexCode.started_at === sg.started_at) sg.code = _codexCode.code;
     }
     return st;
   }
@@ -20675,8 +20909,7 @@
       if (!code) { if (input) input.focus(); return; }
       let res;
       try {
-        res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code',
-                                              { code, grant: _signinGrants.claude || '' });
+        res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
       } catch (err) {
         res = { ok: false, error: 'Could not reach the node — try again.' };
       }
@@ -20970,13 +21203,19 @@
     // of one GPU, the first time it was estimated (device_auth.told_once):
     // said once, here, and kept nowhere
     // The account made in the Web UI on a launcher's node: its window makes
-    // the key (draft words for the owner's words review)
+    // the key. The act is the person's, on that computer — a launcher's node
+    // is not restartable from here — so the title names it and the button
+    // only closes (WIZARD-WORDS-1 §7.1; draft words for his words sitting)
     if (window.Sautium.auth.takeKeyInLauncher()) {
       window.notifyDialog({
-        title: 'Restart Sautium to finish',
+        title: 'One step left, on the computer that runs Sautium',
         kind: 'info',
-        message: "Your account is made. Restart Sautium on the computer that runs it: its window " +
-          'makes the key — it asks for the password once — and sharing, chat and friends start then.',
+        message: window.Sautium.say(
+          'Quit Sautium there and open it again — its window asks for this password once and makes ' +
+          'your key.',
+          'Until then music plays as usual; sharing, chat and friends start once the key is made.',
+          { about: 'what waits for the key' }),
+        dismissText: 'Got it',
       });
     }
     const told = window.Sautium.auth.takePasswordTold();
@@ -20993,6 +21232,12 @@
     // Registered before any screen's own listener: Friends and a chat
     // header repaint from the state this one has already taken
     window.addEventListener('sautium:identity', e => nodeIdentity.apply(e.detail || {}));
+    // Profile's line beside an unverified email says what verifying still
+    // gives, which the identity's state decides: told again as it moves
+    window.addEventListener('sautium:identity', () => {
+      const line = document.querySelector('[data-email-line]');
+      if (line && !line.hidden) paintEmailLine(document, { verified: false });
+    });
     window.addEventListener('sautium:link', e => {
       notices.strip('link', e.detail && e.detail.up ? null
         : 'Connection to the node lost — reconnecting…');
