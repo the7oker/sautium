@@ -60,15 +60,17 @@ WORD_BELOW = YEAR               # to a year: the person's own word
 
 PHRASE_WORDS = 4
 
-# The words beside every new-password field (the Web UI has them in auth.js):
-# the hardware the rate was measured on, and what an attacker holds
-MEASURED_ON = ("measured on an RTX 4090 Laptop GPU and counted for a faster card; "
-               "more or faster cards take less")
+# The words behind the meter's ⓘ, on every surface (the Web UI reads them
+# from the node, desktop/setup_words): the hardware the rate was measured
+# on, and what an attacker holds. The meter's own sentence is the time alone
+MEASURED_ON = ("Measured on an RTX 4090 Laptop GPU and counted for a faster card; "
+               "more or faster cards take less.")
 PASSWORD_NOTE = ("Anyone who has your invite code can test guesses at home, unseen and without a "
                  "limit. The time above is how long one GPU would take to find this password; a "
                  "hundred rented ones take a hundredth of it. Do not use this password anywhere "
                  "else. Personal facts — a pet's name, a street, a date — are not in what the "
                  "estimate knows.")
+METER_MORE = f"{MEASURED_ON} {PASSWORD_NOTE}"
 # The separators pass: a separator it removed is chosen from about this many
 # (_separator_price says how many it prices)
 SEPARATOR_CHOICES = 10
@@ -251,7 +253,7 @@ def verdict(password: str, user_inputs=()) -> dict:
     e = estimate(password, user_inputs)
     said = words(e.seconds)
     return {"zone": e.zone, "seconds": e.seconds, "words": said,
-            "meter": f"One GPU would find it in {said} — {MEASURED_ON}." + _ZONE_TAIL[e.zone],
+            "meter": f"One GPU would find it in {said}." + _ZONE_TAIL[e.zone],
             "door": (f"One GPU would find this password in {said}. Sautium takes none it would find "
                      "within an hour." if e.zone == "refused" else
                      f"One GPU would find this password in {said} — and with it your identity and your "
@@ -264,10 +266,8 @@ _ZONE_TAIL = {"refused": " Sautium takes none it would find within an hour.",
 
 def phrase_offer() -> dict:
     """A phrase drawn now, with the draw's own count — shown while the field
-    holds it unchanged (zxcvbn's would be the estimate's, ~60× long) — and
-    the words around it."""
+    holds it unchanged (zxcvbn's would be the estimate's, ~60× long)."""
     time_words = words(phrase_seconds())
     return {"phrase": phrase(), "guesses": PHRASE_GUESSES, "seconds": phrase_seconds(), "words": time_words,
             "count": f"4 words from 7,776, {time_words.removeprefix('about ')} for one GPU.",
-            "meter": f"4 words from 7,776: one GPU would need {time_words}.",
-            "note": PASSWORD_NOTE}
+            "meter": f"4 words from 7,776: one GPU would need {time_words}."}

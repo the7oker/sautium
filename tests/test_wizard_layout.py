@@ -1,0 +1,206 @@
+"""The first-run wizard keeps its buttons in the window (B-202, WIZARD-WORDS-1).
+
+The window is a fixed 640 × 680. Its content used to be packed before the
+navigation with expand=True, so a step taller than the room — the account
+page with a password typed: the meter, the keep box, what it makes, Confirm —
+squeezed Back and Next out of the window (703 px asked of 602 on Linux; the
+owner's Mac the same day). The navigation is packed first at the bottom now,
+and a step scrolls. Built here at the window's size, step by step and in
+every state that grows a step, with every ⓘ unfolded: Back and Next mapped
+and inside the window, a step's error and the installation's report in the
+status row above them, never scrolled away; the scrollbar drawn only while a
+step is taller than its room. The summary says an email is not verified yet,
+where to verify it, and names the provider picked.
+
+Needs customtkinter and a display (Xvfb on Linux): the lab image has neither,
+so it runs where the launcher's own requirements are installed — the record
+says where it ran.
+"""
+
+import os
+import sys
+import tkinter
+import types
+
+import pytest
+
+ctk = pytest.importorskip("customtkinter")
+
+if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+    pytest.skip("no display", allow_module_level=True)
+
+from desktop import setup_words  # noqa: E402
+
+HW = types.SimpleNamespace(name="standard", ml_available=True, device="cpu", accel_name=None, accel_gb=0,
+                           ram_gb=16, cores=8)
+
+
+@pytest.fixture
+def wizard(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from desktop import wizard as wz
+    monkeypatch.setattr(wz, "detect_hardware_profile", lambda: HW)
+    # The agents' installs are this machine's: each state is the test's
+    monkeypatch.setattr(wz.SetupWizard, "_claude_state", lambda self: self._test_state)
+    monkeypatch.setattr(wz.SetupWizard, "_codex_state", lambda self: self._test_state)
+    monkeypatch.setattr(wz.SetupWizard, "_test_state", "claude_missing", raising=False)
+    try:
+        root = ctk.CTk()
+    except tkinter.TclError as e:
+        pytest.skip(f"no display: {e}")
+    root.geometry("1x1+0+0")
+    root.make_key = lambda *a: None
+    w = wz.SetupWizard(root)
+    w.geometry("640x680+0+0")
+    yield w
+    w.destroy()
+    root.destroy()
+
+
+def _settle(w):
+    for _ in range(4):
+        w.update_idletasks()
+        w.update()
+
+
+def _inside(w, widget) -> bool:
+    _settle(w)
+    top, bottom = w.winfo_rooty(), w.winfo_rooty() + w.winfo_height()
+    return (bool(widget.winfo_ismapped()) and widget.winfo_height() > 1
+            and top <= widget.winfo_rooty() and widget.winfo_rooty() + widget.winfo_height() <= bottom)
+
+
+def _nav_in_window(w, what):
+    assert _inside(w, w.btn_next), f"Next out of the window: {what}"
+    assert _inside(w, w.btn_back), f"Back out of the window: {what}"
+
+
+def _goto(w, name):
+    w.current_step = [s.__name__ for s in w.steps].index(name)
+    w._show_step()
+
+
+def _open_every_info(widget) -> int:
+    opened = 0
+    for child in widget.winfo_children():
+        if isinstance(child, ctk.CTkButton) and child.cget("text") == "ⓘ" and child.winfo_manager():
+            child.invoke()
+            opened += 1
+        opened += _open_every_info(child)
+    return opened
+
+
+def _texts(widget) -> list:
+    out = []
+    for child in widget.winfo_children():
+        if isinstance(child, ctk.CTkLabel):
+            out.append(child.cget("text"))
+        out += _texts(child)
+    return out
+
+
+def _type_account(w, password="Summer2024!"):
+    _settle(w)
+    w._account_user.insert(0, "owner")
+    w._account_email.insert(0, "owner@example.org")
+    w._account_pass.insert(0, password)
+    w._account_pass2.insert(0, password)
+    # A key released in the field, as typing does (it must hold the focus)
+    w._account_pass._entry.focus_force()
+    _settle(w)
+    w._account_pass._entry.event_generate("<KeyRelease>", keysym="x", when="now")
+    w._account_measure()
+
+
+def _summary(w, provider="none", email="owner@example.org"):
+    w.config["_account"] = {"username": "owner", "password": "", "anonymous": True, "email": email}
+    w.config["provider"] = provider
+    _goto(w, "_step_summary")
+
+
+def test_every_step_keeps_its_buttons_in_the_window_with_every_info_open(wizard):
+    w = wizard
+    for name in ("_step_welcome", "_step_account", "_step_provider", "_step_lastfm", "_step_catalog"):
+        _goto(w, name)
+        _nav_in_window(w, name)
+        assert _open_every_info(w.content_frame), name
+        _nav_in_window(w, f"{name}, every ⓘ open")
+    _summary(w)
+    _nav_in_window(w, "summary")
+    _open_every_info(w.content_frame)
+    _nav_in_window(w, "summary, every ⓘ open")
+
+
+def test_the_account_page_typed_scrolls_and_keeps_its_buttons(wizard):
+    """The page of B-202: a password in the word zone (the keep box), what
+    it makes, Confirm, an email — then every ⓘ open, far taller than the
+    room: the step scrolls, its bar drawn; Next stays."""
+    w = wizard
+    _goto(w, "_step_account")
+    _type_account(w)
+    _settle(w)
+    assert w._account_pass2.winfo_ismapped()
+    _nav_in_window(w, "account typed")
+    _open_every_info(w.content_frame)
+    _settle(w)
+    canvas = w.content_frame._parent_canvas
+    assert w.content_frame.winfo_reqheight() > canvas.winfo_height()
+    assert w.content_frame._scrollbar.winfo_ismapped()
+    _nav_in_window(w, "account typed, every ⓘ open")
+    # the next step starts at its top, its bar gone while it fits
+    _goto(w, "_step_lastfm")
+    _settle(w)
+    assert canvas.yview()[0] == 0.0
+    assert not w.content_frame._scrollbar.winfo_ismapped()
+
+
+def test_a_step_s_error_stands_above_the_buttons_never_scrolled_away(wizard):
+    w = wizard
+    _goto(w, "_step_account")
+    _type_account(w, password="hunter2")
+    assert not w._validate_step()
+    assert _inside(w, w._error) and "One GPU would find this password" in w._error.cget("text")
+    assert w._error.winfo_rooty() < w.btn_next.winfo_rooty()
+    _nav_in_window(w, "account refused")
+    _goto(w, "_step_lastfm")
+    _settle(w)
+    assert not w.status_frame.winfo_ismapped()
+
+
+@pytest.mark.parametrize("state", ["node_missing", "claude_missing", "not_authed"])
+@pytest.mark.parametrize("provider", ["claude_code", "codex"])
+def test_the_provider_step_in_each_agent_state_keeps_its_buttons(wizard, provider, state):
+    w = wizard
+    w._test_state = state
+    _goto(w, "_step_provider")
+    w._provider_var.set(provider)
+    w._update_provider_fields()
+    _nav_in_window(w, f"{provider} {state}")
+    w._say_error("Finish Claude setup above (or pick another provider).")
+    _nav_in_window(w, f"{provider} {state} with its error")
+
+
+def test_a_failed_installation_keeps_its_report_in_sight(wizard):
+    w = wizard
+    _summary(w)
+    _open_every_info(w.content_frame)
+    w._status(w._progress_label, True, anchor="w")
+    w._progress_label.configure(text="Error: " + "a long error from the installation " * 6, text_color="red")
+    w._offer_report("boom")
+    assert _inside(w, w._report_button) and _inside(w, w._progress_label)
+    _nav_in_window(w, "summary failed")
+
+
+def test_the_summary_says_where_to_verify_an_email_and_names_the_provider(wizard):
+    """B-203: the wizard verifies no address, so an address typed is said as
+    not verified yet, with where and why to verify it, in sight (not behind
+    ⓘ); F6: a Codex pick is named, not printed raw."""
+    w = wizard
+    _summary(w, provider="codex")
+    said = _texts(w.content_frame)
+    assert "owner@example.org — not verified yet" in said
+    assert setup_words.EMAIL_SUMMARY in said
+    assert "OpenAI Codex" in said and "codex" not in said
+    _summary(w, email="")
+    assert not any("verified" in t for t in _texts(w.content_frame))

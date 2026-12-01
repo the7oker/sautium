@@ -195,12 +195,16 @@ def test_a_crafted_l33t_string_costs_a_bounded_time():
 
 
 def test_every_surface_says_the_node_s_sentences():
+    """The meter's sentence is the time and the door's word, in sight; how the
+    time is counted and what an attacker holds are behind its ⓘ, one text
+    (WIZARD-WORDS-1 §2.2a) — the same sentence never twice in a row."""
     v = ps.verdict("Sunshine1!")
-    assert v["meter"] == ("One GPU would find it in about 1 day — measured on an RTX 4090 Laptop GPU and "
-                          "counted for a faster card; more or faster cards take less. It is yours to keep.")
+    assert v["meter"] == "One GPU would find it in about 1 day. It is yours to keep."
     assert v["door"].startswith("One GPU would find this password in about 1 day — and with it")
     offer = ps.phrase_offer()
     assert offer["count"] == "4 words from 7,776, more than ten thousand years for one GPU."
-    assert offer["note"] == ps.PASSWORD_NOTE
+    assert "note" not in offer
+    assert ps.METER_MORE.startswith("Measured on an RTX 4090 Laptop GPU") and ps.METER_MORE.endswith(ps.PASSWORD_NOTE)
+    assert ps.METER_MORE.count("The time above is how long one GPU") == 1
 
 

@@ -372,6 +372,10 @@
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
   let launcherHost = false;
+  // The setup's and the password block's sentences, as the node says them
+  // (desktop/setup_words, one source with the launcher's wizard): every
+  // status carries them, and every form is drawn after one
+  let pageWords = null;
   const setupCodePlace = () => launcherHost
     ? "On the computer that runs Sautium it is in setup_code.txt, in the identity folder that " +
       "Sautium's window names (a new one at each start)."
@@ -434,6 +438,7 @@
     status: async () => {
       const st = await (await _origFetch("/api/auth/status")).json();
       launcherHost = st.launcher === true;
+      pageWords = st.words || pageWords;
       unborn = !!st.key && st.key !== "ready";
       return st;
     },
@@ -443,6 +448,14 @@
     acceptNode: (pubkey) => { if (pubkey) pinNode(pubkey); else settingUp = true; },
     // Whether this page was opened from the host, with its pairing code
     hasHostCode: () => !!hostCode,
+    // The node's words for its forms (pageWords), as the last status said
+    words: () => pageWords,
+    // "Add a device": this node's addresses as links with their QR codes —
+    // `withCode`, carrying the code this page was opened with while that
+    // still pairs (a node with no password). The code rides the box, as
+    // every secret does; nothing is minted.
+    deviceLinks: (withCode) => window.Sautium.auth.boxed("/api/auth/device-links",
+                                                         { pair: withCode ? hostCode : "" }),
     async login(password) {
       const r = await boxedPost("/api/auth/login", { password });
       if (!r.ok) return failure(r);
@@ -585,13 +598,59 @@
   // text as it stands then; no timer guesses when typing has stopped.
 
   // Every sentence here is the node's (desktop/password_strength: the
-  // meter's line, a door's, the phrase's count, the note), so the launcher's
-  // wizard and this page say the same words.
+  // meter's line, a door's, the phrase's count, how the time is counted;
+  // desktop/setup_words: what the field makes), so the launcher's wizard and
+  // this page say the same words.
   const htmlText = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const EYE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
     'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+  // -- one sentence, and ⓘ for the rest ---------------------------------------
+  //
+  // A field or a choice says the one sentence a person needs to act, in
+  // sight; the rest is behind ⓘ at its end, unfolded under it by a tap and
+  // folded by the next (WIZARD-WORDS-1 §4). A warning is never behind it.
+  // `more` may be empty: the sentence alone. `about` names the subject for a
+  // screen reader ("More about the email"). Text is escaped; `html` passes
+  // markup the caller made safe. Spans, so a sentence may stand in a <p>.
+  let saidSeq = 0;
+  function say(text, more = "", { warn = false, about = "", html = false } = {}) {
+    const id = `said-more-${++saidSeq}`;
+    const put = (t) => html ? t : htmlText(t);
+    return `<span class="say${warn ? " warn" : ""}"><span data-said>${put(text)}</span>` +
+      `<button type="button" class="info-btn" aria-expanded="false" aria-controls="${id}"
+               aria-label="${htmlText(about ? `More about ${about}` : "More")}"${more ? "" : " hidden"}>ⓘ</button></span>` +
+      `<span class="info-more" id="${id}" hidden>${put(more)}</span>`;
+  }
+
+  // The sentence `root` holds (said by `say`), told anew: its words, and
+  // whether its ⓘ has anything more (`more` null keeps the one it has; ""
+  // takes the ⓘ away and folds it).
+  function sayAgain(root, text, more = null) {
+    root.querySelector("[data-said]").textContent = text;
+    const btn = root.querySelector(".info-btn");
+    const unfolded = document.getElementById(btn.getAttribute("aria-controls"));
+    if (more !== null) {
+      unfolded.textContent = more;
+      btn.hidden = !more;
+      if (!more) { unfolded.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+    }
+  }
+
+  // Every ⓘ on the page, one listener. The second click of a double-click
+  // repeats the wish to open; it does not fold what just opened.
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest && e.target.closest(".info-btn");
+    if (!btn || e.detail > 1) return;
+    const more = document.getElementById(btn.getAttribute("aria-controls"));
+    if (!more) return;
+    const open = btn.getAttribute("aria-expanded") !== "true";
+    btn.setAttribute("aria-expanded", String(open));
+    more.hidden = !open;
+    if (open) more.scrollIntoView({ block: "nearest" });
+  });
 
   // A password field with its show control. Paste is never blocked.
   // `attrs`: more attributes of the input, as markup.
@@ -620,20 +679,22 @@
   // signed-in browser (the signed routes); otherwise the first-run setup's.
   // `inputs()`: the nickname and email typed beside it, which the estimate
   // tries first. `onUse(phrase)`: a confirmation field to fill as well.
+  // The words are the node's, from the status every form is drawn after.
   function newPassword(root, { signed, id, placeholder, inputs, onUse }) {
+    const w = pageWords || {};
+    const [randomSays, randomMore] = w.random_key || ["", ""];
     root.innerHTML = `
-      <p class="pw-offer" hidden>A phrase is drawn for you:
-        <span class="pw-phrase"></span> — <span class="pw-phrase-time"></span>
-        Keep it, write it down, or type your own.
+      <p class="pw-offer" hidden>${say(w.phrase || "", "", { about: "the phrase" })}</p>
+      <p class="pw-phrase-row" hidden><b class="pw-phrase"></b>
         <button type="button" class="pw-link" data-pw-use>Use it</button>
         <button type="button" class="pw-link" data-pw-another>Another</button></p>
       ${passwordField(id, placeholder, "new-password")}
-      <p class="pw-meter" aria-live="polite"></p>
+      <p class="pw-meter" aria-live="polite" hidden>${say("", w.meter_more || "", { about: "this time" })}</p>
       <label class="pw-keep" hidden><input type="checkbox" data-pw-keep> I understand, keep it</label>
-      <p class="pw-what"></p>
-      <p class="pw-note"></p>`;
+      <p class="pw-what">${say("", "", { about: "a random key" })}</p>`;
     const field = root.querySelector("input.add-gear-input");
     const offer = root.querySelector(".pw-offer");
+    const phraseRow = root.querySelector(".pw-phrase-row");
     const meter = root.querySelector(".pw-meter");
     const what = root.querySelector(".pw-what");
     const keepRow = root.querySelector(".pw-keep");
@@ -642,21 +703,23 @@
     let inFlight = false;
     let changed = false;
 
-    const say = (zone, html) => {
+    const tell = (zone, text) => {
       meter.dataset.zone = zone;
-      meter.innerHTML = html;
+      meter.hidden = !text;
+      sayAgain(meter, text);
       keepRow.hidden = zone !== "word";
       if (zone !== "word") keepBox.checked = false;
-      // Which identity the field makes (SEC-S5 §20): empty, a random key;
-      // typed, one its nickname and password make again anywhere
-      what.textContent = field.value ? PASSWORD_MAKES : randomIdentityWords();
+      // Which identity the field makes (SEC-S5 §20): empty, a random key —
+      // a warning, and where it lives behind ⓘ; typed, one its nickname and
+      // password make again anywhere, and its price
+      what.classList.toggle("warn", !field.value);
+      sayAgain(what, field.value ? w.password_makes || "" : randomSays, field.value ? "" : randomMore);
     };
     const showOffer = (o) => {
       drawn = o;
-      offer.querySelector(".pw-phrase").textContent = o.phrase;
-      offer.querySelector(".pw-phrase-time").textContent = o.count;
-      root.querySelector(".pw-note").textContent = o.note;
-      offer.hidden = false;
+      phraseRow.querySelector(".pw-phrase").textContent = o.phrase;
+      sayAgain(offer, w.phrase || "", o.count);
+      offer.hidden = phraseRow.hidden = false;
     };
     let drawing = false;
     async function draw() {
@@ -679,9 +742,9 @@
       // A node this page could not ask before (not accepted yet): its phrase
       // is drawn now that the person types
       if (!drawn) draw();
-      if (!text) { say("", ""); return; }
+      if (!text) { tell("", ""); return; }
       if (drawn && text === drawn.phrase) {
-        say("clear", htmlText(drawn.meter));
+        tell("clear", drawn.meter);
         return;
       }
       inFlight = true;
@@ -696,8 +759,8 @@
       inFlight = false;
       if (changed) { measure(); return; }
       // No answer (busy, a node not accepted): no time rather than an old one
-      if (!r || !r.ok) { say("", ""); return; }
-      say(r.data.zone, htmlText(r.data.meter));
+      if (!r || !r.ok) { tell("", ""); return; }
+      tell(r.data.zone, r.data.meter);
     }
     const ask = () => { if (inFlight) changed = true; else measure(); };
     field.addEventListener("input", ask);
@@ -711,7 +774,7 @@
       field.dispatchEvent(new Event("input"));
     });
     draw();
-    say("", "");
+    tell("", "");
     return {
       field,
       keep: () => keepBox.checked,
@@ -720,32 +783,14 @@
       // A door's verdict: its words in the meter's place, its phrase offered
       said(v) {
         if (v.offer) showOffer(v.offer);
-        say(v.zone, htmlText(v.door));
+        tell(v.zone, v.door);
       },
     };
   }
 
-  // What the new-password field makes, in its two states (SEC-S5 §20; draft
-  // words for the owner's words review). Empty: the random identity, and
-  // where its copy and its other doors are — the launcher's window, or a
-  // Docker node's console. Typed: a mnemonic identity, and its price.
-  const PASSWORD_MAKES =
-    "Your nickname and this password make your identity again on any machine — and so does " +
-    "anyone who guesses it. The time above is how long one GPU would need.";
-  function randomIdentityWords() {
-    return launcherHost
-      ? "No password: your identity is a random key. Nobody can guess it or make it again — not " +
-        "even you. It lives on this machine and in the identity file you export (Settings › Backup " +
-        "& Restore); keep that file safe. Other browsers sign in with the pairing code this " +
-        "computer shows."
-      : "No password: your identity is a random key. Nobody can guess it or make it again — not " +
-        "even you. It lives on this node and in the identity file its console exports " +
-        "(./sautium identity export); keep that file safe. Other browsers sign in with the pairing " +
-        "code its console shows (./sautium pair, or python -m pairing in its container).";
-  }
-
   window.Sautium.auth.newPassword = newPassword;
   window.Sautium.auth.passwordField = passwordField;
+  window.Sautium.say = say;
 
   // -- login gate ------------------------------------------------------------
 
@@ -796,10 +841,12 @@
     const formActions = overlay.querySelector("#auth-gate-form-actions");
     const nodeActions = overlay.querySelector("#auth-gate-node-actions");
     const submit = overlay.querySelector("#auth-gate-submit");
-    const input = (id, type, ph, value) =>
+    // `tight`: a sentence follows the field (said) and keeps the gap below
+    const input = (id, type, ph, value, tight = false) =>
       `<input class="add-gear-input" id="${id}" type="${type}" placeholder="${ph}"
               value="${value || ""}" autocapitalize="off" autocorrect="off"
-              spellcheck="false" style="width:100%;margin-bottom:calc(10*var(--px));">`;
+              spellcheck="false" style="width:100%;margin-bottom:calc(${tight ? 0 : 10}*var(--px));">`;
+    const said = (html) => `<p class="field-say">${html}</p>`;
 
     let mode = "pin";
     // The create form's new-password block (newPassword)
@@ -827,26 +874,26 @@
         // No identity at all — a fresh node. What is created here is the P2P
         // account (username+password -> Argon2id -> Ed25519), not a local
         // login, so it also switches on sync, chat and analysis signing.
-        msg.innerHTML =
-          "Choose a nickname, and a password if you want one. This is your identity on the " +
-          "Sautium network, not just a local login — the nickname sits inside " +
-          "your invite code, so Latin letters, digits, - or _.<br><br>" +
-          "What the password field makes — with a password or without — is said under it.<br><br>" +
-          "The setup code proves you run this node. " + setupCodePlace();
+        // One sentence a field; the rest behind ⓘ (WIZARD-WORDS-1 §3).
+        const w = pageWords || {};
+        msg.innerHTML = say(
+          "Choose a nickname, and a password if you want one: together they are your identity on the " +
+          "Sautium network.",
+          "Not just a local login — the nickname sits inside your invite code, and the same pair on " +
+          "another device makes the same identity again.", { about: "your identity" });
+        const [nick, nickMore] = w.nickname || ["", ""];
         // The email is optional everywhere. On a node that never earns its
-        // identity by computing it is the way to one (draft words for the
-        // owner's words review); on any other it skips the wait.
-        fields.innerHTML = input("auth-user", "text", "nickname") +
+        // identity by computing it is the way to one — a warning, in sight;
+        // on any other it spares the node the calculation, once verified.
+        const [email, emailMore] = (emailRoad ? w.email_road : w.email) || ["", ""];
+        fields.innerHTML = input("auth-user", "text", "nickname", "", true) +
+                           said(say(nick, nickMore, { about: "the nickname" })) +
                            '<div id="auth-newpass"></div>' +
-                           input("auth-setup", "text", "setup code", setupFromUrl) +
-                           input("auth-email", "email", "email (optional)") +
-                           `<p class="confirm-message" style="margin-top:0;">${emailRoad
-                             ? "This machine is too small to earn its network identity by computing. " +
-                               "A verified email gives it one. Without it Sautium still plays and " +
-                               "organises your music, but cannot reach Support or be reached from " +
-                               "outside your network."
-                             : "Optional. A verified email gives this node its network identity at " +
-                               "once; without one it earns it by a calculation that takes a while."}</p>`;
+                           input("auth-setup", "text", "setup code", setupFromUrl, true) +
+                           said(say("The setup code proves you run this node.", setupCodePlace(),
+                                    { about: "the setup code" })) +
+                           input("auth-email", "email", "email (optional)", "", true) +
+                           said(say(email, emailMore, { warn: emailRoad, about: "the email" }));
         groupSetupCode(fields.querySelector("#auth-setup"));
         newPass = newPassword(fields.querySelector("#auth-newpass"), {
           signed: false, id: "auth-pass", placeholder: "password",
@@ -862,21 +909,22 @@
         // nickname and password derive the same key. The nickname the
         // identity folder still names, if it does, is filled in.
         msg.innerHTML =
-          "This node has no identity, while its database says it had one: the key it signed " +
-          "with is on record (or records it signed, or the key its network last ran on). " +
-          "Type that identity's nickname and password: the same pair makes the same identity, " +
-          "and the node signs as before. If you changed the nickname or password before, the " +
-          "record of the identities it replaced comes back only with a copy of the node's " +
-          "identity folder or a backup; without it, what they signed is another author's here. " +
-          "If Sautium chose the password (an account made without one), or the identity had " +
-          "no nickname and password at all (a new identity made in Sautium's window), only a " +
-          "copy of the identity folder brings it back.<br><br>" +
-          "The setup code proves you run this node. " + setupCodePlace();
+          say("This node's identity is missing. Type its nickname and password — the same pair makes " +
+              "the same identity again.",
+              "The node's database names the key it signed with (or records it signed, or the key its " +
+              "network last ran on), so it knows it had one. If you changed the nickname or password " +
+              "before, the record of the identities it replaced comes back only with a copy of the " +
+              "identity folder or a backup; without it, what they signed is another author's here.",
+              { about: "bringing it back" }) +
+          say("An identity whose password you never typed — made without one, or made in Sautium's " +
+              "window — comes back only from a copy of its identity folder.", "", { warn: true });
         fields.innerHTML = input("auth-user", "text", "nickname",
                                  /^[A-Za-z0-9_-]{3,32}$/.test(username) ? username : "") +
                            passwordField("auth-pass", "password", "current-password") +
                            '<label class="pw-keep" hidden><input type="checkbox" data-pw-keep> I understand, keep it</label>' +
-                           input("auth-setup", "text", "setup code", setupFromUrl);
+                           input("auth-setup", "text", "setup code", setupFromUrl, true) +
+                           said(say("The setup code proves you run this node.", setupCodePlace(),
+                                    { about: "the setup code" }));
         groupSetupCode(fields.querySelector("#auth-setup"));
         submit.textContent = "Bring it back";
       } else if (mode === "password") {

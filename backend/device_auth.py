@@ -1370,19 +1370,29 @@ def pin_state() -> Optional[dict]:
             "expires_in": int(_pin["expires_at"] - time.time())}
 
 
+def pin_seconds_left(code: str) -> int:
+    """How long `code` still pairs a browser: the outstanding code's life, or
+    the grace of the one it replaced; 0 for any other. Reads only — a page
+    that holds the code asks it to draw it (routers/auth.device_links)."""
+    given = (code or "").strip().upper()
+    now = time.time()
+    if _pin and now <= _pin["expires_at"] and hmac.compare_digest(_pin["code"].encode(), given.encode()):
+        return max(1, int(_pin["expires_at"] - now))
+    if (_pin_prev and now <= _pin_prev["valid_until"]
+            and hmac.compare_digest(_pin_prev["code"].encode(), given.encode())):
+        return max(1, int(_pin_prev["valid_until"] - now))
+    return 0
+
+
 async def redeem_pin(code: str) -> bool:
     """Check the pairing code. Valid until it expires — a pairing does not
     consume it, and a wrong code does not burn it: the code lives for minutes
     on the owner's own screen, so whoever can read it can pair either way,
     and at 140 bits no count of guesses reaches it. A wrong code is told
     (pin_refused), unless it is one this process minted and let expire."""
+    if pin_seconds_left(code):
+        return True
     given = (code or "").strip().upper()
-    if (_pin_prev and time.time() <= _pin_prev["valid_until"]
-            and hmac.compare_digest(_pin_prev["code"].encode(), given.encode())):
-        return True
-    if _pin and time.time() <= _pin["expires_at"] and hmac.compare_digest(_pin["code"].encode(),
-                                                                          given.encode()):
-        return True
     if given and _digest(given) not in _minted:
         await pin_refused()
     return False

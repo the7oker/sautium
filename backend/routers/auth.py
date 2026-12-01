@@ -224,7 +224,16 @@ async def auth_status() -> dict:
         # by computing (it runs no model — routers/p2p._email_road), so the
         # form's optional email is the way to one, and says so
         "email_road": onboarding and _runs_no_model(),
+        # The setup's and the password block's sentences, one source with the
+        # launcher's wizard (desktop/setup_words): here, so a form has them
+        # before any sealed exchange — a node not yet accepted answers none
+        "words": _page_words(),
     }
+
+
+def _page_words() -> dict:
+    from desktop import setup_words
+    return setup_words.page_words(device_auth.launcher_mode())
 
 
 def _runs_no_model() -> bool:
@@ -232,17 +241,28 @@ def _runs_no_model() -> bool:
     return not hardware_profile.resolve().ml_available
 
 
-@router.get("/device-links")
-async def device_links(request: Request) -> dict:
+class DeviceLinksRequest(BaseModel):
+    # The pairing code the page was opened with (the host's QR or link), if
+    # it was: each link then carries it, and the other device signs in at once
+    pair: str = Field(default="", max_length=PIN_MAX)
+
+
+@router.post("/device-links")
+async def device_links(request: Request, opened=boxed(DeviceLinksRequest)) -> dict:
     """"Add a device": this node's own addresses as links with their QR
     codes (device_links.py). A signed route — the page of a device already
     signed in shows them; the other device then signs in with the account's
-    password. Nothing is minted."""
+    password, or, where the page holds a pairing code that still pairs, by
+    that code the link carries (`pair_seconds`: how long it still does).
+    Nothing is minted; the code rides the box, as every secret does."""
     import device_links as links
+    req, reply = opened
     # The port the page reached the node on; a page that came through a
     # front (a name, the scheme's own port) is given the node's own door
     port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
-    return {"links": await asyncio.to_thread(links.links, port)}
+    seconds = device_auth.pin_seconds_left(req.pair)
+    pair = req.pair.strip().upper() if seconds else ""
+    return reply({"links": await asyncio.to_thread(links.links, port, pair), "pair_seconds": seconds})
 
 
 class CreateAccountRequest(BaseModel):
