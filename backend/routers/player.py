@@ -286,6 +286,10 @@ _dlna_reached: Optional[frozenset] = None
 _dlna_added: dict = {}
 # How many renderers an earlier scan reached and the last did not stay listed
 _UNREACHED_KEPT = 32
+# Held over each read-and-replace of the three above: the scan's end on its
+# own thread, an add, a remove and an address learnt or forgotten on others —
+# one replacing what another wrote meanwhile lost it
+_dlna_lock = threading.Lock()
 
 
 def udn_key(udn: Optional[str]) -> Optional[str]:
@@ -451,9 +455,10 @@ def note_renderer_location(udn: str, location: str) -> None:
     if active and udn_key(active.get("udn")) == key and active.get("location") != location:
         _write("output.dlna_renderer",
                remember_location(active, {"location": location}))
-    if key in _dlna_discovered:
-        _dlna_discovered = {**_dlna_discovered,
-                            key: remember_location(_dlna_discovered[key], {"location": location})}
+    with _dlna_lock:
+        if key in _dlna_discovered:
+            _dlna_discovered = {**_dlna_discovered,
+                                key: remember_location(_dlna_discovered[key], {"location": location})}
 
 
 def _without_location(record: dict, location: str) -> dict:
@@ -483,9 +488,10 @@ def forget_renderer_location(udn: str, location: str) -> None:
     active = _read("output.dlna_renderer")
     if active and udn_key(active.get("udn")) == key and remembered(active):
         _write("output.dlna_renderer", _without_location(active, location))
-    if key in _dlna_discovered and remembered(_dlna_discovered[key]):
-        _dlna_discovered = {**_dlna_discovered,
-                            key: _without_location(_dlna_discovered[key], location)}
+    with _dlna_lock:
+        if key in _dlna_discovered and remembered(_dlna_discovered[key]):
+            _dlna_discovered = {**_dlna_discovered,
+                                key: _without_location(_dlna_discovered[key], location)}
 
 
 def _dlna_save_pins(pins: dict[str, dict]) -> None:
@@ -641,25 +647,32 @@ def _multicast_location(location: str, source: Optional[str]) -> Optional[str]:
     return _rehost(location, source.split("%", 1)[0].strip("[]"))
 
 
-def _scan_locations(found: dict, remembered: set) -> list:
+def _scan_locations(found: dict, remembered: set, current: frozenset = frozenset()) -> list:
     """The addresses a scan describes: plain HTTP, _LOCATIONS_PER_HOST per
-    host and _LOCATIONS in all — the addresses that answered, those of the
-    hosts the node remembers a renderer at first, then in order; then every
-    address the node remembers a renderer at that did not answer the search
-    (asleep, or its answer dropped on the way: the docker bridge's NAT passes
-    no SSDP reply from an ephemeral port), asked directly whether it is
-    there now."""
+    host and _LOCATIONS in all — the addresses that answered, and every
+    address the node remembers a renderer at (`remembered`; `current`, where
+    each was last), also one that did not answer the search (asleep, or its
+    answer dropped on the way: the docker bridge's NAT passes no SSDP reply
+    from an ephemeral port), asked directly whether it is there now."""
     from urllib.parse import urlparse
     answered = set(found.values())
     remembered = {loc for loc in remembered if loc}
     hosts = {urlparse(loc).hostname for loc in remembered}
     per_host: dict = {}
     out = []
-    # what the node knows first — a flood of other answers cannot push a
-    # known renderer's own address past the bound, and dim it for that
-    for loc in sorted(answered | remembered,
-                      key=lambda loc: (urlparse(loc).hostname not in hosts, loc not in answered,
-                                       loc not in remembered, loc)):
+    # The answers on hosts the node knows a renderer at, then where each known
+    # renderer was last, then the other answers, then older addresses: a flood
+    # of answers cannot push a known renderer's address past the bound (and
+    # dim it for that), nor its older addresses crowd out a renderer new here
+    def rank(loc: str) -> int:
+        if loc in answered and urlparse(loc).hostname in hosts:
+            return 0
+        if loc in current:              # where each known renderer was last
+            return 1
+        if loc in answered:
+            return 2
+        return 3
+    for loc in sorted(answered | remembered, key=lambda loc: (rank(loc), loc)):
         host = urlparse(loc).hostname
         if urlparse(loc).scheme != "http" or per_host.get(host, 0) >= _LOCATIONS_PER_HOST:
             continue
@@ -1163,13 +1176,19 @@ async def _scan_look(course: _ScanCourse):
     active = _read("output.dlna_renderer") or {}
     chosen = udn_key(active.get("udn"))
     remembered = {loc for record in (*known.values(), active) for loc in known_locations(record)}
-    locations = _scan_locations(found, remembered)
-    described = await asyncio.to_thread(_describe_all, locations,
-                                        frozenset(locations) - set(found.values()))
     # Where the node knows each renderer it holds — pinned, or the output
     held = {key: set(known_locations(record)) for key, record in pins.items()}
     if chosen:
         held.setdefault(chosen, set()).update(known_locations(active))
+    current = {record.get("location") for record in (*known.values(), active)} - {None}
+    locations = _scan_locations(found, remembered, current)
+    # A renderer the node holds is asked within the whole describe timeout (a
+    # KANN in Wi-Fi power-save wakes its radio seconds after the first packet:
+    # the attach's probe waits 5 s for it); one an earlier scan alone found,
+    # within the short one
+    held_at = set().union(*held.values()) if held else set()
+    described = await asyncio.to_thread(_describe_all, locations,
+                                        frozenset(locations) - set(found.values()) - held_at)
     answers: dict[str, list] = {}
     for loc in locations:
         info = described.get(loc)
@@ -1210,9 +1229,10 @@ async def _scan_look(course: _ScanCourse):
     # changes (an app set up again) must not add a row at every scan for the
     # process's life. Reached = this scan's, and an address added by hand
     # that answered since the scan began.
-    unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
-    _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
-    _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}
+    with _dlna_lock:
+        unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
+        _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
+        _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}
     if fresh:
         for key, info in fresh.items():
             if key in pins or key == chosen:
@@ -1320,11 +1340,12 @@ async def add_device(req: AddDeviceRequest):
     _dlna_save_pins(pins)
     # It answered just now, here: not "not answering" until the next scan, and
     # an earlier scan's record of it (an older address first) not its row's
-    _dlna_added = {**_dlna_added, key: time.monotonic()}
-    if _dlna_reached is not None:
-        _dlna_reached = _dlna_reached | {key}
-    if key in _dlna_discovered:
-        _dlna_discovered = {**_dlna_discovered, key: info}
+    with _dlna_lock:
+        _dlna_added = {**_dlna_added, key: time.monotonic()}
+        if _dlna_reached is not None:
+            _dlna_reached = _dlna_reached | {key}
+        if key in _dlna_discovered:
+            _dlna_discovered = {**_dlna_discovered, key: info}
     return {"kind": "dlna", **info}
 
 
@@ -1345,9 +1366,10 @@ async def dlna_remove(req: DlnaRemoveRequest):
     removed = pins.pop(key, None) is not None
     _dlna_save_pins(pins)
     global _dlna_discovered
-    if key in _dlna_discovered:
-        _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
-        removed = True
+    with _dlna_lock:
+        if key in _dlna_discovered:
+            _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
+            removed = True
     active = _read("output.dlna_renderer")
     if active and udn_key(active.get("udn")) == key:
         _write("output.dlna_renderer", None)

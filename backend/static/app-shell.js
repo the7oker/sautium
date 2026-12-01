@@ -18129,9 +18129,9 @@
     root.querySelectorAll('[data-scan-empty]').forEach(el => {
       el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
     });
-    // an HQPlayer no scan has reached or missed yet: looked for while one runs
+    // an HQPlayer no scan has reached or missed: looked for until one ends
     root.querySelectorAll('[data-scan-unknown]').forEach(el => {
-      el.innerHTML = _hqpDot(running ? 'checking' : 'offline');
+      el.innerHTML = _hqpDot(running || !last ? 'checking' : 'offline');
     });
     if (running) {
       if (block.dataset.state !== 'running') {
@@ -18185,7 +18185,10 @@
     // Whether a device the node knows did not answer the last scan: the
     // scan's block then says why a device is often missed
     let quiet = false;
-    const scanning = !!(_outputScan || data.scan || {}).running;
+    // looked for: a scan runs, or none has ended yet (opening the picker
+    // starts one); "Offline" only once one has ended without it
+    const said = _outputScan || data.scan || {};
+    const lookedFor = scannable && !!(said.running || !said.last);
     const mark = (sel) => sel
       ? `<span style="color:var(--color-amber);display:inline-flex;">${SETTINGS_ICONS.check}</span>`
       : `<span style="color:var(--color-text-dim);display:inline-flex;">${SETTINGS_ICONS.rightCh}</span>`;
@@ -18212,10 +18215,10 @@
       const asleep = !scanned && h.answering === false;
       // the selected one is asked live: its own check says whether it is quiet
       if (asleep && !sel) quiet = true;
-      // not yet looked for: being looked for while a scan runs, else unknown
-      const unknown = !sel && !scanned && !asleep;
+      // no scan has reached or missed it: redrawn as the scan goes
+      const unknown = scannable && !sel && !scanned && !asleep;
       const state = sel ? (scanned || 'checking')
-        : scanned || (asleep ? 'asleep' : scanning && scannable ? 'checking' : 'offline');
+        : scanned || (asleep ? 'asleep' : lookedFor ? 'checking' : 'offline');
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"

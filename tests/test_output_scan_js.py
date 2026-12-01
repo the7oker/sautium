@@ -186,7 +186,8 @@ out.rows = {
   asleep: outputs([phone(false)], [hqp(false)], last),
   awake: outputs([phone(true)], [hqp(true, true)], last),
   unknown: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: run(1, 'listening', 0, null, 0), last: null })),
-  unknownIdle: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null })),
+  unknownBefore: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null })),
+  unknownFailed: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: ended(5, 0, 0, true) })),
   selectedAsleep: outputs([phone(true)], [{ ...hqp(false), configured: true }], last),
   none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
@@ -268,11 +269,13 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     assert 'data-quiet="1"' in rows["asleep"]
     assert "is-quiet" not in rows["awake"] and 'data-quiet="0"' in rows["awake"]
     assert "not answering now" not in rows["awake"].lower()
-    # before any scan has ended, a known box is looked for while one runs, and
-    # no more than "Offline" while none does
+    # a known box no scan has reached or missed is looked for — while one runs,
+    # and before any has ended (opening the picker starts one) — and "Offline"
+    # once one ended without a word of it
     assert "checking…" in rows["unknown"] and "is-quiet" not in rows["unknown"]
     assert "data-scan-unknown" in rows["unknown"]
-    assert "Offline" in rows["unknownIdle"] and "checking…" not in rows["unknownIdle"]
+    assert "checking…" in rows["unknownBefore"]
+    assert "Offline" in rows["unknownFailed"] and "checking…" not in rows["unknownFailed"]
     # the selected HQPlayer is asked live: the scan's miss alone says no "why"
     assert 'data-quiet="0"' in rows["selectedAsleep"] and 'data-asleep="1"' in rows["selectedAsleep"]
     assert 'data-quiet="1"' in rows["none"]

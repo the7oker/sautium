@@ -39,8 +39,8 @@ from routers import settings as settings_router  # noqa: E402
 class Renderer:
     """A renderer's description served on loopback, for as long as it answers."""
 
-    def __init__(self, udn: str, name: str) -> None:
-        self.udn, self.name = udn, name
+    def __init__(self, udn: str, name: str, slow: float = 0.0) -> None:
+        self.udn, self.name, self.slow = udn, name, slow
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         self.runner = None
@@ -51,6 +51,7 @@ class Renderer:
 
     async def _listen(self, port: int) -> int:
         async def described(_request):
+            await asyncio.sleep(self.slow)          # a radio waking from power-save
             return web.Response(content_type="text/xml", text=(
                 '<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>'
                 '<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>'
@@ -82,8 +83,8 @@ class Renderer:
 def renderers():
     made = []
 
-    def make(udn: str = "uuid:shelf-1", name: str = "Shelf") -> Renderer:
-        made.append(Renderer(udn, name))
+    def make(udn: str = "uuid:shelf-1", name: str = "Shelf", slow: float = 0.0) -> Renderer:
+        made.append(Renderer(udn, name, slow))
         return made[-1]
     yield make
     for r in made:
@@ -263,6 +264,33 @@ def test_a_pinned_renderer_whose_search_answer_never_arrives_is_asked_where_it_i
     asyncio.run(player._scan_run())
     (row,) = _rows()
     assert (row["pinned"], row["answering"]) == (True, False)
+
+
+def test_a_held_renderer_slow_to_wake_is_waited_for_and_one_found_once_is_not(lan, renderers, monkeypatch):
+    """A KANN in Wi-Fi power-save answers seconds after the first packet: the
+    renderer the node holds (pinned) is asked within the whole describe
+    timeout, as the attach's probe waits for it; one an earlier scan alone
+    found within the short one, so a sleeping phone holds no scan."""
+    kann = renderers(udn="uuid:kann-1", name="KANN", slow=player._REMEMBERED_TIMEOUT_S + 1)
+    phone = renderers(udn="uuid:phone-1", name="Phone", slow=player._REMEMBERED_TIMEOUT_S + 1)
+    lan.store["output.dlna_pinned"] = [{"udn": kann.udn, "location": kann.location,
+                                        "locations": [kann.location], "name": "KANN"}]
+    monkeypatch.setattr(player, "_dlna_discovered", {phone.udn: {"udn": phone.udn, "name": "Phone",
+                                                                 "location": phone.location}})
+    asyncio.run(player._scan_run())
+    assert {r["name"]: r["answering"] for r in _rows()} == {"KANN": True, "Phone": False}
+
+
+def test_older_addresses_crowd_out_no_renderer_new_to_the_network():
+    """Remembered addresses past the bound on hosts of their own: an answer
+    from a host the node never knew is still described, and so is where each
+    known renderer was last."""
+    remembered = {f"http://198.51.100.{i}:80/old.xml" for i in range(1, player._LOCATIONS + 10)}
+    current = frozenset({"http://198.51.100.7:80/old.xml"})
+    chosen = player._scan_locations({("uuid:new", "x"): "http://192.0.2.77:80/d.xml"}, remembered, current)
+    assert len(chosen) == player._LOCATIONS
+    assert "http://192.0.2.77:80/d.xml" in chosen
+    assert chosen[0] == "http://198.51.100.7:80/old.xml"
 
 
 def test_so_many_renderers_no_scan_reaches_now_stay_the_most_lately_reached_first(lan, monkeypatch):
