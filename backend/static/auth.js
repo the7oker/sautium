@@ -542,11 +542,11 @@
     },
     // A request of the app's own whose body rides the box, signed on top:
     // every route that takes a secret typed here (an AI key, a sign-in's
-    // code, the email's code) or a change a device token alone does not make
-    // (routers/auth.boxed). `password`, when given (an empty one too), is
-    // the person's word for that change: the account's password, with the
-    // code the host opened this page with beside it for an account that has
-    // none (routers/auth.step_up). Resolves {ok:true, data} or
+    // code, the email's code, a pasted invite link — routers/auth.boxed).
+    // `password`, when given (an empty one too), is the person's word for a
+    // decision on who the node is: the account's password, with the code the
+    // host opened this page with beside it for an account that has none
+    // (routers/auth.vouch_identity). Resolves {ok:true, data} or
     // {ok:false, status, error, stepUp} — `stepUp`: the password or the code
     // was refused, and the sheet asks again.
     async boxed(path, payload, { method = "POST", password } = {}) {

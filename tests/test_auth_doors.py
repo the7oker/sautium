@@ -742,29 +742,30 @@ def test_a_page_opened_from_the_host_carries_its_code_into_an_identity_change():
 def test_a_boxed_request_of_the_app_is_sealed_signed_and_carries_the_persons_word():
     """Sautium.auth.boxed (B-93): the payload sealed, through the signing
     wrapper, with its method; the password and the host's code folded in only
-    when the sheet asks; a refused word said as such."""
-    call = ("return await window.Sautium.auth.boxed('/api/settings/ai/key', {api_key: 'k'}, "
+    when a decision on who the node is asks (STEP-UP-PIN-1 §7); a refused
+    word said as such."""
+    call = ("return await window.Sautium.auth.boxed('/api/auth/new-identity', {make: true}, "
             "{method: 'PUT', password: 'pw'})")
     out = _page(call, hash="#pair=ABCD-EFGH",
-                replies={"/api/auth/pair": [[200]], "/api/settings/ai/key": [[200]]})
+                replies={"/api/auth/pair": [[200]], "/api/auth/new-identity": [[200]]})
     assert out["thrown"] is None and out["result"]["ok"] is True
-    assert out["sent"]["/api/settings/ai/key"] == [{"api_key": "k", "password": "pw", "pin": "ABCD-EFGH"}]
-    assert out["how"]["/api/settings/ai/key"] == [{"method": "PUT", "signed": True}]
+    assert out["sent"]["/api/auth/new-identity"] == [{"make": True, "password": "pw", "pin": "ABCD-EFGH"}]
+    assert out["how"]["/api/auth/new-identity"] == [{"method": "PUT", "signed": True}]
     out = _page("return await window.Sautium.auth.boxed('/api/p2p/tokens', {rights: []})",
                 store=dict(_SIGNED_IN), replies={"/api/p2p/tokens": [[200]]})
     assert out["sent"]["/api/p2p/tokens"] == [{"rights": []}]
     assert out["how"]["/api/p2p/tokens"] == [{"method": "POST", "signed": True}]
     out = _page(call, store=dict(_SIGNED_IN),
-                replies={"/api/settings/ai/key": [[403, {"X-Sautium-Auth-Error": "step-up"}]]})
+                replies={"/api/auth/new-identity": [[403, {"X-Sautium-Auth-Error": "step-up"}]]})
     assert out["result"] == {"ok": False, "status": 403, "stepUp": True, "error": "x"}
-    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/settings/ai/key": [[400, {"X-Sautium-Auth-Error": "channel"}],
+    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/auth/new-identity": [[400, {"X-Sautium-Auth-Error": "channel"}],
                                                                                 [200]]})
-    assert out["result"]["ok"] is True and len(out["sent"]["/api/settings/ai/key"]) == 2
+    assert out["result"]["ok"] is True and len(out["sent"]["/api/auth/new-identity"]) == 2
     # A 429 is the password door's only when it says so; the Worker's brake on
     # codes is said in its own words
-    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/settings/ai/key": [[429, {"Retry-After": "30"}]]})
+    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/auth/new-identity": [[429, {"Retry-After": "30"}]]})
     assert out["result"]["error"] == "x"
-    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/settings/ai/key": [
+    out = _page(call, store=dict(_SIGNED_IN), replies={"/api/auth/new-identity": [
         [429, {"Retry-After": "30", "X-Sautium-Auth-Error": "shut"}]]})
     assert out["result"]["error"] == "Too many wrong passwords — the next try is taken in 30 s."
 

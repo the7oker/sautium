@@ -12,12 +12,13 @@ exchange. `GET /handshake` mints the server half of one exchange; the
 credential request that quotes it consumes it (device_auth "Credential
 channel").
 
-`boxed(Model)` and `step_up` are shared beyond these doors: every route
-elsewhere that takes a secret typed in the Web UI (an AI key, a sign-in's
-code, the email's code) or a change a device token alone does not make (the
-email, an invite token with rights, the AI key, an agent's sign-in) takes
-its body through `boxed`, and the latter the password through `step_up`
-(CLAUDE.md Security Posture rule 8).
+`boxed(Model)` is shared beyond these doors: every route elsewhere that
+takes a secret typed in the Web UI (an AI key, a sign-in's code, the email's
+code, a pasted invite link) takes its body through it — it guards the LAN's
+wire (CLAUDE.md Security Posture rule 8). A paired browser is the owner
+(STEP-UP-PIN-1 §7, 2026-12-01): only a change of who the node is asks again
+(`vouch_identity`); the changes that act outside the node are said instead
+(routers/settings.report_change).
 """
 
 import asyncio
@@ -130,9 +131,9 @@ def boxed(model):
     return Depends(opened)
 
 
-class StepUp(BaseModel):
-    """What a payload carries for a change a device token alone does not
-    make (device_auth.step_up): the account's password, or on an anonymous
+class IdentityWord(BaseModel):
+    """What a payload carries for a decision on who the node is
+    (device_auth.vouch_identity): the account's password, or on an anonymous
     account the pairing code its host shows now."""
     password: str = Field(default="", max_length=256)
     pin: str = Field(default="", max_length=PIN_MAX)
@@ -143,12 +144,12 @@ HOST_CODE_NEEDED = ("This node has no password: open this page from the computer
                     "prints), or scan its QR code, and do it within a few minutes")
 
 
-async def step_up(req: StepUp) -> None:
+async def vouch_identity(req: IdentityWord) -> None:
     """The person's own word, or the refusal that says what was missing: a
     403 marked `step-up` (the page asks again), 429 while the door waits out
     its delay, 503 when the node cannot derive now."""
     try:
-        await device_auth.step_up(req.password, req.pin)
+        await device_auth.vouch_identity(req.password, req.pin)
     except device_auth.Busy:
         raise HTTPException(status_code=503, detail="busy", headers={"Retry-After": "5"})
     except device_auth.Shut as e:
@@ -310,7 +311,7 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
     return reply({"token": device_auth.current_token(_secret()), **info})
 
 
-class NewIdentityRequest(StepUp):
+class NewIdentityRequest(IdentityWord):
     make: bool
 
 
@@ -321,10 +322,10 @@ async def new_identity(opened=boxed(NewIdentityRequest)) -> dict:
     "another_identity"): make it the node's — those records are another
     author's from then on — or take the account back and set up again. Who
     the node is changes only on the person's own word: boxed, with the
-    account's password (step_up), and the answer sealed — a refusal of a
+    account's password (vouch_identity), and the answer sealed — a refusal of a
     weak password says something of the password."""
     req, reply = opened
-    await step_up(req)
+    await vouch_identity(req)
     try:
         return reply(await device_auth.decide_new_identity(req.make))
     except device_auth.NothingHeld:
@@ -334,13 +335,13 @@ async def new_identity(opened=boxed(NewIdentityRequest)) -> dict:
 
 
 @router.post("/resume-key")
-async def resume_key(opened=boxed(StepUp)) -> dict:
+async def resume_key(opened=boxed(IdentityWord)) -> dict:
     """The account's password, asked by the page when its key's making was
     stopped (the identity line's "interrupted", device_auth.say_key_at_start):
     checked at the signed door, and the key is made again (password_tried's
-    resume). 403 marked `step-up` for a wrong one, as every step-up."""
+    resume). 403 marked `step-up` for a wrong one, as every such word."""
     req, reply = opened
-    await step_up(req)
+    await vouch_identity(req)
     return reply({"key": device_auth.key_state()})
 
 
@@ -514,7 +515,6 @@ async def change_identity(opened=boxed(ChangeIdentityRequest)) -> dict:
         return reply({"username": info["username"], "key": "deriving",
                       "restart_required": not settings.p2p_listen_port})
     from config import settings
-    from routers.p2p import EMAIL_FLOW_SECONDS
     return reply({
         "token": device_auth.current_token(_secret()),
         "username": info["username"],
@@ -522,10 +522,6 @@ async def change_identity(opened=boxed(ChangeIdentityRequest)) -> dict:
         "public_key_hex": info["public_key_hex"],
         "anonymous": info["anonymous"],
         "email_needs_verification": bool(info.get("email")),
-        # The current password or the host's code was given just now: the
-        # address's code is sent on it (routers/p2p, the email flow's grant)
-        "email_grant": (device_auth.grant("email", EMAIL_FLOW_SECONDS)
-                        if info.get("email") else None),
         # The launcher restarts its P2P manager on the NOTIFY; a Docker
         # node serves its peer surface from this process: its certificate
         # and its request check follow the key at once

@@ -20,15 +20,14 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import psycopg2
 import psycopg2.extensions
 from config import settings
-import device_auth
-from routers.auth import StepUp, boxed, step_up
+from routers.auth import EmptyPayload, boxed
 from db_pool import Listener, db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute, get_conn as _get_conn
 
 logger = logging.getLogger(__name__)
@@ -52,26 +51,18 @@ class InviteByEmailRequest(BaseModel):
     message: str = Field(default="", max_length=500)
 
 
-# The account email acts at the Worker and outlasts "Sign out everywhere": a
-# token holder's own mailbox there would take the node's invite and
-# acceptance mails. So the flow — the address set, its code sent, the code
-# verified — takes the account's password at its first step (routers/auth.
-# step_up), whose sealed reply carries the grant the later steps quote; the
-# grant lives as long as the Worker's code does.
-EMAIL_FLOW_SECONDS = 15 * 60
-
-
-class SetEmailRequest(StepUp):
+# The account email acts at the Worker and outlasts "Sign out everywhere":
+# the node's invite and acceptance mails go to it. A paired browser is the
+# owner (STEP-UP-PIN-1 §7): a new address is said on every page
+# (routers/settings.report_change), set back in Profile. `act` is the page's
+# own name for the change, carried into its report.
+class SetEmailRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=320)
-
-
-class SendCodeRequest(StepUp):
-    grant: str = Field(default="", max_length=64)
+    act: str = Field(default="", max_length=64)
 
 
 class VerifyCodeRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=10)
-    grant: str = Field(default="", max_length=64)
 
 
 # -- Chat SSE infrastructure --------------------------------------------------
@@ -272,12 +263,12 @@ def _record_email_verified(verified: bool) -> None:
 
 
 @router.put("/account/email")
-async def set_account_email(opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
-    """Set or change the account email, on the account's password; the
-    sealed answer carries the grant its code steps quote. Persisted to
-    node_info.json (desktop mode only) and resets user_profile.email_verified
-    — both a new email and changing an existing one invalidate the Worker's
-    `invite_code → email` mapping for this identity."""
+async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
+    """Set or change the account email, said on every page (report_change).
+    Persisted to node_info.json (desktop mode only) and resets
+    user_profile.email_verified — both a new email and changing an existing
+    one invalidate the Worker's `invite_code → email` mapping for this
+    identity."""
     req, reply = opened
     email = req.email.strip()
     if "@" not in email or "." not in email.split("@", 1)[1]:
@@ -291,7 +282,6 @@ async def set_account_email(opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
     info_path = Path(settings.p2p_identity_dir) / "node_info.json"
     if not info_path.exists():
         raise HTTPException(500, "node_info.json is missing")
-    await step_up(req)
     try:
         data = json.loads(info_path.read_text(encoding="utf-8"))
     except Exception as e:
@@ -302,6 +292,8 @@ async def set_account_email(opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
     info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")   # resolve_identity re-reads on mtime change
 
     _record_email_verified(False)
+    from routers.settings import _said_address, report_change
+    await asyncio.to_thread(report_change, "change.email", _said_address(request), act=req.act, email=email)
 
     # The step the wizard takes before it sends a code: a mailbox this
     # identity verified before — a reinstall with the same pair, an address
@@ -321,8 +313,7 @@ async def set_account_email(opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
         info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         _record_email_verified(True)
 
-    return reply({"email": email, "email_verified": verified,
-                  "grant": None if verified else device_auth.grant("email", EMAIL_FLOW_SECONDS)})
+    return reply({"email": email, "email_verified": verified})
 
 
 # One server-side truth for "online" — imported by routers/settings.py's
@@ -764,7 +755,7 @@ async def delete_friend(friend_id: int) -> Dict[str, Any]:
 
 # -- Invite tokens (issuer-side management) -----------------------------------
 
-class TokenCreate(StepUp):
+class TokenCreate(BaseModel):
     label: str = Field(default="", max_length=128)
     rights: List[str] = Field(default_factory=lambda: ["can_message"])
     max_uses: Optional[int] = Field(default=None, ge=1)
@@ -773,14 +764,16 @@ class TokenCreate(StepUp):
     # Custom id = the device-transfer path: re-create the token with the
     # UUID from your old share string and existing grants keep working.
     id: Optional[str] = None
+    act: str = Field(default="", max_length=64)
 
 
-class TokenPatch(StepUp):
+class TokenPatch(BaseModel):
     label: Optional[str] = Field(default=None, max_length=128)
     rights: Optional[List[str]] = None
     max_uses: Optional[int] = Field(default=None, ge=1)
     expires_at: Optional[str] = None
     welcome_message: Optional[str] = Field(default=None, max_length=2000)
+    act: str = Field(default="", max_length=64)
 
 
 def _validate_rights(rights: List[str]) -> List[str]:
@@ -816,11 +809,11 @@ async def list_tokens() -> List[Dict[str, Any]]:
 
 # A token with rights is spent later by whoever holds its link, and outlasts
 # "Sign out everywhere": minting one, or widening any link — a right added,
-# more uses, a later expiry or none — takes the account's password
-# (routers/auth.step_up): a link widened without rights now would carry the
-# reach nobody approved into the rights its owner adds later. Minting a link
-# without rights is a friend's add, which stays on the device token;
-# narrowing is never asked.
+# more uses, a later expiry or none — is said on every page
+# (routers/settings.report_change), revoked or narrowed in the links list: a
+# link widened without rights now carries its reach into the rights its
+# owner adds later. Minting a link without rights is a friend's add, and
+# narrowing takes nothing away from the owner: neither is said.
 _TOKEN_TERMS = """
     SELECT t.max_uses, t.expires_at,
            ARRAY(SELECT p2p_right::text FROM invite_token_rights
@@ -843,8 +836,8 @@ def _widens(terms: Dict[str, Any], req: "TokenPatch", rights: Optional[List[str]
 
 
 @router.post("/tokens")
-async def create_token(opened=boxed(TokenCreate)) -> Dict[str, Any]:
-    """Mint an invite link; with any right, on the account's password. The
+async def create_token(request: Request, opened=boxed(TokenCreate)) -> Dict[str, Any]:
+    """Mint an invite link; one with any right is said (_TOKEN_TERMS). The
     body rides the box (a custom id is typed from an old share string) and
     the share string comes back sealed."""
     req, reply = opened
@@ -855,8 +848,6 @@ async def create_token(opened=boxed(TokenCreate)) -> Dict[str, Any]:
             token_id = str(uuid.UUID(req.id.strip()))
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid token id")
-    if rights:
-        await step_up(req)
     try:
         _db_execute("""
             INSERT INTO invite_tokens (id, label, max_uses, expires_at,
@@ -870,6 +861,8 @@ async def create_token(opened=boxed(TokenCreate)) -> Dict[str, Any]:
         _db_execute(
             "INSERT INTO invite_token_rights (token_id, p2p_right)"
             " VALUES (%s, %s) ON CONFLICT DO NOTHING", (token_id, r))
+    if rights:
+        await _report_link(request, req.act, "made", req.label.strip(), rights)
     identity = _get_identity()
     if identity:
         from desktop.p2p import chat_wire
@@ -880,24 +873,14 @@ async def create_token(opened=boxed(TokenCreate)) -> Dict[str, Any]:
 
 
 @router.patch("/tokens/{token_id}")
-async def patch_token(token_id: str, opened=boxed(TokenPatch)) -> Dict[str, Any]:
+async def patch_token(token_id: str, request: Request, opened=boxed(TokenPatch)) -> Dict[str, Any]:
     """Edits affect FUTURE uses only — existing friendships keep their
-    rights snapshot. A patch that widens the token (_widens) takes the
-    account's password, and lands only on the token as it was when the
-    password was asked for: under the row's lock, with the edit, a vouched
-    patch finds the terms it was judged on (another edit during the
-    derivation is a 409, asked again), an unvouched one is judged again."""
+    rights snapshot. A patch that widens the token (_widens), judged on the
+    terms it lands on — under the row's lock, with the edit — is said."""
     import psycopg2.extras
     from db_pool import transaction
     req, reply = opened
     rights = _validate_rights(req.rights) if req.rights is not None else None
-    terms_args = {"id": token_id, "expires": req.expires_at}
-    terms = _db_query_one(_TOKEN_TERMS, terms_args)
-    if not terms:
-        raise HTTPException(status_code=404, detail="Token not found")
-    judged, vouched = terms, _widens(terms, req, rights)
-    if vouched:
-        await step_up(req)
     sets, params = [], []
     if req.label is not None:
         sets.append("label = %s")
@@ -912,27 +895,32 @@ async def patch_token(token_id: str, opened=boxed(TokenPatch)) -> Dict[str, Any]
         sets.append("welcome_message = %s")
         params.append(req.welcome_message)
     with transaction(psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(_TOKEN_TERMS + " FOR UPDATE OF t", terms_args)
+        cur.execute(_TOKEN_TERMS + " FOR UPDATE OF t", {"id": token_id, "expires": req.expires_at})
         terms = cur.fetchone()
         if not terms:
             raise HTTPException(status_code=404, detail="Token not found")
-        if vouched and terms != judged:
-            raise HTTPException(status_code=409,
-                                detail="This link changed meanwhile: open it again and save")
-        if not vouched and _widens(terms, req, rights):
-            raise HTTPException(status_code=403,
-                                detail="This link changed meanwhile, and the change now widens it: "
-                                       "type the account's password",
-                                headers={"X-Sautium-Auth-Error": "step-up"})
+        widened = _widens(terms, req, rights)
         if sets:
-            cur.execute(f"UPDATE invite_tokens SET {', '.join(sets)} WHERE id = %s",
+            cur.execute(f"UPDATE invite_tokens SET {', '.join(sets)} WHERE id = %s RETURNING label",
                         params + [token_id])
+        else:
+            cur.execute("SELECT label FROM invite_tokens WHERE id = %s", (token_id,))
+        label = cur.fetchone()["label"]
         if rights is not None:
             cur.execute("DELETE FROM invite_token_rights WHERE token_id = %s", (token_id,))
             for r in rights:
                 cur.execute("INSERT INTO invite_token_rights (token_id, p2p_right)"
                             " VALUES (%s, %s) ON CONFLICT DO NOTHING", (token_id, r))
+    if widened:
+        await _report_link(request, req.act, "widened", label,
+                           terms["rights"] if rights is None else rights)
     return reply({"ok": True})
+
+
+async def _report_link(request: Request, act: str, change: str, label: str, rights: List[str]) -> None:
+    from routers.settings import _said_address, report_change
+    await asyncio.to_thread(report_change, "change.invite_link", _said_address(request), act=act,
+                            change=change, label=label, rights=rights)
 
 
 @router.post("/tokens/{token_id}/revoke")
@@ -1582,38 +1570,38 @@ async def email_status() -> Dict[str, Any]:
     True, the Profile screen renders "verified" without hitting the
     Worker. Reset to False on email change or password change — both
     flows must clear the flag because the new state invalidates the
-    Worker's stored mapping (invite_code derives from the password)."""
+    Worker's stored mapping (invite_code derives from the password).
+    `changed_at`: when the address was last set from a page here — the
+    sheet that changes it says it."""
+    from routers.settings import changed_at
     identity = _get_identity()
     if not identity or not identity.get("email"):
-        return {"email": "", "verified": False}
+        return {"email": "", "verified": False, "changed_at": None}
 
     email = identity["email"]
+    set_at = await asyncio.to_thread(changed_at, "change.email")
     row = _db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
     if row and row.get("email_verified"):
-        return {"email": email, "verified": True}
+        return {"email": email, "verified": True, "changed_at": set_at}
 
     result = await _check_email_upgrade(identity)
     verified = _verified_for_this_key(result)
     if verified:
         _record_email_verified(True)
-    return {"email": email, "verified": verified}
+    return {"email": email, "verified": verified, "changed_at": set_at}
 
 
 @router.post("/email/send-code")
-async def email_send_code(opened=boxed(SendCodeRequest)) -> Dict[str, Any]:
-    """Ask the Worker to generate and email a verification code — on the
-    grant the address's own setting handed this browser, or the account's
-    password (the Verify row of an address set earlier); the sealed answer
-    carries a grant for the code's own lifetime.
+async def email_send_code(opened=boxed(EmptyPayload)) -> Dict[str, Any]:
+    """Ask the Worker to generate and email a verification code to the
+    address the account holds.
 
     The code exists only on the Worker (hash, 15 min TTL) — mailbox
     ownership is proven server-side at /email/verify-code."""
-    req, reply = opened
+    _, reply = opened
     identity = _get_identity()
     if not identity or not identity.get("email"):
         raise HTTPException(400, "No email configured: set one in Profile first")
-    if not device_auth.grant_holds("email", req.grant):
-        await step_up(req)
 
     if not await _born():
         raise HTTPException(502, "Birth certificate unavailable")
@@ -1634,21 +1622,15 @@ async def email_send_code(opened=boxed(SendCodeRequest)) -> Dict[str, Any]:
     if not result or result.get("status") != "sent":
         raise HTTPException(502, "Failed to send verification email")
 
-    return reply({"status": "sent", "email": email,
-                  "grant": device_auth.grant("email", EMAIL_FLOW_SECONDS)})
+    return reply({"status": "sent", "email": email})
 
 
 @router.post("/email/verify-code")
 async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
     """Register the email on the Worker: it checks the entered code against
     its stored hash and requires this node's birth certificate (the verified
-    record then carries born_at). The code rides the box, with the grant its
-    send handed this browser; a verified address spends the grant."""
+    record then carries born_at). The code rides the box."""
     req, reply = opened
-    if not device_auth.grant_holds("email", req.grant):
-        raise HTTPException(status_code=403, detail="Send the code again from here: this one was not "
-                                                    "asked for by this page, or its time is up",
-                            headers={"X-Sautium-Auth-Error": "grant"})
     identity = _get_identity()
     if not identity or not identity.get("email"):
         raise HTTPException(400, "No email configured")
@@ -1684,7 +1666,6 @@ async def email_verify_code(opened=boxed(VerifyCodeRequest)) -> Dict[str, Any]:
     # Worker round-trip. Email-change and password-change flows (when
     # they land) must clear this flag.
     _record_email_verified(True)
-    device_auth.drop_grant("email")
     if changed:
         _certificate_changed()
     return reply({"verified": True, "email": email})
