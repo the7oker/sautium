@@ -215,7 +215,8 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
     """Collapse a shelf of album rows to one representative per release group.
 
     Each returned row is a copy of the group's primary edition row plus
-    ``group_id`` and ``edition_count``; input order is preserved by first
+    ``group_id`` and ``edition_count``, its ``not_here`` (where the rows carry
+    the tile's mark) the group's; input order is preserved by first
     appearance. Rows must carry ``id``, ``title`` and ``musicbrainz_id`` (or
     ``mbid``). Pass ``artist_id`` when every row shares one primary artist (the
     artist shelf) so the same-artist fallback applies without a per-row lookup.
@@ -235,6 +236,9 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
             comp_of[a["id"]] = i
 
     by_id = {r["id"]: r for r in rows}
+    marks: Dict[int, list] = {}
+    for r in rows:
+        marks.setdefault(comp_of[r["id"]], []).append(r.get("not_here"))
     seen: set[int] = set()
     out: List[dict] = []
     for r in rows:
@@ -245,5 +249,12 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
         prow = dict(by_id[primary_of[ci]])
         prow["group_id"] = primary_of[ci]
         prow["edition_count"] = size_of[ci]
+        if "not_here" in prow:
+            # The group's tile is out only when no edition of it opens here:
+            # each row's mark is sql_queries.album_away of an owned album (a
+            # file at least), so this is album_away of the editions' copies
+            # together — 'disk' where one of them lies on a disk that is out
+            whys = marks[ci]
+            prow["not_here"] = None if None in whys else ("disk" if "disk" in whys else "away")
         out.append(prow)
     return out

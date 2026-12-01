@@ -600,13 +600,15 @@ def get_artist(
                  WHERE av2.album_id = al.id
                  ORDER BY mf2.disc_number, mf2.track_number LIMIT 1) AS media_file_id,
                COALESCE(listened.seconds, 0) AS time_listened_seconds,
-               COALESCE(pop.listens, 0) AS popularity
+               COALESCE(pop.listens, 0) AS popularity,
+               -- his album none of whose files opens here now: the tile's mark (B-152)
+               {album_away('al.id')} AS not_here
           FROM comp
           JOIN albums al ON al.id = comp.album_id
           LEFT JOIN listened ON listened.album_id = al.id
           LEFT JOIN pop ON pop.album_id = al.id
          ORDER BY {sort_expr}
-    """, {"id": artist_id})
+    """, {"id": artist_id, "gone": _gone()})
     _format_album_tiles(composed, sort)
     artist["composed"] = collapse_to_groups(composed)
 

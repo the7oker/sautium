@@ -259,3 +259,58 @@ def test_every_tile_of_an_album_out_says_so(cur, disks, monkeypatch):
     assert page[night] == "disk" and editions[night] == "disk" and cards[night] == "disk"
     disks.plug("B")
     assert all(got.get(night) is None for got in marks())
+
+
+def _artist_of(cur, title):
+    cur.execute("SELECT ta.artist_id::text FROM track_artists ta JOIN tracks t ON t.id = ta.track_id "
+                "WHERE t.title = %s AND ta.role = 'primary'", (title,))
+    return cur.fetchone()[0]
+
+
+def test_the_artist_pages_composed_shelf_says_an_album_out_too(cur, disks, monkeypatch):
+    """B-152: an album the artist wrote for and performs on nowhere stands on
+    their page's Composed shelf — its tile carries the mark as the Albums'
+    do (its query had none)."""
+    import routers.artists
+    from routers import artists
+    monkeypatch.setattr(routers.artists, "_is_discography_stale", lambda last: False, raising=False)
+    aurora, night = _artist_of(cur, "Dawn"), _album(cur, "Night Walks")
+    cur.execute("""INSERT INTO track_credits (track_id, artist_id, role, source, position)
+                   SELECT t.id, %s, 'composer', 'tag', 0 FROM tracks t WHERE t.title = 'Dusk'""", (aurora,))
+
+    def composed():
+        return {a["id"]: a["not_here"] for a in artists.get_artist(aurora, sort="release_year", mbid=None)["composed"]}
+    assert composed() == {night: None}
+    disks.pull("B")
+    assert composed() == {night: "disk"}
+    disks.plug("B")
+    assert composed() == {night: None}
+
+
+def test_a_release_groups_tile_is_out_only_when_no_edition_of_it_opens(cur, disks, monkeypatch):
+    """B-152: the artist page shows one tile for a release group of several
+    editions; it took its primary edition's mark alone, so a group with an
+    edition on the disk that is out read "not connected" while another
+    edition played. It is out when none opens — on a disk when one is."""
+    import uuid
+    import routers.artists
+    from routers import artists
+    monkeypatch.setattr(routers.artists, "_is_discography_stale", lambda last: False, raising=False)
+    aurora, night, first = _artist_of(cur, "Dawn"), _album(cur, "Night Walks"), _album(cur, "First Light")
+    cur.execute("""INSERT INTO track_artists (track_id, artist_id, role)
+                   SELECT t.id, %s, 'featured' FROM tracks t WHERE t.title = 'Dusk'""", (aurora,))
+    cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id IN (%s, %s)", (str(uuid.uuid4()), night, first))
+    # the edition on B leads the group (the shortest title): the tile was its mark alone
+    cur.execute("UPDATE albums SET title = 'Night' WHERE id = %s", (night,))
+
+    def tiles():
+        return [(a["edition_count"], a["not_here"])
+                for a in artists.get_artist(aurora, sort="release_year", mbid=None)["albums"]]
+    assert tiles() == [(2, None)]
+    disks.pull("B")                     # Night Walks out; First Light opens from A
+    assert tiles() == [(2, None)]
+    disks.pull("A")
+    assert tiles() == [(2, "disk")]
+    disks.plug("A")
+    disks.plug("B")
+    assert tiles() == [(2, None)]

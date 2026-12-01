@@ -3674,22 +3674,63 @@
     mark.textContent = notHereWords(why).mark;
   }
 
-  // The tiles a page drew from rows that carry no mark (Discovery's search
-  // blocks): asked by their album ids, by the one definition
-  // (POST /api/home/albums-away, sql_queries.album_away), and set in place.
-  async function markShownAlbums(container) {
-    const tiles = [...container.querySelectorAll('[data-album-id]')].filter(t => t.dataset.albumId);
+  // The album tiles in `root` (a row, or a page of it before it lands).
+  function albumTiles(root) {
+    return [...root.querySelectorAll('[data-album-id]')].filter(t => t.dataset.albumId);
+  }
+  // Which of these albums has no file that opens here now, and why — by the
+  // one definition (POST /api/home/albums-away, sql_queries.album_away):
+  // {ids, not_here: {id: why}}, null when there is nothing to ask or the
+  // node does not answer.
+  async function askAlbumMarks(tiles) {
     const ids = [...new Set(tiles.map(t => t.dataset.albumId))];
-    if (!ids.length) return;
+    if (!ids.length) return null;
+    const resp = await fetch('/api/home/albums-away', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+    if (!resp.ok) return null;
+    return { ids, not_here: (await resp.json()).not_here || {} };
+  }
+  // An answer set on the tiles it asked about, in place.
+  function setAlbumMarks(tiles, said) {
+    const asked = new Set(said.ids);
+    tiles.forEach(t => {
+      if (t.isConnected && asked.has(t.dataset.albumId)) markAlbumTile(t, said.not_here[t.dataset.albumId] || null);
+    });
+  }
+
+  // The tiles a page drew from rows that carry no mark (Discovery's search
+  // blocks, and each page they scroll in): asked by their album ids and set
+  // in place. `onSaid(said)`: the answer, for a page that keeps its rows.
+  async function markShownAlbums(root, onSaid) {
+    const tiles = albumTiles(root);
     try {
-      const resp = await fetch('/api/home/albums-away', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
-      if (!resp.ok) return;
-      const said = (await resp.json()).not_here || {};
-      tiles.forEach(t => { if (t.isConnected) markAlbumTile(t, said[t.dataset.albumId] || null); });
+      const said = await askAlbumMarks(tiles);
+      if (!said) return;
+      setAlbumMarks(tiles, said);
+      if (onSaid) onSaid(said);
     } catch (err) {
       console.warn('album marks: the node did not answer', err);
     }
+  }
+
+  // A row of album tiles follows what opens here (B-152, B-170): when it
+  // changes (followReach) the marks of the tiles it SHOWS — every page
+  // scrolled in — are asked again by their album ids and set in place
+  // (markAlbumTile): no tile is drawn again, so nothing flickers and a
+  // random shelf keeps its albums, and paging goes on untouched — a page
+  // that lands meanwhile brings its own marks, and only the tiles asked
+  // about are set. `onSaid(said)`: the answer, for a page that keeps its
+  // rows (the album page's Similar albums, drawn again from what it read).
+  function followAlbumMarks(row, onSaid) {
+    const ask = async () => {
+      const said = await askAlbumMarks(albumTiles(row));
+      return said && JSON.stringify(said);
+    };
+    followReach(row, ask, null, text => {
+      const said = JSON.parse(text);
+      setAlbumMarks(albumTiles(row), said);
+      if (onSaid) onSaid(said);
+    });
   }
 
   // A listening-history tile. Reuses the album-tile visual (cover + two
@@ -3953,6 +3994,8 @@
         }
         histSec.section.hidden = false;
         fillHomeRow(histSec.row, data.sessions, renderSessionTile);
+        // a card of one album wears its mark, followed as the shelves' are
+        followAlbumMarks(histSec.row);
       })
       .catch(sectionFailure(histSec, 'listening-history')),
 
@@ -3980,34 +4023,13 @@
   }
 
   // A Home shelf of albums: its first page drawn by `fill(data)`, which
-  // also starts its paging. When what opens here changes (followReach) the
-  // marks of the tiles it SHOWS — every page scrolled in — are asked again
-  // by their album ids and set in place (markAlbumTile): no tile is drawn
-  // again, so nothing flickers and a random shelf keeps its albums, and
-  // paging goes on untouched — a page that lands meanwhile brings its own
-  // marks, and only the tiles asked about are set.
+  // also starts its paging; its marks follow what opens here
+  // (followAlbumMarks).
   async function homeShelf(sec, url, fill) {
     const r = await fetch(url);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     fill(await r.json());
-    const row = sec.row;
-    const tiles = () => [...row.querySelectorAll('.album-tile[data-album-id]')];
-    const ask = async () => {
-      const ids = [...new Set(tiles().map(t => t.dataset.albumId))];
-      if (!ids.length) return null;
-      const resp = await fetch('/api/home/albums-away', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }) });
-      if (!resp.ok) return null;
-      return JSON.stringify({ ids, not_here: (await resp.json()).not_here });
-    };
-    followReach(row, ask, null, text => {
-      const said = JSON.parse(text);
-      const asked = new Set(said.ids);
-      tiles().forEach(t => {
-        if (asked.has(t.dataset.albumId)) markAlbumTile(t, said.not_here[t.dataset.albumId] || null);
-      });
-    });
+    followAlbumMarks(sec.row);
   }
 
   /* ---------- Discovery screen (Step 1.5b) ----------
@@ -5245,7 +5267,10 @@
       ? items.slice(0, DISCOVERY_TRACK_STEP) : items;
     body.innerHTML = DISCOVERY_RENDERERS[descriptor.layout](visible) + stateNote;
     wireDetailHandlers(body);
-    if (descriptor.layout === 'albums') markShownAlbums(body);
+    if (descriptor.layout === 'albums') {
+      markShownAlbums(body);
+      followAlbumMarks(body);
+    }
     if (descriptor.layout === 'tracks') updatePlayingHighlight();
     attachBlockPaging(screen, descriptor, body, data.next_cursor, params,
                       items.slice(visible.length));
@@ -5284,7 +5309,13 @@
     const opts = {
       limit: Number(params.get('limit')),
       baseParams: params,
-      renderPage: items => wiredResultNodes(render(items)),
+      renderPage: items => {
+        const page = wiredResultNodes(render(items));
+        // the search's rows carry no mark: each page's albums are asked as
+        // the first page's are (its tiles taken now, set once it has landed)
+        if (descriptor.layout === 'albums') markShownAlbums(page);
+        return page;
+      },
     };
     if (descriptor.layout === 'tracks') {
       if (spill.length || cursor) {
@@ -5483,6 +5514,7 @@
         row, '/api/discovery/shuffle', data.next_cursor, renderMosaicTile,
         { limit: 14 }
       );
+      followAlbumMarks(row);
     } catch (err) {
       console.warn('shuffle failed:', err);
       row.innerHTML = '<p class="placeholder-body">Could not load shuffle.</p>';
@@ -5875,17 +5907,22 @@
       // Multi-edition release group — one tile, tapping opens the editions screen.
       const editionsBadge = (a.edition_count > 1)
         ? `<span class="album-tile-editions">${a.edition_count}</span>` : '';
+      // His album (a group: every edition of it) none of whose files opens
+      // here now (B-152) — the payload's, which the page asks again when
+      // what opens here changes (followReach on the screen)
+      const outBadge = a.not_here
+        ? `<span class="album-tile-feat album-tile-out">${escapeHtml(notHereWords(a.not_here).mark)}</span>` : '';
       const metricRaw = (a.metric || '').toString();
       const hasMetric = !!metricRaw;
       const metricLine = hasMetric
         ? `${glyphHtml}${escapeHtml(metricRaw)}`
         : `${glyphHtml}—`;
       return `
-        <button class="album-tile" type="button" data-album-id="${escapeHtml(a.id)}"
+        <button class="album-tile${outBadge ? ' is-not-here' : ''}" type="button" data-album-id="${escapeHtml(a.id)}"
                 data-group-id="${escapeHtml(a.group_id || a.id)}"
                 data-edition-count="${a.edition_count || 1}">
           <div class="album-cover"
-               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${inner}${featBadge}${heldBadge}${editionsBadge}</div>
+               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${inner}${featBadge}${heldBadge}${editionsBadge}${outBadge}</div>
           <div class="album-tile-title">${escapeHtml(a.title || '')}</div>
           <div class="album-tile-year${hasMetric ? '' : ' unavailable'}">${metricLine}</div>
         </button>`;
@@ -6292,8 +6329,17 @@
 
     // Similar-albums shelf — lazy, and memoized so a variant re-render reuses
     // the result instead of asking the server to recompute. `undefined` = not
-    // yet fetched; `[]` = fetched, nothing to show.
-    let similarItems;
+    // yet fetched; `[]` = fetched, nothing to show. Its marks are kept as of
+    // the reach key they were read at (similarReach): a repaint after what
+    // opens here changed asks them again, so the memo never draws an old one.
+    let similarItems, similarReach;
+    const noteSimilarMarks = said => {
+      const asked = new Set(said.ids);
+      (similarItems || []).forEach(a => {
+        if (asked.has(a.album_id)) a.not_here = said.not_here[a.album_id] || null;
+      });
+      similarReach = _reachKey;
+    };
 
     const SIMILAR_SKELETON = Array.from({ length: 5 }).map(() => `
       <div class="mosaic-tile similar-skel">
@@ -6312,6 +6358,8 @@
       slot.querySelectorAll('[data-album-id]').forEach(el =>
         el.addEventListener('click', () =>
           navigateToEntity('album', el.getAttribute('data-album-id'))));
+      if (similarReach !== _reachKey) markShownAlbums(slot, noteSimilarMarks);
+      followAlbumMarks(slot, noteSimilarMarks);
     };
 
     const loadSimilarInto = async (slot) => {
@@ -6322,12 +6370,14 @@
         <div class="section-sep"></div>
         <div class="section-head"><h3>Similar albums</h3></div>
         <div class="shuffle-row d-album-row">${SIMILAR_SKELETON}</div>`;
+      const asked = _reachKey;
       try {
         const resp = await fetch('/api/albums/' + encodeURIComponent(albumId) + '/similar');
         similarItems = resp.ok ? ((await resp.json()).results || []) : [];
       } catch (_) {
         similarItems = [];
       }
+      similarReach = asked;
       fillSimilar(slot);
     };
 
@@ -6711,10 +6761,13 @@
         : `<div class="placeholder-badge"
               style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${escapeHtml(e.edition_name || '')}</div>`;
       const tc = e.track_count === 1 ? '1 track' : `${e.track_count} tracks`;
+      // an edition none of whose files opens here now: the album tile's mark (B-152)
+      const out = e.not_here
+        ? `<span class="album-tile-feat album-tile-out">${escapeHtml(notHereWords(e.not_here).mark)}</span>` : '';
       return `
-        <button class="album-tile" type="button" data-album-id="${escapeHtml(e.album_id)}">
+        <button class="album-tile${out ? ' is-not-here' : ''}" type="button" data-album-id="${escapeHtml(e.album_id)}">
           <div class="album-cover"
-               style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${inner}</div>
+               style="--cover-bg-1: ${ec.bg1}; --cover-bg-2: ${ec.bg2};">${inner}${out}</div>
           <div class="album-tile-title">${escapeHtml(e.edition_name || '')}</div>
           <div class="album-tile-year">${escapeHtml(tc)}</div>
         </button>`;
@@ -6753,6 +6806,7 @@
     screen.querySelectorAll('.h-scroll [data-album-id]').forEach(el =>
       el.addEventListener('click', () =>
         navigateToEntity('album', el.getAttribute('data-album-id'))));
+    followAlbumMarks(screen.querySelector('.h-scroll'));
   }
 
   // A session date for the meta row: today / yesterday by name, otherwise
@@ -7964,6 +8018,7 @@
     slot.querySelectorAll('[data-album-id]').forEach(el =>
       el.addEventListener('click', () =>
         navigateToEntity('album', el.getAttribute('data-album-id'))));
+    followAlbumMarks(slot);
   }
 
   // One global listener (registered once): a preview-changed ping re-fetches
