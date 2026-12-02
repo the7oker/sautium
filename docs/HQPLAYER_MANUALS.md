@@ -23,8 +23,9 @@ What Sautium keeps in-tree is its own, independently written material:
 
 Version notes that matter to Sautium:
 
-- The control protocol is the same on HQPlayer 5 and 6, so one client
-  implementation talks to either (`HQPLAYER_INTEGRATION.md`, "SDK Version").
+- The control protocol of HQPlayer 6 is 5's with additions, so one client
+  implementation talks to either; of what 6 added the node sends only
+  `<LibraryGetHash/>`, never to a 5 (`HQPLAYER_INTEGRATION.md`, "SDK Version").
 - Two fields of recent builds — a per-filter description (HQPlayer 6) and
   `process_speed` in Status (since 5.17.0) — that Sautium uses when present
   and degrades without (`HQPLAYER_INTEGRATION.md`, "Additions of recent

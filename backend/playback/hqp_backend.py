@@ -1722,7 +1722,7 @@ class HqpBackend(PlayerBackend):
             self._verify_mirror = True
         else:
             self._stopped_at_attach = self._mirror_on_attach()
-        self._library_check()
+        self._library_check(attach=True)
         with self._life:
             # shutdown() detaches under this lock: past it, a poller started
             # here is one it stops — never one nothing stops
@@ -1913,12 +1913,12 @@ class HqpBackend(PlayerBackend):
         if self._attempt is not None:
             self.poke()
 
-    def _library_check(self) -> None:
+    def _library_check(self, *, attach: bool) -> None:
         """An HQPlayer we just attached to or that just came back may have
         rescanned its library: hqp_library re-checks its hash off this
         thread and syncs only an endpoint the owner synced before."""
         import hqp_library
-        hqp_library.request_sync(self._link.host, self._link.port)
+        hqp_library.request_sync(self._link.host, self._link.port, attach=attach)
 
     def shutdown(self) -> None:
         link = self._link
@@ -3221,7 +3221,7 @@ class HqpBackend(PlayerBackend):
                         if came_back:
                             self._verify_mirror = True
                             self._serial_before_return = self._serial_seen
-                            self._library_check()
+                            self._library_check(attach=False)
                             self._rate_event("state", "lists")
                             self._configuration_due = True
                             self._configuration_silences = 0

@@ -362,7 +362,7 @@ def _hqplayer_entries() -> list:
     from auth_hmac import is_own_address
     entries: dict[tuple, dict] = {}
     for r in _db_query("""
-        SELECT e.id, e.name, e.host, e.port, e.product, e.library_hash IS NOT NULL AS synced,
+        SELECT e.id, e.name, e.host, e.port, e.product, e.last_synced_at IS NOT NULL AS synced,
                (SELECT count(*) FROM album_variants av JOIN hqp_library_files f ON f.album_variant_id = av.id
                  WHERE av.hqp_endpoint_id = e.id) AS files,
                (SELECT count(*) FROM hqp_dsp_speed s WHERE s.hqp_endpoint_id = e.id) AS measured,
