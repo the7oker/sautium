@@ -3077,9 +3077,14 @@ class HqpMeterPort:
             except OSError:
                 return
             self.accepts += 1
+            try:
+                port = conn.getpeername()[1]
+            except OSError:
+                conn.close()        # reset before it was taken: no stream for it
+                continue
             with self._cv:      # its first frame is due now, before its thread runs
-                self._next[conn.getpeername()[1]] = self.fake.clock.monotonic()
-            threading.Thread(target=self._stream, args=(conn,), daemon=True, name="fake-meter-stream").start()
+                self._next[port] = self.fake.clock.monotonic()
+            threading.Thread(target=self._stream, args=(conn, port), daemon=True, name="fake-meter-stream").start()
 
     def _frame(self):
         if self.quiet:
@@ -3095,9 +3100,8 @@ class HqpMeterPort:
                 return self.SILENCE
             return None
 
-    def _stream(self, conn) -> None:
+    def _stream(self, conn, port: int) -> None:
         clock = self.fake.clock
-        port = conn.getpeername()[1]
         if self._ledger is not None:
             self._ledger.accepted(port)
         try:
@@ -7733,8 +7737,8 @@ def test_a_waiting_start_whose_bytes_land_during_a_build_goes_after_it(fake, mon
         ended = b._link.build.begin("SetFilter", {})
         n = len(fake.commands)
         prov.go.set()
-        # The bytes have landed (the fetch worker is no party of the clock's
-        # before it says so): what is proved is that they wait for the build
+        # The bytes have landed — what is proved is that they wait for the
+        # build, not that the build came before them
         assert _wait(lambda: streaming_service.get_proxy()._peek(toks[3]).audio is not None, 5.0)
         playback_clocks.passes(1.0)
         assert ("SelectTrack", "3") not in _starts(fake, n) and raised == []
@@ -8957,8 +8961,8 @@ def test_a_status_that_cannot_be_said_during_a_build_does_not_stop_the_poller(fa
 # interleavings; these pin each one on a case of its own.
 
 @pytest.fixture
-def fake_b():
-    """A second HQPlayer, at another address."""
+def fake_b(fake):
+    """A second HQPlayer, at another address — on the test's clock."""
     f = FakeHqp()
     yield f
     f.close()

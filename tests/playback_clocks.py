@@ -14,16 +14,20 @@ test waits for, a read the test gives, or a clock the test moves.
 
 import collections
 import contextlib
-import fcntl
 import selectors
 import struct
-import termios
 import weakref
 import socket
 import sys
 import threading
 import time as _time
 import types
+
+try:
+    import fcntl
+    import termios
+except ImportError:         # Windows: no SIOCOUTQ (_unacked)
+    fcntl = termios = None
 
 # Bound now: a test that patches time.monotonic does not reach the waits here
 _real_monotonic = _time.monotonic
@@ -192,6 +196,16 @@ class StepEvent:
                    and self._clock.monotonic() >= self.deadline)
         return self.idle and not self._flag and not overdue
 
+    def wake_if_due(self, now: float) -> None:
+        """Woken if it waits its interval out, unheld, and the time came."""
+        with self._cv:
+            if not (self.idle and not self._flag and not self._held
+                    and self.deadline is not None and self.deadline <= now):
+                return
+            self._flag = True
+            self._cv.notify_all()
+        pulse.beat()
+
     def due(self):
         """When its interval runs out by the clock, while it waits it out
         unheld; else None (held: only the test's reads wake it)."""
@@ -232,15 +246,15 @@ class Reactions:
     answer HQPlayer owes (it ends when the fake answers)."""
 
     LIVES_ON = ("fake-", "process_request_thread", "hqp-log-follow", "hqp-status-poller", "hqp-meter",
-                "preview-fetch", "hqp-owed")
+                "preview-fetch", "hqp-owed", "media-proxy")
 
     # Live on for World.reads, but are work to World.until unless they rest
     # on its clock: a thread that waits for an answer the fake owes and acts
     # on it once it comes; the follower of HQPlayer's log, which reads the
     # file at each tick and wakes the poller on a refusal; the media proxy's
     # fetch worker. Not the meter's reader: its idle wait is the module
-    # singleton's own Condition, made before any test; its reads are counted
-    # by MeterLedger and the fake port's own ledger
+    # singleton's own Condition, made before any test — its work is read off
+    # its own flags (MeterReader) and its reads counted (MeterLedger)
     COUNTED_BY_THE_DRIVER = ("hqp-owed", "hqp-log-follow", "preview-fetch")
 
     def __init__(self):
@@ -411,18 +425,18 @@ class JumpClock:
         with self._lock:
             return min((e[0] for e in self._due), default=None)
 
-    def _take(self, entry) -> bool:
+    def _take(self, entry, *, to_run: bool = False) -> bool:
         with self._lock:
             if entry not in self._due:
                 return False
             self._due.remove(entry)
+            if to_run:
+                self.running += 1       # in one of the two ledgers at every moment
         entry[2].cancel()
         return True
 
     def _run(self, entry) -> None:
-        if self._take(entry):
-            with self._lock:
-                self.running += 1
+        if self._take(entry, to_run=True):
             try:
                 entry[1]()
             finally:
@@ -495,14 +509,15 @@ class World:
         # Names (parts) of threads the test keeps waiting by design — a tap
         # behind an answer HQPlayer owes: the reads go on beside them
         self.parked: set = set()
-        # What else has a say in rest and in what comes next: a meter port, the
-        # meter's reader (busy(), and optionally due(), fire(), step())
         # False: the test's waits move no clock — the world of a test whose
         # product modules read the wall (the benchmark's run)
         self.driven = True
+        # What else has a say in rest and in what comes next: a meter port, the
+        # meter's reader (busy(), and optionally due(), fire(), step())
         self.parts: list = []
         self.meter = MeterLedger()
         self.parts.append(self.meter)
+        self.parts.append(MeterReader())
         # The node's threads waiting on the clock (Rest): a socket's answer
         # with its limit, a Condition or an Event of the playback modules
         self._rests_lock = threading.Lock()
@@ -750,11 +765,13 @@ class World:
                           + ((self._rest_names(),) if fire is None else ()))
         self._to_the_bound = when >= end
         clock.jump(max(0.0, when - now))     # a zero jump runs what is due by now
+        with pulse._cv:
+            jumped = pulse._beats
         if fire is not None:
             fire()
         self._wake_overdue()
         with pulse._cv:
-            if pulse._beats == seen:         # nothing came of it: no spin, a beat or the floor
+            if pulse._beats == jumped and when <= now:   # a step that set nothing off: a beat or the floor
                 pulse._cv.wait(Pulse.UNTOLD_S)
 
     def drives(self) -> bool:
@@ -772,8 +789,7 @@ class World:
             if r.deadline is not None and r.deadline <= now and not r.struck:
                 r.ran_out()
         for wake in self.pollers():
-            if wake.deadline is not None and wake.deadline <= now and not wake._held:
-                wake.set()
+            wake.wake_if_due(now)
 
     def passes(self, seconds: float) -> None:
         """`seconds` of the clock go by, the world doing what it does in them
@@ -847,8 +863,8 @@ def wire(monkeypatch) -> World:
     import hqplayer_client
     from playback import hqp_link
     monkeypatch.setattr(hqplayer_client, "wait_on", clock_wait_on(hqplayer_client.wait_on))
-    if getattr(hqp_link, "wait_on", None) is not None:      # imported by name: the owed add's own reads
-        monkeypatch.setattr(hqp_link, "wait_on", clock_wait_on(hqp_link.wait_on))
+    # imported by name there: the owed add's own reads
+    monkeypatch.setattr(hqp_link, "wait_on", clock_wait_on(hqp_link.wait_on))
     clocked_threading = _ClockThreading()
     from playback import hqp_diagnostics
     from streaming import proxy as streaming_proxy
@@ -1024,9 +1040,14 @@ class Rest:
 
 
 def _unacked(sock) -> bool:
-    """Bytes this socket sent that its peer has not taken in yet (Linux's
-    SIOCOUTQ): on loopback the peer's buffer has them once they are acked —
-    until then neither end shows them."""
+    """Bytes this socket sent that its peer has not acknowledged yet (Linux's
+    SIOCOUTQ). It covers the stretch where they are in neither end's buffer,
+    and runs on past their arrival by at most one delayed acknowledgement
+    (40-60 ms on loopback while the peer has not read them): work a little
+    longer, never rest too soon. Where the call does not exist (Windows), no
+    such stretch is seen."""
+    if fcntl is None:
+        return False
     try:
         return struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0\0\0\0"))[0] > 0
     except (OSError, ValueError):
@@ -1061,7 +1082,9 @@ class ClockCondition(threading.Condition):
             while not rest.woke.is_set():
                 left = None if rest.deadline is None else rest.deadline - world.clock.monotonic()
                 if left is not None and left <= 0:
-                    rest.timed_out = True
+                    with rest._lock:
+                        if not rest.struck:
+                            rest.struck = rest.timed_out = True
                     break
                 rest.woke.wait(left)
             return not rest.timed_out
@@ -1155,6 +1178,24 @@ def clock_wait_on(real):
             r.close()
             w.close()
     return wait_on
+
+
+class MeterReader:
+    """The HQPlayer meter's one reader (the module singleton, made before any
+    test: its idle wait is no rest the clock knows) as the driver sees it:
+    at work from a wish that wakes it — due, a target, someone wanting
+    frames — through its connect, to its first wait for frames (MeterLedger
+    counts from there)."""
+
+    def busy(self):
+        from playback import hqp_meter
+        meter = hqp_meter.meter
+        with meter._cond:
+            if getattr(meter, "_connecting", False):
+                return "the meter's reader connects"
+            if meter._due and meter._target is not None and meter._wanted_locked():
+                return "the meter's reader is asked to connect"
+        return None
 
 
 def _active_stage():
