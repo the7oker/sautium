@@ -224,7 +224,10 @@ the Linux side can reach (on WSL that needs `usbipd`):
    Code no newer than Anthropic's `stable` dist-tag. `current`: nothing to do.
    `routine` or `hurry` (an advisory covers the pin): the release waits for
    the bump slice (AGENT-BUMP: `notes`, the reading, `bump --verify`, the
-   agent tests in the lab), merged with its reading in the commit body.
+   agent tests in the lab — `tests/test_agent_tools.py` whole, its hostile
+   homes among them, so a file a candidate newly reads fails the bump; a
+   lockfile's move runs the whole suite under `--changed`), merged with its
+   reading in the commit body.
    `held`: read the vendor's message the script prints before deciding.
 3. The node's images (below, "The node's images"):
 

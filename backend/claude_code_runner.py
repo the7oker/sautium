@@ -304,21 +304,37 @@ def _tool_flags(tools: str) -> list[str]:
 # sessions live there, PI-NODE-2A): settings there — hooks, plugins, a
 # helper that runs a command — would run in every release after a node
 # that was controlled once. In Docker the CLI reads the settings of its own
-# working directory alone (in the container's own filesystem, made again
-# with each image) and no hook at all.
+# working directory alone and no hook at all.
 IN_DOCKER = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+
+# The CLI's working directory in Docker: root's, made at the build with a
+# .claude/settings.json of {}, under folders that are root's too. Under those
+# flags the CLI still reads CLAUDE.md, .claude/CLAUDE.md and .claude/rules/ of
+# its working directory and of every folder above it, and runs the
+# apiKeyHelper of the directory's own .claude/settings.json (measured on
+# 2.1.316): a working directory in the node user's home was the node's to
+# fill, and to rename away and make again — a rename inside one folder needs
+# no right to the folder renamed (measured) — with /home/agent itself among
+# the folders read (AGENT-PIN-1, 2026-12-02).
+DOCKER_CWD = Path("/usr/local/lib/sautium/claude-agent")
 
 
 def _settings_flags() -> list[str]:
     return ["--setting-sources", "project", "--settings", '{"disableAllHooks": true}'] if IN_DOCKER else []
 
 
+def _claude_cwd() -> Path:
+    return DOCKER_CWD if IN_DOCKER else agent_workdir("claude-agent")
+
+
 def agent_workdir(name: str) -> Path:
-    """A Sautium-owned, otherwise empty working directory for an agent CLI.
-    The CLI shows the model its working directory and reads project files
-    from it and its parents (Claude Code loads every CLAUDE.md up the tree —
-    measured), so it is never the backend's own directory, which on the
-    launcher is the checkout."""
+    """A Sautium-owned folder of an agent CLI's: its working directory on the
+    launcher, and the folder of a call's own files (the prompt file, the
+    message) — in Docker that alone, the working directory being
+    DOCKER_CWD. The CLI shows the model its working directory and reads
+    project files from it and its parents (Claude Code loads every CLAUDE.md
+    up the tree — measured), so it is never the backend's own directory,
+    which on the launcher is the checkout."""
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
         wd = base / "Sautium" / name
@@ -399,7 +415,7 @@ def _agent_kwargs() -> dict:
     """Popen setup of a call: spawn_kwargs, the agent's own working directory,
     and stdin closed — with stdin open the CLI waits 3 s for piped input."""
     kwargs = spawn_kwargs(_claude_env())
-    kwargs.update(cwd=str(agent_workdir("claude-agent")), stdin=subprocess.DEVNULL)
+    kwargs.update(cwd=str(_claude_cwd()), stdin=subprocess.DEVNULL)
     return kwargs
 
 

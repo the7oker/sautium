@@ -43,7 +43,7 @@ See:
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
-- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
+- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), in Docker no instructions of the node's own folders: the skills' listing, codex's own bundled skills and the project AGENTS.md files off (`skills.include_instructions=false`, `skills.bundled.enabled=false`, `project_doc_max_bytes=0`) and the home's `AGENTS.md`, `AGENTS.override.md` and `skills/` — which no switch drops — removed before every spawn, following no link, an `error` line naming them (since 2026-12-02, AGENT-PIN-1), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
   (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
   variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed; its compose line `CODEX_CLI_ENABLED` is off unless
   `.env` says so, the image's CLI found by itself)
@@ -682,7 +682,14 @@ See:
   kept tarball's sha512 and the binary byte-equal to its member once a
   process, its stat before every run); and in Docker the Claude CLI reads no
   settings or hooks from the node's own `~/.claude` (`--setting-sources
-  project`, `disableAllHooks`), and no CLI updates itself (`DISABLE_UPDATES`). No keep-file in a folder a
+  project`, `disableAllHooks`) and works in a folder the image made root's,
+  under folders that are root's too (`claude_code_runner.DOCKER_CWD`, its
+  `.claude/settings.json` `{}`: the CLI reads the CLAUDE.md, rules and
+  settings of its working directory and of every folder above it), Codex
+  takes no instructions from the node's own `~/.codex` or its working
+  directory (the home's `AGENTS.md`, `AGENTS.override.md` and `skills/`
+  removed before every spawn, the skills' listing and the project documents
+  off — both since 2026-12-02, AGENT-PIN-1), and no CLI updates itself (`DISABLE_UPDATES`). No keep-file in a folder a
   container writes: each is ignored WHOLE (`folder/`, never `folder/*`), so
   nothing written there is a change to the checkout. The node reads no
   bytecode it cannot write (`PYTHONPYCACHEPREFIX`, root's, compiled at the
