@@ -165,13 +165,18 @@ ENV DISABLE_AUTOUPDATER=1
 # entrypoint (node_user.py, root's, outside /app — which that user can write)
 # hands it the node's folders and drops root, then runs the command.
 # codex-agent is the codex working root — its instructions files land there.
+# Claude Code's working directory is root's, and so is every folder above it:
+# the CLI reads the project files and settings of each, so none is the node's
+# to write (claude_code_runner.DOCKER_CWD, AGENT-PIN-1).
 RUN useradd -m -s /bin/bash agent \
     && mkdir -p /home/agent/.claude/debug \
     && mkdir -p /home/agent/.claude/projects \
     && echo '{}' > /home/agent/.claude/settings.json \
     && mkdir -p /home/agent/.codex /home/agent/codex-agent /home/agent/.cache \
     && chown -R agent:agent /home/agent/.claude \
-        /home/agent/.codex /home/agent/codex-agent /home/agent/.cache
+        /home/agent/.codex /home/agent/codex-agent /home/agent/.cache \
+    && mkdir -p /usr/local/lib/sautium/claude-agent/.claude \
+    && echo '{}' > /usr/local/lib/sautium/claude-agent/.claude/settings.json
 COPY node_user.py /usr/local/lib/sautium/node_user.py
 ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]
 
