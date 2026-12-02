@@ -79,12 +79,12 @@ _AUDIO, _RECORD, _PART = ".audio", ".json", ".part"
 
 
 class _StreamWorker:
-    """One worker's queue of a stream's jobs, by track. Each job first waits
-    while HQPlayer plays here (LISTEN-YIELD-1: the switch's falling edge wakes
-    it, no timer); its heavy part then waits its turn on the accelerator and
-    for the music's stop again, and holds its models from there — never while
-    it waits for either, never from a submit — until the queue's drain or
-    the next wait."""
+    """One worker's queue of a stream's jobs, by track. A job's heavy part
+    waits while HQPlayer plays here (LISTEN-YIELD-1: the switch's falling
+    edge wakes it, no timer), then its turn on the accelerator and for the
+    music's stop again, and holds its models from there — never while it
+    waits for either, never from a submit — until the queue's drain or the
+    next wait."""
 
     _model_set: tuple = ()
     _why = ""
@@ -410,16 +410,17 @@ class PreviewEnricher(_StreamWorker):
             self._spool_bytes -= self._running_size
 
     def _analyse(self, track_id: str) -> None:
+        audio = self._path(track_id, _AUDIO)
         try:
             record = json.loads(self._path(track_id, _RECORD).read_bytes())
-            data = self._path(track_id, _AUDIO).read_bytes()
+            data = audio.read_bytes()
         except FileNotFoundError:
             logger.info("stream spool: %s is gone before its analysis", track_id)
             return
         except (ValueError, OSError) as e:
             logger.warning("stream spool: %s does not read (%s): not analysed", track_id, e)
             return
-        self._enrich(track_id, data, tuple(record["lengths"]), bool(record["lossless"]),
+        self._enrich(track_id, data, audio, tuple(record["lengths"]), bool(record["lossless"]),
                      record["provider_id"])
 
     def _drained(self) -> None:
@@ -456,8 +457,11 @@ class PreviewEnricher(_StreamWorker):
         # next start (or the next switch on), its job not queued
         self._writer.shutdown(wait=False)
 
-    def _enrich(self, track_id: str, data: bytes, lengths: tuple,
+    def _enrich(self, track_id: str, data: bytes, audio_path: Path, lengths: tuple,
                 lossless: bool, provider_id: str) -> None:
+        """The analysis of the spooled stream `audio_path`, whose bytes
+        `data` were read for its decode; its address is fingerprinted where
+        the file lies."""
         import librosa
         from config import settings
         from database import SessionLocal
@@ -534,16 +538,17 @@ class PreviewEnricher(_StreamWorker):
                         track_id, actual)
             return
 
-        # Content-address the STREAMED bytes before any model work: no
-        # fingerprint, or every kind it would make already held here at a
-        # higher rank, means nothing to save — and nothing to spend GPU on.
+        # Content-address the STREAMED bytes — the spool's file, as fetched —
+        # before any model work: no fingerprint, or every kind it would make
+        # already held here at a higher rank, means nothing to save — and
+        # nothing to spend GPU on.
         # Then each kind its material group already holds at a rank no lower
         # is not made (held_in_group, as the passes skip). The row commits on
         # its own; an analysis that then fails leaves a source nothing links
         # to, which the next registration reuses.
         with SessionLocal() as db:
             src_id = provenance.create_stream_source(
-                db, track_id, data, provider_id, lossless, kinds)
+                db, track_id, audio_path, provider_id, lossless, kinds)
             if src_id is None:
                 db.rollback()
                 return
@@ -633,16 +638,20 @@ class PreviewLyricsEnricher(_StreamWorker):
     lyrics-similarity search and the AI assistant's get_lyrics, and joins the P2P pool.
     Idempotent: skips a track that already has lyrics (or a recorded miss), and the
     embedding step no-ops on an already-embedded track — so replays don't re-hit
-    LRCLIB or the GPU. Its own single worker keeps the LRCLIB call rate gentle and
-    serialises the BGE-M3 passes. A job is a track and its query, nothing of
-    the stream: it waits for the music's stop as a stream's analysis does, and
-    spools nothing."""
+    LRCLIB or the GPU. A job is a track and its query, nothing of the stream,
+    in two parts on two single workers: the fetch, at once — network and
+    metadata, which the assistant's get_lyrics reads while the stream still
+    plays (LISTEN-YIELD-1: the assistant never waits) — on one that keeps the
+    LRCLIB call rate gentle; then the embed, on the other, which waits for the
+    music's stop as a stream's analysis does and serialises the BGE-M3
+    passes. It spools nothing."""
 
     _model_set = ("text",)
     _why = "a stream's lyrics"
 
     def __init__(self) -> None:
-        super().__init__("preview-lyrics")
+        super().__init__("preview-lyrics")      # its pool: the embeds
+        self._fetcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preview-lyrics-fetch")
 
     def submit(self, query) -> None:
         """Queue a streamed track's lyrics fetch+embed. No-ops without the identity
@@ -654,21 +663,49 @@ class PreviewLyricsEnricher(_StreamWorker):
         with self._lock:
             if self._stopped or tid in self._jobs:
                 return
-            self._jobs[tid] = self._pool.submit(self._run, tid, query.title, query.artist,
-                                                query.album or None, query.duration)
+            self._jobs[tid] = self._fetcher.submit(self._run, tid, query.title, query.artist,
+                                                   query.album or None, query.duration)
 
     def _run(self, track_id: str, title: str, artist: str,
              album: Optional[str], duration: Optional[float]) -> None:
+        """The fetch; a track whose stored lyrics wait for their embedding
+        is handed on to the embed's worker, its job one from submit to the
+        embed's end."""
+        handed = False
         try:
-            if self._turn():
-                self._enrich(track_id, title, artist, album, duration)
+            if self._fetch(track_id, title, artist, album, duration):
+                with self._lock:
+                    if not self._stopped:
+                        self._jobs[track_id] = self._pool.submit(self._embed, track_id)
+                        handed = True
         except Exception:
             logger.exception("preview lyrics enrichment failed for %s", track_id)
         finally:
+            if not handed:
+                self._finished(track_id)
+
+    def _embed(self, track_id: str) -> None:
+        try:
+            self._embed_lyrics(track_id)
+        except Exception:
+            logger.exception("preview lyrics embedding failed for %s", track_id)
+        finally:
             self._finished(track_id)
 
-    def _enrich(self, track_id: str, title: str, artist: str,
-                album: Optional[str], duration: Optional[float]) -> None:
+    def stop(self) -> None:
+        # Stopped first, under the lock a submit reads it under: no fetch is
+        # handed to the worker shut next. A fetch not begun is cancelled (its
+        # end said by the stop's _end_cancelled); one under way ends by
+        # itself and hands nothing on
+        with self._lock:
+            self._stopped = True
+        self._fetcher.shutdown(wait=False, cancel_futures=True)
+        super().stop()
+
+    def _fetch(self, track_id: str, title: str, artist: str,
+               album: Optional[str], duration: Optional[float]) -> bool:
+        """The track's lyrics from LRCLIB, stored, unless it holds them or a
+        recorded miss; whether lyrics it holds wait for their embedding."""
         import uuid as _uuid
         from database import SessionLocal
         from lrclib import LrclibService
@@ -685,7 +722,7 @@ class PreviewLyricsEnricher(_StreamWorker):
                     entity_type="track", entity_id=track_id,
                     source="lrclib", metadata_type="lyrics").first()
             if miss and miss[0] == "not_found":
-                return   # known miss — don't re-hit LRCLIB on every replay
+                return False   # known miss — don't re-hit LRCLIB on every replay
             dur = int(duration) if duration else None
             with LrclibService() as svc, SessionLocal() as db:
                 result = svc.fetch_and_store(
@@ -693,18 +730,21 @@ class PreviewLyricsEnricher(_StreamWorker):
                     artist_name=artist, album_name=album, duration=dur)
             logger.info("preview lyrics %s -> %s", track_id, result.get("status"))
             if result.get("status") not in ("synced", "plain"):
-                return   # instrumental / not_found / error — nothing to embed
+                return False   # instrumental / not_found / error — nothing to embed
 
-        # Embed the stored lyrics (no-ops if already embedded, or if the text
-        # cleans to nothing / exceeds the junk-length cap) — a heavy pass of the
-        # accelerator like any text pass. A node with no model keeps the text.
+        # A node with no model keeps the text
         from hardware_profile import resolve as _hw
-        if not _hw().ml_available:
-            return
+        return _hw().ml_available
+
+    def _embed_lyrics(self, track_id: str) -> None:
+        """Embed the stored lyrics (no-ops if already embedded, or if the
+        text cleans to nothing / exceeds the junk-length cap) — a heavy pass
+        of the accelerator like any text pass, after the music's stop."""
+        import uuid as _uuid
         from lyrics_embeddings import generate_lyrics_embeddings
         with self._accelerator() as held:
             if held:            # else the node or the worker stops
-                generate_lyrics_embeddings(track_ids=[tid])
+                generate_lyrics_embeddings(track_ids=[_uuid.UUID(track_id)])
 
 
 def _end_cancelled(enricher) -> None:

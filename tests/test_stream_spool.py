@@ -54,7 +54,7 @@ def spool(tmp_path, monkeypatch):
     def make():
         enricher = enrichment.PreviewEnricher(tmp_path)
 
-        def enrich(track_id, data, lengths, lossless, provider_id):
+        def enrich(track_id, data, audio_path, lengths, lossless, provider_id):
             ns.analysed.append((track_id, data, lengths, lossless, provider_id))
             return True
         enricher._enrich = enrich

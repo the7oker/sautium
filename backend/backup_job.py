@@ -106,7 +106,10 @@ def _follow(proc: subprocess.Popen) -> None:
             _proc = None
             phase = last.get("phase") if isinstance(last, dict) else None
             if code == 0 and phase == "done":
-                _state.update(done={"name": str(last.get("name", ""))[:200], "size": last.get("size")},
+                # took_place: it was made in the place of the weekly backup,
+                # which waited for the music (B-244), and says so
+                _state.update(done={"name": str(last.get("name", ""))[:200], "size": last.get("size"),
+                                    "took_place": bool(last.get("took_place"))},
                               error=None)
                 logger.info("backup written: %s", last.get("name"))
             elif phase == "cancelled" or _state["cancel_requested"]:

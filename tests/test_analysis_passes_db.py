@@ -293,7 +293,8 @@ def test_each_pass_decodes_a_track_once_and_makes_its_own_records(cur, prints, m
 
     sonic = models.sonic([uuid.UUID(track)])
     assert (sonic["success"], sonic["embeddings"], sonic["features"]) == (1, 1, 1)
-    assert models.calls == [("load", "CLAP"), ("sonic decode", "a.flac"), ("librosa", None),
+    # CLAP loaded by the batch that embeds, after its decode (RELEASE-READ-1 L2)
+    assert models.calls == [("sonic decode", "a.flac"), ("librosa", None), ("load", "CLAP"),
                             ("CLAP", None)]
     assert _queued(track) == {"embeddings": False, "features": False, "instruments": True}
 
@@ -341,7 +342,7 @@ def test_both_passes_register_first_and_skip_what_the_group_holds(cur, prints, m
     # holds the instruments too: the instrument pass has nothing queued
     assert _queued(track)["instruments"] is False
     assert models.instruments([uuid.UUID(track)])["processed"] == 0
-    assert models.calls == [("load", "CLAP")] and models.tagger.calls == 0
+    assert models.calls == [] and models.tagger.calls == 0     # nothing to embed loads nothing
     assert models.wakes == []
     assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
     assert set(_records(cur, track).values()) == {cd}
@@ -735,7 +736,7 @@ def stream(cur, prints, models, monkeypatch, tmp_path):
         loads.append((sonic, tag)), (enricher._embedder, analyzer))[1])
     yield types.SimpleNamespace(
         run=lambda track, lengths=(60.0,), data=b"stream": enricher._enrich(
-            track, data, lengths, True, "lossless-test"),
+            track, data, tmp_path / "spool" / f"{track}.audio", lengths, True, "lossless-test"),
         switch=switch, loads=loads, enricher=enricher, spool=tmp_path / "spool")
     enricher.stop()             # a job left waiting ends here, not after the test
 
@@ -779,6 +780,32 @@ def test_a_streamed_tracks_analysis_is_made_from_the_spool_after_the_musics_stop
                 (records["embeddings"],))
     assert cur.fetchone() == ("lossless-test", None)
     assert _until(lambda: stream.enricher._hold is None)
+
+
+def test_a_spooled_streams_address_is_printed_from_its_spooled_file_where_it_lies(
+        cur, prints, models, stream, playing, monkeypatch):
+    """B-236 O2: the chromaprint and the probe read the spool's own file —
+    the bytes as fetched, so the same address — never a copy of them written
+    again (25-60 MB of I/O a stream)."""
+    track = _track(cur)
+    data = bytes(range(256)) * 400
+    _spooled(stream, track, data)
+    read = []
+
+    def printed(path, *a):
+        read.append(("print", path, Path(path).read_bytes() == data))
+        return FP
+
+    def probed(path):
+        read.append(("probe", path, Path(path).read_bytes() == data))
+        return 44100, 16, 60
+    monkeypatch.setattr(provenance, "chromaprint_file", printed)
+    monkeypatch.setattr(provenance, "_probe_audio", probed)
+    playing.set(False)
+    assert _until(lambda: not any(stream.spool.iterdir()))
+    spooled = str(stream.spool / f"{track}.audio")
+    assert read == [("print", spooled, True), ("probe", spooled, True)]
+    assert set(_records(cur, track)) == {"embeddings", "features", "instruments"}
 
 
 @pytest.mark.parametrize("meanwhile", ["the canon rewrote the track", "its records arrived"])
@@ -1458,13 +1485,64 @@ def test_a_model_given_back_at_a_seam_is_loaded_again_out_of_the_paces(cur, prin
         return False
     models.sonic(cancel_flag=given_back)
     models.instruments(cancel_flag=given_back)
-    # CLAP at the pass's start, then by each batch; the pair by each batch
-    assert [c for c in models.calls if c[0] == "load"] == [("load", "CLAP")] * 4 + [
+    # CLAP and the pair by each batch (never at the pass's start: RELEASE-READ-1 L2)
+    assert [c for c in models.calls if c[0] == "load"] == [("load", "CLAP")] * 3 + [
         ("load", "AST+PaSST")] * 3
     cur.execute("SELECT pass::text, batches, wall_seconds FROM analysis_pace")
     rows = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
     assert rows["sonic"][0] == 3 and rows["sonic"][1] < 0.5
     assert rows["instruments"][0] == 3 and rows["instruments"][1] < 0.5
+
+
+def test_a_sonic_pass_begun_while_hqplayer_plays_loads_clap_only_after_the_stop(
+        cur, prints, models, one_a_batch):
+    """RELEASE-READ-1 L2: a person's run started during the music loads CLAP
+    at its first batch, after the seam's wait — never at the pass's start,
+    only to give it back at that wait."""
+    from desktop.p2p import load_meter
+    _three(cur, prints)
+    at_the_wait = []
+
+    def the_music(held):
+        if held:
+            at_the_wait.append([c for c in models.calls if c[0] == "load"])
+            load_meter.listening.set(False)
+
+    def seam():
+        load_meter.listening.hold(on_wait=the_music)
+        return False
+    load_meter.listening.set(True)
+    try:
+        models.sonic(cancel_flag=seam)
+    finally:
+        load_meter.listening.set(False)
+    assert at_the_wait == [[]]
+    assert [c for c in models.calls if c[0] == "load"] == [("load", "CLAP")]
+
+
+def test_the_sonic_passs_batches_leave_room_for_clap_while_it_is_to_load(cur, prints, models,
+                                                                       monkeypatch):
+    """CLAP loads at the first batch that embeds (RELEASE-READ-1 L2), after the
+    batches are cut: their audio budget leaves room for it while it is to
+    load, as the instrument pass's does for the tagger (PASSES-FIXES-1 round
+    2's M1)."""
+    import device
+    asked = []
+    real = device.audio_batch_budget_seconds
+    monkeypatch.setattr(device, "audio_batch_budget_seconds",
+                        lambda reserve_gb=0.0: asked.append(reserve_gb) or real(reserve_gb))
+    resident = {"clap": False}
+    monkeypatch.setattr(analysis_pace, "resident", lambda model: resident.get(model, False))
+    _three(cur, prints)
+    models.sonic()
+    assert asked == [analysis_pace.model_gb("clap")]
+    asked.clear()
+    track = _track(cur)
+    _file(cur, track, "/music/x.flac")
+    prints["/music/x.flac"] = FP
+    resident["clap"] = True
+    models.sonic([uuid.UUID(track)])
+    assert asked == [0.0]                       # loaded: nothing to leave room for
 
 
 def test_the_batch_decoded_ahead_is_dropped_at_the_musics_wait_and_decoded_again(

@@ -299,7 +299,9 @@ class TextEmbeddingGenerator:
         if max_duration_seconds:
             logger.info(f"Time limit: {max_duration_seconds} seconds ({max_duration_seconds/60:.1f} minutes)")
 
-        self.load_model()
+        # The encoder loads at each batch's seam, after its wait for the
+        # music — never here, where a pass begun while HQPlayer plays would
+        # load it only to give it back at that wait
         model_record = self._get_or_create_model_record(db)
 
         if force:
@@ -324,9 +326,9 @@ class TextEmbeddingGenerator:
             if cancel_flag and cancel_flag():
                 logger.info("Text embeddings cancelled by user")
                 break
-            # A wait at the seam may have given the encoder back: it loads
-            # again here, where a load that fails ends the pass as the first
-            # one does — never once a batch inside the batch's own try
+            # The encoder loads here, after the seam's wait — the pass's
+            # first load, or again where a wait gave it back — and a load that
+            # fails ends the pass, never once a batch inside the batch's own try
             self.load_model()
 
             # Check time limit before starting new batch
