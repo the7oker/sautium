@@ -712,13 +712,13 @@ def pinned_npm(root: Path, scratch: Path) -> List[str]:
 def npm_env(scratch: Path, npm: List[str]) -> Dict[str, str]:
     """npm with no configuration of the person's: its own empty rc files and
     cache, the public registry."""
-    rc = scratch / "npmrc"
-    rc.touch()
+    for rc in ("npmrc", "npmrc-global"):
+        (scratch / rc).touch()
     return {
         "PATH": os.pathsep.join([str(Path(npm[0]).parent), "/usr/bin", "/bin"]),
         "HOME": str(scratch),
-        "npm_config_userconfig": str(rc),
-        "npm_config_globalconfig": str(rc),
+        "npm_config_userconfig": str(scratch / "npmrc"),
+        "npm_config_globalconfig": str(scratch / "npmrc-global"),
         "npm_config_cache": str(scratch / "npm-cache"),
         "npm_config_registry": REGISTRY + "/",
         "npm_config_update_notifier": "false",
@@ -820,16 +820,19 @@ def bump(root: Path, cli: Cli, version: str, verify: bool, npm: Optional[List[st
         package_text = json.dumps(package, indent=2) + "\n"
         (work / "package.json").write_text(package_text)
         npm = npm or pinned_npm(root, scratch)
-        subprocess.run([*npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
-                       cwd=work, env=npm_env(scratch, npm), check=True, timeout=600)
+        done = subprocess.run([*npm, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+                              cwd=work, env=npm_env(scratch, npm), timeout=600)
+        if done.returncode != 0:
+            raise Refused(f"npm install --package-lock-only exited {done.returncode} (its words above); "
+                          "the tree is as it was")
         lock_bytes = (work / "package-lock.json").read_bytes()
         lock = json.loads(lock_bytes)
         check_lock(lock, cli, version)
         docker_text = None
         if verify:
-            verify_lock(lock)
             if cli.key == "codex":
                 docker_text = set_dockerfile_args(dockerfile.read_text(), codex_license_args(version))
+            verify_lock(lock)
         (folder / "package.json").write_text(package_text)
         (folder / "package-lock.json").write_bytes(lock_bytes)
         if docker_text is not None:
