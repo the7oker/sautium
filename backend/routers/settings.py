@@ -3884,7 +3884,7 @@ def forget_hqp_library(endpoint_id: int) -> Dict[str, Any]:
         # the attached backend looks its row up again. Left unregistered,
         # the benchmark refused it until the Output picker was opened
         # (2026-10-03).
-        hqp_library.request_sync(*hqp_library.driven(), attach=False)
+        hqp_library.request_sync(*hqp_library.driven(), first=False)
         from playback.manager import manager
         if manager.active is not None and manager.active.id == "hqplayer":
             manager.active.endpoint_forgotten()

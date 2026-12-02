@@ -798,7 +798,7 @@ def fake(monkeypatch):
     # The attach re-checks the HQPlayer library hash through the database;
     # these tests have none.
     import hqp_library
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, attach: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     # ...and what GetInfo said goes on the endpoint row, a benchmark the
     # process died in is put back, and one left to the owner is said — all
     # in the database.

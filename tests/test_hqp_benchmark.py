@@ -1030,7 +1030,7 @@ def run(dsn, signals, library, monkeypatch):
     from playback import manager as manager_mod
     from playback import substitute
     from routers import settings as settings_router
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, attach: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [None] * len(items))
     monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     mgr = PlaybackManager()

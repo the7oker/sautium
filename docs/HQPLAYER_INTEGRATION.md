@@ -31,8 +31,9 @@ Signalyst — not vendored here). Both SDK generations are supported:
 
 HQPlayer 6's control protocol is 5's with additions (`LibraryGetHash`, the junk filters
 in place of the 20 kHz switch, a filter's `description`, Status readings), so a single
-client implementation talks to either version: of the additions the node sends only
-`<LibraryGetHash/>`, and never to an HQPlayer 5 (`hqp_library.speaks_5`, since
+client implementation talks to either version: of the additions found in the two SDKs'
+`ControlInterface.hpp` (5.29.2 → 6.0.1) the node sends only `<LibraryGetHash/>`, and never
+to an HQPlayer 5 (`hqp_library.speaks_5`, since
 2026-12-02); the readings are read as absent where a build does not send them.
 
 ### Tested Configuration
@@ -1997,9 +1998,11 @@ decision (which HQPlayer, how many files it lists, how many of them new
 here); after it the output re-checks
 `<LibraryGetHash/>` whenever it attaches or a restarted HQPlayer comes back
 and syncs only when the hash moved — an HQPlayer 5, with no hash to compare,
-is synced whole at the attach alone and on the owner's Sync, never on a hash's
-change (a return, which a missed poll is too, would read the whole library
-each time on the link). A sync never removes rows; "Rescan"
+is synced whole at its first answer to the node (once a link: not at a hold's
+re-attach, nor at a return, which a missed poll is too — each would read the
+whole library on the link) and on the owner's Sync, never on a hash's change.
+Either is followed only while the box at the address is still the library
+synced there (`resolve_endpoint`). A sync never removes rows; "Rescan"
 (confirmed) forgets what the library no longer lists and refuses an empty
 answer. Measured on the reference library: HQPlayer reads FLAC tags as the
 scanner does (99.7 % identical), mp3 tags worse (ID3v1 truncation, encodings,

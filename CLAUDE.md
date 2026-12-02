@@ -432,7 +432,7 @@ See:
   same library at a new address keeps its row, an address is never an
   identity; an HQPlayer 5, whose protocol has no hash (`hqp_library.speaks_5`,
   by its `<GetInfo version>`, since 2026-12-02), is known by its address and
-  synced whole at each attach (never at a return); imported =
+  synced whole at its first answer to the node (once a link); imported =
   `last_synced_at`; forgotten only
   by the owner's explicit "Forget this library"),
   its files in `hqp_library_files` (media_files' mirror without bytes: no

@@ -563,7 +563,7 @@ def ab(dsn, tmp_path, monkeypatch):
     monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.2)
     monkeypatch.setattr(hb, "_notify_notices", lambda: None)
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, attach: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [None] * len(items))
     monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     # The clock shrunk, every rule the product's

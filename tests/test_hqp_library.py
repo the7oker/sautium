@@ -440,13 +440,13 @@ def test_an_hqplayer_5_is_synced_whole_every_time_and_known_by_its_address(db, m
     assert _one(db, "SELECT host FROM hqp_endpoints WHERE id = %s", ep["id"]) == PI[0]
 
 
-def _checked(monkeypatch, info, current, attach=True):
-    """What request_sync's check starts at an attach, or at a return."""
+def _checked(monkeypatch, info, current, first=True):
+    """What request_sync's check starts at a link's first answer, or later."""
     started = []
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: info)
     monkeypatch.setattr(hqp_library, "library_hash", current)
     monkeypatch.setattr(hqp_library, "start_job", lambda h, p, **kw: started.append((h, p)))
-    hqp_library.check_library(*PI, attach=attach)
+    hqp_library.check_library(*PI, first=first)
     return started
 
 
@@ -457,19 +457,39 @@ def test_an_attach_syncs_an_imported_hqplayer_5_whole_and_a_6_only_when_its_hash
     assert hqp_library.endpoint_by_address(*PI)["last_synced_at"] is None
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_5_INFO)
     hqp_library.sync(*PI)
-    # imported: every attach of a 5 syncs it, never asking a hash — and no
-    # return does (a missed poll is one: the whole library each time)
+    # imported: a link's first answer from a 5 syncs it, never asking a
+    # hash — and nothing after it does (a missed poll is a return: the
+    # whole library each time)
     assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked) == [PI]
-    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked) == [PI]
-    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked, attach=False) == []
+    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked, first=False) == []
     # the same box updated to 6: its hash asked, and moved from none, synced once
     assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1") == [PI]
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
     monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
     hqp_library.sync(*PI)
     assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1") == []
-    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1", attach=False) == []
-    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h2", attach=False) == [PI]
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1", first=False) == []
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h2", first=False) == [PI]
+    # a 6 that tells no hash this time: not followed as a 5 — and the hash
+    # its library is known by across addresses stays, through a Sync too
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: None) == []
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: None)
+    assert hqp_library.sync(*PI)["unchanged"] is False
+    assert hqp_library.endpoint_by_address(*PI)["library_hash"] == "h1"
+
+
+def test_another_hqplayer_at_a_synced_address_is_not_followed(db, monkeypatch):
+    """The box at a synced library's address is another HQPlayer now (its
+    product another — a 5 updated to a 6 named so, another box on the
+    lease): its library is the owner's to import by Sync, never synced by an
+    attach into a row minted behind their back."""
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_5_INFO)
+    monkeypatch.setattr(hqp_library, "library_hash", _no_hash_asked)
+    hqp_library.sync(*PI)
+    other = {**PI_INFO, "product": "Signalyst HQPlayer Embedded 6"}
+    assert _checked(monkeypatch, other, lambda h, p: "h9") == []
+    assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 1
 
 
 def test_a_library_imported_before_the_registry_is_stamped_synced_once(db, dsn):

@@ -54,9 +54,16 @@ def hqp(request, cur, monkeypatch):
 
 
 def test_an_hqplayer_added_by_address_is_registered_picked_and_shown_as_a_6_is(hqp, cur, library, main_module,
-                                                                              caplog):
+                                                                              caplog, monkeypatch):
     fake = hqp
     caplog.set_level("INFO")
+    firsts = []
+    real_request = hqp_library.request_sync
+
+    def request_sync(host, port, *, first):
+        firsts.append(first)
+        real_request(host, port, first=first)
+    monkeypatch.setattr(hqp_library, "request_sync", request_sync)
     entry = player._probe_hqplayer("127.0.0.1", fake.port)
     assert entry is not None and entry["endpoint_id"] is not None
     cur.execute("SELECT id, hqp_version, hqp_engine, library_hash, last_synced_at FROM hqp_endpoints")
@@ -73,6 +80,20 @@ def test_an_hqplayer_added_by_address_is_registered_picked_and_shown_as_a_6_is(h
     # what keys on the row has one: the Benchmark's block names no missing
     # registration (with no queue, what it lacks is a source to plan from)
     assert state["benchmark"]["no_estimate"] == "source", state["benchmark"]
+
+    # its library is looked at by the link's first answer alone: a return,
+    # or a re-attach (a hold's end, the play gate's), is no first answer
+    from playback import hqp_link
+    from playback.manager import manager
+    try:
+        manager.activate("hqplayer", stop_old=False)
+        assert firsts == [True]
+        assert hqp_link.link_for("127.0.0.1", fake.port).library_looked
+        manager.activate("hqplayer", again=True, stop_old=False)
+        manager.active._library_check(answered=True)
+        assert firsts == [True, False, False]
+    finally:
+        manager.activate(None, stop_old=False)
 
     # the hash is asked of a 6 alone; no 6-only request reaches a 5
     sent = {c for c, _ in fake.commands}
