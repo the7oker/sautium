@@ -846,7 +846,8 @@ class MediaProxy:
         """Can a stream of `token` begin at a second at all (_stream): a
         FLAC — a file, a cut, a buffer —, a plain WAV cut or a DSF file?
         Told from what is registered, nothing decoded (of a cut of all of a
-        file, its first 32 bytes read: a DSD WavPack goes as it is): for the
+        file, transcode.cut_begins — a DSD WavPack, or a lossy file too long
+        for a WAV, goes as it is): for the
         output's command sequence, which sets no word for a source that would
         answer its opening an error. None where it cannot be told now (a
         buffer whose bytes are away, a token not held, a cut's source whose
@@ -857,7 +858,7 @@ class MediaProxy:
         if fe is not None:
             if fe.start == 0 and fe.end is None:
                 try:
-                    return not transcode.is_dsd_wavpack(fe.path)
+                    return transcode.cut_begins(fe.path)
                 except OSError:
                     return None
             if fe.start is not None:
