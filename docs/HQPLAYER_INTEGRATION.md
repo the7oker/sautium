@@ -1492,7 +1492,13 @@ buffer was not read is told no length. The line itself was read to the byte at
 bytes; the first two play only told their length, the last only told none, so
 a stream of exactly the buffer is told it. A DSF told its length is read with
 a range for its ID3 tag at the end first, and HQPlayer retries near the end
-(`terminated at … - retrying with offset`) — it plays whole. Before the contract a streamed track lost one FLAC
+(`terminated at … - retrying with offset`) — it plays whole. **HQPlayer 5
+takes the same rule** (Desktop 5.17.3, engine 5.36.3 on macOS, read
+2026-12-02): the same buffer for a FLAC, a shorter stream told no length not
+opened — whole or from a second —, a longer one told none played whole; and
+its reader keeps a long stream told its length whole (one request, no tail
+asked again): the tail's re-range by the count is HQPlayer 6's alone. The
+rule tells no long stream its length, so one rule serves both. Before the contract a streamed track lost one FLAC
 frame (about 0.1 s) a few seconds before its end, and often stopped there;
 under its first form (no length for any stream, 2026-11-29) a track shorter
 than about 5 s of PCM — an interlude, a skit — was skipped. A track opened by
@@ -1563,13 +1569,22 @@ opening of it is served as ffmpeg decodes it (`transcode.wav_stream`), from
 its top or from the second (ffmpeg's seek before its input, which gives the
 frames after that one exactly: read on MP3, Ogg, Opus and WAV; an MP3's first
 30–70 ms after a seek are its decoder starting there), ffmpeg stopped when
-HQPlayer's connection ends. Its header names its size to the frame: the lane
+HQPlayer's connection ends, or when it writes nothing for 60 s while it is
+read (a source on a stalled share; since 2026-12-02). Where ffmpeg gives fewer
+frames than the count — a decoder whose seek was not read (APE, TTA, a VBR MP3
+with no Xing table) — a shortfall up to a second is made up with silence and
+said in a warning, so the stream ends where its header says; past a second it
+is an error. Its header names its size to the frame: the lane
 decodes the source once before the slot is handed and counts the frames
 (nothing kept; a container's duration is not it — an MP3's counts its
 encoder's delay and padding), so HQPlayer reads the same header a file of it
-would have. The count lives with the backend: a restarted one counts again,
+would have. A lossy or float file too long for a WAV (past RIFF's 4 GiB:
+about 3.4 hours of float stereo at 44.1 kHz) goes as it is: HQPlayer decodes
+it, and it does not begin at a second (its seek refused in words). The count
+lives with the backend: a restarted one counts again,
 once a file, the lane, a `HEAD` and a `GET` asking it together waiting for one
-decode (an hour of MP3 is several seconds on Legion, tens on a Pi). A WAV cut
+decode (an hour of MP3 is several seconds on Legion, tens on a Pi) — another
+file's askers never wait behind it. A WAV cut
 under the line is decoded whole into the opening's answer, told its length. A
 consumer outside the stream contract asking such a cut (a renderer handed a
 lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser
@@ -1591,7 +1606,9 @@ read from its top. Two more limits are known and kept
 full scale clipped (the slices keep the road DLNA and the browser share); and
 the same file queued at two slots, HQPlayer's probe of the new entry in the
 moment between a start from a second and its first reading ends that take's
-reading at the second — it reads from its top.
+reading at the second — it reads from its top. And a DSF on HQPlayer 5 was not
+read: its DSF line is taken to be 6's (10 s of the DSD bytes) — a DSF under it
+is rare.
 
 Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the
