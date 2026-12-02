@@ -88,14 +88,12 @@ class FakeHqp:
         # entry's end: the `fake` fixture puts the test's clock here, so a
         # jump of the node's clock moves the fake's with it
         self.clock = time
-        # Commands taken and not yet answered, by connection: what the test's
-        # waits read as "the fake holds a command" (busy)
-        self._open_by: dict = {}
-        # What each connection's command waits for while it is held
-        # (_hold): ("turn", its ticket), ("until", a time of its clock),
-        # ("gate", an Event the test holds)
+        # The connections whose handler is at work (busy): from bytes there to
+        # its wait for more, unless what it carries out is held (_holding):
+        # ("turn", its ticket), ("until", a time of its clock), ("gate", an
+        # Event the test holds)
+        self._active: set = set()
         self._holding: dict = {}
-        playback_clocks.FAKES.add(self)
         self.playlist: list[str] = []
         self.state = int(PlaybackState.STOPPED)
         self.track = 0
@@ -277,9 +275,17 @@ class FakeHqp:
                 fake._peer.port = self.client_address[1]
                 buf = ""
                 while True:
+                    # At work from the moment bytes are there to the moment it
+                    # waits for more with none left over (busy): the bytes leave
+                    # the kernel only once it says so
+                    fake._activity(conn, False)
                     try:
+                        with selectors.DefaultSelector() as sel:
+                            sel.register(self.request, selectors.EVENT_READ)
+                            sel.select()
+                        fake._activity(conn, True)
                         chunk = self.request.recv(65536)
-                    except OSError:
+                    except (OSError, ValueError):
                         return
                     if not chunk:
                         return
@@ -347,7 +353,6 @@ class FakeHqp:
                                 return
                             if built is not None and built[1] == "first":
                                 fake.silence(built[0])      # answered, then silent while it builds
-                            fake._answered(conn)
                         finally:
                             with fake._order:
                                 fake._served += 1
@@ -376,6 +381,16 @@ class FakeHqp:
         self._handler, self._server = Handler, Server
         self.port = 0
         self._serve()
+        # A fake made inside a test's world runs on its clock (fake_b, a
+        # second box); the `fake` fixture's, made first, joins it at once
+        self.world = None
+        if playback_clocks.current is not None:
+            self.join_world(playback_clocks.current)
+        playback_clocks.FAKES.add(self)
+
+    def join_world(self, world) -> None:
+        self.world, self.clock = world, world.clock
+        world.clock.told_first.append(self.jumped)
 
     def hold(self, command: str):
         """The next `command` — and every one after it, on any connection —
@@ -399,20 +414,16 @@ class FakeHqp:
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
         self.wire.append((self.clock.time(), conn, what, command))
-        if what == "in":
-            self._open_by[conn] = self._open_by.get(conn, 0) + 1
-        elif what == "close":
-            self._open_by.pop(conn, None)
+        if what == "close":
+            self._active.discard(conn)
             self._holding.pop(conn, None)
         if self.on_wire is not None:
             self.on_wire(self, conn, what, command)
         playback_clocks.pulse.beat()
 
-    def _answered(self, conn: int) -> None:
-        """Its answer is in the kernel: the asker's to read (a Rest on a ready
-        socket is work)."""
+    def _activity(self, conn: int, active: bool) -> None:
         with self._lock:
-            self._open_by[conn] = max(self._open_by.get(conn, 0) - 1, 0)
+            (self._active.add if active else self._active.discard)(conn)
         playback_clocks.pulse.beat()
 
     def _hold(self, conn: int, what) -> None:
@@ -430,24 +441,22 @@ class FakeHqp:
         holds — or bytes sent to it it has not read."""
         now = self.clock.monotonic()
         with self._lock:
-            working = [conn for conn, n in self._open_by.items() if n > 0
-                       and not self._holds(self._holding.get(conn), now)]
+            working = [conn for conn in self._active if not self._holds(self._holding.get(conn), now)]
             # ...and a connection the kernel took that it has not accepted yet:
             # the asker's first command may already wait in it
             conns = list(self._conns) + ([self._srv.socket] if getattr(self, "_srv", None) is not None else [])
         if working:
             return f"the fake HQPlayer carries out a command on {len(working)} connection(s)"
-        try:
-            with selectors.DefaultSelector() as sel:
-                for c in conns:
-                    try:
-                        sel.register(c, selectors.EVENT_READ)
-                    except (ValueError, OSError):
-                        pass
-                if sel.get_map() and sel.select(0):
-                    return "the fake HQPlayer has bytes to read"
-        except (ValueError, OSError):
-            pass
+        with selectors.DefaultSelector() as sel:
+            for c in conns:
+                try:
+                    sel.register(c, selectors.EVENT_READ)
+                except (ValueError, OSError):
+                    continue        # closed by another thread meanwhile: nothing to read
+                if playback_clocks._unacked(c):
+                    return "an answer of the fake HQPlayer is on its way"
+            if sel.get_map() and sel.select(0):
+                return "the fake HQPlayer has bytes to read"
         return None
 
     def _holds(self, what, now) -> bool:
@@ -848,9 +857,7 @@ def any_address(monkeypatch):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeHqp()
-    f.world = playback_clocks.wire(monkeypatch)
-    f.clock = f.world.clock
-    f.world.clock.told_first.append(f.jumped)
+    f.join_world(playback_clocks.wire(monkeypatch))
     monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
     monkeypatch.setattr(settings, "hqplayer_port", f.port)
     monkeypatch.setattr(settings, "music_library_path", "/music")
@@ -3052,7 +3059,16 @@ class HqpMeterPort:
         now = self.fake.clock.monotonic()
         with self._cv:
             late = [p for p, at in self._next.items() if at <= now]
-        return "the fake meter port has a frame to send" if late else None
+        if late:
+            return "the fake meter port has a frame to send"
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(self._srv, selectors.EVENT_READ)
+                if sel.select(0):
+                    return "the fake meter port has a connection to take"
+        except (OSError, ValueError):
+            pass            # closed: it takes nothing more
+        return None
 
     def _serve(self) -> None:
         while not self._stopping.is_set():
@@ -3061,6 +3077,8 @@ class HqpMeterPort:
             except OSError:
                 return
             self.accepts += 1
+            with self._cv:      # its first frame is due now, before its thread runs
+                self._next[conn.getpeername()[1]] = self.fake.clock.monotonic()
             threading.Thread(target=self._stream, args=(conn,), daemon=True, name="fake-meter-stream").start()
 
     def _frame(self):
@@ -3082,8 +3100,6 @@ class HqpMeterPort:
         port = conn.getpeername()[1]
         if self._ledger is not None:
             self._ledger.accepted(port)
-        with self._cv:
-            self._next[port] = clock.monotonic()
         try:
             with conn:
                 while not self._stopping.is_set():
@@ -3099,7 +3115,8 @@ class HqpMeterPort:
                         except OSError:
                             return
                     with self._cv:
-                        # never a burst: a clock moved far on starts the frames again from now
+                        # A clock moved far on starts the frames again from now:
+                        # at most one more frame at that instant, never the gap's
                         self._next[port] = max(self._next[port] + self.FRAME_S, clock.monotonic() - self.FRAME_S / 2)
                     playback_clocks.pulse.beat()
         finally:
@@ -7672,6 +7689,7 @@ def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatc
         with proxy._lock:                               # MediaProxy.open_stream's own first steps
             second = proxy._begin.pop(toks[3], 0.0)
         proxy._count(toks[3], second)
+        _polls(fake, 1)                                 # a read of the take itself, not the start's word
         assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
                         and mgr._latest_status.get("position", 0) >= 120), mgr._latest_status
     finally:
@@ -7715,6 +7733,9 @@ def test_a_waiting_start_whose_bytes_land_during_a_build_goes_after_it(fake, mon
         ended = b._link.build.begin("SetFilter", {})
         n = len(fake.commands)
         prov.go.set()
+        # The bytes have landed (the fetch worker is no party of the clock's
+        # before it says so): what is proved is that they wait for the build
+        assert _wait(lambda: streaming_service.get_proxy()._peek(toks[3]).audio is not None, 5.0)
         playback_clocks.passes(1.0)
         assert ("SelectTrack", "3") not in _starts(fake, n) and raised == []
         ended("answered")
@@ -9433,7 +9454,7 @@ def test_past_the_limit_a_silent_hqplayer_is_asked_less_and_less(fake, output, m
     fake.build("SetFilter", 60.0)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     assert _wait(lambda: (_link().build.state or {}).get("unfinished"), timeout=5)
-    t0 = time.time()
+    t0 = fake.clock.time()                  # the arrivals' own clock
     playback_clocks.passes(6.0)
     asks = [ts for ts, c in fake.arrivals if c == "Status" and ts >= t0]
     # 0.3 s silent each, then 1, 2, 4 s apart: four or five in six seconds, not twenty
@@ -12813,7 +12834,7 @@ def test_an_address_set_back_to_a_building_hqplayer_supersedes_its_owed_stop(
                                                                      port=fake.port))
     try:
         assert mgr.active.link is link_a
-        time.sleep(0.5)
+        playback_clocks.passes(0.5)
         assert [c for ts, c in fake.arrivals if ts >= began and c == "Stop"] == []
     finally:
         mgr.active.shutdown()
