@@ -161,14 +161,21 @@ def test_each_client_gets_a_context_of_its_own():
 
 
 @on_linux
-def test_a_root_the_process_had_not_cached_is_refused_by_the_default_and_taken_by_the_policy(
+def test_the_policy_asks_the_os_at_each_handshake_and_the_default_keeps_its_copy(
         pki, monkeypatch):
+    """One context of each, made before the OS has the root: the default one
+    keeps the copy it took (Windows' cached store), the policy's asks the OS
+    again at the next handshake (Windows' engine, which fetches the root). On
+    Linux both read the same store, so only their timing tells them apart; the
+    Windows engine itself is the owner's live check."""
     serve, store = pki
     url = serve("here")
-    before = ssl.create_default_context()      # the process's copy of the store
-    monkeypatch.setenv("SSL_CERT_FILE", str(store))
-    _refused(url, before)
-    assert _get(url, tls_trust.context()) == b"ok"
+    default, policy = ssl.create_default_context(), tls_trust.context()
+    _refused(url, default)
+    _refused(url, policy)
+    monkeypatch.setenv("SSL_CERT_FILE", str(store))   # the OS has the root now
+    _refused(url, default)
+    assert _get(url, policy) == b"ok"
 
 
 @on_linux
@@ -337,15 +344,18 @@ def _dotted(node, aliases) -> str:
 
 
 def _client_kind(name: str) -> str:
-    if name in ("urllib.request.urlopen", "urllib.request.build_opener"):
+    if name in ("urllib.request.urlopen", "urllib.request.build_opener",
+                "http.client.HTTPSConnection"):
         return "urllib"
     head, _, last = name.rpartition(".")
-    if head == "httpx" and last in _HTTPX:
+    if head == "httpx" and last in _HTTPX | {"HTTPTransport", "AsyncHTTPTransport"}:
         return "httpx"
     if head == "requests":
         return "requests"
-    if name == "aiohttp.ClientSession":
+    if name in ("aiohttp.ClientSession", "aiohttp.request"):
         return "aiohttp"
+    if name == "asyncio.open_connection":
+        return "asyncio"
     if name in ("anthropic.Anthropic", "anthropic.AsyncAnthropic",
                 "openai.OpenAI", "openai.AsyncOpenAI"):
         return "sdk"
@@ -382,14 +392,16 @@ class _Walk(ast.NodeVisitor):
 
     def visit_Call(self, node):
         kind = _client_kind(_dotted(node.func, self.aliases))
+        if kind == "asyncio" and not any(k.arg == "ssl" for k in node.keywords):
+            kind = ""                                  # a plain TCP stream, no TLS
         if kind:
             tls = [k.value for k in node.keywords if k.arg in _TLS_ARGS]
             self.clients.append((self.where(), node.lineno, kind,
                                  any(_names_the_policy(v) for v in tls)))
         for k in node.keywords:
-            if k.arg in ("verify", "ssl") and isinstance(k.value, ast.Constant) \
-                    and k.value.value is False:
-                self.unverified.append((self.where(), node.lineno, f"{k.arg}=False"))
+            if k.arg in ("verify", "ssl") and any(
+                    isinstance(c, ast.Constant) and c.value is False for c in ast.walk(k.value)):
+                self.unverified.append((self.where(), node.lineno, f"{k.arg}: False"))
         self.generic_visit(node)
 
     def visit_Attribute(self, node):
