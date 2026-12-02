@@ -269,6 +269,7 @@ class PlaybackManager:
                 # Said again without the hold: the switch it may have set
                 # (load_meter.listening) is let go with it
                 self._push_status(dict(self._latest_status))
+                self._follow_here()
                 raise
         try:
             yield
@@ -283,6 +284,8 @@ class PlaybackManager:
                 finally:
                     self._hold = None
                     self._push_status(dict(self._latest_status))
+                    # HQPlayer attached again, or — that failed — nothing: watched then
+                    self._follow_here()
 
     def publish_status(self) -> None:
         """The latest status again, to every page: a job that never got the
@@ -547,18 +550,25 @@ class PlaybackManager:
         output, else the watch of its transport (hqp_here.follow). Followed
         at an output that stands: a switch detaches (None) and then
         attaches, and the detach's own follow would dial a watch the attach
-        lets go at once."""
+        lets go at once. A job's hold follows once it lets the output go
+        (hold): its lend is HQPlayer here driven, and what stands after it
+        — HQPlayer attached again, or nothing if that failed — is known only
+        then."""
         try:
             return self._switch_output(output_type, stop_old=stop_old, by_hold=by_hold,
                                        spot=spot, again=again, **cfg)
         finally:
-            if output_type is not None or by_hold:     # a job's lend stops a watch
-                import hqp_here
-                try:
-                    hqp_here.follow()
-                except Exception:
-                    # the switch's own outcome stands; the watch follows at its next event
-                    logger.exception("the watch of HQPlayer here did not follow the output")
+            if output_type is not None and not by_hold:
+                self._follow_here()
+
+    @staticmethod
+    def _follow_here() -> None:
+        import hqp_here
+        try:
+            hqp_here.follow()
+        except Exception:
+            # the switch's own outcome stands; the watch follows at its next event
+            logger.exception("the watch of HQPlayer here did not follow the output")
 
     def _switch_output(self, output_type: Optional[str], *, stop_old: bool = True,
                        by_hold: bool = False, spot: Optional[Spot] = None,

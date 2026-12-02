@@ -768,6 +768,7 @@ class _Watch:
             self.connected = True
             dropped = self._dropped
         reached = False
+        pushes = 0              # the pushes after the subscribe's answer, this session
         try:
             if dropped is not None:
                 self._lost(at, dropped)
@@ -787,7 +788,8 @@ class _Watch:
                         return "lost", reached
                     continue
                 if got == "timeout":
-                    if link.build.building() is not None:
+                    build = link.build.building()
+                    if build is not None and not build.get("not_answering"):
                         continue        # HQPlayer builds a setting of ours: silent, not wedged
                     if not reached:
                         self._lost(at, "took the connection and answered nothing")
@@ -812,8 +814,9 @@ class _Watch:
                     if not reached:
                         reached = True
                         self._reached(at)
-                    if state != PlaybackState.PLAYING:
-                        self._quiet_since = None    # a change pushed: its pushes flow
+                    if state != PlaybackState.PLAYING or pushes:
+                        self._quiet_since = None    # a change pushed, or a cadence: its pushes flow
+                    pushes += 1
                     self._say(state == PlaybackState.PLAYING)
                 if len(buf) > ANSWER_LIMIT:
                     self._lost(at, "a line past the answer limit")
@@ -846,6 +849,9 @@ class _Watch:
             logger.debug("HQPlayer at %s:%d: its transport still not heard (%s)", *at, why)
 
     def _reached(self, at: tuple) -> None:
+        if self._quiet_since is not None:
+            logger.debug("HQPlayer at %s:%d answered its subscribe again", *at)
+            return
         if self._lost_since is not None:
             away = datetime.timedelta(seconds=max(0, round(time.time() - self._lost_since)))
             self._lost_since = None
@@ -1695,8 +1701,10 @@ class HqpLink:
         if how == "lost" and b is not None:
             b._lost_sight()
         watcher = self.watcher
-        if watcher is not None:
-            watcher.nudge()             # a subscribe the build left unanswered is asked again now
+        if watcher is not None and how == "answered":
+            # HQPlayer answers again: a watch that lost it to the build's
+            # silence (a subscribe in its pause) dials now, not at its pause's end
+            watcher.nudge()
         self._poke()
 
     def _poke(self) -> None:

@@ -10365,6 +10365,27 @@ def test_switched_away_the_node_watches_hqplayer_here_and_switched_back_it_does_
     assert _wait(lambda: fake.subscribers() == 0, timeout=3)
 
 
+@pytest.mark.hqp_watch
+def test_a_hold_watches_nothing_and_a_failed_re_attach_after_it_is_watched(fake, output, monkeypatch):
+    """A benchmark's lend is HQPlayer here driven by the job: no watch while
+    it lasts. HQPlayer not attached again after it (building, silent): the
+    node plays to nothing, and HQPlayer here is watched."""
+    import hqp_here
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda kind: None)
+    monkeypatch.setattr(hqp_here, "_watching", None)
+    mgr, b = output
+    with mgr.hold("benchmark", "The HQPlayer benchmark is running"):
+        assert hqp_here._watching is None and fake.subscribers() == 0
+
+        def refused(self):
+            raise ConnectionError("HQPlayer is not answering")
+        monkeypatch.setattr(HqpBackend, "start", refused)
+    assert mgr.active is None and mgr.held is None
+    assert _wait(lambda: fake.subscribers() == 1, timeout=3)
+    hqp_here._watching.link.unwatch(hqp_here._watching)
+
+
 def test_a_reorder_on_a_lost_mirror_is_the_queues_alone(fake, output, monkeypatch):
     """A playlist that is no mirror is not edited by the queue's
     indices: the new order is the queue's alone, and the entry HQPlayer
