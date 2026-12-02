@@ -595,7 +595,9 @@ def test_a_floor_never_pushed_says_how_to_make_it_again(stand):
 import hashlib  # noqa: E402
 import http.server  # noqa: E402
 import importlib.util  # noqa: E402
+import io  # noqa: E402
 import json  # noqa: E402
+import tarfile  # noqa: E402
 import threading  # noqa: E402
 
 from desktop import release_images  # noqa: E402
@@ -691,14 +693,66 @@ def _publish(runtime, variant="m0-a0-s0", platforms=("amd64", "arm64"), labels=N
     return index, sizes
 
 
-def _publish_sources(image, runtime, variant, labels=None) -> tuple:
+GOMP = {"url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/gcc-8.5.0-28.el8_10.alma.1.src.rpm",
+        "sha256": "c9" * 32}
+SNDFILE = {"url": "https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz",
+           "sha256": "37" * 32}
+PNG_TEXT = {"url": "https://raw.githubusercontent.com/pnggroup/libpng/v1.6.43/LICENSE", "sha256": "73" * 32,
+            "file": "libpng-1.6.43-LICENSE"}
+
+
+def _wheel_libraries(arch, unknown=None) -> list:
+    """The libraries a wheel carries, as image_sources.py inventory lists them."""
+    libraries = [
+        {"file": "scikit_learn.libs/libgomp-e985bcbb.so.1.0.0", "name": "libgomp.so.1.0.0", "project": "libgomp",
+         "licence": "GPL-3.0-or-later WITH GCC-exception-3.1", "copyleft": True,
+         "version": "8.5.0-28.el8_10.alma.1", "source": GOMP},
+        {"file": f"_soundfile_data/libsndfile_{arch}.so", "name": "libsndfile.so.1", "project": "libsndfile",
+         "licence": "LGPL-2.1-or-later", "copyleft": True, "version": "1.2.2", "source": SNDFILE},
+        {"file": "torchvision.libs/libpng16.499f6a6c.so.16", "name": "libpng16.so.16", "project": "libpng",
+         "licence": "libpng-2.0", "copyleft": False, "licence_text": PNG_TEXT},
+        {"file": "pillow.libs/libjpeg-6dc8d115.so.62.4.0", "name": "libjpeg.so.62.4.0", "project": "libjpeg-turbo",
+         "licence": "IJG AND BSD-3-Clause AND Zlib", "copyleft": False,
+         "licence_file": "pillow-13.0.0.dist-info/licenses/LICENSE"}]
+    if unknown:
+        libraries.append({"file": "mystery.libs/libmystery-12345678.so.1", "name": "libmystery.so.1",
+                          "unknown": unknown})
+    return libraries
+
+
+def _layer(files: dict) -> dict:
+    """A gzip'd tar layer holding `files`, served by the registry."""
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    digest, raw = _blob(packed.getvalue())
+    _Served.blobs[digest] = raw
+    return {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": digest, "size": len(raw)}
+
+
+def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tuple:
     """One artifact of an image's sources in the served registry: (its
-    digest, the size of its layers)."""
+    digest, the size of its layers). `bundled`: "held" — the package list
+    names copyleft libraries its wheels carry and /bundled/ holds their
+    sources; "short" — it lacks one; "absent" — an artifact with no
+    /bundled/ layer; "unidentified" — the libraries listed by name alone."""
     config, raw = _blob({"architecture": "amd64", "os": "linux", "config": {"Labels": labels or {
         "org.sautium.sources-of": image, release_images.LABEL_RUNTIME: runtime,
         release_images.LABEL_VARIANT: variant}}})
     _Served.blobs[config] = raw
-    layers = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
+    libraries = (["libgomp-e985bcbb.so.1.0.0"] if bundled == "unidentified" else _wheel_libraries("amd64"))
+    packages = {"image": image, "variant": variant, "runtime": runtime, "platforms": {"amd64": {
+        "python": [{"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
+                    "bundled": libraries}]}}}
+    fetched = [{"file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm", **GOMP},
+               {"file": "libsndfile-1.2.2.tar.xz", **SNDFILE}][:1 if bundled == "short" else 2]
+    big = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
+    layers = [*big[:2 if bundled == "absent" else 3],
+              *([] if bundled == "absent" else [_layer({"bundled/fetched.json": json.dumps(fetched).encode()})]),
+              _layer({"packages.json": json.dumps(packages).encode()})]
     manifest, raw = _blob({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
                            "config": {"digest": config, "size": len(raw)}, "layers": layers})
     _Served.blobs[manifest] = raw
@@ -789,7 +843,9 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
     """A commit of the stand whose tree has the image's inputs and a list
     naming an image for each variant, published in the served registry with
     its sources beside it (`sources`: "published", "absent" from the list,
-    "unserved" by the registry, "misnamed" — labelled for another image)."""
+    "unserved" by the registry, "misnamed" — labelled for another image —,
+    or one of _publish_sources' `bundled` cases: "short", "unbundled" (its
+    "absent"), "unidentified")."""
     backend = stand.repo / "backend"
     (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
     for path in INPUTS:
@@ -813,6 +869,9 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
             images[variant]["sources"] = "sha256:" + "8" * 64
         elif sources == "misnamed":
             images[variant]["sources"] = _publish_sources("sha256:" + "7" * 64, key, variant)[0]
+        elif sources in ("short", "unbundled", "unidentified"):
+            images[variant]["sources"] = _publish_sources(
+                index, key, variant, bundled={"unbundled": "absent"}.get(sources, sources))[0]
     listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
               "registries": [registry], "images": images if entries is None else entries}
     (stand.repo / "desktop").mkdir(exist_ok=True)
@@ -842,13 +901,17 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     (dict(sources="absent"), "names no sources for m0-a0-s0"),
     (dict(sources="unserved"), "does not serve sha256:88888888888"),
     (dict(sources="misnamed"), "are labelled for sha256:77777777777"),
+    (dict(sources="short"), "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: libsndfile.so.1 1.2.2"),
+    (dict(sources="unbundled"), "name copyleft libraries the image's wheels carry, and hold no /bundled/ layer"),
+    (dict(sources="unidentified"), "list scikit-learn's libraries by name alone"),
     (dict(move="node_user.py"), "built for other inputs"),
     (dict(move="agents/claude-code/package-lock.json"), "built for other inputs"),
     (dict(entries={}), "names no image for m0-a0-s0, m0-a1-s0, m1-a0-s1, m1-a1-s1"),
     (dict(publish=False), "does not serve"),
     (dict(sizes_off=1), "and the file says"),
 ], ids=["Claude Code in the image", "an image that does not say", "no sources named", "sources nobody serves",
-        "sources of another image", "an input moved", "a file added under an input", "no image named",
+        "sources of another image", "a bundled library's source missing", "sources with no /bundled/ layer",
+        "sources made before the bundled libraries were identified", "an input moved", "a file added under an input", "no image named",
         "a digest nobody serves", "other sizes than the file's"])
 def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
     stand.commit("0.2.0")
@@ -929,6 +992,7 @@ labels = dict(v.split("=", 1) for f, v in zip(args, args[1:]) if f == "--label")
 if "--output" in args:
     context, dest = pathlib.Path(args[-1]), value("--output").split("dest=")[1].split(",")[0]
     shutil.copyfile(context / "Dockerfile", record / "inventory.Dockerfile")
+    shutil.copyfile(context / "bundled_libraries.json", record / "inventory.table.json")
     for platform in value("--platform").split(","):
         out = pathlib.Path(dest) / platform.replace("/", "_")
         (out / "apt" / "sources.list.d").mkdir(parents=True)
@@ -945,7 +1009,7 @@ pathlib.Path(value("--metadata-file")).write_text(json.dumps({"containerimage.di
 """
 
 
-def _held(arch, npm_gpl=False) -> dict:
+def _held(arch, npm_gpl=False, unknown=None) -> dict:
     """What a published image of `arch` holds, as image_sources.py inventory lists it."""
     ubuntu = [{"package": "ffmpeg", "version": "7:4.4.2-0ubuntu0.22.04.1", "source": "ffmpeg",
                "source_version": "7:4.4.2-0ubuntu0.22.04.1", "architecture": arch, "gpl": True},
@@ -960,13 +1024,15 @@ def _held(arch, npm_gpl=False) -> dict:
                        "source_version": "12.3.0-1ubuntu1~22.04.1", "architecture": arch, "gpl": True})
     return {"architecture": arch, "runtimes": {"cpython": "3.11.18"}, "ubuntu": ubuntu,
             "python": [{"name": "mutagen", "version": "1.47.0", "licence": "GPL-2.0-or-later", "gpl": True},
-                       {"name": "fastapi", "version": "0.115.0", "licence": "MIT", "gpl": False}],
+                       {"name": "fastapi", "version": "0.115.0", "licence": "MIT", "gpl": False},
+                       {"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
+                        "bundled": _wheel_libraries(arch, unknown if arch == "arm64" else None)}],
             "npm": [{"name": "@openai/codex", "version": "0.166.0", "licence": "Apache-2.0", "gpl": False},
                     *([{"name": "left-pad-gpl", "version": "1.0.0", "licence": "GPL-3.0", "gpl": True}]
                       if npm_gpl else [])]}
 
 
-def _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=False):
+def _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=False, unknown=None):
     """A stand whose tree is ready for `images build`, a docker that does
     what buildx would and records what it was asked, and the registry
     already holding what that docker says it pushed."""
@@ -982,7 +1048,7 @@ def _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=False):
     record.mkdir()
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps({"record": str(record), "images": images, "sources": sources,
-                                "held": {arch: _held(arch, npm_gpl) for arch in ("amd64", "arm64")}}))
+                                "held": {arch: _held(arch, npm_gpl, unknown) for arch in ("amd64", "arm64")}}))
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "docker").write_text(FAKE_DOCKER.replace("{python}", sys.executable))
@@ -1007,6 +1073,8 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     assert [c[c.index("--platform") + 1] for c in listed] == ["linux/amd64,linux/arm64"] * 4
     assert all(c[c.index("--output") + 1].endswith(",platform-split=true") for c in listed)
     assert (record / "inventory.Dockerfile").read_text().startswith(f"FROM {registry}@{images['m1-a1-s1']} AS image\n")
+    # the libraries the wheels carry are identified in the image, by the table of this tree
+    assert (record / "inventory.table.json").read_bytes() == (SCRIPT.parent / "bundled_libraries.json").read_bytes()
     pushed = [c for c in calls if "--push" in c and "-f" not in c]
     assert [c[c.index("-t") + 1] for c in pushed] == [f"{registry}:{v}-{key[:12]}-sources"
                                                       for v in release_images.VARIANTS]
@@ -1022,6 +1090,12 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
         {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.1"},
         {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.2"}]
     assert json.loads((made / "pypi.json").read_text()) == [{"name": "mutagen", "version": "1.47.0"}]
+    # the copyleft libraries' sources of both architectures, once each, and the licence texts no wheel carries
+    assert json.loads((made / "bundled.json").read_text()) == [
+        {**GOMP, "file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm"}, {**SNDFILE, "file": "libsndfile-1.2.2.tar.xz"},
+        {"url": PNG_TEXT["url"], "sha256": PNG_TEXT["sha256"], "file": "licences/libpng-1.6.43-LICENSE"}]
+    assert "COPY --link --from=bundled /sources/ /bundled/" in (made / "Dockerfile").read_text()
+    assert "8 libraries their wheels carry (2 copyleft sources, 1 licence texts)" in result.stdout
     held = json.loads((made / "packages.json").read_text())
     assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
     assert sorted(held["platforms"]) == ["amd64", "arm64"] and len(held["platforms"]["arm64"]["ubuntu"]) == 3
@@ -1032,6 +1106,22 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     git(stand.repo, "push", "-q", "origin", "HEAD:main")
     checked = stand.run("images", "check", "--online", "--plain-http")
     assert checked.returncode == 0 and "sources 2100 MB" in checked.stdout, checked.stdout + checked.stderr
+
+
+@pytest.mark.parametrize("unknown", ["no row of the table names it",
+                                     "its version: the library names none the table can read"])
+def test_a_library_the_table_does_not_identify_stops_the_build_by_name(stand, registry, tmp_path, monkeypatch,
+                                                                       unknown):
+    _build_stand(stand, registry, tmp_path, monkeypatch, unknown=unknown)
+    before = (stand.repo / "desktop" / "release_images.json").read_bytes()
+    result = stand.run("images", "build", "--builder", "lab", "--registry", registry, "--plain-http")
+    assert result.returncode != 0, result.stdout
+    assert ("m0-a0-s0 carries libraries bundled_libraries.json does not identify" in result.stderr
+            and f"arm64 scikit-learn 1.9.1: mystery.libs/libmystery-12345678.so.1 (libmystery.so.1) — {unknown}"
+            in result.stderr), result.stderr
+    assert (stand.repo / "desktop" / "release_images.json").read_bytes() == before
+    calls = [json.loads(line) for line in (tmp_path / "record" / "calls.jsonl").read_text().splitlines()]
+    assert not [c for c in calls if "org.sautium.sources-of" in " ".join(c)]        # no sources pushed
 
 
 def test_an_image_with_npm_packages_under_the_gpl_is_not_published_without_their_sources(stand, registry, tmp_path,
@@ -1096,10 +1186,11 @@ def test_a_python_package_is_marked_by_the_licence_it_declares_or_else_by_its_ow
     dist("epsilon", "5.0", licence_file=("LICENSE", "BSD 3-Clause License"))
     # a declared licence is the package's own: the bundled code its licence files also name is not
     dist("zeta", "6.0", "License: BSD-3-Clause", licence_file=("LICENSE", "bundles GNU General Public License code"))
-    found = {p["name"]: p for p in sources.python_packages(tmp_path)}
+    found = {p["name"]: p for p in sources.python_packages(tmp_path, [])}
     assert {name: p["gpl"] for name, p in found.items()} == {
         "alpha": False, "beta": True, "gamma": True, "delta": True, "epsilon": False, "zeta": False}
-    assert found["alpha"]["licence"] == "MIT" and found["alpha"]["bundled"] == ["libsndfile-1a2b.so.1.0.31"]
+    # what a wheel carries is never marked by its distribution's licence (tests/test_image_sources.py)
+    assert found["alpha"]["licence"] == "MIT" and "bundled" not in found["alpha"]
     assert found["beta"]["licence"] == "GNU Lesser General Public License v3 (LGPLv3)"
 
 

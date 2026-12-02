@@ -100,11 +100,13 @@ another key, off its history — is no release of this script's.
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.error
 import urllib.parse
@@ -351,10 +353,13 @@ PUBLISHED_CLAUDE_CODE = ("on-demand", "none")
 # The image whose package list and sources an artifact holds
 LABEL_SOURCES_OF = "org.sautium.sources-of"
 SOURCES_SCRIPT = ROOT / "scripts" / "image_sources.py"
+# What each library a wheel carries is, under what licence, and where a
+# copyleft one's source is (image_sources.bundled_libraries)
+BUNDLED_TABLE = ROOT / "scripts" / "bundled_libraries.json"
 # Run in the published image itself, once per architecture: what it holds
 INVENTORY_DOCKERFILE = """FROM {image} AS image
-COPY image_sources.py /tmp/image_sources.py
-RUN python3 -I /tmp/image_sources.py inventory /out
+COPY image_sources.py bundled_libraries.json /tmp/
+RUN python3 -I /tmp/image_sources.py inventory /tmp/bundled_libraries.json /out
 
 FROM scratch
 COPY --from=image /out/ /
@@ -362,7 +367,8 @@ COPY --from=image /out/ /
 # The sources artifact: fetched in the image's own Ubuntu base, laid into an
 # image of nothing else. Each piece is a stage and a linked layer of its own,
 # so the variants' Ubuntu sources — one list, one cached fetch — are one
-# blob of the registry
+# blob of the registry. Its last two layers are the small ones `tag` reads:
+# the list of what /bundled/ holds, and the package list
 SOURCES_DOCKERFILE = """FROM {base} AS fetch
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 ca-certificates \\
     && rm -rf /var/lib/apt/lists/*
@@ -377,9 +383,15 @@ FROM fetch AS pypi
 COPY pypi.json /tmp/pypi.json
 RUN python3 -I /usr/local/lib/image_sources.py pypi /tmp/pypi.json /sources
 
+FROM fetch AS bundled
+COPY bundled.json /tmp/bundled.json
+RUN python3 -I /usr/local/lib/image_sources.py bundled /tmp/bundled.json /sources /listing
+
 FROM scratch
 COPY --link --from=ubuntu /sources/ /ubuntu/
 COPY --link --from=pypi /sources/ /pypi/
+COPY --link --from=bundled /sources/ /bundled/
+COPY --link --from=bundled /listing/fetched.json /bundled/fetched.json
 COPY --link packages.json /packages.json
 """
 
@@ -503,10 +515,58 @@ def image_sizes(registry: Registry, digest: str, runtime: str, variant: str,
     return sizes
 
 
+def layer_file(registry: Registry, layer: dict, name: str) -> Optional[bytes]:
+    """The file `name` in one of an artifact's small layers (its package
+    list, the list of what /bundled/ holds); None where the layer is too
+    large to be that, or holds no such file."""
+    if layer["size"] > REGISTRY_BODY_MAX:
+        return None
+    body = registry.get("blobs", layer["digest"])
+    try:
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as tar:
+            for member in tar:
+                if member.isfile() and member.name.removeprefix("./") == name:
+                    return tar.extractfile(member).read()
+    except tarfile.TarError as e:
+        raise Refused(f"{layer['digest'][:19]}… is not a layer this script reads: {e}") from None
+    return None
+
+
+def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) -> None:
+    """The sources artifact's package list, and — where it names copyleft
+    libraries the image's wheels carry — each one's source in its /bundled/
+    layer, as that layer's list says it was fetched and checked."""
+    listed = layer_file(registry, layers[-1], "packages.json")
+    if listed is None:
+        raise Refused(f"the sources {digest[:19]}… hold no package list in their last layer")
+    copyleft = set()
+    for arch, held in sorted(json.loads(listed)["platforms"].items()):
+        for dist in held["python"]:
+            for library in dist.get("bundled", []):
+                if not isinstance(library, dict):
+                    raise Refused(f"the sources {digest[:19]}… list {dist['name']}'s libraries by name alone: "
+                                  "they were made before each library a wheel carries was identified — run "
+                                  "images build again")
+                if library["copyleft"]:
+                    copyleft.add((library["source"]["url"], library["source"]["sha256"],
+                                  f"{arch} {dist['name']} {dist['version']}: {library['name']} {library['version']}"))
+    if not copyleft:
+        return
+    fetched = layer_file(registry, layers[-2], "bundled/fetched.json") if len(layers) > 1 else None
+    if fetched is None:
+        raise Refused(f"the sources {digest[:19]}… name copyleft libraries the image's wheels carry, and hold no "
+                      "/bundled/ layer with their sources — run images build again")
+    held = {(f["url"], f["sha256"]) for f in json.loads(fetched)}
+    missing = sorted(what for url, sha256, what in copyleft if (url, sha256) not in held)
+    if missing:
+        raise Refused(f"the sources {digest[:19]}…'s /bundled/ layer lacks the sources of: " + "; ".join(missing))
+
+
 def sources_size(registry: Registry, digest: str, image: str, runtime: str, variant: str) -> int:
     """What `digest` is on the registry, checked as the sources of `image`:
     one image whose labels name that image, this runtime key and this
-    variant. The compressed size of its layers."""
+    variant, and that holds the sources of the copyleft libraries its
+    package list names. The compressed size of its layers."""
     manifest = json.loads(registry.get("manifests", digest))
     if manifest.get("mediaType") in INDEX_TYPES or "manifests" in manifest:
         raise Refused(f"the sources {digest[:19]}… are an index, not one artifact — build without attestations")
@@ -516,6 +576,7 @@ def sources_size(registry: Registry, digest: str, image: str, runtime: str, vari
     if said != (image, runtime, variant):
         raise Refused(f"the sources {digest[:19]}… are labelled for {str(said[0])[:19]}… ({said[2]!r}, "
                       f"{str(said[1])[:12]}…), not for {image[:19]}… ({variant!r}, {runtime[:12]}…)")
+    bundled_sources_held(registry, digest, manifest["layers"])
     return sum(layer["size"] for layer in manifest["layers"])
 
 
@@ -613,6 +674,40 @@ def image_base(commit: str, listed: dict) -> str:
     return found.group(1)
 
 
+def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
+    """What the sources' /bundled/ layer must hold for the libraries the
+    image's wheels carry: each copyleft one's source, and each permissive
+    one's licence text the wheel does not carry — every file once, by the
+    digest the table pins. A library the table could not identify, or a
+    copyleft one whose version or source it does not know, stops the
+    build by name: never a guess, never a library passed over."""
+    unknown, wanted = [], {}
+    for arch, each in sorted(held.items()):
+        for dist in each["python"]:
+            for library in dist.get("bundled", []):
+                if "unknown" in library:
+                    unknown.append(f"    {arch} {dist['name']} {dist['version']}: {library['file']} "
+                                   f"({library['name']}) — {library['unknown']}")
+                    continue
+                if library["copyleft"]:
+                    item = {**library["source"],
+                            "file": urllib.parse.unquote(library["source"]["url"].rsplit("/", 1)[1])}
+                elif "licence_text" in library:
+                    text = library["licence_text"]
+                    item = {"url": text["url"], "sha256": text["sha256"], "file": f"licences/{text['file']}"}
+                else:
+                    continue
+                if wanted.setdefault(item["file"], item) != item:
+                    raise Refused(f"{BUNDLED_TABLE.name} names two files {item['file']}: "
+                                  f"{wanted[item['file']]['url']} and {item['url']}")
+    if unknown:
+        raise Refused(f"{variant} carries libraries {BUNDLED_TABLE.name} does not identify — a published image's "
+                      "sources are complete or it is not published:\n" + "\n".join(unknown)
+                      + f"\nAdd each to {BUNDLED_TABLE.name} (its licence; for a copyleft one, its version's source "
+                      f"and digest) and run this again. {release_images.PATH} is left as it was")
+    return sorted(wanted.values(), key=lambda w: w["file"])
+
+
 def publish_sources(builder: str, registry_name: str, plain_http: bool, platforms: Tuple[str, ...],
                     digest: str, key: str, variant: str, base: str) -> Tuple[str, int]:
     """The published image's sources, published beside it: what the image
@@ -624,6 +719,7 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
         listing, found = scratch / "inventory", scratch / "found"
         listing.mkdir()
         shutil.copyfile(SOURCES_SCRIPT, listing / "image_sources.py")
+        shutil.copyfile(BUNDLED_TABLE, listing / BUNDLED_TABLE.name)
         (listing / "Dockerfile").write_text(INVENTORY_DOCKERFILE.format(image=f"{registry_name}@{digest}"),
                                             encoding="utf-8")
         _run_shown(["docker", "buildx", "build", "--builder", builder,
@@ -639,6 +735,7 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
         ubuntu = sorted({(p["source"], p["source_version"]) for each in held.values()
                          for p in each["ubuntu"] if p["gpl"]})
         pypi = sorted({(p["name"], p["version"]) for each in held.values() for p in each["python"] if p["gpl"]})
+        bundled = bundled_wanted(variant, held)
         context = scratch / "sources"
         context.mkdir()
         shutil.copyfile(SOURCES_SCRIPT, context / "image_sources.py")
@@ -647,6 +744,7 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
             [{"source": s, "source_version": v} for s, v in ubuntu], indent=1), encoding="utf-8")
         (context / "pypi.json").write_text(json.dumps(
             [{"name": n, "version": v} for n, v in pypi], indent=1), encoding="utf-8")
+        (context / "bundled.json").write_text(json.dumps(bundled, indent=1), encoding="utf-8")
         (context / "packages.json").write_text(json.dumps(
             {"image": digest, "variant": variant, "runtime": key, "platforms": held},
             indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -655,6 +753,9 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
         print(f"    {variant}: {sum(len(each['ubuntu']) for each in held.values())} Ubuntu packages "
               f"({len(ubuntu)} source packages under the GPL or the LGPL), "
               f"{sum(len(each['python']) for each in held.values())} Python packages ({len(pypi)}), "
+              f"{sum(len(p.get('bundled', [])) for each in held.values() for p in each['python'])} libraries "
+              f"their wheels carry ({sum(1 for b in bundled if not b['file'].startswith('licences/'))} copyleft "
+              f"sources, {sum(1 for b in bundled if b['file'].startswith('licences/'))} licence texts), "
               f"over {', '.join(platforms)}\n", flush=True)
         _run_shown(["docker", "buildx", "build", "--builder", builder, "--platform", f"linux/{platforms[0]}",
                     "--label", f"{LABEL_SOURCES_OF}={digest}",

@@ -931,10 +931,16 @@ See:
   A published image is distributed, so each goes with its sources (since
   2026-12-02, AGENT-PIN-1 Q9, `scripts/image_sources.py`): the list of every
   package in it with its version, and the sources of its GPL and LGPL
-  packages at those versions (Ubuntu's source packages, PyPI's sdists), one
+  packages at those versions (Ubuntu's source packages, PyPI's sdists) and,
+  since 2026-12-02 (AGENT-PIN-1 Q13), of the copyleft libraries the wheels
+  carry — every ELF file of a distribution's RECORD but its extension
+  modules, identified by `scripts/bundled_libraries.json` (licence; for a
+  copyleft one the source of the build it carries, by digest; an unknown
+  library or version stops `images build` by name) into `/bundled/`, one
   artifact `<variant>-<key12>-sources` in the image's repository, its digest
   the entry's `sources` — still format 1: a box's reader passes over the key
-  and never pulls it; `tag` refuses an image without it, or one whose label
+  and never pulls it; `tag` refuses an image without it, one whose
+  `/bundled/` lacks a copyleft library its list names, or one whose label
   says it carries Claude Code.
   The CUDA release image (`backend/Dockerfile`) is built where it runs and
   is none of this.
