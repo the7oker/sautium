@@ -214,7 +214,19 @@ the Linux side can reach (on WSL that needs `usbipd`):
 1. Set `VERSION` in `desktop/build_common.py` to the new version, then commit
    and push `main`. The script refuses a tag whose tree states another
    version, because the installers are named after it.
-2. The node's images (below, "The node's images"):
+2. The agent CLIs the release carries (`backend/agents/`):
+
+       python scripts/agent_pins.py check
+
+   It computes each CLI's candidate: the newest plain release at least a week
+   old with a newer one after it, no deprecation or withdrawal on it or above
+   it, no advisory against it, every platform package present — for Claude
+   Code no newer than Anthropic's `stable` dist-tag. `current`: nothing to do.
+   `routine` or `hurry` (an advisory covers the pin): the release waits for
+   the bump slice (AGENT-BUMP: `notes`, the reading, `bump --verify`, the
+   agent tests in the lab), merged with its reading in the commit body.
+   `held`: read the vendor's message the script prints before deciding.
+3. The node's images (below, "The node's images"):
 
        python scripts/release.py images check
 
@@ -224,7 +236,7 @@ the Linux side can reach (on WSL that needs `usbipd`):
 
        python scripts/release.py images build
 
-3. Sign the tag:
+4. Sign the tag:
 
        python scripts/release.py tag <version>          # e.g. 0.2.0
 
@@ -259,14 +271,14 @@ the Linux side can reach (on WSL that needs `usbipd`):
    launcher's own verifier against the last signed release's list and against
    its own. It runs `git verify-tag` too. If any check refuses, the tag is
    deleted again. **It never pushes.**
-4. Push the tag with the command it prints:
+5. Push the tag with the command it prints:
 
        git push origin refs/tags/v<version>
 
-5. Build the installers from the tag: `git worktree add --detach <dir>
+6. Build the installers from the tag: `git worktree add --detach <dir>
    v<version>`, then `desktop/build_windows.py` and `desktop/build_macos.py`
    in it.
-6. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
+7. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
    It stops unless origin's `v<version>` is a signed release launchers take,
    on the very commit the installers were built from. Creating a GitHub
    release for a tag origin does not have makes GitHub create a lightweight,
