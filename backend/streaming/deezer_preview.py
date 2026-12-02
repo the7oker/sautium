@@ -18,6 +18,8 @@ import urllib.request
 from mutagen import MutagenError
 from mutagen.mp3 import MP3
 
+from desktop import tls_trust
+
 from . import deezer_catalog
 from .base import FetchedAudio, ProviderError, ProviderManifest
 from .deezer_catalog import DeezerCatalogProvider, catalog
@@ -38,7 +40,8 @@ class DeezerPreviewProvider(DeezerCatalogProvider):
         # The clip lives on the CDN, not the API: no pacer, no quota.
         url = catalog.preview_url(track_id)
         try:
-            with urllib.request.urlopen(url, timeout=self._timeout) as r:
+            with urllib.request.urlopen(url, timeout=self._timeout,
+                                        context=tls_trust.context()) as r:
                 data = r.read()
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise ProviderError(f"deezer_preview: clip fetch failed for {track_id}: {e}") from e

@@ -13,6 +13,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 import api_cooldown
+from desktop import tls_trust
 from models import TrackLyrics, ExternalMetadata
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class LrclibService:
             base_url=LRCLIB_BASE_URL,
             headers={"User-Agent": USER_AGENT},
             timeout=10.0,
+            verify=tls_trust.context(),
         )
         logger.info("LRCLIB service initialized")
 

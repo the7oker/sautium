@@ -90,7 +90,8 @@ customtkinter (MIT) · pystray (LGPL-3.0) · Pillow (MIT-CMU) · qrcode (BSD) ·
 psutil (BSD-3-Clause) · psycopg2-binary (LGPL with exceptions) · cryptography
 (Apache-2.0 OR BSD-3-Clause) · aiohttp (Apache-2.0 AND MIT) · Brotli (MIT) ·
 libtorrent (BSD) · argon2-cffi (MIT) · PyNaCl (Apache-2.0) · miniupnpc
-(BSD-3-Clause, the UPnP port mapping) · zxcvbn (MIT, the password estimate).
+(BSD-3-Clause, the UPnP port mapping) · zxcvbn (MIT, the password estimate) ·
+truststore (MIT, HTTPS verified by the operating system's own trust) · certifi (MPL-2.0).
 
 pystray and psycopg2-binary are LGPL. They are installed by pip on the
 user's machine as separate, replaceable modules (not statically linked);
@@ -113,7 +114,7 @@ argon2-cffi (MIT) · PyNaCl (Apache-2.0) · zxcvbn (MIT) · cryptography (Apache
 AND MIT) · numpy (BSD-3-Clause) · pandas (BSD-3-Clause) · scipy
 (BSD-3-Clause) · httpx (BSD-3-Clause) · zstandard (BSD-3-Clause) · requests (Apache-2.0) ·
 miniupnpc (BSD-3-Clause, the UPnP port mapping of a host-networked node) ·
-urllib3 (MIT) · certifi (MPL-2.0) · aiohttp
+urllib3 (MIT) · certifi (MPL-2.0) · truststore (MIT) · aiohttp
 (Apache-2.0 AND MIT) · Brotli (MIT) · qrcode (BSD-3-Clause) · python-json-logger (BSD-2-Clause) · pytest (MIT) ·
 pytest-asyncio (Apache-2.0) · anyascii (ISC) · pypinyin
 (MIT) · cutlet (MIT) · fugashi (MIT AND BSD-3-Clause, with MeCab) · koroman

@@ -20,6 +20,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 USER_AGENT = "Sautium/1.0 ( https://sautium.net )"
@@ -55,11 +57,12 @@ def parse_directory(html: str) -> Optional[Tuple[str, str]]:
 
 
 def _text(url: str) -> str:
-    """One listing page (standard library only: the launcher's P2P layer
-    carries no HTTP client of its own beyond aiohttp's server). An HTTP error
-    raises, as a redirect is followed."""
+    """One listing page (urllib: the launcher's P2P layer carries no HTTP
+    client of its own beyond aiohttp's server), verified by the node's TLS
+    policy. An HTTP error raises, as a redirect is followed."""
     from urllib.request import Request, urlopen
-    with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=30.0) as r:
+    with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=30.0,
+                 context=tls_trust.context()) as r:
         return r.read(1 << 20).decode("utf-8", "replace")
 
 

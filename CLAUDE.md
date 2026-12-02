@@ -1094,6 +1094,21 @@ below bind with or without it.
    workers) are unavailable on the http origin: HMAC comes from
    `sha256.js`, copy has an `execCommand` fallback, and anything
    needing a microphone would need the TLS front.
+9. **Every HTTPS call the node makes verifies through the operating
+   system's own trust** (since 2026-12-02, TLS-TRUST-1, B-250: a fresh
+   Windows refused the seed's certificate — Python's default context
+   trusts only the roots the machine's store has cached, and Windows
+   fetches a missing one for its own chain engine alone).
+   `desktop/tls_trust.context()` is the one policy — `truststore`
+   (CryptoAPI's chain engine on Windows, the Security framework on macOS,
+   the system store on Linux), certifi's bundle where it cannot run — a
+   fresh context per client (truststore holds its lock across a
+   handshake), passed to each: `context=`, `verify=`,
+   `TCPConnector(ssl=)`, an SDK's `http_client`, pylast's `SSL_CONTEXT`.
+   Peer TLS keeps its pin (`peer_auth`), the loopback its plain HTTP.
+   Never `verify=False`, `CERT_NONE` or a fallback to an unverified
+   call: `tests/test_tls_trust.py` holds every client of the node to the
+   policy and names the few that are not, each with its reason.
 
 **Before any public release, multi-user deployment, or remote-access
 feature** (Tailscale exposure, "headless mode", reverse proxy), the

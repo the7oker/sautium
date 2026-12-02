@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from decimal import Decimal
 
 from config import settings
+from desktop import tls_trust
 from photo_fetch import TransientFetchError
 from sql_queries import ARTIST_ENGAGED
 from models import (
@@ -38,6 +39,12 @@ logger = logging.getLogger(__name__)
 # published 5 req/s per address; the lock is held through the sleep, which is
 # what queues the callers onto the pace.
 _PACE_S = 0.34
+
+# pylast builds every request's client with its module's SSL_CONTEXT, read at
+# the call — made at its import from the default context, which on a fresh
+# Windows trusts only the roots the machine's store has cached (B-250). One
+# context for every request: they are paced one slot at a time anyway.
+pylast.SSL_CONTEXT = tls_trust.context()
 _pace_lock = threading.Lock()
 _last_call = 0.0
 

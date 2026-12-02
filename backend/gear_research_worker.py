@@ -206,8 +206,10 @@ def _call_anthropic_research(system_prompt: str, user_msg: str) -> Optional[Dict
     if not settings.anthropic_api_key:
         return None
     import anthropic
+    from desktop import tls_trust
     client = anthropic.Anthropic(
-        api_key=settings.anthropic_api_key, timeout=RESEARCH_TIMEOUT_SECONDS
+        api_key=settings.anthropic_api_key, timeout=RESEARCH_TIMEOUT_SECONDS,
+        http_client=anthropic.DefaultHttpxClient(verify=tls_trust.context()),
     )
     messages: List[Dict[str, Any]] = [{"role": "user", "content": user_msg}]
     response = None

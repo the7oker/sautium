@@ -45,7 +45,7 @@ imagehash>=4.3.1
 
 # AI/LLM
 anthropic>=0.79.0
-openai>=1.0.0
+openai>=1.17.0   # DefaultHttpxClient: the client carries the node's TLS policy (desktop/tls_trust.py)
 # SDK 2.0 removed mcp.server.fastmcp (FastMCP left the SDK) — the assistant
 # MCP server targets the 1.x API; unpinned installs silently broke its spawn.
 mcp>=1.2,<2
@@ -86,6 +86,10 @@ zstandard>=0.22.0   # ListenBrainz statistics dump (.tar.zst) — bundles libzst
 requests>=2.33.0
 urllib3>=2.8.0
 certifi>=2026.10.18
+# Every HTTPS call of the node verifies through the operating system's own
+# trust (desktop/tls_trust.py; on Windows the chain engine fetches a root the
+# store has not cached yet — B-250); certifi is its fallback where it cannot run.
+truststore>=0.10.5
 aiohttp>=3.14.4
 # Wherever Brotli is installed, aiohttp, urllib3 and httpx decode br with it.
 # The launcher's backend runtime (Windows, a Mac's shared one) may hold the

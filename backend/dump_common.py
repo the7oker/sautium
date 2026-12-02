@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Callable, Dict, Optional
 
+from desktop import tls_trust
+
 logger = logging.getLogger("dump_common")
 
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
@@ -103,7 +105,7 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
         try:
             with httpx.stream("GET", url, headers=hdrs,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
-                              follow_redirects=True) as r:
+                              follow_redirects=True, verify=tls_trust.context()) as r:
                 if r.status_code == 416:  # already fully downloaded
                     return
                 resuming = r.status_code == 206

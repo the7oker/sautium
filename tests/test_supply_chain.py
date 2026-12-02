@@ -17,7 +17,8 @@ REPO = Path(__file__).resolve().parent.parent
 _DISTRIBUTIONS = {
     "aiohttp": "aiohttp", "argon2": "argon2-cffi", "cryptography": "cryptography",
     "libtorrent": "libtorrent", "miniupnpc": "miniupnpc", "nacl": "PyNaCl",
-    "psutil": "psutil", "psycopg2": "psycopg2-binary",
+    "psutil": "psutil", "psycopg2": "psycopg2-binary", "truststore": "truststore",
+    "certifi": "certifi",
 }
 
 
@@ -72,7 +73,8 @@ def _floor(req: Requirement) -> Version:
 
 def test_the_launcher_requirements_carry_every_package_its_p2p_layer_imports():
     import sys
-    sources = sorted((REPO / "desktop" / "p2p").rglob("*.py")) + [REPO / "desktop" / "portmap.py"]
+    sources = sorted((REPO / "desktop" / "p2p").rglob("*.py")) + [REPO / "desktop" / "portmap.py",
+                                                                  REPO / "desktop" / "tls_trust.py"]
     third_party = _imports(sources) - set(sys.stdlib_module_names) - {"desktop"}
     unknown = third_party - set(_DISTRIBUTIONS)
     assert not unknown, f"name the distribution of {sorted(unknown)} in _DISTRIBUTIONS"

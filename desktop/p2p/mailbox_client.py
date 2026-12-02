@@ -33,6 +33,8 @@ import logging
 import time
 from typing import Callable, NamedTuple, Optional
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 WORKER_URL = "https://sautium-verify.sautium.workers.dev"
@@ -161,6 +163,7 @@ class MasterMailbox:
                 # importable, and an old Brotli beside a new aiohttp cannot decode
                 # what the edge then sends (seen on the dev host).
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=15),
+                                                 connector=aiohttp.TCPConnector(ssl=tls_trust.context()),
                                                  headers={"Accept-Encoding": "gzip"}) as session:
                     q = self._signed_query("mailbox-wake",
                                            str(self._peer_port) if self._peer_port else None)

@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
+from desktop import tls_trust
 from desktop.p2p import chat_wire
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ def _post_worker(path: str, payload: dict) -> Optional[dict]:
             data=data,
             headers=_HEADERS,
         )
-        resp = urllib.request.urlopen(req, timeout=15)
+        resp = urllib.request.urlopen(req, timeout=15, context=tls_trust.context())
         return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
