@@ -466,6 +466,43 @@ def test_a_code_this_node_minted_before_a_restart_is_not_told(db, monkeypatch):
         assert cur.fetchone()[0] == 3
 
 
+def test_a_code_the_record_did_not_take_changes_nothing(monkeypatch):
+    """A code is in the node's record before it exists (B-161): a record that
+    cannot be written fails the rotation and leaves the outstanding code and
+    its predecessor's grace as they were (RELEASE-FIXES-2, L8)."""
+    def refused(digest):
+        raise psycopg2.OperationalError("the database went away")
+    live = {"code": "LIVE", "expires_at": device_auth.time.time() + 60}
+    monkeypatch.setattr(device_auth, "_pin", live)
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    monkeypatch.setattr(device_auth, "_remember_minted", refused)
+    with pytest.raises(psycopg2.OperationalError):
+        device_auth.issue_pin()
+    assert device_auth._pin is live and device_auth._pin_prev is None
+
+
+def test_a_rotation_between_the_reads_keeps_the_life_of_the_code_asked(monkeypatch):
+    """`pin_seconds_left` reads the outstanding code once: a rotation from
+    another thread after its expiry is read no longer hands it the new code
+    to compare, so the code asked keeps its own life, not its grace
+    (RELEASE-FIXES-2, L9)."""
+    now = device_auth.time.time()
+
+    class Rotated(dict):
+        """The outstanding code, replaced by issue_pin's two assignments the
+        moment its expiry is read."""
+        def __getitem__(self, key):
+            if key == "expires_at" and device_auth._pin is self:
+                device_auth._pin_prev = {"code": dict.__getitem__(self, "code"),
+                                         "valid_until": now + device_auth.PIN_ROTATE_GRACE}
+                device_auth._pin = {"code": "NEW", "expires_at": now + device_auth.PIN_TTL_SECONDS}
+            return dict.__getitem__(self, key)
+
+    monkeypatch.setattr(device_auth, "_pin", Rotated(code="OLD", expires_at=now + 200))
+    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    assert device_auth.pin_seconds_left("old") > device_auth.PIN_ROTATE_GRACE
+
+
 def test_the_wrong_codes_are_a_notice_of_their_own(db):
     from routers import settings as settings_router
     asyncio.run(device_auth.redeem_pin("NOT-A-CODE"))
