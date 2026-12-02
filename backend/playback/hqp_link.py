@@ -10,7 +10,8 @@ A link owns:
     requests of a command sequence. So at most one request from this node is
     outstanding at an HQPlayer — a command, the status poller, the HQPlayer
     screen, the play gate, the library, the assistants; an add whose answer it
-    owes (below) aside, on a connection of its own — and nothing reaches
+    owes (below) aside, on a connection of its own, and the watch of
+    HQPlayer's pushed Status (_Watch), which asks nothing — and nothing reaches
     it while it builds but the request whose answer is held. HQPlayer's one
     control thread answers in order anyway: two connections only sent
     requests into each other's silences. After a command whose silence may

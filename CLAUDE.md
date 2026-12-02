@@ -566,7 +566,13 @@ See:
   2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
   every status passes (`PlaybackManager._push_status`: HQPlayer here playing,
   starting or building, or lent to a job — never another machine's HQPlayer,
-  the browser, DLNA or the built-in player) and followed across processes
+  the browser, DLNA or the built-in player) and, while the node's output is
+  elsewhere, by HQPlayer here's own pushed Status — playing for Roon,
+  HQPlayer Client or another node (since 2026-12-02, HQP-HERE-1: the link of
+  the driven HQPlayer on this machine keeps one read-only subscribed
+  connection, `hqp_here.follow`; a dial it lost is made again at an event or
+  after a pause growing to 5 min, never at once — B-231); the switch is the
+  OR of the two sources, and it is followed across processes
   through `PLAYBACK_LOCK_KEY` + `NOTIFY sautium_listening`
   (`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
   self-initiated pass waits on it at an item boundary — `hold()` /

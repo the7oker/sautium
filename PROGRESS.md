@@ -5643,6 +5643,33 @@ Background enrichment off took the node to ~1 %.
 - Said on the Sync screen's Background enrichment line, and on the analysis
   run's, a dump's and a waiting scan's progress: "Waiting while HQPlayer
   plays · resumes when it stops" (the owner's words).
+- **Whoever plays through it** (2026-12-02, HQP-HERE-1, B-233). The master on
+  the Pi, its output the person's phone, met a lab node's DSD256 play through
+  its HQPlayer with its whole load (load 5.3, the play behind real time):
+  with the output elsewhere nothing of the node read HQPlayer. Now, while the
+  node drives an HQPlayer on this machine and does not play to it, that
+  HQPlayer's link keeps one connection that sends `<Status subscribe="1"/>`
+  and nothing after it; HQPlayer pushes a line at each change of its
+  transport and about every half second while it plays (read in the lab on
+  2026-10-21), and its PLAYING is the switch's second source
+  (`hqplayer_here`, the switch their OR). One observer at a time: while the
+  node plays to it, the output's own status says another app's play
+  (`hqplayer_plays`) and no watch is held. Its word ends with a push that is
+  not PLAYING, the connection's end, the DAC's leaving, or a push stream
+  silent for 15 s while it said playing (a wedge the DAC's event does not
+  see). A failed dial or a subscribe left unanswered is never followed by a
+  dial at once (B-231's 189 connections an hour): the next comes at an event
+  — the host agent's answer, the DAC's return, a pick, the link reaching
+  HQPlayer — or after a pause from 15 s doubling to 5 min. A known limit:
+  HQPlayer pushes nothing while it builds the filters for another app's start
+  (14 s in the lab), so that build meets the load. Only the HQPlayer the
+  node drives (`hqp_here.here()`): a person who wants the yield for Roon's
+  plays picks that HQPlayer once.
+- **No connection to an HQPlayer the node does not play to but the watch**
+  (2026-12-02, HQP-HERE-1 Q10): switched away from, the link lets its request
+  connection go once the Stop it owed is answered or given up (the master
+  held its connection a whole evening after its output moved, HQP-STREAM-
+  END-1); a look at the HQPlayer screen dials and lets go.
 
 ---
 
