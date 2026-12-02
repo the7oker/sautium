@@ -7,7 +7,8 @@ this file lists them so the notices travel with the code.
 
 Nothing here is modified or statically linked into Sautium: command-line
 tools run as separate processes, Python packages are installed by `pip` on
-the user's machine, models are downloaded from Hugging Face on first use.
+the user's machine (in a published image, on the release's builder — below),
+models are downloaded from Hugging Face on first use.
 
 ## Carried by the installers, or downloaded by the launcher
 
@@ -26,28 +27,54 @@ the user's machine, models are downloaded from Hugging Face on first use.
 | yt-dlp, its own build (with yt-dlp-ejs) | github.com/yt-dlp/yt-dlp, stable releases, checked against its release key | Unlicense; the build bundles GPL-3.0-or-later code, which makes the build GPL-3.0-or-later | the built-in YouTube provider: downloaded by the node, run as a separate process |
 | PyTorch wheels | download.pytorch.org | BSD-3-Clause; a CUDA build pulls NVIDIA's runtime libraries (the `nvidia-*` wheels) under NVIDIA's licence | installed by pip |
 
-Optional, not redistributed: Claude Code CLI (`@anthropic-ai/claude-code`,
-Anthropic's commercial terms) and OpenAI Codex CLI (Apache-2.0) — the two
-selectable assistant agents, installed by the launcher when one is picked
-and, on Docker, by the image's own build from the pinned lockfiles in
-`backend/agents/` (the CPU image's since 2026-12-01 too, both
-behind its `ASSISTANT_CLI` variant).
+The two selectable assistant agents: Claude Code CLI
+(`@anthropic-ai/claude-code`, Anthropic's commercial terms) is never
+redistributed: the launcher installs it when it is picked, an image built on
+the user's machine installs it from the pinned lockfile in
+`backend/agents/claude-code/`, and a node running a published image
+downloads it from npm at that pinned version on first use and runs it only
+after checking it against that lockfile. OpenAI Codex CLI (Apache-2.0) is
+carried in the published CPU images' variants with the assistant, at the
+version `backend/agents/codex/` pins, with its licence and notice at
+`/opt/agents/codex/`.
 
 Build tooling (not shipped): Inno Setup (Inno Setup License), rcedit (MIT,
 edits the resources of the copied `pythonw.exe`).
 
-## Docker images (built on the user's machine)
+## Docker images
 
-`backend/Dockerfile` (and `Dockerfile.mac` for arm64) builds the backend's
-image from `nvidia/cuda` (the CUDA runtime image, NVIDIA's licence; `ubuntu`
-for arm64) with Ubuntu 22.04 packages — ffmpeg and Chromaprint's `fpcalc`
-(run as separate processes) and libsndfile (loaded by `soundfile`), each
-under its own licence —
-CPython 3.11 built from python.org's source (PSF-2.0), `postgresql-client-18` from
-the PostgreSQL project's repository (PostgreSQL License), and Node.js and
-Deno at pinned versions, as above. The compose files run the database from
-`pgvector/pgvector:pg18` (PostgreSQL License). Nothing of it is distributed
-by Sautium: each image is built or pulled on the user's machine.
+`backend/Dockerfile` builds the CUDA image from `nvidia/cuda` (the CUDA
+runtime image, NVIDIA's licence), `backend/Dockerfile.mac` the CPU image from
+`ubuntu`: Ubuntu 22.04 packages — ffmpeg and Chromaprint's `fpcalc` (run as
+separate processes) and libsndfile (loaded by `soundfile`), each under its
+own licence —, CPython 3.11 built from python.org's source (PSF-2.0), the
+Python packages of `backend/requirements*.txt` installed by pip,
+`postgresql-client-18` from the PostgreSQL project's repository (PostgreSQL
+License), and Node.js, the agent CLIs and Deno at pinned versions, as above.
+The compose files run the database from `pgvector/pgvector:pg18` (PostgreSQL
+License), pulled from Docker Hub.
+
+**Built on the user's machine:** the CUDA image, and the CPU image wherever
+Docker Desktop or a box builds it. Nothing of these is distributed by
+Sautium.
+
+**Published with a release:** the CPU image's four variants, for amd64 and
+arm64, which a Linux node pulls by the digest its signed release names
+(`desktop/release_images.json`). These images are distributed by Sautium.
+Ubuntu's packages keep their copyright files under `/usr/share/doc/`, the
+Python packages the licence files their wheels install; by variant, Node.js
+carries its licence at `/usr/local/share/doc/node/LICENSE`, OpenAI Codex CLI
+its licence and notice at `/opt/agents/codex/`, and Deno its licence at
+`/usr/local/share/doc/deno/LICENSE.md` — each text laid in by the digest of
+its upstream release. None carries Claude Code. Each image is published
+with a list of every package in it with its version (Ubuntu's, with their
+source packages; Python's; npm's; Node.js, Deno and CPython) and the sources
+of its GPL and LGPL packages at those exact versions — Ubuntu's source
+packages from the Ubuntu archive, and the Python packages' source
+distributions from PyPI: one artifact in the same registry repository as the
+image, tagged `<variant>-<key>-sources`, its digest named beside the image's
+in `desktop/release_images.json` (`sources`), the list at its
+`/packages.json`.
 
 ## Carried in the tree (Web UI)
 
