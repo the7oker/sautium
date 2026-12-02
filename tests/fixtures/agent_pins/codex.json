@@ -1,0 +1,803 @@
+{
+ "name": "@openai/codex",
+ "dist-tags": {
+  "latest": "0.173.0",
+  "alpha": "0.175.0-alpha.6",
+  "linux-x64": "0.173.0-linux-x64"
+ },
+ "versions": {
+  "0.102.0": {
+   "name": "@openai/codex",
+   "version": "0.102.0",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.102.0-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.102.0-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.102.0-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.102.0-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.102.0-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.102.0-darwin-arm64"
+   },
+   "deprecated": "this version has been deprecated",
+   "dist": {
+    "integrity": "sha512-RovQfP+f/D7aiurMNT/ZLNz6EeeOMG/qrvS3m3ONrhWoFaz2xlPRSMlatzw5JKAd7+scCWUBCqA5rp56DyLoXA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.102.0.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQDVK/1EIxO15OH0cHUV5+kHLV1kL6RnhxLG3QOdhFFHTgIgHk7DCsG4LEMVh2YYrAKG7Dw9CQOryN48eUs2q1chvHM=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.102.0",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0": {
+   "name": "@openai/codex",
+   "version": "0.166.0",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.166.0-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.166.0-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.166.0-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.166.0-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.166.0-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.166.0-darwin-arm64"
+   },
+   "dist": {
+    "integrity": "sha512-2Szlp1l1cz5TX1ccpX4Zok3DZrot9xeZe0km+6/1v8JmqxADwyJxKBJah4dBymkwtS25j/u6dipJusTOI97Z8Q==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQDa28xIt3MVLAadAQCzVDgwvtD5v/kcL1XeAj7zA/euzwIgMNtEbrCnDLbVOL86Yzfk9x+Rb+KYWBrxsEsMQEAS0OA=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.171.0": {
+   "name": "@openai/codex",
+   "version": "0.171.0",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.171.0-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.171.0-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.171.0-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.171.0-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.171.0-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.171.0-darwin-arm64"
+   },
+   "dist": {
+    "integrity": "sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQDQGTHyKSseivLm5u/6dQWBTLc1BuxLEPMMTwwLE9ylRQIhAL5sok1kDPNAMg9lVoPv7zJuGrj0KkLocKjqAZQYnqbC",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.171.0",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0": {
+   "name": "@openai/codex",
+   "version": "0.172.0",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.172.0-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.172.0-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.172.0-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.172.0-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.172.0-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.172.0-darwin-arm64"
+   },
+   "dist": {
+    "integrity": "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCJ0yv+HXnC78yjBtwFPFXQlPMMz4+ChlL7czlmIzzxqgIhAO0TBIxUsmoNZsmgPSAksiGHPthOR9F2TyujnlMV7OHv",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0": {
+   "name": "@openai/codex",
+   "version": "0.173.0",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.173.0-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.173.0-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.173.0-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.173.0-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.173.0-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.173.0-darwin-arm64"
+   },
+   "dist": {
+    "integrity": "sha512-DmeLXq5gNEktKqi4k3/VolB8oS5g36gtGbd5Oovuwj7wk5pRbtRb90KOvtUz4+2nZPh2GKC0apNxkVyYz/OD1A==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIHeIxydivFuMpHt3aCrHSlJEMZu3/p67ySMetdi/TzQXAiBujXB/iNwnOr5P5bf5UIr1RuwRVcsTkLctdWwaR/Bvmg==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.175.0-alpha.6": {
+   "name": "@openai/codex",
+   "version": "0.175.0-alpha.6",
+   "optionalDependencies": {
+    "@openai/codex-linux-x64": "npm:@openai/codex@0.175.0-alpha.6-linux-x64",
+    "@openai/codex-win32-x64": "npm:@openai/codex@0.175.0-alpha.6-win32-x64",
+    "@openai/codex-darwin-x64": "npm:@openai/codex@0.175.0-alpha.6-darwin-x64",
+    "@openai/codex-linux-arm64": "npm:@openai/codex@0.175.0-alpha.6-linux-arm64",
+    "@openai/codex-win32-arm64": "npm:@openai/codex@0.175.0-alpha.6-win32-arm64",
+    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.175.0-alpha.6-darwin-arm64"
+   },
+   "dist": {
+    "integrity": "sha512-DR04XgiuMZomUAUh7zYtJ2iHBJSR14fjArz2KaOPKsO3QeVVxbpvLj+pI4sLoxpyenQa0KC+qzE/BAbOr8/UHw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.175.0-alpha.6.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIFDhomFDtzrQbeXHxgxPv+ZxSB3bGjXKbxsIL+74+pmfAiEA8A20r6MaPf37u3YJVETq+9HlJrjd1Vm8LTubWhXsv+E=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.175.0-alpha.6",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.175.0-alpha.6-linux-x64": {
+   "name": "@openai/codex",
+   "version": "0.175.0-alpha.6-linux-x64",
+   "dist": {
+    "integrity": "sha512-xpw7Ztj4ujmoimuvJ8OOB0e/NJEjw735jQ6rq2HSb2X6HJyxWU4wzfzhruEMwWxwzIGqDshhrP/RUvVVanLrIA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.175.0-alpha.6-linux-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIA0JbAwDdL48av6W3EXjgbdSmARKLNPTjq8BjRpvJSjnAiEAxMMFAsVraXBJahiNAcQ/uHyGVEeDjhfwLdLVsMkoiBQ=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.175.0-alpha.6-linux-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-darwin-arm64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-darwin-arm64",
+   "dist": {
+    "integrity": "sha512-5fWH6qqUInACcRADIewjlnRxDb4QLe0uriwehiZz0+viuAAB8I+WWefqw4xwHvyKaxeiGX4uK56+vrgfvFk3FQ==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-darwin-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCvwgFAitBJbD+PS4xN18kynTRKeMXbUYPaX6NRfqur/AIhAK7pDUdm+s43OY9KFbE67lkIp+4+tUoL0jxd1y+AYoHM",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-darwin-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-darwin-x64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-darwin-x64",
+   "dist": {
+    "integrity": "sha512-Vj5wXJPizKmrzNtnRNQf9PP6FJkG3iJU/UO3NE4WvkENZGoQfmImdwf4MVRI5NgwjSuC6LT0HbBRHPVVnwGHuw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-darwin-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCRi35jgnWNUiWL7vf+ALBcZspQUfA0krT8/7+8wu0qkQIhAJQ3X60aAdxnb9XaOJzC2KY3z4sO0nj2T0GY/oA73i0T",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-darwin-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-linux-arm64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-linux-arm64",
+   "dist": {
+    "integrity": "sha512-w0ScAsBr9aZKtIFrh6HN6KU2yjKKeSCzYfbb7DB0Ccj4BYPzeZtUeQprbycLCwuX3AFQdbdjapmLho2iot74jQ==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-linux-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIGxuqFTPoggC2k1GyQqDrfmQQqNsk68AZzWIQScRwjbFAiEAqptMvXMn6JeO0QlR0d3BmNAj8zV35MYb7nI0BA1Q1FU=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-linux-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-linux-x64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-linux-x64",
+   "dist": {
+    "integrity": "sha512-CxDm3+D1cpbGJeHrdzINoG+3wn9BVncP4qpZaaNYkxe8iPtRJOYyCJnnPoVjWRIBvI9vPKbRoifsMSA5xDaUpw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-linux-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIH/iUEpdRUAK3vnsN3os/KJP0BaXhZvLEWaPbe69qpirAiBjhPEpWHipGzHTccD7SIdxDgcfR4ek0WSNnlCq+WyISQ==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-linux-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-win32-arm64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-win32-arm64",
+   "dist": {
+    "integrity": "sha512-LWO1cyGlxbKgeUM7QJ1a6QMSsJi++3PqgIi6BmIUBoj/kzZqRIR69UDMQgeU/9izzJFYMSbwt++lHnUFyjQXlA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-win32-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIDsvlrKaGYuuui5kR9mnByg/JL1aaVPpflwBiHwQBDkQAiBIy79J4VWGUfXJDVqz2tIhFkfuN/LCK09g9qoKb1OAJw==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-win32-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.166.0-win32-x64": {
+   "name": "@openai/codex",
+   "version": "0.166.0-win32-x64",
+   "dist": {
+    "integrity": "sha512-NS8Ps5oG5r19pCrMCUXwUqOui6odnUIoBlQkrjCJ+h1k6KiwCzC/+mI9d3nSZCqFoVONPBTmqyq8NYq3YaFGyA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-win32-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCMksnKs5ucjtaZ84GHHBwWu/YoBFGbxRw1iQZ/ty0ZDAIhANmNuSgr2Ej6bb1ZtyrPe5mzWqALjmsZnM+ke86JpL9V",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.166.0-win32-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-darwin-arm64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-darwin-arm64",
+   "dist": {
+    "integrity": "sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIEM9xv/7nymYzeO1J7jf+IVofSMjgJXXiI4MCoUTpd6uAiBV+WQdKbygfFVIIDlz1FTMmnvim3ixaXD2uYjlubb36g==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-darwin-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-darwin-x64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-darwin-x64",
+   "dist": {
+    "integrity": "sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQDBpIRj051/5v2RnHIoBRtTzU2XwXbAAsqP0g42kamhEAIgM7NZ6mxpJOv1FyzJApRDLWRVpdV7Y925RfKdS5JInSc=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-darwin-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-linux-arm64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-linux-arm64",
+   "dist": {
+    "integrity": "sha512-qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQCvcKruzh0ImQtyJZN7Jh8jrmg0WctVVqZo2jDKNaodcQIgaxre+WmoQvi2gjz5ldPFoznKockGOAkSGF29ARcnrEM=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-linux-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-linux-x64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-linux-x64",
+   "dist": {
+    "integrity": "sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQC6aqKrmczqZ7JvDq4xddeI4HnMq8Z3I/6pJZsmF2GZZwIgbZ8SVWDBVUbtd0cCZsF+O2m1joA8Q7YR3WUL0vkfNQU=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-linux-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-win32-arm64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-win32-arm64",
+   "dist": {
+    "integrity": "sha512-lO+hS8rLV3xS5ZZZCBVfPTAqpI1VENId12qhzZ1jNPUBSzKQBOGKs+GHNplak1RHXXXpgK9UHkPQ3A2IvQ8lJg==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-win32-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIFVj1bsmrsN/yanKP/wqnD+pwuoueS9QYLQLDX9+uCFmAiAXzewryW02GjBUFWAYO8EgS1ZjbyjTidp+lt2lWHghRQ==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-win32-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.172.0-win32-x64": {
+   "name": "@openai/codex",
+   "version": "0.172.0-win32-x64",
+   "dist": {
+    "integrity": "sha512-48pULjlTwpBZ/TfbOnpnmloHaTQAYELbaiKHEX7qmrtLFIcnPigaNN3omyetPdAuvrRXrmNFRlKfvQme19ZmRA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-win32-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIAaDddrCKYvHlRGDyiIu7eU5Cs7q3SPg6txSFszaKMRSAiAjtdMz7BLB2D0FO9YKn3BBRNLmuo0HJti60Y8ECfol0w==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.172.0-win32-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-darwin-arm64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-darwin-arm64",
+   "dist": {
+    "integrity": "sha512-9Xiqrm1bVDOBQUfJudKTVQZDVZeCtiDUuShI0donyHGffi6aGMZZsf/FnSkvLyg6sL5SoVCBXpQ4dKremESHPw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-darwin-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQDl0lMMEHHShmMceBv+vlbd7MleJGdLAzo5rB+n3vXiDgIhAM34JqrdKvxXNUpaQJbj9RtGElsbyjwuKZA6gFADevGt",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-darwin-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-darwin-x64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-darwin-x64",
+   "dist": {
+    "integrity": "sha512-P1FTVNIIQKrl5scKxTnpuUIrZUoCnIV9LdoL2I2vB83SUeebFATu/5M+BrZg8bnvR5IoXuu5KSv4kaDKUkgVXg==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-darwin-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIAP5wHSmbMByyCOD3sS7ZrqQTBSFoWqek6B5+h6PVY8SAiAX1PKQAg2QCONVK13gdJPXVi7FV4grIVFkimxaKEmD6g==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-darwin-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-linux-arm64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-linux-arm64",
+   "dist": {
+    "integrity": "sha512-OBxW5N8u2/HvI7NPfcZbT7xivaOZhaM53CYtbzsK/V4iSAKd9YndG72gZNuP9hUFm9bDyj5Zk+uUALxaV/NB7g==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-linux-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQD8Pz0SUCaZXM7GwSLuILYr91Yohf4Z6ftPyn+aRjaxBwIgEd5q2M+/2zdsr5jT5dvgaW/NIyg9V3VHCWhMC2oDUnA=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-linux-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-linux-x64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-linux-x64",
+   "dist": {
+    "integrity": "sha512-1iXZmfXdp3fWRIAeqrExaXVubw695SpJS/HEMM7dfwTVkUdbGK1fVLkQIFT68HNwOAUkHZpvjEDargiRzNfBAg==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-linux-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCY9nIqItewECuU0XfBx7OK7pPpaCsi6PGzPbo25s0TJAIhAOM6Bi0Uf8FM14kA9LM/lIPV5WKVrowYb6P54oak57vq",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-linux-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-win32-arm64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-win32-arm64",
+   "dist": {
+    "integrity": "sha512-Q/em3nB73EnJJqu2ODtbOtP/D41SYa+H+0GCQt3N6GYN142yKcquyLvqgk4cHJCecZt7Xk14vdoCvJQkf0JRyw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-win32-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCa8Zgv9WMJpoGzLR7OCzdR4CzPDUD7vn4HUGnjTJiB9QIhAOL+aeVXN0Qj+P8/4SXUJWKqRnsjAnKh29L7N3Ese6se",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-win32-arm64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.173.0-win32-x64": {
+   "name": "@openai/codex",
+   "version": "0.173.0-win32-x64",
+   "dist": {
+    "integrity": "sha512-17keDGye1/cshxAZrRfFaiJObm6WaEjzXw91Knp/l4G2RMQIsFSch35sG2Sz5YXFAkiFDV37KNrsU5rqkQ/w7g==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.173.0-win32-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIAt6NwB8XY+OATScOWn2LX4/S3TtKsyrnQDBOk960/HPAiASqijjMQmqU1tpOk1hqgymH98NmsKgt8hCPwmp3aA8jA==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ],
+    "attestations": {
+     "url": "https://registry.npmjs.org/-/npm/v1/attestations/@openai%2fcodex@0.173.0-win32-x64",
+     "provenance": {
+      "predicateType": "https://slsa.dev/provenance/v1"
+     }
+    }
+   },
+   "repository": {
+    "url": "git+https://github.com/openai/codex.git",
+    "type": "git",
+    "directory": "codex-cli"
+   }
+  },
+  "0.171.0-darwin-arm64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-darwin-arm64",
+   "dist": {
+    "integrity": "sha512-hIYTkRUpuYpkVfTq4cpby0PXqhAVcIgE7f6FoyY1lt2RyARj3GXS1Can/dIYUBItVhXzhb98HYHZNzCX74QRlQ==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-darwin-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQCK2a1l8ECu/3HslhSqWH+MlP7vyMU3eTfIPRoRRNyjeAIgaJrdWXWhT60vk4F7Mk7FiwMkiTQQDOhG/EwfRztcoB8=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "0.171.0-darwin-x64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-darwin-x64",
+   "dist": {
+    "integrity": "sha512-pwN5uNEKx/mZjwBEf/6CKq6SJMfJS5kruV3sJQAk7ebIPvC58Ote3CicIxETDZtjLj35rNv3PLPd7mHCg6hGPw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-darwin-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCPKgmuyU6lAEYaYhZf/H58lbvKM3skgfP/xo/DMFCQxAIhAMT7d6c0EHwzkZPyMqSUwqyfqyVTznxoGGDlFgPYozBZ",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "0.171.0-linux-arm64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-linux-arm64",
+   "dist": {
+    "integrity": "sha512-9z17t4bbUJ9UCIb49O4PoA+ki+45q3rd8nZ8PeH6sYnlKkBld/Xpo/OS3h3Ti954+foshX4o7k5TCU8N7zzqQA==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-linux-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIBve3ynp6UW3hkqc/L2kRmMkW6w2UVuSl0m7i1vOmiYbAiA0iJwn5dE5rYbFHr8o8qfrtg0yQifC1VGET34kYJUEkw==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "0.171.0-linux-x64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-linux-x64",
+   "dist": {
+    "integrity": "sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-linux-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIBA14I9XNuE7BdtPoxsQgxrrYA8kDsMgcz2iWsWTkv1sAiEA76DK+o+enoVDBYdaP9nm0sZDKjEhxYvXg8Hg4kPTb7I=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "0.171.0-win32-arm64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-win32-arm64",
+   "dist": {
+    "integrity": "sha512-kkavDHtAkkNaYtO7eBw4IdBbE/PsWP+Ezp9JXcr/mBu/Cc7EevzFVIVC3sZYvWsF9xuvyjIUv9CKeN0LU0+N9Q==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-win32-arm64.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIDKU4tjlDEUs6BV3YD8XwWxvpg1gJTx1kmZViXhSW8MqAiAPaqUjcX4QIiDjZRDRn/R29PFcCwhZ/Oo9dQMr0IXpMQ==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "0.171.0-win32-x64": {
+   "name": "@openai/codex",
+   "version": "0.171.0-win32-x64",
+   "dist": {
+    "integrity": "sha512-HKWBK25tLQxdEg6svw0CrBf+v0bQhRyF8EBVdNqeRxErqpfFa/dfSar6r3sJt6tyPqozOtgz2BH8B2G3n/+gnQ==",
+    "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-win32-x64.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQD785g/XMSY9gm5DMLWQWt41C9UdovbPU7JBlkGE/BphAIhANSJji07z0H9pYjMHlETP+23XM3bp49DFPN/MTU0FH+S",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  }
+ },
+ "time": {
+  "created": "2025-04-16T17:04:25.106Z",
+  "modified": "2026-12-02T12:45:48.537Z",
+  "0.102.0": "2026-02-17T20:03:25.029Z",
+  "0.166.0": "2026-10-29T19:56:19.746Z",
+  "0.171.0": "2026-11-20T00:51:29.762Z",
+  "0.172.0": "2026-11-24T00:09:39.503Z",
+  "0.173.0": "2026-12-02T02:23:00.683Z",
+  "0.175.0-alpha.6": "2026-12-02T12:36:46.199Z",
+  "0.175.0-alpha.6-linux-x64": "2026-12-02T12:39:38.327Z",
+  "0.166.0-darwin-arm64": "2026-10-29T19:58:59.115Z",
+  "0.166.0-darwin-x64": "2026-10-29T19:56:08.466Z",
+  "0.166.0-linux-arm64": "2026-10-29T19:55:02.254Z",
+  "0.166.0-linux-x64": "2026-10-29T19:58:21.281Z",
+  "0.166.0-win32-arm64": "2026-10-29T20:15:15.847Z",
+  "0.166.0-win32-x64": "2026-10-29T20:01:08.677Z",
+  "0.172.0-darwin-arm64": "2026-11-24T00:13:21.650Z",
+  "0.172.0-darwin-x64": "2026-11-24T00:12:59.400Z",
+  "0.172.0-linux-arm64": "2026-11-24T00:16:08.044Z",
+  "0.172.0-linux-x64": "2026-11-24T00:12:34.710Z",
+  "0.172.0-win32-arm64": "2026-11-24T00:15:45.957Z",
+  "0.172.0-win32-x64": "2026-11-24T00:18:05.793Z",
+  "0.173.0-darwin-arm64": "2026-12-02T02:26:00.965Z",
+  "0.173.0-darwin-x64": "2026-12-02T02:25:36.369Z",
+  "0.173.0-linux-arm64": "2026-12-02T02:26:21.955Z",
+  "0.173.0-linux-x64": "2026-12-02T02:25:17.827Z",
+  "0.173.0-win32-arm64": "2026-12-02T02:28:12.159Z",
+  "0.173.0-win32-x64": "2026-12-02T02:27:31.416Z",
+  "0.171.0-darwin-arm64": "2026-11-20T00:54:43.967Z",
+  "0.171.0-darwin-x64": "2026-11-20T01:00:21.484Z",
+  "0.171.0-linux-arm64": "2026-11-20T00:52:44.973Z",
+  "0.171.0-linux-x64": "2026-11-20T00:52:02.002Z",
+  "0.171.0-win32-arm64": "2026-11-20T00:58:14.406Z",
+  "0.171.0-win32-x64": "2026-11-20T00:57:33.425Z"
+ }
+}
