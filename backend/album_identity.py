@@ -20,8 +20,8 @@ Per-track artist/title stay from each file's own tags, so track identity and
 dedupe are unchanged; a VA-credited fold falls out of the MB release-group canon,
 which is what stops a mix from stealing a real album's identity. Best-effort:
 deluxe editions with continuous cross-disc numbering classify as a fold —
-acceptable for recovery, and canon re-derives real titles downstream. Shared by
-the scanner and ``migrate_folder_albums``.
+acceptable for recovery, and canon re-derives real titles downstream. Read by
+the scanner, for every folder it imports.
 """
 
 import os
@@ -173,13 +173,6 @@ def _rep_artist(group: List[dict]) -> str:
         return VARIOUS_ARTISTS
     nk, n = counts.most_common(1)[0]
     return spelling[nk] if n * 2 > sum(counts.values()) else VARIOUS_ARTISTS
-
-
-def dir_group_count(files: List[dict]) -> int:
-    """Number of distinct release-key groups in a directory (``files`` as for
-    ``assign_dir_albums``). The retrofit uses it to leave single-group folders to
-    the scanner + canon and only restructure real box sets / singles / mixes."""
-    return len({_album_key(f["album"]) for f in files})
 
 
 def assign_dir_albums(
