@@ -237,3 +237,99 @@ def test_what_is_set_for_later_comes_at_its_time_by_the_clock_however_the_time_p
     clock.close()
     clock.jump(600.0)
     assert came == ["near", "far"]
+
+
+# -- the jump clock moved by the test's waits (playback_clocks.World.until) -------------------
+
+class _Due:
+    """A party of the world with a time of its own: due at `at`, busy while
+    `working`, its happening counted."""
+
+    def __init__(self, at, step=None):
+        self.at, self._step, self.working, self.fired = at, step, False, []
+
+    def busy(self):
+        return "at work" if self.working else None
+
+    def due(self):
+        return self.at
+
+    def step(self):
+        return self._step
+
+    def fire(self):
+        self.fired.append(self.at)
+        self.at = None
+
+
+@pytest.fixture
+def world(monkeypatch):
+    w = playback_clocks.World(playback_clocks.JumpClock(), playback_clocks.Reactions())
+    w.reactions.install(monkeypatch)
+    w.parts.remove(w.meter)
+    yield w
+    w.clock.close()
+
+
+def test_a_wait_moves_the_clock_to_what_is_due_and_no_further(world):
+    t0 = world.clock.monotonic()
+    part = _Due(t0 + 7.0)
+    world.parts.append(part)
+    started = time.monotonic()
+    assert world.until(lambda: part.fired, 30.0)
+    assert part.fired == [t0 + 7.0] and world.clock.monotonic() - t0 == pytest.approx(7.0, abs=0.05)
+    assert time.monotonic() - started < 1.0, "seven seconds of the clock cost the wall seconds"
+
+
+def test_the_clock_stands_still_while_a_thread_of_the_world_runs(world):
+    t0 = world.clock.monotonic()
+    part = _Due(t0 + 5.0)
+    world.parts.append(part)
+    go = threading.Event()
+    worker = threading.Thread(target=go.wait, args=(5,), name="a reaction", daemon=True)
+    worker.start()
+    # A thread the ledger counts is work: the clock moves with the wall alone
+    assert not world.until(lambda: part.fired, 0.3)
+    assert part.fired == [] and world.clock.monotonic() - t0 < 1.0
+    go.set()
+    worker.join(5)
+    assert world.until(lambda: part.fired, 30.0)
+
+
+def test_a_party_at_work_holds_the_clock(world):
+    t0 = world.clock.monotonic()
+    part = _Due(t0 + 5.0)
+    part.working = True
+    world.parts.append(part)
+    assert not world.until(lambda: part.fired, 0.3)
+    part.working = False
+    assert world.until(lambda: part.fired, 30.0)
+
+
+def test_a_wait_with_nothing_due_ends_at_its_bound_by_the_clock(world):
+    t0 = world.clock.monotonic()
+    started = time.monotonic()
+    assert not world.until(lambda: False, 60.0)
+    assert world.clock.monotonic() - t0 == pytest.approx(60.0, abs=0.05)
+    assert time.monotonic() - started < 1.0
+    world.passes(2.5)
+    assert world.clock.monotonic() - t0 == pytest.approx(62.5, abs=0.05)
+
+
+def test_a_party_with_a_step_moves_the_clock_in_steps_no_longer(world):
+    t0 = world.clock.monotonic()
+    steps = []
+    meter = _Due(None, step=0.05)
+    world.parts.append(meter)
+    world.clock.woken.append(lambda: steps.append(world.clock.monotonic()))
+    world.passes(0.5)
+    gaps = [b - a for a, b in zip([t0] + steps, steps)]
+    assert len(steps) >= 10 and max(gaps) <= 0.05 + 1e-3        # the wall runs under the jumps too
+
+
+def test_a_fake_is_told_of_a_jump_before_what_was_set_for_later_runs(world):
+    order = []
+    world.clock.told_first.append(lambda: order.append("told"))
+    world.clock.later(2.0, lambda: order.append("later"))
+    world.passes(3.0)
+    assert order[:2] == ["told", "later"]
