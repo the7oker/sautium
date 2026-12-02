@@ -354,8 +354,9 @@ def _past(until: Optional[float]) -> bool:
 
 def _zone(name: Optional[str]):
     """The window's time zone, or None for the machine's own local time —
-    no zone set yet, or one this machine has no database for (a launcher on
-    Windows without tzdata: there the machine's time is the person's)."""
+    no zone set yet, or one this machine's zone database does not know (a
+    name newer than the tzdata installed: the machine's time is then the
+    best word for the person's)."""
     if not name:
         return None
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
