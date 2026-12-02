@@ -1103,8 +1103,9 @@ below bind with or without it.
    (CryptoAPI's chain engine on Windows, the Security framework on macOS,
    the system store on Linux), certifi's bundle where it cannot run — a
    fresh context per client (truststore holds its lock across a
-   handshake; pylast's one module-wide context is the exception, its
-   requests paced one slot at a time), passed to each: `context=`,
+   handshake; pylast's one module-wide context is the exception, two of
+   its overlapping requests waiting for each other's handshake), passed to
+   each: `context=`,
    `verify=`, `TCPConnector(ssl=)`, an SDK's `http_client`, pylast's
    `SSL_CONTEXT`. Peer TLS keeps its pin (`peer_auth`), the loopback its
    plain HTTP. No new `verify=False`, `CERT_NONE` or fallback to an
@@ -1113,8 +1114,8 @@ below bind with or without it.
    them three unpinned peer reads that predate it (`mb_discovery`,
    `lan_discovery`, `upnp_service`; open, TLS-TRUST-1 O1). What fetches
    through a TLS stack of its own (huggingface_hub and lyricsgenius by
-   requests and certifi, the yt-dlp build, git) verifies with its own
-   roots, outside this policy (O2).
+   requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
+   verifies with its own roots, outside this policy (O2).
 
 **Before any public release, multi-user deployment, or remote-access
 feature** (Tailscale exposure, "headless mode", reverse proxy), the

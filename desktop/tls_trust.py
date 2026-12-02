@@ -8,8 +8,9 @@ later, the root fetched by something else, the same call passed. ``truststore``
 hands the decision to the OS — CryptoAPI's chain engine on Windows, which
 fetches a missing root as a browser's would; the Security framework on macOS;
 the system store on Linux. Where it cannot run (an interpreter it does not
-support, a runtime the requirement has not reached yet), certifi's bundle.
-The verification itself is never off.
+support), certifi's bundle. The launcher's runtime gets both from the same
+requirement lines, so one they have not reached yet raises at the call — it
+fails closed: the verification itself is never off.
 
 Every HTTPS client of the node takes ``context()``; ``tests/test_tls_trust.py``
 holds every client in the tree to it. Peer TLS (pinned to the node key,

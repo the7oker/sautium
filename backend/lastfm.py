@@ -43,7 +43,9 @@ _PACE_S = 0.34
 # pylast builds every request's client with its module's SSL_CONTEXT, read at
 # the call — made at its import from the default context, which on a fresh
 # Windows trusts only the roots the machine's store has cached (B-250). One
-# context for every request: they are paced one slot at a time anyway.
+# context for every request, the module's: their starts are 0.34 s apart, and
+# two that overlap wait for each other's handshake (truststore holds its lock
+# across one), within pylast's 5 s connect timeout.
 pylast.SSL_CONTEXT = tls_trust.context()
 _pace_lock = threading.Lock()
 _last_call = 0.0

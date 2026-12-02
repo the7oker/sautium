@@ -306,7 +306,8 @@ _UNVERIFIED_ALLOWED = {
 
 _HTTPX = {"Client", "AsyncClient", "get", "post", "put", "patch", "delete", "head",
           "options", "request", "stream"}
-_TLS_ARGS = ("context", "verify", "ssl", "connector", "http_client")
+_TLS_ARGS = ("context", "verify", "ssl", "connector", "http_client", "ssl_context")
+_UNVERIFIED_NAMES = ("CERT_NONE", "_create_unverified_context")
 
 
 def _sources():
@@ -345,7 +346,7 @@ def _dotted(node, aliases) -> str:
 
 def _client_kind(name: str) -> str:
     if name in ("urllib.request.urlopen", "urllib.request.build_opener",
-                "http.client.HTTPSConnection"):
+                "urllib.request.HTTPSHandler", "http.client.HTTPSConnection"):
         return "urllib"
     head, _, last = name.rpartition(".")
     if head == "httpx" and last in _HTTPX | {"HTTPTransport", "AsyncHTTPTransport"}:
@@ -399,21 +400,25 @@ class _Walk(ast.NodeVisitor):
             self.clients.append((self.where(), node.lineno, kind,
                                  any(_names_the_policy(v) for v in tls)))
         for k in node.keywords:
-            if k.arg in ("verify", "ssl") and any(
+            if k.arg in ("verify", "ssl", "verify_ssl") and any(
                     isinstance(c, ast.Constant) and c.value is False for c in ast.walk(k.value)):
                 self.unverified.append((self.where(), node.lineno, f"{k.arg}: False"))
         self.generic_visit(node)
 
     def visit_Attribute(self, node):
-        if node.attr in ("CERT_NONE", "_create_unverified_context"):
+        if node.attr in _UNVERIFIED_NAMES:
             self.unverified.append((self.where(), node.lineno, node.attr))
         self.generic_visit(node)
 
+    def visit_Name(self, node):
+        if node.id in _UNVERIFIED_NAMES:                # imported bare from ssl
+            self.unverified.append((self.where(), node.lineno, node.id))
+
     def visit_Assign(self, node):
         for t in node.targets:
-            if isinstance(t, ast.Attribute) and t.attr == "check_hostname" \
+            if isinstance(t, ast.Attribute) and t.attr in ("check_hostname", "verify") \
                     and isinstance(node.value, ast.Constant) and node.value.value is False:
-                self.unverified.append((self.where(), node.lineno, "check_hostname = False"))
+                self.unverified.append((self.where(), node.lineno, f"{t.attr} = False"))
         self.generic_visit(node)
 
 
