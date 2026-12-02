@@ -12,6 +12,9 @@
 # itself in a WSL context. (UNC paths like //wsl.localhost/<distro>/...
 # silently mount as empty directories from PowerShell.)
 #
+# Not for a host whose own forward (netsh portproxy) holds 8800/8830/8831:
+# that is docker-compose.yml's host — this file publishes them on IPv4.
+#
 # Otherwise docker-compose.yml's twin. Keep them in step.
 
 # Docker keeps a container's output with no bound unless told, and the
