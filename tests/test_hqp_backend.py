@@ -11742,7 +11742,9 @@ def test_a_request_and_its_wake_up_work_on_descriptors_past_1023(fake):
         link = _link()                                   # made now: its descriptors are high
         with link.asking() as c:
             assert c.get_status() is not None
-        assert link.client.socket.fileno() > 1023 and link.client._waker.fileno() > 1023
+            # read while the question holds it: a link nothing drives keeps
+            # no socket past its question (HQP-HERE-1 Q10)
+            assert link.client.socket.fileno() > 1023 and link.client._waker.fileno() > 1023
         fake.silence(10)
         threading.Timer(0.3, link.client.interrupt).start()
         t0 = time.monotonic()
