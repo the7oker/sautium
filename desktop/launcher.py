@@ -431,6 +431,7 @@ class LauncherApp(ctk.CTk):
             def progress(msg):
                 self.ui_call(lambda: self._progress_text.configure(text=msg))
 
+            self._agents_to_pin(progress)
             try:
                 success = self.service_manager.start_all(progress_cb=progress)
             except Exception as e:
@@ -452,6 +453,26 @@ class LauncherApp(ctk.CTk):
 
         # Check for updates in background (non-blocking)
         self._check_updates_background()
+
+    def _agents_to_pin(self, progress) -> None:
+        """An update that moved an agent CLI's pin: the CLI installed in its
+        prefix is installed again at this release's version, before the
+        backend that runs it starts (B-174). A CLI never installed here is
+        left to the person's pick; a failed install (offline) leaves the
+        one in place and says so in the log — the next start tries again."""
+        from desktop import utils
+        from desktop.agent_login import at_pin
+        for cli, name, prefix, install in (
+                ("claude-code", "Claude Code", utils.get_claude_prefix(), utils.install_claude_runtime),
+                ("codex", "Codex", utils.get_codex_prefix(), utils.install_codex_runtime)):
+            if not (prefix / "node_modules").is_dir() or at_pin(prefix, cli):
+                continue
+            progress(f"Installing this release's {name}...")
+            ok, msg = install()
+            if ok:
+                logger.info(f"{name} installed at this release's pin")
+            else:
+                logger.warning(f"{name} was not installed at this release's pin: {msg}")
 
     def _record_node_started(self, data_dir: Path, previous_session: Optional[dict]) -> None:
         """Support diagnostics: the node's start-of-life note — build,

@@ -1796,7 +1796,9 @@ auth states, unclean-shutdown from a session marker), `service.start_failed`,
 watchdog), `agent.signin_opened/signin_failed/signin_timeout/state_changed`
 (the Web UI's sign-in endpoints and the wizard — the abandoned sign-in
 nobody reported is exactly this, and `signin_failed` carries the CLI's
-last line), `chat.error`, `sync.failed`, `sync.import_failed`
+last line), `agent.version_refused` (since 2026-12-02: the vendor refused
+the CLI version a release carries — the CLI and two version numbers, once
+per onset; named in the Support row's disclosure), `chat.error`, `sync.failed`, `sync.import_failed`
 (one category that never lands — the run's totals read "0 items" and hide
 it), `update.failed`, `mb_slice.failed` / `lb_slice.failed` (a slice cycle
 that raised; since 2026-09-24 / 2026-09-20), `mb_slice.refused` /

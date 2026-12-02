@@ -55,10 +55,13 @@ def carried() -> list[str]:
     says 'host_unsupported' (CLAUDE_CODE_ENABLED / CODEX_CLI_ENABLED register an
     agent for chat, but run no CLI that is not here). An API provider needs
     nothing but its key; the OpenAI-compatible endpoint is carried where the
-    environment configures it."""
+    environment configures it. An image that fetches Claude Code at its
+    first pick (agent_install) carries it before it is here."""
     from claude_code import is_launcher_mode
+    import agent_install
     launcher = is_launcher_mode()
-    return ([pid for pid, here in (("claude_code", _claude_code_installed()),
+    claude_here = _claude_code_installed() or agent_install.on_demand()
+    return ([pid for pid, here in (("claude_code", claude_here),
                                    ("codex", _codex_installed())) if launcher or here]
             + ["anthropic", "openai"] + (["openai_compat"] if _compat_configured() else []))
 

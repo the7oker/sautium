@@ -145,6 +145,37 @@ def _error_text(evt: dict) -> str:
             or (subtype if subtype.startswith("error") else ""))
 
 
+# The vendor's refusal of this CLI's version (2.1.316 reads a remote minimum
+# at its start — `tengu_version_config.minVersion` — and exits below it): a
+# result event whose `startup_failure_reason` is `cli_version_too_old`,
+# written only where the environment sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS
+# (stream-json), and in every case these words on stderr (the binary's own
+# template, read in 2.1.316). Read before the auth mapping, so neither can be
+# taken for the other.
+_VERSION_REFUSED_RE = re.compile(
+    r"your version of Claude Code \(([^)\s]+)\) needs an update\.\s*"
+    r"A newer version \(([^)\s]+) or higher\) is required to continue")
+
+
+def _version_refusal(evt: Optional[dict], stderr: str = "") -> Optional[dict]:
+    """{version, minimum, words} when the vendor refused this CLI's version,
+    else None. The version is the one the CLI named, else the release's pin."""
+    words = (_error_text(evt) if evt is not None
+             and evt.get("startup_failure_reason") == "cli_version_too_old" else "")
+    named = _VERSION_REFUSED_RE.search(words or stderr)
+    if not words and named is None:
+        return None
+    return {"version": named.group(1) if named else claude_code.pinned_version("claude-code"),
+            "minimum": named.group(2) if named else None,
+            "words": " ".join((words or stderr).split())[:500]}
+
+
+def _refused_version(refusal: dict) -> str:
+    """Report the refusal to the verdict; the chat's answer for it."""
+    claude_code.auth.refused_version(refusal["version"], refusal["minimum"], refusal["words"])
+    return claude_code.version_refused_answer(refusal)
+
+
 def _auth_failure(evt: dict) -> Optional[str]:
     """The CLI's own words when a result event says authentication failed,
     else None."""
@@ -175,6 +206,8 @@ def _claude_env() -> dict:
     env = os.environ.copy()
     env["MAX_THINKING_TOKENS"] = _MAX_THINKING_TOKENS
     env["ENABLE_TOOL_SEARCH"] = "false"
+    # A start the CLI refuses ends in a result event saying why (above)
+    env["CLAUDE_CODE_STARTUP_FAILURE_RESULTS"] = "1"
     return env
 
 
@@ -190,7 +223,14 @@ def _resolve_claude_executable() -> Optional[str]:
     ELF/Mach-O/PE over the placeholder).
 
     Resolution order: bundled per-user prefix (wizard install) → npm shim
-    in PATH redirected to its sibling .exe → raw shim as last resort."""
+    in PATH redirected to its sibling .exe → raw shim as last resort. On an
+    image that fetches it, the copy that checks before this run
+    (agent_install.checked), or none."""
+    if sys.platform == "linux":
+        import agent_install
+        if agent_install.on_demand():
+            exe = agent_install.checked()
+            return str(exe) if exe else None
     bin_rel = (
         Path("node_modules") / "@anthropic-ai" / "claude-code"
         / "bin" / "claude.exe"
@@ -225,6 +265,15 @@ def _resolve_claude_executable() -> Optional[str]:
                 return str(cand)
         return shim
     return None
+
+
+def _not_here() -> str:
+    """The answer for a call with no Claude Code to run: on an image that
+    fetches it, where its install stands; never queued."""
+    import agent_install
+    if sys.platform == "linux" and agent_install.on_demand():
+        return agent_install.unavailable_answer()
+    return "Claude Code CLI is not installed. Open Settings to run AI agent setup."
 
 
 def library_mcp_config() -> dict:
@@ -435,7 +484,7 @@ def call_claude_code(
     if claude_exe is None:
         logger.error("Claude Code CLI not found")
         return {
-            "answer": "Claude Code CLI is not installed. Open Settings to run AI agent setup.",
+            "answer": _not_here(),
             "claude_session_id": None,
             "model": use_model,
             "is_error": True,
@@ -481,9 +530,17 @@ def call_claude_code(
             output = json.loads(stdout)
         except json.JSONDecodeError:
             output = None
+        stderr = result.stderr.decode("utf-8", "replace").strip()
         if not isinstance(output, dict):
+            refusal = _version_refusal(None, stderr) if result.returncode != 0 else None
+            if refusal is not None:
+                return {
+                    "answer": _refused_version(refusal),
+                    "claude_session_id": None,
+                    "model": use_model,
+                    "is_error": True,
+                }
             if result.returncode != 0:
-                stderr = result.stderr.decode("utf-8", "replace").strip()
                 logger.error(f"Claude Code failed (rc={result.returncode}): {stderr}")
                 return {
                     "answer": f"Claude Code error: {stderr or 'unknown error'}",
@@ -503,8 +560,11 @@ def call_claude_code(
         claude_sid = output.get("session_id")
         failed = bool(output.get("is_error")) or result.returncode != 0
 
-        refused = _auth_failure(output)
-        if refused:
+        refusal = _version_refusal(output, stderr) if failed else None
+        refused = _auth_failure(output) if refusal is None else None
+        if refusal is not None:
+            raw_answer = _refused_version(refusal)
+        elif refused:
             claude_code.auth.refused(refused)
             logger.error(f"Claude Code refused the call (rc={result.returncode}): {refused}")
             raw_answer = OAUTH_EXPIRED_MSG
@@ -603,7 +663,10 @@ def spawn_kwargs(env: dict) -> dict:
     root — a backend that still runs as root (a Docker image from before the
     node's own user) starts the child as the node's user, with no group but
     its own, and that user's HOME, where the CLIs keep their sign-ins and
-    sessions; no flashing console window on Windows."""
+    sessions; no flashing console window on Windows; every update path of
+    the CLI shut (agent_login.UPDATES_SHUT)."""
+    from desktop.agent_login import UPDATES_SHUT
+    env.update(UPDATES_SHUT)
     kwargs: dict[str, Any] = {"env": env}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -681,10 +744,7 @@ def _claude_code_stream(
     claude_exe = _resolve_claude_executable()
     if claude_exe is None:
         logger.error("Claude Code CLI not found")
-        yield StreamDone(
-            model=use_model, provider="claude_code",
-            error="Claude Code CLI is not installed. Open Settings to run AI agent setup.",
-        )
+        yield StreamDone(model=use_model, provider="claude_code", error=_not_here())
         return
 
     cmd = [
@@ -859,8 +919,11 @@ def _claude_code_stream(
             elif t == "result":
                 if evt.get("session_id"):
                     claude_sid = evt["session_id"]
-                refused = _auth_failure(evt)
-                if refused:
+                refusal = _version_refusal(evt)
+                refused = _auth_failure(evt) if refusal is None else None
+                if refusal is not None:
+                    error_msg = _refused_version(refusal)
+                elif refused:
                     # The CLI's raw message tells the user nothing
                     # actionable — replace with a recovery instruction.
                     claude_code.auth.refused(refused)
@@ -878,7 +941,10 @@ def _claude_code_stream(
         if rc != 0 and not error_msg:
             stderr_thread.join(timeout=2)
             stderr = "".join(stderr_chunks).strip()
-            if _oauth_error(stderr):
+            refusal = _version_refusal(None, stderr)
+            if refusal is not None:
+                error_msg = _refused_version(refusal)
+            elif _oauth_error(stderr):
                 claude_code.auth.refused(stderr)
                 error_msg = OAUTH_EXPIRED_MSG
             else:

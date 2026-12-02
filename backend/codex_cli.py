@@ -171,6 +171,15 @@ def _cli_status() -> Optional[dict]:
 auth = AgentAuth("Codex", _cli_status)
 
 
+def version_refused_answer(refusal: dict) -> str:
+    """The chat's answer for a turn OpenAI refused for the CLI's version."""
+    if refusal["minimum"]:
+        return (f"Codex would not start: OpenAI now asks for version {refusal['minimum']} or newer, and "
+                f"this Sautium carries {refusal['version']}. The next Sautium update brings a newer one.")
+    return (f"Codex would not start: OpenAI no longer accepts version {refusal['version']}, the one this "
+            f"Sautium carries. The next Sautium update brings a newer one.")
+
+
 def codex_auth_method() -> Optional[str]:
     """Which credential a chat turn will actually run on:
       'chatgpt' — auth.json from a ChatGPT-subscription sign-in,
@@ -198,11 +207,14 @@ def codex_auth_method() -> Optional[str]:
 
 def get_state(fresh: bool = False) -> str:
     """One of: 'host_unsupported', 'node_missing', 'codex_missing',
-    'not_authed', 'ready'. `fresh` asks the CLI again (an explicit look).
-    Same fact-based-first ordering as claude_code.get_state() — a present
-    CLI that is signed out is 'not_authed' on every runtime,
-    'host_unsupported' is a container without the CLI."""
+    'version_refused', 'not_authed', 'ready'. `fresh` asks the CLI again (an
+    explicit look). Same fact-based-first ordering as
+    claude_code.get_state() — a present CLI whose version OpenAI refused is
+    'version_refused', one that is signed out is 'not_authed' on every
+    runtime, 'host_unsupported' is a container without the CLI."""
     codex = get_codex_executable()
+    if codex is not None and auth.version_refused() is not None:
+        return "version_refused"
     if codex is not None and auth.signed_in(fresh):
         return "ready"
     if not is_launcher_mode():
@@ -218,46 +230,17 @@ def get_state(fresh: bool = False) -> str:
 # --- Install -----------------------------------------------------------------
 
 def install_codex_runtime() -> Tuple[bool, str]:
-    """`npm install --prefix <codex-prefix> @openai/codex`. Long-running
-    and network-bound — caller must run from a worker thread."""
-    import subprocess
-
+    """Codex into its prefix at the release's pin (agent_login.install_pinned).
+    Long-running and network-bound — caller must run from a worker thread."""
+    from desktop.agent_login import install_pinned
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."
-
-    prefix = get_codex_prefix()
-    prefix.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        str(npm), "install",
-        "--prefix", str(prefix),
-        "--no-audit", "--no-fund",
-        "@openai/codex",
-    ]
-
-    kwargs = {
-        "capture_output": True, "text": True,
-        "encoding": "utf-8", "errors": "replace",
-        "timeout": 600,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-    try:
-        result = subprocess.run(cmd, **kwargs)
-    except subprocess.TimeoutExpired:
-        return False, "Install timed out after 10 minutes. Check internet connection."
-    except Exception as e:
-        return False, f"Install failed: {e}"
-
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout or "").strip()
-        return False, err[-600:] if err else f"npm exited with code {result.returncode}"
-
+    ok, msg = install_pinned(npm, get_codex_prefix(), "codex")
+    if not ok:
+        return False, msg
     if get_codex_executable() is None:
         return False, "Install reported success but codex binary not found in prefix"
-
     return True, "Codex installed"
 
 

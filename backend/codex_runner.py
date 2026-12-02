@@ -146,6 +146,39 @@ def _auth_error(text: Optional[str]) -> bool:
     return bool(_AUTH_FAILURE_RE.search(text or ""))
 
 
+# OpenAI's refusal of this CLI's version. 0.166 has no client-side gate (its
+# requests carry `client_version=`; the server decides), so the words are the
+# server's and not yet met: a narrow matcher over a failed turn's text, the
+# usage limit's "Upgrade to Plus" / "purchase more credits" never in it. The
+# real words join it, with their test, when they are first met.
+_VERSION_REFUSED_RE = re.compile(
+    r"(?:newer|latest) version of codex|codex (?:cli )?(?:is )?(?:out of date|too old|no longer supported)"
+    r"|upgrade (?:codex|to the latest (?:version|codex))|426 upgrade required",
+    re.IGNORECASE)
+
+
+def _version_refusal(text: Optional[str]) -> Optional[dict]:
+    """{version, minimum, words} when OpenAI refused this CLI's version."""
+    if not _VERSION_REFUSED_RE.search(text or ""):
+        return None
+    from claude_code import pinned_version
+    return {"version": pinned_version("codex"), "minimum": None,
+            "words": " ".join(text.split())[:500]}
+
+
+def _failure(raw: str) -> str:
+    """The chat's words for a failed turn's text, each refusal reported to
+    the verdict: the version's before the sign-in's."""
+    refusal = _version_refusal(raw)
+    if refusal is not None:
+        codex_cli.auth.refused_version(refusal["version"], refusal["minimum"], refusal["words"])
+        return codex_cli.version_refused_answer(refusal)
+    if _auth_error(raw):
+        codex_cli.auth.refused(raw)
+        return CODEX_LOGIN_MSG
+    return raw
+
+
 def _codex_home() -> Path:
     from codex_cli import codex_home
     return codex_home()
@@ -587,12 +620,7 @@ def _codex_stream(
                 codex_cli.auth.authenticated()
 
             elif t == "turn.failed":
-                raw = (evt.get("error") or {}).get("message") or "Codex error"
-                if _auth_error(raw):
-                    codex_cli.auth.refused(raw)
-                    error_msg = CODEX_LOGIN_MSG
-                else:
-                    error_msg = raw
+                error_msg = _failure((evt.get("error") or {}).get("message") or "Codex error")
 
             elif t == "error":
                 transient_error = evt.get("message") or transient_error
@@ -609,11 +637,8 @@ def _codex_stream(
                 f"Codex exited with code {rc}" if rc != 0 else None)
             if raw and _UNKNOWN_THREAD.search(raw):
                 error_msg = raw       # call_codex_stream goes on as a new thread; not a sign-in matter
-            elif raw and _auth_error(raw):
-                codex_cli.auth.refused(raw)
-                error_msg = CODEX_LOGIN_MSG
             elif raw:
-                error_msg = raw
+                error_msg = _failure(raw)
         if rc != 0 and not error_msg and not turn_completed:
             error_msg = f"Codex exited with code {rc}"
 
