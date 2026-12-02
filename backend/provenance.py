@@ -130,6 +130,25 @@ def file_in_group_sql(source: str = "asrc", file: str = "mf") -> str:
                           AND r.copy_rank <= {source}.copy_rank)"""
 
 
+
+def file_material_sql(source: str = "asrc", file: str = "mf") -> str:
+    """Whether the analysis's row `source` may be the material of the file
+    `file`, at any rank: a row of the file in its group when the file has
+    registered one; before that, the declared durations agreeing as the
+    material rule asks (material.MAX_DURATION_DELTA) — a record of another
+    length is another performance whatever its print. What
+    `enrichment.reanalyze_imported` leaves alone is an imported record of the
+    file's own material; one of other material (a peer's analysis of another
+    recording under this track) is no analysis of this file."""
+    return f"""(CASE WHEN EXISTS (SELECT 1 FROM analysis_sources r WHERE r.media_file_id = {file}.id)
+                 THEN EXISTS (SELECT 1 FROM analysis_sources r
+                               WHERE r.media_file_id = {file}.id
+                                 AND {_group_sql('r')} = {_group_sql(source)})
+                 ELSE {source}.duration_seconds IS NOT NULL AND {file}.duration_seconds IS NOT NULL
+                      AND abs({source}.duration_seconds - round({file}.duration_seconds))
+                          <= {material.MAX_DURATION_DELTA}
+            END)"""
+
 # An embedding holds its kind only with its segments: a portrait without them
 # is the legacy mean of before 2026-07-05, which nothing derives scores from
 # (zero_shot_scores) and the sonic pass makes again.

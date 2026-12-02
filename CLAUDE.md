@@ -264,12 +264,42 @@ See:
   position (disc, track, cue start)), so two movements titled alike are two
   tracks (`canon.occurrence`: the scanner's import and re-read, the mint,
   the slots, a copy held in part completed from its bound release); every
-  rule that recomputes an id from a row takes it. And one performance in two copies is one track
-  (`canon.content.fold_copy_twins`): their prints one material within 2 s,
-  and MusicBrainz's word (one recording) or the album's (one position of two
-  copies, titles alike once folded) — the print alone is no such word; the
-  keeper of every fold is `content._keeper` (the recording's name, else the
-  smallest uuid).
+  rule that recomputes an id from a row takes it. **A file's title and
+  primary artist are a function of the file and MusicBrainz alone** (since
+  2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
+  title less the remaster notes — the one litter; live, remix, a version,
+  feat. are distinctions — spelt as its release prints it where its binding
+  is confident (its recording the track at its position on the release its
+  copy is identified to, its length within 2 s) and the print says the same
+  words (`bound_title`); and its tag's artist read at the artist layer
+  (`_ArtistReading`, the owner's three layers, artist → album → track, one
+  way: the credit never names it): cleaned, a VA placeholder MB's Various
+  Artists, a featuring compound's first part, a name MB registers whole
+  kept, a compound every part of which MB knows its first part; then ONE MB
+  artist, written as its name — by name (&↔and, MB's punctuation, the
+  unaccent fold), by alias where the name is no compound, an inverted
+  "Last, First" by sort name. Several candidates: the one whose
+  discography holds the copy's album, else whose recording of the file's
+  title is of its length (2 s), or two of the copy's titles, while no title
+  is another's; a name that is one candidate's own MB name is that artist.
+  No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
+  the trigram search — `artist_loose_candidates`, kept under
+  `MB_DATA_MARK_SQL`) only by the album. What is left — no fit, an
+  undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
+  canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
+  never travels — the owner's word) is taken there, else the name as read.
+  **The reading is the one writer of a file's track**: the canon's rename
+  (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
+  artist row a file's identity names where it is (`identity.names_a_file`)
+  and write facts only (an MBID, members); the AI canon writes a verdict and
+  settles. `occurrence.settle_copies` is the one replay: the scanner's import
+  and re-read, the end of a canon pass (after an own cascade binding of an
+  older matcher the pass did not state again is dropped), a slice import
+  that names a file's artist (it wakes that artist's pass), an AI verdict,
+  the end of an identity migration, and `db_migrate`'s `file_identity_v1`.
+  The folds that read other copies (the B-134 twins, the featuring-credit
+  fold) are retired: two copies whose tags say one title are one track;
+  whose tags tell them apart, two.
 - **A composer is a credit, never an artist role** (since 2026-11-18,
   CREDITS-1): `track_credits` (`track_credit_role`, `composer` alone so far;
   `source` `tag` | `mb` — what the file says is the floor, MusicBrainz's work
@@ -643,7 +673,10 @@ See:
   computed `p2p.rare_mode`), `sync.carry_limit` (foreign TRACKS carried, ~46 KB
   each), `p2p.relay_enabled` (relay role), `enrichment.reanalyze_imported`
   (re-derive first-hand analysis over P2P-imported — default off: the
-  sync's whole point is not doing the work twice), `enrichment.instruments`
+  sync's whole point is not doing the work twice; an imported record of
+  another material than the owned file's — another length, another print
+  group — leaves the file pending whatever the switch says, since
+  2026-12-02, CANON-SYNC-1), `enrichment.instruments`
   ("Recognise instruments" — the instrument pass and the tagging of
   streams; a computed default, on for full and standard, off for lite;
   off, the node computes no instruments, removes none, and still pulls,

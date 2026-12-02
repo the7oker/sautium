@@ -338,6 +338,35 @@ def test_a_collaboration_is_read_only_from_recordings_its_candidates_are_credite
                                                                                ("Soloists", GUEST)]
 
 
+
+def test_a_collaboration_keeps_every_part_of_its_name_that_musicbrainz_knows(node):
+    """CANON-SYNC-1 Q7, Gladiator: "Hans Zimmer and Lisa Gerrard"'s recordings
+    carry "Lisa Gerrard & Klaus Badelt" most often — a credit without Hans
+    Zimmer, who is an MB artist, does not testify; the most frequent one
+    that names both does; with none, the name's own parts are the members."""
+    from canon.content import _collab_members
+    zimmer, gerrard, badelt = (f"7b2c0000-0000-4000-8000-0000000000b{i}" for i in (1, 2, 3))
+    with node.cursor() as cur:
+        s = Slice(cur)
+        z, g, b = s.artist(zimmer, "Hans Zimmer"), s.artist(gerrard, "Lisa Gerrard"), \
+            s.artist(badelt, "Klaus Badelt")
+        pair = s.credit((g, "Lisa Gerrard"), (b, "Klaus Badelt"))
+        trio = s.credit((z, "Hans Zimmer"), (g, "Lisa Gerrard"), (b, "Klaus Badelt"))
+        by_pair, by_trio = _recs(3), _recs(1)
+        group = s.release_group(STUDIO_RG, "Gladiator", trio)
+        s.release(str(uuid.uuid4()), "Gladiator", group, trio,
+                  [(f"T{i}", 200000, r, pair) for i, r in enumerate(by_pair)]
+                  + [("Battle", 200000, by_trio[0], trio)])
+
+    def plan(recs):
+        return {"albums": [{"recordings": {str(uuid.uuid4()): r for r in recs}}],
+                "artist_mbids": [gerrard]}
+    name = "Hans Zimmer and Lisa Gerrard"
+    assert _collab_members(str(uuid.uuid4()), name, plan(by_pair + by_trio)) == [
+        ("Hans Zimmer", zimmer), ("Lisa Gerrard", gerrard), ("Klaus Badelt", badelt)]
+    assert _collab_members(str(uuid.uuid4()), name, plan(by_pair)) == [
+        ("Hans Zimmer", zimmer), ("Lisa Gerrard", gerrard)]
+
 def test_the_start_wakes_the_owned_canon_once(node, scratch_dsn, monkeypatch):
     """canon_cost2_v1: the matcher's third methodology wakes every owned
     artist's canon at the first start, never at a later one."""

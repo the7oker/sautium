@@ -921,6 +921,13 @@ def renormalize_identities(db: Session, dry_run: bool = False) -> Dict:
     stats["orphan_tracks_deleted"] = delete_orphan_tracks(db)
     db.commit()
     logger.info("orphan tracks deleted: %d", stats["orphan_tracks_deleted"])
+    # an owned file's track is its identity's, under the rule now in force
+    # (the one writer, CANON-SYNC-1 Q10)
+    from canon.occurrence import settle_copies
+    logger.info("=== files ===")
+    stats["files"] = settle_copies(db, complete=True)
+    db.commit()
+    logger.info("%s", stats["files"])
     logger.info("=== seals ===")
     stats["seals_shed"] = _shed_all_seals(db)
     logger.info("%s", stats["seals_shed"])

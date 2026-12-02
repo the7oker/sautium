@@ -1,8 +1,11 @@
 """AI canonicalization tier (Layer 2 — judgment over context).
 
-The deterministic layers resolve an artist only by mechanical evidence (content
-overlap, exact/unaccent name). The residue needs JUDGMENT over context a rule
-can't read: the album's folders embed the owner's own (often cross-script)
+The file identity's artist layer (canon.occurrence._ArtistReading) resolves a
+tag's name only by fixed rules (MB's name, alias, sort name; the copy's album
+and titles). What it leaves undecided — a name with no fit, candidates no
+channel chose among, namesakes none of which the copy fits — is this tier's
+residue, offered with the reading's own candidates, and needs JUDGMENT over
+context a rule can't read: the album's folders embed the owner's own (often cross-script)
 canonical name; the album/genre disambiguate a namesake; world knowledge names
 a split-orphan ('Jon' + album 'The Friends of Mr. Cairo' = Jon Anderson, not 1
 of 20 MB 'Jon's). The provider gets the folders below the library root only —
@@ -18,9 +21,11 @@ Sonnet ≈ Opus; Haiku makes confident path-confusion errors — both fully caug
      by spelling / transliteration / token-overlap — NOT merely a path token
      (rejects 'London … Orchestra' → 'Kitaro', 'Fenati At Piano' → 'Munich Machine').
 
-Writes confidence='ai' (lowest tier, re-verifiable) and reuses the content-canon
-rename/merge machinery, so a resolved artist gets the canonical UUID like any
-other tier. On a node whose MB rows came from other nodes' slices
+Writes a verdict (ai_artist_verdicts: the name as the artist layer read it →
+the MB artist) that the file identity's reading consults where its own rules
+found no fit (CANON-SYNC-1: the reading is the one writer of a file's artist),
+then settles the artist's copies, and the MBID (confidence='ai', the lowest
+tier, re-verifiable) lands on the artist they now name. On a node whose MB rows came from other nodes' slices
 (canon/confirm.py) the model is shown MusicBrainz's own answers for the
 candidates, never the slice's rows, and the name written is MusicBrainz's. Model is chosen by canon policy (best canon-approved the active
 provider offers), decoupled from the chat model picker.
@@ -38,7 +43,6 @@ import mb_answers
 from db_pool import db_query
 from sqlalchemy import text as _sql
 from uuid_utils import artist_uuid
-from canon.identity import recanonicalize_artist
 from providers import complete_text, get_provider
 
 logger = logging.getLogger(__name__)
@@ -93,35 +97,48 @@ def _name_corresponds(library_name: str, mb_name: str) -> bool:
 # ─── residue + context ────────────────────────────────────────────────────
 
 def _residue(limit, since=None):
-    """Uncanonized owned artists, biggest first. `since` (a timestamp) scopes to
-    artists with a NEW media file after it (or one a read moved to them) — the post-scan trigger uses it so only
-    freshly-imported artists are re-resolved, not the whole residue every scan."""
-    lim = "LIMIT %(l)s" if limit else ""
+    """The artist layer's residue, biggest first: an artist a file's identity
+    names that the reading left undecided in one of its copies — a name with
+    no fit, several candidates no channel chose among, namesakes no channel
+    fits (canon.occurrence._ArtistReading.undecided) — and no verdict was
+    given on yet, with the reading's candidates (`gids`). `since` (a
+    timestamp) scopes to artists with a NEW media file after it (or one a read
+    moved to them) — the post-scan trigger uses it so only freshly-imported
+    artists are re-resolved, not the whole residue every scan."""
+    from canon import occurrence
     new_only = ("""AND EXISTS (SELECT 1 FROM track_artists tn JOIN media_files mn ON mn.track_id=tn.track_id
                                WHERE tn.artist_id=a.id AND mn.content_at > %(since)s)""" if since else "")
-    params = {}
-    if limit:
-        params["l"] = limit
-    if since:
-        params["since"] = since
-    return db_query(f"""
+    rows = db_query(f"""
         SELECT a.id::text AS id, a.name,
-               (SELECT count(*) FROM track_artists ta WHERE ta.artist_id=a.id AND ta.role='primary') AS trk
+               (SELECT count(*) FROM track_artists ta WHERE ta.artist_id=a.id AND ta.role='primary') AS trk,
+               array(SELECT DISTINCT f.album_variant_id FROM track_artists ta
+                       JOIN owned_files f ON f.track_id = ta.track_id
+                      WHERE ta.artist_id = a.id AND ta.role = 'primary') AS copies
         FROM artists a
-        WHERE EXISTS (SELECT 1 FROM track_artists ta JOIN media_files mf ON mf.track_id=ta.track_id
+        WHERE EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files mf ON mf.track_id=ta.track_id
                       WHERE ta.artist_id=a.id AND ta.role='primary')
-          AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id=a.id)
+          AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.name = a.name)
           -- A decision of the artist that waits for MusicBrainz's answers is
-          -- keyed by its id: the AI's rename or merge waits for it too.
+          -- keyed by its id: the AI's verdict waits for it too.
           AND NOT {mb_answers.WAITING_SQL.format(subject='owned_artist', key='a.id::text')}
           {new_only}
         ORDER BY trk DESC, a.name
-        {lim}
-    """, params)
+    """, {"since": since} if since else {})
+    read = occurrence._ArtistReading()
+    db = SessionLocal()
+    try:
+        for files in occurrence._copies(db, sorted({v for r in rows for v in r["copies"]})).values():
+            occurrence.identify(files, read)
+    finally:
+        db.rollback()
+        db.close()
+    out = [{**r, "gids": [g for _, gids in read.undecided[r["name"]].values() for g in gids]}
+           for r in rows if r["name"] in read.undecided]
+    return out[:limit] if limit else out
 
 
-def _context(artist_id, name):
-    """Owned albums / genres / one album folder + the f_unaccent MB namesakes.
+def _context(artist_id, gids):
+    """Owned albums / genres / one album folder + the reading's candidates.
     The folder is a local edition's path below the folder of the library it
     lies in, without that folder: a copy elsewhere (an HQPlayer's library, a
     path under no folder) gives none."""
@@ -141,9 +158,9 @@ def _context(artist_id, name):
     """, {"a": artist_id, "folders": library_root.paths()})[0]
     cands = db_query("""
         SELECT m.gid::text AS gid, m.name, COALESCE(m.comment, '') AS comment
-        FROM mb_artist m WHERE f_unaccent(m.name) = f_unaccent(%(n)s)
-        ORDER BY m.name LIMIT 25
-    """, {"n": name})
+        FROM mb_artist m WHERE m.gid = ANY(%(g)s::uuid[])
+        ORDER BY m.name, m.gid LIMIT 25
+    """, {"g": gids})
     return ctx, cands
 
 
@@ -326,16 +343,28 @@ def _log_item(it: dict, d: dict, gid: str, mb_name: str, verdict: str, checked: 
                          "folder": ctx["path"] or ""}}
 
 
-def _apply(artist_id, mb_name, gid):
+def _apply(artist_id, name, mb_name, gid):
+    """The verdict on `name`, the settle of the copies its files are in (the
+    reading now writes `mb_name`), and the MBID on the artist they name."""
+    from canon.occurrence import settle_copies
     db = SessionLocal()
     try:
-        canon_id = artist_id
-        if str(artist_uuid(mb_name)) != str(artist_id):
-            canon_id = recanonicalize_artist(db, artist_id, mb_name)
         db.execute(_sql(
-            "INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (:m, :a, 'ai') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
-            {"m": gid, "a": canon_id})
+            "INSERT INTO ai_artist_verdicts (name, mbid, mb_name) VALUES (:n, :m, :mn) "
+            "ON CONFLICT (name) DO UPDATE SET mbid = EXCLUDED.mbid, mb_name = EXCLUDED.mb_name, "
+            "decided_at = now()"),
+            {"n": name, "m": gid, "mn": mb_name})
+        db.commit()     # the settle's reading reads the verdicts on a connection of its own
+        variants = [r[0] for r in db.execute(_sql("""
+            SELECT DISTINCT f.album_variant_id FROM track_artists ta
+              JOIN owned_files f ON f.track_id = ta.track_id
+             WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary'"""), {"a": artist_id})]
+        settle_copies(db, variants)
+        db.execute(_sql(
+            "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+            "SELECT :m, id, 'ai' FROM artists WHERE id = :a "
+            "ON CONFLICT (mbid) DO NOTHING"),
+            {"m": gid, "a": str(artist_uuid(mb_name))})
         db.commit()
     finally:
         db.close()
@@ -374,7 +403,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None):
             return
         artists = _residue(limit, since=since)
         enriched = [{"n": i + 1, "id": a["id"], "name": a["name"],
-                     **dict(zip(("ctx", "cands"), _context(a["id"], a["name"])))}
+                     **dict(zip(("ctx", "cands"), _context(a["id"], a["gids"])))}
                     for i, a in enumerate(artists)]
     total = len(enriched)
     st = {"processed": 0, "canonized": 0, "skipped": 0, "guard_rejected": 0, "errors": 0}
@@ -459,7 +488,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None):
                     continue
                 if not dry_run:
                     try:
-                        _apply(it["id"], mb_name, gid)
+                        _apply(it["id"], it["name"], mb_name, gid)
                     except Exception as e:
                         st["errors"] += 1
                         logger.error("ai_canon apply failed for %r: %s", it["name"], e)

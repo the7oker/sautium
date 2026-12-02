@@ -1,9 +1,13 @@
 """The AI canon tier on a node with catalogue slices and no MusicBrainz
-database (backend/canon/ai_canon.py): the model is shown MusicBrainz's own
-answers for the slice's candidates — a candidate MusicBrainz does not know is
-not offered —, a pick must be one of those, a proposed name must be one
-MusicBrainz carries for the artist the slice resolves it to, and the artist
-is renamed to MusicBrainz's name.
+database (backend/canon/ai_canon.py): its residue is what the file
+identity's artist layer left undecided ("Jon": namesakes, and the copy's
+album and titles fit none of them), the model is shown MusicBrainz's own
+answers for the reading's candidates — a candidate MusicBrainz does not know
+is not offered —, a pick must be one of those, a proposed name must be one
+MusicBrainz carries for the artist the slice resolves it to, and the verdict
+moves the copy onto MusicBrainz's name at its settle (CANON-SYNC-1: the
+reading is the one writer of a file's track). On a node with the dump, a
+name no MB artist bears is offered the reading's looser candidates.
 
 On the module's scratch database; MusicBrainz is tests/mb_fakes.py's fake,
 the model a stub that records its prompt and answers as told."""
@@ -43,6 +47,8 @@ def node(scratch_dsn, monkeypatch):
                         lambda: SimpleNamespace(name="anthropic", models=lambda: ["claude-opus"]))
     with conn.cursor() as cur:
         Library(cur, "Jon").album("The Friends of Mr. Cairo", [("State of Independence", 470)])
+        cur.execute("""UPDATE media_files SET raw_artist = 'Jon', raw_track_name = 'State of Independence',
+                                              raw_album = 'The Friends of Mr. Cairo'""")
         s = Slice(cur)
         s.artist(JON, "Jon")
         s.artist(OTHER_JON, "Jon")
@@ -65,6 +71,13 @@ def _model(monkeypatch, ai_canon, pick):
     return prompts
 
 
+def _on(cur):
+    """The artist of the owned file's track."""
+    cur.execute("""SELECT a.name FROM media_files mf JOIN track_artists ta ON ta.track_id = mf.track_id
+                     JOIN artists a ON a.id = ta.artist_id""")
+    return [r[0] for r in cur.fetchall()]
+
+
 def _bound(cur):
     cur.execute("""SELECT a.name, am.mbid::text, am.confidence::text
                      FROM artist_mbids am JOIN artists a ON a.id = am.artist_id""")
@@ -82,6 +95,24 @@ def test_the_model_sees_musicbrainz_answers_and_the_artist_takes_musicbrainz_nam
     assert OTHER_JON not in prompts[0]          # MusicBrainz does not know it
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon Anderson", JON, "ai")]
+        assert _on(cur) == ["Jon Anderson"]
+        cur.execute("SELECT name, mbid::text, mb_name FROM ai_artist_verdicts")
+        assert cur.fetchall() == [("Jon", JON, "Jon Anderson")]
+    # decided: the name has left the residue and is not asked again
+    assert ai_canon._residue(None) == []
+
+
+def test_a_namesake_the_copy_fits_is_no_residue(node):
+    """Namesakes of one name are asked the channels that decide among names:
+    one of them holding the copy's album decides it, and the model is not
+    asked."""
+    conn, fake, ai_canon, monkeypatch = node
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        c = s.credit((s.artist(mbid(), "Jon"), "Jon"))
+        s.release(mbid(), "The Friends of Mr. Cairo", s.release_group(mbid(), "The Friends of Mr. Cairo", c),
+                  c, [("State of Independence", 470_000, mbid())])
+    assert ai_canon._residue(None) == []
 
 
 def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
@@ -176,6 +207,7 @@ def test_a_proposed_name_counts_only_when_musicbrainz_carries_it(node):
     assert ai_canon.ai_canonize()["canonized"] == 1
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon Anderson", ANDERSON, "ai")]
+        assert _on(cur) == ["Jon Anderson"]
 
 
 def test_an_artist_whose_decision_came_to_wait_during_the_model_call_is_not_renamed(node):
@@ -201,3 +233,39 @@ def test_an_artist_whose_decision_came_to_wait_during_the_model_call_is_not_rena
         assert _bound(cur) == []
         cur.execute("SELECT name FROM artists WHERE id = %s", (jon,))
         assert cur.fetchone() == ("Jon",)
+        assert _on(cur) == ["Jon"]
+
+
+def test_on_a_dump_node_a_name_no_artist_bears_is_offered_the_readings_looser_candidates(node):
+    """A dump node asks MusicBrainz nothing: the model is offered the
+    reading's looser candidates of a name with no fit (a prefix stripped),
+    the copy's album fitting none of them, and its pick moves the copy."""
+    conn, fake, ai_canon, monkeypatch = node
+    neon = mbid()
+    with conn.cursor() as cur:
+        from desktop.p2p import mb_asks
+        cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"1\"') ON CONFLICT DO NOTHING",
+                    (mb_asks.DUMP_MARKER,))
+        Slice(cur).artist(neon, "Neon Overdrive")
+        Library(cur, "The Neon Overdrive").album("Retro Nights", [("Drive", 250)])
+        cur.execute("""UPDATE media_files SET raw_artist = 'The Neon Overdrive', raw_track_name = 'Drive',
+                                              raw_album = 'Retro Nights' WHERE raw_artist IS NULL""")
+    residue = {r["name"]: r["gids"] for r in ai_canon._residue(None)}
+    assert residue["The Neon Overdrive"] == [neon] and set(residue) == {"Jon", "The Neon Overdrive"}
+    prompts = []
+
+    def ask(prompt, model, provider):
+        prompts.append(prompt)
+        return [{"n": 1, "pick": "SKIP", "conf": "low", "why": "nothing"},
+                {"n": 2, "pick": neon, "conf": "high", "why": "the prefix"}]
+    monkeypatch.setattr(ai_canon, "_ask", ask)
+
+    stats = ai_canon.ai_canonize()
+
+    assert stats["canonized"] == 1 and stats["skipped"] == 1
+    assert f"GID={neon} Neon Overdrive" in prompts[0]
+    with conn.cursor() as cur:
+        assert sorted(_on(cur)) == ["Jon", "Neon Overdrive"]
+        assert _bound(cur) == [("Neon Overdrive", neon, "ai")]
+    # a SKIP leaves its name in the residue: asked again at the next run
+    assert [r["name"] for r in ai_canon._residue(None)] == ["Jon"]

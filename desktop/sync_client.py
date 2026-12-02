@@ -42,7 +42,8 @@ from desktop.p2p import record_sig as rs
 from desktop.p2p.birth_cert import TRUSTED_AUTHORITIES
 from desktop.p2p.bloom import BloomFilter
 from desktop.p2p import sync_queries
-from desktop.p2p.sync_queries import CARRY_CATEGORIES, EMPTY_INVENTORY
+from desktop.p2p.sync_queries import (CARRY_CATEGORIES, EMPTY_INVENTORY, GRID_WINDOW_S,
+                                      MAX_GRID_WINDOWS)
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +73,6 @@ SEGMENT_PULL_BATCH = 100
 # the client slices its library and merges the responses.
 INVENTORY_CHUNK = 10_000
 
-# The canonical grid's window (mirrors backend/embeddings.WINDOW_SECONDS) and
-# the most windows a bundle may hold — 24 h of track: the importer stores
-# every segment it is given, so a bundle is bounded by its track's length.
-GRID_WINDOW_S = 10
-MAX_GRID_WINDOWS = 24 * 3600 // GRID_WINDOW_S
 # The import gate's rules a refusal is remembered under (sync_refusals) as a
 # revision: a refusal is the verdict of the rules that made it, so it stands
 # only under the same revision. Moved with any change to those rules — the
