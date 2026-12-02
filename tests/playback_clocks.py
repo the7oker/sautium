@@ -12,6 +12,7 @@ lab's load. Nothing here shortens a wait by a guess: a wait is an event the
 test waits for, a read the test gives, or a clock the test moves.
 """
 
+import collections
 import contextlib
 import selectors
 import weakref
@@ -133,6 +134,7 @@ class StepEvent:
         with self._cv:
             self._flag = True
             self._cv.notify_all()
+        pulse.beat()
 
     def clear(self) -> None:
         with self._cv:
@@ -159,6 +161,8 @@ class StepEvent:
                     self._cv.wait(left)
             self.idle = False
             self.deadline = None
+        pulse.beat()
+        with self._cv:
             return self._flag
 
     # the test's side
@@ -178,7 +182,12 @@ class StepEvent:
             self._cv.notify_all()
 
     def at_rest(self) -> bool:
-        return self.idle and not self._flag
+        # A wait whose time has come by the clock is waking (by the wall, if
+        # the driver did not wake it): work, never rest
+        # (a held poller waits for the test's read alone: no time of its own comes)
+        overdue = (not self._held and self.deadline is not None and self._clock is not None
+                   and self._clock.monotonic() >= self.deadline)
+        return self.idle and not self._flag and not overdue
 
     def due(self):
         """When its interval runs out by the clock, while it waits it out
@@ -222,14 +231,19 @@ class Reactions:
     LIVES_ON = ("fake-", "process_request_thread", "hqp-log-follow", "hqp-status-poller", "hqp-meter",
                 "preview-fetch", "hqp-owed")
 
-    # Lives on for World.reads, but is work to World.until: a thread that
-    # waits for an answer the fake owes and acts on it once it comes
-    COUNTED_BY_THE_DRIVER = ("hqp-owed",)
+    # Live on for World.reads, but are work to World.until unless they rest
+    # on its clock: a thread that waits for an answer the fake owes and acts
+    # on it once it comes; the follower of HQPlayer's log, which reads the
+    # file at each tick and wakes the poller on a refusal
+    COUNTED_BY_THE_DRIVER = ("hqp-owed", "hqp-log-follow")
 
     def __init__(self):
         self._lock = threading.Lock()
         self._live: dict = {}       # thread -> whether the test itself made it
         self._owed: set = set()     # COUNTED_BY_THE_DRIVER threads alive
+        # Threads whose run has returned and that the interpreter has not yet
+        # stopped: still in threading.enumerate(), so still live to a test
+        self._ending: set = set()
 
     def install(self, monkeypatch) -> None:
         reactions, start = self, threading.Thread.start
@@ -248,6 +262,7 @@ class Reactions:
                 thread.run = ran_owed
                 with reactions._lock:
                     reactions._owed.add(thread)
+                pulse.beat()
             elif not isinstance(thread, threading.Timer) and not any(n in thread.name for n in self.LIVES_ON):
                 run = thread.run
 
@@ -256,7 +271,8 @@ class Reactions:
                         run()
                     finally:
                         with reactions._lock:
-                            reactions._live.pop(thread, None)
+                            if reactions._live.pop(thread, None) is not None:
+                                reactions._ending.add(thread)
                         pulse.beat()
                 thread.run = ran
                 # Whose it is by where it is started, not by what it runs: a
@@ -265,6 +281,7 @@ class Reactions:
                 by = sys._getframe(1).f_globals.get("__name__", "")
                 with reactions._lock:
                     reactions._live[thread] = by.startswith("test_")
+                pulse.beat()
             return start(thread)
         monkeypatch.setattr(threading.Thread, "start", started)
 
@@ -276,8 +293,10 @@ class Reactions:
         """`the_nodes`: only the threads the product started (none a test
         module started itself)."""
         with self._lock:
+            self._ending = {t for t in self._ending if t.is_alive()}
+            ending = [t for t in self._ending if not any(part in t.name for part in but)]
             return [t for t, made_here in self._live.items()
-                    if not any(part in t.name for part in but) and not (the_nodes and made_here)]
+                    if not any(part in t.name for part in but) and not (the_nodes and made_here)] + ending
 
     def ended(self, timeout: float = 10.0, *, but=()) -> None:
         """Every thread started in the test has ended — or the test fails
@@ -466,6 +485,28 @@ class World:
         self.parts: list = []
         self.meter = MeterLedger()
         self.parts.append(self.meter)
+        # The node's threads waiting on the clock (Rest): a socket's answer
+        # with its limit, a Condition or an Event of the playback modules
+        self._rests_lock = threading.Lock()
+        self._rests: set = set()
+        # The driver's last steps, said when a wait ends unmet (wait)
+        self.trace = collections.deque(maxlen=40)
+
+    def rest_begins(self, rest: "Rest") -> None:
+        with self._rests_lock:
+            self._rests.add(rest)
+        pulse.beat()
+
+    def rest_ends(self, rest: "Rest") -> None:
+        with self._rests_lock:
+            self._rests.discard(rest)
+        pulse.beat()
+
+    def _resting(self) -> set:
+        """The threads at rest on the clock now."""
+        with self._rests_lock:
+            rests = list(self._rests)
+        return {r.thread for r in rests if r.rests()}
 
     def pollers(self) -> list:
         """The wakes of the backends whose poller runs."""
@@ -581,24 +622,49 @@ class World:
         """What is not at rest, in words; empty at rest. Read off the ledger
         alone — what each party says of itself as it goes to its wait and as
         it leaves it — never off how a thread looks."""
-        pollers = self.pollers()
-        passes = [(wake, wake.passes) for wake in pollers]
-        words = [f"{t.name} runs" for t in self.reactions.live(self.parked)]
-        words += [f"{t.name} waits for an answer it acts on" for t in self.reactions.owed()]
-        words += ["a poller reads" for wake in pollers if not wake.at_rest()]
+        pollers = self._pollers_by_thread()
+        passes = [(wake, wake.passes) for wake in pollers.values()]
+        resting = self._resting()
+        words = [f"{t.name} runs" for t in self.reactions.live(self.parked) if t not in resting]
+        words += [f"{t.name} waits for an answer it acts on" for t in self.reactions.owed() if t not in resting]
+        words += ["a poller reads" for thread, wake in pollers.items() if not wake.at_rest() and thread not in resting]
         words += self._parts_busy()
-        # Both at once: no pass made while the others were looked at (a pass
-        # may start a thread and end before its poller is looked at)
-        if not words and (any(wake.passes != n or not wake.at_rest() for wake, n in passes)
-                          or self.reactions.live(self.parked)):
+        # Both at once: no pass made, nobody woken, while the others were
+        # looked at (a pass may start a thread and end before its poller is
+        # looked at)
+        if not words and (any(wake.passes != n for wake, n in passes) or self._resting() != resting
+                          or [t for t in self.reactions.live(self.parked) if t not in resting]):
             words.append("the node moved while it was looked at")
         return words
+
+    def _rest_names(self) -> list:
+        """Who rests on what, in words (the trace's)."""
+        with self._rests_lock:
+            rests = list(self._rests)
+        out = []
+        for r in rests:
+            f = sys._current_frames().get(r.thread.ident)
+            where = []
+            while f is not None and len(where) < 3:
+                if "playback_clocks" not in f.f_code.co_filename and "threading" not in f.f_code.co_filename:
+                    where.append(f"{f.f_code.co_filename.rsplit('/', 1)[-1]}:{f.f_lineno}:{f.f_code.co_name}")
+                f = f.f_back
+            out.append((r.thread.name, "sock" if r.sock is not None else "cond",
+                        None if r.deadline is None else round(r.deadline % 1000, 3), where))
+        return out
+
+    def _pollers_by_thread(self) -> dict:
+        return {backend._thread: wake for backend, wake in self._wakes
+                if getattr(backend, "_running", False) and backend._thread is not None and backend._thread.is_alive()}
 
     def _next(self):
         """(when, what to do then) of the earliest thing due, or (None, None)."""
         due = [(at, wake.set) for wake in self.pollers() if (at := wake.due()) is not None]
         if (at := self.clock.due()) is not None:
             due.append((at, None))          # the jump runs it
+        with self._rests_lock:
+            rests = list(self._rests)
+        due += [(r.deadline, r.ran_out) for r in rests if r.deadline is not None and r.rests()]
         for part in self._all_parts():
             if (at := getattr(part, "due", lambda: None)()) is not None:
                 due.append((at, getattr(part, "fire", None)))
@@ -614,6 +680,7 @@ class World:
         stepped over. So `timeout` is only the bound of the wait."""
         clock = self.clock
         end = clock.monotonic() + timeout
+        self._to_the_bound = False
         while True:
             with pulse._cv:
                 seen = pulse._beats
@@ -621,22 +688,64 @@ class World:
                 return True
             now = clock.monotonic()
             if now >= end:
+                # What a jump to the bound itself set off (a silence ending
+                # there) is made of before the answer — waited for no longer
+                # than the wait itself would have lasted on the wall. A bound
+                # the wall reached while the world worked is the bound.
+                if self._to_the_bound:
+                    pulse.wait(lambda: pred() or not self.busy(), min(self.REST_S, timeout))
                 return bool(pred())
             if not self.busy():
-                when, fire = self._next()
-                if when is None or when > end:
-                    when, fire = end, None
-                step = self._step()
-                if step is not None and when - now > step:
-                    when, fire = now + step, None
-                if when > now:
-                    clock.jump(when - now)
-                if fire is not None:
-                    fire()
+                self._step_to(end, seen)
                 continue
             with pulse._cv:
                 if pulse._beats == seen:
                     pulse._cv.wait(min(Pulse.UNTOLD_S, max(end - clock.monotonic(), 0.001)))
+
+    def _step_to(self, end: float, seen: int) -> None:
+        """At rest: the clock to the next thing due (no further than `end`, no
+        longer than a part's step), that thing done, and every wait whose
+        time came woken — unless anything of the ledger moved since `seen`
+        (the pulse's count before it was read): the ledger is read party by
+        party, and a party that left one wait for another between two looks
+        is no rest; the caller reads it again."""
+        clock = self.clock
+        now = clock.monotonic()
+        when, fire = self._next()
+        with pulse._cv:
+            if pulse._beats != seen:
+                return
+        if when is None or when > end:
+            when, fire = end, None
+        step = self._step()
+        if step is not None and when - now > step:
+            when, fire = now + step, None
+        self.trace.append((round(now % 1000, 3), round(when - now, 3), getattr(fire, "__qualname__", None))
+                          + ((self._rest_names(),) if fire is None else ()))
+        self._to_the_bound = when >= end
+        if when > now:
+            clock.jump(when - now)
+        if fire is not None:
+            fire()
+        self._wake_overdue()
+
+    def drives(self) -> bool:
+        """Is the calling thread the one that moves the clock — the test's own?"""
+        return threading.current_thread() is threading.main_thread()
+
+    def _wake_overdue(self) -> None:
+        """Every wait whose time the clock has reached is woken now — one due
+        at the same instant as the step's own included — never left to wake
+        by the wall."""
+        now = self.clock.monotonic()
+        with self._rests_lock:
+            rests = list(self._rests)
+        for r in rests:
+            if r.deadline is not None and r.deadline <= now and not r.struck:
+                r.ran_out()
+        for wake in self.pollers():
+            if wake.deadline is not None and wake.deadline <= now and not wake._held:
+                wake.set()
 
     def passes(self, seconds: float) -> None:
         """`seconds` of the clock go by, the world doing what it does in them
@@ -692,6 +801,26 @@ def wire(monkeypatch) -> World:
             world.meter.took(sock, len(sounds))
     monkeypatch.setattr(hqp_meter, "wait_on", waited)
     monkeypatch.setattr(hqp_meter.HqpMeter, "_came", counted)
+    join = threading.Thread.join
+
+    def joined(thread, timeout=None):
+        """A join on the test's thread is a wait of the clock's: what the
+        thread waits for comes as the clock is moved."""
+        if current is world and world.drives() and thread is not threading.current_thread() and thread.is_alive():
+            world.until(lambda: not thread.is_alive(), 3600.0 if timeout is None else timeout)
+            if thread.is_alive() and timeout is not None:
+                return None
+        return join(thread, timeout)
+    monkeypatch.setattr(threading.Thread, "join", joined)
+
+    import hqplayer_client
+    from playback import hqp_link
+    monkeypatch.setattr(hqplayer_client, "wait_on", clock_wait_on(hqplayer_client.wait_on))
+    clocked_threading = _ClockThreading()
+    from playback import hqp_diagnostics
+    for module in (hqp_link, hqp_backend, hqp_diagnostics, manager):
+        assert getattr(module, "threading") is threading, f"{module.__name__} has no `threading` to stand in for"
+        monkeypatch.setattr(module, "threading", clocked_threading)
     monkeypatch.setattr(sys.modules[__name__], "current", world)
     return world
 
@@ -714,8 +843,16 @@ def passes(seconds: float) -> None:
 
 def wait(pred, timeout: float) -> bool:
     """`pred` holds: by the test's world where it has one (World.until), else
-    read at each beat on the wall (Pulse.wait)."""
-    return current.until(pred, timeout) if current is not None else pulse.wait(pred, timeout)
+    read at each beat on the wall (Pulse.wait). A wait that ends unmet says
+    the driver's last steps and what is not at rest (the test's red names
+    them)."""
+    if current is None:
+        return pulse.wait(pred, timeout)
+    if current.until(pred, timeout):
+        return True
+    print("the wait ended unmet; the clock's last steps (at, by, what):", list(current.trace),
+          "; not at rest:", current.busy(), file=sys.stderr)
+    return False
 
 
 class MeterLedger:
@@ -740,6 +877,7 @@ class MeterLedger:
         """Before the bytes go out."""
         with self._lock:
             self._sent[port] = self._sent.get(port, 0) + frames
+        pulse.beat()
 
     def gone(self, port: int) -> None:
         with self._lock:
@@ -755,6 +893,7 @@ class MeterLedger:
     def woke(self) -> None:
         with self._lock:
             self._waiting, self._reading = False, True
+        pulse.beat()
 
     def took(self, sock, frames: int) -> None:
         try:
@@ -763,6 +902,7 @@ class MeterLedger:
             return
         with self._lock:
             self._taken[port] = self._taken.get(port, 0) + frames
+        pulse.beat()
 
     def busy(self):
         with self._lock:
@@ -772,6 +912,164 @@ class MeterLedger:
             if self._reading and any(self._sent.values()):
                 return "the meter's reader is at a read"
         return None
+
+
+class Rest:
+    """One wait of a node's thread the test's clock knows: until `deadline`
+    by that clock (None: until notified), on a socket (`sock`, for `event`,
+    beside a `waker`) or on a Condition. At rest while nobody has woken it —
+    a notifier strikes it before the thread runs, the driver when its time
+    comes — and, for a socket, while the socket is not ready and the waker
+    not woken: an answer in the kernel is work, whoever has yet to read it."""
+
+    def __init__(self, world, deadline, sock=None, event=None, waker=None):
+        self.thread = threading.current_thread()
+        self.world, self.deadline = world, deadline
+        self.sock, self.event, self.waker = sock, event, waker
+        self.struck = False
+        self.timed_out = False
+        self.woke = threading.Event()
+        self._wake_socket = None
+
+    def rests(self) -> bool:
+        if self.struck:
+            return False
+        if self.deadline is not None and self.world.clock.monotonic() >= self.deadline:
+            return False            # its time has come: it wakes, by the wall if not by the driver
+        if self.waker is not None and getattr(self.waker, "_woken", False):
+            return False
+        if self.sock is not None:
+            try:
+                with selectors.DefaultSelector() as sel:
+                    sel.register(self.sock, self.event)
+                    if sel.select(0):
+                        return False
+            except (OSError, ValueError):
+                return False        # closed under it: it wakes
+        return True
+
+    def strike(self) -> None:
+        """Woken: working from here, before it runs."""
+        self.struck = True
+        self.woke.set()
+        pulse.beat()
+
+    def ran_out(self) -> None:
+        """Its time came by the clock (World.until)."""
+        self.timed_out = True
+        self.strike()
+        if self._wake_socket is not None:
+            try:
+                self._wake_socket.send(b"!")
+            except OSError:
+                pass
+
+
+def _clock_rest(world, timeout):
+    return None if timeout is None else world.clock.monotonic() + timeout
+
+
+class ClockCondition(threading.Condition):
+    """threading.Condition to the playback modules (wire): a wait is a Rest
+    the test's clock knows — its limit by that clock — and `notify` strikes
+    each waiter it wakes before that waiter runs, so the world is never read
+    at rest between the two. Outside a test's world it is the Condition."""
+
+    def __init__(self, lock=None):
+        super().__init__(lock)
+        self._clock_waiters: list = []
+
+    def wait(self, timeout=None):
+        world = current
+        if world is None:
+            return super().wait(timeout)
+        if not self._is_owned():
+            raise RuntimeError("cannot wait on un-acquired lock")
+        rest = Rest(world, _clock_rest(world, timeout))
+        self._clock_waiters.append(rest)
+        world.rest_begins(rest)
+        saved = self._release_save()
+        try:
+            while not rest.woke.is_set():
+                left = None if rest.deadline is None else rest.deadline - world.clock.monotonic()
+                if left is not None and left <= 0:
+                    rest.timed_out = True
+                    break
+                rest.woke.wait(left)
+            return not rest.timed_out
+        finally:
+            rest.struck = True
+            self._acquire_restore(saved)
+            if rest in self._clock_waiters:
+                self._clock_waiters.remove(rest)
+            world.rest_ends(rest)
+
+    def notify(self, n=1):
+        if not self._is_owned():
+            raise RuntimeError("cannot notify on un-acquired lock")
+        for rest in self._clock_waiters[:n]:
+            self._clock_waiters.remove(rest)
+            rest.strike()
+        super().notify(n)
+
+    def notify_all(self):
+        self.notify(len(self._clock_waiters) + len(self._waiters))
+
+
+class ClockEvent(threading.Event):
+    """threading.Event over a ClockCondition."""
+
+    def __init__(self):
+        super().__init__()
+        self._cond = ClockCondition(threading.Lock())
+
+
+class _ClockThreading(types.ModuleType):
+    """`threading` to a playback module under a test's world: its Condition
+    and Event on the test's clock, the rest the real module's."""
+
+    def __init__(self):
+        super().__init__("threading")
+        self.Condition, self.Event = ClockCondition, ClockEvent
+
+    def __getattr__(self, name):
+        return getattr(threading, name)
+
+
+def clock_wait_on(real):
+    """hqplayer_client.wait_on under a test's world: the wait is a Rest with
+    its limit by the test's clock, woken early by the driver when that time
+    comes ("timeout") — never by the wall alone while the clock is moved."""
+    def wait_on(sock, event, timeout, waker):
+        world = current
+        if world is None:
+            return real(sock, event, timeout, waker)
+        rest = Rest(world, _clock_rest(world, timeout), sock, event, waker)
+        r, w = socket.socketpair()
+        rest._wake_socket = w
+        world.rest_begins(rest)
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(sock, event)
+                sel.register(waker, selectors.EVENT_READ)
+                sel.register(r, selectors.EVENT_READ)
+                while True:
+                    left = None if rest.deadline is None else rest.deadline - world.clock.monotonic()
+                    if left is not None and left <= 0:
+                        return "timeout"
+                    events = sel.select(left)
+                    if any(key.fileobj is waker for key, _ in events):
+                        return "woken"
+                    if any(key.fileobj is sock for key, _ in events):
+                        return "ready"
+                    if any(key.fileobj is r for key, _ in events):
+                        r.recv(16)
+        finally:
+            rest.struck = True
+            world.rest_ends(rest)
+            r.close()
+            w.close()
+    return wait_on
 
 
 def _active_stage():
@@ -868,6 +1166,7 @@ class Stage:
         job = _Job(what, key)
         with self._lock:
             self._jobs.add(job)
+        pulse.beat()
         return job
 
     def _ends(self, job: _Job) -> None:

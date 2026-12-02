@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import selectors
 import socket
 import socketserver
 import struct
@@ -90,6 +91,10 @@ class FakeHqp:
         # Commands taken and not yet answered, by connection: what the test's
         # waits read as "the fake holds a command" (busy)
         self._open_by: dict = {}
+        # What each connection's command waits for while it is held
+        # (_hold): ("turn", its ticket), ("until", a time of its clock),
+        # ("gate", an Event the test holds)
+        self._holding: dict = {}
         playback_clocks.FAKES.add(self)
         self.playlist: list[str] = []
         self.state = int(PlaybackState.STOPPED)
@@ -288,7 +293,9 @@ class FakeHqp:
                             held = [(part, ev) for part, ev in fake.probe_holds.items()
                                     if m.group(1) == "PlaylistAdd" and part in attrs.get("uri", "")]
                         for part, ev in held:
+                            fake._hold(conn, ("gate", ev))
                             ev.wait(30)
+                            fake._hold(conn, None)
                             with fake._lock:
                                 dropped = part in fake.probe_drops
                                 fake.probe_drops.discard(part)
@@ -299,18 +306,31 @@ class FakeHqp:
                             ticket = next(fake._tickets)
                         if built is not None and built[1] == "last":
                             fake.silence(built[0])      # its own answer waits out the build
+                        # What it waits for, said to the test's clock (busy, due):
+                        # its turn, a silence's end, the time a command takes,
+                        # a gate the test holds
                         with fake._order:
                             while fake._served != ticket:
+                                fake._hold(conn, ("turn", ticket))
                                 fake._order.wait()
                             while (left := fake._silent_until - fake.clock.monotonic()) > 0:
+                                fake._hold(conn, ("until", fake._silent_until))
                                 fake._order.wait(left)
+                            fake._hold(conn, None)
                         try:
                             if fake._epoch != epoch:
                                 return      # dropped by a restart: never carried out
-                            time.sleep(fake.service.get(m.group(1), 0.0))
+                            done = fake.clock.monotonic() + fake.service.get(m.group(1), 0.0)
+                            with fake._order:
+                                while (left := done - fake.clock.monotonic()) > 0:
+                                    fake._hold(conn, ("until", done))
+                                    fake._order.wait(left)
+                                fake._hold(conn, None)
                             gate = fake._gates.get(m.group(1))
                             if gate is not None:
+                                fake._hold(conn, ("gate", gate))
                                 gate.wait(60)
+                                fake._hold(conn, None)
                             reply = fake._dispatch(m.group(1), attrs)
                             if built is not None and built[2]:
                                 with fake._lock:
@@ -327,6 +347,7 @@ class FakeHqp:
                                 return
                             if built is not None and built[1] == "first":
                                 fake.silence(built[0])      # answered, then silent while it builds
+                            fake._answered(conn)
                         finally:
                             with fake._order:
                                 fake._served += 1
@@ -380,19 +401,70 @@ class FakeHqp:
         self.wire.append((self.clock.time(), conn, what, command))
         if what == "in":
             self._open_by[conn] = self._open_by.get(conn, 0) + 1
-        elif what == "out":
-            self._open_by[conn] = max(self._open_by.get(conn, 0) - 1, 0)
-        else:
+        elif what == "close":
             self._open_by.pop(conn, None)
+            self._holding.pop(conn, None)
         if self.on_wire is not None:
             self.on_wire(self, conn, what, command)
         playback_clocks.pulse.beat()
 
-    def busy(self):
-        """Holds a command taken and not answered (playback_clocks.World.busy)."""
+    def _answered(self, conn: int) -> None:
+        """Its answer is in the kernel: the asker's to read (a Rest on a ready
+        socket is work)."""
         with self._lock:
-            held = sum(self._open_by.values())
-        return f"the fake HQPlayer holds {held} command(s)" if held else None
+            self._open_by[conn] = max(self._open_by.get(conn, 0) - 1, 0)
+        playback_clocks.pulse.beat()
+
+    def _hold(self, conn: int, what) -> None:
+        with self._lock:
+            if what is None:
+                self._holding.pop(conn, None)
+            else:
+                self._holding[conn] = what
+        playback_clocks.pulse.beat()
+
+    def busy(self):
+        """At work (playback_clocks.World.busy): a command taken that it is
+        carrying out — not one it holds until a time of the test's clock
+        that has not come, behind another's turn, or at a gate the test
+        holds — or bytes sent to it it has not read."""
+        now = self.clock.monotonic()
+        with self._lock:
+            working = [conn for conn, n in self._open_by.items() if n > 0
+                       and not self._holds(self._holding.get(conn), now)]
+            # ...and a connection the kernel took that it has not accepted yet:
+            # the asker's first command may already wait in it
+            conns = list(self._conns) + ([self._srv.socket] if getattr(self, "_srv", None) is not None else [])
+        if working:
+            return f"the fake HQPlayer carries out a command on {len(working)} connection(s)"
+        try:
+            with selectors.DefaultSelector() as sel:
+                for c in conns:
+                    try:
+                        sel.register(c, selectors.EVENT_READ)
+                    except (ValueError, OSError):
+                        pass
+                if sel.get_map() and sel.select(0):
+                    return "the fake HQPlayer has bytes to read"
+        except (ValueError, OSError):
+            pass
+        return None
+
+    def _holds(self, what, now) -> bool:
+        if what is None:
+            return False
+        kind, x = what
+        if kind == "until":
+            return now < x
+        if kind == "turn":
+            return self._served != x
+        return not x.is_set()       # a gate the test holds
+
+    def due(self):
+        """When a command it holds until a time is carried out."""
+        with self._lock:
+            ends = [x for kind, x in self._holding.values() if kind == "until"]
+        return min(ends, default=None)
 
     def jumped(self) -> None:
         """The test's clock jumped: a silence it brought to its end ends now."""
@@ -838,7 +910,7 @@ def fake(monkeypatch):
     # are taken away: a thread a moment from its end (a held Status let go)
     # then ran the node's real database calls — an exception in a thread, a
     # red of the next test. The fake's close took half a second and hid it.
-    playback_clocks.pulse.wait(lambda: not f.world.reactions.live(f.world.parked), 5.0)
+    f.world.until(lambda: not f.world.reactions.live(f.world.parked), 5.0)
     f.close()
     _fresh_trace()
     # What the meter showed is stamped by this test's clock, which a jump
@@ -10031,7 +10103,7 @@ def test_an_answer_to_any_request_ends_an_unfinished_build(fake, monkeypatch):
     with link.command("dsp"):
         assert not link.client.set_filter(1)
     assert link.build.state is not None and link.build.state.get("unfinished")
-    assert _wait(lambda: time.monotonic() > fake._silent_until, timeout=3)
+    assert _wait(lambda: fake.clock.monotonic() > fake._silent_until, timeout=3)
     with link.asking() as c:
         assert c.get_info() is not None
     assert link.build.state is None
@@ -15181,7 +15253,7 @@ def test_a_pause_held_by_the_radios_clear_outlives_a_dsp_changes_resume(fake, ou
     radio.join(10)
     changing.join(10)
     assert _wait(lambda: "SetFilter" in [c for c, _ in fake.commands[n:]], timeout=5)
-    assert _wait(lambda: fake._silent_until <= time.monotonic(), timeout=8)    # the build is over
+    assert _wait(lambda: fake._silent_until <= fake.clock.monotonic(), timeout=8)    # the build is over
     _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert fake.state != int(PlaybackState.PLAYING), (fake.state, sent)
