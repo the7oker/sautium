@@ -473,12 +473,13 @@ def test_a_code_the_record_did_not_take_changes_nothing(monkeypatch):
     def refused(digest):
         raise psycopg2.OperationalError("the database went away")
     live = {"code": "LIVE", "expires_at": device_auth.time.time() + 60}
+    grace = {"code": "BEFORE", "valid_until": device_auth.time.time() + 10}
     monkeypatch.setattr(device_auth, "_pin", live)
-    monkeypatch.setattr(device_auth, "_pin_prev", None)
+    monkeypatch.setattr(device_auth, "_pin_prev", grace)
     monkeypatch.setattr(device_auth, "_remember_minted", refused)
     with pytest.raises(psycopg2.OperationalError):
         device_auth.issue_pin()
-    assert device_auth._pin is live and device_auth._pin_prev is None
+    assert device_auth._pin is live and device_auth._pin_prev is grace
 
 
 def test_a_rotation_between_the_reads_keeps_the_life_of_the_code_asked(monkeypatch):

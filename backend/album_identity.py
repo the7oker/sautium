@@ -21,7 +21,8 @@ dedupe are unchanged; a VA-credited fold falls out of the MB release-group canon
 which is what stops a mix from stealing a real album's identity. Best-effort:
 deluxe editions with continuous cross-disc numbering classify as a fold —
 acceptable for recovery, and canon re-derives real titles downstream. Read by
-the scanner, for every folder it imports.
+the scanner, for every folder it imports, and by the canon (``dir_disc``,
+``group_key``).
 """
 
 import os

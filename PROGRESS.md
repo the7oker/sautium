@@ -2948,7 +2948,8 @@ user brings.
   a node with no account writes a one-time setup code at its start to its
   log (a warning, whatever the level) and to `setup_code.txt` in the
   identity folder (`./data/node_identity` under `docker-compose.yml`,
-  `./backend/data/node_identity` under the wsl and mac files, readable by
+  `./backend/data/node_identity` under the wsl file — and the mac file's
+  until 2026-11-09 —, readable by
   the node's user alone); create-account takes it out of whatever was
   pasted around it and
   carries in the box, checked under the creation's lock before anything
