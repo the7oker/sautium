@@ -1475,7 +1475,13 @@ buffer was not read is told no length. The line itself was read to the byte at
 bytes; the first two play only told their length, the last only told none, so
 a stream of exactly the buffer is told it. A DSF told its length is read with
 a range for its ID3 tag at the end first, and HQPlayer retries near the end
-(`terminated at … - retrying with offset`) — it plays whole. Before the contract a streamed track lost one FLAC
+(`terminated at … - retrying with offset`) — it plays whole. **HQPlayer 5
+takes the same rule** (Desktop 5.17.3, engine 5.36.3 on macOS, read
+2026-12-02): the same buffer for a FLAC, a shorter stream told no length not
+opened — whole or from a second —, a longer one told none played whole; and
+its reader keeps a long stream told its length whole (one request, no tail
+asked again): the tail's re-range by the count is HQPlayer 6's alone. The
+rule tells no long stream its length, so one rule serves both. Before the contract a streamed track lost one FLAC
 frame (about 0.1 s) a few seconds before its end, and often stopped there;
 under its first form (no length for any stream, 2026-11-29) a track shorter
 than about 5 s of PCM — an interlude, a skit — was skipped. A track opened by
@@ -1583,7 +1589,9 @@ read from its top. Two more limits are known and kept
 full scale clipped (the slices keep the road DLNA and the browser share); and
 the same file queued at two slots, HQPlayer's probe of the new entry in the
 moment between a start from a second and its first reading ends that take's
-reading at the second — it reads from its top.
+reading at the second — it reads from its top. And a DSF on HQPlayer 5 was not
+read: its DSF line is taken to be 6's (10 s of the DSD bytes) — a DSF under it
+is rare.
 
 Three limits come with it. A seek made in HQPlayer's own window, or by any
 other controller, on a streamed entry stops playback: the node's seek is the
