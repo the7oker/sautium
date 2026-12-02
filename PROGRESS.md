@@ -5105,7 +5105,8 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
 The owner's idea for the Pi master, which analyses nothing and rarely
 searches by sound: "AI models on this machine" gains a second choice, kept
 in memory or loaded when needed (`compute.models_kept`, Settings › This
-node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
+node › "Models in memory"; MODELS-ON-DEMAND-1, measured on the development
+machine, a laptop with an RTX 4090).
 
 - **A model is held by the work that uses it, and its last hold's end gives
   it back** (`model_cache.Hold`, `held`): a query from before its SQL's
@@ -5651,7 +5652,8 @@ Background enrichment off took the node to ~1 %.
 LISTEN-YIELD-1 left two roads that held memory or the card through a
 listening (MODELS-RUN-1: B-195, B-183): a person's "Analyse library" run kept
 CLAP and AST/PaSST (or BGE-M3) through its waits, and a stream's analysis did
-not wait at all — on Legion it shared the card HQPlayer's CUDA offload uses.
+not wait at all — on the development machine, a laptop with an RTX 4090, it
+shared the card HQPlayer's CUDA offload uses.
 
 - **No generator keeps a model of its own.** `AudioEmbeddingGenerator`
   (`clap()`), `AudioAnalyzer.ensemble` and the three text generators' `model`
@@ -5665,8 +5667,9 @@ not wait at all — on Legion it shared the card HQPlayer's CUDA offload uses.
   it. In "loaded when needed" the models go back for the listening; kept,
   nothing changes — the run reads no mode. The heavy-pass lane stays the
   run's (it is a turn, not memory). The next batch that uses a model loads
-  it — 0.4–1.3 s warm, up to 3.8 s cold on Legion (MODELS-ON-DEMAND-1's
-  cycles) — and that load is no part of the batch's pace. On MPS the pass's
+  it — 0.4–1.3 s warm, up to 3.8 s cold on the development machine
+  (MODELS-ON-DEMAND-1's cycles) — and that load is no part of the batch's
+  pace. On MPS the pass's
   CPU copy of BGE-M3 goes with the encoder's give-back.
 - **The batch decoded ahead goes too.** The sonic pass decodes its next
   batch while the accelerator works — up to the device's batch budget of

@@ -9,7 +9,7 @@ import pytest
 from desktop.p2p import pcp
 
 
-def _fake_response(req: bytes, result=0, lifetime=120, external_ip="91.227.181.179",
+def _fake_response(req: bytes, result=0, lifetime=120, external_ip="203.0.113.7",
                    external_port=None):
     nonce = req[24:36]
     protocol, internal_port, req_ext = struct.unpack("!B3xHH", req[36:44])
@@ -30,7 +30,7 @@ def test_v4_request_uses_mapped_address_and_round_trips():
     assert req[24:36] == b"n" * 12
     res = pcp.parse_map_response(_fake_response(req))
     assert res.success and res.result_name == "SUCCESS"
-    assert res.external_ip == "91.227.181.179" and res.external_port == 8801
+    assert res.external_ip == "203.0.113.7" and res.external_port == 8801
     assert res.internal_port == 8801 and res.nonce == b"n" * 12 and res.lifetime == 120
 
 

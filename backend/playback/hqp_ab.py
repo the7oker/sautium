@@ -19,8 +19,8 @@ and keeps the person's answers.
   it drives for its length.
 - **A start by a resume** (§15.1, §16 Q17): HQPlayer's own start after a
   Play is not stable — Play to the sound at the output moved by up to
-  0.94 s in PCM and 1.4 s in SDM on Legion's HQPlayer, its median with the
-  filter (the lab run of 2026-11-17, AB-1-PROPOSAL) — and a resume from a
+  0.94 s in PCM and 1.4 s in SDM on the development machine's HQPlayer,
+  its median with the filter (the lab run of 2026-11-17, AB-1-PROPOSAL) — and a resume from a
   pause is: 69 ms of spread in PCM, 154 ms in SDM. So a fragment is played
   into its lead and paused at once, at Play's answer (AB-2 §13 Q7):
   HQPlayer carries that Pause out before the source reaches its meter —

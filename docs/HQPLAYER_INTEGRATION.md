@@ -1285,9 +1285,9 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
   source; `transcode.flac_fragment_path_for_file`) — handed to HQPlayer
   through the media proxy. Owned PCM files here only: a track at the HQPlayer's own
   library, a stream or a DSD file is refused in words.
-- **The start is a resume.** The lab run of 2026-11-17 on Legion's HQPlayer
-  (engine 6.3.3, through the capture stand) found Play's own start
-  unstable — Play to the sound at the output moved by up to 0.94 s in PCM
+- **The start is a resume.** The lab run of 2026-11-17 on the development
+  machine's HQPlayer, a laptop with an RTX 4090 (engine 6.3.3, through the
+  capture stand) found Play's own start unstable — Play to the sound at the output moved by up to 0.94 s in PCM
   (once 3.77 s) and 1.4 s in SDM, its median with the filter — and a resume
   from a pause stable (69 ms of spread in PCM, 154 ms in SDM). So each
   fragment is played into its lead, paused at once (nothing is heard), and
@@ -1296,7 +1296,7 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
 - **The pause holds at the lead's start** (since 2026-11-24, AB-2, F12 of
   HQP-BENCH-63): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
-  its meter — 32 of 32 pauses sent so in PCM and SDM on Legion's HQPlayer
+  its meter — 32 of 32 pauses sent so in PCM and SDM on the same HQPlayer
   (2026-11-23; the 32 sent at the first frame on an idle host held there
   too), its answer up to 4.2 s late when a build held the port, so the
   sitting waits for that answer as long as for a build.
@@ -1552,9 +1552,9 @@ decodes the source once before the slot is handed and counts the frames
 encoder's delay and padding), so HQPlayer reads the same header a file of it
 would have. The count lives with the backend: a restarted one counts again,
 once a file, the lane, a `HEAD` and a `GET` asking it together waiting for one
-decode (an hour of MP3 is several seconds on Legion, tens on a Pi). A WAV cut
-under the line is decoded whole into the opening's answer, told its length. A
-consumer outside the stream contract asking such a cut (a renderer handed a
+decode (an hour of MP3 is several seconds on the development laptop, tens on a
+Pi). A WAV cut under the line is decoded whole into the opening's answer, told
+its length. A consumer outside the stream contract asking such a cut (a renderer handed a
 lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser
 share. A DFF and a DSD WavPack go as they are and do not
 begin at a second: their seek is refused in words, as a seek in a buffer that
