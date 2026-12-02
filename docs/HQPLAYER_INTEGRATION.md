@@ -1546,13 +1546,22 @@ opening of it is served as ffmpeg decodes it (`transcode.wav_stream`), from
 its top or from the second (ffmpeg's seek before its input, which gives the
 frames after that one exactly: read on MP3, Ogg, Opus and WAV; an MP3's first
 30–70 ms after a seek are its decoder starting there), ffmpeg stopped when
-HQPlayer's connection ends. Its header names its size to the frame: the lane
+HQPlayer's connection ends, or when it writes nothing for 60 s while it is
+read (a source on a stalled share; since 2026-12-02). Where ffmpeg gives fewer
+frames than the count — a decoder whose seek was not read (APE, TTA, a VBR MP3
+with no Xing table) — a shortfall up to a second is made up with silence and
+said in a warning, so the stream ends where its header says; past a second it
+is an error. Its header names its size to the frame: the lane
 decodes the source once before the slot is handed and counts the frames
 (nothing kept; a container's duration is not it — an MP3's counts its
 encoder's delay and padding), so HQPlayer reads the same header a file of it
-would have. The count lives with the backend: a restarted one counts again,
+would have. A lossy or float file too long for a WAV (past RIFF's 4 GiB:
+about 3.4 hours of float stereo at 44.1 kHz) goes as it is: HQPlayer decodes
+it, and it does not begin at a second (its seek refused in words). The count
+lives with the backend: a restarted one counts again,
 once a file, the lane, a `HEAD` and a `GET` asking it together waiting for one
-decode (an hour of MP3 is several seconds on Legion, tens on a Pi). A WAV cut
+decode (an hour of MP3 is several seconds on Legion, tens on a Pi) — another
+file's askers never wait behind it. A WAV cut
 under the line is decoded whole into the opening's answer, told its length. A
 consumer outside the stream contract asking such a cut (a renderer handed a
 lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser

@@ -66,7 +66,7 @@ _index_lock = threading.Lock()
 # next — and a request past them waits.
 _KEY_STRIPES = 64
 ENCODES = 2
-_FAMILIES = ("offset", "file", "cut", "kind")
+_FAMILIES = ("offset", "file", "cut")
 _key_locks = {family: tuple(threading.Lock() for _ in range(_KEY_STRIPES)) for family in _FAMILIES}
 _encodes = {family: threading.BoundedSemaphore(ENCODES) for family in _FAMILIES}
 # A hung ffmpeg — a source on a stalled network share — is let go
@@ -248,6 +248,9 @@ class _Kind(NamedTuple):
 _WAV_CODECS = {CUT_FLOAT: (3, "f32le", "pcm_f32le"), CUT_INT32: (1, "s32le", "pcm_s32le")}
 _WAV_DATA_MAX = 0xFFFFFFFF - 36     # RIFF's own size field is 32 bits
 _STREAM_PIECE = 64 * 1024
+# ffmpeg writing nothing this long while it is read is stopped: a source on a
+# stalled share holds a read for good, and the reader leaving cannot wake it
+_STALL_S = 60
 
 
 _kinds: dict = {}                   # (path, mtime) -> _Kind, learnt by the lane's probe
@@ -289,10 +292,18 @@ def _probe(source_path: str) -> _Kind:
     if not rate or not channels:
         raise RuntimeError(f"ffprobe names no rate or no channels ({rate} Hz, {channels})")
     if (codec not in _LOSSLESS_CODECS and not codec.startswith("pcm_")) or fmt in _FLOAT_FORMATS:
-        return _Kind(CUT_FLOAT, rate, channels, _decoded_frames(source_path, rate))
-    if str(st.get("bits_per_raw_sample") or "") == "32" or codec in ("pcm_s32le", "pcm_s32be"):
-        return _Kind(CUT_INT32, rate, channels, _decoded_frames(source_path, rate))
-    return _Kind(CUT_FLAC, rate, channels)
+        kind = CUT_FLOAT
+    elif str(st.get("bits_per_raw_sample") or "") == "32" or codec in ("pcm_s32le", "pcm_s32be"):
+        kind = CUT_INT32
+    else:
+        return _Kind(CUT_FLAC, rate, channels)
+    frames = _decoded_frames(source_path, rate)
+    if frames * channels * 4 > _WAV_DATA_MAX:
+        # Past what RIFF's sizes hold (~3.4 h of float stereo at 44.1 kHz): the
+        # file itself goes, decoded by HQPlayer, and does not begin at a second
+        logger.warning("a cut of %.0f s is too long for a WAV (4 GiB): the file goes as it is", frames / rate)
+        return _Kind(CUT_RAW)
+    return _Kind(kind, rate, channels, frames)
 
 
 class _Piped:
@@ -306,6 +317,25 @@ class _Piped:
         except BaseException:
             self.said.close()
             raise
+
+    def read(self, n: int) -> bytes:
+        """Up to `n` bytes of what ffmpeg writes, b"" at its end; RuntimeError,
+        ffmpeg stopped, where it writes nothing for _STALL_S while this waits."""
+        stalled = threading.Event()
+
+        def stop() -> None:
+            stalled.set()
+            self.proc.kill()
+        watch = threading.Timer(_STALL_S, stop)
+        watch.daemon = True
+        watch.start()
+        try:
+            piece = self.proc.stdout.read(n)
+        finally:
+            watch.cancel()
+        if stalled.is_set():
+            raise RuntimeError(f"ffmpeg wrote nothing for {_STALL_S} s")
+        return piece
 
     def last_words(self) -> str:
         self.said.seek(0)
@@ -323,42 +353,50 @@ def _decoded_frames(source_path: str, rate: int) -> int:
     """The frames ffmpeg's decoder gives of all of `source_path` — what a WAV
     cut's header says, to the frame: a container's duration is not it (an
     MP3's names its encoder's delay and padding too). One decode, nothing
-    kept (a byte a frame through the pipe, counted)."""
-    ff = _Piped(["ffmpeg", "-v", "error", "-i", source_path, "-vn", "-map", "0:a:0", "-ar", str(rate),
-                 "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1"])
-    stop = threading.Timer(FFMPEG_TIMEOUT_S, ff.proc.kill)
-    stop.daemon = True
-    stop.start()
-    try:
-        frames = 0
-        while piece := ff.proc.stdout.read(_STREAM_PIECE * 16):
-            frames += len(piece)
-        if ff.proc.wait() != 0:
-            raise RuntimeError(f"ffmpeg did not decode it: {ff.last_words()}")
-    finally:
-        stop.cancel()
-        ff.close()
+    kept (a byte a frame through the pipe, counted), one of the cut family's
+    encodes at once."""
+    with _encodes["cut"]:
+        ff = _Piped(["ffmpeg", "-v", "error", "-i", source_path, "-vn", "-map", "0:a:0", "-ar", str(rate),
+                     "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1"])
+        try:
+            frames = 0
+            while piece := ff.read(_STREAM_PIECE * 16):
+                frames += len(piece)
+            if ff.proc.wait() != 0:
+                raise RuntimeError(f"ffmpeg did not decode it: {ff.last_words()}")
+        finally:
+            ff.close()
     return frames
+
+
+_probing: dict = {}                 # (path, mtime) -> Event: a probe of it in flight
 
 
 def _kind(source_path: str) -> _Kind:
     """The cut's kind, probed once a file's mtime — the lane's to ask (it runs
     ffprobe, and decodes a WAV cut's source once to count its frames); every
-    other reader asks _known_kind, or meets the probe inside an opening."""
+    other reader asks _known_kind, or meets the probe inside an opening. One
+    probe a file at once: the lane, a HEAD and a GET of a backend just
+    restarted may ask together, and wait for that file's probe alone."""
     key = (source_path, os.path.getmtime(source_path))
-    with _kinds_lock:
-        if key in _kinds:
-            return _kinds[key]
-    # One probe a file at once: the lane, a HEAD and a GET of a backend just
-    # restarted may ask together, and a WAV cut's probe is a decode
-    with _key_lock(hashlib.sha1(repr(key).encode()).hexdigest(), "kind"):
+    while True:
         with _kinds_lock:
             if key in _kinds:
                 return _kinds[key]
+            flight = _probing.get(key)
+            if flight is None:
+                flight = _probing[key] = threading.Event()
+                break
+        flight.wait()               # its answer is kept, or it failed and the next asker probes
+    try:
         found = _probe(source_path)
         with _kinds_lock:
             _kinds[key] = found
-    return found
+        return found
+    finally:
+        with _kinds_lock:
+            _probing.pop(key, None)
+        flight.set()
 
 
 def _known_kind(source_path: str) -> Optional[str]:
@@ -410,8 +448,7 @@ def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -
     """The cut [start, end) of `source_path`, made now where it is not on
     disk: a CUE slice's a FLAC; the cut of all of a file by its codec and
     samples (CUT_*), told by ffprobe once a file's mtime. None for a WAV cut:
-    it is served as ffmpeg decodes it (wav_stream), its frames counted here.
-    RuntimeError for one RIFF's sizes cannot hold."""
+    it is served as ffmpeg decodes it (wav_stream), its frames counted here."""
     if start != 0 or end is not None:
         return flac_slice_path_for_file(source_path, start, end, tags)
     found = _kind(source_path)
@@ -419,9 +456,15 @@ def cut_path(source_path: str, start: float, end: Optional[float], tags: dict) -
         return flac_slice_path_for_file(source_path, start, end, tags)
     if found.kind == CUT_RAW:
         return source_path
-    if found.frames * found.channels * 4 > _WAV_DATA_MAX:
-        raise RuntimeError(f"a cut of {found.frames / found.rate:.0f} s is too long for a WAV (4 GiB)")
     return None
+
+
+def cut_begins(source_path: str) -> bool:
+    """Can the cut of all of `source_path` begin at a second? Told with
+    nothing decoded: not where the file goes as it is — a DSD WavPack (its 32
+    bytes), a lossy file too long for a WAV (the lane's probe said so).
+    OSError for a file gone from disk."""
+    return _known_kind(source_path) != CUT_RAW and not is_dsd_wavpack(source_path)
 
 
 def cut_streams(source_path: str) -> bool:
@@ -463,15 +506,16 @@ def wav_stream(source_path: str, second: float):
     Opus and WAV, 25 seeks each); of an MP3 the first 30–70 ms after it are
     its decoder starting there, not the whole decode's samples. ffmpeg starts
     with the first piece of samples asked and is stopped when the block ends,
-    read whole or not. PastEnd for a second at or past its end; RuntimeError
-    for one RIFF's sizes cannot hold, or ffmpeg giving fewer bytes than the
-    header names."""
+    read whole or not, or when it writes nothing for _STALL_S. Where it gives
+    fewer frames than the header names — a decoder whose seek was not read —,
+    a shortfall up to a second is made up with silence (a warning), so the
+    stream ends where its header says. PastEnd for a second at or past its
+    end; RuntimeError for a shortfall past a second, or ffmpeg failing."""
     found = _kind(source_path)
     tag, fmt, codec = _WAV_CODECS[found.kind]
+    frame = found.channels * 4
     skip = _skipped(found, second)
-    size = (found.frames - skip) * found.channels * 4
-    if size > _WAV_DATA_MAX:
-        raise RuntimeError(f"a cut of {size // (found.channels * 4) / found.rate:.0f} s is too long for a WAV (4 GiB)")
+    size = (found.frames - skip) * frame
     started = []
 
     def pieces():
@@ -483,11 +527,15 @@ def wav_stream(source_path: str, second: float):
         try:
             left = size
             while left > 0:
-                piece = ff.proc.stdout.read(min(_STREAM_PIECE, left))
+                piece = ff.read(min(_STREAM_PIECE, left))
                 if not piece:
-                    ff.proc.wait()
-                    raise RuntimeError(f"ffmpeg gave {size - left} of the {size} bytes the header names: "
-                                       f"{ff.last_words()}")
+                    if ff.proc.wait() != 0 or left > found.rate * frame:
+                        raise RuntimeError(f"ffmpeg gave {size - left} of the {size} bytes the header names: "
+                                           f"{ff.last_words()}")
+                    logger.warning("ffmpeg gave %d frames fewer than a WAV cut's header names: made up with "
+                                   "silence", left // frame)
+                    yield bytes(left)
+                    break
                 left -= len(piece)
                 yield piece
         finally:
