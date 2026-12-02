@@ -46,7 +46,9 @@ Its assistants' sign-ins live in its own folders, never in the person's own
 A node that was fully controlled can still keep its database and data as it
 left them, and so make a new release fail its start and come back to the
 one before; that is the limit of an update made on the node's own
-machine. The Compose files for macOS and WSL publish the Web UI and the
+machine. It can rewrite its assistants' chat history too, so resuming a
+conversation it held then carries what it left in it; a new conversation
+starts clean (an accepted limit: no key the node holds can prove otherwise). The Compose files for macOS and WSL publish the Web UI and the
 media ports on IPv4 alone — published with no address, Docker answers on
 IPv6 as well, which a router passing IPv6 would put on the internet. On a
 Windows host with Docker Desktop the LAN reaches them through the host's own
