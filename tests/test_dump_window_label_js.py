@@ -35,9 +35,14 @@ def _function(head: str) -> str:
     return SOURCE[start:SOURCE.index("\n  }\n", start) + len("\n  }")]
 
 
+def _const(name: str) -> str:
+    start = SOURCE.index(f"\n  const {name} = ") + 1
+    return SOURCE[start:SOURCE.index("\n", start)]
+
+
 DRIVER = r"""
 'use strict';
-const _hh = (h) => `${String(h).padStart(2, '0')}:00`;
+%(hh)s
 %(label)s
 process.stdout.write(JSON.stringify(_dumpWindowStartLabel(%(w)s)));
 """
@@ -49,7 +54,8 @@ def _label(zone, now, browser_zone, start=3):
     payload = {"start": start, "hours": 4, "zone": zone,
                "opens_at": datetime.fromtimestamp(opens, timezone.utc).isoformat(),
                "opens_utc_offset_min": w.utc_offset_min(opens)}
-    driver = DRIVER % {"label": _function("_dumpWindowStartLabel(w)"), "w": json.dumps(payload)}
+    driver = DRIVER % {"hh": _const("_hh"), "label": _function("_dumpWindowStartLabel(w)"),
+                       "w": json.dumps(payload)}
     proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30,
                           env={**os.environ, "TZ": browser_zone})
     assert proc.returncode == 0, proc.stderr
@@ -86,6 +92,14 @@ def test_the_offsets_are_compared_at_the_next_opening_across_a_clocks_change():
     assert _label("Europe/Kyiv", before, "Europe/Istanbul") == "03:00"
     # A week earlier the opening is before the change: the offsets differ then
     assert _label("Europe/Kyiv", _utc(2027, 3, 20, 12), "Europe/Istanbul") == "03:00 · UTC+02:00"
+
+
+def test_the_night_the_clocks_skip_the_start_the_label_names_the_moment_it_opens():
+    """Kyiv's 03:00 does not exist on 2027-03-28: the window opens at the
+    change, 04:00 at +03:00 (01:00 UTC) — the hour said with the offset is
+    that one, never 03:00 beside +03:00, an hour before it opens."""
+    assert _label("Europe/Kyiv", _utc(2027, 3, 27, 12), "UTC") == "04:00 · UTC+03:00"
+    assert _label("Europe/Kyiv", _utc(2027, 3, 28, 12), "UTC") == "03:00 · UTC+03:00"
 
 
 @pytest.mark.skipif(not hasattr(__import__("time"), "tzset"), reason="the machine's zone is set by TZ on Unix")

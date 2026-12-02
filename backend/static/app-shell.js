@@ -19317,13 +19317,16 @@
   // The hour the window opens, in the zone it was set in (none set yet: the
   // machine's own clock): bare where this browser's clock reads the same at
   // its next opening, else with that zone's offset from UTC then — never a
-  // zone's name, which a machine words in its own language (B-252)
+  // zone's name, which a machine words in its own language (B-252). With an
+  // offset the hour is the opening's own in that zone: the night the clocks
+  // skip the start hour it is the hour they skip to, so the two name one moment
   function _dumpWindowStartLabel(w) {
     const offset = w.opens_utc_offset_min;
-    if (offset === -new Date(w.opens_at).getTimezoneOffset()) return _hh(w.start);
+    const opens = Date.parse(w.opens_at);
+    if (offset === -new Date(opens).getTimezoneOffset()) return _hh(w.start);
     const m = Math.abs(offset);
     const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-    return `${_hh(w.start)} · UTC${offset < 0 ? '-' : '+'}${hhmm}`;
+    return `${_hh(new Date(opens + offset * 60000).getUTCHours())} · UTC${offset < 0 ? '-' : '+'}${hhmm}`;
   }
 
   function _dumpWindowHTML(w) {
