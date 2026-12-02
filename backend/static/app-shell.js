@@ -19314,11 +19314,16 @@
   const _hh = (h) => `${String(h).padStart(2, '0')}:00`;
   const _browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (_) { return null; } };
 
-  // The hour the window opens, in the zone it was set in: named only where
-  // that is not this browser's (none set yet: the machine's own clock)
+  // The hour the window opens, in the zone it was set in (none set yet: the
+  // machine's own clock): bare where this browser's clock reads the same at
+  // its next opening, else with that zone's offset from UTC then — never a
+  // zone's name, which a machine words in its own language (B-252)
   function _dumpWindowStartLabel(w) {
-    const zone = w.zone || w.machine_zone;
-    return zone && zone !== _browserZone() ? `${_hh(w.start)} ${zone}` : _hh(w.start);
+    const offset = w.opens_utc_offset_min;
+    if (offset === -new Date(w.opens_at).getTimezoneOffset()) return _hh(w.start);
+    const m = Math.abs(offset);
+    const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    return `${_hh(w.start)} · UTC${offset < 0 ? '-' : '+'}${hhmm}`;
   }
 
   function _dumpWindowHTML(w) {

@@ -397,6 +397,18 @@ class Window:
                 return s, e
         return min((s, e) for s, e in spans if s > now)
 
+    def next_start(self, now: float) -> float:
+        """The window's next opening after ``now`` (inside a window: the
+        next night's)."""
+        start, end = self.around(now)
+        return start if start > now else self.around(end)[0]
+
+    def utc_offset_min(self, at: float) -> int:
+        """The window's zone's offset from UTC at ``at``, in minutes."""
+        if self._tz is not None:
+            return int(datetime.fromtimestamp(at, self._tz).utcoffset().total_seconds()) // 60
+        return time.localtime(at).tm_gmtoff // 60
+
 
 class NightlyCheck:
     """The dumps' automatic update, once a night: the thread sleeps to the
