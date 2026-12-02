@@ -31,7 +31,9 @@ its lockfile. Nothing here signs, tags, pushes or publishes.
      on all named — else `held`.
 An advisory against the PIN is a hurry: the candidate is then the newest
 release meeting 3-7 at or above the advisories' first patched version, two
-days old instead of a week. The verdict: `current` (the pin is the
+days old instead of a week, and Claude Code's `stable` cap stands only where
+`stable` is at or above that version (a week's wait for the tag defeats a
+hurry; the design session's answer to Q12, 2026-12-02). The verdict: `current` (the pin is the
 candidate), `routine` (a candidate above it), `hurry`, `held`; the exit code
 0, or 2 for `hurry`, 3 for `held`.
 
@@ -409,12 +411,14 @@ def assess(cli: Cli, pin: str, doc: dict, now: dt.datetime) -> dict:
         else:
             floor = max(patched, key=vkey)
     min_age = HURRY_AGE if on_pin else WEEK
+    lifted = bool(floor and cap and vkey(cap) < vkey(floor))
+    capped = None if lifted else cap
 
     candidate, skipped, line_held = None, [], False
     for v in reversed(versions[:-1]):
         if vkey(v) < vkey(pin) or (floor and vkey(v) < vkey(floor)):
             break
-        if (cap and vkey(v) > vkey(cap)) or now - published(doc, v) < min_age:
+        if (capped and vkey(v) > vkey(capped)) or now - published(doc, v) < min_age:
             continue
         issues = line_issues(doc, v)
         if issues:
@@ -454,7 +458,7 @@ def assess(cli: Cli, pin: str, doc: dict, now: dt.datetime) -> dict:
         "candidate_published": doc["time"].get(candidate) if candidate else None,
         "newer": newer[0] if newer else None,
         "newest": versions[-1],
-        "cap": {"tag": cli.cap_tag, "version": cap} if cli.cap_tag else None,
+        "cap": {"tag": cli.cap_tag, "version": cap, "lifted": lifted} if cli.cap_tag else None,
         "between": [v for v in versions if candidate and vkey(pin) < vkey(v) <= vkey(candidate)],
         "deprecations": [{"version": v, "message": m["deprecated"]} for v, m in doc["versions"].items()
                          if m.get("deprecated") and line_version(v) and vkey(line_version(v)) > vkey(pin)],
@@ -493,7 +497,9 @@ def advisory_words(found: List[dict]) -> str:
 
 
 def describe(c: dict) -> List[str]:
-    cap = f"; {c['cap']['tag']} {c['cap']['version']}" if c["cap"] else ""
+    cap = (f"; {c['cap']['tag']} {c['cap']['version']}"
+           + (" (below the first patched: not the hurry's cap)" if c["cap"]["lifted"] else "")
+           if c["cap"] else "")
     lines = [f"{c['name']} ({c['package']}): {c['verdict']}",
              f"  pin {c['pin']} ({day(c['pin_published'])}), newest {c['newest']}{cap}"]
     if c["candidate"]:

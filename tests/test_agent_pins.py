@@ -264,6 +264,25 @@ def test_an_advisory_on_the_pin_is_a_hurry_two_days_old_and_at_least_the_first_p
     assert pins.exit_code({"clis": {"codex": ready}}) == 2
 
 
+def test_a_hurry_takes_stable_where_it_is_patched_and_passes_it_where_it_is_not(web):
+    web.advisory("@anthropic-ai/claude-code", "2.1.316")
+    web.github[0]["vulnerabilities"] = [{"package": {"ecosystem": "npm", "name": "@anthropic-ai/claude-code"},
+                                         "vulnerable_version_range": "< 2.1.329",
+                                         "first_patched_version": "2.1.329"}]
+    now = at(web.claude, "2.1.332") + dt.timedelta(hours=49)
+
+    web.claude["dist-tags"]["stable"] = "2.1.330"
+    patched = assess(web, CLAUDE, now=now)
+    web.claude["dist-tags"]["stable"] = "2.1.320"
+    behind = assess(web, CLAUDE, now=now)
+
+    assert (patched["verdict"], patched["candidate"]) == ("hurry", "2.1.330")
+    assert patched["cap"]["lifted"] is False
+    assert (behind["verdict"], behind["candidate"]) == ("hurry", "2.1.332")
+    assert behind["cap"] == {"tag": "stable", "version": "2.1.320", "lifted": True}
+    assert "not the hurry's cap" in "\n".join(pins.describe(behind))
+
+
 def test_a_platform_package_the_candidate_does_not_name_holds_it(web):
     del web.claude["versions"]["2.1.331"]["optionalDependencies"]["@anthropic-ai/claude-code-linux-arm64"]
 
