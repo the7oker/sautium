@@ -707,6 +707,22 @@ def test_the_arm64_compose_files_are_the_release_file_but_for_what_their_host_ne
     assert flags <= _backend("docker-compose.mac.yml")[3]
 
 
+def test_the_wsl_compose_file_is_the_release_files_twin():
+    """docker-compose.wsl.yml serves the same Windows host from a WSL shell:
+    it lacked the release file's registry mount and WAL lines (RELEASE-FIXES-2,
+    L-pre-2). The same environment, mounts and Postgres flags, but for the
+    identity folder, which this file's nodes keep in their own data bind
+    (./backend/data/node_identity) — a mount added over it would start an
+    existing node empty of its identity; its ports carry their address."""
+    env, mounts, ports, flags = _backend("docker-compose.yml")
+    their_env, their_mounts, their_ports, their_flags = _backend("docker-compose.wsl.yml")
+    assert their_env == env
+    assert their_mounts == mounts - {"/app/data/node_identity"}
+    assert their_flags == flags
+    lan_only = {"8800:8000", "${MEDIA_PROXY_PORT:-8830}:${MEDIA_PROXY_PORT:-8830}", "8831:8831"}
+    assert their_ports == {"0.0.0.0:" + p if p in lan_only else p for p in ports}
+
+
 def test_the_linux_arm64_file_binds_and_mounts_by_the_security_rules():
     """Postgres on loopback alone, the Web UI on every address (the phone on
     the Wi-Fi), no host user's home in the container; the Postgres sizing of
