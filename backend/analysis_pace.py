@@ -158,6 +158,11 @@ def resident(model: str) -> bool:
     return model_cache.resident(model)
 
 
+def model_gb(model: str) -> float:
+    """What `model` takes once loaded on this machine's device."""
+    return MODEL_RAM_GB[model][_machine()[0]]
+
+
 def reserve_gb(kinds) -> float:
     """What the models the passes `kinds` will still load, and those that may
     load beside them, take from what a track may hold: every one of them not
@@ -166,8 +171,7 @@ def reserve_gb(kinds) -> float:
     models = {PASS_MODEL[k] for k in kinds} | {"text"}
     if resolve().translation_available:
         models.add("translate")
-    device = _machine()[0]
-    return sum(MODEL_RAM_GB[m][device] for m in models if not resident(m))
+    return sum(model_gb(m) for m in models if not resident(m))
 
 
 # Per hierarchy version: the group's use, its statistics, the statistic that

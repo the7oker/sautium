@@ -650,10 +650,12 @@ def _relink_one(db: Session, f, fp: str) -> bool:
     return False
 
 
-def create_stream_source(db: Session, track_id, audio_bytes: bytes,
+def create_stream_source(db: Session, track_id, audio_path,
                          provider_id: str, is_lossless: bool, kinds) -> Optional[int]:
-    """analysis_sources.id for streamed provider audio held in memory. None
-    when the bytes yield no fingerprint, or when every kind of record the
+    """analysis_sources.id for streamed provider audio in a file the caller
+    keeps (the stream spool's: fingerprinted and probed where it lies, the
+    bytes as fetched — never written again to be read). None when they
+    yield no fingerprint, or when every kind of record the
     stream would make (`kinds`: embeddings, audio_features,
     track_instruments) is already held here at a higher rank (the node's
     own file, or a lossless stream over a lossy one) — under the stream's
@@ -661,21 +663,16 @@ def create_stream_source(db: Session, track_id, audio_bytes: bytes,
     nothing to add and the caller skips the analysis. provider_id is the
     serving provider's manifest id — registered in stream_providers at
     start, which is what the row's FK holds it to."""
-    tmp = tempfile.NamedTemporaryFile(suffix=".audio", delete=False)
+    path = str(audio_path)
+    fp = chromaprint_file(path)
+    if fp is None:
+        return None
     try:
-        tmp.write(audio_bytes)
-        tmp.close()
-        fp = chromaprint_file(tmp.name)
-        if fp is None:
-            return None
-        try:
-            sample_rate, bit_depth, duration = _probe_audio(tmp.name)
-        except (subprocess.SubprocessError, OSError, ValueError, LookupError) as e:
-            logger.warning("stream provenance failed for track %s (%s): %s",
-                           track_id, provider_id, e)
-            return None
-    finally:
-        os.unlink(tmp.name)
+        sample_rate, bit_depth, duration = _probe_audio(path)
+    except (subprocess.SubprocessError, OSError, ValueError, LookupError) as e:
+        logger.warning("stream provenance failed for track %s (%s): %s",
+                       track_id, provider_id, e)
+        return None
 
     sid = _register(db, track_id, fp, provider_id=provider_id, media_file_id=None,
                     duration=duration, sample_rate=sample_rate, bit_depth=bit_depth,

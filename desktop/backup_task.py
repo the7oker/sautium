@@ -100,7 +100,9 @@ def describe_event(ev: dict, job: str = "Backup") -> str:
         if summ:
             return (f"{job} done: {ev.get('name')} ({fmt_bytes(int(ev.get('size') or 0))}, "
                     f"{summ.get('albums', 0):,} albums, {summ.get('analysed_tracks', 0):,} analysed)")
-        return f"{job} done: {ev.get('name')} ({fmt_bytes(int(ev.get('size') or 0))})"
+        return (f"{job} done: {ev.get('name')} ({fmt_bytes(int(ev.get('size') or 0))})"
+                + (" — in the place of the weekly backup, which was waiting while HQPlayer played: "
+                   "this one stands for the week" if ev.get("took_place") else ""))
     if phase == "cancelled":
         return f"{job} cancelled"
     if phase == "error":
