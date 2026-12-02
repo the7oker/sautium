@@ -61,6 +61,9 @@ _QUESTIONS = frozenset({"Status", "State", "GetInfo", "PlaylistGet", "VolumeRang
                         "GetFilters", "GetShapers", "GetRates", "MatrixListProfiles",
                         "MatrixGetProfile", "ConfigurationGet", "ConfigurationList"})
 _ATTR_RE = re.compile(r'([\w:]+)="([^"]*)"')
+# What changes the transport: a subscribed connection is pushed a Status after it
+_TRANSPORT_PUSHES = frozenset({"Play", "Pause", "Stop", "SelectTrack", "Next", "Previous",
+                               "PlaylistClear", "PlaylistAdd"})
 # The lists the fake gives by default: f0…f79 and s0…s79, each at its index
 _NAMED_LISTS = {"GetFilters": ("FiltersItem", "f"), "GetShapers": ("ShapersItem", "s")}
 
@@ -244,6 +247,11 @@ class FakeHqp:
         # Told of each wire event as it is logged, under the lock — the
         # scenario runner's one event log
         self.on_wire = None
+        # The connections that asked <Status subscribe="1"/>: each pushed a
+        # Status line at every change of the transport made on any
+        # connection, and at push() — HQPlayer's pushes about every half
+        # second while it plays, driven by the test, never by a timer
+        self._subscribed: list = []
         fake = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -317,6 +325,11 @@ class FakeHqp:
                                 self.request.sendall(reply.encode() + b"\n")
                             except OSError:
                                 return
+                            if m.group(1) == "Status" and attrs.get("subscribe") == "1":
+                                with fake._lock:
+                                    fake._subscribed.append(self.request)
+                            elif m.group(1) in _TRANSPORT_PUSHES:
+                                fake.push()
                             if built is not None and built[1] == "first":
                                 fake.silence(built[0])      # answered, then silent while it builds
                         finally:
@@ -682,6 +695,25 @@ class FakeHqp:
                 return '<SelectTrack result="OK"/>'
             return f'<{cmd} result="OK"/>'
 
+    def push(self) -> None:
+        """A Status line to every subscribed connection, as HQPlayer pushes
+        one: its transport as it stands."""
+        with self._lock:
+            line = (f'<Status state="{self.state}" track="{self.track}" '
+                    f'position="{self.position}" tracks_total="{len(self.playlist)}"/>\n').encode()
+            subscribed = list(self._subscribed)
+        for sock in subscribed:
+            try:
+                sock.sendall(line)
+            except OSError:
+                with self._lock:
+                    if sock in self._subscribed:
+                        self._subscribed.remove(sock)
+
+    def subscribers(self) -> int:
+        with self._lock:
+            return sum(1 for sock in self._subscribed if sock.fileno() >= 0)
+
     def restart(self, *, playlist_kept: bool = False) -> None:
         """What a trial-mode Embedded does every 30 min: every connection is
         dropped, the playlist, the transport and a build in progress are
@@ -689,6 +721,7 @@ class FakeHqp:
         loads the playlist it saved at its exit (its `transport`)."""
         with self._lock:
             conns, self._conns = self._conns, []
+            self._subscribed = []
             if not playlist_kept:
                 self.playlist = []
             self.state = int(PlaybackState.STOPPED)
@@ -10270,6 +10303,35 @@ def test_a_switch_away_from_an_answering_hqplayer_stops_it_before_the_new_output
     mgr.activate("browser")
     assert "Stop" in order and order.index("Stop") < order.index("the new output"), order
     assert _wait(lambda: [c for _, c in fake.arrivals[n:]].count("Stop") == 1, timeout=3)
+
+
+def _open_connections(fake) -> set:
+    """The connections the fake has open: one that came in and has not closed."""
+    with fake._lock:
+        wire = list(fake.wire)
+    opened, closed = set(), set()
+    for _, conn, what, _ in wire:
+        (closed if what == "close" else opened).add(conn)
+    return opened - closed
+
+
+def test_after_a_switch_away_the_link_keeps_no_connection_once_its_stop_is_answered(fake, output,
+                                                                                   monkeypatch):
+    """HQP-HERE-1 Q10: the master held HQPlayer's control connection open for
+    the whole evening after its output moved to the person's phone (HQP-STREAM-
+    END-1 §27.8). Switched away from, the link sends its Stop and lets its
+    request connection go once that is answered — nothing of this node's
+    stays at an HQPlayer it does not play to (the watch of HQPlayer here is
+    tests/test_hqp_here_watch.py's)."""
+    mgr, b = output
+    _away(monkeypatch, fake)
+    assert _open_connections(fake)
+    n = len(fake.arrivals)
+    mgr.activate(None)
+    mgr.activate("browser")
+    assert _wait(lambda: [c for _, c in fake.arrivals[n:]].count("Stop") == 1, timeout=3)
+    assert _wait(lambda: not _open_connections(fake), timeout=5)
+    assert b._link.client.socket is None
 
 
 def test_a_reorder_on_a_lost_mirror_is_the_queues_alone(fake, output, monkeypatch):

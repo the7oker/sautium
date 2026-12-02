@@ -1942,8 +1942,12 @@ def _notice_items() -> List[Dict[str, Any]]:
     import hqp_here
     gone = hqp_here.dac_gone()
     if gone:
+        # Whether the node restarts a wedged HQPlayer at the DAC's return — the
+        # conditions hqp_here._at_return acts on: said only where it can (B-235)
         items.append({"key": "hqplayer.dac_gone", "kind": "warning", "domain": "hqplayer",
-                      "since": gone, "until": None, "data": {"card": hqp_here.hqplayer_device()}})
+                      "since": gone, "until": None,
+                      "data": {"card": hqp_here.hqplayer_device(),
+                               "restarts": hqp_here.restarts_at_return()}})
     # Files HQPlayer refused of the last batch it was handed — one notice per
     # batch, its causes worded where it is shown
     refused = hqp_diagnostics.refused()
@@ -3105,6 +3109,9 @@ def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
         hqp_benchmark.left_by_person(before.host, before.port, "another HQPlayer was chosen")
         from playback import hqp_ab
         hqp_ab.left_by_person(before.host, before.port)
+    # The HQPlayer on this machine is another one, or none now: its watch follows
+    import hqp_here
+    hqp_here.follow()
 
 
 @router.put("/hqplayer")

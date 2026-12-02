@@ -206,8 +206,10 @@ class PlaybackSignal:
         self._thread.start()
 
     def _on_edge(self, active: bool) -> None:
+        # The switch's state, not the edge's: its two setters (the node's
+        # status, the watch of HQPlayer here) may hand edges in either order
         with self._lock:
-            self._want = active
+            self._want = self._switch.active
         self._poke()
 
     def _poke(self) -> None:

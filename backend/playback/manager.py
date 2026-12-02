@@ -542,6 +542,19 @@ class PlaybackManager:
     def activate(self, output_type: Optional[str], *, stop_old: bool = True,
                  by_hold: bool = False, spot: Optional[Spot] = None,
                  again: bool = False, **cfg) -> Optional[str]:
+        """Switch the active output (_switch_output) — and with it who reads
+        HQPlayer on this machine: its output's status while it is the
+        output, else the watch of its transport (hqp_here.follow)."""
+        try:
+            return self._switch_output(output_type, stop_old=stop_old, by_hold=by_hold,
+                                       spot=spot, again=again, **cfg)
+        finally:
+            import hqp_here
+            hqp_here.follow()
+
+    def _switch_output(self, output_type: Optional[str], *, stop_old: bool = True,
+                       by_hold: bool = False, spot: Optional[Spot] = None,
+                       again: bool = False, **cfg) -> Optional[str]:
         """Switch the active output. The old backend is stopped (while it
         still believes its device reachable) and shut down; the canonical
         queue survives the switch; playback does NOT resume here — a
@@ -964,7 +977,7 @@ class PlaybackManager:
             new_data.pop("stream_event", None)
         # The one switch the node's background passes wait on: set here,
         # where every status the node says passes (LISTEN-YIELD-1)
-        load_meter.listening.set(self._listening_here(new_data))
+        load_meter.listening.set(self._listening_here(new_data), "node")
         if new_data != self._latest_status:
             self._latest_status = new_data
             self._status_version += 1
@@ -979,7 +992,8 @@ class PlaybackManager:
         or lent to a job that plays through it (the benchmark, an AB
         sitting). Paused, stopped, gone, another output, or
         an HQPlayer on another machine — handed streams, its DSP on its own
-        CPU — is not."""
+        CPU — is not. With another output, HQPlayer here playing for someone
+        else is the switch's other source (hqp_here's watch, HQP-HERE-1)."""
         from playback.hqp_backend import _stream_mode
         if self._hold is not None:
             return not _stream_mode()

@@ -54,7 +54,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 
 from desktop.machine_tier import memory_limit_kib, usable_cores
 
@@ -88,12 +88,16 @@ class Listening:
     """Whether HQPlayer plays on this machine — the one switch every reader
     of "the node is playing" reads (LISTEN-YIELD-1, 2026-11-28).
 
-    Set by the party that knows, at the moment it knows: the backend's
-    PlaybackManager on every status it publishes (`set`), a launcher's
-    PlaybackLockFollower from the backend's advisory lock. HQPlayer here
-    playing, starting a track (`loading`) or lent to a job that plays
-    through it (the benchmark, an AB sitting) is listening; paused, stopped,
-    gone, another output or an HQPlayer on another machine is not.
+    Set by the parties that know, at the moment they know, each under its
+    own source: the backend's PlaybackManager on every status it publishes
+    (`node`: its own output HQPlayer here playing, starting a track or
+    building for one, or lent to a job that plays through it — the
+    benchmark, an AB sitting), the backend's watch of HQPlayer here while
+    the node's output is elsewhere (`hqplayer_here`: HQPlayer's own pushed
+    PLAYING, whoever drives it — HQP-HERE-1), a launcher's
+    PlaybackLockFollower from the backend's advisory lock. The switch is
+    their OR. Paused, stopped, gone, or an HQPlayer on another machine is
+    not listening.
 
     A background pass calls `hold()` (a thread) or `await hold_async()` (an
     asyncio task) at its item boundary — between two items, never inside a
@@ -106,6 +110,7 @@ class Listening:
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._active = False
+        self._sources: Dict[str, bool] = {}
         self._closed = False
         self._subs: list = []
         self._async: set = set()            # (loop, asyncio.Event) of held tasks
@@ -121,10 +126,15 @@ class Listening:
         let go for this ends instead of taking its next item."""
         return self._closed
 
-    def set(self, active: bool) -> bool:
-        """The music's state, from the party that knows it. True when this
-        changed the switch; subscribers hear only a change."""
+    def set(self, active: bool, source: str = "node") -> bool:
+        """`source`'s word on the music, from the party that knows it. True
+        when this changed the switch — the OR of every source's word;
+        subscribers hear only a change, and two setters on two threads may
+        reach them in either order: a subscriber reads `active` for the
+        state, the argument is the edge that woke it."""
         with self._cond:
+            self._sources[source] = active
+            active = any(self._sources.values())
             if active == self._active:
                 return False
             self._active = active
