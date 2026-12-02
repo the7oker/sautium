@@ -45,8 +45,13 @@ See:
   by ct2 int8 2026-07-21
 - **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), in Docker no instructions of the node's own folders: the skills' listing, codex's own bundled skills and the project AGENTS.md files off (`skills.include_instructions=false`, `skills.bundled.enabled=false`, `project_doc_max_bytes=0`) and the home's `AGENTS.md`, `AGENTS.override.md` and `skills/` — which no switch drops — removed before every spawn, following no link, an `error` line naming them (since 2026-12-02, AGENT-PIN-1), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
   (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
-  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed; its compose line `CODEX_CLI_ENABLED` is off unless
-  `.env` says so, the image's CLI found by itself)
+  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed, its LICENSE and NOTICE laid in from its release tag
+  by digest (`CODEX_RELEASE_TAG`, since 2026-12-02); its compose line `CODEX_CLI_ENABLED` is off unless
+  `.env` says so, the image's CLI found by itself). **Claude Code is never in a published image** (since 2026-12-02,
+  AGENT-PIN-1): `Dockerfile.mac`'s `CLAUDE_CODE=0`, which `release.py images build` passes to every variant, leaves
+  it out; an image says what it holds in `SAUTIUM_CLAUDE_CODE` and the label `org.sautium.claude-code` — `baked`,
+  `on-demand` (the assistant without it) or `none` — and both images keep its updaters shut (`DISABLE_AUTOUPDATER`,
+  `DISABLE_UPDATES`)
 - **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
 - **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
 
@@ -923,6 +928,14 @@ See:
   registry sign-in): no agent signs in to a registry, makes or reads a
   token, or pushes an image; `release.py tag` refuses a release whose list
   is not its tree's or whose digests do not answer an anonymous request.
+  A published image is distributed, so each goes with its sources (since
+  2026-12-02, AGENT-PIN-1 Q9, `scripts/image_sources.py`): the list of every
+  package in it with its version, and the sources of its GPL and LGPL
+  packages at those versions (Ubuntu's source packages, PyPI's sdists), one
+  artifact `<variant>-<key12>-sources` in the image's repository, its digest
+  the entry's `sources` — still format 1: a box's reader passes over the key
+  and never pulls it; `tag` refuses an image without it, or one whose label
+  says it carries Claude Code.
   The CUDA release image (`backend/Dockerfile`) is built where it runs and
   is none of this.
 - Build identity: `./.git` → `/checkout/.git:ro` in every compose file

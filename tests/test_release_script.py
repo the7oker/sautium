@@ -669,13 +669,15 @@ def registry():
     server.server_close()
 
 
-def _publish(runtime, variant="m0-a0-s0", platforms=("amd64", "arm64"), labels=None, said_arch=None) -> tuple:
+def _publish(runtime, variant="m0-a0-s0", platforms=("amd64", "arm64"), labels=None, said_arch=None,
+             claude_code="on-demand") -> tuple:
     """An index of one image per platform in the served registry: (its
     digest, the sizes of each platform's layers)."""
     entries, sizes = [], {}
     for n, arch in enumerate(platforms, 1):
         config, raw = _blob({"architecture": said_arch or arch, "os": "linux", "config": {"Labels": labels or {
-            release_images.LABEL_RUNTIME: runtime, release_images.LABEL_VARIANT: variant}}})
+            release_images.LABEL_RUNTIME: runtime, release_images.LABEL_VARIANT: variant,
+            **({release_images.LABEL_CLAUDE_CODE: claude_code} if claude_code else {})}}})
         _Served.blobs[config] = raw
         layers = [{"digest": "sha256:" + f"{n}{k}" * 32, "size": 1000 * n + k} for k in range(1, 4)]
         manifest, raw = _blob({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
@@ -687,6 +689,20 @@ def _publish(runtime, variant="m0-a0-s0", platforms=("amd64", "arm64"), labels=N
                         "manifests": entries})
     _Served.blobs[index] = raw
     return index, sizes
+
+
+def _publish_sources(image, runtime, variant, labels=None) -> tuple:
+    """One artifact of an image's sources in the served registry: (its
+    digest, the size of its layers)."""
+    config, raw = _blob({"architecture": "amd64", "os": "linux", "config": {"Labels": labels or {
+        "org.sautium.sources-of": image, release_images.LABEL_RUNTIME: runtime,
+        release_images.LABEL_VARIANT: variant}}})
+    _Served.blobs[config] = raw
+    layers = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
+    manifest, raw = _blob({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                           "config": {"digest": config, "size": len(raw)}, "layers": layers})
+    _Served.blobs[manifest] = raw
+    return manifest, sum(layer["size"] for layer in layers)
 
 
 KEY = "ab" * 32
@@ -768,9 +784,12 @@ def test_an_attestation_in_the_index_is_not_an_image(registry):
         release.image_sizes(release.Registry(registry), other, KEY, "m0-a0-s0")
 
 
-def _name_images(stand, registry, version, *, move=None, entries=None, publish=True, sizes_off=0):
+def _name_images(stand, registry, version, *, move=None, entries=None, publish=True, sizes_off=0,
+                 claude_code="on-demand", sources="published"):
     """A commit of the stand whose tree has the image's inputs and a list
-    naming an image for each variant, published in the served registry."""
+    naming an image for each variant, published in the served registry with
+    its sources beside it (`sources`: "published", "absent" from the list,
+    "unserved" by the registry, "misnamed" — labelled for another image)."""
     backend = stand.repo / "backend"
     (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
     for path in INPUTS:
@@ -785,8 +804,15 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
     key = release_images.runtime_key("backend", INPUTS, object_id)
     images = {}
     for variant in release_images.VARIANTS:
-        index, sizes = _publish(key, variant) if publish else ("sha256:" + "9" * 64, {"amd64": 5, "arm64": 5})
+        index, sizes = (_publish(key, variant, claude_code=claude_code) if publish
+                        else ("sha256:" + "9" * 64, {"amd64": 5, "arm64": 5}))
         images[variant] = {"digest": index, "bytes": {arch: size + sizes_off for arch, size in sizes.items()}}
+        if sources == "published":
+            images[variant]["sources"] = _publish_sources(index, key, variant)[0]
+        elif sources == "unserved":
+            images[variant]["sources"] = "sha256:" + "8" * 64
+        elif sources == "misnamed":
+            images[variant]["sources"] = _publish_sources("sha256:" + "7" * 64, key, variant)[0]
     listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
               "registries": [registry], "images": images if entries is None else entries}
     (stand.repo / "desktop").mkdir(exist_ok=True)
@@ -811,13 +837,19 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
 
 
 @pytest.mark.parametrize("how, why", [
+    (dict(claude_code="baked"), "image says org.sautium.claude-code='baked': a published image never carries"),
+    (dict(claude_code=None), "image says org.sautium.claude-code=None: a published image never carries"),
+    (dict(sources="absent"), "names no sources for m0-a0-s0"),
+    (dict(sources="unserved"), "does not serve sha256:88888888888"),
+    (dict(sources="misnamed"), "are labelled for sha256:77777777777"),
     (dict(move="node_user.py"), "built for other inputs"),
     (dict(move="agents/claude-code/package-lock.json"), "built for other inputs"),
     (dict(entries={}), "names no image for m0-a0-s0, m0-a1-s0, m1-a0-s1, m1-a1-s1"),
     (dict(publish=False), "does not serve"),
     (dict(sizes_off=1), "and the file says"),
-], ids=["an input moved", "a file added under an input", "no image named", "a digest nobody serves",
-        "other sizes than the file's"])
+], ids=["Claude Code in the image", "an image that does not say", "no sources named", "sources nobody serves",
+        "sources of another image", "an input moved", "a file added under an input", "no image named",
+        "a digest nobody serves", "other sizes than the file's"])
 def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
     stand.commit("0.2.0")
     stand.release("0.2.0")
@@ -829,6 +861,10 @@ def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(
         assert how["move"].split("/")[0] in result.stderr and "--no-images" in result.stderr
         checked = stand.run("images", "check")
         assert checked.returncode == 1 and "The key moved" in checked.stdout and "images build" in checked.stdout
+    if how.get("sources") == "absent":
+        checked = stand.run("images", "check")
+        assert checked.returncode == 1 and ("The file names no sources for: m0-a0-s0, m0-a1-s0, m1-a0-s1, m1-a1-s1."
+                                            in checked.stdout)
     said = stand.run("tag", "0.3.0")
     if "move" in how or how.get("entries") == {}:
         # a list that names no image a box would pull: said in so many words, the release is signed — its boxes build
@@ -874,3 +910,220 @@ def test_the_images_are_built_only_from_a_commit(stand, registry):
     (stand.repo / "backend" / "node_user.py").write_text("edited and not committed")
     result = stand.run("images", "build")
     assert result.returncode != 0 and "commit them first" in result.stderr
+
+
+# -- images build: the images without Claude Code, and their sources beside them ---------------------
+
+UBUNTU_BASE = "ubuntu:22.04@sha256:" + "b0" * 32
+
+FAKE_DOCKER = """#!{python}
+import json, os, pathlib, shutil, sys
+args = sys.argv[1:]
+plan = json.loads(pathlib.Path(os.environ["FAKE_DOCKER_PLAN"]).read_text())
+record = pathlib.Path(plan["record"])
+with open(record / "calls.jsonl", "a") as f:
+    f.write(json.dumps(args) + "\\n")
+def value(flag):
+    return args[args.index(flag) + 1]
+labels = dict(v.split("=", 1) for f, v in zip(args, args[1:]) if f == "--label")
+if "--output" in args:
+    context, dest = pathlib.Path(args[-1]), value("--output").split("dest=")[1].split(",")[0]
+    shutil.copyfile(context / "Dockerfile", record / "inventory.Dockerfile")
+    for platform in value("--platform").split(","):
+        out = pathlib.Path(dest) / platform.replace("/", "_")
+        (out / "apt" / "sources.list.d").mkdir(parents=True)
+        (out / "apt" / "sources.list.d" / "pgdg.list").write_text("deb [signed-by=/k.gpg] https://pgdg/ jammy main")
+        (out / "packages.json").write_text(json.dumps(plan["held"][platform.split("/")[1]]))
+    sys.exit(0)
+if "org.sautium.sources-of" in labels:
+    shutil.copytree(args[-1], record / ("sources-" + labels["org.sautium.variant"]))
+    digest = plan["sources"][labels["org.sautium.variant"]]
+else:
+    sys.stdin.buffer.read()
+    digest = plan["images"][labels["org.sautium.variant"]]
+pathlib.Path(value("--metadata-file")).write_text(json.dumps({"containerimage.digest": digest}))
+"""
+
+
+def _held(arch, npm_gpl=False) -> dict:
+    """What a published image of `arch` holds, as image_sources.py inventory lists it."""
+    ubuntu = [{"package": "ffmpeg", "version": "7:4.4.2-0ubuntu0.22.04.1", "source": "ffmpeg",
+               "source_version": "7:4.4.2-0ubuntu0.22.04.1", "architecture": arch, "gpl": True},
+              {"package": "libssl3", "version": "3.0.2-0ubuntu1.20", "source": "openssl",
+               "source_version": "3.0.2-0ubuntu1.20", "architecture": arch, "gpl": False}]
+    if arch == "arm64":
+        # an architecture whose node met another version of a package: both versions' sources
+        ubuntu.append({"package": "libgcc-s1", "version": "12.3.0-1ubuntu1~22.04.2", "source": "gcc-12",
+                       "source_version": "12.3.0-1ubuntu1~22.04.2", "architecture": arch, "gpl": True})
+    else:
+        ubuntu.append({"package": "libgcc-s1", "version": "12.3.0-1ubuntu1~22.04.1", "source": "gcc-12",
+                       "source_version": "12.3.0-1ubuntu1~22.04.1", "architecture": arch, "gpl": True})
+    return {"architecture": arch, "runtimes": {"cpython": "3.11.18"}, "ubuntu": ubuntu,
+            "python": [{"name": "mutagen", "version": "1.47.0", "licence": "GPL-2.0-or-later", "gpl": True},
+                       {"name": "fastapi", "version": "0.115.0", "licence": "MIT", "gpl": False}],
+            "npm": [{"name": "@openai/codex", "version": "0.166.0", "licence": "Apache-2.0", "gpl": False},
+                    *([{"name": "left-pad-gpl", "version": "1.0.0", "licence": "GPL-3.0", "gpl": True}]
+                      if npm_gpl else [])]}
+
+
+def _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=False):
+    """A stand whose tree is ready for `images build`, a docker that does
+    what buildx would and records what it was asked, and the registry
+    already holding what that docker says it pushed."""
+    stand.commit("0.2.0")
+    stand.release("0.2.0")
+    (stand.repo / "backend").mkdir(exist_ok=True)
+    (stand.repo / "backend" / "Dockerfile.mac").write_text(f"# the image\nFROM {UBUNTU_BASE} AS os\nFROM os\n")
+    _name_images(stand, registry, "0.3.0", entries={})
+    key = json.loads((stand.repo / "desktop" / "release_images.json").read_text())["runtime"]
+    images = {variant: _publish(key, variant)[0] for variant in release_images.VARIANTS}
+    sources = {variant: _publish_sources(images[variant], key, variant)[0] for variant in release_images.VARIANTS}
+    record = tmp_path / "record"
+    record.mkdir()
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"record": str(record), "images": images, "sources": sources,
+                                "held": {arch: _held(arch, npm_gpl) for arch in ("amd64", "arm64")}}))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "docker").write_text(FAKE_DOCKER.replace("{python}", sys.executable))
+    (tools / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_PLAN", str(plan))
+    return key, images, sources, record
+
+
+def test_images_build_publishes_each_image_without_claude_code_and_its_sources_beside_it(stand, registry, tmp_path,
+                                                                                       monkeypatch):
+    key, images, sources, record = _build_stand(stand, registry, tmp_path, monkeypatch)
+    result = stand.run("images", "build", "--builder", "lab", "--registry", registry, "--plain-http")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in (record / "calls.jsonl").read_text().splitlines()]
+    built = [c for c in calls if "-f" in c]
+    assert len(built) == 4
+    for call in built:
+        # every published image without Claude Code: not a variant, an argument of every build
+        assert "CLAUDE_CODE=0" in call and call[call.index("CLAUDE_CODE=0") - 1] == "--build-arg"
+    listed = [c for c in calls if "--output" in c]
+    assert [c[c.index("--platform") + 1] for c in listed] == ["linux/amd64,linux/arm64"] * 4
+    assert all(c[c.index("--output") + 1].endswith(",platform-split=true") for c in listed)
+    assert (record / "inventory.Dockerfile").read_text().startswith(f"FROM {registry}@{images['m1-a1-s1']} AS image\n")
+    pushed = [c for c in calls if "--push" in c and "-f" not in c]
+    assert [c[c.index("-t") + 1] for c in pushed] == [f"{registry}:{v}-{key[:12]}-sources"
+                                                      for v in release_images.VARIANTS]
+    assert all(c[c.index("--platform") + 1] == "linux/amd64" for c in pushed)
+    made = record / "sources-m1-a1-s1"
+    # fetched in the image's own base, by the script that lists it
+    assert (made / "Dockerfile").read_text().startswith(f"FROM {UBUNTU_BASE} AS fetch\n")
+    assert (made / "image_sources.py").read_bytes() == (SCRIPT.parent / "image_sources.py").read_bytes()
+    assert (made / "apt" / "sources.list.d" / "pgdg.list").exists()
+    # the GPL and LGPL packages of every architecture, at each version met; the rest listed and not fetched
+    assert json.loads((made / "ubuntu.json").read_text()) == [
+        {"source": "ffmpeg", "source_version": "7:4.4.2-0ubuntu0.22.04.1"},
+        {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.1"},
+        {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.2"}]
+    assert json.loads((made / "pypi.json").read_text()) == [{"name": "mutagen", "version": "1.47.0"}]
+    held = json.loads((made / "packages.json").read_text())
+    assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
+    assert sorted(held["platforms"]) == ["amd64", "arm64"] and len(held["platforms"]["arm64"]["ubuntu"]) == 3
+    written = release_images.parse((stand.repo / "desktop" / "release_images.json").read_bytes())
+    assert {v: e["sources"] for v, e in written["images"].items()} == sources
+    assert {v: e["digest"] for v, e in written["images"].items()} == images
+    git(stand.repo, "commit", "-qam", "the images")
+    git(stand.repo, "push", "-q", "origin", "HEAD:main")
+    checked = stand.run("images", "check", "--online", "--plain-http")
+    assert checked.returncode == 0 and "sources 2100 MB" in checked.stdout, checked.stdout + checked.stderr
+
+
+def test_an_image_with_npm_packages_under_the_gpl_is_not_published_without_their_sources(stand, registry, tmp_path,
+                                                                                        monkeypatch):
+    _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=True)
+    before = (stand.repo / "desktop" / "release_images.json").read_bytes()
+    result = stand.run("images", "build", "--builder", "lab", "--registry", registry, "--plain-http")
+    assert result.returncode != 0 and "npm packages under the GPL or the LGPL (left-pad-gpl 1.0.0)" in result.stderr
+    assert (stand.repo / "desktop" / "release_images.json").read_bytes() == before
+
+
+# -- image_sources.py: what an image holds, and which of it is under the GPL or the LGPL -------------
+
+def _sources_module():
+    spec = importlib.util.spec_from_file_location("sautium_image_sources", SCRIPT.parent / "image_sources.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_an_ubuntu_package_is_marked_by_its_copyright_file_and_one_without_is_marked_too(tmp_path):
+    sources = _sources_module()
+    for package, text in (("ffmpeg", "License: GPL-2+\n"), ("libssl3", "License: Apache-2.0\n"),
+                          ("libsndfile1", "GNU Lesser General Public License version 2.1"),
+                          ("x265", "the GPLv2 or later")):
+        (tmp_path / package).mkdir()
+        (tmp_path / package / "copyright").write_text(text)
+    lines = ["ii \tffmpeg\tffmpeg\t7:4.4.2-0ubuntu0.22.04.1\tffmpeg\t7:4.4.2-0ubuntu0.22.04.1\tamd64",
+             "ii \tlibssl3\tlibssl3:amd64\t3.0.2-0ubuntu1.20\topenssl\t3.0.2-0ubuntu1.20\tamd64",
+             "ii \tlibsndfile1\tlibsndfile1:amd64\t1.0.31-2ubuntu0.2\tlibsndfile\t1.0.31-2ubuntu0.2\tamd64",
+             "ii \tx265\tx265\t3.5-2\tx265\t3.5-2\tamd64",
+             "ii \tlibgcc-s1\tlibgcc-s1:amd64\t12.3.0-1ubuntu1~22.04\tgcc-12\t12.3.0-1ubuntu1~22.04\tamd64",
+             "rc \tgone\tgone\t1.0\tgone\t1.0\tamd64", ""]
+    found = {p["package"]: p for p in sources.ubuntu_packages(lines, tmp_path)}
+    assert sorted(found) == ["ffmpeg", "libgcc-s1:amd64", "libsndfile1:amd64", "libssl3:amd64", "x265"]
+    assert {name: p["gpl"] for name, p in found.items()} == {
+        "ffmpeg": True, "libgcc-s1:amd64": True, "libsndfile1:amd64": True, "libssl3:amd64": False, "x265": True}
+    assert found["libgcc-s1:amd64"]["why"] == "no copyright file"
+    assert (found["libssl3:amd64"]["source"], found["libssl3:amd64"]["source_version"]) == ("openssl",
+                                                                                            "3.0.2-0ubuntu1.20")
+
+
+def test_a_python_package_is_marked_by_the_licence_it_declares_or_else_by_its_own_licence_files(tmp_path):
+    sources = _sources_module()
+
+    def dist(name, version, headers="", licence_file=None, record=()):
+        info = tmp_path / f"{name}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n{headers}\n")
+        files = [f"{info.name}/METADATA,,", *record]
+        if licence_file:
+            (info / licence_file[0]).write_text(licence_file[1])
+            files.append(f"{info.name}/{licence_file[0]},,")
+        (info / "RECORD").write_text("\n".join(files) + "\n")
+
+    (tmp_path / "alpha.libs").mkdir()
+    (tmp_path / "alpha.libs" / "libsndfile-1a2b.so.1.0.31").write_bytes(b"\x7fELF")
+    dist("alpha", "1.0", "License-Expression: MIT", record=["alpha.libs/libsndfile-1a2b.so.1.0.31,,"])
+    dist("beta", "2.0", "Classifier: License :: OSI Approved :: GNU Lesser General Public License v3 (LGPLv3)")
+    dist("gamma", "3.0", licence_file=("COPYING", "GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991"))
+    dist("delta", "4.0")
+    dist("epsilon", "5.0", licence_file=("LICENSE", "BSD 3-Clause License"))
+    # a declared licence is the package's own: the bundled code its licence files also name is not
+    dist("zeta", "6.0", "License: BSD-3-Clause", licence_file=("LICENSE", "bundles GNU General Public License code"))
+    found = {p["name"]: p for p in sources.python_packages(tmp_path)}
+    assert {name: p["gpl"] for name, p in found.items()} == {
+        "alpha": False, "beta": True, "gamma": True, "delta": True, "epsilon": False, "zeta": False}
+    assert found["alpha"]["licence"] == "MIT" and found["alpha"]["bundled"] == ["libsndfile-1a2b.so.1.0.31"]
+    assert found["beta"]["licence"] == "GNU Lesser General Public License v3 (LGPLv3)"
+
+
+def test_every_npm_package_is_listed_nested_ones_too(tmp_path):
+    sources = _sources_module()
+
+    def package(path, meta):
+        (tmp_path / path).mkdir(parents=True)
+        (tmp_path / path / "package.json").write_text(json.dumps(meta))
+
+    package("node_modules/@openai/codex", {"name": "@openai/codex", "version": "0.166.0", "license": "Apache-2.0"})
+    package("node_modules/a", {"name": "a", "version": "1.0.0", "license": "MIT"})
+    package("node_modules/a/node_modules/b", {"name": "b", "version": "2.0.0", "license": {"type": "LGPL-2.1"}})
+    package("node_modules/a/lib", {"name": "not-a-package-root", "version": "0"})
+    found = sources.npm_packages([tmp_path / "node_modules"])
+    assert [(p["name"], p["version"], p["gpl"]) for p in found] == [
+        ("@openai/codex", "0.166.0", False), ("a", "1.0.0", False), ("b", "2.0.0", True)]
+
+
+def test_a_dsc_names_its_files_and_their_digests(tmp_path):
+    sources = _sources_module()
+    dsc = tmp_path / "sed_4.8-1ubuntu2.1.dsc"
+    dsc.write_text("Format: 3.0 (quilt)\nSource: sed\nChecksums-Sha256:\n"
+                   " " + "a" * 64 + " 1348048 sed_4.8.orig.tar.xz\n"
+                   " " + "b" * 64 + " 61312 sed_4.8-1ubuntu2.1.debian.tar.xz\nFiles:\n x 1 y\n")
+    assert sources._dsc_checksums(dsc) == {"sed_4.8.orig.tar.xz": "a" * 64,
+                                           "sed_4.8-1ubuntu2.1.debian.tar.xz": "b" * 64}

@@ -25,10 +25,15 @@ index per variant, in desktop/release_images.json of the signed tree.
 — its runtime key against the key of the tree's own inputs — and, with
 --online, whether each named digest answers an anonymous request and is what
 the file says. `images build` builds the variants on the maintainer's buildx
-builder from a context of the inputs alone, pushes them, reads each index
-back from the registry and writes the file. It never signs in and never
-reads a token: `docker buildx` pushes with the credentials of the
-maintainer's own Docker, which this script does not open.
+builder from a context of the inputs alone — without Claude Code, which is
+never redistributed — pushes them, reads each index back from the registry
+and writes the file. Beside each image it publishes the image's sources: the
+list of every package in it with its version, and the sources of its GPL and
+LGPL packages at those versions (scripts/image_sources.py), in the same
+repository as `<variant>-<key12>-sources`, its digest in the file beside the
+image's. It never signs in and never reads a token: `docker buildx` pushes
+with the credentials of the maintainer's own Docker, which this script does
+not open.
 
 `tag` makes the signed release tag `v<version>` and never pushes it:
   1. fetches origin's main and tags;
@@ -47,7 +52,8 @@ maintainer's own Docker, which this script does not open.
   6a. the images the commit's desktop/release_images.json names must be its
      own (the file's runtime key is the tree's) and each named digest must
      answer an anonymous request with both architectures and the sizes and
-     labels the file says — or --no-images says in so many words that boxes
+     labels the file says, say that it carries no Claude Code, and have its
+     sources beside it — or --no-images says in so many words that boxes
      build this release, and that a board which cannot build does not take
      it;
   7. the key user.signingkey names must be on the list of the last signed
@@ -96,6 +102,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -338,6 +345,43 @@ MANIFEST_TYPES = ("application/vnd.oci.image.index.v1+json, application/vnd.dock
                   "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
 INDEX_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
 REGISTRY_BODY_MAX = 4 * 1024 * 1024
+# What a published image may say of Claude Code: never "baked" — Anthropic's
+# terms do not let it be redistributed — and never nothing
+PUBLISHED_CLAUDE_CODE = ("on-demand", "none")
+# The image whose package list and sources an artifact holds
+LABEL_SOURCES_OF = "org.sautium.sources-of"
+SOURCES_SCRIPT = ROOT / "scripts" / "image_sources.py"
+# Run in the published image itself, once per architecture: what it holds
+INVENTORY_DOCKERFILE = """FROM {image} AS image
+COPY image_sources.py /tmp/image_sources.py
+RUN python3 -I /tmp/image_sources.py inventory /out
+
+FROM scratch
+COPY --from=image /out/ /
+"""
+# The sources artifact: fetched in the image's own Ubuntu base, laid into an
+# image of nothing else. Each piece is a stage and a linked layer of its own,
+# so the variants' Ubuntu sources — one list, one cached fetch — are one
+# blob of the registry
+SOURCES_DOCKERFILE = """FROM {base} AS fetch
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 ca-certificates \\
+    && rm -rf /var/lib/apt/lists/*
+COPY image_sources.py /usr/local/lib/image_sources.py
+
+FROM fetch AS ubuntu
+COPY apt/ /tmp/apt/
+COPY ubuntu.json /tmp/ubuntu.json
+RUN python3 -I /usr/local/lib/image_sources.py ubuntu /tmp/ubuntu.json /tmp/apt /sources
+
+FROM fetch AS pypi
+COPY pypi.json /tmp/pypi.json
+RUN python3 -I /usr/local/lib/image_sources.py pypi /tmp/pypi.json /sources
+
+FROM scratch
+COPY --link --from=ubuntu /sources/ /ubuntu/
+COPY --link --from=pypi /sources/ /pypi/
+COPY --link packages.json /packages.json
+"""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -451,8 +495,28 @@ def image_sizes(registry: Registry, digest: str, runtime: str, variant: str,
             raise Refused(f"{digest[:19]}…'s {arch} image is labelled {labels.get(release_images.LABEL_VARIANT)!r} "
                           f"for the runtime {str(labels.get(release_images.LABEL_RUNTIME))[:12]}…, not {variant!r} "
                           f"for {runtime[:12]}…")
+        if labels.get(release_images.LABEL_CLAUDE_CODE) not in PUBLISHED_CLAUDE_CODE:
+            raise Refused(f"{digest[:19]}…'s {arch} image says {release_images.LABEL_CLAUDE_CODE}="
+                          f"{labels.get(release_images.LABEL_CLAUDE_CODE)!r}: a published image never carries "
+                          "Claude Code (images build passes CLAUDE_CODE=0)")
         sizes[arch] = sum(layer["size"] for layer in manifest["layers"])
     return sizes
+
+
+def sources_size(registry: Registry, digest: str, image: str, runtime: str, variant: str) -> int:
+    """What `digest` is on the registry, checked as the sources of `image`:
+    one image whose labels name that image, this runtime key and this
+    variant. The compressed size of its layers."""
+    manifest = json.loads(registry.get("manifests", digest))
+    if manifest.get("mediaType") in INDEX_TYPES or "manifests" in manifest:
+        raise Refused(f"the sources {digest[:19]}… are an index, not one artifact — build without attestations")
+    labels = (json.loads(registry.get("blobs", manifest["config"]["digest"])).get("config") or {}).get("Labels") or {}
+    said = (labels.get(LABEL_SOURCES_OF), labels.get(release_images.LABEL_RUNTIME),
+            labels.get(release_images.LABEL_VARIANT))
+    if said != (image, runtime, variant):
+        raise Refused(f"the sources {digest[:19]}… are labelled for {str(said[0])[:19]}… ({said[2]!r}, "
+                      f"{str(said[1])[:12]}…), not for {image[:19]}… ({variant!r}, {runtime[:12]}…)")
+    return sum(layer["size"] for layer in manifest["layers"])
 
 
 def images_at(commit: str) -> Optional[dict]:
@@ -492,8 +556,13 @@ def online_check(listed: dict, plain_http: bool = False, platforms: Tuple[str, .
             sizes = image_sizes(registry, entry["digest"], listed["runtime"], variant, platforms)
             if sizes != entry["bytes"]:
                 raise Refused(f"{variant} on {registry_name} is {sizes} bytes, and the file says {entry['bytes']}")
+            if "sources" not in entry:
+                raise Refused(f"{release_images.PATH} names no sources for {variant}: a published image goes with "
+                              "its package list and the sources of its GPL and LGPL packages (images build)")
+            sources = sources_size(registry, entry["sources"], entry["digest"], listed["runtime"], variant)
             print(f"    {variant}  {entry['digest'][:19]}…  " + ", ".join(
-                f"{arch} {size / 1e6:.0f} MB" for arch, size in sorted(sizes.items())) + f"  ({registry_name})")
+                f"{arch} {size / 1e6:.0f} MB" for arch, size in sorted(sizes.items()))
+                + f"  sources {sources / 1e6:.0f} MB  ({registry_name})")
 
 
 def images_check(rev: Optional[str], online: bool, plain_http: bool = False,
@@ -509,13 +578,16 @@ def images_check(rev: Optional[str], online: bool, plain_http: bool = False,
     print(f"The runtime key of {commit[:12]}: {key}")
     print(f"The key its image list states:   {listed['runtime']}")
     missing = [v for v in release_images.VARIANTS if v not in listed["images"]]
-    if key != listed["runtime"] or missing:
+    unsourced = [v for v, entry in sorted(listed["images"].items()) if "sources" not in entry]
+    if key != listed["runtime"] or missing or unsourced:
         if key != listed["runtime"]:
             print("The key moved — the images the file names were built for other inputs. Each input, and the "
                   "commit that last moved it:")
             print("\n".join(moved_inputs(commit, listed)))
         if missing:
             print(f"The file names no image for: {', '.join(missing)}.")
+        if unsourced:
+            print(f"The file names no sources for: {', '.join(unsourced)}.")
         print("\nBuild and publish this tree's images, then commit the file:\n\n"
               "    python scripts/release.py images build\n")
         return False
@@ -525,26 +597,103 @@ def images_check(rev: Optional[str], online: bool, plain_http: bool = False,
     return True
 
 
-def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[str, ...], plain_http: bool) -> None:
+def _run_shown(command: List[str], what: str) -> None:
+    print("    " + " ".join(command) + "\n", flush=True)
+    if subprocess.run(command).returncode != 0:
+        raise Refused(f"{what}: {release_images.PATH} is left as it was")
+
+
+def image_base(commit: str, listed: dict) -> str:
+    """The base the image is built on, by its digest: the first FROM of the
+    commit's Dockerfile."""
+    text = git("show", f"{commit}:{listed['context']}/{listed['dockerfile']}")
+    found = re.search(r"^FROM (\S+@sha256:[0-9a-f]{64})", text, re.MULTILINE)
+    if found is None:
+        raise Refused(f"{listed['dockerfile']} at {commit[:12]} does not start from a base named by its digest")
+    return found.group(1)
+
+
+def publish_sources(builder: str, registry_name: str, plain_http: bool, platforms: Tuple[str, ...],
+                    digest: str, key: str, variant: str, base: str) -> Tuple[str, int]:
+    """The published image's sources, published beside it: what the image
+    holds, listed in the image itself on each architecture's node, then the
+    sources of its GPL and LGPL packages fetched in its own base — one
+    artifact, pushed to the image's repository. (Its digest, its size.)"""
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = Path(scratch)
+        listing, found = scratch / "inventory", scratch / "found"
+        listing.mkdir()
+        shutil.copyfile(SOURCES_SCRIPT, listing / "image_sources.py")
+        (listing / "Dockerfile").write_text(INVENTORY_DOCKERFILE.format(image=f"{registry_name}@{digest}"),
+                                            encoding="utf-8")
+        _run_shown(["docker", "buildx", "build", "--builder", builder,
+                    "--platform", ",".join(f"linux/{arch}" for arch in platforms),
+                    "--output", f"type=local,dest={found},platform-split=true", str(listing)],
+                   f"{variant}'s packages were not listed")
+        held = {arch: json.loads((found / f"linux_{arch}" / "packages.json").read_text(encoding="utf-8"))
+                for arch in platforms}
+        npm = sorted({f"{p['name']} {p['version']}" for each in held.values() for p in each["npm"] if p["gpl"]})
+        if npm:
+            raise Refused(f"{variant} carries npm packages under the GPL or the LGPL ({', '.join(npm)}), whose "
+                          f"sources this step does not fetch: {release_images.PATH} is left as it was")
+        ubuntu = sorted({(p["source"], p["source_version"]) for each in held.values()
+                         for p in each["ubuntu"] if p["gpl"]})
+        pypi = sorted({(p["name"], p["version"]) for each in held.values() for p in each["python"] if p["gpl"]})
+        context = scratch / "sources"
+        context.mkdir()
+        shutil.copyfile(SOURCES_SCRIPT, context / "image_sources.py")
+        shutil.copytree(found / f"linux_{platforms[0]}" / "apt", context / "apt")
+        (context / "ubuntu.json").write_text(json.dumps(
+            [{"source": s, "source_version": v} for s, v in ubuntu], indent=1), encoding="utf-8")
+        (context / "pypi.json").write_text(json.dumps(
+            [{"name": n, "version": v} for n, v in pypi], indent=1), encoding="utf-8")
+        (context / "packages.json").write_text(json.dumps(
+            {"image": digest, "variant": variant, "runtime": key, "platforms": held},
+            indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        (context / "Dockerfile").write_text(SOURCES_DOCKERFILE.format(base=base), encoding="utf-8")
+        metadata = scratch / "metadata.json"
+        print(f"    {variant}: {sum(len(each['ubuntu']) for each in held.values())} Ubuntu packages "
+              f"({len(ubuntu)} source packages under the GPL or the LGPL), "
+              f"{sum(len(each['python']) for each in held.values())} Python packages ({len(pypi)}), "
+              f"over {', '.join(platforms)}\n", flush=True)
+        _run_shown(["docker", "buildx", "build", "--builder", builder, "--platform", f"linux/{platforms[0]}",
+                    "--label", f"{LABEL_SOURCES_OF}={digest}",
+                    "--label", f"{release_images.LABEL_RUNTIME}={key}",
+                    "--label", f"{release_images.LABEL_VARIANT}={variant}",
+                    "--label", f"{SOURCE_LABEL}={SOURCE}",
+                    "--provenance=false", "--sbom=false",
+                    "-t", f"{registry_name}:{variant}-{key[:12]}-sources", "--push",
+                    "--metadata-file", str(metadata), str(context)],
+                   f"{variant}'s sources did not build and push")
+        sources = json.loads(metadata.read_text(encoding="utf-8")).get("containerimage.digest", "")
+    return sources, sources_size(Registry(registry_name, plain_http), sources, digest, key, variant)
+
+
+def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[str, ...], plain_http: bool,
+                 variants: Tuple[str, ...] = release_images.VARIANTS) -> None:
     """Build the variants of HEAD's tree on the maintainer's builder from a
-    context of the inputs alone, push them, read each back, write the file."""
+    context of the inputs alone, push them and their sources, read each
+    back, write the file."""
     path = REPO / release_images.PATH
     try:
         listed = release_images.parse(path.read_bytes())
     except (OSError, release_images.Unreadable) as e:
         raise Refused(f"{release_images.PATH}: {e}") from None
+    if not variants or set(variants) - set(release_images.VARIANTS):
+        raise Refused(f"the variants are among {', '.join(release_images.VARIANTS)}")
     commit = git("rev-parse", "--verify", "HEAD^{commit}")
     inputs = [f"{listed['context']}/{name}" for name in listed["inputs"]]
     if git("status", "--porcelain", "--", *inputs):
         raise Refused("the image's inputs differ from HEAD's in this working tree: commit them first — the images "
                       "are built from the commit, and the key is the commit's")
     key = tree_key(commit, listed)
+    base = image_base(commit, listed)
     registries = [registry_name] if registry_name else listed["registries"]
     print(f"The runtime key of {commit[:12]}: {key}")
-    print(f"Building {len(release_images.VARIANTS)} variants for {', '.join(platforms)} on the builder {builder!r}, "
+    print(f"Building {len(variants)} variants for {', '.join(platforms)} on the builder {builder!r}, "
           f"pushing to {registries[0]}.\n")
     images: Dict[str, dict] = {}
-    for variant in release_images.VARIANTS:
+    for variant in variants:
         values = dict(zip(release_images.ARGS, re.findall(r"[01]", variant)))
         with tempfile.TemporaryDirectory() as scratch:
             metadata = Path(scratch) / "metadata.json"
@@ -553,6 +702,7 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
             build = ["docker", "buildx", "build", "--builder", builder,
                      "--platform", ",".join(f"linux/{arch}" for arch in platforms), "-f", listed["dockerfile"],
                      *[part for arg in release_images.ARGS for part in ("--build-arg", f"{arg}={values[arg]}")],
+                     *[part for arg, value in release_images.PUBLISHED for part in ("--build-arg", f"{arg}={value}")],
                      "--label", f"{release_images.LABEL_RUNTIME}={key}",
                      "--label", f"{release_images.LABEL_VARIANT}={variant}",
                      "--label", f"{SOURCE_LABEL}={SOURCE}",
@@ -575,15 +725,19 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
                           "A package's FIRST push is private: make it public once (GitHub › the package › Package "
                           f"settings › Change visibility) and run this again. {release_images.PATH} is left as it "
                           "was") from None
-        images[variant] = {"digest": digest, "bytes": sizes}
-        print(f"    {variant}: {digest}  " + ", ".join(f"{a} {s / 1e6:.0f} MB" for a, s in sorted(sizes.items())) + "\n")
+        sources, sources_bytes = publish_sources(builder, registries[0], plain_http, platforms, digest, key, variant,
+                                                 base)
+        images[variant] = {"digest": digest, "bytes": sizes, "sources": sources}
+        print(f"    {variant}: {digest}  " + ", ".join(f"{a} {s / 1e6:.0f} MB" for a, s in sorted(sizes.items()))
+              + f"\n    {variant}'s sources: {sources}  {sources_bytes / 1e6:.0f} MB\n")
     written = {"format": release_images.FORMAT, "context": listed["context"], "dockerfile": listed["dockerfile"],
                "inputs": listed["inputs"], "runtime": key, "registries": registries, "images": images}
     path.write_text(json.dumps(written, indent=1) + "\n", encoding="utf-8")
     release_images.parse(path.read_bytes())
-    print(f"{release_images.PATH} names this tree's images. Commit it with the version's commit; `release.py tag` "
-          "then checks it against the tree and each digest against the registry. Never delete a version of the "
-          "package: a clone at an older release must still find its digest.")
+    print(f"{release_images.PATH} names this tree's images and their sources. Commit it with the version's commit; "
+          "`release.py tag` then checks it against the tree and each digest against the registry. Never delete a "
+          "version of the package: a clone at an older release must still find its digest, and the sources must "
+          "stay beside the image they are of.")
 
 
 def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False) -> None:
@@ -881,6 +1035,7 @@ def main() -> None:
     p.add_argument("--builder", default="sautium", help="build: the buildx builder")
     p.add_argument("--registry", help="build: another registry than the file's (the lab's)")
     p.add_argument("--platforms", default=",".join(PLATFORMS), help="the architectures (the lab's)")
+    p.add_argument("--variants", default=",".join(release_images.VARIANTS), help="build: the variants (the lab's)")
     p.add_argument("--plain-http", action="store_true", help="the registry answers plain HTTP (the lab's)")
     p.add_argument("--repo", type=Path, default=ROOT)
     p = sub.add_parser("sign-file")
@@ -897,7 +1052,8 @@ def main() -> None:
         sys.exit(0 if images_check(args.commit, args.online, args.plain_http,
                                    tuple(args.platforms.split(","))) else 1)
     elif args.command == "images":
-        images_build(args.builder, args.registry, tuple(args.platforms.split(",")), args.plain_http)
+        images_build(args.builder, args.registry, tuple(args.platforms.split(",")), args.plain_http,
+                     tuple(args.variants.split(",")))
     elif args.command == "sign-file":
         sign_file(args.file.resolve())
     else:

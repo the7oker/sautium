@@ -259,7 +259,8 @@ the Linux side can reach (on WSL that needs `usbipd`):
    - the images `desktop/release_images.json` names are this tree's own, and
      each named digest answers an anonymous request with both architectures
      and the labels and sizes the file states, from a registry reached over
-     HTTPS. `--no-images` signs a release that names none — a tree with no
+     HTTPS; each image says it carries no Claude Code, and its sources
+     answer beside it. `--no-images` signs a release that names none — a tree with no
      list, a list whose key is another tree's, or one with no entries: its
      boxes build, and a board that cannot build does not take it. It refuses
      a list that still names this tree's images.
@@ -346,6 +347,26 @@ makes, so a box downloads what its release names instead of compiling it.
   packages; `images build` itself never signs in and reads no token. A
   package's first push is private: make it public once (the package ›
   Package settings › Change visibility), or `tag` refuses the release.
+- **No Claude Code in a published image.** `images build` passes
+  `CLAUDE_CODE=0` to every variant (`release_images.PUBLISHED`): Anthropic's
+  terms do not let it be redistributed, and a node of a published image
+  fetches it at the release's pin on first use. The image says so in its
+  label `org.sautium.claude-code` (`on-demand`, or `none` without the
+  assistant), and `tag` refuses a published image whose label says `baked`
+  or nothing.
+- **The sources go with each image.** A published image is distributed, so
+  each goes with the list of every package in it and the sources of its GPL
+  and LGPL packages at their exact versions. `images build` makes them right
+  after the image (`scripts/image_sources.py`): the list in the pushed image
+  itself, on each architecture's node; the Ubuntu source packages fetched in
+  the image's own base (`apt-get source`, Launchpad's librarian for a
+  version the archive no longer holds), the Python packages' sdists from
+  PyPI by their digests. They are pushed as one artifact to the image's own
+  repository, `<variant>-<key12>-sources`, and its digest goes into the
+  file as the entry's `sources`; `tag` checks each answers and names its
+  image. A GPL package whose sources the step cannot fetch stops it.
+  Boxes never pull the sources. The variants share one Ubuntu source list,
+  fetched once and stored once (a linked layer of the builder's cache).
 - **The file's format.** An installed node reads the list with the agent
   it has, and a format that agent does not know is a release that names no
   image — a board that cannot build would be stranded on it. A new format is

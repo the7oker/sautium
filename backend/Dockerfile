@@ -160,6 +160,11 @@ RUN npm ci --prefix /opt/agents/claude-code --no-audit --no-fund \
     && npm cache clean --force
 ENV PATH=/opt/agents/claude-code/node_modules/.bin:/opt/agents/codex/node_modules/.bin:$PATH
 ENV DISABLE_AUTOUPDATER=1
+ENV DISABLE_UPDATES=1
+# Claude Code is in this image (it is built where it runs, never published):
+# said as the CPU image says it (Dockerfile.mac)
+ENV SAUTIUM_CLAUDE_CODE=baked
+LABEL org.sautium.claude-code=baked
 
 # The node's user: the backend and the agent CLIs run as it. The image's
 # entrypoint (node_user.py, root's, outside /app — which that user can write)

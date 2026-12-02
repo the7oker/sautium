@@ -4,8 +4,10 @@ installed by name while the node runs — and a dependency that faces the
 internet is held above its last published fix."""
 
 import ast
+import subprocess
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
@@ -438,7 +440,9 @@ def test_the_arm64_image_fingerprints_with_the_release_images_ffmpeg():
     assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS system",
                             "FROM system AS base", "FROM base AS build", "FROM build AS bytecode",
                             "FROM system AS node", "FROM node AS cli", "FROM node AS codex", "FROM base AS deno",
-                            "FROM system"]
+                            "FROM system AS claude-code-a1-c1", "FROM system AS claude-code-a1-c0",
+                            "FROM system AS claude-code-a0-c0", "FROM claude-code-a0-c0 AS claude-code-a0-c1",
+                            "FROM claude-code-a${ASSISTANT_CLI}-c${CLAUDE_CODE}"]
     for text in (release, arm64):
         for wanted in ("libchromaprint-tools", "lbzip2",
                        "unidic-lite==1.0.8 && touch /usr/local/etc/mecabrc", "jammy-pgdg main",
@@ -478,8 +482,11 @@ def test_no_build_of_an_image_rests_on_a_package_archive_without_a_pin():
         for line in code.splitlines():
             if line.startswith("FROM "):
                 words = line.split()
-                if words[1] not in stages:
-                    assert "@sha256:" in words[1], (name, line)
+                # a base named by the arguments is a stage for every value they take
+                named = {words[1].replace("${ASSISTANT_CLI}", a).replace("${CLAUDE_CODE}", c)
+                         for a in "01" for c in "01"}
+                if not named <= stages:
+                    assert len(named) == 1 and "@sha256:" in words[1], (name, line)
                 if len(words) == 4:
                     stages.add(words[3])
         # Python's mimetypes reads the system's table: without it the Web
@@ -586,7 +593,7 @@ def test_the_cpu_image_is_its_runtime_laid_in_pieces_that_do_not_rest_on_each_ot
     edit of the entrypoint)."""
     stages = _stages(_code(_dockerfile("Dockerfile.mac")))
     final = stages[""]
-    assert final.startswith("FROM system\n")
+    assert final.startswith("FROM claude-code-a${ASSISTANT_CLI}-c${CLAUDE_CODE}\n")
     copies = [line for line in final.splitlines() if line.startswith(("COPY", "ADD"))]
     assert copies and all(line.startswith("COPY --link ") for line in copies), copies
     # nothing is built on the image itself after its system layers: no RUN to rest on what lies under it
@@ -599,7 +606,7 @@ def test_the_cpu_image_is_its_runtime_laid_in_pieces_that_do_not_rest_on_each_ot
     for source in ("--from=python /usr/local/ /usr/local/",
                    "--from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages",
                    "--from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache",
-                   "--from=deno /deno/ /usr/local/bin/", "--from=node /usr/local/ /usr/local/",
+                   "--from=deno /deno/ /usr/local/", "--from=node /usr/local/ /usr/local/",
                    "--from=cli /opt/agents/claude-code/ /opt/agents/claude-code/",
                    "--from=codex /opt/agents/codex/ /opt/agents/codex/",
                    # root's, whoever owned it in the build's context: it runs as root before the node's user
@@ -653,6 +660,116 @@ def test_the_cpu_image_names_a_digest_for_each_architecture_it_builds_on():
     # An architecture with no digest stops the build; a tool left out downloads nothing
     assert final.count("exit 1 ;;") == 2
     assert 'if [ "${ASSISTANT_CLI}" = 1 ]; then' in final and 'if [ "${STREAMING}" = 1 ]; then' in final
+
+
+def _claude_code_said() -> dict:
+    """What the image says of Claude Code for each value of the two
+    arguments: the stage the image is built FROM, followed to the system."""
+    text = _code(_dockerfile("Dockerfile.mac"))
+    stages = _stages(text)
+    final = stages[""].splitlines()[0].split()[1]
+    said = {}
+    for a in "01":
+        for c in "01":
+            name, env, label = final.replace("${ASSISTANT_CLI}", a).replace("${CLAUDE_CODE}", c), None, None
+            while name != "system":
+                lines = [line for line in stages[name].splitlines() if line.strip()]
+                # metadata alone: a layer here would rest on the system and differ by the arguments
+                assert all(line.startswith(("FROM ", "ENV ", "LABEL ")) for line in lines), lines
+                for line in lines:
+                    if line.startswith("ENV SAUTIUM_CLAUDE_CODE=") and env is None:
+                        env = line.split("=", 1)[1]
+                    if line.startswith("LABEL org.sautium.claude-code=") and label is None:
+                        label = line.split("=", 1)[1]
+                name = lines[0].split()[1]
+            assert env == label, (a, c)
+            said[(a, c)] = env
+    return said
+
+
+def test_a_published_image_carries_no_claude_code_and_says_which_it_is():
+    """AGENT-PIN-1 § 5.1: every image a release publishes is built with
+    CLAUDE_CODE=0 — Claude Code is never redistributed — and the image says
+    what it holds in its environment and its label, the node's one reading."""
+    from desktop import release_images
+    assert release_images.PUBLISHED == (("CLAUDE_CODE", "0"),)
+    assert release_images.LABEL_CLAUDE_CODE == "org.sautium.claude-code"
+    assert _claude_code_said() == {("1", "1"): "baked", ("1", "0"): "on-demand",
+                                   ("0", "0"): "none", ("0", "1"): "none"}
+    text = _dockerfile("Dockerfile.mac")
+    # declared before the first stage, for the FROM that names the image's base; each stage that runs
+    # on them declares its own
+    head = text[:text.index("\nFROM ")]
+    assert "\nARG ASSISTANT_CLI=1\nARG CLAUDE_CODE=1\n" in head
+    assert "ARG CLAUDE_CODE=1\n" in _stages(text)["cli"]
+    # the CUDA image is built where it runs and carries it, and says so the same way
+    release = _dockerfile("Dockerfile")
+    assert "ENV SAUTIUM_CLAUDE_CODE=baked\n" in release and "LABEL org.sautium.claude-code=baked\n" in release
+
+
+@pytest.mark.parametrize("assistant, claude_code, installed", [
+    ("1", "1", ["npm ci --prefix /opt/agents/claude-code --no-audit --no-fund", "npm cache clean --force"]),
+    ("1", "0", []), ("0", "1", []), ("0", "0", []),
+])
+def test_the_cli_stage_installs_claude_code_only_where_both_arguments_ask(tmp_path, assistant, claude_code,
+                                                                          installed):
+    """The stage's own RUN, run by a shell with an npm that records what it
+    is asked: with CLAUDE_CODE=0 it installs nothing, and the stage holds
+    the lockfile alone."""
+    import os
+    import re
+    import shutil
+    if shutil.which("sh") is None:
+        pytest.skip("no POSIX shell")
+    cli = _stages(_code(_dockerfile("Dockerfile.mac")))["cli"]
+    command = re.search(r"\nRUN (.*?)(?:\n(?!\s)|\Z)", cli + "\n", re.S).group(1).replace("\\\n", " ")
+    record = tmp_path / "asked"
+    (tmp_path / "npm").write_text(f'#!/bin/sh\necho "npm $*" >> "{record}"\n')
+    (tmp_path / "npm").chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+           "ASSISTANT_CLI": assistant, "CLAUDE_CODE": claude_code}
+    subprocess.run(["sh", "-c", command], check=True, env=env)
+    assert (record.read_text().splitlines() if record.exists() else []) == installed
+
+
+def test_the_cli_licences_the_image_carries_are_taken_by_digest():
+    """Codex's npm packages carry neither its LICENSE nor its NOTICE, and
+    Deno's release zip holds its binary alone: both are fetched from the
+    release's own tag and checked by digest (public rule 4: the texts enter
+    the image, never the tree); Node.js's comes with its archive."""
+    import json
+    import re
+    stages = _stages(_dockerfile("Dockerfile.mac"))
+    codex, deno, final = stages["codex"], stages["deno"], stages[""]
+    pin = json.loads((REPO / "backend" / "agents" / "codex" / "package.json").read_text(encoding="utf-8"))
+    tag = re.search(r"\nARG CODEX_RELEASE_TAG=(\S+)\n", codex).group(1)
+    assert tag == "rust-v" + pin["dependencies"]["@openai/codex"]
+    for name in ("LICENSE", "NOTICE"):
+        digest = re.search(rf"\nARG CODEX_{name}_SHA256=([0-9a-f]{{64}})\n", codex)
+        assert digest, name
+        assert (f"curl -fsSLo /opt/agents/codex/{name} \\\n"
+                f"            https://raw.githubusercontent.com/openai/codex/${{CODEX_RELEASE_TAG}}/{name} \\\n"
+                f'        && echo "${{CODEX_{name}_SHA256}}  /opt/agents/codex/{name}" | sha256sum -c -') in codex
+    # laid only where the assistant is
+    assert codex.index('if [ "${ASSISTANT_CLI}" = 1 ]; then') < codex.index("curl -fsSLo /opt/agents/codex/LICENSE")
+    assert re.search(r"\nARG DENO_LICENSE_SHA256=[0-9a-f]{64}\n", deno)
+    assert ("curl -fsSLo /deno/share/doc/deno/LICENSE.md \\\n"
+            "            https://raw.githubusercontent.com/denoland/deno/v${DENO_VERSION}/LICENSE.md \\\n"
+            '        && echo "${DENO_LICENSE_SHA256}  /deno/share/doc/deno/LICENSE.md" | sha256sum -c -') in deno
+    assert deno.index('if [ "${STREAMING}" = 1 ]; then') < deno.index("curl -fsSLo /deno/share/doc/deno/LICENSE.md")
+    # the binary in bin, its licence among the image's documents — never a licence on PATH
+    assert "extractall('/deno/bin')" in deno and "COPY --link --from=deno /deno/ /usr/local/\n" in final
+    assert "&& mv /usr/local/LICENSE /usr/local/share/doc/node/LICENSE \\\n" in stages["node"]
+
+
+def test_claude_codes_every_road_to_a_new_binary_is_shut_in_both_images():
+    """DISABLE_UPDATES blocks every update path, `claude update` included,
+    where DISABLE_AUTOUPDATER stops the background one: the node runs the
+    version its release pins."""
+    for name in ("Dockerfile", "Dockerfile.mac"):
+        code = _code(_dockerfile(name))
+        assert "ENV DISABLE_AUTOUPDATER=1\nENV DISABLE_UPDATES=1\n" in code, name
+    assert "ENV DISABLE_UPDATES=1\n" in _stages(_code(_dockerfile("Dockerfile.mac")))[""]
 
 
 def _compose(name: str) -> dict:
