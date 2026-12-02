@@ -91,6 +91,7 @@ def here(monkeypatch):
 
 
 def _playing(fake, other=None):
+    assert _until(lambda: fake.subscribers() == 1), "the watch never subscribed"
     other = other or Other(fake)
     other.send('<PlaylistAdd uri="http://roon/stream.raw" queued="0" clear="1"/>')
     other.send('<Play/>')
@@ -108,7 +109,7 @@ def test_another_controllers_play_through_hqplayer_here_holds_the_node(here):
     assert not load_meter.listening.active
     other = _playing(here)
     assert _until(lambda: load_meter.listening.active)
-    assert hqp_here.plays() and "hqplayer_here" in here.told
+    assert hqp_here.plays() and _until(lambda: "hqplayer_here" in here.told)
     held = []
     t = threading.Thread(target=lambda: held.append(load_meter.listening.hold()))
     t.start()
@@ -177,7 +178,7 @@ def test_the_switch_is_the_or_of_the_node_and_hqplayer_here(here):
     hqp_here.follow()
     load_meter.listening.set(True, "node")
     other = _playing(here)
-    assert _until(lambda: hqp_here.plays())
+    assert _until(lambda: load_meter.listening._sources.get("hqplayer_here"))
     load_meter.listening.set(False, "node")
     assert load_meter.listening.active          # HQPlayer here still plays for another
     other.send('<Stop/>')
@@ -208,10 +209,11 @@ def test_a_refused_dial_waits_its_pause_and_an_event_dials_at_once(here, monkeyp
     hqp_here.follow()
     time.sleep(0.2)
     here.come_back()                            # the host agent started it
-    other = _playing(here)
-    time.sleep(0.05)
+    time.sleep(0.5)
+    assert here.subscribers() == 0              # the pause is waited: no dial of its own
     hqp_here.answered_on_the_host()
-    assert _until(lambda: load_meter.listening.active, timeout=2.0)   # not after the 30 s pause
+    other = _playing(here)
+    assert _until(lambda: load_meter.listening.active, timeout=2.0)
     other.close()
 
 
@@ -267,10 +269,14 @@ def test_the_nodes_stop_and_another_pick_end_the_watch(here):
     assert _watch() is None                     # a stopping node watches nothing
 
 
-def test_a_released_hqplayer_keeps_no_request_connection_only_the_watch(here):
-    """Q10: switched away from, the link lets its request connection go once
-    the Stop it owed is answered — the watch is the node's only connection."""
+def test_an_hqplayer_the_node_does_not_play_to_keeps_no_request_connection(here):
+    """Q10: nothing attached, the link keeps no request connection — the
+    pick included, and whether the node ever played to it (a node started on
+    another output): the watch is the node's only connection there."""
     link = hl.link_for("127.0.0.1", here.port)
+    with link.asking() as c:                    # the screen's look dials and lets go
+        assert c.get_info() is not None
+    assert link.client.socket is None
     backend = types.SimpleNamespace(_on_outcome=lambda outcome: None)
     link.attach(backend)
     with link.asking() as c:
@@ -279,13 +285,22 @@ def test_a_released_hqplayer_keeps_no_request_connection_only_the_watch(here):
     link.release(None)                          # believed off the network: no Stop owed
     link.detach(backend)
     assert link.client.socket is None
-    with link.asking() as c:                    # the screen's look dials and lets go
-        assert c.get_info() is not None
-    assert link.client.socket is None
-    link.attach(backend)
-    with link.asking() as c:
-        c.get_info()
-    assert link.client.socket is not None       # driven again: kept
+
+
+def test_a_build_of_ours_is_no_silence_and_its_end_asks_again(here):
+    """M3: a filter changed from the HQPlayer screen while another app plays:
+    HQPlayer builds and pushes nothing — not a loss while the link knows the
+    build."""
+    hqp_here.follow()
+    other = _playing(here)
+    assert _until(lambda: load_meter.listening.active)
+    link = hl.link_for("127.0.0.1", here.port)
+    end = link.build.begin("SetFilter", {})
+    time.sleep(SILENCE * 2.5)
+    assert load_meter.listening.active          # held through the build
+    end("answered")
+    assert _until(lambda: not load_meter.listening.active, timeout=SILENCE + 1.0)   # no pushes after it
+    other.close()
 
 
 def test_the_restart_is_promised_only_where_the_node_makes_it(monkeypatch):

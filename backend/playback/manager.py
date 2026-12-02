@@ -544,13 +544,21 @@ class PlaybackManager:
                  again: bool = False, **cfg) -> Optional[str]:
         """Switch the active output (_switch_output) — and with it who reads
         HQPlayer on this machine: its output's status while it is the
-        output, else the watch of its transport (hqp_here.follow)."""
+        output, else the watch of its transport (hqp_here.follow). Followed
+        at an output that stands: a switch detaches (None) and then
+        attaches, and the detach's own follow would dial a watch the attach
+        lets go at once."""
         try:
             return self._switch_output(output_type, stop_old=stop_old, by_hold=by_hold,
                                        spot=spot, again=again, **cfg)
         finally:
-            import hqp_here
-            hqp_here.follow()
+            if output_type is not None or by_hold:     # a job's lend stops a watch
+                import hqp_here
+                try:
+                    hqp_here.follow()
+                except Exception:
+                    # the switch's own outcome stands; the watch follows at its next event
+                    logger.exception("the watch of HQPlayer here did not follow the output")
 
     def _switch_output(self, output_type: Optional[str], *, stop_old: bool = True,
                        by_hold: bool = False, spot: Optional[Spot] = None,

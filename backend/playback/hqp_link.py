@@ -568,7 +568,7 @@ class _LateStop:
                 if link._late_stop is self:
                     link._late_stop = None
             link._close_if_retired()
-            link._let_go_if_released()
+            link._let_go_if_undriven()
 
 
 class _Owed:
@@ -663,6 +663,8 @@ class _Watch:
         self.connected = False
         self.playing = False
         self._lost_since: Optional[float] = None
+        # Since when its pushes stop while it plays, until a change it pushes
+        self._quiet_since: Optional[float] = None
         self.ended = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="hqp-watch")
 
@@ -676,18 +678,20 @@ class _Watch:
 
     def nudge(self) -> None:
         """Something says HQPlayer may answer again: a watch waiting out its
-        pause dials now; a connected one goes on."""
+        pause dials now; a connected one goes on. It ends a `lost` not yet met."""
         with self._lock:
             if self.connected or self._stopping:
                 return
             self._nudged = True
+            self._dropped = None
         self.waker.wake()
 
     def lost(self, why: str) -> None:
         """HQPlayer cannot be playing (its DAC left): the word is cleared and
-        the connection let go now — a wedged HQPlayer would push nothing more."""
+        the connection let go now — a wedged HQPlayer would push nothing more.
+        One that comes while a dial is on its way is met once it connects."""
         with self._lock:
-            if not self.connected:
+            if self._stopping:
                 return
             self._dropped = why
         self.waker.wake()
@@ -762,9 +766,12 @@ class _Watch:
             return "lost", False
         with self._lock:
             self.connected = True
-            self._dropped = None
+            dropped = self._dropped
         reached = False
         try:
+            if dropped is not None:
+                self._lost(at, dropped)
+                return "lost", False
             sock.sendall(b'<Status subscribe="1"/>')
             buf = bytearray()
             while True:
@@ -780,9 +787,17 @@ class _Watch:
                         return "lost", reached
                     continue
                 if got == "timeout":
-                    self._lost(at, "took the connection and answered nothing" if not reached
-                               else f"pushed nothing for {PUSH_SILENCE_S:.0f} s while it played")
-                    return "lost", reached
+                    if link.build.building() is not None:
+                        continue        # HQPlayer builds a setting of ours: silent, not wedged
+                    if not reached:
+                        self._lost(at, "took the connection and answered nothing")
+                        return "lost", False
+                    # Its pushes stopped while it said playing: wedged, or an
+                    # HQPlayer that pushes no cadence — paced as a dial that
+                    # failed, said once for the stretch (not "heard again" at
+                    # each subscribe it answers)
+                    self._silent_stretch(at)
+                    return "lost", False
                 chunk = sock.recv(1 << 16)
                 if not chunk:
                     self._lost(at, "closed the connection")
@@ -797,6 +812,8 @@ class _Watch:
                     if not reached:
                         reached = True
                         self._reached(at)
+                    if state != PlaybackState.PLAYING:
+                        self._quiet_since = None    # a change pushed: its pushes flow
                     self._say(state == PlaybackState.PLAYING)
                 if len(buf) > ANSWER_LIMIT:
                     self._lost(at, "a line past the answer limit")
@@ -810,6 +827,15 @@ class _Watch:
                 self._dropped = None
             sock.close()
             self._say(False)
+
+    def _silent_stretch(self, at: tuple) -> None:
+        if self._quiet_since is None:
+            self._quiet_since = time.time()
+            logger.warning("HQPlayer at %s:%d pushed nothing for %.0f s while it played — wedged, "
+                           "or it pushes no cadence: the node's background work does not wait for it "
+                           "meanwhile", *at, PUSH_SILENCE_S)
+        else:
+            logger.debug("HQPlayer at %s:%d: its pushes stopped again while it played", *at)
 
     def _lost(self, at: tuple, why: str) -> None:
         if self._lost_since is None:
@@ -984,11 +1010,6 @@ class HqpLink:
         # HQPlayer's own word on its transport while the node plays elsewhere
         # (_Watch), held by hqp_here for the HQPlayer on this machine
         self.watcher: Optional[_Watch] = None
-        # A person switched the output away (release) and nothing attached
-        # since: the request connection goes once the Stop that owes is
-        # answered or given up — no connection but the watch stays to an
-        # HQPlayer the node does not play to (HQP-HERE-1, Q10)
-        self._released = False
 
     def __repr__(self) -> str:
         return f"HqpLink({self.host}:{self.port}, {self.state})"
@@ -1219,14 +1240,15 @@ class HqpLink:
         for it — a silence may follow its last command — goes to a Status the
         link holds itself, in the background (_hold): the silence falls on
         that, never on a question with a short wait. A link nothing drives
-        keeps no socket (a probe's, a library's)."""
+        keeps no socket (a probe's, a library's, the HQPlayer screen's look
+        at the pick while the node plays elsewhere — HQP-HERE-1 Q10)."""
         me = threading.get_ident()
         after = None
         with self._conn:
             if self._reserved == me:
                 self._reserved, after = _HELD, self._after
             elif (self._owner is None and self._reserved is None and self.attached is None
-                  and self._late_stop is None and (self._released or not self._selected())):
+                  and self._late_stop is None):
                 self.client.disconnect()
         if after is not None:
             threading.Thread(target=self._hold, args=(after,), daemon=True,
@@ -1672,6 +1694,9 @@ class HqpLink:
         b = self.attached
         if how == "lost" and b is not None:
             b._lost_sight()
+        watcher = self.watcher
+        if watcher is not None:
+            watcher.nudge()             # a subscribe the build left unanswered is asked again now
         self._poke()
 
     def _poke(self) -> None:
@@ -1691,7 +1716,6 @@ class HqpLink:
         supersedes the Stop a switch away owed it. Returns its number — the
         attachment."""
         self.attached = backend
-        self._released = False
         self.attachment = self.accept("attach")
         return self.attachment
 
@@ -1707,7 +1731,7 @@ class HqpLink:
             self.build.last_change = None    # the outcome of a change was that attachment's
         self._wake_owed_waiters()
         self._close_if_retired()
-        self._let_go_if_released()
+        self._let_go_if_undriven()
 
     def release(self, ours: Optional[Callable[[Any], bool]]) -> Optional[str]:
         """A person switched the output away from this HQPlayer (switch): what
@@ -1721,7 +1745,6 @@ class HqpLink:
         stays owed, and what the person is told comes back. Past the build
         limit HQPlayer is left as it is."""
         n = self.accept("switch")
-        self._released = True
         if ours is None:
             return None
         stop = self.item("late_stop", n)
@@ -1811,13 +1834,15 @@ class HqpLink:
         if self.state == "retiring" and self.attached is None and self._late_stop is None:
             self.close(self.why or "another HQPlayer was chosen")
 
-    def _let_go_if_released(self) -> None:
-        """Switched away from (release), nothing attached since and no Stop
-        owed any more: the idle request connection goes — closed here only
-        while no request holds it or is kept it, as _end_scope closes one;
-        a request that holds it closes it at its scope's end."""
+    def _let_go_if_undriven(self) -> None:
+        """No backend drives this HQPlayer and no Stop is owed it: the idle
+        request connection goes — the only connection a node keeps to an
+        HQPlayer it does not play to is the watch (HQP-HERE-1 Q10: the master
+        held one a whole evening after its output moved). Closed here only
+        while no request holds it or is kept it, as _end_scope closes one; a
+        request that holds it closes it at its scope's end."""
         with self._conn:
-            if (self._released and self.attached is None and self._late_stop is None
+            if (self.attached is None and self._late_stop is None
                     and self._owner is None and self._reserved is None):
                 self.client.disconnect()
 

@@ -160,8 +160,8 @@ def follow() -> None:
     that replaces it is the only one heard."""
     global _watching
     from desktop.p2p import load_meter
-    link = _wanted()
     with _watch_lock:
+        link = _wanted()
         current = _watching
         if current is not None and (link is None or current.link is not link
                                     or current.ended.is_set()):
@@ -174,7 +174,9 @@ def follow() -> None:
 
 def _wanted():
     """The link to watch, or None: the node drives an HQPlayer here, its
-    output is not that HQPlayer, and the node is not stopping."""
+    output is not that HQPlayer nor lent to a job that drives it (the
+    benchmark, an AB sitting: their connection is HQPlayer's only one), and
+    the node is not stopping."""
     address = here()
     if address is None:
         return None
@@ -183,7 +185,7 @@ def _wanted():
     if hqp_link.stopping() is not None:
         return None
     active = manager.active
-    if active is not None and active.id == "hqplayer":
+    if manager.held is not None or (active is not None and active.id == "hqplayer"):
         return None
     return hqp_link.link_for(*address)
 

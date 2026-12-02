@@ -252,6 +252,7 @@ class FakeHqp:
         # connection, and at push() — HQPlayer's pushes about every half
         # second while it plays, driven by the test, never by a timer
         self._subscribed: list = []
+        self._push_lock = threading.Lock()
         fake = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -318,17 +319,20 @@ class FakeHqp:
                             if reply is None:
                                 return      # gone mid-conversation: the connection drops unanswered
                             # Logged before it goes: a client that reads it
-                            # can ask again before this thread runs on
-                            with fake._lock:
-                                fake._log_wire(conn, "out", m.group(1))
-                            try:
-                                self.request.sendall(reply.encode() + b"\n")
-                            except OSError:
-                                return
-                            if m.group(1) == "Status" and attrs.get("subscribe") == "1":
+                            # can ask again before this thread runs on. A
+                            # subscriber is one before its answer goes, under
+                            # the push lock: no change made meanwhile is lost
+                            # to it, and no push lands before its answer
+                            with fake._push_lock:
                                 with fake._lock:
-                                    fake._subscribed.append(self.request)
-                            elif m.group(1) in _TRANSPORT_PUSHES:
+                                    fake._log_wire(conn, "out", m.group(1))
+                                    if m.group(1) == "Status" and attrs.get("subscribe") == "1":
+                                        fake._subscribed.append(self.request)
+                                try:
+                                    self.request.sendall(reply.encode() + b"\n")
+                                except OSError:
+                                    return
+                            if m.group(1) in _TRANSPORT_PUSHES:
                                 fake.push()
                             if built is not None and built[1] == "first":
                                 fake.silence(built[0])      # answered, then silent while it builds
@@ -698,17 +702,18 @@ class FakeHqp:
     def push(self) -> None:
         """A Status line to every subscribed connection, as HQPlayer pushes
         one: its transport as it stands."""
-        with self._lock:
-            line = (f'<Status state="{self.state}" track="{self.track}" '
-                    f'position="{self.position}" tracks_total="{len(self.playlist)}"/>\n').encode()
-            subscribed = list(self._subscribed)
-        for sock in subscribed:
-            try:
-                sock.sendall(line)
-            except OSError:
-                with self._lock:
-                    if sock in self._subscribed:
-                        self._subscribed.remove(sock)
+        with self._push_lock:
+            with self._lock:
+                line = (f'<Status state="{self.state}" track="{self.track}" '
+                        f'position="{self.position}" tracks_total="{len(self.playlist)}"/>\n').encode()
+                subscribed = list(self._subscribed)
+            for sock in subscribed:
+                try:
+                    sock.sendall(line)
+                except OSError:
+                    with self._lock:
+                        if sock in self._subscribed:
+                            self._subscribed.remove(sock)
 
     def subscribers(self) -> int:
         with self._lock:
@@ -10315,8 +10320,9 @@ def _open_connections(fake) -> set:
     return opened - closed
 
 
+@pytest.mark.parametrize("stop_s", [0.0, 1.5])
 def test_after_a_switch_away_the_link_keeps_no_connection_once_its_stop_is_answered(fake, output,
-                                                                                   monkeypatch):
+                                                                                   monkeypatch, stop_s):
     """HQP-HERE-1 Q10: the master held HQPlayer's control connection open for
     the whole evening after its output moved to the person's phone (HQP-STREAM-
     END-1 §27.8). Switched away from, the link sends its Stop and lets its
@@ -10326,12 +10332,37 @@ def test_after_a_switch_away_the_link_keeps_no_connection_once_its_stop_is_answe
     mgr, b = output
     _away(monkeypatch, fake)
     assert _open_connections(fake)
+    if stop_s:
+        fake.build("Stop", stop_s, answer="last")   # its teardown answered late: the Stop stays owed
     n = len(fake.arrivals)
     mgr.activate(None)
     mgr.activate("browser")
     assert _wait(lambda: [c for _, c in fake.arrivals[n:]].count("Stop") == 1, timeout=3)
-    assert _wait(lambda: not _open_connections(fake), timeout=5)
+    assert _wait(lambda: not _open_connections(fake), timeout=stop_s + 5)
     assert b._link.client.socket is None
+
+
+@pytest.mark.hqp_watch
+def test_switched_away_the_node_watches_hqplayer_here_and_switched_back_it_does_not(fake, output,
+                                                                                  monkeypatch):
+    """The real switch drives the watch (PlaybackManager.activate →
+    hqp_here.follow): away from HQPlayer here, one subscribed connection and
+    nothing else; back on it, none — the output's own status reads it."""
+    import hqp_here
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda kind: None)
+    monkeypatch.setattr(hqp_here, "_watching", None)
+    mgr, b = output
+    _away(monkeypatch, fake)
+    assert fake.subscribers() == 0
+    mgr.activate(None)
+    assert fake.subscribers() == 0              # the detach alone dials nothing
+    mgr.activate("browser")
+    assert _wait(lambda: fake.subscribers() == 1, timeout=3)
+    assert _wait(lambda: len(_open_connections(fake)) == 1, timeout=5)
+    mgr.activate("hqplayer")
+    assert hqp_here._watching is None
+    assert _wait(lambda: fake.subscribers() == 0, timeout=3)
 
 
 def test_a_reorder_on_a_lost_mirror_is_the_queues_alone(fake, output, monkeypatch):
