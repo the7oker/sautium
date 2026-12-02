@@ -174,16 +174,28 @@ def _member(tar: tarfile.TarFile) -> tarfile.TarInfo:
 
 def _full_check(version: str, want: bytes) -> tuple:
     """The kept tarball's sha512 is the lockfile's, and the binary is its
-    member byte for byte: the binary's signature as this check opened it."""
+    member byte for byte: the binary's signature as this check opened it,
+    and whether a later write would move it (the coarse clock past its
+    ctime). The version's folder not there is FileNotFoundError; anything
+    missing inside it, a copy that does not check."""
     dfd = _open_folder(_folder_name(version))
+    tfd = None
     try:
         release = os.open("release", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
         try:
             (tgz,) = os.listdir(release)
-            tfd = os.open(tgz, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=release)
+            # O_NONBLOCK: a fifo in a file's place opens at once and is
+            # refused as not regular, never waited on
+            tfd = os.open(tgz, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=release)
         finally:
             os.close(release)
-        bfd = os.open("claude", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+        bfd = os.open("claude", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except BaseException as e:
+        if tfd is not None:
+            os.close(tfd)
+        if isinstance(e, FileNotFoundError):
+            raise Refused(f"the copy is incomplete: {e.filename or e}") from e
+        raise
     finally:
         os.close(dfd)
     with os.fdopen(tfd, "rb") as tf, os.fdopen(bfd, "rb") as bf:
@@ -194,6 +206,9 @@ def _full_check(version: str, want: bytes) -> tuple:
             digest.update(chunk)
         if digest.digest() != want:
             raise Refused("the kept tarball is not the one the lockfile names")
+        # A write in the coarse tick of `seen` keeps its ctime: the signature
+        # stands for the bytes only where the clock had passed it already
+        settled = time.clock_gettime_ns(CLOCK_REALTIME_COARSE)
         seen = os.fstat(bf.fileno())
         if not stat.S_ISREG(seen.st_mode):
             raise Refused("the binary is not a regular file")
@@ -209,7 +224,7 @@ def _full_check(version: str, want: bytes) -> tuple:
                     break
         if _signature(os.fstat(bf.fileno())) != _signature(seen):
             raise Refused("the binary changed while it was checked")
-    return _signature(seen)
+    return _signature(seen), settled > seen.st_ctime_ns
 
 
 # --- The state the AI screen reads -----------------------------------------
@@ -292,12 +307,12 @@ def checked() -> Optional[Path]:
             return path
     with _check_lock:
         try:
-            seen = _full_check(pin["version"], pin["integrity"])
+            seen, settled = _full_check(pin["version"], pin["integrity"])
         except FileNotFoundError:
             return None
         except (OSError, Refused, tarfile.TarError, ValueError) as e:
             return _distrust(pin["version"], str(e))
-        if time.clock_gettime_ns(CLOCK_REALTIME_COARSE) > seen[4]:
+        if settled:
             with _lock:
                 _checked = (pin["version"], seen)
     logger.info("Claude Code %s checked against the release's lockfile", pin["version"])
@@ -309,7 +324,12 @@ def _distrust(version: str, why: str) -> None:
     global _checked
     logger.error("The copy of Claude Code %s on this machine does not check, so it will not run: %s",
                  version, why)
-    _remove(root() / _folder_name(version))
+    for folder in (root().parent, root()):
+        if folder.is_symlink():
+            folder.unlink()     # its own folder again, made by the install
+            break
+    else:
+        _remove(root() / _folder_name(version))
     with _lock:
         _checked = None
     install(asked=True, why="changed")

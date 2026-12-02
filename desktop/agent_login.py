@@ -107,10 +107,13 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
     CLI that was there. Long-running and network-bound: a worker thread's.
     Returns (ok, message)."""
     staging = prefix.with_name(prefix.name + ".next")
-    _remove(staging)
-    staging.mkdir(parents=True)
-    for name in PINNED_FILES:
-        shutil.copyfile(AGENT_TREES / cli / name, staging / name)
+    try:
+        _remove(staging)
+        staging.mkdir(parents=True)
+        for name in PINNED_FILES:
+            shutil.copyfile(AGENT_TREES / cli / name, staging / name)
+    except OSError as e:
+        return False, f"Install failed: {e}"
     kwargs = native_popen_kwargs(os.environ.copy())
     kwargs.update(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     try:
@@ -126,13 +129,35 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
         err = (result.stderr or result.stdout or "").strip()
         # npm errors are verbose — the tail usually has the cause
         return False, err[-600:] if err else f"npm exited with code {result.returncode}"
+    # On Windows a rename meets a file another process holds (a scanner
+    # reading the fresh tree, a CLI still running): the CLI that was there
+    # is put back, never left under another name.
     old = prefix.with_name(prefix.name + ".old")
-    _remove(old)
-    if prefix.exists():
-        prefix.rename(old)
-    staging.rename(prefix)
-    _remove(old)
+    try:
+        _remove(old)
+        if prefix.exists():
+            prefix.rename(old)
+    except OSError as e:
+        _remove_quietly(staging)
+        return False, f"The installed CLI could not be moved aside: {e}"
+    try:
+        staging.rename(prefix)
+    except OSError as e:
+        if old.exists() and not prefix.exists():
+            old.rename(prefix)
+        _remove_quietly(staging)
+        return False, f"The new CLI could not take the installed one's place: {e}"
+    _remove_quietly(old)
     return True, "installed"
+
+
+def _remove_quietly(path: Path) -> None:
+    """A leftover beside the prefix removed; one a process still holds stays
+    for the next install to remove, said in the log."""
+    try:
+        _remove(path)
+    except OSError as e:
+        logger.warning(f"{path} was left in place: {e}")
 
 
 def native_popen_kwargs(env: dict) -> dict:

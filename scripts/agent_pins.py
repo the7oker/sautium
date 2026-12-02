@@ -143,6 +143,8 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "MCP client": r"\bMCP\b",
         "WebSearch / WebFetch": r"\bWebSearch\b|\bWebFetch\b|web search|web fetch",
         "mods": r"\bmods?\b",
+        "autoMemoryEnabled": r"\bautoMemoryEnabled\b|auto[- ]?memory|MEMORY\.md",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": r"\bCLAUDE_CODE_DISABLE_AUTO_MEMORY\b|auto[- ]?memory",
         "minimum version": r"minimum version|\bminVersion\b|needs an update|too old|cli_version_too_old",
     },
     "codex": {
@@ -175,6 +177,9 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "analytics.enabled": r"\banalytics\b|telemetry|\botel\b|\bmetrics\b",
         "check_for_update_on_startup": r"\bcheck_for_update\w*|update check",
         "model_instructions_file": r"\bmodel_instructions_file\b|instructions file|base instructions|AGENTS\.md",
+        "project_doc_max_bytes": r"\bproject_doc\w*|project docs?\b|AGENTS(?:\.override)?\.md",
+        "skills.include_instructions": r"\bskills\.include_instructions\b|\bskills?\b",
+        "skills.bundled.enabled": r"\bskills\.bundled\b|bundled skills?|system skills?|\.system\b",
         "mcp_servers.*.command": r"\bmcp_servers\b|\bMCP\b",
         "mcp_servers.*.args": r"\bmcp_servers\b",
         "mcp_servers.*.env.*": r"\bmcp_servers\b.*\benv\b",

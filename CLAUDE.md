@@ -686,8 +686,9 @@ See:
   against the release's lockfile in `/app` (`agent_install.checked`: the
   kept tarball's sha512 and the binary byte-equal to its member once a
   process, its stat before every run); and in Docker the Claude CLI reads no
-  settings or hooks from the node's own `~/.claude` (`--setting-sources
-  project`, `disableAllHooks`) and works in a folder the image made root's,
+  settings, hooks or auto memory from the node's own `~/.claude`
+  (`--setting-sources project`, `disableAllHooks`, `autoMemoryEnabled`
+  false and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and works in a folder the image made root's,
   under folders that are root's too (`claude_code_runner.DOCKER_CWD`, its
   `.claude/settings.json` `{}`: the CLI reads the CLAUDE.md, rules and
   settings of its working directory and of every folder above it), Codex

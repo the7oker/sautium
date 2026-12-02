@@ -18,6 +18,8 @@ from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
+from desktop.agent_login import UPDATES_SHUT
+
 logger = logging.getLogger(__name__)
 
 
@@ -213,6 +215,7 @@ def claude_authenticated() -> bool:
     if claude is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # Judged on the subscription the assistant bills, not a stray API key.
     env.pop("ANTHROPIC_API_KEY", None)
     kwargs = {"capture_output": True, "text": True, "encoding": "utf-8",
@@ -244,6 +247,7 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
     if claude is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # The assistant runner drops ANTHROPIC_API_KEY so the CLI bills the OAuth
     # subscription — the probe must test the same path, not a stray key.
     env.pop("ANTHROPIC_API_KEY", None)
@@ -392,6 +396,7 @@ def codex_authenticated() -> bool:
     if codex is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     env.pop("OPENAI_API_KEY", None)
     env.pop("CODEX_API_KEY", None)
     kwargs = {"capture_output": True, "timeout": 30, "env": env}
@@ -417,6 +422,7 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
     if codex is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # Mirror the runner: with auth.json present the env keys are dropped
     # so the probe tests the stored credential, not a stray API key.
     env.pop("OPENAI_API_KEY", None)

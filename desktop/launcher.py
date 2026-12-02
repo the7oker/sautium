@@ -468,7 +468,11 @@ class LauncherApp(ctk.CTk):
             if not (prefix / "node_modules").is_dir() or at_pin(prefix, cli):
                 continue
             progress(f"Installing this release's {name}...")
-            ok, msg = install()
+            try:
+                ok, msg = install()
+            except OSError as e:
+                logger.error(f"{name} was not installed at this release's pin: {e}")
+                continue
             if ok:
                 logger.info(f"{name} installed at this release's pin")
             else:

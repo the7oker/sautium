@@ -11,6 +11,8 @@ import io
 import json
 import os
 import platform
+import shutil
+import subprocess
 import sys
 import tarfile
 import threading
@@ -348,3 +350,102 @@ def test_the_launcher_installs_a_cli_by_the_tree_s_lockfile_and_keeps_the_old_on
     assert agent_login.at_pin(prefix, "claude-code")
     assert (prefix / "node_modules" / "installed").read_text() == claude_code.pinned_version("claude-code")
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("claude-prefix")) == ["claude-prefix"]
+
+
+def _checked_in_a_thread():
+    """checked() on a thread of its own: a check that waited on a file would
+    leave it alive (the assertion's bound, not a pause)."""
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("exe", agent_install.checked()), daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), "the check waited on what it opened"
+    return out["exe"]
+
+
+@pytest.mark.parametrize("which", ["tarball", "binary"])
+def test_a_fifo_in_a_file_s_place_is_refused_never_waited_on(node, npm, which):
+    node.pin("2.1.316")
+    node.install()
+    folder = node.folder("2.1.316")
+    target = next((folder / "release").iterdir()) if which == "tarball" else folder / "claude"
+    target.unlink()
+    os.mkfifo(target)
+    agent_install._checked = None                   # a new process
+    ended = node.ended()
+    assert _checked_in_a_thread() is None
+    assert ended.wait(30)
+    assert len(npm.asked) == 2
+    assert agent_install.checked() == folder / "claude"
+
+
+def test_a_copy_missing_its_release_is_fetched_again_not_left_unrunnable(node, npm):
+    node.pin("2.1.316")
+    node.install()
+    shutil.rmtree(node.folder("2.1.316") / "release")
+    agent_install._checked = None
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+
+
+def test_a_cache_folder_made_a_link_is_replaced_once_not_fetched_on_every_check(node, npm, tmp_path):
+    node.pin("2.1.316")
+    node.install()
+    elsewhere = tmp_path / "elsewhere"
+    agent_install.root().rename(elsewhere)
+    agent_install.root().symlink_to(elsewhere)
+    agent_install._checked = None
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+    assert not agent_install.root().is_symlink()
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+    assert len(npm.asked) == 2
+    assert (elsewhere / f"2.1.316-{ARCH}" / "claude").read_bytes() == _binary("2.1.316")   # never touched
+
+
+def test_a_swap_a_held_file_refuses_puts_the_installed_cli_back(tmp_path, monkeypatch):
+    from desktop import agent_login
+    npm = tmp_path / "npm"
+    npm.write_text("#!" + sys.executable + "\n" + FAKE_NPM, encoding="utf-8")
+    npm.chmod(0o755)
+    monkeypatch.setenv("FAKE_NPM_LOG", str(tmp_path / "npm.log"))
+    prefix = tmp_path / "claude-prefix"
+    (prefix / "node_modules").mkdir(parents=True)
+    (prefix / "package.json").write_text('{"dependencies": {"@anthropic-ai/claude-code": "^2.1.200"}}')
+    rename = Path.rename
+
+    def held(self, target):
+        if self.name.endswith(".next"):
+            raise PermissionError(32, "The process cannot access the file", str(self))
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", held)
+    ok, msg = agent_login.install_pinned(npm, prefix, "claude-code")
+    assert not ok and "could not take the installed one's place" in msg
+    assert (prefix / "package.json").read_text().count("^2.1.200") == 1
+    assert (prefix / "node_modules").is_dir()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("claude-prefix")) == ["claude-prefix"]
+
+
+def test_the_launcher_s_cli_checks_run_with_the_updates_shut(tmp_path, monkeypatch):
+    from desktop import agent_login, utils
+    envs = []
+
+    def run(cmd, **kwargs):
+        envs.append(kwargs["env"])
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(utils.subprocess, "run", run)
+    monkeypatch.setattr(utils, "get_claude_executable", lambda: tmp_path / "claude")
+    monkeypatch.setattr(utils, "get_codex_executable", lambda: tmp_path / "codex")
+    utils.claude_authenticated()
+    utils.claude_auth_verified(timeout=1)
+    utils.codex_authenticated()
+    utils.codex_auth_verified(timeout=1)
+    assert len(envs) == 4
+    for env in envs:
+        assert {k: env.get(k) for k in agent_login.UPDATES_SHUT} == agent_login.UPDATES_SHUT

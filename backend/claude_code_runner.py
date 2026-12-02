@@ -208,6 +208,11 @@ def _claude_env() -> dict:
     env["ENABLE_TOOL_SEARCH"] = "false"
     # A start the CLI refuses ends in a result event saying why (above)
     env["CLAUDE_CODE_STARTUP_FAILURE_RESULTS"] = "1"
+    if IN_DOCKER:
+        # The CLI loads <config home>/projects/<cwd>/memory/MEMORY.md into
+        # every session as the user's own instructions, whatever the setting
+        # sources; on Docker that home is the node's own folder.
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     return env
 
 
@@ -320,7 +325,8 @@ DOCKER_CWD = Path("/usr/local/lib/sautium/claude-agent")
 
 
 def _settings_flags() -> list[str]:
-    return ["--setting-sources", "project", "--settings", '{"disableAllHooks": true}'] if IN_DOCKER else []
+    return (["--setting-sources", "project",
+             "--settings", '{"disableAllHooks": true, "autoMemoryEnabled": false}'] if IN_DOCKER else [])
 
 
 def _claude_cwd() -> Path:
