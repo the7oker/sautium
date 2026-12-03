@@ -17967,7 +17967,10 @@
         stateEl.textContent = job.cancel_requested ? 'Cancelling…' : backupJobLine(job);
       } else if (b.newest) {
         stateEl.textContent = `Saved on this node · ${b.folder}/${b.newest.name} · ${fmtBytes(b.newest.size)}`
-          + (b.count > 1 ? ` — ${fmtNum(b.count)} backups · ${fmtBytes(b.bytes)}` : '');
+          + (b.count > 1 ? ` — ${fmtNum(b.count)} backups · ${fmtBytes(b.bytes)}` : '')
+          + (job.done && job.done.took_place && job.done.name === b.newest.name
+            ? '. It took the place of the weekly backup, which was waiting while HQPlayer played: this one stands for the week.'
+            : '');
       } else {
         stateEl.textContent = 'No backup yet.';
       }

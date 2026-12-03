@@ -166,7 +166,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             return stats
 
         logger.info(f"Processing {len(rows)} artist bios for embeddings")
-        self.load_model()
+        # The encoder loads at each batch's seam, after its wait for the
+        # music — never here, where a pass begun while HQPlayer plays would
+        # load it only to give it back at that wait
         model_record = self._get_or_create_model_record(db)
 
         if force:
@@ -190,9 +192,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             db.commit()
             if cancel_flag and cancel_flag():
                 break
-            # A wait at the seam may have given the encoder back: it loads
-            # again here, where a load that fails ends the pass as the first
-            # one does — never once a batch inside the batch's own try
+            # The encoder loads here, after the seam's wait — the pass's
+            # first load, or again where a wait gave it back — and a load that
+            # fails ends the pass, never once a batch inside the batch's own try
             self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
@@ -303,7 +305,9 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             return stats
 
         logger.info(f"Processing {len(rows)} genre descriptions for embeddings")
-        self.load_model()
+        # The encoder loads at each batch's seam, after its wait for the
+        # music — never here, where a pass begun while HQPlayer plays would
+        # load it only to give it back at that wait
         model_record = self._get_or_create_model_record(db)
 
         if force:
@@ -326,9 +330,9 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             db.commit()
             if cancel_flag and cancel_flag():
                 break
-            # A wait at the seam may have given the encoder back: it loads
-            # again here, where a load that fails ends the pass as the first
-            # one does — never once a batch inside the batch's own try
+            # The encoder loads here, after the seam's wait — the pass's
+            # first load, or again where a wait gave it back — and a load that
+            # fails ends the pass, never once a batch inside the batch's own try
             self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []

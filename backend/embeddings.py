@@ -552,10 +552,11 @@ class AudioEmbeddingGenerator:
                     "No tracks pending the sonic pass")
                 return stats
 
-            # CLAP only for a queue that holds an embedding to make: after the
-            # features alone went (an imported record deleted), librosa is all
-            if force or any(r.embedding_pending for r in rows):
-                self.load_model()
+            # CLAP is loaded by the first batch that embeds (below), after
+            # the seam's wait for the music — never at the pass's start, where
+            # a run begun while HQPlayer plays would load it only to give it
+            # back at that wait; a queue of features alone (an imported record
+            # deleted) loads none
             analyzer = AudioAnalyzer(device=self.device)
 
             logger.info(f"Sonic pass: {total} tracks (batch_size={self.batch_size})")
@@ -645,8 +646,14 @@ class AudioEmbeddingGenerator:
             # Split into batch slices — bounded by BOTH row count and total
             # audio duration: whole tracks are held decoded in RAM per batch,
             # and a batch of Schulze-length pieces would be gigabytes.
+            # CLAP loads at the first batch that embeds, after the batches
+            # are cut: the budget leaves room for it while it is to load, as
+            # the instrument pass's does for the tagger
             from device import audio_batch_budget_seconds
-            batch_budget_seconds = audio_batch_budget_seconds()
+            clap_to_load = ((force or any(r.embedding_pending for r in rows))
+                            and not analysis_pace.resident("clap"))
+            batch_budget_seconds = audio_batch_budget_seconds(
+                reserve_gb=analysis_pace.model_gb("clap") if clap_to_load else 0.0)
             batch_slices, cur, cur_seconds = [], [], 0.0
             for row in rows:
                 dur = float(row.duration_seconds) if row.duration_seconds else analysis_pace.UNKNOWN_SECONDS
@@ -744,8 +751,9 @@ class AudioEmbeddingGenerator:
                         planned, outcomes, longest = _plan(batch_slices[batch_idx + 1])
                         prefetch_future, prefetch_abandon = _decode(planned, longest)
 
-                    # CLAP given back at a wait is loaded again by the first
-                    # batch that embeds — no part of the batch's pace
+                    # CLAP — not yet loaded, or given back at a wait — is
+                    # loaded by the first batch that embeds: no part of the
+                    # batch's pace
                     if any(item[2] for item, _a, _f in loaded) and not self.model_loaded():
                         load_began = time.monotonic()
                         self.load_model()

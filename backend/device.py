@@ -331,10 +331,11 @@ def heavy_pass(name: str, *, wait: bool = True,
             _leave(lane)
 
 
-def give_way() -> bool:
+def give_way(stop: Optional[Callable[[], bool]] = None) -> bool:
     """At a batch seam of the pass that holds the accelerator: the passes
     waiting for it go first — given back what this one took, as at its end —
-    and this one holds it again after them. False once the node stops: the
+    and this one holds it again after them. False once the node stops, or
+    the pass's own `stop()` is set while it waits (interrupt_waits()): the
     pass ends there, holding nothing (asked again, it has nothing to give).
     A seam must not hold a write open: a pass that goes meanwhile may wait
     for it, and this one for that pass."""
@@ -347,7 +348,7 @@ def give_way() -> bool:
     with lane.cv:
         lane.holder = lane.thread = None
         lane.cv.notify_all()
-        return lane.wait_turn(name)
+        return lane.wait_turn(name, stop=stop)
 
 
 def _leave(lane: _Lane) -> None:

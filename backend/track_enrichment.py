@@ -181,13 +181,25 @@ def run_parallel_enrichment(
         from device import give_way
         # Between two batches, the last one committed: wait while HQPlayer
         # plays here (LISTEN-YIELD-1). The lane stays the run's: what else
-        # takes it — the text half, a stream's analysis — waits the same
+        # takes it — the text half, a stream's analysis — waits the same.
+        # A Stop while it waits for its turn again ends the run there
         load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
-        if not left_the_lane and not give_way():
+        if not left_the_lane and not give_way(stop=cancel_flag):
             left_the_lane.append(True)
         return _halted()
+
+    def _turn(name):
+        """A half's turn on the accelerator, asked once the music is not
+        playing here — the music's wait outside the lane, said, as the
+        background text half's and a stream's are; a pass ahead of it holds
+        the lane for one batch or one analysis at most. A Stop ends either
+        wait (/enrich/cancel wakes both): False inside, as when the node
+        stops."""
+        from device import heavy_pass
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
+        return heavy_pass(name, stop=cancel_flag)
 
     def _halted():
         return bool(left_the_lane) or cancel_flag()
@@ -200,12 +212,12 @@ def run_parallel_enrichment(
         # switch decides before the lane is taken
         if not skip_sonic or _instruments_wanted():
             import model_cache
-            from device import get_device, heavy_pass
+            from device import get_device
             # The tagger is held while the switch is off too: it may be turned
             # on under way (_instruments_wanted), and a hold loads nothing
-            with heavy_pass("the analysis run's audio half") as held, \
+            with _turn("the analysis run's audio half") as held, \
                     model_cache.held(("clap", "tagger"), "the analysis run's audio half") as hold:
-                if not held:        # the node stops
+                if not held:        # the node stops, or the run was stopped
                     return combined
                 half["hold"] = hold
                 try:
@@ -214,10 +226,15 @@ def run_parallel_enrichment(
                     half.pop("hold")
                     # Nothing after this half needs AST+PaSST: on the profiles that
                     # want the memory back more than an instant next run, the pair
-                    # goes before the accelerator is free, a cancelled run's too
-                    if _hw().unload_instruments_after_run and not left_the_lane:
-                        from instrument_tagger import release_instrument_tagger
-                        release_instrument_tagger(get_device())
+                    # goes before the accelerator is free, a cancelled run's too.
+                    # A run stopped while it gave way holds the lane no more: the
+                    # pass it let in may tag, so the pair goes once the lane is idle
+                    if _hw().unload_instruments_after_run:
+                        if not left_the_lane:
+                            from instrument_tagger import release_instrument_tagger
+                            release_instrument_tagger(get_device())
+                        elif cancel_flag():
+                            _release_pair_when_idle()
             if _halted():
                 return combined
         pipeline_progress["gpu"] = "GPU: done"
@@ -445,10 +462,9 @@ def run_parallel_enrichment(
 
     logger.info("=== Phase 2: text embeddings ===")
     import model_cache
-    from device import heavy_pass
-    with heavy_pass("the analysis run's text half") as held, \
+    with _turn("the analysis run's text half") as held, \
             model_cache.held("text", "the analysis run's text half") as hold:
-        if not held:                # the node stops
+        if not held:                # the node stops, or the run was stopped
             return result_parts
         half["hold"] = hold
         # Text embeddings
@@ -498,6 +514,19 @@ def run_parallel_enrichment(
             result_parts["enrichment_embeddings"] = {"error": str(e)}
 
     return result_parts
+
+
+def _release_pair_when_idle() -> None:
+    """AST+PaSST released as a pass of its own once the accelerator is idle
+    (a stopped run's, which left the lane to another pass): never under a
+    pass that may be tagging. Not asked once the node stops."""
+    from device import call_when_idle, get_device, heavy_pass
+    with heavy_pass("the analysis run's release of AST+PaSST", wait=False) as held:
+        if not held:
+            call_when_idle(_release_pair_when_idle)
+            return
+        from instrument_tagger import release_instrument_tagger
+        release_instrument_tagger(get_device())
 
 
 def _fetch_lyrics_batch(

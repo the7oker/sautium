@@ -444,12 +444,13 @@ def test_a_streams_lyrics_hold_the_encoder_from_their_turn_to_their_queues_drain
     enricher = enrichment.PreviewLyricsEnricher()
     go = threading.Event()
 
-    def enrich(*args):
+    def embed(*args):
         with enricher._accelerator():               # the embed's heavy part
             go.wait(5)
             with mc.held("text", "the embedding step"):
                 _load(mc, "lyrics")
-    monkeypatch.setattr(enricher, "_enrich", enrich)
+    monkeypatch.setattr(enricher, "_fetch", lambda *a: True)    # lyrics stored, to embed
+    monkeypatch.setattr(enricher, "_embed_lyrics", embed)
     enricher.submit(types.SimpleNamespace(track_id="t1", title="Song", artist="Someone",
                                           album=None, duration=200.0))
     assert _until(lambda: mc.holders("text") == ["a stream's lyrics"])
@@ -500,19 +501,22 @@ def test_a_streams_hold_lapses_at_a_wait_between_two_spooled_jobs(mc, monkeypatc
 
 def test_a_streams_lyrics_wait_for_the_stop_and_hold_the_encoder_only_after_it(mc, monkeypatch,
                                                                               listening):
-    """T13: a job that comes while HQPlayer plays here begins at its stop,
-    and holds BGE-M3 from there."""
+    """T13: a job that comes while HQPlayer plays here fetches at once (B-236
+    O1: metadata the assistant reads) and embeds at its stop, holding BGE-M3
+    from there."""
     from streaming import enrichment
     enricher = enrichment.PreviewLyricsEnricher()
-    began = []
+    began, fetched = [], []
 
-    def enrich(*args):
+    def embed(*args):
         with enricher._accelerator():
             began.append(tuple(mc.holders("text")))
-    monkeypatch.setattr(enricher, "_enrich", enrich)
+    monkeypatch.setattr(enricher, "_fetch", lambda *a: fetched.append(a[0]) or True)
+    monkeypatch.setattr(enricher, "_embed_lyrics", embed)
     listening.set(True)
     enricher.submit(types.SimpleNamespace(track_id="t1", title="Song", artist="Someone",
                                           album=None, duration=200.0))
+    assert _until(lambda: fetched == ["t1"])
     assert not _until(lambda: began, timeout=0.5)
     assert mc.holders("text") == [] and enricher._hold is None
     listening.set(False)

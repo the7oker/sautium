@@ -5670,8 +5670,11 @@ shared the card HQPlayer's CUDA offload uses.
   run's (it is a turn, not memory). The next batch that uses a model loads
   it — 0.4–1.3 s warm, up to 3.8 s cold on the development machine
   (MODELS-ON-DEMAND-1's cycles) — and that load is no part of the batch's
-  pace. On MPS the pass's
-  CPU copy of BGE-M3 goes with the encoder's give-back.
+  pace. On MPS the pass's CPU copy of BGE-M3 goes with the encoder's
+  give-back. That batch's load is the pass's first too (since 2026-12-01,
+  PASSES-FIXES-1, RELEASE-READ-1 L2): a pass loaded its model at its start,
+  so one begun while the music played loaded it only to give it back at its
+  first seam's wait.
 - **The batch decoded ahead goes too.** The sonic pass decodes its next
   batch while the accelerator works — up to the device's batch budget of
   audio, 58–460 MB. A wait at the seam abandons that decode (the tracks not
@@ -5695,8 +5698,13 @@ shared the card HQPlayer's CUDA offload uses.
   listening), is the backlog's: a stream past it is not spooled and said, as
   the trickle mode's drop was — that mode (1 running, 1 queued on lite) is
   retired, its reason (bytes queued in RAM) gone. A job whose track the canon
-  rewrote meanwhile makes nothing, said. The lyrics enricher waits the same
-  way and spools nothing: its job is a track and its query.
+  rewrote meanwhile makes nothing, said. The chromaprint and the probe read
+  the spool's file where it lies (since 2026-12-01, PASSES-FIXES-1; before,
+  a copy of the bytes written to a temporary file — 25–60 MB of I/O a
+  stream). The lyrics enricher spools nothing — its job is a track and its
+  query — and only its embed waits the same way: the LRCLIB fetch runs at
+  once, so the assistant's `get_lyrics` has the lyrics of a streamed track
+  still playing (PASSES-FIXES-1).
 - **The posture.** The spool holds a demo listen's bytes from its landing to
   its analysis, across a restart — the RAM queue held them as long before.
   It is analysis's input and nothing else (the design session, Q8): no route,
