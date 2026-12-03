@@ -802,16 +802,18 @@ def test_the_databases_health_check_asks_the_maintenance_database_the_agent_work
     assert check["test"] == ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-musicai} -d postgres"]
 
 
-def _locked(admin, timeout: float = 10.0) -> None:
-    """Until a session waits on a lock — PostgreSQL tells it no other way."""
+def _held(admin, template: str, timeout: float = 10.0) -> None:
+    """Until a copy holds its template's lock — PostgreSQL tells it no other way."""
     deadline = time.monotonic() + timeout
     with admin.cursor() as cur:
         while time.monotonic() < deadline:
-            cur.execute("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+            cur.execute("SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.objid "
+                        "WHERE l.locktype = 'object' AND l.classid = 'pg_database'::regclass "
+                        "AND d.datname = %s AND l.mode = 'ShareLock' AND l.granted", (template,))
             if cur.fetchone():
                 return
             time.sleep(0.02)
-    raise AssertionError("no session blocked")
+    raise AssertionError(f"no copy holds {template}")
 
 
 def test_the_copy_holds_its_database_against_new_connections_and_never_the_maintenance_database(monkeypatch):
@@ -819,32 +821,42 @@ def test_the_copy_holds_its_database_against_new_connections_and_never_the_maint
     connection to the database it copies waits — the check that asked that
     database read unhealthy on the master, the copy being 33 GB — and one to
     the maintenance database, which the compose files' check now asks, does
-    not. The copy is held mid-way by a lock on pg_database, which CREATE
-    DATABASE takes only after its template's."""
+    not. The agent's statements run one by one against the test server; the
+    copy is held mid-way by a lock on pg_database taken just before it, which
+    CREATE DATABASE asks for only after its template's (its DROP before asks
+    for it first, so the lock cannot be there sooner)."""
     psycopg2 = pytest.importorskip("psycopg2")
     from tests.conftest import PG, _admin, _recreate
     name = "sautium_test_host_agent_copy"
     if not shutil.which("psql") or not _recreate(name, create=True):
         pytest.skip("no PostgreSQL and psql for the copy")
+    holder, admin = _admin(), _admin()
+    holder.autocommit = False
+    creating, locked = threading.Event(), threading.Event()
 
     def psql(args, **kw):
-        # the agent's `compose exec -T postgres psql …`, run against the test server
-        at = args.index("psql")
-        return subprocess.run(["psql", "-h", PG["host"], "-p", str(PG["port"]), *args[at + 1:]],
-                              capture_output=True, timeout=kw.get("timeout"), check=True,
-                              env={**os.environ, "PGPASSWORD": PG["password"]})
+        # the agent's `compose exec -T postgres psql … -c … -c …`, a statement at a time on the test server
+        at, first = args.index("psql"), args.index("-c")
+        for statement in args[first + 1::2]:
+            if statement.startswith("CREATE DATABASE"):
+                creating.set()
+                assert locked.wait(30)
+            done = subprocess.run(["psql", "-h", PG["host"], "-p", str(PG["port"]), *args[at + 1:first],
+                                   "-c", statement], capture_output=True, timeout=kw.get("timeout"), check=True,
+                                  env={**os.environ, "PGPASSWORD": PG["password"]})
+        return done
 
     monkeypatch.setattr(ha, "_run", psql)
     env = {"POSTGRES_DB": name, "POSTGRES_USER": PG["user"]}
-    holder, admin = _admin(), _admin()
-    holder.autocommit = False
     copied = []
+    copy = threading.Thread(target=lambda: copied.append(ha._snapshot(Path("/x"), env)))
     try:
+        copy.start()
+        assert creating.wait(30)
         with holder.cursor() as cur:
             cur.execute("LOCK TABLE pg_database IN SHARE MODE")
-        copy = threading.Thread(target=lambda: copied.append(ha._snapshot(Path("/x"), env)))
-        copy.start()
-        _locked(admin)
+        locked.set()
+        _held(admin, name)
         with pytest.raises(psycopg2.OperationalError, match="timeout"):
             psycopg2.connect(dbname=name, connect_timeout=2, **PG).close()
         psycopg2.connect(dbname="postgres", connect_timeout=2, **PG).close()
@@ -853,7 +865,9 @@ def test_the_copy_holds_its_database_against_new_connections_and_never_the_maint
         assert copied == [f"{name}_pre_update"]
         psycopg2.connect(dbname=name, connect_timeout=2, **PG).close()
     finally:
+        locked.set()
         holder.close()
+        copy.join(60)
         with admin.cursor() as cur:
             cur.execute(f'DROP DATABASE IF EXISTS "{name}_pre_update" WITH (FORCE)')
         admin.close()
