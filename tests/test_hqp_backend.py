@@ -64,6 +64,13 @@ _QUESTIONS = frozenset({"Status", "State", "GetInfo", "PlaylistGet", "VolumeRang
 _ATTR_RE = re.compile(r'([\w:]+)="([^"]*)"')
 # The lists the fake gives by default: f0…f79 and s0…s79, each at its index
 _NAMED_LISTS = {"GetFilters": ("FiltersItem", "f"), "GetShapers": ("ShapersItem", "s")}
+# What 6's control protocol added (memory reference_hqplayer_protocol_compat):
+# the requests a fake speaking 5 does not know, and its Status readings
+_SIX_REQUESTS = frozenset({"LibraryGetHash", "GetJunkFilters", "SetJunkFilter"})
+_SIX_READINGS = frozenset({"apod", "output_delay", "filter_junk"})
+# What Desktop 5.17.3 says of itself, its name and product as the fake's 6's
+GETINFO_5 = ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
+             'version="5.17.3" platform="macOS" engine="5.36.3"/>')
 
 
 
@@ -102,6 +109,10 @@ class FakeHqp:
         # HQPlayer says (`<Play result="Error">Empty transport</Play>`).
         self.replies: dict[str, str] = {}
         self.escape_brackets = escape_brackets
+        # The control protocol it speaks: 6, or 5 (as_5); and whether its
+        # Status sends the readings the fake takes for 6's (_SIX_READINGS)
+        self.protocol = 6
+        self.six_readings = True
         self.commands: list[tuple] = []
         # Who sent what, as each command is carried out: (the peer port of
         # its connection, the command, its attributes) — another controller
@@ -392,6 +403,20 @@ class FakeHqp:
         self.world, self.clock = world, world.clock
         world.clock.told_first.append(self.jumped)
 
+    def as_5(self, *, readings: bool = False) -> "FakeHqp":
+        """HQPlayer 5's protocol, as Desktop 5.17.3 speaks it (the Mac's,
+        HQP-STREAM-END-1 §30): its GetInfo names a 5 (version 5.17.3, engine
+        5.36.3, its product as the 6's); the requests 6 added are not its own
+        — refused, as nothing is known of 5's answer to them but that it
+        carries no value (B-253); its Status names no take (track_serial)
+        and, unless `readings`, none of the readings the fake takes for 6's
+        (apod, output_delay, filter_junk: whether 5.17 sends them is not
+        known yet). process_speed it reports (5.17 and later)."""
+        self.protocol = 5
+        self.six_readings = readings
+        self.track_serial = None
+        return self
+
     def hold(self, command: str):
         """The next `command` — and every one after it, on any connection —
         is carried out only once the release returned here is called (again
@@ -623,6 +648,8 @@ class FakeHqp:
             self.received.append((getattr(self._peer, "port", None), cmd, attrs))
             if cmd in self.replies:
                 return self.replies[cmd]
+            if self.protocol < 6 and cmd in _SIX_REQUESTS:
+                return f'<{cmd} result="Error"/>'
             if self.filter_names is not None and cmd in ("GetFilters", "SetFilter", "State"):
                 return self._selection(cmd, attrs)
             if cmd in _NAMED_LISTS:
@@ -692,7 +719,8 @@ class FakeHqp:
                 tags = ('artist="" album="" song="Roon"' if raw
                         else 'artist="Fake artist" album="Fake album" song="Fake song"')
                 clips = f' clips="{self.clips}"' if self.clips is not None else ""
-                extra = "".join(f' {k}="{v}"' for k, v in self.status_extra.items())
+                extra = "".join(f' {k}="{v}"' for k, v in self.status_extra.items()
+                                if self.six_readings or k not in _SIX_READINGS)
                 if self.track_serial is not None:
                     extra += f' track_serial="{self.track_serial}"'
                 return (f'<Status state="{self.state}" track="{track}" '
@@ -704,6 +732,8 @@ class FakeHqp:
                         f'<metadata {tags} genre=""{uri}'
                         + (f' gain="{self.track_gain}"' if self.track_gain is not None else '')
                         + '/></Status>')
+            if cmd == "GetInfo" and self.protocol < 6:
+                return GETINFO_5
             if cmd == "GetInfo":
                 return ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
                         'version="6" platform="Linux" engine="6.2.3"/>')
@@ -874,7 +904,7 @@ def fake(monkeypatch):
     # The attach re-checks the HQPlayer library hash through the database;
     # these tests have none.
     import hqp_library
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     # ...and what GetInfo said goes on the endpoint row, a benchmark the
     # process died in is put back, and one left to the owner is said — all
     # in the database.

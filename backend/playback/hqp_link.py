@@ -697,6 +697,9 @@ class HqpLink:
         # and the number its attach took
         self.attached = None
         self.attachment: Optional[int] = None
+        # A library with no hash (an HQPlayer 5) is read whole once a link:
+        # at its first answer to a backend (HqpBackend._library_check)
+        self.library_looked = False
         # The files this HQPlayer refused while it took the rest of their
         # batch, as (queue slot, the way in it refused): gaps of this output
         # until its next full mirror — kept by the link, which every backend
