@@ -2948,7 +2948,8 @@ user brings.
   a node with no account writes a one-time setup code at its start to its
   log (a warning, whatever the level) and to `setup_code.txt` in the
   identity folder (`./data/node_identity` under `docker-compose.yml`,
-  `./backend/data/node_identity` under the wsl and mac files, readable by
+  `./backend/data/node_identity` under the wsl file — and the mac file's
+  until 2026-11-09 —, readable by
   the node's user alone); create-account takes it out of whatever was
   pasted around it and
   carries in the box, checked under the creation's lock before anything
@@ -5105,7 +5106,8 @@ evening's "not connected" toast stood 9 s, unseen from the other room.
 The owner's idea for the Pi master, which analyses nothing and rarely
 searches by sound: "AI models on this machine" gains a second choice, kept
 in memory or loaded when needed (`compute.models_kept`, Settings › This
-node › "Models in memory"; MODELS-ON-DEMAND-1, measured on Legion).
+node › "Models in memory"; MODELS-ON-DEMAND-1, measured on the development
+machine, a laptop with an RTX 4090).
 
 - **A model is held by the work that uses it, and its last hold's end gives
   it back** (`model_cache.Hold`, `held`): a query from before its SQL's
@@ -5651,7 +5653,8 @@ Background enrichment off took the node to ~1 %.
 LISTEN-YIELD-1 left two roads that held memory or the card through a
 listening (MODELS-RUN-1: B-195, B-183): a person's "Analyse library" run kept
 CLAP and AST/PaSST (or BGE-M3) through its waits, and a stream's analysis did
-not wait at all — on Legion it shared the card HQPlayer's CUDA offload uses.
+not wait at all — on the development machine, a laptop with an RTX 4090, it
+shared the card HQPlayer's CUDA offload uses.
 
 - **No generator keeps a model of its own.** `AudioEmbeddingGenerator`
   (`clap()`), `AudioAnalyzer.ensemble` and the three text generators' `model`
@@ -5665,12 +5668,13 @@ not wait at all — on Legion it shared the card HQPlayer's CUDA offload uses.
   it. In "loaded when needed" the models go back for the listening; kept,
   nothing changes — the run reads no mode. The heavy-pass lane stays the
   run's (it is a turn, not memory). The next batch that uses a model loads
-  it — 0.4–1.3 s warm, up to 3.8 s cold on Legion (MODELS-ON-DEMAND-1's
-  cycles) — and that load is no part of the batch's pace. On MPS the pass's
-  CPU copy of BGE-M3 goes with the encoder's give-back. That batch's load is
-  the pass's first too (since 2026-12-01, PASSES-FIXES-1, RELEASE-READ-1
-  L2): a pass loaded its model at its start, so one begun while the music
-  played loaded it only to give it back at its first seam's wait.
+  it — 0.4–1.3 s warm, up to 3.8 s cold on the development machine
+  (MODELS-ON-DEMAND-1's cycles) — and that load is no part of the batch's
+  pace. On MPS the pass's CPU copy of BGE-M3 goes with the encoder's
+  give-back. That batch's load is the pass's first too (since 2026-12-01,
+  PASSES-FIXES-1, RELEASE-READ-1 L2): a pass loaded its model at its start,
+  so one begun while the music played loaded it only to give it back at its
+  first seam's wait.
 - **The batch decoded ahead goes too.** The sonic pass decodes its next
   batch while the accelerator works — up to the device's batch budget of
   audio, 58–460 MB. A wait at the seam abandons that decode (the tracks not

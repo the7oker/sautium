@@ -91,7 +91,7 @@ def test_a_renderer_at_an_alias_of_a_found_hqplayer_is_that_hqplayer(monkeypatch
     other maker's renderer is never an HQPlayer."""
     import auth_hmac
     import routers.player as player
-    own = {"192.168.1.88", "172.26.80.1", "localhost"}
+    own = {"192.168.1.88", "192.0.2.80", "localhost"}
     monkeypatch.setattr(auth_hmac, "is_own_address", lambda h: (h or "").lower() in own)
     found = {"192.168.1.88": {"name": "STUDIO-PC", "product": "Signalyst HQPlayer Desktop 6"},
              "192.168.1.53": {"name": "HQPlayerEmbedded", "product": "Signalyst HQPlayer Embedded 6"}}
@@ -99,7 +99,7 @@ def test_a_renderer_at_an_alias_of_a_found_hqplayer_is_that_hqplayer(monkeypatch
     def renderer(host, maker="Signalyst"):
         return {"manufacturer": maker, "location": f"http://{host}:2870/desc.xml"}
 
-    assert player._is_hqplayer_renderer(renderer("172.26.80.1"), found)
+    assert player._is_hqplayer_renderer(renderer("192.0.2.80"), found)
     assert player._is_hqplayer_renderer(renderer("192.168.1.53"), found)
     assert not player._is_hqplayer_renderer(renderer("192.168.1.60"), found)
     assert not player._is_hqplayer_renderer(renderer("192.168.1.53", "Astell&Kern"), found)

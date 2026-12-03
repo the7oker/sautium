@@ -783,7 +783,9 @@ See:
   seal-verification gate, the carry SQL, the DHT announce query, the walk —
   lives there and is imported, not copied.
 - Identity documents: `./data/node_identity` → `/app/data/node_identity`
-  — the identity itself (`node_ed25519.key`, `node_info.json`, `account.json`)
+  (under `docker-compose.wsl.yml` the folder is `./backend/data/node_identity`,
+  inside the node's own data bind: a mount added over it would hide an
+  existing node's identity) — the identity itself (`node_ed25519.key`, `node_info.json`, `account.json`)
   with its `birth_certificate.json` + `identity_proof.json`, the same file
   names as the launcher's. An identity is the identity folder's alone, on
   every node (since 2026-11-26, SEC-S5 §18): made by the account's creation,
