@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -792,6 +793,191 @@ def test_the_database_is_copied_and_put_back_inside_its_own_container(monkeypatc
             ha._snapshot(Path("/x"), {"POSTGRES_DB": bad})
 
 
+@pytest.mark.parametrize("name", COMPOSE_FILES)
+def test_the_databases_health_check_asks_the_maintenance_database_the_agent_works_from(name):
+    """Never the node's own database: the update copies that one, and the copy
+    holds it against every new connection for minutes (B-259)."""
+    yaml = pytest.importorskip("yaml")
+    check = yaml.safe_load((REPO / name).read_text(encoding="utf-8"))["services"]["postgres"]["healthcheck"]
+    assert check["test"] == ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-musicai} -d postgres"]
+
+
+def _locked(admin, timeout: float = 10.0) -> None:
+    """Until a session waits on a lock — PostgreSQL tells it no other way."""
+    deadline = time.monotonic() + timeout
+    with admin.cursor() as cur:
+        while time.monotonic() < deadline:
+            cur.execute("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+            if cur.fetchone():
+                return
+            time.sleep(0.02)
+    raise AssertionError("no session blocked")
+
+
+def test_the_copy_holds_its_database_against_new_connections_and_never_the_maintenance_database(monkeypatch):
+    """B-259 on a real PostgreSQL: while the update's own copy runs, a new
+    connection to the database it copies waits — the check that asked that
+    database read unhealthy on the master, the copy being 33 GB — and one to
+    the maintenance database, which the compose files' check now asks, does
+    not. The copy is held mid-way by a lock on pg_database, which CREATE
+    DATABASE takes only after its template's."""
+    psycopg2 = pytest.importorskip("psycopg2")
+    from tests.conftest import PG, _admin, _recreate
+    name = "sautium_test_host_agent_copy"
+    if not shutil.which("psql") or not _recreate(name, create=True):
+        pytest.skip("no PostgreSQL and psql for the copy")
+
+    def psql(args, **kw):
+        # the agent's `compose exec -T postgres psql …`, run against the test server
+        at = args.index("psql")
+        return subprocess.run(["psql", "-h", PG["host"], "-p", str(PG["port"]), *args[at + 1:]],
+                              capture_output=True, timeout=kw.get("timeout"), check=True,
+                              env={**os.environ, "PGPASSWORD": PG["password"]})
+
+    monkeypatch.setattr(ha, "_run", psql)
+    env = {"POSTGRES_DB": name, "POSTGRES_USER": PG["user"]}
+    holder, admin = _admin(), _admin()
+    holder.autocommit = False
+    copied = []
+    try:
+        with holder.cursor() as cur:
+            cur.execute("LOCK TABLE pg_database IN SHARE MODE")
+        copy = threading.Thread(target=lambda: copied.append(ha._snapshot(Path("/x"), env)))
+        copy.start()
+        _locked(admin)
+        with pytest.raises(psycopg2.OperationalError, match="timeout"):
+            psycopg2.connect(dbname=name, connect_timeout=2, **PG).close()
+        psycopg2.connect(dbname="postgres", connect_timeout=2, **PG).close()
+        holder.rollback()
+        copy.join(60)
+        assert copied == [f"{name}_pre_update"]
+        psycopg2.connect(dbname=name, connect_timeout=2, **PG).close()
+    finally:
+        holder.close()
+        with admin.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{name}_pre_update" WITH (FORCE)')
+        admin.close()
+        _recreate(name, create=False)
+
+
+FAKE_DOCKER = """#!{python}
+import json, os, sys, time
+with open(os.environ["FAKE_DOCKER_ASKED"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+for line in os.environ["FAKE_DOCKER_EVENTS"].split(";"):
+    if line.startswith("sleep "):
+        time.sleep(float(line[6:]))
+    elif line:
+        print(line, flush=True)
+"""
+
+
+@pytest.fixture
+def events(tmp_path, monkeypatch):
+    """Docker as _database_health asks it: the container's id and its health
+    by `_run`, and `docker events` a program on PATH printing what the test
+    names (`sleep N` a pause), recording how it was asked."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text(FAKE_DOCKER.format(python=sys.executable))
+    (folder / "docker").chmod(0o755)
+    asked = tmp_path / "asked"
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_ASKED", str(asked))
+    seen = {"health": "healthy", "container": "0123abcd", "looked": []}
+
+    def run(args, **kw):
+        if args[-3:] == ["ps", "-q", "postgres"]:
+            return subprocess.CompletedProcess(args, 0, (seen["container"] + "\n").encode(), b"")
+        if args[:3] == ["docker", "container", "inspect"]:
+            seen["looked"].append(time.time())
+            return subprocess.CompletedProcess(args, 0, (seen["health"] + "\n").encode(), b"")
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ha, "_run", run)
+
+    def stream(health, said):
+        seen["health"] = health
+        monkeypatch.setenv("FAKE_DOCKER_EVENTS", ";".join(said))
+        return seen, lambda: [json.loads(line) for line in asked.read_text().splitlines()] if asked.exists() else []
+    return stream
+
+
+def test_a_database_that_reads_unhealthy_is_followed_by_dockers_events_until_healthy(events, tmp_path):
+    seen, asked = events("unhealthy", ["health_status: unhealthy", "health_status: healthy", "sleep 60"])
+    started = time.monotonic()
+    assert ha._database_health(tmp_path, wait=600) == "healthy"
+    assert time.monotonic() - started < 30                  # at the event, never at the stream's end
+    (call,) = asked()
+    assert call[0] == "events" and call[call.index("--format") + 1] == "{{.Action}}"
+    # every change after the look comes, replayed: the stream starts no later than the look
+    since, until = float(call[call.index("--since") + 1]), float(call[call.index("--until") + 1])
+    assert since <= seen["looked"][0] and until == pytest.approx(since + 600)
+    filters = [call[i + 1] for i, word in enumerate(call) if word == "--filter"]
+    assert filters == ["container=0123abcd", "event=health_status", "event=die"]
+
+
+@pytest.mark.parametrize("health, said, read", [
+    ("starting", ["health_status: healthy"], "healthy"),
+    ("unhealthy", ["die"], "stopped"),
+    ("unhealthy", ["health_status: unhealthy"], "unhealthy"),     # the stream ended at its --until
+    ("starting", [], "starting"),
+])
+def test_what_the_database_reads_at_the_end_of_its_wait(events, tmp_path, health, said, read):
+    events(health, said)
+    assert ha._database_health(tmp_path, wait=600) == read
+
+
+@pytest.mark.parametrize("health", ["healthy", "stopped"])
+def test_a_database_that_reads_healthy_or_does_not_run_is_not_waited_for(events, tmp_path, health):
+    seen, asked = events(health if health == "healthy" else "", ["sleep 60"])
+    if health == "stopped":
+        seen["container"] = ""
+    assert ha._database_health(tmp_path) == health and asked() == []
+
+
+def test_the_database_is_started_and_its_health_followed_never_composes_wait(monkeypatch):
+    """`up --wait` fails at once on a database that reads unhealthy (compose
+    v5.7.1, measured: 0.6 s): the health is Docker's events'."""
+    ran = []
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: ran.append(args) or subprocess.CompletedProcess(args, 0, b"",
+                                                                                                         b""))
+    monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: "healthy")
+    assert ha._database_up(Path("/x"))
+    assert ran == [["docker", "compose", "-f", ha.COMPOSE_FILE, "up", "-d", "--no-recreate", "postgres"]]
+    monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: "unhealthy")
+    assert not ha._database_up(Path("/x"))
+
+
+COMPOSE_SAID = (b"Container sautium-backend Waiting\n"
+                b"dependency failed to start: container sautium-postgres is unhealthy\n")
+
+
+@pytest.mark.parametrize("health, up, said", [
+    ("healthy", 0, None),
+    ("stopped", 0, None),                         # compose starts it: a fresh container reads `starting`
+    ("unhealthy", None, "the database's container still read unhealthy after 10 minutes"),
+    ("healthy", 1, "docker compose up said: Container sautium-backend Waiting / dependency failed to start: "
+                   "container sautium-postgres is unhealthy"),
+])
+def test_the_node_is_started_once_its_database_reads_healthy(monkeypatch, health, up, said):
+    ran = []
+    monkeypatch.setattr(ha, "_run", lambda args, **kw: ran.append(args) or subprocess.CompletedProcess(
+        args, up, b"", COMPOSE_SAID))
+    monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: health)
+    assert ha._healthy(Path("/x")) == said
+    assert [args[4:6] for args in ran] == ([] if up is None else [["up", "-d"]])
+
+
+def test_a_way_back_that_leaves_the_node_down_says_its_step_and_composes_words(checkout, monkeypatch):
+    _Update(checkout, monkeypatch, healthy=(False, False))
+    outcome, detail, _, _ = ha.verb_update({}, 1000.0, checkout)
+    assert outcome == "failed"
+    assert detail.startswith("Sautium 0.3.0 did not come up healthy (docker compose up said: ")
+    assert ("the node is down: the way back's last step, its start, failed — docker compose up said: container "
+            "sautium-backend is unhealthy") in detail
+
+
 def test_a_way_back_cut_short_after_its_renames_renames_nothing_more(monkeypatch):
     """A way back interrupted after its renames is resumed: the copy is in
     place already, and the failed release's database stays beside it."""
@@ -934,8 +1120,11 @@ class _Update:
 
         def healthy(root):
             self.started = True
-            return self.healthy.pop(0) if self.healthy else True
+            up = self.healthy.pop(0) if self.healthy else True
+            return None if up else "docker compose up said: container sautium-backend is unhealthy"
         monkeypatch.setattr(ha, "_healthy", healthy)
+        # Docker's word on the database's health is _database_health's own tests'
+        monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: "healthy")
         monkeypatch.setattr(ha, "_run", self.run)
         monkeypatch.setattr(ha.subprocess, "Popen", self.popen)
 
@@ -999,8 +1188,8 @@ class _Update:
             if self.database == "unknown":
                 raise ha.Refusal("failed", "docker compose failed: the daemon did not answer")
             return subprocess.CompletedProcess(args, 0, b"0123abcd\n" if self.database == "up" else b"", b"")
-        if joined.endswith("--wait --wait-timeout 600 postgres"):
-            assert "--no-recreate" in args              # a running database's container is never made again here
+        if joined.endswith("up -d --no-recreate postgres"):
+            # a running database's container is never made again here
             if self.database != "up":
                 self.calls.append("db-start")
             return subprocess.CompletedProcess(args, 1 if self.database == "down" else 0, b"", b"")
