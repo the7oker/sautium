@@ -32,8 +32,16 @@ SIX_REQUESTS = {"LibraryGetHash", "GetJunkFilters", "SetJunkFilter"}
 
 
 @pytest.fixture(params=[5, 6])
-def hqp(request, cur, monkeypatch):
-    """An HQPlayer on loopback, of each protocol, that nobody picked yet."""
+def hqp(request, cur, scratch_dsn, monkeypatch):
+    """An HQPlayer on loopback, of each protocol, that nobody picked yet —
+    on a pool of the node's own size: the test drives a whole output (its
+    poller, its meter, the library's check on a thread of its own) beside
+    the test's own reads, more at once than the scan tests' pool of two
+    holds (`cur`)."""
+    import db_pool
+    import psycopg2.pool
+    monkeypatch.setattr(db_pool, "_pool", psycopg2.pool.ThreadedConnectionPool(
+        1, db_pool.MAX_CONNECTIONS, dsn=scratch_dsn))
     fake = FakeHqp()
     if request.param == 5:
         fake.as_5()
@@ -48,6 +56,7 @@ def hqp(request, cur, monkeypatch):
     yield fake
     _fresh_links()
     fake.close()
+    db_pool._pool.closeall()
     # the pick the test saved is the test's alone
     cur.execute("DELETE FROM user_settings WHERE key IN ('output.type', 'hqplayer.host', 'hqplayer.port')")
     cur.execute("DELETE FROM hqp_endpoints")
@@ -94,6 +103,13 @@ def test_an_hqplayer_added_by_address_is_registered_picked_and_shown_as_a_6_is(h
         assert firsts == [True, False, False]
     finally:
         manager.activate(None, stop_old=False)
+    # the output gone and its threads ended, it holds no connection
+    import threading
+    import db_pool
+    for thread in threading.enumerate():
+        if thread.name in ("hqp-library-check", "hqp-status-poller"):
+            thread.join(10)
+    assert not db_pool._pool._used
 
     # the hash is asked of a 6 alone; no 6-only request reaches a 5
     sent = {c for c, _ in fake.commands}
