@@ -164,7 +164,8 @@ def _api_chosen() -> bool:
 
 def waits_for_claude(look: bool = True) -> bool:
     """Research waits for the Claude Code sign-in: the CLI is installed, it
-    is signed out, and the owner has not chosen the Anthropic API instead.
+    is signed out or its vendor refuses its version (the next release brings
+    another), and the owner has not chosen the Anthropic API instead.
     The one rule for the drain's gate, a refused call and the notice;
     `look=False` reads the verdict as it stands and never asks the CLI
     (the notices derive on the event loop)."""
@@ -175,7 +176,8 @@ def waits_for_claude(look: bool = True) -> bool:
     else:
         verdict = claude_code.auth.verdict()
         signed_in = verdict is None or verdict["signed_in"]
-    return not signed_in and not _api_chosen()
+    refused = claude_code.auth.version_refused() is not None
+    return (not signed_in or refused) and not _api_chosen()
 
 
 def _call_claude_code_research(system_prompt: str, user_msg: str) -> Optional[Dict[str, Any]]:
@@ -239,7 +241,9 @@ def _research(system_prompt: str, user_msg: str) -> Optional[Dict[str, Any]]:
     absent or the owner chose the API (and as the fallback for an answer
     without JSON); signed out otherwise, the job waits for the sign-in."""
     if waits_for_claude():
-        raise ResearchSignedOut(claude_code.auth.verdict()["reason"] or "signed out")
+        refused = claude_code.auth.version_refused()
+        raise ResearchSignedOut(refused["words"] if refused
+                                else claude_code.auth.verdict()["reason"] or "signed out")
     if claude_code.get_claude_executable() is not None and claude_code.auth.signed_in():
         payload = _call_claude_code_research(system_prompt, user_msg)
         if payload is not None:

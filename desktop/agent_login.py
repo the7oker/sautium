@@ -28,18 +28,27 @@ launcher wizard renders directly and the backend serves over
 /api/settings/ai/<agent>/state; `on_change` fires from the reader thread on
 every parsed change and on exit, which is what wakes the SSE clients — the
 2-second credential polls both surfaces used to run are gone.
+
+Also here, as both surfaces' one copy: every spawn's updates shut
+(`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin
+(`install_pinned`, B-174 point 2) — `npm ci` of the tree's own package.json
+and lockfile, the version and hashes the signed release names, never "the
+newest at install".
 """
 
 from __future__ import annotations
 
 import codecs
 import logging
+import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Callable, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +76,100 @@ def codex_login_command(exe, device: bool) -> list:
     return cmd
 
 
+# Every update path of an agent CLI shut, Claude Code's `claude update`
+# included (DISABLE_UPDATES; DISABLE_AUTOUPDATER alone leaves it): a CLI runs
+# as the version the release pins, never one it fetched itself. Set on every
+# spawn of either CLI — here and in the backend's spawn_kwargs.
+UPDATES_SHUT = {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"}
+
+
+# The release's pins: backend/agents/<cli>/{package.json, package-lock.json}
+# of the launcher's own tree
+AGENT_TREES = Path(__file__).resolve().parent.parent / "backend" / "agents"
+PINNED_FILES = ("package.json", "package-lock.json")
+
+
+def at_pin(prefix: Path, cli: str) -> bool:
+    """The CLI in `prefix` was installed from this release's pin."""
+    return all((prefix / f).is_file() and (prefix / f).read_bytes() == (AGENT_TREES / cli / f).read_bytes()
+               for f in PINNED_FILES)
+
+
+def _remove(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
+    """`npm ci` of the release's package.json and lockfile for `cli`
+    (`claude-code`, `codex`), in a folder beside `prefix` that takes its
+    place only once it is complete — a failed install (offline) leaves the
+    CLI that was there. Long-running and network-bound: a worker thread's.
+    Returns (ok, message)."""
+    staging = prefix.with_name(prefix.name + ".next")
+    try:
+        _remove(staging)
+        staging.mkdir(parents=True)
+        for name in PINNED_FILES:
+            shutil.copyfile(AGENT_TREES / cli / name, staging / name)
+    except OSError as e:
+        return False, f"Install failed: {e}"
+    kwargs = native_popen_kwargs(os.environ.copy())
+    kwargs.update(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    try:
+        result = subprocess.run([str(npm), "ci", "--prefix", str(staging), "--no-audit", "--no-fund"], **kwargs)
+    except subprocess.TimeoutExpired:
+        _remove_quietly(staging)
+        return False, "Install timed out after 10 minutes. Check internet connection."
+    except OSError as e:
+        _remove_quietly(staging)
+        return False, f"Install failed: {e}"
+    if result.returncode != 0:
+        _remove_quietly(staging)
+        err = (result.stderr or result.stdout or "").strip()
+        # npm errors are verbose — the tail usually has the cause
+        return False, err[-600:] if err else f"npm exited with code {result.returncode}"
+    # On Windows a rename meets a file another process holds (a scanner
+    # reading the fresh tree, a CLI still running): the CLI that was there
+    # is put back, never left under another name.
+    old = prefix.with_name(prefix.name + ".old")
+    try:
+        _remove(old)
+        if prefix.exists():
+            prefix.rename(old)
+    except OSError as e:
+        _remove_quietly(staging)
+        return False, f"The installed CLI could not be moved aside: {e}"
+    try:
+        staging.rename(prefix)
+    except OSError as e:
+        _remove_quietly(staging)
+        if old.exists() and not prefix.exists():
+            try:
+                old.rename(prefix)
+            except OSError as back:
+                logger.error(f"The installed CLI stays at {old}, not put back: {back}")
+                return False, f"The new CLI could not take the installed one's place ({e}), and the old one stays at {old}"
+        return False, f"The new CLI could not take the installed one's place: {e}"
+    _remove_quietly(old)
+    return True, "installed"
+
+
+def _remove_quietly(path: Path) -> None:
+    """A leftover beside the prefix removed; one a process still holds stays
+    for the next install to remove, said in the log."""
+    try:
+        _remove(path)
+    except OSError as e:
+        logger.warning(f"{path} was left in place: {e}")
+
+
 def native_popen_kwargs(env: dict) -> dict:
     """Popen setup for a sign-in spawned by a native process (the launcher):
-    the given env, no console flash on Windows. The backend adds the Docker
-    user demotion on top through the assistant runners' own spawn setup."""
+    the given env with the CLIs' updates shut, no console flash on Windows.
+    The backend adds the Docker user demotion on top through the assistant
+    runners' own spawn setup."""
+    env.update(UPDATES_SHUT)
     kwargs = {"env": env}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW

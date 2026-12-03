@@ -39,12 +39,18 @@ MAX_BYTES = 64 * 1024
 KEY_DOMAIN = b"sautium-runtime-v1\n"
 # The Dockerfile's arguments a variant is named by, in the name's order
 ARGS = ("MODELS", "ASSISTANT_CLI", "STREAMING")
+# The arguments every image a release publishes is built with, whatever its
+# variant: Claude Code is never redistributed — a node of a published image
+# fetches it at the release's pin on first use
+PUBLISHED = (("CLAUDE_CODE", "0"),)
 # The variants the console setup makes (scripts/setup.py image_choice: the
 # models and the streaming runtime together, the assistant on its own) —
 # the ones a release names an image for
 VARIANTS = ("m0-a0-s0", "m0-a1-s0", "m1-a0-s1", "m1-a1-s1")
 LABEL_RUNTIME = "org.sautium.runtime"
 LABEL_VARIANT = "org.sautium.variant"
+# What the image says of Claude Code (Dockerfile.mac): baked, on-demand, none
+LABEL_CLAUDE_CODE = "org.sautium.claude-code"
 # A pull holds the compressed layers and their unpacked form at once
 # (measured: unpacked is 2.8-3.2 times compressed), and Docker's disk keeps
 # room to spare
@@ -139,6 +145,12 @@ def parse(raw: bytes) -> dict:
                            for arch, size in sizes.items())):
             raise Unreadable(f"the release's image list has an entry that is not an image ({str(name)[:40]})")
         held[name] = {"digest": entry["digest"], "bytes": dict(sizes)}
+        # The digest of the image's package list and the sources of its GPL
+        # and LGPL packages, published beside it (scripts/release.py): the
+        # release's to check, never a box's to pull — so a value that is no
+        # digest is left out, not a list a box cannot read
+        if isinstance(entry.get("sources"), str) and _DIGEST.fullmatch(entry["sources"]):
+            held[name]["sources"] = entry["sources"]
     return {"format": FORMAT, "context": context, "dockerfile": dockerfile, "inputs": inputs,
             "runtime": runtime, "registries": list(registries), "images": held}
 

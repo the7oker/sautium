@@ -1038,7 +1038,7 @@ class SetupWizard(ctk.CTkToplevel):
             ).pack(anchor="w")
             ctk.CTkLabel(
                 self._provider_fields_frame,
-                text="Downloads ~5 MB via npm. Internet connection required.",
+                text="Sautium installs this release's version from npm — about 150 MB. Internet connection required.",
                 text_color="gray",
                 font=ctk.CTkFont(size=12),
             ).pack(anchor="w", pady=(2, 8))

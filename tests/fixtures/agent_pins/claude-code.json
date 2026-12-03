@@ -1,0 +1,291 @@
+{
+ "name": "@anthropic-ai/claude-code",
+ "dist-tags": {
+  "stable": "2.1.331",
+  "latest": "2.1.334",
+  "next": "2.1.334"
+ },
+ "versions": {
+  "0.2.109": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "0.2.109",
+   "optionalDependencies": {
+    "@img/sharp-linux-arm": "^0.33.5",
+    "@img/sharp-linux-x64": "^0.33.5",
+    "@img/sharp-win32-x64": "^0.33.5",
+    "@img/sharp-darwin-arm64": "^0.33.5"
+   },
+   "deprecated": "use 0.2.113 instead",
+   "dist": {
+    "integrity": "sha512-dxOUgATehMCBZHzC47H3i6CCAf2YlXQMcTxrfzl0XEkwqEhbT8EzwWVbqDVc7n/eLykY2SK7xf5hD1iK8kr/dw==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-0.2.109.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIF6pd3fg0HowaVl/766+xNMEXSQ/8W8vRKN+N45XQXkYAiEA4vwE+9lKqN+v/sjN0QvXzTiUO6BD+mOGuj+EFqqkXTo=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.316": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.316",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.316",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.316",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.316",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.316",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.316",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.316",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.316",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.316"
+   },
+   "dist": {
+    "integrity": "sha512-i3BpzyDkcCPnsa0CSkWgxGPs7WMsyqDkxkqT0SDxyEC5XMIxEmcUmluWRHG9VSeBY8Vyv+l9X34JvJ/Bj54nBQ==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.316.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCICXEbuxU4HVm4rtVjal/3VZHOW7rjw6/ISFC8P/ddyBJAiEAqQFbe9GS8tKqXjZ+0qtKoHHMrs+xdjpjUZ2mOkEhNf0=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.317": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.317",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.317",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.317",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.317",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.317",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.317",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.317",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.317",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.317"
+   },
+   "dist": {
+    "integrity": "sha512-k467+KT/LcqJXr3Ye/C4lXnfRNmxOa/TZcIiWKoiyc/XbZGzAR0fxiI/IEOkpic+BFhYRP6BiXa7cvTx4fsOSg==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.317.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIGMLUe8oLGZypixFf6CrPUHFzlxbUcV4gn3Rj2tYmy/dAiEA5VLcb4pYrkaUBAvpMA0LzWozBQz6anIeeY97+WPdrkg=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.321": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.321",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.321",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.321",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.321",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.321",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.321",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.321",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.321",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.321"
+   },
+   "dist": {
+    "integrity": "sha512-g9IMBKV0t092/KXM1iHE3LrsPzDaOqeYO6nHtXkztwP42Rf/w+pg/G4h5QVU51p3Nnkf/RyR0xi3V/1GEqmRsA==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.321.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIH7xzoYaceqzSNvKy8RkKXPQsTbIy2zfNDOj9w1spOlzAiB+NvVajEwIrKRwUaou+W5BDINr5m9kMpL24px3gKzMig==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.325": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.325",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.325",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.325",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.325",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.325",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.325",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.325",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.325",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.325"
+   },
+   "dist": {
+    "integrity": "sha512-OUxCb0sx734zJh9zGTP9oF01gZ44DCGFaw7hgD4byepjRRGyvHzgUOwC7dlCgVIljV6CiEVDjq+anY3GUvKFQw==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.325.tgz",
+    "signatures": [
+     {
+      "sig": "MEYCIQCE+TDm5PWU84fmtLlQUKLuB4K9QCXKY/T8WKWIeoJ1YAIhAJjrbTtVn5kc41ft88jPvkVPkunLkjxX7ceYC+vMJNtv",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.329": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.329",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.329",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.329",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.329",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.329",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.329",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.329",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.329",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.329"
+   },
+   "dist": {
+    "integrity": "sha512-WQ7RY331gsODjOoDBbeG1fjMfKY1Ur9yxWAOI9SgdLZvqA9sAREaezXt7e3uNbHlgjVAZg1IqlJT1J7WKViEFA==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.329.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIEVukDAX2+YOmopFHvCewTe0taY7cy4XVPD2WLvMkyEwAiEAib9X6LqJUGsU5p4yKiZhe6N0dCDgUwnaWbd4iTxJMAk=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.330": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.330",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.330",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.330",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.330",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.330",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.330",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.330",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.330",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.330"
+   },
+   "dist": {
+    "integrity": "sha512-KQMl6kixLMGHRCDUhkUPebuBhw13MpxlH3+17QzHQx40FNVd1z3uFKUSqQXB5zF9vLQGcpoC/8wWe5R35lsWvQ==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.330.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQC+alH6V/GIiRcttC0Oy1jC9tTLu2f5BgrvhE93v0F0FgIgCn6D1vJIYP9K1c2fjyy33qJ1Hx1B2zKto1SIatiBZGQ=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.331": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.331",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.331",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.331",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.331",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.331",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.331",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.331",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.331",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.331"
+   },
+   "dist": {
+    "integrity": "sha512-E6IE7pon8YAtlzIBB0yhhQgopGvsYuSjnCaoP9ATw64T/f3I4ZfwVcj5jWV9yD7XkrSQZCwO7PgS+qMcP817gA==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.331.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIHgG4lMdHnzuKdOg8OjOgzGWVuC9BZ+fmWQzsYlwYnj+AiEAvFv/IQOjyP5aTc42PUpQx6bS/h5Ea7/JL2oLoqjWm5g=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     },
+     {
+      "sig": "MEUCICMCeJeZ9fc+l7W7ZOn6qUpBi2BDufJistUgyLHXL9bbAiEAq+ZS8C1Qy+kzm5s4km0zv5FE0JUsCJhr3lU3TUqbp/M=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.332": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.332",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.332",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.332",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.332",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.332",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.332",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.332",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.332",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.332"
+   },
+   "dist": {
+    "integrity": "sha512-tvSh6bLvEbd97APD31AnojOrRC3AmcRj5R8sF8QIQitu3x2ucOb1kKmTkGDw41kjva+CGJfpkt+wYouk6yv56Q==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.332.tgz",
+    "signatures": [
+     {
+      "sig": "MEQCIAwT0LFetcnbnOVOCbxHPIAZcJCL/NB4iR9jCSnfbxRKAiAf7C22rvlAXdXOKwSjyXVElZTOej0nBmTYc00CSi2wzg==",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.333": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.333",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.333",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.333",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.333",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.333",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.333",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.333",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.333",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.333"
+   },
+   "dist": {
+    "integrity": "sha512-bJ3mSNv5ggNvqiR0aYAwx+cydq4eMogq81K85JROPJxY9JUdGSZWu5y2PKFjKnvPqQMD3t7TIDGHcNaMTiR4JA==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.333.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQD/CheMoPm2vGXBhEMS8hhhzhCYQ8Mkn5wG/kuM+xksYgIgE/8uDkowSggCAdyR35bpv+z4pR4lSYfm74QGast8Qfk=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  },
+  "2.1.334": {
+   "name": "@anthropic-ai/claude-code",
+   "version": "2.1.334",
+   "optionalDependencies": {
+    "@anthropic-ai/claude-code-linux-x64": "2.1.334",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.334",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.334",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.334",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.334",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.334",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.334",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.334"
+   },
+   "dist": {
+    "integrity": "sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.334.tgz",
+    "signatures": [
+     {
+      "sig": "MEUCIQCaAzUu/NE6MgXtcb1JlB74KudZzBn0NjaRr923ZWJSJgIgPO8JCCsmsEdKXM+RtQFTH8Zb95U3K0H1+AXqcxdBW4M=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+     }
+    ]
+   }
+  }
+ },
+ "time": {
+  "created": "2025-02-24T18:03:40.929Z",
+  "modified": "2026-12-01T22:12:44.979Z",
+  "2.1.88": "2026-03-30T22:36:48.424Z",
+  "0.2.109": "2025-05-13T17:57:15.176Z",
+  "2.1.316": "2026-10-31T00:42:05.743Z",
+  "2.1.317": "2026-11-02T23:57:53.069Z",
+  "2.1.329": "2026-11-19T18:40:25.219Z",
+  "2.1.330": "2026-11-20T19:16:01.070Z",
+  "2.1.331": "2026-11-23T18:36:26.468Z",
+  "2.1.332": "2026-11-24T22:06:38.097Z",
+  "2.1.333": "2026-11-30T19:04:51.467Z",
+  "2.1.334": "2026-12-01T18:55:49.579Z",
+  "2.1.321": "2026-11-09T19:02:47.641Z",
+  "2.1.325": "2026-11-13T20:07:25.823Z"
+ }
+}

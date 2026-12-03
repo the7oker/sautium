@@ -38,13 +38,17 @@ write the tree it runs from could stop an update, outlive it, or choose the
 next image built from it. What it still writes — its database, its data
 folders, its caches, its assistant's own folder — is treated as untrusted
 to run: each process runs the yt-dlp build in its cache only after checking
-it again against yt-dlp's release key, and its assistant CLI reads no settings or hooks from its own folder.
+it again against yt-dlp's release key, and its assistant CLIs read no settings, hooks or instructions
+from their own folders: Codex's instructions and skills there are removed before each run, and Claude
+Code works in a folder the image made root's (since 2026-12-02).
 Its assistants' sign-ins live in its own folders, never in the person's own
 `~/.claude` or `~/.codex`, which the node cannot reach (since 2026-11-16).
 A node that was fully controlled can still keep its database and data as it
 left them, and so make a new release fail its start and come back to the
 one before; that is the limit of an update made on the node's own
-machine. The Compose files for macOS and WSL publish the Web UI and the
+machine. It can rewrite its assistants' chat history too, so resuming a
+conversation it held then carries what it left in it; a new conversation
+starts clean (an accepted limit: no key the node holds can prove otherwise). The Compose files for macOS and WSL publish the Web UI and the
 media ports on IPv4 alone — published with no address, Docker answers on
 IPv6 as well, which a router passing IPv6 would put on the internet. On a
 Windows host with Docker Desktop the LAN reaches them through the host's own

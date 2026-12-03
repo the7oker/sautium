@@ -205,6 +205,30 @@ def test_a_tree_whose_input_moved_since_its_images_were_built_names_none():
     assert ri.plan(raw(), ids(**{"backend/main.py": "f" * 40}), "m0-a0-s0", "arm64").kind == "pull"
 
 
+SOURCES = "sha256:" + "5e" * 32
+
+
+def test_the_sources_beside_each_image_are_the_releases_to_check_and_a_box_reads_past_them():
+    """Each image a release names goes with its package list and the
+    sources of its GPL and LGPL packages, published beside it and named in
+    the list (scripts/release.py images build). Format 1 still: the readers
+    an installed box runs keep only what they use of an entry and of the
+    file, so a list that gains a key — this one, or one to come — plans the
+    same pull for them; the release checks the sources, no box pulls them."""
+    images = {name: {"digest": DIGEST, "bytes": {"amd64": 500_000_000, "arm64": 520_000_000}, "sources": SOURCES,
+                     "a key to come": {"any": "thing"}} for name in ri.VARIANTS}
+    given = raw(images=images, **{"a key to come": [1, 2]})
+    assert ri.parse(given)["images"]["m1-a1-s1"] == {"digest": DIGEST, "bytes": {"amd64": 500_000_000,
+                                                                               "arm64": 520_000_000},
+                                                     "sources": SOURCES}
+    assert ri.plan(given, ids(), "m1-a1-s1", "amd64") == ri.plan(raw(), ids(), "m1-a1-s1", "amd64")
+    assert ri.plan(given, ids(), "m1-a1-s1", "amd64").references == (f"ghcr.io/someone/sautium-node@{DIGEST}",)
+    # a value that is no digest is the release's to refuse (tag), never a reason for a box to build
+    images["m1-a1-s1"]["sources"] = "--config=/tmp/x"
+    assert "sources" not in ri.parse(raw(images=images))["images"]["m1-a1-s1"]
+    assert ri.plan(raw(images=images), ids(), "m1-a1-s1", "amd64").kind == "pull"
+
+
 # -- the image a machine takes -------------------------------------------------
 
 def inspected(reference, runtime, variant="m0-a0-s0", digests=None) -> str:

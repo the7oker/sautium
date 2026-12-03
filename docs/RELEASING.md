@@ -214,7 +214,22 @@ the Linux side can reach (on WSL that needs `usbipd`):
 1. Set `VERSION` in `desktop/build_common.py` to the new version, then commit
    and push `main`. The script refuses a tag whose tree states another
    version, because the installers are named after it.
-2. The node's images (below, "The node's images"):
+2. The agent CLIs the release carries (`backend/agents/`):
+
+       python scripts/agent_pins.py check
+
+   It computes each CLI's candidate: the newest plain release at least a week
+   old with a newer one after it, no deprecation or withdrawal on it or above
+   it, no advisory against it, every platform package present — for Claude
+   Code no newer than Anthropic's `stable` dist-tag. `current`: nothing to do.
+   `routine` or `hurry` (an advisory covers the pin): the release waits for
+   the bump slice (AGENT-BUMP: `notes`, the reading, `bump --verify`, the
+   agent tests in the lab — `tests/test_agent_tools.py` whole, its hostile
+   homes among them, so a file a candidate newly reads fails the bump; a
+   lockfile's move runs the whole suite under `--changed`), merged with its
+   reading in the commit body.
+   `held`: read the vendor's message the script prints before deciding.
+3. The node's images (below, "The node's images"):
 
        python scripts/release.py images check
 
@@ -224,7 +239,7 @@ the Linux side can reach (on WSL that needs `usbipd`):
 
        python scripts/release.py images build
 
-3. Sign the tag:
+4. Sign the tag:
 
        python scripts/release.py tag <version>          # e.g. 0.2.0
 
@@ -244,7 +259,8 @@ the Linux side can reach (on WSL that needs `usbipd`):
    - the images `desktop/release_images.json` names are this tree's own, and
      each named digest answers an anonymous request with both architectures
      and the labels and sizes the file states, from a registry reached over
-     HTTPS. `--no-images` signs a release that names none — a tree with no
+     HTTPS; each image says it carries no Claude Code, and its sources
+     answer beside it. `--no-images` signs a release that names none — a tree with no
      list, a list whose key is another tree's, or one with no entries: its
      boxes build, and a board that cannot build does not take it. It refuses
      a list that still names this tree's images.
@@ -259,14 +275,14 @@ the Linux side can reach (on WSL that needs `usbipd`):
    launcher's own verifier against the last signed release's list and against
    its own. It runs `git verify-tag` too. If any check refuses, the tag is
    deleted again. **It never pushes.**
-4. Push the tag with the command it prints:
+5. Push the tag with the command it prints:
 
        git push origin refs/tags/v<version>
 
-5. Build the installers from the tag: `git worktree add --detach <dir>
+6. Build the installers from the tag: `git worktree add --detach <dir>
    v<version>`, then `desktop/build_windows.py` and `desktop/build_macos.py`
    in it.
-6. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
+7. Publish them with `scripts/release-publish.sh --tree <dir> <installers>`.
    It stops unless origin's `v<version>` is a signed release launchers take,
    on the very commit the installers were built from. Creating a GitHub
    release for a tag origin does not have makes GitHub create a lightweight,
@@ -331,6 +347,51 @@ makes, so a box downloads what its release names instead of compiling it.
   packages; `images build` itself never signs in and reads no token. A
   package's first push is private: make it public once (the package ›
   Package settings › Change visibility), or `tag` refuses the release.
+- **No Claude Code in a published image.** `images build` passes
+  `CLAUDE_CODE=0` to every variant (`release_images.PUBLISHED`): Anthropic's
+  terms do not let it be redistributed, and a node of a published image
+  fetches it at the release's pin on first use. The image says so in its
+  label `org.sautium.claude-code` (`on-demand`, or `none` without the
+  assistant), and `tag` refuses a published image whose label says `baked`
+  or nothing.
+- **The sources go with each image.** A published image is distributed, so
+  each goes with the list of every package in it and the sources of its GPL
+  and LGPL packages at their exact versions. `images build` makes them right
+  after the image (`scripts/image_sources.py`): the list in the pushed image
+  itself, on each architecture's node; the Ubuntu source packages fetched in
+  the image's own base (`apt-get source`, Launchpad's librarian for a
+  version the archive no longer holds), the Python packages' sdists from
+  PyPI by their digests. They are pushed as one artifact to the image's own
+  repository, `<variant>-<key12>-sources`, and its digest goes into the
+  file as the entry's `sources`; `tag` checks each answers and names its
+  image. A GPL package whose sources the step cannot fetch stops it.
+  Boxes never pull the sources. The variants share one Ubuntu source list,
+  fetched once and stored once (a linked layer of the builder's cache).
+- **The libraries the wheels carry** (since 2026-12-02, AGENT-PIN-1 Q13). A
+  Python package's licence says nothing of what its wheel carries — GCC's
+  runtime in numpy, scipy and torch, libsndfile in soundfile, the C
+  library's loader in torchvision. The list reads every ELF file each
+  distribution's RECORD names but its own extension modules (those define
+  `PyInit_<name>`) and identifies each by its soname, the repair tool's
+  hash taken out, through `scripts/bundled_libraries.json`: the project, the
+  licence, copyleft or not. A copyleft library's version is the one it
+  carries — the package build its debug link names, a build id or a file
+  digest the row pins to a build, the GCC release of its `.comment`, a
+  version string — and its row names that version's source by URL and
+  SHA-256 (a distribution's source RPM for a distribution's build, the
+  upstream tarball for an upstream one); the sources go into the artifact's
+  `/bundled/`, fetched once a version and checked. A permissive one is
+  listed with its licence text: the wheel's own licence file that holds it,
+  else the text its row pins (fetched into `/bundled/licences/`). A library
+  the table does not know, or a copyleft one whose version or source it
+  does not, stops `images build` by name: add its row (pin a new build's
+  version by comparing its build id or its bytes with the build's own
+  package) and run it again. A library others are linked into statically
+  stops it too until its row names them (the row's `static`: soundfile's
+  libsndfile, with mpg123, LAME and the Xiph codecs inside, does so today —
+  so `images build` stops on it until that row is completed). `tag` refuses
+  sources whose package list names a copyleft library its `/bundled/` layer
+  does not hold.
 - **The file's format.** An installed node reads the list with the agent
   it has, and a format that agent does not know is a release that names no
   image — a board that cannot build would be stranded on it. A new format is

@@ -43,10 +43,15 @@ See:
   monetization and its Cyrillic-only trigger silently skipped
   French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
   by ct2 int8 2026-07-21
-- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
+- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), in Docker no instructions of the node's own folders: the skills' listing, codex's own bundled skills and the project AGENTS.md files off (`skills.include_instructions=false`, `skills.bundled.enabled=false`, `project_doc_max_bytes=0`) and the home's `AGENTS.md`, `AGENTS.override.md` and `skills/` — which no switch drops — removed before every spawn, following no link, an `error` line naming them (since 2026-12-02, AGENT-PIN-1), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
   (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
-  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed; its compose line `CODEX_CLI_ENABLED` is off unless
-  `.env` says so, the image's CLI found by itself)
+  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed, its LICENSE and NOTICE laid in from its release tag
+  by digest (`CODEX_RELEASE_TAG`, since 2026-12-02); its compose line `CODEX_CLI_ENABLED` is off unless
+  `.env` says so, the image's CLI found by itself). **Claude Code is never in a published image** (since 2026-12-02,
+  AGENT-PIN-1): `Dockerfile.mac`'s `CLAUDE_CODE=0`, which `release.py images build` passes to every variant, leaves
+  it out; an image says what it holds in `SAUTIUM_CLAUDE_CODE` and the label `org.sautium.claude-code` — `baked`,
+  `on-demand` (the assistant without it) or `none` — and both images keep its updaters shut (`DISABLE_AUTOUPDATER`,
+  `DISABLE_UPDATES`)
 - **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
 - **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
 
@@ -685,9 +690,22 @@ See:
   read-only folder. What the node writes is untrusted to RUN: a process
   runs the yt-dlp build only from a folder it unpacked itself after
   checking the kept release (signed sums, signature, archive) against the
-  pinned key again (`ytdlp_release._checked_unpack`), and in Docker the Claude CLI reads no
-  settings or hooks from the node's own `~/.claude` (`--setting-sources
-  project`, `disableAllHooks`). No keep-file in a folder a
+  pinned key again (`ytdlp_release._checked_unpack`); on an image that
+  fetches Claude Code (`SAUTIUM_CLAUDE_CODE=on-demand`, a published image —
+  since 2026-12-02, AGENT-PIN-1) a process runs it only while it checks
+  against the release's lockfile in `/app` (`agent_install.checked`: the
+  kept tarball's sha512 and the binary byte-equal to its member once a
+  process, its stat before every run); and in Docker the Claude CLI's turns read no
+  settings, hooks or auto memory (its sign-in look takes no apiKeyHelper there) from the node's own `~/.claude`
+  (`--setting-sources project`, `disableAllHooks`, `autoMemoryEnabled`
+  false and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and works in a folder the image made root's,
+  under folders that are root's too (`claude_code_runner.DOCKER_CWD`, its
+  `.claude/settings.json` `{}`: the CLI reads the CLAUDE.md, rules and
+  settings of its working directory and of every folder above it), Codex
+  takes no instructions from the node's own `~/.codex` or its working
+  directory (the home's `AGENTS.md`, `AGENTS.override.md` and `skills/`
+  removed before every spawn, the skills' listing and the project documents
+  off — both since 2026-12-02, AGENT-PIN-1), and no CLI updates itself (`DISABLE_UPDATES`). No keep-file in a folder a
   container writes: each is ignored WHOLE (`folder/`, never `folder/*`), so
   nothing written there is a change to the checkout. The node reads no
   bytecode it cannot write (`PYTHONPYCACHEPREFIX`, root's, compiled at the
@@ -923,6 +941,20 @@ See:
   registry sign-in): no agent signs in to a registry, makes or reads a
   token, or pushes an image; `release.py tag` refuses a release whose list
   is not its tree's or whose digests do not answer an anonymous request.
+  A published image is distributed, so each goes with its sources (since
+  2026-12-02, AGENT-PIN-1 Q9, `scripts/image_sources.py`): the list of every
+  package in it with its version, and the sources of its GPL and LGPL
+  packages at those versions (Ubuntu's source packages, PyPI's sdists) and,
+  since 2026-12-02 (AGENT-PIN-1 Q13), of the copyleft libraries the wheels
+  carry — every ELF file of a distribution's RECORD but its extension
+  modules, identified by `scripts/bundled_libraries.json` (licence; for a
+  copyleft one the source of the build it carries, by digest; an unknown
+  library or version stops `images build` by name) into `/bundled/`, one
+  artifact `<variant>-<key12>-sources` in the image's repository, its digest
+  the entry's `sources` — still format 1: a box's reader passes over the key
+  and never pulls it; `tag` refuses an image without it, one whose
+  `/bundled/` lacks a copyleft library its list names, or one whose label
+  says it carries Claude Code.
   The CUDA release image (`backend/Dockerfile`) is built where it runs and
   is none of this.
 - Build identity: `./.git` → `/checkout/.git:ro` in every compose file
@@ -1229,7 +1261,8 @@ toast takes no pointer events and never blocks the user (see
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`) |
 | `backend/device_auth.py` | Device tokens (derived from the epoch + the account's random id, `account.json`'s — born with the account, before its key — never stored); a password checked by the account's sign-in hash, never by deriving the key; the account made at once and its key made in the background and followed on its arrival (`create_account`, `rotate_identity`, `decide_new_identity`, `_key_arrived`; desktop/identity_birth) and the boxed credential channel every login/pair/create-account/logout-all/change-identity exchange — and every secret typed in the Web UI — rides, padded to a whole bucket both ways — the Web UI has no TLS (rule 8); `vouch_identity` (the password, or the host's code for an account with no password), asked only for a change of who the node is — a paired browser is the owner otherwise (since 2026-12-01); the new password's edge at every door (`check_new_password`), the time said once at a sign-in (`told_once`), the 140-bit pairing code nobody types |
 | `desktop/password_strength.py` + `desktop/password_lists/` | The one password estimate (since 2026-11-25, SEC-S2): zxcvbn 4.5.0 pinned, widened language-free (years to 2050, the account's own words, EFF's list at its uniform rank, Wikidata's famous phrases, a separators pass), turned into the time one GPU takes at the key's actual cost (`node_identity.ONE_GPU_GUESSES_PER_SECOND`, scaled by t·m); refused under an hour, the person's word under a year; the four-word EFF phrase drawn by `secrets`. Every door, the wizard and the Web UI's meter (asked through the box) read it; the lists come from `scripts/make_password_lists.py` under pinned digests |
-| `desktop/agent_login.py` | Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event |
+| `desktop/agent_login.py` | Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event; every CLI spawn's updates shut (`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin (`install_pinned`: `npm ci` of the tree's lockfile, again at a start whose tree moved the pin; since 2026-12-02) |
+| `backend/agent_install.py` | Claude Code on an image that does not carry it (since 2026-12-02, AGENT-PIN-1): the lockfile's platform package fetched from npm at the person's pick into `~/.cache/sautium/claude-code/`, run only after its check against the lockfile (`checked`), its install's state and progress as events; the vendor's refusal of a carried version is `AgentAuth.version_refused` in `claude_code.py` |
 | `docs/design/POSITIONING.md` | Product positioning + UI design principles (source of truth) |
 | `docs/design/INFORMATION-ARCHITECTURE.md` | Navigation model, screen inventory, state flows (source of truth for UI layout) |
 | `docs/design/reference/claude-design-bundle/` | Claude Design handoff bundle — visual-intent reference |

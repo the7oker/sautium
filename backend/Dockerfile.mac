@@ -9,11 +9,23 @@
 #   MODELS=0         no model stack (requirements-ml.txt): the node analyses
 #                    nothing and embeds no query, whatever its switches say
 #   ASSISTANT_CLI=0  no Node.js and no agent CLI: neither Claude Code nor
-#                    Codex (one variant carries both; the Web UI picks)
+#                    Codex (one variant has both — Claude Code in the image
+#                    or fetched on first use, below; the Web UI picks)
 #   STREAMING=0      no deno (yt-dlp's sandbox for the demo channel)
 # The node reads what its image has at its start and says "this install was
 # set up without it" where a screen would offer it. No variant carries the
 # compilers: the packages are installed in a build stage and copied.
+#
+# A fourth is not a variant: CLAUDE_CODE=0 leaves Claude Code out of an
+# image that has the assistant — every image a release publishes is built so
+# (scripts/release.py images build): Anthropic's terms do not let it be
+# redistributed, and such a node fetches it at the release's pinned version
+# on first use. An image built on the machine that runs it keeps the default
+# and carries it. The image says which in SAUTIUM_CLAUDE_CODE and the label
+# org.sautium.claude-code: baked, on-demand (the assistant without Claude
+# Code) or none (no assistant) — the node reads that, never what is on PATH.
+ARG ASSISTANT_CLI=1
+ARG CLAUDE_CODE=1
 #
 # Ubuntu 22.04, the release image's own base: the fingerprint (fpcalc over
 # FFmpeg's decode) is the content address of every analysis record, and only
@@ -176,12 +188,17 @@ ENV PG_BIN=/usr/lib/postgresql/18/bin
 # The node's user: the backend and the agent CLI run as it. The image's
 # entrypoint (node_user.py, root's, outside /app — which that user can write)
 # hands it the node's folders and drops root, then runs the command.
+# Claude Code's working directory is root's, and so is every folder above it:
+# the CLI reads the project files and settings of each, so none is the node's
+# to write (claude_code_runner.DOCKER_CWD, AGENT-PIN-1).
 RUN useradd -m -s /bin/bash agent \
     && mkdir -p /home/agent/.claude/debug \
     && mkdir -p /home/agent/.claude/projects \
     && echo '{}' > /home/agent/.claude/settings.json \
     && mkdir -p /home/agent/.cache \
     && chown -R agent:agent /home/agent/.claude /home/agent/.cache \
+    && mkdir -p /usr/local/lib/sautium/claude-agent/.claude \
+    && echo '{}' > /usr/local/lib/sautium/claude-agent/.claude/settings.json \
     && mkdir /app
 
 
@@ -280,6 +297,7 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
             https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz \
         && echo "${node_sha256}  /tmp/node.tar.xz" | sha256sum -c - \
         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+        && mv /usr/local/LICENSE /usr/local/share/doc/node/LICENSE \
         && rm /tmp/node.tar.xz && node --version; \
     fi
 
@@ -287,11 +305,14 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
 # -- the Claude Code CLI ---------------------------------------------------------
 # At the exact version and integrity hashes its lockfile names
 # (agents/claude-code/package-lock.json): it moves with a release, never at a
-# container's start, and its own updater stays off.
+# container's start, and its own updater stays off. With CLAUDE_CODE=0 the
+# stage holds the lockfile alone — what the node checks a copy it fetched
+# against.
 FROM node AS cli
 ARG ASSISTANT_CLI=1
+ARG CLAUDE_CODE=1
 COPY --chown=0:0 agents/claude-code/ /opt/agents/claude-code/
-RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
+RUN if [ "${ASSISTANT_CLI}" = 1 ] && [ "${CLAUDE_CODE}" = 1 ]; then \
         npm ci --prefix /opt/agents/claude-code --no-audit --no-fund && npm cache clean --force; \
     fi
 
@@ -301,25 +322,42 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
 # (agents/codex/package-lock.json: the CLI's launcher and the one native
 # build npm picks for this architecture). Behind the same variant as Claude
 # Code's, in a stage and a layer of its own: a move of one CLI's lockfile
-# moves that CLI's layer alone.
+# moves that CLI's layer alone. Its npm packages carry neither its licence
+# nor its notice, which Apache-2.0 wants beside every copy: both are taken
+# from the release's own tag by digest (the tag is the one
+# agents/codex/package.json pins; scripts/agent_pins.py bump writes all
+# three).
 FROM node AS codex
 ARG ASSISTANT_CLI=1
+ARG CODEX_RELEASE_TAG=rust-v0.166.0
+ARG CODEX_LICENSE_SHA256=d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
+ARG CODEX_NOTICE_SHA256=9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915
 COPY --chown=0:0 agents/codex/ /opt/agents/codex/
 RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
-        npm ci --prefix /opt/agents/codex --no-audit --no-fund && npm cache clean --force; \
+        npm ci --prefix /opt/agents/codex --no-audit --no-fund && npm cache clean --force \
+        && curl -fsSLo /opt/agents/codex/LICENSE \
+            https://raw.githubusercontent.com/openai/codex/${CODEX_RELEASE_TAG}/LICENSE \
+        && echo "${CODEX_LICENSE_SHA256}  /opt/agents/codex/LICENSE" | sha256sum -c - \
+        && curl -fsSLo /opt/agents/codex/NOTICE \
+            https://raw.githubusercontent.com/openai/codex/${CODEX_RELEASE_TAG}/NOTICE \
+        && echo "${CODEX_NOTICE_SHA256}  /opt/agents/codex/NOTICE" | sha256sum -c -; \
     fi
 
 
 # -- deno: the sandboxed JS runtime yt-dlp solves YouTube's player challenges in
 # (yt-dlp itself the node installs into its cache: streaming/ytdlp_release.py)
+# Its release zip holds the binary alone: its licence is taken from the
+# release's own tag by digest, laid where the image keeps a tool's documents.
 FROM base AS deno
 ARG TARGETARCH
 ARG STREAMING=1
 ARG DENO_VERSION=2.9.8
 ARG DENO_SHA256_ARM64=d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905
 ARG DENO_SHA256_AMD64=e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609
+ARG DENO_LICENSE_SHA256=f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588
 RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
-        case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        mkdir -p /deno/bin /deno/share/doc/deno \
+        && case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
             arm64) deno_arch=aarch64; deno_sha256="${DENO_SHA256_ARM64}" ;; \
             amd64) deno_arch=x86_64; deno_sha256="${DENO_SHA256_AMD64}" ;; \
             *) echo "no deno digest for this architecture" >&2; exit 1 ;; \
@@ -327,10 +365,32 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
         && curl -fsSLo /tmp/deno.zip \
             https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${deno_arch}-unknown-linux-gnu.zip \
         && echo "${deno_sha256}  /tmp/deno.zip" | sha256sum -c - \
-        && python -c "import zipfile; zipfile.ZipFile('/tmp/deno.zip').extractall('/deno')" \
-        && chmod +x /deno/deno && rm /tmp/deno.zip \
-        && /deno/deno --version; \
+        && python -c "import zipfile; zipfile.ZipFile('/tmp/deno.zip').extractall('/deno/bin')" \
+        && chmod +x /deno/bin/deno && rm /tmp/deno.zip \
+        && /deno/bin/deno --version \
+        && curl -fsSLo /deno/share/doc/deno/LICENSE.md \
+            https://raw.githubusercontent.com/denoland/deno/v${DENO_VERSION}/LICENSE.md \
+        && echo "${DENO_LICENSE_SHA256}  /deno/share/doc/deno/LICENSE.md" | sha256sum -c -; \
     fi
+
+
+# -- what the image says of Claude Code ------------------------------------------
+# One stage for each pair of the two arguments, the image built FROM the one
+# they name: its environment and label are metadata, no layer, so the
+# image's layers are the same whichever it is.
+FROM system AS claude-code-a1-c1
+ENV SAUTIUM_CLAUDE_CODE=baked
+LABEL org.sautium.claude-code=baked
+
+FROM system AS claude-code-a1-c0
+ENV SAUTIUM_CLAUDE_CODE=on-demand
+LABEL org.sautium.claude-code=on-demand
+
+FROM system AS claude-code-a0-c0
+ENV SAUTIUM_CLAUDE_CODE=none
+LABEL org.sautium.claude-code=none
+
+FROM claude-code-a0-c0 AS claude-code-a0-c1
 
 
 # -- the image -----------------------------------------------------------------
@@ -346,7 +406,7 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
 # only the piece that changed (the entrypoint: kilobytes; a requirements
 # file: the packages and their bytecode). A plain COPY gets a new digest
 # whenever any layer under it was built again, the same bytes or not.
-FROM system
+FROM claude-code-a${ASSISTANT_CLI}-c${CLAUDE_CODE}
 
 COPY --link --from=python /usr/local/ /usr/local/
 
@@ -358,13 +418,17 @@ COPY --link --from=build /usr/local/etc/mecabrc /usr/local/etc/mecabrc
 COPY --link --from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache
 ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache
 
-COPY --link --from=deno /deno/ /usr/local/bin/
+COPY --link --from=deno /deno/ /usr/local/
 
 COPY --link --from=node /usr/local/ /usr/local/
 COPY --link --from=cli /opt/agents/claude-code/ /opt/agents/claude-code/
 COPY --link --from=codex /opt/agents/codex/ /opt/agents/codex/
 ENV PATH=/opt/agents/claude-code/node_modules/.bin:/opt/agents/codex/node_modules/.bin:$PATH
+# Claude Code's own updater off, and with it every other road to a new
+# binary (DISABLE_UPDATES: `claude update` included) — the node runs the
+# version its release pins, checked
 ENV DISABLE_AUTOUPDATER=1
+ENV DISABLE_UPDATES=1
 
 # Root's, whoever owned the file in the build's context (a tar names its
 # owners, and the node's user must never be the one who can rewrite what

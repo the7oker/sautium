@@ -59,6 +59,21 @@ if args[:2] == ["auth", "status"]:
     print(json.dumps(status, indent=2))
     sys.exit(0 if logged_in else 1)
 
+if os.environ["FAKE_CALL"] == "too_old":
+    # 2.1.316's own refusal (its template, read in the binary): the words on
+    # stderr always, the result event only where the host asks for one
+    words = ("It looks like your version of Claude Code (2.1.316) needs an update.\n"
+             "A newer version (2.1.320 or higher) is required to continue.\n\n"
+             "To update, please run:\n    claude update\n\n"
+             "This will ensure you have access to the latest features and improvements.")
+    print("\n" + words + "\n", file=sys.stderr)
+    if (os.environ.get("CLAUDE_CODE_STARTUP_FAILURE_RESULTS")
+            and args[args.index("--output-format") + 1] == "stream-json"):
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                          "session_id": "s-1", "errors": [words],
+                          "startup_failure_reason": "cli_version_too_old"}))
+    sys.exit(1)
+
 if args[:2] == ["auth", "login"]:
     print("Opening browser to sign in...")
     print("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true")
@@ -647,3 +662,144 @@ def test_the_trail_leads_to_the_sign_in_while_an_agent_the_node_needs_is_out(
     assert "ai_signin" in trail()                 # the assistant waits for Codex
     codex_cli.auth.authenticated()
     assert "ai_signin" not in trail()
+
+
+# ─── A vendor's refusal of the version this release carries ─────────────────
+
+CLAUDE_TOO_OLD = ("Claude Code would not start: Anthropic now asks for version 2.1.320 or newer, "
+                  "and this Sautium carries 2.1.316. The next Sautium update brings a newer one.")
+
+
+def test_a_refused_version_is_said_in_the_chat_and_ends_with_a_call_that_goes_through(cli, monkeypatch):
+    assert claude_code.auth.signed_in()
+    flips, refusals = [], []
+    claude_code.auth.on_change(flips.append)
+    claude_code.auth.on_version_refused(refusals.append)
+
+    monkeypatch.setenv("FAKE_CALL", "too_old")
+    res = runner.call_claude_code("hi", "system", tools=runner.TEXT)   # json: stderr's words
+    assert (res["answer"], res["is_error"]) == (CLAUDE_TOO_OLD, True)
+    r = claude_code.auth.version_refused()
+    assert (r["version"], r["minimum"]) == ("2.1.316", "2.1.320")
+    assert r["words"].startswith("It looks like your version of Claude Code (2.1.316) needs an update.")
+    assert claude_code.get_state() == "version_refused"
+    assert claude_code.auth.signed_in()           # never read as a sign-in matter
+    assert not claude_code.auth.verdict()["refused"]
+
+    done = list(runner.call_claude_code_stream("hi", "system"))[-1]  # stream-json: the result event
+    assert done.error == CLAUDE_TOO_OLD
+    assert claude_code.auth.version_refused()["since"] == r["since"]   # one episode
+    assert len(refusals) == 1 and flips == [True]
+
+    monkeypatch.setenv("FAKE_CALL", "ok")
+    assert runner.call_claude_code("hi", "system", tools=runner.TEXT)["answer"] == "ok"
+    assert claude_code.auth.version_refused() is None
+    assert claude_code.get_state() == "ready"
+    assert flips == [True, True]
+
+
+def test_the_result_event_is_read_where_the_runner_asks_for_it(cli, monkeypatch):
+    """The stream's refusal comes from the CLI's own result, which it writes
+    only for a host that sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS — the
+    stderr fallback is not what decides here."""
+    assert runner._claude_env()["CLAUDE_CODE_STARTUP_FAILURE_RESULTS"] == "1"
+    evt = {"type": "result", "subtype": "error_during_execution", "is_error": True,
+           "errors": ["refused"], "startup_failure_reason": "cli_version_too_old"}
+    assert runner._version_refusal(evt) == {"version": claude_code.pinned_version("claude-code"),
+                                            "minimum": None, "words": "refused"}
+    assert runner._version_refusal({"is_error": True, "result": "Claude AI usage limit reached"}) is None
+    assert runner._version_refusal(None, "API Error: 401 please update your credentials") is None
+
+
+def test_every_spawn_of_either_cli_shuts_its_updates(monkeypatch):
+    from desktop import agent_login
+    for env in (runner.spawn_kwargs({})["env"], agent_login.native_popen_kwargs({})["env"]):
+        assert (env["DISABLE_AUTOUPDATER"], env["DISABLE_UPDATES"]) == ("1", "1")
+
+
+def test_research_waits_while_the_version_is_refused(cli, monkeypatch):
+    import gear_research_worker as worker
+    monkeypatch.setattr(worker, "_api_chosen", lambda: False)
+    claude_code.auth.refused_version("2.1.316", "2.1.320", "needs an update")
+    assert worker.waits_for_claude()
+    with pytest.raises(worker.ResearchSignedOut, match="needs an update"):
+        worker._research("system", "user")
+    assert claude_code.auth.signed_in()
+
+
+def _notice(settings_router, key):
+    return next((n for n in settings_router._notices_state()["items"] if n["key"] == key), None)
+
+
+def _events(cur, kind):
+    cur.execute("SELECT detail FROM diag_events WHERE kind = %s ORDER BY id", (kind,))
+    return [row[0] for row in cur.fetchall()]
+
+
+def test_the_refusal_notice_and_its_support_event(cli, cur, heard):
+    settings_router = pytest.importorskip("routers.settings")
+    claude_code.auth.on_change(settings_router._claude_signin_changed)
+    claude_code.auth.on_version_refused(settings_router._version_refused("claude"))
+    cur.execute("DELETE FROM diag_events")
+
+    claude_code.auth.refused(REFUSAL)                       # signed out first, then refused
+    claude_code.auth.refused_version("2.1.316", "2.1.320", "needs an update")
+    assert "sautium_notices" in heard()
+    assert _notice(settings_router, "claude_code.version_refused") is None   # nothing needs it
+    _provider(cur, "claude_code")
+    n = _notice(settings_router, "claude_code.version_refused")
+    assert (n["kind"], n["domain"], n["since"]) == ("error", "assistant",
+                                                    claude_code.auth.version_refused()["since"])
+    assert n["data"] == {"version": "2.1.316", "minimum": "2.1.320", "update": False}
+    assert _notice(settings_router, "claude_code.signed_out") is None      # the refusal says it all
+    assert _events(cur, "agent.version_refused") == [
+        {"agent": "claude", "version": "2.1.316", "minimum": "2.1.320"}]   # content-free
+
+    claude_code.auth.refused_version("2.1.316", "2.1.320", "again")      # the same onset
+    assert len(_events(cur, "agent.version_refused")) == 1
+
+    claude_code.auth.authenticated()
+    assert "sautium_notices" in heard()
+    assert _notice(settings_router, "claude_code.version_refused") is None
+
+
+def test_no_support_event_while_diagnostics_are_off(cli, cur):
+    settings_router = pytest.importorskip("routers.settings")
+    claude_code.auth.on_version_refused(settings_router._version_refused("claude"))
+    cur.execute("DELETE FROM diag_events")
+    cur.execute("INSERT INTO user_settings (key, value) VALUES ('support.diagnostics_enabled', 'false')")
+    claude_code.auth.refused_version("2.1.316", None, "needs an update")
+    assert _events(cur, "agent.version_refused") == []
+
+
+CODEX_TOO_OLD = "Your Codex CLI is out of date. Please upgrade to the latest version to continue."
+
+
+def test_only_words_of_a_refused_version_count_as_codex_s_refusal():
+    for refusal in (CODEX_TOO_OLD, "426 Upgrade Required", "A newer version of Codex is required",
+                    "codex is no longer supported"):
+        assert codex_runner._version_refusal(refusal), refusal
+    for other in ("You've hit your usage limit. Upgrade to Plus to continue using Codex",
+                  "You've hit your usage limit. Purchase more credits or try again later.",
+                  CODEX_REFUSAL, "stream error: unexpected status 500 Internal Server Error"):
+        assert codex_runner._version_refusal(other) is None, other
+
+
+def test_a_codex_turn_refused_for_its_version_is_said_and_raises_its_notice(codex, cur, monkeypatch):
+    settings_router = pytest.importorskip("routers.settings")
+    monkeypatch.setenv("FAKE_CODEX_CALL", "refused")
+    monkeypatch.setenv("FAKE_CODEX_REFUSAL", CODEX_TOO_OLD)
+    done = list(codex_runner.call_codex_stream("hi"))[-1]
+    pin = claude_code.pinned_version("codex")
+    assert done.error == (f"Codex would not start: OpenAI no longer accepts version {pin}, the one this "
+                          f"Sautium carries. The next Sautium update brings a newer one.")
+    assert codex_cli.get_state() == "version_refused"
+    assert codex_cli.auth.signed_in()
+    assert _notice(settings_router, "codex.version_refused") is None
+    _provider(cur, "codex")
+    assert _notice(settings_router, "codex.version_refused")["data"] == {
+        "version": pin, "minimum": None, "update": False}
+
+    monkeypatch.setenv("FAKE_CODEX_CALL", "ok")
+    assert list(codex_runner.call_codex_stream("hi"))[-1].error is None
+    assert codex_cli.get_state() == "ready"

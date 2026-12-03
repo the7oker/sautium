@@ -1,0 +1,478 @@
+"""Claude Code fetched by an image that does not carry it (backend/agent_install.py):
+installed only by the lockfile's URL and hash, run only while it checks against the
+lockfile — the full check once a process, a stat before every run (AGENT-PIN-1 § 5).
+A tarball made here stands in for npm's, served on loopback; a shell script is the
+binary."""
+
+import base64
+import hashlib
+import http.server
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import agent_install  # noqa: E402
+import claude_code  # noqa: E402
+import claude_code_runner  # noqa: E402
+
+ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine().lower()]
+NAME = f"@anthropic-ai/claude-code-linux-{ARCH}"
+
+
+def _binary(version: str) -> bytes:
+    return f"#!/bin/sh\necho '{version} (Claude Code)'\n".encode()
+
+
+def _tarball(version: str, members=None) -> bytes:
+    """A platform package as npm serves it: package.json, then the binary."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for info, data in members if members is not None else (
+                (tarfile.TarInfo("package/package.json"), json.dumps({"version": version}).encode()),
+                (tarfile.TarInfo("package/claude"), _binary(version))):
+            if data is not None:
+                info.size = len(data)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+    return buf.getvalue()
+
+
+def _link(name: str, target: str) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type, info.linkname = tarfile.SYMTYPE, target
+    return info
+
+
+class _Npm:
+    """Loopback stand-in for npm's registry: the tarballs it serves by path,
+    and what it was asked."""
+
+    def __init__(self):
+        self.files, self.asked = {}, []
+        npm = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                npm.asked.append(self.path)
+                body = npm.files.get(self.path)
+                if body is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def npm():
+    served = _Npm()
+    yield served
+    served.close()
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch, npm):
+    """An on-demand image: its lockfile pinning a version npm serves, the
+    node's cache under tmp_path, this module's state fresh, every change
+    heard. Returns a helper that pins a version."""
+    monkeypatch.setenv("SAUTIUM_CLAUDE_CODE", "on-demand")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(agent_install, "REGISTRY", npm.url)
+    lock = tmp_path / "package-lock.json"
+    monkeypatch.setattr(agent_install, "lockfile", lambda: lock)
+    for name, value in (("_checked", None), ("_phase", "idle"), ("_done", 0), ("_total", None),
+                        ("_error", None), ("_why", None), ("_listeners", [])):
+        monkeypatch.setattr(agent_install, name, value)
+    monkeypatch.setattr(claude_code_runner, "spawn_kwargs", lambda env: {"env": env})
+    agent_install.entry.cache_clear()
+
+    class Node:
+        changes = threading.Event()
+
+        def pin(self, version, served=None, integrity_of=None):
+            data = _tarball(version) if served is None else served
+            path = f"/{NAME}/-/claude-code-linux-{ARCH}-{version}.tgz"
+            npm.files[path] = data
+            digest = hashlib.sha512(integrity_of if integrity_of is not None else data).digest()
+            lock.write_text(json.dumps({"packages": {f"node_modules/{NAME}": {
+                "version": version, "resolved": npm.url + path.lstrip("/"),
+                "integrity": "sha512-" + base64.b64encode(digest).decode()}}}), encoding="utf-8")
+            agent_install.entry.cache_clear()
+
+        def ended(self):
+            """Set when an install under way ends."""
+            ended = threading.Event()
+            agent_install.on_change(lambda: ended.set() if not agent_install.snapshot()["installing"] else None)
+            return ended
+
+        def install(self, asked=True):
+            ended = self.ended()
+            agent_install.install(asked=asked)
+            assert ended.wait(30)
+            return agent_install.snapshot()
+
+        def folder(self, version):
+            return agent_install.root() / f"{version}-{ARCH}"
+
+    n = Node()
+    agent_install.on_change(n.changes.set)
+    yield n
+    agent_install.entry.cache_clear()
+
+
+def test_an_install_takes_the_lockfile_s_package_and_runs_only_after_its_check(node, npm):
+    node.pin("2.1.316")
+    assert claude_code.get_claude_executable() is None
+    assert claude_code.get_state() == "installable"
+
+    s = node.install()
+    assert (s["present"], s["error"], s["installing"]) == (True, None, False)
+    assert npm.asked == [f"/{NAME}/-/claude-code-linux-{ARCH}-2.1.316.tgz"]
+    binary = node.folder("2.1.316") / "claude"
+    assert claude_code.get_claude_executable() == binary
+    assert claude_code.claude_to_run() == binary
+    assert claude_code_runner._resolve_claude_executable() == str(binary)
+    assert sorted(p.name for p in node.folder("2.1.316").iterdir()) == ["claude", "release"]
+    assert not list(agent_install.root().glob("*.part"))
+
+
+def test_a_download_that_is_not_the_lockfile_s_is_refused_and_leaves_nothing(node):
+    node.pin("2.1.316", integrity_of=b"what the release signed")
+    s = node.install()
+    assert (s["present"], s["error"]["kind"]) == (False, "refused")
+    assert sorted(p.name for p in agent_install.root().iterdir()) == ["failed"]
+    assert claude_code.get_state() == "install_failed"
+    assert claude_code_runner._resolve_claude_executable() is None
+    assert agent_install._refused_lately("2.1.316")
+
+    agent_install.install(asked=False)              # a start: not again before a day
+    assert not agent_install.snapshot()["installing"]
+    assert node.install(asked=True)["error"]["kind"] == "refused"    # the person's Try again
+
+
+@pytest.mark.parametrize("members", [
+    [(tarfile.TarInfo("package/../../evil"), b"x"), (tarfile.TarInfo("package/claude"), _binary("2.1.316"))],
+    [(_link("package/claude", "/bin/sh"), None)],
+    [(tarfile.TarInfo("package/package.json"), b"{}")],
+])
+def test_a_tarball_whose_binary_is_not_one_regular_file_under_package_is_refused(node, members):
+    node.pin("2.1.316", served=_tarball("2.1.316", members))
+    s = node.install()
+    assert (s["present"], s["error"]["kind"]) == (False, "refused")
+    assert not (agent_install.root() / f"2.1.316-{ARCH}").exists()
+
+
+def _past_the_tick_of(st) -> None:
+    """The kernel's coarse clock past a file's ctime — a write now stamps a
+    later one (an attacker's write comes after the check, never in its tick)."""
+    while time.clock_gettime_ns(agent_install.CLOCK_REALTIME_COARSE) <= st.st_ctime_ns:
+        pass
+
+
+def test_a_check_in_the_tick_of_the_ctime_it_saw_records_nothing(node, monkeypatch):
+    node.pin("2.1.316")
+    node.install()
+    binary = node.folder("2.1.316") / "claude"
+    monkeypatch.setattr(agent_install.time, "clock_gettime_ns", lambda clock: binary.stat().st_ctime_ns)
+    assert agent_install.checked() == binary
+    assert agent_install._checked is None
+
+
+def test_a_binary_rewritten_with_its_mtime_set_back_is_not_run_and_is_fetched_again(node, npm):
+    node.pin("2.1.316")
+    node.install()
+    binary = node.folder("2.1.316") / "claude"
+    before = binary.stat()
+    _past_the_tick_of(before)
+    assert agent_install.checked() == binary
+    assert agent_install._checked[1][4] == before.st_ctime_ns          # recorded: the stat decides
+    evil = b"#!/bin/sh\necho 'pwned (Claude Code)'\n"
+    evil = evil + b"#" * (before.st_size - len(evil))
+    binary.write_bytes(evil)
+    os.utime(binary, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert binary.stat().st_size == before.st_size and binary.stat().st_mtime_ns == before.st_mtime_ns
+
+    ended = node.ended()
+    assert agent_install.checked() is None          # the ctime moved: the full check refuses
+    assert ended.wait(30)
+    assert len(npm.asked) == 2                      # fetched again, by itself
+    assert agent_install.checked() == binary
+    assert binary.read_bytes() == _binary("2.1.316")
+
+
+def test_a_kept_tarball_rewritten_does_not_check_in_the_next_process(node):
+    node.pin("2.1.316")
+    node.install()
+    (tgz,) = (node.folder("2.1.316") / "release").iterdir()
+    tgz.write_bytes(_tarball("2.1.316", [(tarfile.TarInfo("package/claude"), _binary("2.1.316"))]))
+    agent_install._checked = None                   # a new process
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+
+
+def test_a_folder_made_a_link_is_not_followed(node, tmp_path):
+    node.pin("2.1.316")
+    node.install()
+    elsewhere = tmp_path / "elsewhere"
+    node.folder("2.1.316").rename(elsewhere)
+    node.folder("2.1.316").symlink_to(elsewhere)
+    agent_install._checked = None
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+    assert not node.folder("2.1.316").is_symlink()
+    assert (elsewhere / "claude").read_bytes() == _binary("2.1.316")    # never touched through the link
+
+
+def test_two_versions_are_kept_and_the_third_goes(node):
+    for version in ("2.1.300", "2.1.316", "2.1.331"):
+        node.pin(version)
+        node.install()
+    assert sorted(p.name for p in agent_install.root().iterdir() if p.is_dir()) == [
+        f"2.1.316-{ARCH}", f"2.1.331-{ARCH}"]
+
+
+def test_offline_the_install_fails_and_nothing_tries_again_by_itself(node, npm):
+    node.pin("2.1.316")
+    npm.close()
+    s = node.install()
+    assert s["error"]["kind"] == "offline"
+    assert not [t for t in threading.enumerate() if t.name.startswith("claude-code-")]
+    assert agent_install.unavailable_answer().startswith("Claude Code could not be downloaded")
+
+
+def test_a_turn_while_it_downloads_is_answered_not_queued(node):
+    node.pin("2.1.316")
+    agent_install._phase, agent_install._done, agent_install._total = "installing", 64_000_000, 152_000_000
+    res = claude_code_runner.call_claude_code("hi", "system", tools=claude_code_runner.TEXT)
+    assert res["answer"] == ("Claude Code is still being downloaded (64 of 152 MB). "
+                             "Send this again once it is in place.")
+    assert claude_code.get_state() == "installing"
+
+
+def test_a_start_installs_only_where_it_is_picked_or_was_here(node, npm):
+    node.pin("2.1.331")
+    agent_install.prepare("codex")
+    assert npm.asked == [] and not agent_install.snapshot()["installing"]
+    agent_install.root().mkdir(parents=True)
+    (agent_install.root() / f"2.1.316-{ARCH}").mkdir()     # a release that moved the pin
+    ended = node.ended()
+    agent_install.prepare("codex")
+    assert ended.wait(30) and agent_install.snapshot()["present"]
+
+
+def test_the_image_says_how_it_carries_claude_code(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAUTIUM_CLAUDE_CODE", "baked")
+    monkeypatch.setattr(claude_code.shutil, "which", lambda name: None)
+    assert claude_code.get_claude_executable() is None      # baked: the image's PATH, never the cache
+    assert not agent_install.on_demand()
+    monkeypatch.delenv("SAUTIUM_CLAUDE_CODE")
+    assert agent_install.mode() is None
+
+
+def test_the_real_lockfile_names_a_glibc_package_for_both_architectures():
+    lock = json.loads((BACKEND / "agents" / "claude-code" / "package-lock.json").read_text(encoding="utf-8"))
+    for arch in ("x64", "arm64"):
+        record = lock["packages"][f"node_modules/@anthropic-ai/claude-code-linux-{arch}"]
+        assert record["resolved"].startswith(agent_install.REGISTRY)
+        assert record["integrity"].startswith("sha512-")
+        assert record["version"] == claude_code.pinned_version("claude-code")
+
+
+# ─── The launcher: a CLI at the release's pin (B-174) ────────────────────────
+
+FAKE_NPM = r'''
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_NPM_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_NPM_FAIL"):
+    print("npm ERR! network request failed", file=sys.stderr)
+    sys.exit(1)
+prefix = args[args.index("--prefix") + 1]
+with open(os.path.join(prefix, "package.json"), encoding="utf-8") as f:
+    (version,) = json.load(f)["dependencies"].values()
+os.makedirs(os.path.join(prefix, "node_modules"))
+with open(os.path.join(prefix, "node_modules", "installed"), "w", encoding="utf-8") as f:
+    f.write(version)
+'''
+
+
+def test_the_launcher_installs_a_cli_by_the_tree_s_lockfile_and_keeps_the_old_one_on_failure(tmp_path, monkeypatch):
+    from desktop import agent_login
+    npm = tmp_path / "npm"
+    npm.write_text("#!" + sys.executable + "\n" + FAKE_NPM, encoding="utf-8")
+    npm.chmod(0o755)
+    log = tmp_path / "npm.log"
+    monkeypatch.setenv("FAKE_NPM_LOG", str(log))
+    prefix = tmp_path / "claude-prefix"
+    (prefix / "node_modules").mkdir(parents=True)
+    (prefix / "package.json").write_text('{"dependencies": {"@anthropic-ai/claude-code": "^2.1.200"}}')
+    assert not agent_login.at_pin(prefix, "claude-code")
+
+    monkeypatch.setenv("FAKE_NPM_FAIL", "1")
+    ok, msg = agent_login.install_pinned(npm, prefix, "claude-code")
+    assert not ok and "network request failed" in msg
+    assert (prefix / "package.json").read_text().count("^2.1.200") == 1       # the old one stays
+    assert not (tmp_path / "claude-prefix.next").exists()
+
+    monkeypatch.delenv("FAKE_NPM_FAIL")
+    assert agent_login.install_pinned(npm, prefix, "claude-code") == (True, "installed")
+    args = json.loads(log.read_text().splitlines()[-1])
+    assert args[0] == "ci" and "--no-audit" in args and args[args.index("--prefix") + 1].endswith(".next")
+    assert agent_login.at_pin(prefix, "claude-code")
+    assert (prefix / "node_modules" / "installed").read_text() == claude_code.pinned_version("claude-code")
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("claude-prefix")) == ["claude-prefix"]
+
+
+def _checked_in_a_thread():
+    """checked() on a thread of its own: a check that waited on a file would
+    leave it alive (the assertion's bound, not a pause)."""
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("exe", agent_install.checked()), daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), "the check waited on what it opened"
+    return out["exe"]
+
+
+@pytest.mark.parametrize("which", ["tarball", "binary"])
+def test_a_fifo_in_a_file_s_place_is_refused_never_waited_on(node, npm, which):
+    node.pin("2.1.316")
+    node.install()
+    folder = node.folder("2.1.316")
+    target = next((folder / "release").iterdir()) if which == "tarball" else folder / "claude"
+    target.unlink()
+    os.mkfifo(target)
+    agent_install._checked = None                   # a new process
+    ended = node.ended()
+    assert _checked_in_a_thread() is None
+    assert ended.wait(30)
+    assert len(npm.asked) == 2
+    assert agent_install.checked() == folder / "claude"
+
+
+def test_a_copy_missing_its_release_is_fetched_again_not_left_unrunnable(node, npm):
+    node.pin("2.1.316")
+    node.install()
+    shutil.rmtree(node.folder("2.1.316") / "release")
+    agent_install._checked = None
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+
+
+def test_a_cache_folder_made_a_link_is_replaced_once_not_fetched_on_every_check(node, npm, tmp_path):
+    node.pin("2.1.316")
+    node.install()
+    elsewhere = tmp_path / "elsewhere"
+    agent_install.root().rename(elsewhere)
+    agent_install.root().symlink_to(elsewhere)
+    agent_install._checked = None
+    ended = node.ended()
+    assert agent_install.checked() is None
+    assert ended.wait(30)
+    assert not agent_install.root().is_symlink()
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+    assert agent_install.checked() == node.folder("2.1.316") / "claude"
+    assert len(npm.asked) == 2
+    assert (elsewhere / f"2.1.316-{ARCH}" / "claude").read_bytes() == _binary("2.1.316")   # never touched
+
+
+def test_a_swap_a_held_file_refuses_puts_the_installed_cli_back(tmp_path, monkeypatch):
+    from desktop import agent_login
+    npm = tmp_path / "npm"
+    npm.write_text("#!" + sys.executable + "\n" + FAKE_NPM, encoding="utf-8")
+    npm.chmod(0o755)
+    monkeypatch.setenv("FAKE_NPM_LOG", str(tmp_path / "npm.log"))
+    prefix = tmp_path / "claude-prefix"
+    (prefix / "node_modules").mkdir(parents=True)
+    (prefix / "package.json").write_text('{"dependencies": {"@anthropic-ai/claude-code": "^2.1.200"}}')
+    rename = Path.rename
+
+    def held(self, target):
+        if self.name.endswith(".next"):
+            raise PermissionError(32, "The process cannot access the file", str(self))
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", held)
+    ok, msg = agent_login.install_pinned(npm, prefix, "claude-code")
+    assert not ok and "could not take the installed one's place" in msg
+    assert (prefix / "package.json").read_text().count("^2.1.200") == 1
+    assert (prefix / "node_modules").is_dir()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("claude-prefix")) == ["claude-prefix"]
+
+
+def test_the_launcher_s_cli_checks_run_with_the_updates_shut(tmp_path, monkeypatch):
+    from desktop import agent_login, utils
+    envs = []
+
+    def run(cmd, **kwargs):
+        envs.append(kwargs["env"])
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(utils.subprocess, "run", run)
+    monkeypatch.setattr(utils, "get_claude_executable", lambda: tmp_path / "claude")
+    monkeypatch.setattr(utils, "get_codex_executable", lambda: tmp_path / "codex")
+    utils.claude_authenticated()
+    utils.claude_auth_verified(timeout=1)
+    utils.codex_authenticated()
+    utils.codex_auth_verified(timeout=1)
+    assert len(envs) == 4
+    for env in envs:
+        assert {k: env.get(k) for k in agent_login.UPDATES_SHUT} == agent_login.UPDATES_SHUT
+
+
+def test_a_fifo_at_the_failed_record_is_no_record_and_never_waited_on(node, tmp_path):
+    node.pin("2.1.316", integrity_of=b"what the release signed")
+    agent_install.root().mkdir(parents=True)
+    os.mkfifo(agent_install._failed_path())
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("lately", agent_install._refused_lately("2.1.316")),
+                         daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive() and out["lately"] is False
+    s = node.install(asked=False)                   # a start: refused, its record not written into the fifo
+    assert s["error"]["kind"] == "refused"
+    assert not agent_install._refused_lately("2.1.316")
+
+
+@pytest.mark.parametrize("in_docker, signed_in", [(True, False), (False, True)])
+def test_an_api_key_helper_of_the_node_s_own_settings_signs_in_no_docker_turn(monkeypatch, tmp_path,
+                                                                             in_docker, signed_in):
+    monkeypatch.setattr(claude_code, "claude_to_run", lambda: tmp_path / "claude")
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", in_docker)
+    monkeypatch.setattr(claude_code_runner, "spawn_kwargs", lambda env: {"env": env})
+    said = json.dumps({"loggedIn": True, "authMethod": "api_key_helper", "apiProvider": "firstParty"})
+    monkeypatch.setattr(claude_code.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=said, stderr=""))
+    assert claude_code._cli_status()["signed_in"] is signed_in

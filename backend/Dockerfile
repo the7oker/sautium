@@ -160,18 +160,28 @@ RUN npm ci --prefix /opt/agents/claude-code --no-audit --no-fund \
     && npm cache clean --force
 ENV PATH=/opt/agents/claude-code/node_modules/.bin:/opt/agents/codex/node_modules/.bin:$PATH
 ENV DISABLE_AUTOUPDATER=1
+ENV DISABLE_UPDATES=1
+# Claude Code is in this image (it is built where it runs, never published):
+# said as the CPU image says it (Dockerfile.mac)
+ENV SAUTIUM_CLAUDE_CODE=baked
+LABEL org.sautium.claude-code=baked
 
 # The node's user: the backend and the agent CLIs run as it. The image's
 # entrypoint (node_user.py, root's, outside /app — which that user can write)
 # hands it the node's folders and drops root, then runs the command.
 # codex-agent is the codex working root — its instructions files land there.
+# Claude Code's working directory is root's, and so is every folder above it:
+# the CLI reads the project files and settings of each, so none is the node's
+# to write (claude_code_runner.DOCKER_CWD, AGENT-PIN-1).
 RUN useradd -m -s /bin/bash agent \
     && mkdir -p /home/agent/.claude/debug \
     && mkdir -p /home/agent/.claude/projects \
     && echo '{}' > /home/agent/.claude/settings.json \
     && mkdir -p /home/agent/.codex /home/agent/codex-agent /home/agent/.cache \
     && chown -R agent:agent /home/agent/.claude \
-        /home/agent/.codex /home/agent/codex-agent /home/agent/.cache
+        /home/agent/.codex /home/agent/codex-agent /home/agent/.cache \
+    && mkdir -p /usr/local/lib/sautium/claude-agent/.claude \
+    && echo '{}' > /usr/local/lib/sautium/claude-agent/.claude/settings.json
 COPY node_user.py /usr/local/lib/sautium/node_user.py
 ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]
 

@@ -885,6 +885,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Streaming preview init failed: {e}")
 
+    # Claude Code on an image that fetches it (agent_install): where it is
+    # the pick, or a version of it is here, the start installs the release's
+    # version or checks the one in place
+    import agent_install
+    from routers.settings import _read as _read_setting
+    agent_install.prepare(_read_setting("ai.provider"))
+
     # Start chat SSE listener
     from routers.p2p import start_chat_listener, stop_chat_listener
     start_chat_listener()
