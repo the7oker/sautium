@@ -2092,7 +2092,7 @@ def test_f7_a_takeover_whose_start_hqplayer_refuses_leaves_the_spot_and_holds_th
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         _wait(lambda: mgr._latest_status.get("resume") is not None, timeout=10)
         st = mgr._latest_status
         spot = st["resume"]
@@ -2106,7 +2106,7 @@ def test_f7_a_takeover_whose_start_hqplayer_refuses_leaves_the_spot_and_holds_th
         # its clear: the spot and the held listen stand through it
         for _ in range(4):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         roon.stop()
         roon._send("<PlaylistClear/>")
         k = len(fake.commands)
@@ -2344,7 +2344,7 @@ def test_roons_one_entry_against_a_one_slot_streamed_queue_is_no_mirror_of_ours(
         if roon_does == "its refused start":
             for _ in range(6):
                 roon.play_again()
-                time.sleep(0.15)
+                playback_clocks.passes(0.15)
         assert _wait(lambda: mgr._latest_status.get("resume") is not None, timeout=10)
         if roon_does != "its refused start":
             roon.stop()
@@ -2484,7 +2484,7 @@ def test_p7_the_refusal_of_roons_track_is_said_beside_the_spot_in_the_nodes_word
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         _wait(lambda: _refused_said(mgr._latest_status), timeout=10)
         st = mgr._latest_status
         _observed("P7", status={k_: st.get(k_) for k_ in ("state", "track_index", "source", "resume",
@@ -2525,7 +2525,7 @@ def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, m
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: mgr._latest_status.get("resume") is not None, timeout=10)
         assert b._mirror == "drift"
         fake.refuse_play.clear()
@@ -3975,7 +3975,7 @@ def test_p7_no_refusal_said_once_roons_next_track_played_and_stopped(fake, liste
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         roon.play_track()                          # its next pick, at a rate HQPlayer takes
         assert _wait(lambda: fake.state == PLAYING and fake.position >= 2, timeout=10)
@@ -4008,7 +4008,7 @@ def test_p7_roons_next_refused_track_is_not_said_with_the_first_ones_reason(fake
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         first = _refused_said(mgr._latest_status)
         with open(tmp_path / "HQPlayer6Desktop.log", "a") as log:
@@ -4016,7 +4016,7 @@ def test_p7_roons_next_refused_track_is_not_said_with_the_first_ones_reason(fake
         roon.play_track()                          # Static Bloom: refused too
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         st = mgr._latest_status
@@ -4045,7 +4045,7 @@ def test_p13_each_refused_track_of_roons_gets_a_row_of_its_own(fake, listens, mo
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         first = _refused_said(mgr._latest_status)
         with open(tmp_path / "HQPlayer6Desktop.log", "a") as log:
@@ -4054,7 +4054,7 @@ def test_p13_each_refused_track_of_roons_gets_a_row_of_its_own(fake, listens, mo
         roon.play_track()                          # Static Bloom: refused too
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         said = _wait(lambda: "192 kHz" in (_refused_said(mgr._latest_status) or ""), timeout=15)
         rows = [a for a in diag.attempts() if a.intent == "other"]       # the newest first
         st = mgr._latest_status
@@ -4198,7 +4198,7 @@ def _a8s_first_refusal(fake, mgr, roon):
     roon.play_track()
     for _ in range(6):
         roon.play_again()
-        time.sleep(0.15)
+        playback_clocks.passes(0.15)
     assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
     return _refused_said(mgr._latest_status)
 
@@ -4242,7 +4242,7 @@ def test_p13_a_read_between_roons_add_and_its_play_leaves_the_next_refusal_its_r
         _write(log, "& 2026/11/02 18:00:30 No suitable output rate for 192000, stop")     # at Roon's Play
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         said = _wait(lambda: "192 kHz" in (_refused_said(mgr._latest_status) or ""), timeout=15)
         rows = [a.verdict["sentence"] for a in diag.attempts() if a.intent == "other"]
         _observed("P13-add-play", first=first, early=early, now=_refused_said(mgr._latest_status), rows=rows)
@@ -4275,7 +4275,7 @@ def test_p13_a_dsp_change_in_f7s_state_leaves_the_next_refused_track_its_row(fak
         roon.play_track()                          # Static Bloom: refused too
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         said = _wait(lambda: "192 kHz" in (_refused_said(mgr._latest_status) or ""), timeout=15)
         _observed("P13-dsp", first=first, change=out, now=_refused_said(mgr._latest_status),
                   node_commands=_node_commands(fake, n, roon))
@@ -4333,14 +4333,14 @@ def test_p13_one_read_of_hqplayers_log_at_a_time_makes_one_row_per_refused_track
         for i in range(10):
             _write(log, f"& 2026/11/02 18:00:{30 + i:02d} No suitable output rate for {rate}, stop")
             roon.play_again()
-            time.sleep(0.4)
+            playback_clocks.passes(0.4)
         gate.set()
         said = f"{rate[:-3]} kHz"
         assert _wait(lambda: said in (_refused_said(mgr._latest_status) or ""), timeout=15)
         for i in range(4):                         # Roon's Play sent again on the playlist a row named
             _write(log, f"& 2026/11/02 18:00:{50 + i:02d} No suitable output rate for {rate}, stop")
             roon.play_again()
-            time.sleep(0.4)
+            playback_clocks.passes(0.4)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         rows = [a.verdict["sentence"] for a in diag.attempts() if a.intent == "other"]
@@ -4403,7 +4403,7 @@ def test_p12_the_row_stays_while_roon_sends_its_play_again(fake, listens, monkey
         said = []
         for _ in range(16):                        # 4 s more of Roon's Play sent again
             roon.play_again()
-            time.sleep(0.25)
+            playback_clocks.passes(0.25)
             said.append(bool(_refused_said(mgr._latest_status)))
         _observed("P12-row-stays", said=said)
         assert all(said), said
@@ -4447,7 +4447,7 @@ def test_p13_a_refusal_the_log_names_no_words_for_is_read_twice_at_most(fake, li
             if cause == "no-words-for-it":
                 _write(log, f"& 2026/11/02 18:00:{i:02d} StartAudioClient(): no formats available")
             roon.play_again()
-            time.sleep(0.25)
+            playback_clocks.passes(0.25)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=5)
         rows = [a for a in diag.attempts() if a.intent == "other"]
@@ -4481,7 +4481,7 @@ def test_p13_a_seek_in_f7s_state_leaves_the_next_refused_track_its_row(fake, lis
         roon.play_track()                          # Static Bloom: refused too
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         said = _wait(lambda: "192 kHz" in (_refused_said(mgr._latest_status) or ""), timeout=10)
         st = mgr._latest_status
         _observed("P13-seek", first=first, now=_refused_said(st), resume=st.get("resume"),
@@ -4516,7 +4516,7 @@ def test_p13_roons_refused_track_after_a_takeover_it_played_gets_its_row(fake, l
         roon.play_track()
         for _ in range(8):
             roon.play_again()
-            time.sleep(0.2)
+            playback_clocks.passes(0.2)
         said = _wait(lambda: "192 kHz" in (_refused_said(mgr._latest_status) or ""), timeout=10)
         st = mgr._latest_status
         _observed("P13-after-D3", state=st.get("state"), resume=st.get("resume"), now=_refused_said(st),
@@ -4713,7 +4713,7 @@ def test_p7_a_read_under_way_across_the_persons_seek_says_no_row_beside_the_move
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(held.is_set, timeout=10), "F7's read never began"
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2
                      and mgr._latest_status.get("state") == "stopped", timeout=10), "no F7 spot"
@@ -4831,12 +4831,12 @@ def test_p7_a_queue_edit_in_f7s_state_keeps_the_row(fake, listens, monkeypatch, 
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         k = len(pushed)
         from test_hqp_backend import _item
         mgr.append([_item("E:/Music/A/09.flac", 9)])
-        time.sleep(2.5)
+        playback_clocks.passes(2.5)
         seen = [(p.get("state"), p.get("track_index"), (p.get("diagnosis") or {}).get("code"),
                  _refused_said(p)) for p in pushed[k:]]
         _observed("P7-idle", seen=seen)
@@ -4871,7 +4871,7 @@ def test_p7_a_cause_the_log_named_before_the_takeover_is_not_the_other_apps(fake
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2, timeout=10), "no F7 spot"
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
@@ -4945,7 +4945,7 @@ def test_p7_the_row_goes_with_the_spot_it_was_read_under(fake, listens, monkeypa
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         _wait(lambda: _refused_said(mgr._latest_status), timeout=10)
         assert b.seek(30)
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("position") == 30
@@ -5121,7 +5121,7 @@ def test_b2_the_nodes_own_judged_refusal_is_not_the_other_apps(fake, listens, mo
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2, timeout=10), \
             mgr._latest_status
         k = len(fake.commands)
@@ -5148,7 +5148,7 @@ def test_f_the_row_goes_with_the_spot_its_track_took_out_of_the_queue(fake, list
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         n = _mark(fake, roon)
         assert mgr.remove(2)
@@ -5210,7 +5210,7 @@ def test_g_roons_refused_track_played_after_all_leaves_no_row(fake, listens, mon
         roon.play_track()
         for _ in range(6):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
         fake.refuse_play.clear()                   # the rate set right in HQPlayer
         roon.play_again()
@@ -5310,7 +5310,7 @@ def _f7(fake, monkeypatch, tmp_path, *, rests_nowhere=False):
     uri = roon.play_track()
     for _ in range(6):
         roon.play_again()
-        time.sleep(0.15)
+        playback_clocks.passes(0.15)
     assert _wait(lambda: _refused_said(mgr._latest_status), timeout=10), "no refusal said at F7"
     return roon, mgr, b, uri
 
@@ -5319,7 +5319,7 @@ def _roon_plays_again(fake, roon, times=4):
     """A8: Roon's Play sent again on its refused track, 4–5 a second."""
     for _ in range(times):
         roon.play_again()
-        time.sleep(0.25)
+        playback_clocks.passes(0.25)
 
 
 @pytest.mark.parametrize("nowhere", [False, True])
@@ -5492,7 +5492,7 @@ def test_f_the_row_stands_through_roons_play_sent_again(fake, listens, monkeypat
         seen = []
         for _ in range(12):
             roon.play_again()
-            time.sleep(0.25)
+            playback_clocks.passes(0.25)
             seen.append(_refused_said(mgr._latest_status))
         _observed("F", seen=[bool(s) for s in seen], playlist=[u[-22:] for u in fake.playlist])
         assert all(seen), f"the row stood down in F7's state: {[bool(s) for s in seen]}"
@@ -5975,7 +5975,7 @@ def test_what_another_controller_did_to_hqplayer_is_one_event_each(fake, listens
                     "& 2026/11/02 18:00:01 No suitable output rate for 96000, stop\n")
         for _ in range(4):
             roon.play_again()
-            time.sleep(0.15)
+            playback_clocks.passes(0.15)
         assert _wait(lambda: (mgr._latest_status.get("output_event") or {}).get("kind") == "refused", timeout=10)
         refused = mgr._latest_status["output_event"]
         assert refused == {"id": mgr._latest_status["diagnosis"]["id"], "kind": "refused",

@@ -78,6 +78,9 @@ click>=8.1.7
 tqdm>=4.66.1
 numpy>=1.26.3
 pandas>=2.2.0
+# The IANA zone database for zoneinfo where the system has none (Windows, a slim image):
+# the dumps' night window is read in the zone the person's browser names
+tzdata>=2025.2
 scipy>=1.2.0
 
 # HTTP Client
