@@ -3,9 +3,10 @@
 for (docs/RELEASING.md, "The node's images"; scripts/release.py images build
 runs each step with `docker buildx`, where the step belongs).
 
-    image_sources.py inventory <out>               in the published image itself, once per architecture
-    image_sources.py ubuntu <wanted> <apt> <dest>  in the image's own Ubuntu base
-    image_sources.py pypi <wanted> <dest>          beside it
+    image_sources.py inventory <table> <out>          in the published image itself, once per architecture
+    image_sources.py ubuntu <wanted> <apt> <dest>     in the image's own Ubuntu base
+    image_sources.py pypi <wanted> <dest>             beside it
+    image_sources.py bundled <wanted> <dest> <list>   beside it
 
 `inventory` lists every package the image holds with its version — Ubuntu's
 (by dpkg: the package, its version, its source package and that version, the
@@ -17,6 +18,27 @@ listed for its sources that needs none costs some bytes, one left out is a
 duty not met. It also copies the image's own apt lists beyond Ubuntu's (the
 PostgreSQL project's, with the key they are signed by), so the sources are
 asked of the archive the binaries came from.
+
+A Python package is marked by its own declared licence, which says nothing
+of the libraries its wheel carries: GCC's runtime grafted into numpy and
+scipy, libsndfile shipped as soundfile's data, the C library's loader in
+torchvision's. So `inventory` also reads every ELF file a distribution's
+RECORD names that is not one of its extension modules (those define
+`PyInit_<name>`, the symbol the import system calls), and identifies each by
+its name — its soname, the repair tool's hash taken out — through the table
+beside this script (bundled_libraries.json): the project, the licence, and
+whether it is copyleft. A copyleft library's version is what the library
+itself carries, read the ways its row names: the package build its debug
+link names (`<file>-<version>-<release>.<arch>.debug`), a GNU build id or
+the file's own digest the row pins to a build, the GCC release its
+`.comment` names (a GCC runtime library is compiled by the GCC it belongs
+to), or a version string; the row names that version's source by URL and
+SHA-256. A permissive library is listed with its licence text: the wheel's
+own licence file that holds it, else the text the row pins. What the table
+does not know is listed as unknown, and images build stops on it by name.
+
+`bundled` downloads the copyleft libraries' sources and the pinned licence
+texts, each checked against its digest.
 
 `ubuntu` downloads each marked source package at its exact version with
 `apt-get source --download-only` (apt checks every file against the signed
@@ -37,12 +59,13 @@ import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # The GPL's family as copyright files and package metadata spell it: SPDX-ish
 # identifiers (GPL-2+, LGPL-2.1, AGPL-3.0-or-later) and the licences' own names
@@ -57,6 +80,82 @@ PYPI = "https://pypi.org/pypi"
 def gpl(text: str) -> bool:
     """Whether a licence statement names the GPL or the LGPL."""
     return bool(_GPL.search(text or ""))
+
+
+# -- ELF: what a file a wheel carries says of itself -------------------------------
+
+_PT_INTERP, _DT_SONAME, _SHT_NOBITS = 3, 14, 8
+# What a repair tool adds to a library's name to keep it apart from the
+# system's: auditwheel's `-<8 hex>` (twice, for a library grafted into a wheel
+# whose own libraries were grafted before), PyTorch's `.<8 hex>`
+_REPAIR_HASH = re.compile(r"(?:[-.][0-9a-f]{8})+(?=\.so(?:\.|$))")
+# A distribution's build names its package in the debug link:
+# `<file>-<version>-<release>.<arch>.debug` (RHEL 8's and AlmaLinux's)
+_DEBUGLINK_BUILD = re.compile(r"^.+?\.so(?:\.[0-9A-Za-z]+)*-(?P<version>[0-9][^-]*-[^-]+)\.(?:x86_64|aarch64)\.debug$")
+
+
+def elf_facts(path: Path) -> Optional[dict]:
+    """What an ELF file says of itself, read from its headers: its soname,
+    whether it is a program (it names an interpreter), whether it defines
+    `PyInit_<its module name>` — the one symbol the import system calls, so
+    a file that does is an extension module —, the GCC releases its
+    `.comment` names, its `.gnu_debuglink` (a distribution's build names its
+    package there) and its GNU build id. None for a file that is not ELF."""
+    with open(path, "rb") as f:
+        ident = f.read(16)
+        if len(ident) < 16 or ident[:4] != b"\x7fELF" or ident[4] not in (1, 2) or ident[5] not in (1, 2):
+            return None
+        wide, order = ident[4] == 2, "<" if ident[5] == 1 else ">"
+        header = struct.unpack(order + ("HHIQQQIHHHHHH" if wide else "HHIIIIIHHHHHH"), f.read(48 if wide else 36))
+        phoff, shoff, phentsize, phnum, shentsize, shnum, shstrndx = header[4], header[5], *header[8:]
+        f.seek(phoff)
+        interp = any(struct.unpack_from(order + "I", f.read(phentsize))[0] == _PT_INTERP for _ in range(phnum))
+        f.seek(shoff)
+        layout = order + ("IIQQQQIIQQ" if wide else "IIIIIIIIII")
+        sections = [struct.unpack(layout, f.read(shentsize)) for _ in range(shnum if shoff else 0)]
+
+        def body(index: int) -> bytes:
+            kind, offset, size = sections[index][1], sections[index][4], sections[index][5]
+            if kind == _SHT_NOBITS:
+                return b""
+            f.seek(offset)
+            return f.read(size)
+
+        def text(table: bytes, at: int) -> str:
+            return table[at:table.index(b"\0", at)].decode("latin-1")
+
+        names = body(shstrndx) if sections else b""
+        by_name = {text(names, s[0]): i for i, s in enumerate(sections)}
+        soname, extension = None, False
+        if ".dynamic" in by_name:
+            strings = body(sections[by_name[".dynamic"]][6])
+            entry = order + ("qQ" if wide else "iI")
+            dynamic = body(by_name[".dynamic"])
+            for at in range(0, len(dynamic), struct.calcsize(entry)):
+                tag, value = struct.unpack_from(entry, dynamic, at)
+                if tag == _DT_SONAME:
+                    soname = text(strings, value)
+            module = path.name.split(".", 1)[0]
+            init = "PyInit_" + (path.parent.name if module == "__init__" else module)
+            if ".dynsym" in by_name and b"\0" + init.encode() + b"\0" in b"\0" + strings:
+                symbol = order + ("IBBHQQ" if wide else "IIIBBH")
+                table = body(by_name[".dynsym"])
+                for at in range(0, len(table), struct.calcsize(symbol)):
+                    fields = struct.unpack_from(symbol, table, at)
+                    if (fields[3] if wide else fields[5]) != 0 and text(strings, fields[0]) == init:
+                        extension = True
+                        break
+        comment = body(by_name[".comment"]).decode("latin-1") if ".comment" in by_name else ""
+        debuglink = text(body(by_name[".gnu_debuglink"]), 0) if ".gnu_debuglink" in by_name else None
+        build_id = None
+        if ".note.gnu.build-id" in by_name:
+            note = body(by_name[".note.gnu.build-id"])
+            name_size, desc_size, _ = struct.unpack_from(order + "III", note)
+            start = 12 + (name_size + 3) // 4 * 4
+            build_id = note[start:start + desc_size].hex()
+    return {"soname": soname, "program": interp, "extension": extension,
+            "gcc": sorted(set(re.findall(r"GCC: \([^)]*\) ([0-9]+\.[0-9]+\.[0-9]+)", comment))),
+            "debuglink": debuglink, "build_id": build_id}
 
 
 # -- inventory -------------------------------------------------------------------
@@ -83,11 +182,107 @@ def ubuntu_packages(dpkg_lines: Iterable[str], doc_root: Path) -> List[dict]:
     return sorted(found, key=lambda p: p["package"])
 
 
-def python_packages(site: Path) -> List[dict]:
+def load_table(path: Path) -> List[dict]:
+    """The rows of the bundled libraries' table (bundled_libraries.json)."""
+    table = json.loads(path.read_text(encoding="utf-8"))
+    if table.get("format") != 1:
+        raise SystemExit(f"{path.name}: a format this script does not read ({table.get('format')!r})")
+    return table["libraries"]
+
+
+def _dist_key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def library_version(row: dict, path: Path, facts: dict) -> Optional[str]:
+    """The version of the library `row` identified, by the first of the
+    row's ways to read it that names one — never a guess: a way that finds
+    nothing, or more than one, gives way to the next, and after the last
+    the version is unknown."""
+    for way in row.get("version", []):
+        if way == "debuglink":
+            built = _DEBUGLINK_BUILD.match(facts["debuglink"] or "")
+            if built:
+                return built.group("version")
+        elif way == "build_id":
+            if facts["build_id"] in row.get("build_ids", {}):
+                return row["build_ids"][facts["build_id"]]
+        elif way == "digest":
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest in row.get("digests", {}):
+                return row["digests"][digest]
+        elif way == "gcc":
+            # A GCC runtime library is compiled by the GCC it is part of; an
+            # older release beside it in .comment is the C library's start files
+            if facts["gcc"]:
+                return max(facts["gcc"], key=lambda v: tuple(int(n) for n in v.split(".")))
+        elif way == "string":
+            said = set(re.findall(row["string"].encode(), path.read_bytes()))
+            if len(said) == 1:
+                return said.pop().decode("latin-1")
+        else:
+            raise SystemExit(f"bundled_libraries.json: {row['project']}: no way {way!r} to read a version")
+    return None
+
+
+def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List[str]) -> Tuple[List[dict], dict]:
+    """Every library a distribution carries — each ELF file of its RECORD
+    that is not one of its extension modules: what a repair tool grafted
+    into `<name>.libs/`, what it ships as data (soundfile's libsndfile), its
+    own libraries and programs — identified by the table: (the libraries,
+    the texts of the distribution's licence files they cite). A library
+    the table does not name, a copyleft one whose version or source it does
+    not know, a permissive one whose licence text is found nowhere, is
+    listed with `unknown`: images build stops on it by name."""
+    licence_files = sorted(f for f in files if _LICENCE_FILE.search(f) or ".dist-info/licenses/" in f)
+    own_files = [f for f in licence_files if ".dist-info/" in f]
+    texts: Dict[str, str] = {}
+    found = []
+    for relative in files:
+        path = site / relative
+        if not path.is_file() or path.is_symlink():
+            continue
+        facts = elf_facts(path)
+        if facts is None or facts["extension"]:
+            continue
+        name = _REPAIR_HASH.sub("", facts["soname"] or path.name)
+        entry = {"file": relative, "name": name}
+        rows = [r for r in table if re.fullmatch(r["name"], name)
+                and ("of" not in r or _dist_key(dist_name) in map(_dist_key, r["of"]))]
+        if not rows:
+            found.append({**entry, "unknown": "no row of the table names it"})
+            continue
+        row = rows[0]
+        entry.update(project=row["project"], licence=row["licence"], copyleft=row["copyleft"])
+        if row["copyleft"]:
+            version = library_version(row, path, facts)
+            if version is None:
+                entry["unknown"] = "its version: the library names none the table can read"
+            elif version not in row.get("sources", {}):
+                entry.update(version=version, unknown=f"the source of version {version}: the table has none")
+            else:
+                entry.update(version=version, source=row["sources"][version])
+        else:
+            held = own_files if row.get("own") else [
+                f for f in licence_files
+                if any(re.search(t, (site / f).read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+                       for t in row.get("texts", []))]
+            if held:
+                entry["licence_file"] = held[0]
+                texts[held[0]] = (site / held[0]).read_text(encoding="utf-8", errors="replace")
+            elif "text" in row:
+                entry["licence_text"] = row["text"]
+            else:
+                entry["unknown"] = "its licence text: neither the wheel's licence files nor the table hold it"
+        found.append(entry)
+    return sorted(found, key=lambda b: b["file"]), texts
+
+
+def python_packages(site: Path, table: List[dict]) -> List[dict]:
     """The distributions installed in `site`: the licence each declares
     (License-Expression, License, its License :: classifiers), its own
-    licence files read where it declares none, and the shared libraries
-    its wheel carries beside it (auditwheel's `<name>.libs/`)."""
+    licence files read where it declares none, and the libraries its wheel
+    carries (bundled_libraries)."""
     found = []
     for dist in importlib.metadata.distributions(path=[str(site)]):
         meta = dist.metadata
@@ -104,9 +299,11 @@ def python_packages(site: Path) -> List[dict]:
         licence = expression or "; ".join(filter(None, [stated.splitlines()[0][:200] if stated else "",
                                                         *[c.split(" :: ")[-1] for c in classifiers]]))
         entry = {"name": meta["Name"], "version": dist.version, "licence": licence, "gpl": marked}
-        bundled = sorted(f.split("/")[-1] for f in files if re.match(r"[^/]+\.libs/[^/]+$", f))
+        bundled, texts = bundled_libraries(table, meta["Name"], site, files)
         if bundled:
             entry["bundled"] = bundled
+        if texts:
+            entry["licence_texts"] = texts
         found.append(entry)
     return sorted(found, key=lambda p: p["name"].lower())
 
@@ -151,7 +348,7 @@ def apt_lists(out: Path) -> None:
             shutil.copyfile(key, target)
 
 
-def inventory(out: Path) -> None:
+def inventory(table: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     listed = subprocess.run(
         ["dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${binary:Package}\t${Version}\t"
@@ -167,7 +364,7 @@ def inventory(out: Path) -> None:
                      "deno": _version("deno", "--version"),
                      "claude-code": os.environ.get("SAUTIUM_CLAUDE_CODE")},
         "ubuntu": ubuntu_packages(listed, Path("/usr/share/doc")),
-        "python": python_packages(site),
+        "python": python_packages(site, load_table(table)),
         "npm": npm_packages(roots),
     }
     (out / "packages.json").write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -274,14 +471,32 @@ def pypi_sources(wanted: List[dict], dest: Path) -> None:
     (dest / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
 
 
+def bundled_sources(wanted: List[dict], dest: Path, listing: Path) -> None:
+    """The sources of the copyleft libraries the wheels carry, and the
+    licence texts of permissive ones the wheels do not, each fetched once
+    and checked against the digest the table pins; the list of what was
+    fetched into `listing`."""
+    dest.mkdir(parents=True, exist_ok=True)
+    fetched = []
+    for item in sorted(wanted, key=lambda w: w["file"]):
+        target = dest / item["file"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _download(item["url"], target, item["sha256"])
+        fetched.append({"file": item["file"], "url": item["url"], "sha256": item["sha256"]})
+    listing.mkdir(parents=True, exist_ok=True)
+    (listing / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     step, *args = sys.argv[1:]
     if step == "inventory":
-        inventory(Path(args[0]))
+        inventory(Path(args[0]), Path(args[1]))
     elif step == "ubuntu":
         ubuntu_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]))
     elif step == "pypi":
         pypi_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]))
+    elif step == "bundled":
+        bundled_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]))
     else:
         raise SystemExit(f"no step {step!r}")
 

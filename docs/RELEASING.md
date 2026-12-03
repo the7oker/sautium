@@ -367,6 +367,27 @@ makes, so a box downloads what its release names instead of compiling it.
   image. A GPL package whose sources the step cannot fetch stops it.
   Boxes never pull the sources. The variants share one Ubuntu source list,
   fetched once and stored once (a linked layer of the builder's cache).
+- **The libraries the wheels carry** (since 2026-12-02, AGENT-PIN-1 Q13). A
+  Python package's licence says nothing of what its wheel carries — GCC's
+  runtime in numpy, scipy and torch, libsndfile in soundfile, the C
+  library's loader in torchvision. The list reads every ELF file each
+  distribution's RECORD names but its own extension modules (those define
+  `PyInit_<name>`) and identifies each by its soname, the repair tool's
+  hash taken out, through `scripts/bundled_libraries.json`: the project, the
+  licence, copyleft or not. A copyleft library's version is the one it
+  carries — the package build its debug link names, a build id or a file
+  digest the row pins to a build, the GCC release of its `.comment`, a
+  version string — and its row names that version's source by URL and
+  SHA-256 (a distribution's source RPM for a distribution's build, the
+  upstream tarball for an upstream one); the sources go into the artifact's
+  `/bundled/`, fetched once a version and checked. A permissive one is
+  listed with its licence text: the wheel's own licence file that holds it,
+  else the text its row pins (fetched into `/bundled/licences/`). A library
+  the table does not know, or a copyleft one whose version or source it
+  does not, stops `images build` by name: add its row (pin a new build's
+  version by comparing its build id or its bytes with the build's own
+  package) and run it again. `tag` refuses sources whose package list names
+  a copyleft library its `/bundled/` layer does not hold.
 - **The file's format.** An installed node reads the list with the agent
   it has, and a format that agent does not know is a release that names no
   image — a board that cannot build would be stranded on it. A new format is

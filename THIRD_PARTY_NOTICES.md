@@ -71,10 +71,16 @@ with a list of every package in it with its version (Ubuntu's, with their
 source packages; Python's; npm's; Node.js, Deno and CPython) and the sources
 of its GPL and LGPL packages at those exact versions — Ubuntu's source
 packages from the Ubuntu archive, and the Python packages' source
-distributions from PyPI: one artifact in the same registry repository as the
-image, tagged `<variant>-<key>-sources`, its digest named beside the image's
-in `desktop/release_images.json` (`sources`), the list at its
-`/packages.json`.
+distributions from PyPI — and, for the shared libraries its Python packages'
+wheels carry, each one's licence (the GCC runtime libraries libgomp,
+libgfortran and libquadmath, libsndfile, libxcrypt, libkeyutils and the GNU
+C Library's loader with the source of the very build carried, a
+distribution's source package or the upstream release; the permissive ones
+with their licence texts): one artifact in the same registry repository as
+the image, tagged `<variant>-<key>-sources`, its digest named beside the
+image's in `desktop/release_images.json` (`sources`), the list at its
+`/packages.json`, the wheels' libraries' sources and texts under
+`/bundled/`.
 
 ## Carried in the tree (Web UI)
 

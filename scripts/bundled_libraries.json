@@ -1,0 +1,525 @@
+{
+ "format": 1,
+ "libraries": [
+  {
+   "name": "libgomp\\.so\\.1(\\.0\\.0)?",
+   "project": "GCC's OpenMP runtime (libgomp)",
+   "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "gcc"
+   ],
+   "sources": {
+    "8.5.0-28.el8_10.alma.1": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/gcc-8.5.0-28.el8_10.alma.1.src.rpm",
+     "sha256": "c94dbbd2cd6d5d01a5a6822ea18f8ce34942c25a80e17b4682d547d5e652dbd0"
+    },
+    "13.3.0": {
+     "url": "https://ftp.gnu.org/gnu/gcc/gcc-13.3.0/gcc-13.3.0.tar.xz",
+     "sha256": "0845e9621c9543a13f484e94584a49ffc0129970e9914624235fc1d061a0c083"
+    }
+   }
+  },
+  {
+   "name": "libgfortran\\.so\\.5(\\.0\\.0)?",
+   "project": "GCC's Fortran runtime (libgfortran)",
+   "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "build_id",
+    "gcc"
+   ],
+   "build_ids": {
+    "5bbe74eb6855e0a2c043c0bec2f484bf3e9f14c0": "8.3.1-2.1.1.el7",
+    "6f2fd2558e55f866933a2c84b460699ad2d01db0": "8.3.1-2.1.1.el7"
+   },
+   "sources": {
+    "8.3.1-2.1.1.el7": {
+     "url": "https://vault.centos.org/7.9.2009/os/Source/SPackages/gcc-libraries-8.3.1-2.1.1.el7.src.rpm",
+     "sha256": "cf2a1d2c2e5a56eb2e495c2638e64769b73db07555e1f7ce34cbd9feff6891f5"
+    },
+    "8.5.0-26.el8_10.alma.1": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/gcc-8.5.0-26.el8_10.alma.1.src.rpm",
+     "sha256": "0911864c260a75ae030f3144616e7e5e1359e04ce1c9730ab83906486e3bc79f"
+    },
+    "8.5.0-28.el8_10.alma.1": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/gcc-8.5.0-28.el8_10.alma.1.src.rpm",
+     "sha256": "c94dbbd2cd6d5d01a5a6822ea18f8ce34942c25a80e17b4682d547d5e652dbd0"
+    }
+   }
+  },
+  {
+   "name": "libquadmath\\.so\\.0(\\.0\\.0)?",
+   "project": "GCC's quad-precision maths library (libquadmath)",
+   "licence": "LGPL-2.1-or-later",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "build_id",
+    "gcc"
+   ],
+   "build_ids": {
+    "549b4c82347785459571c79239872ad31509dcf4": "4.8.5-44.el7"
+   },
+   "sources": {
+    "4.8.5-44.el7": {
+     "url": "https://vault.centos.org/7.9.2009/os/Source/SPackages/gcc-4.8.5-44.el7.src.rpm",
+     "sha256": "642c4085f6af9565e39583e54a9d7a5d9e6b93dd8c8e9474aec8a892d6c7aa36"
+    },
+    "8.5.0-26.el8_10.alma.1": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/gcc-8.5.0-26.el8_10.alma.1.src.rpm",
+     "sha256": "0911864c260a75ae030f3144616e7e5e1359e04ce1c9730ab83906486e3bc79f"
+    }
+   }
+  },
+  {
+   "name": "libsndfile\\.so\\.1(\\.[0-9]+)*",
+   "project": "libsndfile",
+   "licence": "LGPL-2.1-or-later",
+   "copyleft": true,
+   "version": [
+    "string"
+   ],
+   "string": "libsndfile-([0-9]+\\.[0-9]+\\.[0-9]+)",
+   "sources": {
+    "1.2.2": {
+     "url": "https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz",
+     "sha256": "3799ca9924d3125038880367bf1468e53a1b7e3686a934f098b7e1d286cdb80e"
+    }
+   }
+  },
+  {
+   "name": "libkeyutils\\.so\\.1(\\.[0-9]+)*",
+   "project": "keyutils (libkeyutils)",
+   "licence": "LGPL-2.1-or-later",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "build_id"
+   ],
+   "build_ids": {
+    "2e01d5ac08c1280d013aab96b292ac58bc30a263": "1.5.8-3.el7"
+   },
+   "sources": {
+    "1.5.8-3.el7": {
+     "url": "https://vault.centos.org/7.9.2009/os/Source/SPackages/keyutils-1.5.8-3.el7.src.rpm",
+     "sha256": "eff16e16f707fd28436afe4cf7b7c2e34b9f827e7f6beacf3c6eecbf74e9f850"
+    },
+    "1.5.10-9.el8": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/keyutils-1.5.10-9.el8.src.rpm",
+     "sha256": "13fec652f642858757755b64195189abef7c0ff8025e9807ddba467e4ad8fbb6"
+    }
+   }
+  },
+  {
+   "name": "libcrypt\\.so\\.1(\\.[0-9]+)*",
+   "project": "libxcrypt",
+   "licence": "LGPL-2.1-or-later",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "digest"
+   ],
+   "digests": {
+    "e2a6f6ff300e287a60dfc0c6fdb76ee01e333068df7c60b4e87453d942ccda65": "4.5.2"
+   },
+   "sources": {
+    "4.5.2": {
+     "url": "https://github.com/besser82/libxcrypt/releases/download/v4.5.2/libxcrypt-4.5.2.tar.xz",
+     "sha256": "71513a31c01a428bccd5367a32fd95f115d6dac50fb5b60c779d5c7942aec071"
+    },
+    "4.1.1-6.el8": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/libxcrypt-4.1.1-6.el8.src.rpm",
+     "sha256": "3c492b21903329f611e7945134ed851beb2f8a38a2909109fb94c5fa20ae08bb"
+    }
+   }
+  },
+  {
+   "name": "ld-linux-(aarch64|x86-64)\\.so\\.[12]",
+   "project": "the GNU C Library's dynamic loader",
+   "licence": "LGPL-2.1-or-later",
+   "copyleft": true,
+   "version": [
+    "debuglink",
+    "build_id"
+   ],
+   "build_ids": {
+    "4de8291dd4b04a2199fc1e239b5d6f5ce6b718d6": "2.28-251.el8_10.31"
+   },
+   "sources": {
+    "2.28-251.el8_10.31": {
+     "url": "https://vault.almalinux.org/8.10/BaseOS/Source/Packages/glibc-2.28-251.el8_10.31.src.rpm",
+     "sha256": "9c45067b5c5eb0e62181bc05e7f36a8056fb3355b76a2d902846a4470e483062"
+    }
+   }
+  },
+  {
+   "name": "libscipy_openblas(64_)?\\.so|libopenblas\\.so\\.0",
+   "project": "OpenBLAS",
+   "licence": "BSD-3-Clause",
+   "copyleft": false,
+   "texts": [
+    "^Name: OpenBLAS$"
+   ],
+   "text": {
+    "url": "https://raw.githubusercontent.com/OpenMathLib/OpenBLAS/v0.3.28/LICENSE",
+    "sha256": "190b5a9c8d9723fe958ad33916bd7346d96fab3c5ea90832bb02d854f620fcff",
+    "file": "openblas-0.3.28-LICENSE"
+   }
+  },
+  {
+   "name": "libmecab\\.so\\.2(\\.[0-9]+)*",
+   "project": "MeCab",
+   "licence": "BSD-3-Clause OR LGPL-2.1-or-later OR GPL-2.0-or-later",
+   "copyleft": false,
+   "texts": [
+    "Nippon Telegraph and Telephone Corporation"
+   ]
+  },
+  {
+   "name": "libXau\\.so\\.6(\\.[0-9]+)*",
+   "project": "libXau",
+   "licence": "MIT-open-group",
+   "copyleft": false,
+   "texts": [
+    "^XAU$"
+   ]
+  },
+  {
+   "name": "libxcb\\.so\\.1(\\.[0-9]+)*",
+   "project": "libxcb",
+   "licence": "X11",
+   "copyleft": false,
+   "texts": [
+    "^XCB$"
+   ]
+  },
+  {
+   "name": "libavif\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "project": "libavif",
+   "licence": "BSD-2-Clause",
+   "copyleft": false,
+   "texts": [
+    "^LIBAVIF$"
+   ]
+  },
+  {
+   "name": "libbrotli(common|dec|enc)\\.so\\.1(\\.[0-9]+)*",
+   "project": "Brotli",
+   "licence": "MIT",
+   "copyleft": false,
+   "texts": [
+    "^BROTLI$"
+   ]
+  },
+  {
+   "name": "libfreetype\\.so\\.6(\\.[0-9]+)*",
+   "project": "FreeType",
+   "licence": "FTL OR GPL-2.0-or-later",
+   "copyleft": false,
+   "texts": [
+    "^FREETYPE2$"
+   ]
+  },
+  {
+   "name": "libharfbuzz\\.so\\.0(\\.[0-9]+)*",
+   "project": "HarfBuzz",
+   "licence": "MIT-Modern-Variant",
+   "copyleft": false,
+   "texts": [
+    "^HARFBUZZ$"
+   ]
+  },
+  {
+   "name": "libjpeg\\.so\\.(62|8)(\\.[0-9]+)*",
+   "project": "libjpeg-turbo",
+   "licence": "IJG AND BSD-3-Clause AND Zlib",
+   "copyleft": false,
+   "texts": [
+    "^LIBJPEG$"
+   ],
+   "text": {
+    "url": "https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.0.4/LICENSE.md",
+    "sha256": "e548c96c0c09397c94b5c5531836c02ff2c403f1f2b130cad8e3ec9439b5a7cc",
+    "file": "libjpeg-turbo-3.0.4-LICENSE.md"
+   }
+  },
+  {
+   "name": "liblcms2\\.so\\.2(\\.[0-9]+)*",
+   "project": "Little CMS",
+   "licence": "MIT",
+   "copyleft": false,
+   "texts": [
+    "^LCMS2$"
+   ]
+  },
+  {
+   "name": "liblzma\\.so\\.5(\\.[0-9]+)*",
+   "project": "XZ Utils (liblzma)",
+   "licence": "0BSD",
+   "copyleft": false,
+   "texts": [
+    "^LIBLZMA$"
+   ]
+  },
+  {
+   "name": "libopenjp2\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "project": "OpenJPEG",
+   "licence": "BSD-2-Clause",
+   "copyleft": false,
+   "texts": [
+    "^OPENJPEG$"
+   ]
+  },
+  {
+   "name": "libpng16\\.so\\.16(\\.[0-9]+)*",
+   "project": "libpng",
+   "licence": "libpng-2.0",
+   "copyleft": false,
+   "texts": [
+    "^LIBPNG$"
+   ],
+   "text": {
+    "url": "https://raw.githubusercontent.com/pnggroup/libpng/v1.6.43/LICENSE",
+    "sha256": "7317e078e2d3b5d7ba5a6159e650945153262b44b76f6700f8e9edb261c5143e",
+    "file": "libpng-1.6.43-LICENSE"
+   }
+  },
+  {
+   "name": "lib(sharpyuv|webp|webpdemux|webpmux)\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "project": "libwebp",
+   "licence": "BSD-3-Clause",
+   "copyleft": false,
+   "texts": [
+    "^LIBWEBP$"
+   ],
+   "text": {
+    "url": "https://raw.githubusercontent.com/webmproject/libwebp/v1.4.0/COPYING",
+    "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf",
+    "file": "libwebp-1.4.0-COPYING"
+   }
+  },
+  {
+   "name": "libtiff\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "project": "LibTIFF",
+   "licence": "libtiff",
+   "copyleft": false,
+   "texts": [
+    "^LIBTIFF$"
+   ]
+  },
+  {
+   "name": "libzstd\\.so\\.1(\\.[0-9]+)*",
+   "project": "Zstandard",
+   "licence": "BSD-3-Clause OR GPL-2.0-only",
+   "copyleft": false,
+   "texts": [
+    "^ZSTD$"
+   ]
+  },
+  {
+   "name": "libz\\.so\\.1(\\.[0-9]+)*",
+   "project": "zlib",
+   "licence": "Zlib",
+   "copyleft": false,
+   "texts": [
+    "^ZLIB$"
+   ],
+   "text": {
+    "url": "https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE",
+    "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+    "file": "zlib-1.3.1-LICENSE"
+   }
+  },
+  {
+   "name": "libcom_err\\.so\\.2(\\.[0-9]+)*",
+   "project": "e2fsprogs' com_err",
+   "licence": "MIT",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/tytso/e2fsprogs/v1.45.6/NOTICE",
+    "sha256": "5da5ef153e559c1d990d4c3eedbedd4442db892d37eae1f35fff069de8ec9020",
+    "file": "e2fsprogs-1.45.6-NOTICE"
+   }
+  },
+  {
+   "name": "lib(crypto|ssl)\\.so\\.3",
+   "project": "OpenSSL 3",
+   "licence": "Apache-2.0",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.0/LICENSE.txt",
+    "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "file": "openssl-3.0.0-LICENSE.txt"
+   }
+  },
+  {
+   "name": "lib(crypto|ssl)\\.so\\.1\\.1(\\.1[a-z])?",
+   "project": "OpenSSL 1.1.1",
+   "licence": "OpenSSL",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/openssl/openssl/OpenSSL_1_1_1k/LICENSE",
+    "sha256": "c32913b33252e71190af2066f08115c69bc9fddadf3bf29296e20c835389841c",
+    "file": "openssl-1.1.1k-LICENSE"
+   }
+  },
+  {
+   "name": "lib(gssapi_krb5|k5crypto|krb5|krb5support)\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "project": "MIT Kerberos",
+   "licence": "MIT",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.18.2-final/NOTICE",
+    "sha256": "b7a5f14a8719bce5e49a761998aa55438fc890fb40f71228d6a49546f6d5690d",
+    "file": "krb5-1.18.2-NOTICE"
+   }
+  },
+  {
+   "name": "lib(lber|ldap)\\.so\\.2(\\.[0-9]+)*",
+   "project": "OpenLDAP",
+   "licence": "OLDAP-2.8",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_6/LICENSE",
+    "sha256": "310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569",
+    "file": "openldap-2.6.6-LICENSE"
+   }
+  },
+  {
+   "name": "libpcre\\.so\\.1(\\.[0-9]+)*",
+   "project": "PCRE",
+   "licence": "BSD-3-Clause",
+   "copyleft": false,
+   "text": {
+    "url": "https://sources.debian.org/data/main/p/pcre3/2:8.39-15/LICENCE",
+    "sha256": "3441595e1a5f7970adb99286b68962cc20252aa0fb8b5d7d775f97760083d563",
+    "file": "pcre-8.39-LICENCE"
+   }
+  },
+  {
+   "name": "libpcre2-8\\.so\\.0(\\.[0-9]+)*",
+   "project": "PCRE2",
+   "licence": "BSD-3-Clause WITH PCRE2-exception",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.32/LICENCE",
+    "sha256": "c4a8b89cd38d6a7501d5b11a472fa15e71a051b66d6331c6cda364101389d6ee",
+    "file": "pcre2-10.32-LICENCE"
+   }
+  },
+  {
+   "name": "libpq\\.so\\.5(\\.[0-9]+)*",
+   "project": "PostgreSQL's libpq",
+   "licence": "PostgreSQL",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/postgres/postgres/REL_17_0/COPYRIGHT",
+    "sha256": "9bf20ee493926a7e17a74bc7f05089fbc014269667b1540bc35a6b194a40c9de",
+    "file": "postgresql-17.0-COPYRIGHT"
+   }
+  },
+  {
+   "name": "libsasl2\\.so\\.3(\\.[0-9]+)*",
+   "project": "Cyrus SASL",
+   "licence": "BSD-Attribution-HPND-disclaimer",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/cyrusimap/cyrus-sasl/cyrus-sasl-2.1.27/COPYING",
+    "sha256": "9d6e5d1632140a6c135b251260953650d17d87cd1124f87aaf72192aa4580d4b",
+    "file": "cyrus-sasl-2.1.27-COPYING"
+   }
+  },
+  {
+   "name": "libselinux\\.so\\.1",
+   "project": "libselinux",
+   "licence": "LicenseRef-public-domain",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/SELinuxProject/selinux/libselinux-2.9/libselinux/LICENSE",
+    "sha256": "86657b4c0fe868d7cbd977cb04c63b6c667e08fa51595a7bc846ad4bed8fc364",
+    "file": "libselinux-2.9-LICENSE"
+   }
+  },
+  {
+   "name": "libarm_compute(_graph)?\\.so",
+   "project": "Arm Compute Library",
+   "licence": "MIT",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE",
+    "sha256": "e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f",
+    "file": "computelibrary-24.09-LICENSE"
+   }
+  },
+  {
+   "name": "protoc(-[0-9.]+)?",
+   "of": [
+    "torch"
+   ],
+   "project": "Protocol Buffers' compiler",
+   "licence": "BSD-3-Clause",
+   "copyleft": false,
+   "texts": [
+    "third_party/protobuf/LICENSE$"
+   ]
+  },
+  {
+   "name": "lib(torch|torch_cpu|torch_python|torch_global_deps|c10|shm|aoti_custom_ops|backend_with_compiler|jitbackend_test|torchbind_test)\\.so|(?!protoc$)[A-Za-z0-9_]+",
+   "of": [
+    "torch"
+   ],
+   "own": true,
+   "project": "PyTorch",
+   "licence": "BSD-3-Clause",
+   "copyleft": false
+  },
+  {
+   "name": "_C\\.so|image\\.so",
+   "of": [
+    "torchvision"
+   ],
+   "own": true,
+   "project": "torchvision",
+   "licence": "BSD-3-Clause",
+   "copyleft": false
+  },
+  {
+   "name": "_torchaudio\\.abi3\\.so|libtorchaudio\\.abi3\\.so",
+   "of": [
+    "torchaudio"
+   ],
+   "own": true,
+   "project": "torchaudio",
+   "licence": "BSD-2-Clause",
+   "copyleft": false
+  },
+  {
+   "name": "libctranslate2\\.so\\.[0-9]+(\\.[0-9]+)*",
+   "of": [
+    "ctranslate2"
+   ],
+   "own": true,
+   "project": "CTranslate2",
+   "licence": "MIT",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/OpenNMT/CTranslate2/v4.9.1/LICENSE",
+    "sha256": "54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb",
+    "file": "ctranslate2-4.9.1-LICENSE"
+   }
+  },
+  {
+   "name": "libllvmlite\\.so",
+   "of": [
+    "llvmlite"
+   ],
+   "own": true,
+   "project": "llvmlite (LLVM inside)",
+   "licence": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
+   "copyleft": false
+  }
+ ]
+}
