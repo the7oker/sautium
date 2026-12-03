@@ -60,6 +60,8 @@ from typing import Callable, List, Optional
 
 import httpx
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 MEMBER = "package/claude"
@@ -456,7 +458,7 @@ def _download(pin: dict, into: Path) -> None:
     done = 0
     try:
         with httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=False,
-                          headers={"User-Agent": "Sautium"}) as client, \
+                          headers={"User-Agent": "Sautium"}, verify=tls_trust.context()) as client, \
                 client.stream("GET", pin["url"]) as response:
             response.raise_for_status()
             total = int(response.headers["content-length"]) if "content-length" in response.headers else None
