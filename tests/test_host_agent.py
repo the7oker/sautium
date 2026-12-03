@@ -881,6 +881,8 @@ with open(os.environ["FAKE_DOCKER_ASKED"], "a") as f:
 for line in os.environ["FAKE_DOCKER_EVENTS"].split(";"):
     if line.startswith("sleep "):
         time.sleep(float(line[6:]))
+    elif line.startswith("err "):
+        sys.exit(print(line[4:], file=sys.stderr) or 1)
     elif line:
         print(line, flush=True)
 """
@@ -934,12 +936,29 @@ def test_a_database_that_reads_unhealthy_is_followed_by_dockers_events_until_hea
 @pytest.mark.parametrize("health, said, read", [
     ("starting", ["health_status: healthy"], "healthy"),
     ("unhealthy", ["die"], "stopped"),
-    ("unhealthy", ["health_status: unhealthy"], "unhealthy"),     # the stream ended at its --until
-    ("starting", [], "starting"),
+    ("unhealthy", ["health_status: unhealthy", "sleep 1.5"], "unhealthy"),     # the stream ended at its --until
 ])
 def test_what_the_database_reads_at_the_end_of_its_wait(events, tmp_path, health, said, read):
     events(health, said)
-    assert ha._database_health(tmp_path, wait=600) == read
+    assert ha._database_health(tmp_path, wait=1) == read
+
+
+@pytest.mark.parametrize("said, words", [
+    (["err Error response from daemon: permission denied"], "Error response from daemon: permission denied"),
+    ([], "exit 0"),
+])
+def test_a_health_stream_that_ends_before_its_time_is_a_failure_in_dockers_words(events, tmp_path, said, words):
+    events("unhealthy", said)
+    with pytest.raises(ha.Refusal, match=f"ended before their time: {words}"):
+        ha._database_health(tmp_path, wait=600)
+
+
+def test_a_health_stream_the_daemon_never_ends_is_ended_by_the_agent(events, tmp_path, monkeypatch):
+    monkeypatch.setattr(ha, "EVENTS_GRACE", 1)
+    events("starting", ["sleep 60"])
+    started = time.monotonic()
+    assert ha._database_health(tmp_path, wait=1) == "starting"
+    assert time.monotonic() - started < 30
 
 
 @pytest.mark.parametrize("health", ["healthy", "stopped"])
@@ -962,25 +981,43 @@ def test_the_database_is_started_and_its_health_followed_never_composes_wait(mon
     monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: "unhealthy")
     assert not ha._database_up(Path("/x"))
 
+    def unknown(root, wait=ha.DATABASE_WAIT):
+        raise ha.Refusal("failed", "docker could not say how the database's container is: no answer")
+    monkeypatch.setattr(ha, "_database_health", unknown)
+    assert not ha._database_up(Path("/x"))                  # resume's NotReady, never a crash
+
 
 COMPOSE_SAID = (b"Container sautium-backend Waiting\n"
                 b"dependency failed to start: container sautium-postgres is unhealthy\n")
 
 
+UP_SAID = ("docker compose up said: Container sautium-backend Waiting / dependency failed to start: "
+           "container sautium-postgres is unhealthy")
+
+
 @pytest.mark.parametrize("health, up, said", [
     ("healthy", 0, None),
     ("stopped", 0, None),                         # compose starts it: a fresh container reads `starting`
-    ("unhealthy", None, "the database's container still read unhealthy after 10 minutes"),
-    ("healthy", 1, "docker compose up said: Container sautium-backend Waiting / dependency failed to start: "
-                   "container sautium-postgres is unhealthy"),
+    ("healthy", 1, UP_SAID),
+    # still unhealthy after the wait: started all the same — where its configuration moved, the `up` makes
+    # it again — and the words name both
+    ("unhealthy", 0, None),
+    ("unhealthy", 1, "the database's container read unhealthy after a wait of up to 10 minutes; " + UP_SAID),
+    (ha.Refusal("failed", "no answer"), 1, "the database's container read unknown (no answer) after a wait of up "
+                                           "to 10 minutes; " + UP_SAID),
 ])
 def test_the_node_is_started_once_its_database_reads_healthy(monkeypatch, health, up, said):
     ran = []
     monkeypatch.setattr(ha, "_run", lambda args, **kw: ran.append(args) or subprocess.CompletedProcess(
         args, up, b"", COMPOSE_SAID))
-    monkeypatch.setattr(ha, "_database_health", lambda root, wait=ha.DATABASE_WAIT: health)
+
+    def read(root, wait=ha.DATABASE_WAIT):
+        if isinstance(health, ha.Refusal):
+            raise health
+        return health
+    monkeypatch.setattr(ha, "_database_health", read)
     assert ha._healthy(Path("/x")) == said
-    assert [args[4:6] for args in ran] == ([] if up is None else [["up", "-d"]])
+    assert [args[4:6] for args in ran] == [["up", "-d"]]
 
 
 def test_a_way_back_that_leaves_the_node_down_says_its_step_and_composes_words(checkout, monkeypatch):

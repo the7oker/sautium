@@ -68,6 +68,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -109,7 +110,8 @@ UPDATE_NOOP_FLOOR = 24 * 3600            # not again within a day of one that ch
 DIAGNOSTICS_FLOOR = 600
 HELD_FLOOR = 600                         # after a refusal for the checkout's own files: the person fixes them
 RETRY_BACK = 3600                        # a way back whose database did not go back, tried again
-DATABASE_WAIT = 600                      # the database's container read healthy within this, or the step fails
+DATABASE_WAIT = 600                      # how long the agent follows the database's health before it starts the node
+EVENTS_GRACE = 60                        # past a health stream's --until, the agent ends it itself
 # The requests folder: what one run removes at most, and how deep
 DRAIN_MAX = 10000
 DRAIN_DEPTH = 8
@@ -686,7 +688,11 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
     events = subprocess.Popen(["docker", "events", "--since", f"{since:.6f}", "--until", f"{since + wait:.6f}",
                                "--filter", f"container={container}", "--filter", "event=health_status",
                                "--filter", "event=die", "--format", "{{.Action}}"],
-                              cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                              cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # The stream ends at --until by the daemon's own timer; one that took the
+    # request and never ends it holds no agent past its time
+    guard = threading.Timer(wait + EVENTS_GRACE, events.kill)
+    guard.start()
     try:
         for line in events.stdout:
             action = line.decode("utf-8", "replace").strip()
@@ -696,8 +702,12 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
             if health == "healthy":
                 return health
     finally:
+        guard.cancel()
         events.kill()
-        events.wait()
+        _, err = events.communicate()
+    if time.time() < since + wait:
+        said = err.decode("utf-8", "replace").strip()[-300:] or f"exit {events.returncode}"
+        raise Refusal("failed", f"Docker's events of the database's container ended before their time: {said}")
     return health
 
 
@@ -710,7 +720,11 @@ def _database_up(root: Path) -> bool:
     once the node is stopped (_healthy)."""
     if compose("up", "-d", "--no-recreate", "postgres", root=root, timeout=700, check=False).returncode != 0:
         return False
-    return _database_health(root) == "healthy"
+    try:
+        return _database_health(root) == "healthy"
+    except Refusal as e:
+        log(f"the database's container is not known to be up: {e.detail}")
+        return False
 
 
 def _database_running(root: Path) -> bool:
@@ -855,17 +869,21 @@ def _healthy(root: Path) -> Optional[str]:
     words. The database's health first — after its copy, after its restore:
     compose starts nothing that depends on a database that reads unhealthy,
     and a container it makes again reads `starting`, which it waits on."""
-    health = _database_health(root)
-    if health not in ("healthy", "stopped"):
-        said = f"the database's container still read {health} after {DATABASE_WAIT // 60} minutes"
-        log(f"the node was not started: {said}")
-        return said
+    try:
+        health = _database_health(root)
+    except Refusal as e:
+        health = f"unknown ({e.detail})"
+    # Started whatever the database read: where its configuration moved, the
+    # `up` makes it again and waits on the new one — the one way out of a
+    # container that reads unhealthy for good
     result = compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "2400", root=root,
                      timeout=2500, check=False)
     if result.returncode == 0:
         return None
     said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
     said = f"docker compose up said: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}"
+    if health not in ("healthy", "stopped"):
+        said = f"the database's container read {health} after a wait of up to {DATABASE_WAIT // 60} minutes; {said}"
     log(f"the node did not come up healthy: {said}")
     return said
 
@@ -1029,10 +1047,7 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
                                                          check=False))
     if moving.get("copy"):
         restored = step("put the database back", lambda: _restore(root, env, moving["copy"]))
-    try:
-        said = _healthy(root)
-    except (Refusal, OSError, ValueError, subprocess.SubprocessError) as e:
-        said = getattr(e, "detail", None) or str(e)
+    said = _healthy(root)
     if said is not None:
         return "failed", ("the node is down: the way back's last step, its start, failed — " + said
                           + (f" (before it, it could not {'; '.join(problems)})" if problems else "")), restored
