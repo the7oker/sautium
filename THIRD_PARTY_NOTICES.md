@@ -110,7 +110,7 @@ transformers (Apache-2.0) · sentence-transformers (Apache-2.0) · hear21passt
 (Apache-2.0) · mcp (MIT) · pylast (Apache-2.0) · lyricsgenius (MIT) ·
 argon2-cffi (MIT) · PyNaCl (Apache-2.0) · zxcvbn (MIT) · cryptography (Apache-2.0 OR BSD-3-Clause) · python-dotenv
 (BSD-3-Clause) · psutil (BSD-3-Clause) · click (BSD-3-Clause) · tqdm (MPL-2.0
-AND MIT) · numpy (BSD-3-Clause) · pandas (BSD-3-Clause) · scipy
+AND MIT) · numpy (BSD-3-Clause) · pandas (BSD-3-Clause) · tzdata (Apache-2.0) · scipy
 (BSD-3-Clause) · httpx (BSD-3-Clause) · zstandard (BSD-3-Clause) · requests (Apache-2.0) ·
 miniupnpc (BSD-3-Clause, the UPnP port mapping of a host-networked node) ·
 urllib3 (MIT) · certifi (MPL-2.0) · aiohttp

@@ -50,7 +50,7 @@ from playback.manager import PlaybackManager  # noqa: E402
 from streaming import service as streaming_service  # noqa: E402
 from streaming.proxy import MediaProxy  # noqa: E402
 
-from test_hqp_backend import FakeHqp, _fresh_links, _item, _wait  # noqa: E402
+from test_hqp_backend import GETINFO_5, FakeHqp, _fresh_links, _item, _wait  # noqa: E402
 from test_hqp_load import PG, _make_db  # noqa: E402
 
 DBNAME = "sautium_pytest_hqp_ab"
@@ -325,7 +325,8 @@ class TimedHqp(FakeHqp):
                 self.volume = float(attrs["value"])
                 return '<Volume result="OK"/>'
             if cmd == "GetInfo":
-                return ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
+                return (GETINFO_5 if self.protocol < 6 else
+                        '<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
                         'version="6" platform="Linux" engine="6.3.3"/>')
             if cmd == "Play":
                 self._play(now)
@@ -336,7 +337,8 @@ class TimedHqp(FakeHqp):
             _, kind, _, f, entry = self._now_seg(now)
             state = {"build": 2, "preroll": 2, "play": 2, "hold": 2, "pause": 1}.get(kind, 0)
             uri = entry[0] if entry is not None and kind != "off" else ""
-            delay = f' output_delay="{int(f.d * 1e6)}"' if f is not None and kind != "off" else ""
+            delay = (f' output_delay="{int(f.d * 1e6)}"'
+                     if f is not None and kind != "off" and self.six_readings else "")
             rate = f.rate if f is not None else 705600
             length = entry[2] if entry is not None else 0
             return (f'<Status state="{state}" track="{1 if uri else 0}" position="{round(self.pos_at(now), 2)}" '
@@ -561,7 +563,7 @@ def ab(dsn, tmp_path, monkeypatch):
     monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.2)
     monkeypatch.setattr(hb, "_notify_notices", lambda: None)
     monkeypatch.setattr(hb, "_stream_mode", lambda: True)
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [None] * len(items))
     monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     # The clock shrunk, every rule the product's
@@ -683,6 +685,43 @@ def test_a_chain_plays_every_fragment_after_its_steps_silence(ab):
     duels = [r[0] for r in ab.q("SELECT silence_s::float FROM hqp_ab_duels ORDER BY n")]
     assert duels and None not in duels
     assert row[0][2] >= max(duels) - 0.01
+
+
+def test_a_sitting_on_an_hqplayer_5_is_kept_on_the_row_the_registry_gave_it(ab):
+    """HQP5-COMPAT-1 (B-253): an HQPlayer 5 — no LibraryGetHash — is
+    registered as a 6 is, and a comparison by ear on it is kept on that row,
+    under its engine. Its Status here gives the output delay a sitting times
+    its fragments by (the next test: one that gives none)."""
+    import hqp_library
+    fake = ab.fake.as_5(readings=True)
+    ab.q("DELETE FROM hqp_endpoints RETURNING id")
+    ep = hqp_library.register("127.0.0.1", fake.port)
+    assert ep is not None
+    ab.mgr.active.endpoint_forgotten()
+    hqp_ab.open_sitting("pair", "sinc-M")
+    ab.wait_phase("ready")
+    ab.begin()
+    for a in ("same", "same", "same", "same", "same", "same"):
+        if ab.phase() != "testing":
+            break
+        ab.answer(a)
+    ab.wait_phase("result", "ended")
+    assert ab.q("SELECT hqp_endpoint_id, engine FROM hqp_ab_sittings") == [(ep["id"], "5.36.3")]
+    assert not {c for c, _ in fake.commands} & {"LibraryGetHash", "GetJunkFilters", "SetJunkFilter"}
+
+
+def test_a_sitting_on_an_hqplayer_5_that_gives_no_output_delay_ends_in_words(ab):
+    """A sitting times its fragments by HQPlayer's output delay: on an
+    HQPlayer whose Status gives none it ends saying so — a refusal in words
+    on its row's screen, never an error, the row registered all the same."""
+    import hqp_library
+    fake = ab.fake.as_5()
+    ab.q("DELETE FROM hqp_endpoints RETURNING id")
+    assert hqp_library.register("127.0.0.1", fake.port) is not None
+    ab.mgr.active.endpoint_forgotten()
+    hqp_ab.open_sitting("pair", "sinc-M")
+    v = ab.wait_phase("ended")
+    assert "output delay" in str(v.get("note")), v
 
 
 def test_a_build_slower_than_its_warm_up_is_played_again_with_the_silence_grown(ab):

@@ -513,13 +513,13 @@ CREATE TABLE IF NOT EXISTS hqp_endpoints (
     port INTEGER,
     product TEXT,                           -- <GetInfo product="…"/>
     hqp_name TEXT,                          -- <GetInfo name="…"/>
-    library_hash TEXT,                      -- <LibraryGetHash/> the last COMPLETE sync saw; NULL = never imported
+    library_hash TEXT,                      -- <LibraryGetHash/> the last COMPLETE sync saw; NULL = never imported, or an HQPlayer 5 (no hash in its protocol)
     -- the revision of what the sync reads of each file (hqp_library.LIBRARY_READ_REV):
     -- a library last read under an older one is read whole by its next sync
     library_read_rev SMALLINT NOT NULL DEFAULT 0,
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_synced_at TIMESTAMPTZ,
-    hqp_version TEXT,                       -- <GetInfo version="…"/>: the product generation ("6")
+    last_synced_at TIMESTAMPTZ,             -- the last COMPLETE sync; NULL = never imported
+    hqp_version TEXT,                       -- <GetInfo version="…"/>: the product generation ("6", "5.17.3")
     hqp_engine TEXT,                        -- <GetInfo engine="…"/>: the build ("6.2.3") filter names and DSP costs hold for
     hqp_platform TEXT,                      -- <GetInfo platform="…"/>
     cuda hqp_cuda,                          -- CUDA offload: HQPlayer's settings.xml here, the owner's answer elsewhere; NULL = not known

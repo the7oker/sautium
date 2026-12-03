@@ -171,6 +171,12 @@ environment's HQPLAYER_ENABLED or a saved host, with no `output.type` — is
 saved as the picker would have saved it, so that "chosen" is the saved rows
 alone from then on and no default address is ever dialled (2026-11-22).
 
+Then, once per database, the HQPlayer libraries imported before the
+registry (`hqp_synced_v1`, _stamp_synced_libraries): a row holding a library
+hash and no sync time takes its first sighting as that time, the day
+"imported" became the sync time (2026-12-02, HQP5-COMPAT-1: an HQPlayer 5's
+library has no hash to say it).
+
 Then, once per database, the library's folders (`library_folders_v1`,
 _library_folders; LIBRARY-FOLDERS-1, 2026-11-26): the one folder a node read
 until then becomes the first rows of `library_folders`. A node with roots
@@ -277,6 +283,20 @@ def _apply_birth_preset(conn) -> dict:
 
 # The address an install drove before anything was saved: the config's old default
 _HQP_OLD_DEFAULT = ("127.0.0.1", 4321)
+
+
+def _stamp_synced_libraries(conn) -> int:
+    """A library imported before the registry (2026-09-28) holds the hash
+    its import saw — migration 030 carried it over from the settings — and
+    no sync time. "Imported" is the sync time since 2026-12-02
+    (hqp_library.synced: an HQPlayer 5's row holds no hash), so such a row
+    takes the time the registry first met it."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE hqp_endpoints SET last_synced_at = first_seen_at "
+                    "WHERE library_hash IS NOT NULL AND last_synced_at IS NULL")
+        stamped = cur.rowcount
+    conn.commit()
+    return stamped
 
 
 def _save_hqp_choice(conn) -> dict:
@@ -1085,6 +1105,10 @@ def apply_pending() -> dict:
             out["hqp_choice"] = _save_hqp_choice(conn)
             logger.info("the HQPlayer driven before the Output picker: %s", out["hqp_choice"])
             _mark(conn, "hqp_choice_v1")
+
+        if not _marked(conn, "hqp_synced_v1"):
+            out["hqp_libraries_stamped"] = _stamp_synced_libraries(conn)
+            _mark(conn, "hqp_synced_v1")
 
         # First: it reads the seals to tell this node's records from another
         # author's, and the identity re-normalization below sheds every seal

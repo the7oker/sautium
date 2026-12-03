@@ -1030,7 +1030,7 @@ def run(dsn, signals, library, monkeypatch):
     from playback import manager as manager_mod
     from playback import substitute
     from routers import settings as settings_router
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [None] * len(items))
     monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     mgr = PlaybackManager()
@@ -1056,6 +1056,9 @@ def run(dsn, signals, library, monkeypatch):
     # Each backend's poller wakes through a StepEvent (Run.hold_poller), and
     # the threads started from here on are known at the teardown
     world = playback_clocks.wire(monkeypatch)
+    # The benchmark measures its points on the wall (playback.hqp_benchmark
+    # reads no test clock): the test's waits move no clock here
+    world.driven = False
     threads_before = set(threading.enumerate())
     b = HqpBackend(emit=mgr._on_backend_status, queue=mgr.queue)
     mgr._active = b
@@ -1160,6 +1163,28 @@ def test_a_run_measures_into_the_ledger_puts_hqplayer_back_and_returns_the_outpu
     # a second run only checks the owner's setting again: every point was
     # asked, the refused ones included
     assert [p.own for p in _plan_now(run)] == [True, True]
+
+
+def test_an_hqplayer_5_is_measured_on_the_row_the_registry_gave_it(run):
+    """HQP5-COMPAT-1 (B-253): an HQPlayer 5 — its protocol without
+    LibraryGetHash, its Status naming no take — gets its registry row as a 6
+    does, and a run keys its points and samples on that row, under the
+    engine it reports. No 6-only request reaches it."""
+    import hqp_library
+    fake = run.fake.as_5()
+    run.q("DELETE FROM hqp_endpoints RETURNING id")
+    ep = hqp_library.register("127.0.0.1", fake.port)
+    assert ep is not None
+    assert run.q("SELECT hqp_version, hqp_engine, library_hash FROM hqp_endpoints") == \
+        [("5.17.3", "5.36.3", None)]
+    run.mgr.active.endpoint_forgotten()
+    bench.start()
+    assert _wait(lambda: not bench.running(), 60)
+    st = bench.state()
+    assert st["outcome"] == "done", st["note"]
+    assert run.q("SELECT DISTINCT hqp_endpoint_id, hqp_engine FROM hqp_benchmark_runs") == [(ep["id"], "5.36.3")]
+    assert run.q("SELECT DISTINCT hqp_endpoint_id, hqp_engine FROM hqp_dsp_samples") == [(ep["id"], "5.36.3")]
+    assert not {c for c, _ in fake.commands} & {"LibraryGetHash", "GetJunkFilters", "SetJunkFilter"}
 
 
 def test_measure_runs_the_benchmark_for_one_entry_and_fills_its_mark(run):

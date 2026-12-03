@@ -18,8 +18,9 @@ folder names standing in), a known limit.
 A sync is explicit (the HQPlayer screen's Library block, since 2026-09-28;
 `python -m hqp_library`) or
 event-driven: the HQPlayer output re-checks <LibraryGetHash/> when it
-attaches or reconnects. A sync never removes rows; forgetting files the
-library no longer lists is the explicit, confirmed rescan
+attaches or reconnects — and syncs a library with no hash (an HQPlayer 5,
+speaks_5) whole at its link's first answer alone. A sync never removes rows;
+forgetting files the library no longer lists is the explicit, confirmed rescan
 (`forget_missing`), which keeps the scanner's guard against an empty answer.
 
 Protocol facts (verified 2026-09-27 against Desktop 6 and Embedded 6, engine
@@ -73,6 +74,7 @@ _LIBRARY_LIMIT = 1024 * 1024 * 1024
 _FACT_MAX = 200
 _FACT_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _HASH_FORM = re.compile(rb'value="([0-9A-Za-z+/=_.:-]{0,256})"')   # empty: no library
+_HASH_TOLD = re.compile(rb'\bvalue="')
 # GetInfo's and LibraryGetHash's answers are a line of attributes: what any
 # box that answers discovery may send for them
 _FACTS_LIMIT = 64 * 1024
@@ -171,15 +173,48 @@ def discover(host: str, port: int = 4321, timeout: float = _DISCOVER_TIMEOUT) ->
         s.close()
 
 
-def library_hash(host: str, port: int) -> str:
-    """The library's hash — empty when HQPlayer has no library; a
-    ConnectionError for an answer that carries none of the token's shape."""
+def version_major(version: Optional[str]) -> Optional[int]:
+    """<GetInfo version="5.17.3"/>'s major — the product generation, as
+    Desktop and Embedded both number it; None for none."""
+    m = re.match(r"\s*(\d{1,2})\b", version or "")
+    return int(m.group(1)) if m else None
+
+
+def speaks_5(info: Dict[str, str]) -> bool:
+    """Does the HQPlayer that gave this <GetInfo/> speak 5's control
+    protocol — the one place that says so: its version's major, read from
+    what it says of itself, never configured. 5's protocol has no
+    <LibraryGetHash/>, so its library has no hash to be known by (B-253);
+    every other request of the node's is 5's too, and the readings 6 added
+    (process_speed before 5.17, filter_junk, a filter's description,
+    track_serial) are read as absent. A build that names no major is asked
+    as a 6."""
+    major = version_major(info.get("version"))
+    return major is not None and major < 6
+
+
+def current_hash(host: str, port: int, info: Dict[str, str]) -> Optional[str]:
+    """The library's hash now (library_hash), None from an HQPlayer whose
+    protocol has none — never asked of it."""
+    return None if speaks_5(info) else library_hash(host, port)
+
+
+def library_hash(host: str, port: int) -> Optional[str]:
+    """The library's hash — empty when HQPlayer has no library; None when
+    its answer tells none (a refusal, a request its build does not know —
+    what a 5 asked it answers, B-253): such a library is known by its
+    address, as a 5's is. A ConnectionError for a value that is not of the
+    token's shape: never stored."""
     line = _command(host, port, "<LibraryGetHash/>", _HASH_TIMEOUT, _FACTS_LIMIT)
     m = _HASH_FORM.search(line)
-    if not m:
+    if m:
+        return m.group(1).decode("ascii")
+    if _HASH_TOLD.search(line):
         raise ConnectionError(
             f"HQPlayer at {host}:{port} gave no library hash: {line[:120]!r}")
-    return m.group(1).decode("ascii")
+    logger.warning("HQPlayer at %s:%s tells no library hash (%r): its library is known by its address",
+                   host, port, line[:120])
+    return None
 
 
 def fetch_library(host: str, port: int) -> str:
@@ -344,17 +379,21 @@ def resolve_endpoint(host: str, port: int) -> Tuple[Optional[Dict[str, Any]], Op
     HQPlayer there is still the one the row met (same name and product —
     another box that inherited the address is another library); else the
     row whose last complete sync saw this very library hash (the same
-    HQPlayer at a new address); else nothing yet. Returns (row | None, how:
-    'address' | 'library' | None, facts) — facts = what the HQPlayer
-    reported plus the hash, for ensure_endpoint to store. Reads only."""
+    HQPlayer at a new address); else nothing yet. An HQPlayer 5 has no hash
+    (speaks_5): its address is its library's identity, so at a new address
+    it is a new library — a row of its own, synced afresh at its first
+    import, the old row left with its files until the owner forgets it.
+    Returns (row | None, how: 'address' | 'library' | None, facts) — facts =
+    what the HQPlayer reported plus the hash (None from a 5), for
+    ensure_endpoint to store. Reads only."""
     info = get_info(host, port)
     facts = {"hqp_name": info["name"], "product": info["product"],
-             "current_hash": library_hash(host, port), "info": info}
+             "current_hash": current_hash(host, port, info), "info": info}
     ep = endpoint_by_address(host, port)
     if ep and (ep["hqp_name"] or info["name"]) == info["name"] \
           and (ep["product"] or info["product"]) == info["product"]:
         return ep, "address", facts
-    if not facts["current_hash"]:                   # no library: nothing to know it by
+    if not facts["current_hash"]:                   # no library, or a 5: nothing to know it by
         return None, None, facts
     rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints "
                     "WHERE library_hash = %(h)s AND library_hash IS NOT NULL ORDER BY id",
@@ -551,16 +590,25 @@ def register(host: str, port: int) -> Optional[Dict[str, Any]]:
     only for an Embedded, the sync refuses the rest. This machine's aliases
     (localhost, the Docker host, its LAN address) are one HQPlayer: an own
     address finds the row another alias minted (endpoint_by_address) and
-    leaves its address alone. None when the box does not answer control
-    right now — the address is the owner's choice all the same; the
+    leaves its address alone. None when the box gave no answer to register
+    it by right now — the address is the owner's choice all the same; the
     output's attach registers it on the first contact (request_sync), and
     so does the scan for the configured address. Never on a request's
     thread: two control round-trips against a slow box are seconds."""
     try:
         return ensure_endpoint(host, port)
     except OSError as e:
-        logger.info("HQPlayer at %s:%s is not answering — no endpoint row yet: %s", host, port, e)
+        # the error says what failed — no answer, or an answer not read; an
+        # HQPlayer that answered is never called "not answering" (B-253)
+        logger.info("HQPlayer at %s:%s has no endpoint row yet: %s", host, port, e)
         return None
+
+
+def synced(ep: Dict[str, Any]) -> bool:
+    """Has the owner imported this library — a complete sync's time, an
+    HQPlayer 5's included (its row holds no hash); in SQL, `last_synced_at IS
+    NOT NULL` as such."""
+    return ep["last_synced_at"] is not None
 
 
 def _known_paths(endpoint_id: int) -> Dict[str, int]:
@@ -580,7 +628,9 @@ def sync(host: str, port: int, *, force: bool = False,
     """Bring this endpoint's library into the catalogue: files already known
     are touched (last_seen_at), new ones imported; nothing is removed. A
     library whose hash matches the last complete sync is skipped unless
-    `force`, or unless that sync read it under an older LIBRARY_READ_REV. A cancelled run leaves the old hash, so the next sync resumes
+    `force`, or unless that sync read it under an older LIBRARY_READ_REV;
+    an HQPlayer 5's, which has no hash, is read whole every time. A
+    cancelled run leaves the old hash and time, so the next sync resumes
     (known paths cost one query). Returns per-step counts."""
     stats: Dict[str, Any] = {"unchanged": False, "refused": None, "library_files": 0,
                              "unsupported": 0, "known": 0, "added": 0, "errors": 0,
@@ -601,7 +651,8 @@ def sync(host: str, port: int, *, force: bool = False,
         return stats
     ep = ensure_endpoint(host, port, resolved)
     current = ep["current_hash"]
-    if not force and current == ep["library_hash"] and ep["library_read_rev"] >= LIBRARY_READ_REV:
+    if (not force and current is not None and current == ep["library_hash"]
+            and ep["library_read_rev"] >= LIBRARY_READ_REV):
         stats["unchanged"] = True
         return stats
     if progress_cb:
@@ -665,9 +716,12 @@ def sync(host: str, port: int, *, force: bool = False,
     if cancel_check and cancel_check():
         stats["cancelled"] = True
         return stats
+    # A 6 that told no hash this time keeps the one its library is known by
+    # across addresses; a 5 has none to keep
+    kept = current is None and not speaks_5(resolved[2]["info"])
     db_execute("UPDATE hqp_endpoints SET library_hash = %(h)s, library_read_rev = %(r)s, "
                "last_synced_at = CURRENT_TIMESTAMP WHERE id = %(e)s",
-               {"h": current, "r": LIBRARY_READ_REV, "e": ep["id"]})
+               {"h": ep["library_hash"] if kept else current, "r": LIBRARY_READ_REV, "e": ep["id"]})
     logger.info("HQPlayer library %r (%s:%s) synced: %s", ep["name"], host, port, stats)
     return stats
 
@@ -828,29 +882,48 @@ def cancel_job() -> bool:
     return True
 
 
-def request_sync(host: str, port: int) -> None:
+def request_sync(host: str, port: int, *, first: bool) -> None:
     """Event-driven entry for the HQPlayer output: on attach and on every
     return of a restarted HQPlayer, the endpoint is registered if it was
     chosen while off, then the library's hash is compared with the last
     complete sync and a sync runs only when it moved, or when that sync
-    read it under an older LIBRARY_READ_REV. Only an endpoint the
-    owner has synced once is followed — the first import of a library is
+    read it under an older LIBRARY_READ_REV. A library with no hash to
+    compare (an HQPlayer 5, speaks_5) is synced at its link's `first`
+    answer alone (HqpBackend._library_check), read whole, as on a person's
+    Sync — never at a re-attach or a return, which a missed poll is too (a
+    whole read of the library holds the link meanwhile). Only a library
+    the owner synced is followed, and only while the box at this address is
+    that library still (resolve_endpoint) — the first import of a library is
     always the explicit button, never a side effect of choosing an output
     (an HQPlayer Desktop on this very library would otherwise import its
     39k files behind the owner's back). Off the caller's thread: the
     status poller must not wait on the control port."""
-    def _check() -> None:
-        # the first contact of an HQPlayer chosen while it was off registers it
-        ep = endpoint_by_address(host, port) or register(host, port)
-        if ep is None or ep["library_hash"] is None:
-            return
-        try:
-            if (ep["library_read_rev"] < LIBRARY_READ_REV
-                    or library_hash(host, port) != ep["library_hash"]):
-                start_job(host, port)
-        except OSError as e:
-            logger.warning("HQPlayer library check at %s:%s skipped: %s", host, port, e)
-    threading.Thread(target=_check, daemon=True, name="hqp-library-check").start()
+    threading.Thread(target=check_library, args=(host, port), kwargs={"first": first},
+                     daemon=True, name="hqp-library-check").start()
+
+
+def check_library(host: str, port: int, *, first: bool) -> None:
+    """request_sync's check, on the thread it runs in."""
+    # the first contact of an HQPlayer chosen while it was off registers it
+    ep = endpoint_by_address(host, port) or register(host, port)
+    if ep is None or not synced(ep):
+        return
+    try:
+        now, _how, facts = resolve_endpoint(host, port)
+    except OSError as e:
+        logger.warning("HQPlayer library check at %s:%s skipped: %s", host, port, e)
+        return
+    if now is None or now["id"] != ep["id"]:
+        # another HQPlayer at this address (another box, a 5 updated to a 6
+        # with another product name): a library the owner imports by Sync
+        logger.info("HQPlayer at %s:%s is not the library synced there: not followed", host, port)
+        return
+    current = facts["current_hash"]
+    hashless = current is None and speaks_5(facts["info"])
+    if (ep["library_read_rev"] < LIBRARY_READ_REV
+            or (current is not None and current != ep["library_hash"])
+            or (hashless and first)):
+        start_job(host, port)
 
 
 def _job(host: str, port: int, force: bool, rescan: bool) -> None:

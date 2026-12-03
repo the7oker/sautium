@@ -468,7 +468,11 @@ See:
   `hqp_endpoint_id` → `hqp_endpoints` (the library's identity: a name, what
   HQPlayer reports about itself, the library hash the last sync saw — the
   same library at a new address keeps its row, an address is never an
-  identity; forgotten only by the owner's explicit "Forget this library"),
+  identity; an HQPlayer 5, whose protocol has no hash (`hqp_library.speaks_5`,
+  by its `<GetInfo version>`, since 2026-12-02), is known by its address and
+  synced whole at its first answer to the node (once a link); imported =
+  `last_synced_at`; forgotten only
+  by the owner's explicit "Forget this library"),
   its files in `hqp_library_files` (media_files' mirror without bytes: no
   analysis source, no CUE slices, no cover extraction; the canon stamps
   `recording_mbid` on both). It reaches the catalogue through

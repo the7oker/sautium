@@ -1722,7 +1722,7 @@ class HqpBackend(PlayerBackend):
             self._verify_mirror = True
         else:
             self._stopped_at_attach = self._mirror_on_attach()
-        self._library_check()
+        self._library_check(answered=bool(self._info))
         with self._life:
             # shutdown() detaches under this lock: past it, a poller started
             # here is one it stops — never one nothing stops
@@ -1913,12 +1913,19 @@ class HqpBackend(PlayerBackend):
         if self._attempt is not None:
             self.poke()
 
-    def _library_check(self) -> None:
+    def _library_check(self, *, answered: bool) -> None:
         """An HQPlayer we just attached to or that just came back may have
-        rescanned its library: hqp_library re-checks its hash off this
-        thread and syncs only an endpoint the owner synced before."""
+        rescanned its library: hqp_library re-checks it off this thread — a
+        6 by its hash; a library with no hash (an HQPlayer 5) is read whole
+        at its link's first answer alone, never at a re-attach (a hold's
+        end, the play gate's) or a return (a missed poll is one) — and syncs
+        only the library the owner synced there before."""
         import hqp_library
-        hqp_library.request_sync(self._link.host, self._link.port)
+        link = self._link
+        first = answered and not link.library_looked
+        if answered:
+            link.library_looked = True
+        hqp_library.request_sync(link.host, link.port, first=first)
 
     def shutdown(self) -> None:
         link = self._link
@@ -3221,7 +3228,7 @@ class HqpBackend(PlayerBackend):
                         if came_back:
                             self._verify_mirror = True
                             self._serial_before_return = self._serial_seen
-                            self._library_check()
+                            self._library_check(answered=True)
                             self._rate_event("state", "lists")
                             self._configuration_due = True
                             self._configuration_silences = 0

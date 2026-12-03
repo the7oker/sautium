@@ -450,7 +450,9 @@ class TrackMbid(Base):
 class HqpEndpoint(Base):
     """An HQPlayer whose own library this node holds as album variants —
     identified by this row, never by its address: the same library at a
-    new host:port is recognised by the library hash the last sync saw."""
+    new host:port is recognised by the library hash the last sync saw; an
+    HQPlayer 5 has none (hqp_library.speaks_5), and at a new address is a
+    new library."""
     __tablename__ = "hqp_endpoints"
 
     id = Column(Integer, primary_key=True)
