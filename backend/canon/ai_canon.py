@@ -132,6 +132,9 @@ def _residue(limit, since=None):
     finally:
         db.rollback()
         db.close()
+    # a node fed by slices: a name whose candidates MusicBrainz has not
+    # answered for is not undecided yet — asked now, the next run weighs it
+    occurrence._ask_musicbrainz(read.asks, {})
     out = [{**r, "gids": [g for _, gids in read.undecided[r["name"]].values() for g in gids]}
            for r in rows if r["name"] in read.undecided]
     return out[:limit] if limit else out

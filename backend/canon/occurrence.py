@@ -149,6 +149,11 @@ def bound_title(tag: str, printed: Sequence[Tuple[str, str]]) -> str:
     return min(votes, key=lambda t: (-len(votes[t]), min(votes[t])))
 
 
+class _Wait(Exception):
+    """A decision of a node fed by slices rests on an answer of MusicBrainz's
+    that is not here yet: the name read waits as its tag spells it."""
+
+
 class _ArtistReading:
     """A file's primary artist, read at the artist layer by fixed rules over
     its tags and MusicBrainz's rows alone (the owner's word, CANON-SYNC-1 Q9):
@@ -192,12 +197,59 @@ class _ArtistReading:
         # what the reading left to the AI canon: the name it wrote → the
         # candidates it could not choose among (canon.ai_canon's residue)
         self.undecided: Dict[str, Dict[str, Tuple[str, list]]] = {}
+        # a node fed by slices (canon.confirm.required): the slice nominates,
+        # MusicBrainz decides — what its answers must still say, per file
+        self._checked: Optional[bool] = None
+        self.asks: set = set()          # every answer this reading lacked or found old
+        self.call_asks: set = set()     # … for the file read last
+        self.waited = False             # the file read last waits on MusicBrainz
+        self._confirmed: Dict[tuple, tuple] = {}
+        self._targets: Dict[str, str] = {}
+        self._titles: Dict[tuple, Tuple[bool, list]] = {}
 
     def __call__(self, name: str, album: Optional[str], titles: Sequence[str],
                  title: Optional[str] = None, seconds: Optional[float] = None) -> str:
         if name not in self._names:
             self._names[name] = self._read(name)
         spelling, artists = self._names[name]
+        try:
+            return self._choose(spelling, artists, album, titles, title, seconds)
+        except _Wait:
+            self.waited = True
+            return spelling
+
+    def prints(self, f: dict) -> Sequence:
+        """The prints a confident binding of `f` reads ((release gid, title),
+        the rows held). On a node fed by slices, each as MusicBrainz answers
+        its release: the track at the file's position, of the file's
+        recording and of its length, under MusicBrainz's title — none while
+        an answer is not here (the tag's title meanwhile)."""
+        import mb_answers
+        if not self.checked or not f["printed"]:
+            return f["printed"] or ()
+        # the merge target of the file's recording where MusicBrainz said it
+        rec = mb_answers.answer("recording", f["rec"])
+        recs = {f["rec"]} | ({rec.target} if rec is not None and rec.known else set())
+        out = []
+        for gid, _title in f["printed"]:
+            a = self._answer("release", gid)
+            data = mb_answers.release(a.target) if a is not None and a.known else None
+            if a is None or (a.known and data is None):
+                self._ask(("release", gid))
+                self.waited = True
+                return ()
+            for t in (data or {}).get("tracks", ()):
+                if (t["disc"] == (f["disc_number"] or 1) and t["position"] == f["n"]
+                        and t["recording"] in recs and t["length_ms"] and f["duration_seconds"] is not None
+                        and abs(t["length_ms"] / 1000.0 - float(f["duration_seconds"])) <= TRACK_LENGTH_FIT_S):
+                    out.append((data["mbid"], t["title"]))
+        return out
+
+    def _choose(self, spelling: str, artists: Dict[str, Tuple[str, list]], album: Optional[str],
+                titles: Sequence[str], title: Optional[str], seconds: Optional[float]) -> str:
+        from canon import confirm
+        if self.checked:
+            artists = self._confirm(spelling, artists, confirm.phantom_premise)
         if len(artists) == 1:
             mb_name, gids = next(iter(artists.values()))
             if len(gids) == 1 or self._fits(mb_name, gids, album, titles, title, seconds):
@@ -214,11 +266,102 @@ class _ArtistReading:
             if spelling not in self._loose:
                 self._loose[spelling] = self._candidates(spelling)
             artists = self._loose[spelling]
+            if self.checked:
+                artists = self._confirm(spelling, artists, confirm.name_premise)
             out = self._decide(spelling, artists, album, (), None, None)
             if out != spelling:
                 return out
         self.undecided.setdefault(out, {}).update(artists)
         return self._verdict(out) or out
+
+    @property
+    def checked(self) -> bool:
+        if self._checked is None:
+            from canon import confirm
+            self._checked = confirm.required()
+        return self._checked
+
+    def _answer(self, kind: str, mbid: str):
+        """MusicBrainz's answer for (kind, mbid), any age — one older than
+        mb_answers.FRESH is asked again but read meanwhile, so a file does
+        not leave its track while its premise is re-asked; None (noted in
+        `asks`) while there is none."""
+        import mb_answers
+        a = mb_answers.answer(kind, mbid)
+        if a is None or not a.fresh:
+            self._ask((kind, str(mbid)))
+        return a
+
+    def _ask(self, item) -> None:
+        self.asks.add(item)
+        self.call_asks.add(item)
+
+    def _confirm(self, spelling: str, artists: Dict[str, Tuple[str, list]],
+                 premise) -> Dict[str, Tuple[str, list]]:
+        """The slice's candidates MusicBrainz's own answers bear out: a gid
+        MusicBrainz knows (a merged one: its target), not refuted for this
+        name (mb_refuted_bindings), whose MusicBrainz strings name `spelling`
+        the way it was nominated (`premise`, canon.confirm) — under
+        MusicBrainz's name. _Wait while an answer is not here: every answer
+        the decision lacks is asked at once."""
+        import mb_answers
+        from canon import confirm
+        from canon.content import _VA_GID
+        key = (spelling, premise.__name__)
+        if key not in self._confirmed:
+            out: Dict[str, Tuple[str, list]] = {}
+            waits = False
+            for _name, gids in artists.values():
+                for g in gids:
+                    if g == _VA_GID:        # MusicBrainz's constant
+                        out.setdefault(str(artist_uuid(_name)), (_name, []))[1].append(g)
+                        self._targets[g] = g
+                        continue
+                    a = self._answer("artist", g)
+                    data = mb_answers.artist(a.target) if a is not None and a.known else None
+                    if a is None or (a.known and data is None):
+                        self._ask(("artist", g))
+                        waits = True
+                    elif (data is not None and premise(spelling, data)
+                          and not confirm.refuted(str(artist_uuid(spelling)), a.target)):
+                        self._targets[g] = a.target
+                        out.setdefault(str(artist_uuid(data["name"])), (data["name"], []))[1].append(g)
+            self._confirmed[key] = (None, set(self.call_asks)) if waits else (out, set())
+        out, lacking = self._confirmed[key]
+        if out is None:
+            for item in lacking:
+                self._ask(item)
+            raise _Wait
+        return out
+
+    def _title(self, name: str, gids: list, key: str) -> Tuple[bool, list]:
+        """Whether the candidate holds a recording titled `key` (folded), and
+        their lengths (ms). On a node fed by slices, a recording the slice
+        names counts only as MusicBrainz answers it: titled so, credited to
+        the candidate."""
+        import mb_answers
+        from canon import confirm
+        recs = self._works_of(name, gids)[1].get(key, ())
+        if not self.checked:
+            return bool(recs), [ms for _g, ms in recs if ms]
+        if (name, key) in self._titles:
+            return self._titles[(name, key)]
+        held, lengths, waits = False, [], False
+        targets = [self._targets.get(g, g) for g in gids]
+        for g, _ms in recs:
+            a = self._answer("recording", g)
+            data = mb_answers.recording(a.target) if a is not None and a.known else None
+            if a is None or (a.known and data is None):
+                self._ask(("recording", g))
+                waits = True
+            elif data and folded(data["title"]) == key and confirm.credited(data["credit"], targets):
+                held = True
+                if data["length_ms"]:
+                    lengths.append(data["length_ms"])
+        if waits:
+            raise _Wait
+        self._titles[(name, key)] = (held, lengths)
+        return held, lengths
 
     def _verdict(self, spelling: str) -> Optional[str]:
         """The MB artist's name the AI canon judged `spelling` names."""
@@ -283,10 +426,11 @@ class _ArtistReading:
             return fit[0]
         names = fit or names
         keys = {folded(without_remaster(t)) for t in titles if t}
-        held = {n: len(keys & works[n][1].keys()) for n in names}
+        gids_of = {n: g for n, g in artists.values()}
+        held = {n: sum(self._title(n, gids_of[n], k)[0] for k in keys & works[n][1].keys()) for n in names}
         own = folded(without_remaster(title)) if title else None
         timed = {n for n in names if own and seconds is not None and any(
-            abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in works[n][1].get(own, ()))}
+            abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in self._title(n, gids_of[n], own)[1])}
         won = [n for n in names if n in timed or held[n] >= 2]
         if len(won) == 1 and not any(held[n] for n in names if n != won[0]):
             return won[0]
@@ -303,9 +447,10 @@ class _ArtistReading:
             return True
         own = folded(without_remaster(title)) if title else None
         if own and seconds is not None and any(
-                abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in recordings.get(own, ())):
+                abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in self._title(name, gids, own)[1]):
             return True
-        return len({folded(without_remaster(t)) for t in titles if t} & recordings.keys()) >= 2
+        keys = {folded(without_remaster(t)) for t in titles if t} & recordings.keys()
+        return sum(self._title(name, gids, k)[0] for k in keys) >= 2
 
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
         """The canon's looser candidates of a name no MB artist bears
@@ -339,22 +484,34 @@ class _ArtistReading:
 
     def _works_of(self, name: str, gids: list) -> Tuple[set, Dict[str, list]]:
         """An MB artist's albums (release_match_key of its groups' and
-        releases' titles) and recordings (folded title → lengths, ms), its
-        namesakes' of one name together."""
+        releases' titles — on a node fed by slices, of the groups
+        MusicBrainz's browse of the artist answers) and recordings (folded
+        title → [(gid, length ms)]), its namesakes' of one name together."""
         if name not in self._works:
+            import mb_answers
             from canon.match import release_title_keys
             from db_pool import db_query
-            albums = set().union(*release_title_keys(gids).values())
+            from discography import release_match_key
+            if self.checked:
+                albums, waits = set(), False
+                for g in gids:
+                    a = self._answer("artist_release_groups", self._targets.get(g, g))
+                    if a is None:
+                        waits = True
+                    elif a.known:
+                        albums |= {release_match_key(rg["title"])
+                                   for rg in mb_answers.artist_release_groups(a.target)} - {None, ""}
+                if waits:
+                    raise _Wait
+            else:
+                albums = set().union(*release_title_keys(gids).values())
             titles: Dict[str, list] = defaultdict(list)
             for r in db_query("""
-                SELECT DISTINCT r.name, r.length FROM mb_artist a
+                SELECT DISTINCT r.gid::text AS gid, r.name, r.length FROM mb_artist a
                   JOIN mb_artist_credit_name cn ON cn.artist = a.id
                   JOIN mb_recording r ON r.artist_credit = cn.artist_credit
                  WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": gids}):
-                if r["length"]:
-                    titles[folded(r["name"])].append(r["length"])
-                else:
-                    titles.setdefault(folded(r["name"]), [])
+                titles[folded(r["name"])].append((r["gid"], r["length"]))
             self._works[name] = (albums, titles)
         return self._works[name]
 
@@ -386,7 +543,10 @@ def identify(files: list, read_artist) -> None:
         kin[f["artist"]].add(f["title"])
     for f in files:
         f["kin"] = sorted(t for t in kin[f["artist"]] if t)
+        read_artist.call_asks, read_artist.waited = set(), False
+        f["printed"] = read_artist.prints(f)
         f["to"] = file_identity(f, read_artist)
+        f["asks"], f["waits"] = read_artist.call_asks, read_artist.waited
 
 
 def copy_root(directory_path: str) -> str:
@@ -448,7 +608,7 @@ _FILES_SQL = """
           FROM hqp_library_files hf)
     SELECT f.*, f.track_id::text AS track, av.album_id::text AS album_id, av.directory_path,
            av.hqp_endpoint_id, t.title AS track_title, t.occurrence,
-           pa.name AS track_artist, pa.mbids AS track_artist_mbids,
+           pa.name AS track_artist, pa.id AS track_artist_id, pa.mbids AS track_artist_mbids,
            (SELECT array_agg(ARRAY[rl.gid::text, mt.name] ORDER BY rl.gid)
               FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
               JOIN mb_release rl ON rl.id = md.release
@@ -461,7 +621,7 @@ _FILES_SQL = """
       FROM f JOIN album_variants av ON av.id = f.v JOIN albums al ON al.id = av.album_id
       JOIN tracks t ON t.id = f.track_id
       LEFT JOIN LATERAL (
-           SELECT a.name, (SELECT array_agg(am.mbid::text) FROM artist_mbids am
+           SELECT a.id::text AS id, a.name, (SELECT array_agg(am.mbid::text) FROM artist_mbids am
                             WHERE am.artist_id = a.id) AS mbids
              FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
             WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) pa ON true
@@ -702,6 +862,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     binding."""
     st = {"copies": 0, "moved": 0}
     read = _ArtistReading()
+    left: Dict[str, set] = defaultdict(set)     # an artist its files left → the artists they went to
     vs = None if variant_ids is None else sorted({int(v) for v in variant_ids})
     if vs == []:
         return st
@@ -712,8 +873,12 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                    if _lacking([f for f in fs if not f["loose"]])]
         extra = _completion(db, partial) if complete else {}
         part = {c for c, _fs in partial}
+        waiting: Dict[str, set] = defaultdict(set)
         for files in copies.values():
             identify(files, read)
+            for f in files:
+                if f["waits"]:
+                    waiting[str(artist_uuid(f["to"][1]))] |= f["asks"]
         # an old track every file of which goes to one track follows them whole
         # (rehome_file_track: listens, sessions, lyrics with it); one whose
         # files part goes file by file, each with its own listens
@@ -753,6 +918,8 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                 if now == new:
                     continue
                 f["track_id"] = now
+                if f["track_artist_id"]:
+                    left[f["track_artist_id"]].add(str(artist_uuid(f["to"][1])))
                 shared = len(on[t]) > 1 and f["pos"] != min(on[t])
                 _move(db, f, new, f["k"], *f["to"], shared and len(older[t]) > 1,
                       len(dest[t]) > 1, st)
@@ -762,9 +929,44 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
             st["copies"] += touched
         if st["moved"] == moved:
             break
+    _ask_musicbrainz(read.asks, waiting)
+    _hand_on_facts(db, left)
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
+
+
+def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
+    """An artist row every owned file left, all for one other row: the facts
+    the canon wrote on it (its MBIDs: the canon binds the row the tag names,
+    the reading names the files MusicBrainz's way) go with them to that row,
+    where it holds none of its own. Never between rows of different files."""
+    for old, new in left.items():
+        if len(new) != 1 or old in new:
+            continue
+        db.execute(text("""
+            UPDATE artist_mbids SET artist_id = CAST(:new AS uuid)
+             WHERE artist_id = CAST(:old AS uuid)
+               AND NOT EXISTS (SELECT 1 FROM artist_mbids WHERE artist_id = CAST(:new AS uuid))
+               AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                                WHERE ta.artist_id = CAST(:old AS uuid) AND ta.role = 'primary')"""),
+                   {"old": old, "new": next(iter(new))})
+
+
+def _ask_musicbrainz(asks: set, waiting: Dict[str, set]) -> None:
+    """A node fed by slices: what MusicBrainz must answer before a file's
+    artist or title counts, queued for the artist the file is on meanwhile —
+    its answers wake that artist's canon, whose pass ends by settling the
+    copy (main._register_mb_wakers: "owned_artist") —, and an answer found
+    old asked again for nobody."""
+    import mb_answers
+    if not asks:
+        return
+    for artist, items in waiting.items():
+        mb_answers.enqueue(sorted(items), mb_answers.PRIORITY_OWNED, "owned_artist", artist)
+    rest = asks - set().union(*waiting.values()) if waiting else asks
+    if rest:
+        mb_answers.enqueue(sorted(rest), mb_answers.PRIORITY_OWNED)
 
 
 def settle_slots(conn, album_ids: Optional[Sequence[str]] = None) -> dict:

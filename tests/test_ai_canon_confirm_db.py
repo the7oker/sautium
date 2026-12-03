@@ -1,9 +1,9 @@
 """The AI canon tier on a node with catalogue slices and no MusicBrainz
 database (backend/canon/ai_canon.py): its residue is what the file
-identity's artist layer left undecided ("Jon": namesakes, and the copy's
-album and titles fit none of them), the model is shown MusicBrainz's own
-answers for the reading's candidates — a candidate MusicBrainz does not know
-is not offered —, a pick must be one of those, a proposed name must be one
+identity's artist layer left undecided once MusicBrainz answered for the
+slice's candidates ("Jon": two artists MusicBrainz names "Jon", and the
+copy's album and titles fit neither), the model is shown MusicBrainz's own
+answers for them, a pick must be one of those, a proposed name must be one
 MusicBrainz carries for the artist the slice resolves it to, and the verdict
 moves the copy onto MusicBrainz's name at its settle (CANON-SYNC-1: the
 reading is the one writer of a file's track). On a node with the dump, a
@@ -53,7 +53,14 @@ def node(scratch_dsn, monkeypatch):
         s.artist(JON, "Jon")
         s.artist(OTHER_JON, "Jon")
         s.artist(ANDERSON, "Jon Anderson")
-    fake.artist(JON, "Jon Anderson", aliases=["Jon"], disambiguation="Yes singer")
+    fake.artist(JON, "Jon", disambiguation="Yes singer")
+    fake.artist(OTHER_JON, "Jon", disambiguation="Danish rapper")
+    fake.artist(ANDERSON, "Jon Anderson", disambiguation="Yes singer, solo")
+    # the reading's own asks: MusicBrainz's answers for the slice's
+    # candidates, then for their discographies (the album channel)
+    for _ in range(3):
+        ai_canon._residue(None)
+        drain()
     yield conn, fake, ai_canon, monkeypatch
     conn.close()
     pool.closeall()
@@ -86,18 +93,18 @@ def _bound(cur):
 
 def test_the_model_sees_musicbrainz_answers_and_the_artist_takes_musicbrainz_name(node):
     conn, fake, ai_canon, monkeypatch = node
-    prompts = _model(monkeypatch, ai_canon, JON)
+    prompts = _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
 
     stats = ai_canon.ai_canonize()
 
     assert stats["canonized"] == 1
-    assert f"GID={JON} Jon Anderson (Yes singer)" in prompts[0]
-    assert OTHER_JON not in prompts[0]          # MusicBrainz does not know it
+    assert f"GID={JON} Jon (Yes singer)" in prompts[0]
+    assert f"GID={OTHER_JON} Jon (Danish rapper)" in prompts[0]
     with conn.cursor() as cur:
-        assert _bound(cur) == [("Jon Anderson", JON, "ai")]
+        assert _bound(cur) == [("Jon Anderson", ANDERSON, "ai")]
         assert _on(cur) == ["Jon Anderson"]
         cur.execute("SELECT name, mbid::text, mb_name FROM ai_artist_verdicts")
-        assert cur.fetchall() == [("Jon", JON, "Jon Anderson")]
+        assert cur.fetchall() == [("Jon", ANDERSON, "Jon Anderson")]
     # decided: the name has left the residue and is not asked again
     assert ai_canon._residue(None) == []
 
@@ -107,11 +114,15 @@ def test_a_namesake_the_copy_fits_is_no_residue(node):
     one of them holding the copy's album decides it, and the model is not
     asked."""
     conn, fake, ai_canon, monkeypatch = node
-    with conn.cursor() as cur:
-        s = Slice(cur)
-        c = s.credit((s.artist(mbid(), "Jon"), "Jon"))
-        s.release(mbid(), "The Friends of Mr. Cairo", s.release_group(mbid(), "The Friends of Mr. Cairo", c),
-                  c, [("State of Independence", 470_000, mbid())])
+    import mb_answers
+    from db_pool import db_execute
+    from mb_fakes import credit
+    fake.release_group(mbid(), "The Friends of Mr. Cairo", credit(("Jon", OTHER_JON)))
+    db_execute("DELETE FROM mbws_answers WHERE kind = 'artist_release_groups'")
+    for _ in range(2):
+        ai_canon._residue(None)
+        drain()
+    assert mb_answers.answer("artist_release_groups", OTHER_JON) is not None
     assert ai_canon._residue(None) == []
 
 
@@ -126,19 +137,21 @@ def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
     batches = [ev for ev in ai_canon.ai_canonize_stream(dry_run=True) if ev["event"] == "batch"]
 
     [item] = batches[-1]["items"]
-    assert (item["from"], item["to"], item["verdict"], item["why"]) == ("Jon", "Jon Anderson", "canonized",
+    assert (item["from"], item["to"], item["verdict"], item["why"]) == ("Jon", "Jon", "canonized",
                                                                         "the folder")
     assert (item["gid"], item["comment"], item["proposed"], item["guard"]) == (JON, "Yes singer", False, None)
-    assert item["candidates"] == [{"gid": JON, "name": "Jon Anderson", "comment": "Yes singer"}]
+    assert sorted(item["candidates"], key=lambda c: c["comment"]) == [
+        {"gid": OTHER_JON, "name": "Jon", "comment": "Danish rapper"},
+        {"gid": JON, "name": "Jon", "comment": "Yes singer"}]
     assert item["evidence"]["albums"] == "The Friends of Mr. Cairo" and set(item["evidence"]) == {
         "albums", "genres", "folder"}
 
     # A pick whose name does not correspond to the library's: refused by the guard, and said so
-    fake.artist(JON, "Kitaro", aliases=["Jon"], disambiguation="Japanese composer")
-    import mb_answers
-    from db_pool import db_execute
-    db_execute("DELETE FROM mbws_answers WHERE mbid = %s::uuid", (JON,))
-    assert mb_answers.answer("artist", JON) is None
+    kitaro = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(kitaro, "Kitaro")
+    fake.artist(kitaro, "Kitaro", disambiguation="Japanese composer")
+    _model(monkeypatch, ai_canon, "PROPOSE: Kitaro")
     batches = [ev for ev in ai_canon.ai_canonize_stream(dry_run=True) if ev["event"] == "batch"]
     [refused] = batches[-1]["items"]
     assert (refused["verdict"], refused["guard"], refused["to"], refused["comment"]) == (
@@ -152,7 +165,6 @@ def test_a_proposed_names_row_carries_musicbrainz_own_disambiguation(node):
     name was proposed."""
     conn, fake, ai_canon, monkeypatch = node
     _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
-    fake.artist(ANDERSON, "Jon Anderson", disambiguation="Yes singer, solo")
 
     batches = [ev for ev in ai_canon.ai_canonize_stream(dry_run=True) if ev["event"] == "batch"]
 
@@ -181,9 +193,9 @@ def test_a_row_that_cannot_be_read_is_that_artists_error_and_nothing_is_written(
         assert _bound(cur) == []
 
 
-def test_a_gid_musicbrainz_did_not_answer_for_is_refused(node):
+def test_a_gid_that_was_not_offered_is_refused(node):
     conn, fake, ai_canon, monkeypatch = node
-    _model(monkeypatch, ai_canon, OTHER_JON)
+    _model(monkeypatch, ai_canon, mbid())
 
     stats = ai_canon.ai_canonize()
 
