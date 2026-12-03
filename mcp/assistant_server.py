@@ -135,7 +135,8 @@ def _discovery(target: str, **params) -> list[dict]:
 
 # A search the assistant makes waits for the models it needs to load (wait=1):
 # it has no page to run the search again once they are in. The slowest cold
-# load measured is Legion's whole full set, ~8 s with the imports
+# load measured is the development machine's whole full set (a laptop with an
+# RTX 4090), ~8 s with the imports
 # (MODELS-ON-DEMAND-1 §1.2); the Pi's E1 measures its own, and this bound is
 # set from it with a margin (MASTER-PI E1).
 SEARCH_LOAD_TIMEOUT_S = 120.0

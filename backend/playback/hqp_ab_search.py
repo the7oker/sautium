@@ -72,8 +72,8 @@ TOLERANCE_S = {"pcm": 0.15, "sdm": 0.3}       # Q10, Q18
 LONG_SILENCE_S = 5.0              # §14's W20 from here
 # A candidate whose warm-up start (Play to its first frame, the build in it)
 # is longer leaves the sitting (B-131, the owner 2026-11-22): above every
-# build within a rate family in Legion's HQPlayer log (1 399 of 1 407 ≤ 1 s,
-# all ≤ 10 s); the person's own filter is excepted — it defines the sitting
+# build within a rate family in the development machine's HQPlayer log
+# (1 399 of 1 407 ≤ 1 s, all ≤ 10 s); the person's own filter is excepted — it defines the sitting
 START_MAX_S = 10.0
 
 

@@ -22,13 +22,13 @@ def test_fmt_addr_is_unambiguous_for_both_families():
 
 
 def test_internet_vantage_is_a_globally_routable_source():
-    for src in ["8.8.8.8", "91.227.181.179", "2a00:1450:4001::1",
+    for src in ["8.8.8.8", "1.1.1.1", "2a00:1450:4001::1",
                 "[2a00:1450:4001::1]", "::ffff:8.8.8.8"]:
         assert is_internet_vantage(src), src
     # Loopback, RFC 1918, the Docker bridge, link-local, carrier NAT, v6
     # ULA/link-local, names and junk: a request from there proves nothing
     # about reachability from the internet.
-    for src in ["127.0.0.1", "192.168.1.10", "10.0.0.1", "172.22.0.1",
+    for src in ["127.0.0.1", "192.168.1.10", "10.0.0.1", "172.17.0.1",
                 "169.254.1.1", "100.64.3.4", "::1", "fe80::1%eth0", "fd00::1",
                 "host.docker.internal", "", None]:
         assert not is_internet_vantage(src), src

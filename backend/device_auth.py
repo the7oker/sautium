@@ -1340,13 +1340,16 @@ def issue_pin() -> str:
     stopped existing in between. Keeping the previous one briefly acceptable
     makes that impossible rather than unlikely."""
     global _pin, _pin_prev
+    code = _code(PIN_GROUPS)
+    # In the record before it is shown: a link drawn from it is one this
+    # node knows, whatever start reads it back. A record that cannot be
+    # written leaves the codes as they were (the route answers 500)
+    _remember_minted(_digest(code))
+    # The grace first: a reader between the two lines sees the outgoing
+    # code twice, never the new one without the old one's grace
     if _pin and time.time() <= _pin["expires_at"]:
         _pin_prev = {"code": _pin["code"],
                      "valid_until": time.time() + PIN_ROTATE_GRACE}
-    code = _code(PIN_GROUPS)
-    # In the record before it is shown: a link drawn from it is one this
-    # node knows, whatever start reads it back
-    _remember_minted(_digest(code))
     _pin = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS}
     _minted[_digest(code)] = None
     while len(_minted) > _MINTED_KEEP:
@@ -1374,24 +1377,30 @@ def current_pin() -> dict:
 
 
 def pin_state() -> Optional[dict]:
-    """Outstanding code for display on the host, or None."""
-    if not _pin or time.time() > _pin["expires_at"]:
+    """Outstanding code for display on the host, or None. `_pin` read once:
+    issue_pin may replace it from another thread meanwhile."""
+    pin, now = _pin, time.time()
+    if not pin or now > pin["expires_at"]:
         return None
-    return {"code": _pin["code"],
-            "expires_in": int(_pin["expires_at"] - time.time())}
+    return {"code": pin["code"], "expires_in": int(pin["expires_at"] - now)}
 
 
 def pin_seconds_left(code: str) -> int:
     """How long `code` still pairs a browser: the outstanding code's life, or
     the grace of the one it replaced; 0 for any other. Reads only — a page
-    that holds the code asks it to draw it (routers/auth.device_links)."""
+    that holds the code asks it to draw it (routers/auth.device_links).
+    Each of the two read once, the outstanding one first: issue_pin may
+    replace them from another thread meanwhile, and sets the grace before
+    the code, so the code read here is never newer than the grace."""
     given = (code or "").strip().upper()
+    pin = _pin
+    prev = _pin_prev
     now = time.time()
-    if _pin and now <= _pin["expires_at"] and hmac.compare_digest(_pin["code"].encode(), given.encode()):
-        return max(1, int(_pin["expires_at"] - now))
-    if (_pin_prev and now <= _pin_prev["valid_until"]
-            and hmac.compare_digest(_pin_prev["code"].encode(), given.encode())):
-        return max(1, int(_pin_prev["valid_until"] - now))
+    if pin and now <= pin["expires_at"] and hmac.compare_digest(pin["code"].encode(), given.encode()):
+        return max(1, int(pin["expires_at"] - now))
+    if (prev and now <= prev["valid_until"]
+            and hmac.compare_digest(prev["code"].encode(), given.encode())):
+        return max(1, int(prev["valid_until"] - now))
     return 0
 
 

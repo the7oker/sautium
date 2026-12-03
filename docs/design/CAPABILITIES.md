@@ -244,7 +244,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 
 ## 10. Platforms, hardware tiers, remote access, auth
 
-- [auto] Docker: four compose files — NVIDIA GPU, a WSL-side agent login, Apple Silicon (CPU), Linux arm64 such as a Raspberry Pi 5 (CPU) — `docker-compose.yml`, `docker-compose.wsl.yml`, `docker-compose.mac.yml`, `docker-compose.pi.yml`; the two CPU ones share `backend/Dockerfile.mac`, on the release image's Ubuntu 22.04 base
+- [auto] Docker: four compose files — NVIDIA GPU, the same run from a WSL shell, Apple Silicon (CPU), Linux arm64 such as a Raspberry Pi 5 (CPU) — `docker-compose.yml`, `docker-compose.wsl.yml`, `docker-compose.mac.yml`, `docker-compose.pi.yml`; the two CPU ones share `backend/Dockerfile.mac`, on the release image's Ubuntu 22.04 base
 - [L] Windows installer (per user, Windows 10+) and macOS bundle (macOS 12+, needs Homebrew); the first launch checks out the newest signed release, verified against the payload's own key list — `desktop/installer/sautium.iss`; `desktop/build_macos.py: MIN_MACOS`; `desktop/windows/bootstrap.py`; `desktop/macos/bootstrap.py`
 - [L] The launcher runs PostgreSQL, migrations, the backend and the P2P layer, restarts a crashed backend, holds off idle sleep — `desktop/service_manager.py: start_all`, `_watch_backend`; `desktop/utils.py: keep_awake`
 - [L] Setup wizard: welcome, identity (or restore from a backup), AI provider, Last.fm, Music catalogue, summary — `desktop/wizard.py: SetupWizard.steps`

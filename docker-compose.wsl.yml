@@ -12,6 +12,9 @@
 # itself in a WSL context. (UNC paths like //wsl.localhost/<distro>/...
 # silently mount as empty directories from PowerShell.)
 #
+# Not for a host whose own forward (netsh portproxy) holds 8800/8830/8831:
+# that is docker-compose.yml's host — this file publishes them on IPv4.
+#
 # Otherwise docker-compose.yml's twin. Keep them in step.
 
 # Docker keeps a container's output with no bound unless told, and the
@@ -38,13 +41,16 @@ services:
     # 12 GiB of memory up: desktop/machine_tier.py's table); without it such
     # a restore builds at the server's settings, as before.
     shm_size: ${PG_SHM_SIZE:-1gb}
-    # Tiered PG memory settings and jit=off — see docker-compose.yml for
-    # rationale.
+    # Tiered PG memory settings, the WAL lines and jit=off — see
+    # docker-compose.yml for rationale.
     command: postgres
       -c shared_buffers=${PG_SHARED_BUFFERS:-1GB}
       -c effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-6GB}
       -c maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
       -c work_mem=${PG_WORK_MEM:-16MB}
+      -c wal_level=minimal
+      -c max_wal_senders=0
+      -c max_wal_size=${PG_MAX_WAL_SIZE:-4GB}
       -c jit=off
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-music_ai}
@@ -190,9 +196,16 @@ services:
       - ./mcp:/app/mcp:ro
       # The node's own files (its key, the API secret where it used to live, the transcode cache): a folder
       # git ignores whole, so nothing written there is a change to the checkout.
+      # Under this file alone the identity folder is in it too, ./backend/data/node_identity — it survives
+      # a container's recreate there. The other files' ./data/node_identity mount is not added here: a
+      # node made from this file before would start with that mount empty over its identity.
       - ./backend/data:/app/data
       - ./data/cache:/home/agent/.cache   # model caches, in the home of the node's user
       - ./data/generated_eq:/var/lib/sautium/generated_eq
+      # Measurement-registry clones (AutoEq sparse checkout) — read-only
+      # source for gear_registry.py imports; refreshed via git pull.
+      - ./data/registry:/var/lib/sautium/registry:ro
+      # The peer surface's TLS cert (pinned to the node key; tls_gen.py).
       - ./data/tls:/app/data/tls
       - ./data/mbdump:/app/data/mbdump   # MusicBrainz dump (download + stream-load)
       - ./data/lbdump:/app/data/lbdump   # ListenBrainz statistics dump (download + aggregate)
