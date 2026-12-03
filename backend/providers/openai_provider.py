@@ -117,10 +117,12 @@ class OpenAIProvider(BaseProvider):
     def _get_client(self):
         if self._client is None:
             import openai
+            from desktop import tls_trust
             kwargs: dict[str, Any] = {"api_key": self._api_key}
             if self._base_url:
                 kwargs["base_url"] = self._base_url
-            self._client = openai.OpenAI(**kwargs)
+            self._client = openai.OpenAI(
+                http_client=openai.DefaultHttpxClient(verify=tls_trust.context()), **kwargs)
         return self._client
 
     def _tool_choice(self, iteration: int) -> str | None:

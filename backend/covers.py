@@ -47,6 +47,7 @@ from sqlalchemy.orm import Session
 import api_cooldown
 from caa import CAA_FRONT_URL
 from config import settings
+from desktop import tls_trust
 from uuid_utils import NAMESPACE
 
 
@@ -436,7 +437,8 @@ def ingest_cover_from_url(
 ) -> Optional[uuid.UUID]:
     """Fetch image bytes from URL and ingest. Returns cover_id or None."""
     try:
-        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=15.0, follow_redirects=True,
+                          verify=tls_trust.context()) as client:
             resp = client.get(url)
             resp.raise_for_status()
             data = resp.content
@@ -507,7 +509,8 @@ async def fetch_art(source: str, url: str, quiet: bool = False,
     hops = ART_SOURCES[source][1]
     level = logging.DEBUG if quiet else logging.WARNING
     try:
-        async with asyncio.timeout(deadline), httpx.AsyncClient(timeout=deadline) as client:
+        async with asyncio.timeout(deadline), httpx.AsyncClient(
+                timeout=deadline, verify=tls_trust.context()) as client:
             for _ in range(_ART_MAX_HOPS + 1):
                 async with client.stream("GET", url) as resp:
                     nxt = resp.next_request

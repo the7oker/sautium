@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from desktop import tls_trust
+
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -42,9 +44,9 @@ def mb(monkeypatch):
     monkeypatch.setattr(api_cooldown, "cooling_down", lambda source: cooldown["until"])
     replies = []
 
-    def get(url, params=None, headers=None, timeout=None, follow_redirects=None):
+    def get(url, params=None, headers=None, timeout=None, follow_redirects=None, verify=None):
         calls.append({"url": url, "params": params, "headers": headers,
-                      "follow_redirects": follow_redirects})
+                      "follow_redirects": follow_redirects, "verify": verify})
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -70,6 +72,7 @@ def test_a_lookup_is_by_mbid_with_the_projects_user_agent(mb):
     assert call["headers"]["User-Agent"] == "Sautium/1.0 ( https://sautium.net )"
     assert "@" not in call["headers"]["User-Agent"]
     assert call["follow_redirects"] is True
+    assert isinstance(call["verify"], tls_trust.truststore.SSLContext)    # the OS's own trust
     assert cooldown["cleared"] == 1
 
 

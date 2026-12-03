@@ -111,14 +111,20 @@ def test_the_service_listens_from_its_import():
     """Before any provider is built: a read a provider starts in its factory
     can land at any moment after. Asked of a fresh interpreter — this
     process's list is the fixtures' to patch."""
+    import os
     import subprocess
     import sys
     from pathlib import Path
+    here = Path(__file__).resolve().parent
+    # The node's own import path: `desktop` beside the backend's modules (the
+    # compose files mount it at /app/desktop, the launcher names the tree)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        filter(None, [str(here.parent), os.environ.get("PYTHONPATH")]))}
     out = subprocess.run(
         [sys.executable, "-c",
          "from streaming import base, service; "
          "print(base._aside_listeners == [service._aside_changed])"],
-        capture_output=True, text=True, check=True, cwd=Path(__file__).resolve().parent).stdout
+        capture_output=True, text=True, check=True, cwd=here, env=env).stdout
     assert out.strip() == "True"
 
 

@@ -80,6 +80,7 @@ import psycopg2.extras
 import birth_authority
 import record_sig as rs
 from config import settings
+from desktop import tls_trust
 from desktop.p2p import witness
 from p2p_identity import load_signing_key
 from record_sig import FEATURE_ORDER, canonical_features_blob, canonical_instruments_blob
@@ -168,7 +169,8 @@ def _timestamp_roots(roots: list, key, author: str) -> dict:
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "User-Agent": "Sautium/1.0"})
     try:
-        return json.loads(urllib.request.urlopen(req, timeout=30).read())
+        return json.loads(urllib.request.urlopen(req, timeout=30,
+                                                 context=tls_trust.context()).read())
     except urllib.error.HTTPError as e:
         if e.code == 429:
             retry = e.headers.get("Retry-After")

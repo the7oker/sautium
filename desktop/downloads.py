@@ -17,6 +17,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,7 +96,8 @@ def fetch(name: str, dest: Path,
     part = dest.with_name(dest.name + ".part")
     digest = hashlib.sha256()
     try:
-        with urllib.request.urlopen(artifact.url, timeout=_TIMEOUT_S) as resp, open(part, "wb") as out:
+        with urllib.request.urlopen(artifact.url, timeout=_TIMEOUT_S,
+                                    context=tls_trust.context()) as resp, open(part, "wb") as out:
             total = int(resp.headers.get("Content-Length") or 0)
             done = 0
             for chunk in iter(lambda: resp.read(_CHUNK), b""):

@@ -31,6 +31,8 @@ import time
 import urllib.request
 from typing import Optional, Tuple
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 HINT_TTL_S = 600.0
@@ -51,7 +53,8 @@ def _worker_url() -> str:
 def _get(url: str) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": "Sautium/1.0",
                                                "Accept-Encoding": "identity"})
-    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S,
+                                context=tls_trust.context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

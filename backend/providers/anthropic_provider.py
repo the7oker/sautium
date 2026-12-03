@@ -93,7 +93,10 @@ class AnthropicProvider(BaseProvider):
     def _get_client(self):
         if self._client is None:
             import anthropic
-            self._client = anthropic.Anthropic(api_key=self._api_key)
+            from desktop import tls_trust
+            self._client = anthropic.Anthropic(
+                api_key=self._api_key,
+                http_client=anthropic.DefaultHttpxClient(verify=tls_trust.context()))
         return self._client
 
     def models(self) -> list[str]:

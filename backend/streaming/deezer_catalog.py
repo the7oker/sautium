@@ -45,6 +45,8 @@ from abc import abstractmethod
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
+from desktop import tls_trust
+
 from .base import (FetchedAudio, ProviderError, ProviderUnavailable, Refused, ResolvedSource,
                    StreamProvider, TrackQuery, attested_lengths, fits_length,
                    length_offset, norm_key, other_recording_words, tokens_shared,
@@ -558,7 +560,7 @@ class DeezerCatalog:
         # as a miss for the chain TTL.
         self._pace.wait()
         try:
-            with urllib.request.urlopen(url, timeout=20) as r:
+            with urllib.request.urlopen(url, timeout=20, context=tls_trust.context()) as r:
                 data = json.load(r)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise ProviderUnavailable(f"deezer api: {e}") from e

@@ -37,6 +37,7 @@ from typing import Optional, Sequence
 
 import httpx
 
+from desktop import tls_trust
 from photo_fetch import RateLimitError, TransientFetchError
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ def _titles_match(ours: str, theirs: str) -> bool:
 
 def _get(url: str, params: dict) -> dict:
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=10.0, verify=tls_trust.context()) as client:
             resp = client.get(url, params=params)
     except httpx.HTTPError as e:
         raise TransientFetchError(str(e)) from e

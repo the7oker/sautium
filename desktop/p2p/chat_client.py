@@ -45,6 +45,7 @@ from urllib.parse import quote
 
 import psycopg2
 
+from desktop import tls_trust
 from desktop.p2p import chat_wire, diag_protocol, master_node, relay_admit, wire
 from desktop.p2p.addrs import canon_host, fmt_addr, is_internet_vantage
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, VOUCHER_TTL,
@@ -2109,6 +2110,7 @@ class ChatClient:
         # previous key's too), so one an older pin signed rides as well.
         voucher = await self._db(self.store.mail_voucher, ident.public_key_hex)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15),
+                                         connector=aiohttp.TCPConnector(ssl=tls_trust.context()),
                                          headers={"Accept-Encoding": "gzip"}) as session:
             for msg in messages:
                 if not msg.get("message_uuid") or msg.get("parked_at"):

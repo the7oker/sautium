@@ -9,7 +9,6 @@ import base64
 import json
 import logging
 import re
-import ssl
 import threading
 import time
 import uuid
@@ -27,6 +26,7 @@ from pydantic import BaseModel, Field
 import psycopg2
 import psycopg2.extensions
 from config import settings
+from desktop import tls_trust
 from routers.auth import EmptyPayload, boxed
 from db_pool import Listener, db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute, get_conn as _get_conn
 
@@ -190,7 +190,8 @@ async def _worker_post(path: str, payload: dict) -> Optional[dict]:
     endpoint returns a clear 'service busy, retry' instead of a misleading
     result (e.g. register-email would otherwise read as 'invalid code')."""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0),
+                                     verify=tls_trust.context()) as client:
             resp = await client.post(
                 f"{VERIFY_WORKER_URL}{path}",
                 json=payload,
@@ -215,7 +216,8 @@ async def _worker_get(path: str, params: dict) -> Optional[dict]:
     non-200. A 429 (Worker anti-spam) surfaces as HTTPException — see
     _worker_post."""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0),
+                                     verify=tls_trust.context()) as client:
             resp = await client.get(
                 f"{VERIFY_WORKER_URL}{path}",
                 params=params,
@@ -632,7 +634,8 @@ async def _accept_invite(share, friend_id: int, bound: Optional[str]) -> str:
     if not signature:
         return "unreachable"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0),
+                                     verify=tls_trust.context()) as client:
             resp = await client.post(f"{VERIFY_WORKER_URL}/accept-invite", headers=_WORKER_HEADERS, json={
                 "my_invite_code": identity["invite_code"],
                 "their_invite_code": share.code,

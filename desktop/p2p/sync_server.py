@@ -2201,9 +2201,7 @@ class SyncServer:
             return
         import aiohttp as _aiohttp
         try:
-            async with _aiohttp.ClientSession(
-                connector=_aiohttp.TCPConnector(ssl=False),
-            ) as session:
+            async with _aiohttp.ClientSession() as session:
                 async with session.post(
                     f"http://127.0.0.1:{self._backend_port}/api/p2p/chat/wake",
                     timeout=_aiohttp.ClientTimeout(total=2),

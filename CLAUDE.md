@@ -1106,6 +1106,28 @@ below bind with or without it.
    workers) are unavailable on the http origin: HMAC comes from
    `sha256.js`, copy has an `execCommand` fallback, and anything
    needing a microphone would need the TLS front.
+9. **Every HTTPS client in the node's code verifies through the operating
+   system's own trust** (since 2026-12-02, TLS-TRUST-1, B-250: a fresh
+   Windows refused the seed's certificate — Python's default context
+   trusts only the roots the machine's store has cached, and Windows
+   fetches a missing one for its own chain engine alone).
+   `desktop/tls_trust.context()` is the one policy — `truststore`
+   (CryptoAPI's chain engine on Windows, the Security framework on macOS,
+   the system store on Linux), certifi's bundle where it cannot run — a
+   fresh context per client (truststore holds its lock across a
+   handshake; pylast's one module-wide context is the exception, two of
+   its overlapping requests waiting for each other's handshake), passed to
+   each: `context=`,
+   `verify=`, `TCPConnector(ssl=)`, an SDK's `http_client`, pylast's
+   `SSL_CONTEXT`. Peer TLS keeps its pin (`peer_auth`), the loopback its
+   plain HTTP. No new `verify=False`, `CERT_NONE` or fallback to an
+   unverified call: `tests/test_tls_trust.py` holds every client to the
+   policy and names the few that are not, each with its reason — among
+   them three unpinned peer reads that predate it (`mb_discovery`,
+   `lan_discovery`, `upnp_service`; open, TLS-TRUST-1 O1). What fetches
+   through a TLS stack of its own (huggingface_hub and lyricsgenius by
+   requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
+   verifies with its own roots, outside this policy (O2).
 
 **Before any public release, multi-user deployment, or remote-access
 feature** (Tailscale exposure, "headless mode", reverse proxy), the

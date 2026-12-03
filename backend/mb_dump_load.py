@@ -38,6 +38,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
+from desktop import tls_trust
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
                          NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
@@ -238,7 +239,8 @@ def latest_version() -> Optional[str]:
     for attempt in range(3):
         try:
             r = httpx.get(f"{_MIRROR}/LATEST",
-                          timeout=httpx.Timeout(30.0, connect=30.0))
+                          timeout=httpx.Timeout(30.0, connect=30.0),
+                          verify=tls_trust.context())
             r.raise_for_status()
             return r.text.strip() or None
         except Exception as e:
@@ -266,7 +268,8 @@ def expected_sha256(version: str, archive: str) -> str:
     that version's SHA256SUMS. Fail closed, like the LB loader: no checksum,
     no download."""
     import httpx
-    r = httpx.get(f"{_MIRROR}/{version}/SHA256SUMS", timeout=30.0, follow_redirects=True)
+    r = httpx.get(f"{_MIRROR}/{version}/SHA256SUMS", timeout=30.0, follow_redirects=True,
+                  verify=tls_trust.context())
     r.raise_for_status()
     name = f"{archive}.tar.bz2"
     for line in r.text.splitlines():
