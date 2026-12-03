@@ -62,6 +62,9 @@ _QUESTIONS = frozenset({"Status", "State", "GetInfo", "PlaylistGet", "VolumeRang
                         "GetFilters", "GetShapers", "GetRates", "MatrixListProfiles",
                         "MatrixGetProfile", "ConfigurationGet", "ConfigurationList"})
 _ATTR_RE = re.compile(r'([\w:]+)="([^"]*)"')
+# What changes the transport: a subscribed connection is pushed a Status after it
+_TRANSPORT_PUSHES = frozenset({"Play", "Pause", "Stop", "SelectTrack", "Next", "Previous",
+                               "PlaylistClear", "PlaylistAdd"})
 # The lists the fake gives by default: f0…f79 and s0…s79, each at its index
 _NAMED_LISTS = {"GetFilters": ("FiltersItem", "f"), "GetShapers": ("ShapersItem", "s")}
 # What 6's control protocol added (memory reference_hqplayer_protocol_compat):
@@ -266,6 +269,12 @@ class FakeHqp:
         # Told of each wire event as it is logged, under the lock — the
         # scenario runner's one event log
         self.on_wire = None
+        # The connections that asked <Status subscribe="1"/>: each pushed a
+        # Status line at every change of the transport made on any
+        # connection, and at push() — HQPlayer's pushes about every half
+        # second while it plays, driven by the test, never by a timer
+        self._subscribed: list = []
+        self._push_lock = threading.Lock()
         fake = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -355,13 +364,21 @@ class FakeHqp:
                             if reply is None:
                                 return      # gone mid-conversation: the connection drops unanswered
                             # Logged before it goes: a client that reads it
-                            # can ask again before this thread runs on
-                            with fake._lock:
-                                fake._log_wire(conn, "out", m.group(1))
-                            try:
-                                self.request.sendall(reply.encode() + b"\n")
-                            except OSError:
-                                return
+                            # can ask again before this thread runs on. A
+                            # subscriber is one before its answer goes, under
+                            # the push lock: no change made meanwhile is lost
+                            # to it, and no push lands before its answer
+                            with fake._push_lock:
+                                with fake._lock:
+                                    fake._log_wire(conn, "out", m.group(1))
+                                    if m.group(1) == "Status" and attrs.get("subscribe") == "1":
+                                        fake._subscribed.append(self.request)
+                                try:
+                                    self.request.sendall(reply.encode() + b"\n")
+                                except OSError:
+                                    return
+                            if m.group(1) in _TRANSPORT_PUSHES:
+                                fake.push()
                             if built is not None and built[1] == "first":
                                 fake.silence(built[0])      # answered, then silent while it builds
                         finally:
@@ -818,6 +835,26 @@ class FakeHqp:
                 return '<SelectTrack result="OK"/>'
             return f'<{cmd} result="OK"/>'
 
+    def push(self) -> None:
+        """A Status line to every subscribed connection, as HQPlayer pushes
+        one: its transport as it stands."""
+        with self._push_lock:
+            with self._lock:
+                line = (f'<Status state="{self.state}" track="{self.track}" '
+                        f'position="{self.position}" tracks_total="{len(self.playlist)}"/>\n').encode()
+                subscribed = list(self._subscribed)
+            for sock in subscribed:
+                try:
+                    sock.sendall(line)
+                except OSError:
+                    with self._lock:
+                        if sock in self._subscribed:
+                            self._subscribed.remove(sock)
+
+    def subscribers(self) -> int:
+        with self._lock:
+            return sum(1 for sock in self._subscribed if sock.fileno() >= 0)
+
     def restart(self, *, playlist_kept: bool = False) -> None:
         """What a trial-mode Embedded does every 30 min: every connection is
         dropped, the playlist, the transport and a build in progress are
@@ -825,6 +862,7 @@ class FakeHqp:
         loads the playlist it saved at its exit (its `transport`)."""
         with self._lock:
             conns, self._conns = self._conns, []
+            self._subscribed = []
             if not playlist_kept:
                 self.playlist = []
             self.state = int(PlaybackState.STOPPED)
@@ -10088,10 +10126,9 @@ def test_a_socket_closed_under_the_link_is_replaced_never_raised(fake):
     a descriptor select cannot take — is found by a peek that needs no
     select, and replaced: never a ValueError."""
     link = _link()
-    with link.asking() as c:
+    with link.asking() as c:        # one block: a link nothing drives keeps no socket past it (Q10)
         assert c.get_status() is not None
-    link.client.socket.close()                           # closed, still the client's
-    with link.asking() as c:
+        link.client.socket.close()                       # closed, still the client's
         assert c.get_status() is not None
 
 
@@ -10496,6 +10533,85 @@ def test_a_switch_away_from_an_answering_hqplayer_stops_it_before_the_new_output
     mgr.activate("browser")
     assert "Stop" in order and order.index("Stop") < order.index("the new output"), order
     assert _wait(lambda: [c for _, c in fake.arrivals[n:]].count("Stop") == 1, timeout=3)
+
+
+def _open_connections(fake) -> set:
+    """The connections the fake has open: one that came in and has not closed."""
+    with fake._lock:
+        wire = list(fake.wire)
+    opened, closed = set(), set()
+    for _, conn, what, _ in wire:
+        (closed if what == "close" else opened).add(conn)
+    return opened - closed
+
+
+@pytest.mark.parametrize("stop_s", [0.0, 1.5])
+def test_after_a_switch_away_the_link_keeps_no_connection_once_its_stop_is_answered(fake, output,
+                                                                                   monkeypatch, stop_s):
+    """HQP-HERE-1 Q10: the master held HQPlayer's control connection open for
+    the whole evening after its output moved to the person's phone (HQP-STREAM-
+    END-1 §27.8). Switched away from, the link sends its Stop and lets its
+    request connection go once that is answered — nothing of this node's
+    stays at an HQPlayer it does not play to (the watch of HQPlayer here is
+    tests/test_hqp_here_watch.py's)."""
+    mgr, b = output
+    _away(monkeypatch, fake)
+    assert _open_connections(fake)
+    if stop_s:
+        fake.build("Stop", stop_s, answer="last")   # its teardown answered late: the Stop stays owed
+    n = len(fake.arrivals)
+    mgr.activate(None)
+    mgr.activate("browser")
+    assert _wait(lambda: [c for _, c in fake.arrivals[n:]].count("Stop") == 1, timeout=3)
+    assert _wait(lambda: not _open_connections(fake), timeout=stop_s + 5)
+    assert b._link.client.socket is None
+
+
+@pytest.mark.hqp_watch
+def test_switched_away_the_node_watches_hqplayer_here_and_switched_back_it_does_not(fake, output,
+                                                                                  monkeypatch):
+    """The real switch drives the watch (PlaybackManager.activate →
+    hqp_here.follow): away from HQPlayer here, one subscribed connection and
+    nothing else; back on it, none — the output's own status reads it."""
+    import hqp_here
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda kind: None)
+    monkeypatch.setattr(hqp_here, "_watching", None)
+    mgr, b = output
+    _away(monkeypatch, fake)
+    assert fake.subscribers() == 0
+    mgr.activate(None)
+    assert fake.subscribers() == 0              # the detach alone dials nothing
+    mgr.activate("browser")
+    assert _wait(lambda: fake.subscribers() == 1, timeout=3)
+    assert _wait(lambda: len(_open_connections(fake)) == 1, timeout=5)
+    mgr.activate("hqplayer")
+    assert hqp_here._watching is None
+    assert _wait(lambda: fake.subscribers() == 0, timeout=3)
+
+
+@pytest.mark.hqp_watch
+def test_a_hold_watches_nothing_and_a_failed_re_attach_after_it_is_watched(fake, output, monkeypatch):
+    """A benchmark's lend is HQPlayer here driven by the job: no watch while
+    it lasts. HQPlayer not attached again after it (building, silent): the
+    node plays to nothing, and HQPlayer here is watched."""
+    import hqp_here
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda kind: None)
+    monkeypatch.setattr(hqp_here, "_watching", None)
+    mgr, b = output
+    # with nothing attached the status names the saved output, from the database
+    monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
+    with mgr.hold("benchmark", "The HQPlayer benchmark is running"):
+        hqp_here.follow()                       # whatever asks while the job drives it
+        assert hqp_here._watching is None and fake.subscribers() == 0
+
+        def refused(*args, **kwargs):
+            raise ConnectionError("HQPlayer is not answering")
+        monkeypatch.setattr(mgr, "activate", refused)       # the re-attach after the job fails
+    assert mgr.active is None and mgr.held is None
+    assert _wait(lambda: fake.subscribers() == 1, timeout=3)
+    hqp_here._watching.link.unwatch(hqp_here._watching)
 
 
 def test_a_reorder_on_a_lost_mirror_is_the_queues_alone(fake, output, monkeypatch):
@@ -11875,7 +11991,9 @@ def test_a_request_and_its_wake_up_work_on_descriptors_past_1023(fake):
         link = _link()                                   # made now: its descriptors are high
         with link.asking() as c:
             assert c.get_status() is not None
-        assert link.client.socket.fileno() > 1023 and link.client._waker.fileno() > 1023
+            # read while the question holds it: a link nothing drives keeps
+            # no socket past its question (HQP-HERE-1 Q10)
+            assert link.client.socket.fileno() > 1023 and link.client._waker.fileno() > 1023
         fake.silence(10)
         threading.Timer(0.3, link.client.interrupt).start()
         t0 = time.monotonic()

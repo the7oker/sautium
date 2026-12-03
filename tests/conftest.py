@@ -112,6 +112,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "models_switch: the test reads the owner's switch "
                                        '"AI models on this machine" from its own database')
     config.addinivalue_line("markers", "real_key_cost: the product's Argon2 constants, unpatched")
+    config.addinivalue_line("markers", "hqp_watch: the test holds the watch of HQPlayer here "
+                                       "(hqp_here.follow) itself")
 
 
 @pytest.fixture(autouse=True)
@@ -162,6 +164,25 @@ def _nothing_plays_here(monkeypatch):
     at each call, so a fresh switch is every reader's."""
     from desktop.p2p import load_meter
     monkeypatch.setattr(load_meter, "listening", load_meter.Listening())
+
+
+@pytest.fixture(autouse=True)
+def _hqplayer_here_unwatched(request, monkeypatch):
+    """A node whose output is not the HQPlayer it drives on this machine
+    watches that HQPlayer's transport on a connection of its own
+    (hqp_here.follow, HQP-HERE-1). A test's fake HQPlayer at 127.0.0.1 is
+    such an HQPlayer: a test runs with no watch, so a connection it counts
+    or a command it reads is its own; the tests of the watch
+    (`pytest.mark.hqp_watch`) hold it themselves."""
+    if request.node.get_closest_marker("hqp_watch") is not None:
+        return
+    hqp_here = sys.modules.get("hqp_here")
+    if hqp_here is None:
+        try:
+            import hqp_here
+        except ImportError:
+            return                  # a test with no backend on its path drives no HQPlayer
+    monkeypatch.setattr(hqp_here, "follow", lambda: None)
 
 
 @pytest.fixture(autouse=True)

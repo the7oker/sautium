@@ -11188,9 +11188,15 @@
              activating: 'starting', deactivating: 'stopping' }[active] || null;
   }
   // The node plays through HQPlayer now: an act on it stops what plays
-  function hqpPlaysThrough() {
+  // HQPlayer here plays — for this node (its status), for another app while
+  // the node's output is HQPlayer (`hqplayer_plays`), or for another app while
+  // the output is elsewhere (`said.plays`, the watch of its transport —
+  // HQP-HERE-1): a restart cuts any of them
+  function hqpPlaysThrough(said) {
     const cs = window.currentStatus || {};
-    return cs.state === 'playing' && cs.source !== 'external' && (cs.output || {}).type === 'hqplayer';
+    const ours = (cs.output || {}).type === 'hqplayer'
+      && ((cs.state === 'playing' && cs.source !== 'external') || !!cs.hqplayer_plays);
+    return ours || !!(said && said.plays);
   }
   // The newest answer of these requests, when it was a failure: its words
   function hqpHereFailure(requests, verbs) {
@@ -11441,7 +11447,7 @@
           confirmText: 'Stop',
         });
         if (!ok) return;
-      } else if (act === 'restart' && !stuck && hqpPlaysThrough()) {
+      } else if (act === 'restart' && !stuck && hqpPlaysThrough(here)) {
         const ok = await window.confirmDestructive({
           title: 'Restart HQPlayer?',
           message: 'Playback stops for a few seconds; Sautium puts its queue back.',
@@ -11476,7 +11482,7 @@
         value = el.classList.contains('on') ? 'off' : 'on';
       }
       if (value == null || value === current) return;
-      if (hqpPlaysThrough()) {
+      if (hqpPlaysThrough(here)) {
         const ok = await window.confirmDestructive({
           title: "Change HQPlayer's settings?",
           message: 'HQPlayer restarts to take it — whatever plays through it stops.',
@@ -14797,10 +14803,13 @@
   };
   // HQPlayer's DAC left and has not come back (backend/hqp_here.py, the
   // kernel's word): its standing state is the HQPlayer screen's DAC row.
-  // Draft words (level C).
+  // The restart is promised only where the node makes it (`restarts`: a
+  // host agent and the unit it recorded — B-235). Draft words (level C).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
     title: `The DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
-    text: 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.',
+    text: n.data && n.data.restarts
+      ? 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.'
+      : 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering until it is restarted.',
   });
   NOTICE_COPY['tools.missing'] = n => ({
     title: 'Media tools missing',

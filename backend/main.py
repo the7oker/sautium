@@ -865,6 +865,9 @@ async def lifespan(app: FastAPI):
     # the host's view before anyone acts
     import hqp_here
     await asyncio.to_thread(hqp_here.start)
+    # ... and its transport heard while the node plays elsewhere (HQP-HERE-1):
+    # the output restored above moved it already where it was restored
+    await asyncio.to_thread(hqp_here.follow)
     import host_channel
     if host_channel.available():
         try:

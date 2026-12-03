@@ -269,6 +269,7 @@ class PlaybackManager:
                 # Said again without the hold: the switch it may have set
                 # (load_meter.listening) is let go with it
                 self._push_status(dict(self._latest_status))
+                self._follow_here()
                 raise
         try:
             yield
@@ -283,6 +284,8 @@ class PlaybackManager:
                 finally:
                     self._hold = None
                     self._push_status(dict(self._latest_status))
+                    # HQPlayer attached again, or — that failed — nothing: watched then
+                    self._follow_here()
 
     def publish_status(self) -> None:
         """The latest status again, to every page: a job that never got the
@@ -542,6 +545,34 @@ class PlaybackManager:
     def activate(self, output_type: Optional[str], *, stop_old: bool = True,
                  by_hold: bool = False, spot: Optional[Spot] = None,
                  again: bool = False, **cfg) -> Optional[str]:
+        """Switch the active output (_switch_output) — and with it who reads
+        HQPlayer on this machine: its output's status while it is the
+        output, else the watch of its transport (hqp_here.follow). Followed
+        at an output that stands: a switch detaches (None) and then
+        attaches, and the detach's own follow would dial a watch the attach
+        lets go at once. A job's hold follows once it lets the output go
+        (hold): its lend is HQPlayer here driven, and what stands after it
+        — HQPlayer attached again, or nothing if that failed — is known only
+        then."""
+        try:
+            return self._switch_output(output_type, stop_old=stop_old, by_hold=by_hold,
+                                       spot=spot, again=again, **cfg)
+        finally:
+            if output_type is not None and not by_hold:
+                self._follow_here()
+
+    @staticmethod
+    def _follow_here() -> None:
+        import hqp_here
+        try:
+            hqp_here.follow()
+        except Exception:
+            # the switch's own outcome stands; the watch follows at its next event
+            logger.exception("the watch of HQPlayer here did not follow the output")
+
+    def _switch_output(self, output_type: Optional[str], *, stop_old: bool = True,
+                       by_hold: bool = False, spot: Optional[Spot] = None,
+                       again: bool = False, **cfg) -> Optional[str]:
         """Switch the active output. The old backend is stopped (while it
         still believes its device reachable) and shut down; the canonical
         queue survives the switch; playback does NOT resume here — a
@@ -964,7 +995,7 @@ class PlaybackManager:
             new_data.pop("stream_event", None)
         # The one switch the node's background passes wait on: set here,
         # where every status the node says passes (LISTEN-YIELD-1)
-        load_meter.listening.set(self._listening_here(new_data))
+        load_meter.listening.set(self._listening_here(new_data), "node")
         if new_data != self._latest_status:
             self._latest_status = new_data
             self._status_version += 1
@@ -979,7 +1010,8 @@ class PlaybackManager:
         or lent to a job that plays through it (the benchmark, an AB
         sitting). Paused, stopped, gone, another output, or
         an HQPlayer on another machine — handed streams, its DSP on its own
-        CPU — is not."""
+        CPU — is not. With another output, HQPlayer here playing for someone
+        else is the switch's other source (hqp_here's watch, HQP-HERE-1)."""
         from playback.hqp_backend import _stream_mode
         if self._hold is not None:
             return not _stream_mode()

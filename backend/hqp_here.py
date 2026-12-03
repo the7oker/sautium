@@ -34,6 +34,18 @@ DSP it last read when HQPlayer answers again, while it plays to it
 
 Only where a host agent is installed and HQPlayer is the one the node drives
 on its own machine; the DAC only where the kernel offers the socket (Linux).
+
+**HQPlayer's own word on its transport** (HQP-HERE-1, B-233): while the
+node's output is elsewhere, nothing of the node's reads HQPlayer here — yet
+HQPlayer playing for Roon, HQPlayer Client or another node takes the
+machine's CPU as a listen of the node's own does. So while the node drives
+an HQPlayer here and does not play to it, its link keeps one read-only
+subscribed connection (hqp_link._Watch) and HQPlayer's pushed PLAYING is the
+second source of the switch the background work waits on
+(load_meter.listening, source `hqplayer_here`). While the node plays to it,
+the output's own status says the same (`hqplayer_plays`) and no watch is
+held: one observer of HQPlayer here at a time (`follow`). Wherever a pick is
+on this machine — a host agent or not.
 """
 
 import errno
@@ -131,6 +143,89 @@ def look() -> Optional[str]:
     # listens on; a connect that timed out, a control thread gone
     reason = f"{why} {link.unreachable_why}".lower()
     return "stopped" if "refused" in reason else "not_answering"
+
+
+# -- HQPlayer's own word on its transport (HQP-HERE-1) ------------------------------
+
+SOURCE = "hqplayer_here"
+_watch_lock = threading.Lock()
+_watching = None        # the hqp_link._Watch held now
+
+
+def follow() -> None:
+    """Hold the watch of HQPlayer here exactly while the node drives an
+    HQPlayer on this machine and its output is not that HQPlayer — asked at
+    every event that moves either (an output switch, a pick, the node's
+    start), never on a timer. A watch let go clears its word first: the one
+    that replaces it is the only one heard."""
+    global _watching
+    from desktop.p2p import load_meter
+    with _watch_lock:
+        link = _wanted()
+        current = _watching
+        if current is not None and (link is None or current.link is not link
+                                    or current.ended.is_set()):
+            _watching = None
+            current.link.unwatch(current)
+            load_meter.listening.set(False, SOURCE)
+        if link is not None and _watching is None:
+            _watching = link.watch(_heard)
+
+
+def _wanted():
+    """The link to watch, or None: the node drives an HQPlayer here, its
+    output is not that HQPlayer nor lent to a job that drives it (the
+    benchmark, an AB sitting: their connection is HQPlayer's only one), and
+    the node is not stopping."""
+    address = here()
+    if address is None:
+        return None
+    from playback import hqp_link
+    from playback.manager import manager
+    if hqp_link.stopping() is not None:
+        return None
+    active = manager.active
+    if manager.held is not None or (active is not None and active.id == "hqplayer"):
+        return None
+    return hqp_link.link_for(*address)
+
+
+def _heard(watch, playing: bool) -> None:
+    """The watch's word, while it is the one held."""
+    from desktop.p2p import load_meter
+    with _watch_lock:
+        if watch is not _watching:
+            return
+        load_meter.listening.set(playing, SOURCE)
+    logger.info("HQPlayer here %s", "plays — the node's background work waits" if playing
+                else "stopped playing")
+    # The HQPlayer screen's Restart asks first while it plays (summary's `plays`)
+    from routers.settings import _tell_library_streams
+    _tell_library_streams("hqplayer_here")
+
+
+def plays() -> bool:
+    """HQPlayer here plays by the watch's word — for another app, while the
+    node's output is elsewhere."""
+    with _watch_lock:
+        watch = _watching
+    return watch is not None and watch.playing
+
+
+def _watch_nudge() -> None:
+    """Something says HQPlayer here may answer again: a watch waiting out its
+    pause dials now."""
+    with _watch_lock:
+        watch = _watching
+    if watch is not None:
+        watch.nudge()
+
+
+def _watch_lost(why: str) -> None:
+    with _watch_lock:
+        watch = _watching
+    if watch is not None:
+        watch.lost(why)
 
 
 # -- the DAC ---------------------------------------------------------------------
@@ -250,6 +345,12 @@ def _present(card_id: str, present: bool) -> None:
             if back:
                 _dac.gone_since = _dac.gone_card = None
     logger.info("HQPlayer's DAC %s %s", card_id, "came back" if back else "is there" if present else "left")
+    # HQPlayer plays nothing without its DAC, and one that played as it left
+    # pushes nothing more (B-231): its word goes now; at the return it is asked again
+    if present:
+        _watch_nudge()
+    else:
+        _watch_lost("its DAC left")
     _said()
     if back:
         threading.Thread(target=_at_return, name="hqp-dac-return", daemon=True).start()
@@ -280,6 +381,12 @@ def _said() -> None:
     except Exception:
         logger.exception("the DAC's notice was not raised")
     _tell_library_streams("hqplayer_here")
+
+
+def restarts_at_return() -> bool:
+    """The node can restart HQPlayer here by itself: a host agent, and the
+    unit the host recorded runs HQPlayer (what _at_return asks of both)."""
+    return host_channel.available() and controllable(host_view())
 
 
 def _at_return() -> None:
@@ -357,6 +464,7 @@ def answered_on_the_host() -> None:
     if address is not None:
         from playback import hqp_link
         hqp_link.link_for(*address).answered_elsewhere()
+    _watch_nudge()
 
 
 def remember_dsp() -> None:
@@ -472,4 +580,4 @@ def summary(asked: bool = False) -> Dict[str, Any]:
     return {"agent": host_channel.available(), "here": address is not None,
             "host": view, "controllable": controllable(view),
             "dac": dac_state(), "answer": look() if asked and address is not None else None,
-            "restarted_by_node": restarted_by_node()}
+            "restarted_by_node": restarted_by_node(), "plays": plays()}

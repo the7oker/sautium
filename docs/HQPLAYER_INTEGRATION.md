@@ -504,6 +504,23 @@ neither answers nor closes keeps it owed: the diagnostics
 (`/api/player/diagnostics/hqplayer`, `owed`) and each attempt's context name
 the entry and since when.
 
+**What the node keeps open at an HQPlayer it does not play to** (since
+2026-12-02, HQP-HERE-1). Switched away from, the link sends the Stop it owes
+and then lets its request connection go: the master had held its connection
+open a whole evening after its output moved to a phone. The one connection
+that stays is to the HQPlayer the node drives **on this machine**: a watch
+(`hqp_link._Watch`, held by `hqp_here.follow` while the node's output is
+elsewhere) that sends `<Status subscribe="1"/>` and nothing more, and reads
+what HQPlayer pushes — so the node's background work waits while HQPlayer
+plays for Roon, HQPlayer Client or another node, as it does for the node's own
+listen. HQPlayer's log shows it as one lasting control connection. A watch
+that lost HQPlayer (refused, or taken and left unanswered, as a wedged
+HQPlayer does) dials again at an event or after a pause growing from 15 s to
+5 min, never at once. An HQPlayer on another machine is never watched, and
+neither is one the node was never pointed at: to have the node wait for
+Roon's plays through the HQPlayer on its machine, pick that HQPlayer once in
+the Output picker.
+
 ### Builds: a DSP change waits one out (since 2026-10-11)
 HQPlayer answers nothing on its control port while it builds a setting — a
 filter, a modulator, a rate, and every start — and carries out what it was

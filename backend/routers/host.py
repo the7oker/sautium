@@ -218,9 +218,11 @@ async def answer(body: Answer, request: Request) -> dict:
         asyncio.get_running_loop().run_in_executor(None, put_back)
     if not body.replayed:
         host_channel.answered(body.verb, body.outcome)
-    if body.verb in ("check", "update"):
+    if body.verb in ("check", "update") or body.verb in host_channel.HQP_VERBS:
         # A release offered, or no longer; an update's end: the notices
-        # update.available and update.result
+        # update.available and update.result. An HQPlayer verb's answer
+        # carries the host's view: whether the node can restart HQPlayer,
+        # which the DAC's notice says (hqplayer.dac_gone)
         db_execute("NOTIFY sautium_notices")
     return {"ok": True}
 
