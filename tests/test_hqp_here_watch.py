@@ -73,7 +73,7 @@ def here(monkeypatch):
     import hqp_library
     monkeypatch.setattr(hqp_library, "endpoint_by_address", lambda host, port: None)
     from playback import manager as manager_mod
-    node = types.SimpleNamespace(active=types.SimpleNamespace(id="browser"))
+    node = types.SimpleNamespace(active=types.SimpleNamespace(id="browser"), held=None)
     monkeypatch.setattr(manager_mod, "manager", node)
     from routers import settings as settings_router
     told = []
@@ -152,7 +152,9 @@ def test_the_watch_sends_nothing_but_its_subscribe(here):
 def test_no_pick_or_an_hqplayer_on_another_machine_is_never_watched(here, monkeypatch, host):
     monkeypatch.setattr(settings, "hqplayer_host", host)
     hqp_here.follow()
-    other = _playing(here)
+    other = Other(here)
+    other.send('<PlaylistAdd uri="http://roon/stream.raw" queued="0" clear="1"/>')
+    other.send('<Play/>')
     time.sleep(0.3)
     assert here.subscribers() == 0 and _watch() is None and not load_meter.listening.active
     other.close()

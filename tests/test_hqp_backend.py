@@ -9900,10 +9900,9 @@ def test_a_socket_closed_under_the_link_is_replaced_never_raised(fake):
     a descriptor select cannot take — is found by a peek that needs no
     select, and replaced: never a ValueError."""
     link = _link()
-    with link.asking() as c:
+    with link.asking() as c:        # one block: a link nothing drives keeps no socket past it (Q10)
         assert c.get_status() is not None
-    link.client.socket.close()                           # closed, still the client's
-    with link.asking() as c:
+        link.client.socket.close()                       # closed, still the client's
         assert c.get_status() is not None
 
 
@@ -10375,12 +10374,15 @@ def test_a_hold_watches_nothing_and_a_failed_re_attach_after_it_is_watched(fake,
     monkeypatch.setattr(settings_router, "_tell_library_streams", lambda kind: None)
     monkeypatch.setattr(hqp_here, "_watching", None)
     mgr, b = output
+    # with nothing attached the status names the saved output, from the database
+    monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     with mgr.hold("benchmark", "The HQPlayer benchmark is running"):
+        hqp_here.follow()                       # whatever asks while the job drives it
         assert hqp_here._watching is None and fake.subscribers() == 0
 
-        def refused(self):
+        def refused(*args, **kwargs):
             raise ConnectionError("HQPlayer is not answering")
-        monkeypatch.setattr(HqpBackend, "start", refused)
+        monkeypatch.setattr(mgr, "activate", refused)       # the re-attach after the job fails
     assert mgr.active is None and mgr.held is None
     assert _wait(lambda: fake.subscribers() == 1, timeout=3)
     hqp_here._watching.link.unwatch(hqp_here._watching)

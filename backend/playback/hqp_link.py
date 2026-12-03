@@ -1253,8 +1253,9 @@ class HqpLink:
         with self._conn:
             if self._reserved == me:
                 self._reserved, after = _HELD, self._after
-            elif (self._owner is None and self._reserved is None and self.attached is None
-                  and self._late_stop is None):
+            elif (self._owner is None and self._reserved is None and not self._waiting
+                  and self.attached is None and self._late_stop is None):
+                # (a request waiting its turn takes this socket: the last lets it go)
                 self.client.disconnect()
         if after is not None:
             threading.Thread(target=self._hold, args=(after,), daemon=True,
@@ -1851,7 +1852,7 @@ class HqpLink:
         request that holds it closes it at its scope's end."""
         with self._conn:
             if (self.attached is None and self._late_stop is None
-                    and self._owner is None and self._reserved is None):
+                    and self._owner is None and self._reserved is None and not self._waiting):
                 self.client.disconnect()
 
     def watch(self, on_playing: Callable[["_Watch", bool], None]) -> "_Watch":
