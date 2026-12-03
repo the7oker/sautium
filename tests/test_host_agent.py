@@ -1094,6 +1094,18 @@ def test_an_update_pulls_the_image_its_release_names_and_builds_nothing(checkout
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
 
 
+def test_a_list_that_names_each_images_sources_is_pulled_as_one_that_does_not(checkout, monkeypatch):
+    """The sources published beside each image (the package list, the GPL
+    and LGPL packages' sources) are the release's to check: format 1 gains
+    the key, and the agent pulls the image the list names, never them."""
+    entry = json.loads(_image_list())["images"]["m1-a1-s1"]
+    up = _Update(checkout, monkeypatch, served=[NAMED], images=_image_list(
+        images={"m1-a1-s1": {**entry, "sources": "sha256:" + "5e" * 32}}))
+    assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"
+    assert [call for call in up.calls if call.startswith(("pull", "tag"))] == [
+        f"pull {REGISTRY}", f"tag {REGISTRY} sautium-backend:v0.3.0-cccccccccccc"]
+
+
 def test_a_release_on_an_image_this_machine_has_downloads_nothing(checkout, monkeypatch, capfd):
     up = _Update(checkout, monkeypatch, images=_image_list(), here=[NAMED], docker_free=0)   # no room is needed
     assert ha.verb_update({}, 1000.0, checkout)[0] == "updated"

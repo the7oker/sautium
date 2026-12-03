@@ -12,6 +12,10 @@ paths = [
 ]
 
 [[allowlists]]
+description = "npm's registry signing keys are public by design (registry.npmjs.org/-/npm/v1/keys)"
+paths = ['''^tests/fixtures/agent_pins/npm-keys\.json$''']
+
+[[allowlists]]
 description = "shipped master pins are public by design"
 regexTarget = "line"
 regexes = ['''MASTER_TOKEN_ID = "[0-9a-f-]{36}"''']

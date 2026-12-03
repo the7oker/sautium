@@ -18,6 +18,8 @@ from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
+from desktop.agent_login import UPDATES_SHUT
+
 logger = logging.getLogger(__name__)
 
 
@@ -213,6 +215,7 @@ def claude_authenticated() -> bool:
     if claude is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # Judged on the subscription the assistant bills, not a stray API key.
     env.pop("ANTHROPIC_API_KEY", None)
     kwargs = {"capture_output": True, "text": True, "encoding": "utf-8",
@@ -244,6 +247,7 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
     if claude is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # The assistant runner drops ANTHROPIC_API_KEY so the CLI bills the OAuth
     # subscription — the probe must test the same path, not a stray key.
     env.pop("ANTHROPIC_API_KEY", None)
@@ -278,51 +282,24 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
 
 
 def install_claude_runtime(progress_cb=None) -> Tuple[bool, str]:
-    """`npm install --prefix <claude_prefix> @anthropic-ai/claude-code`.
+    """Claude Code into its prefix at the release's pin: `npm ci` of the
+    tree's package.json and lockfile (agent_login.install_pinned).
 
     Long-running and network-dependent — call from a worker thread. The
     caller is responsible for verifying Node is present (use
     `detect_node_version()` first) and surfacing the returned message
     to the user on failure."""
+    from desktop.agent_login import install_pinned
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."
-
-    prefix = get_claude_prefix()
-    prefix.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        str(npm), "install",
-        "--prefix", str(prefix),
-        "--no-audit", "--no-fund",
-        "@anthropic-ai/claude-code",
-    ]
     if progress_cb:
         progress_cb("Installing Claude Code via npm...")
-
-    kwargs = {
-        "capture_output": True, "text": True,
-        "encoding": "utf-8", "errors": "replace",
-        "timeout": 600,  # generous for slow networks
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-    try:
-        result = subprocess.run(cmd, **kwargs)
-    except subprocess.TimeoutExpired:
-        return False, "Install timed out after 10 minutes. Check internet connection."
-    except Exception as e:
-        return False, f"Install failed: {e}"
-
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout or "").strip()
-        # npm errors are verbose — keep the tail which usually has the cause.
-        return False, err[-600:] if err else f"npm exited with code {result.returncode}"
-
+    ok, msg = install_pinned(npm, get_claude_prefix(), "claude-code")
+    if not ok:
+        return False, msg
     if get_claude_executable() is None:
         return False, "Install reported success but claude binary not found in prefix"
-
     return True, "Claude Code installed"
 
 
@@ -419,6 +396,7 @@ def codex_authenticated() -> bool:
     if codex is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     env.pop("OPENAI_API_KEY", None)
     env.pop("CODEX_API_KEY", None)
     kwargs = {"capture_output": True, "timeout": 30, "env": env}
@@ -444,6 +422,7 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
     if codex is None:
         return False
     env = os.environ.copy()
+    env.update(UPDATES_SHUT)
     # Mirror the runner: with auth.json present the env keys are dropped
     # so the probe tests the stored credential, not a stray API key.
     env.pop("OPENAI_API_KEY", None)
@@ -486,47 +465,20 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
 
 
 def install_codex_runtime(progress_cb=None) -> Tuple[bool, str]:
-    """`npm install --prefix <codex_prefix> @openai/codex`. Long-running
-    and network-dependent — call from a worker thread; caller verifies
-    Node first (`detect_node_version()`)."""
+    """Codex into its prefix at the release's pin (agent_login.install_pinned).
+    Long-running and network-dependent — call from a worker thread; caller
+    verifies Node first (`detect_node_version()`)."""
+    from desktop.agent_login import install_pinned
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."
-
-    prefix = get_codex_prefix()
-    prefix.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        str(npm), "install",
-        "--prefix", str(prefix),
-        "--no-audit", "--no-fund",
-        "@openai/codex",
-    ]
     if progress_cb:
         progress_cb("Installing Codex via npm...")
-
-    kwargs = {
-        "capture_output": True, "text": True,
-        "encoding": "utf-8", "errors": "replace",
-        "timeout": 600,  # generous for slow networks
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-    try:
-        result = subprocess.run(cmd, **kwargs)
-    except subprocess.TimeoutExpired:
-        return False, "Install timed out after 10 minutes. Check internet connection."
-    except Exception as e:
-        return False, f"Install failed: {e}"
-
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout or "").strip()
-        return False, err[-600:] if err else f"npm exited with code {result.returncode}"
-
+    ok, msg = install_pinned(npm, get_codex_prefix(), "codex")
+    if not ok:
+        return False, msg
     if get_codex_executable() is None:
         return False, "Install reported success but codex binary not found in prefix"
-
     return True, "Codex installed"
 
 

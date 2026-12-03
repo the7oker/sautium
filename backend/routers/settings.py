@@ -31,6 +31,7 @@ import claude_code
 import codex_cli
 import device_auth
 import diag_node
+import agent_install
 import gear_research_worker
 import host_channel
 import library_watch
@@ -402,6 +403,23 @@ def _codex_signin_changed(signed_in: bool) -> None:
 
 claude_code.auth.on_change(_claude_signin_changed)
 codex_cli.auth.on_change(_codex_signin_changed)
+agent_install.on_change(lambda: _tell_library_streams("claude"))
+
+
+def _version_refused(agent: str):
+    def report(refusal: dict) -> None:
+        """Support diagnostics: the onset of a vendor's refusal of a CLI's
+        version — the CLI and two version numbers, nothing of the call."""
+        from desktop.p2p import diag_events
+        with get_conn() as conn:
+            diag_events.record(conn, "agent.version_refused",
+                               {"agent": agent, "version": refusal["version"],
+                                "minimum": refusal["minimum"]})
+    return report
+
+
+claude_code.auth.on_version_refused(_version_refused("claude"))
+codex_cli.auth.on_version_refused(_version_refused("codex"))
 
 
 # Sync DB listener: bridge between what another process says (the
@@ -2026,24 +2044,41 @@ def _notice_items() -> List[Dict[str, Any]]:
     # own (claude_code.auth, codex_cli.auth); it is read as it stands, never
     # asked for here, and its onset dates the notice.
     provider = _read("ai.provider")
+    research_waiting = 0
+    if gear_research_worker.waits_for_claude(look=False):
+        research_waiting = db_query_one("""
+            SELECT (SELECT count(*) FROM gear_models WHERE research_state = 'queued')
+                 + (SELECT count(*) FROM gear_pair_notes WHERE research_state = 'queued')
+                   AS n
+        """)["n"]
     agent = claude_code.auth.verdict()
-    if agent is not None and not agent["signed_in"]:
-        waiting = 0
-        if gear_research_worker.waits_for_claude(look=False):
-            waiting = db_query_one("""
-                SELECT (SELECT count(*) FROM gear_models WHERE research_state = 'queued')
-                     + (SELECT count(*) FROM gear_pair_notes WHERE research_state = 'queued')
-                       AS n
-            """)["n"]
+    if agent is not None and not agent["signed_in"] and claude_code.auth.version_refused() is None:
+        waiting = research_waiting
         assistant = provider == "claude_code"
         if waiting or assistant:
             items.append({"key": "claude_code.signed_out", "kind": "error", "domain": "assistant",
                           "since": agent["since"], "until": None,
                           "data": {"waiting": waiting, "assistant": assistant}})
     agent = codex_cli.auth.verdict()
-    if agent is not None and not agent["signed_in"] and provider == "codex":
+    if (agent is not None and not agent["signed_in"] and provider == "codex"
+            and codex_cli.auth.version_refused() is None):
         items.append({"key": "codex.signed_out", "kind": "error", "domain": "assistant",
                       "since": agent["since"], "until": None, "data": {}})
+    # The vendor no longer accepts the version of a CLI this release carries
+    # (AgentAuth.version_refused: a refused call its onset, a call that goes
+    # through its end). Raised while something needs that CLI; where a newer
+    # release is offered, its Update is what ends it.
+    from routers import host as host_router
+    for key, cli, needed in (
+            ("claude_code.version_refused", claude_code,
+             provider == "claude_code" or research_waiting > 0),
+            ("codex.version_refused", codex_cli, provider == "codex")):
+        refusal = cli.auth.version_refused()
+        if refusal is not None and needed:
+            items.append({"key": key, "kind": "error", "domain": "assistant",
+                          "since": refusal["since"], "until": None,
+                          "data": {"version": refusal["version"], "minimum": refusal["minimum"],
+                                   "update": host_router.offered_release() is not None}})
     # A support request that names the person's conversations, logs or
     # playback traces waits for their own decision on the request sheet
     # (desktop/p2p/diag_events.waiting_warrants); its Review opens it. Only a
@@ -2066,7 +2101,6 @@ def _notice_items() -> List[Dict[str, Any]]:
     # A signed release newer than the one this node runs, as the host
     # agent's last check found it (routers/host.py): the Update is one tap,
     # in Profile's Hardware profile block
-    from routers import host as host_router
     offered = host_router.offered_release()
     if offered is not None:
         items.append({"key": "update.available", "kind": "info", "domain": "node", "since": offered["since"],
@@ -2428,6 +2462,12 @@ def _select_provider(new_provider: str) -> None:
     # runs on Claude Code.
     db_execute("NOTIFY sautium_notices")
 
+    # Picking Claude Code on an image that fetches it is its first use: the
+    # install starts here (agent_install), and again on a pick after a failure.
+    import agent_install
+    if new_provider == "claude_code" and agent_install.on_demand():
+        agent_install.install(asked=True)
+
     # Connecting the AI after a dump was already loaded is the third trigger
     # (besides dump-load + scan): catch up the residue now. Gated + no-op without
     # the dump / when disabled, async in the background.
@@ -2628,19 +2668,28 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
         "signin":         signin_snapshot(),
         "signed_in_at":   changed_at("change.signin.claude") if state == "ready" else None,
         "auth":           auth.verdict() if claude else None,
+        "version_refused": auth.version_refused(),
+        # An image that fetches Claude Code at its first pick: where that stands
+        "agent_install":  agent_install.snapshot() if agent_install.on_demand() else None,
     }
 
 
 @router.post("/ai/claude/install")
 def post_claude_install() -> Dict[str, Any]:
-    """Kick off `npm install @anthropic-ai/claude-code` in a worker
-    thread. Returns immediately; the client polls /state until the
-    job's `install.running` goes false. Idempotent — calling while a
-    job is already running returns the in-flight state."""
+    """Install Claude Code in a worker thread: on an image that fetches it,
+    the release's pinned version from npm, checked (agent_install); on the
+    launcher, `npm install @anthropic-ai/claude-code`. Returns at once; its
+    progress and end are the Library's word `claude`, after which the page
+    reads /state again. Idempotent — calling while a job is already running
+    returns the in-flight state."""
     import threading
     from claude_code import (
         is_launcher_mode, detect_node_version, install_claude_runtime,
     )
+    if agent_install.on_demand():
+        # The image's own fetch at the release's pin, checked (agent_install):
+        # its progress and end are the Library's word `claude`
+        return {"agent_install": agent_install.install(asked=True)}
     if not is_launcher_mode():
         raise HTTPException(
             status_code=400,
@@ -2777,6 +2826,7 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
         "signin":         _public_signin(codex_cli.signin_snapshot()),
         "signed_in_at":   changed_at("change.signin.codex") if state == "ready" else None,
         "auth":           codex_cli.auth.verdict() if codex else None,
+        "version_refused": codex_cli.auth.version_refused(),
     }
 
 

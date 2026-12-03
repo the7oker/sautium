@@ -63,6 +63,15 @@ Differences from the Claude runner, all forced by the CLI surface
   node's credentials before any child starts, serving.hold_secrets):
   billing must not silently migrate from the ChatGPT subscription to the
   pay-as-you-go API account.
+- In Docker the home is the node's own folder (B-94), and codex 0.166
+  sends the model, on every turn and under every flag above, the home's
+  AGENTS.override.md (else its AGENTS.md) and the skills under its skills/
+  — and of its working directory and the node user's home, an
+  AGENTS.override.md or AGENTS.md and the skills of .codex/skills and
+  .agents/skills (measured, AGENT-PIN-1). Every Docker spawn turns the
+  skills' listing and the project documents off (_DOCKER_FLAGS) and, before
+  it, removes the home's three (_clear_home_instructions): no switch drops
+  the home's AGENTS.md. The launcher's home is its person's own.
 """
 
 import hashlib
@@ -70,6 +79,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -79,6 +90,7 @@ from typing import Iterator, List, Optional
 if sys.platform not in ("win32", "darwin"):
     import pwd
 
+import claude_code_runner
 import codex_cli
 from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart
 from claude_code_runner import (AGENT_USER, library_mcp_config, library_turn, spawn_failure,
@@ -124,6 +136,20 @@ INSTRUCTIONS_FILE = "instructions.md"
 _DISABLED_FEATURES = ("plugins", "apps", "multi_agent", "tool_suggest",
                       "goals", "image_generation", "view_image", "hooks")
 
+# A Docker spawn's own: no skill listed to the model (those of the home, of
+# the node user's ~/.agents/skills, of the working directory and the folders
+# above it), none of codex's own written into the home — so a skills/ found
+# there is never codex's — and no project AGENTS.md read from the working
+# directory up to a folder holding a .git (each measured on 0.166 against a
+# fake of the API; project_doc_max_bytes=0 drops no file of the home).
+_DOCKER_FLAGS = ("-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
+                 "-c", "project_doc_max_bytes=0")
+# What of its home codex 0.166 sends the model whatever the flags say
+_HOME_INSTRUCTIONS = ("AGENTS.md", "AGENTS.override.md", "skills")
+# The skills codex wrote into its home before _DOCKER_FLAGS: skills/.system,
+# holding this marker
+_BUNDLED_SKILLS_MARKER = ".codex-system-skills.marker"
+
 CODEX_LOGIN_MSG = (
     "Codex is signed out — its sign-in expired or is missing. Sign in "
     "again under More → AI assistant (or set OPENAI_API_KEY); the "
@@ -146,9 +172,104 @@ def _auth_error(text: Optional[str]) -> bool:
     return bool(_AUTH_FAILURE_RE.search(text or ""))
 
 
+# OpenAI's refusal of this CLI's version. 0.166 has no client-side gate (its
+# requests carry `client_version=`; the server decides), so the words are the
+# server's and not yet met: a narrow matcher over a failed turn's text, the
+# usage limit's "Upgrade to Plus" / "purchase more credits" never in it. The
+# real words join it, with their test, when they are first met.
+_VERSION_REFUSED_RE = re.compile(
+    r"(?:newer|latest) version of codex|codex (?:cli )?(?:is )?(?:out of date|too old|no longer supported)"
+    r"|upgrade (?:codex|to the latest (?:version|codex))|426 upgrade required",
+    re.IGNORECASE)
+
+
+def _version_refusal(text: Optional[str]) -> Optional[dict]:
+    """{version, minimum, words} when OpenAI refused this CLI's version."""
+    if not _VERSION_REFUSED_RE.search(text or ""):
+        return None
+    from claude_code import pinned_version
+    return {"version": pinned_version("codex"), "minimum": None,
+            "words": " ".join(text.split())[:500]}
+
+
+def _failure(raw: str) -> str:
+    """The chat's words for a failed turn's text, each refusal reported to
+    the verdict: the version's before the sign-in's."""
+    refusal = _version_refusal(raw)
+    if refusal is not None:
+        codex_cli.auth.refused_version(refusal["version"], refusal["minimum"], refusal["words"])
+        return codex_cli.version_refused_answer(refusal)
+    if _auth_error(raw):
+        codex_cli.auth.refused(raw)
+        return CODEX_LOGIN_MSG
+    return raw
+
+
 def _codex_home() -> Path:
     from codex_cli import codex_home
     return codex_home()
+
+
+def _kind(st: os.stat_result) -> str:
+    for test, kind in ((stat.S_ISLNK, "a link"), (stat.S_ISDIR, "a folder"), (stat.S_ISREG, "a file"),
+                       (stat.S_ISFIFO, "a fifo"), (stat.S_ISSOCK, "a socket")):
+        if test(st.st_mode):
+            return kind
+    return "a device"
+
+
+def _only_bundled_skills(home_fd: int) -> bool:
+    """The home's skills/ holding codex's own skills/.system alone: what an
+    earlier release let codex write, never a node's plant."""
+    fd = os.open("skills", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home_fd)
+    try:
+        if os.listdir(fd) != [".system"] or not stat.S_ISDIR(os.lstat(".system", dir_fd=fd).st_mode):
+            return False
+        system = os.open(".system", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            return _BUNDLED_SKILLS_MARKER in os.listdir(system)
+        finally:
+            os.close(system)
+    finally:
+        os.close(fd)
+
+
+def _clear_home_instructions() -> None:
+    """In Docker, the home's AGENTS.md, AGENTS.override.md and skills/
+    removed before a spawn, following no link: a link, a file, a fifo
+    unlinked unopened, a folder removed with whatever is in it and nothing
+    it links to. Each is the trace of a node controlled once, said as such;
+    a removal that fails raises, and the spawn fails with it."""
+    if not claude_code_runner.IN_DOCKER:
+        return
+    home = _codex_home()
+    try:
+        home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    found = []
+    try:
+        for name in _HOME_INSTRUCTIONS:
+            try:
+                st = os.lstat(name, dir_fd=home_fd)
+            except FileNotFoundError:
+                continue
+            kind = _kind(st)
+            if stat.S_ISLNK(st.st_mode):
+                found.append(f"{name} ({kind} to {os.readlink(name, dir_fd=home_fd)})")
+            elif name == "skills" and stat.S_ISDIR(st.st_mode) and _only_bundled_skills(home_fd):
+                logger.info(f"Codex's own skills, which an earlier release let it write, removed from {home}")
+            else:
+                found.append(f"{name} ({kind})")
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(name, dir_fd=home_fd)
+            else:
+                os.unlink(name, dir_fd=home_fd)
+    finally:
+        os.close(home_fd)
+    if found:
+        logger.error(f"Codex's home {home} held what a node controlled once leaves for every later "
+                     f"turn, removed before the spawn: {', '.join(found)}")
 
 
 def _resolve_codex_executable() -> Optional[str]:
@@ -348,6 +469,8 @@ def _base_flags(model: str, effort: str, with_mcp: bool,
     ]
     for feature in _DISABLED_FEATURES:
         flags += ["--disable", feature]
+    if claude_code_runner.IN_DOCKER:
+        flags += _DOCKER_FLAGS
     if with_mcp:
         flags += _mcp_config_overrides()
     return flags
@@ -452,6 +575,13 @@ def _codex_stream(
         logger.error(f"Failed to write codex instructions file: {e}")
         yield StreamDone(model=use_model, provider="codex",
                          error=f"Failed to prepare codex workdir: {e}")
+        return
+    try:
+        _clear_home_instructions()
+    except OSError as e:
+        logger.error(f"Codex's home could not be cleared of its instructions: {e}")
+        yield StreamDone(model=use_model, provider="codex",
+                         error=f"Codex's home could not be cleared of its instructions: {e}")
         return
 
     resuming = bool(resume and thread_id)
@@ -587,12 +717,7 @@ def _codex_stream(
                 codex_cli.auth.authenticated()
 
             elif t == "turn.failed":
-                raw = (evt.get("error") or {}).get("message") or "Codex error"
-                if _auth_error(raw):
-                    codex_cli.auth.refused(raw)
-                    error_msg = CODEX_LOGIN_MSG
-                else:
-                    error_msg = raw
+                error_msg = _failure((evt.get("error") or {}).get("message") or "Codex error")
 
             elif t == "error":
                 transient_error = evt.get("message") or transient_error
@@ -609,11 +734,8 @@ def _codex_stream(
                 f"Codex exited with code {rc}" if rc != 0 else None)
             if raw and _UNKNOWN_THREAD.search(raw):
                 error_msg = raw       # call_codex_stream goes on as a new thread; not a sign-in matter
-            elif raw and _auth_error(raw):
-                codex_cli.auth.refused(raw)
-                error_msg = CODEX_LOGIN_MSG
             elif raw:
-                error_msg = raw
+                error_msg = _failure(raw)
         if rc != 0 and not error_msg and not turn_completed:
             error_msg = f"Codex exited with code {rc}"
 
@@ -686,6 +808,11 @@ def call_codex_oneshot(
         return None
 
     instructions = _write_text_instructions(_codex_workdir(), system_prompt)
+    try:
+        _clear_home_instructions()
+    except OSError as e:
+        logger.error(f"Codex's home could not be cleared of its instructions: {e}")
+        return None
     cmd = [codex_exe, "exec", "--ephemeral"]
     cmd += _base_flags(model, "low", with_mcp=False, instructions=instructions)
     cmd += ["--", prompt]

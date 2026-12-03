@@ -131,8 +131,14 @@ def get_claude_prefix() -> Path:
 
 
 def get_claude_executable() -> Optional[Path]:
-    """Path to the native Claude Code binary. See desktop/utils.py
-    for the rationale about bypassing the npm .cmd shim on Windows."""
+    """Path to the native Claude Code binary — is it here; what a spawn
+    runs is `claude_to_run()`. See desktop/utils.py for the rationale about
+    bypassing the npm .cmd shim on Windows. On an image that fetches it
+    (agent_install), the pinned version's copy in the node's cache."""
+    if sys.platform == "linux":
+        import agent_install
+        if agent_install.on_demand():
+            return agent_install.present()
     bin_rel = (
         Path("node_modules") / "@anthropic-ai" / "claude-code"
         / "bin" / "claude.exe"
@@ -155,6 +161,18 @@ def get_claude_executable() -> Optional[Path]:
                 return cand
         return Path(shim)
     return None
+
+
+def claude_to_run() -> Optional[Path]:
+    """The binary a spawn runs — a turn, a status look, the sign-in: the
+    image's or the launcher's as found, and on an image that fetched it only
+    a copy that checks against this release's lockfile, before every run
+    (agent_install.checked)."""
+    if sys.platform == "linux":
+        import agent_install
+        if agent_install.on_demand():
+            return agent_install.checked()
+    return get_claude_executable()
 
 
 # --- Sign-in state ----------------------------------------------------------
@@ -196,16 +214,26 @@ class AgentAuth:
         self._status = status
         self._verdict: Optional[dict] = None
         self._account: Optional[dict] = None
+        # The vendor's refusal of the version this release carries — a call
+        # said so; a call that went through ends it, and a process starts
+        # without one (an update brings another version)
+        self._version_refused: Optional[dict] = None
         self._observed = 0               # calls and sign-ins seen; a look started
                                          # before the latest one is out of date
         self._lock = threading.Lock()
         self._look_lock = threading.Lock()
         self._listeners: List[Callable[[bool], None]] = []
+        self._refusal_listeners: List[Callable[[dict], None]] = []
 
     def on_change(self, listener: Callable[[bool], None]) -> None:
-        """`listener(signed_in)` runs on every flip of the verdict, on the
-        thread that observed it."""
+        """`listener(signed_in)` runs on every flip of the verdict and on the
+        onset and end of a version's refusal, on the thread that observed it."""
         self._listeners.append(listener)
+
+    def on_version_refused(self, listener: Callable[[dict], None]) -> None:
+        """`listener(refusal)` runs once at the onset of a refusal of this
+        CLI's version, after the verdict's own listeners."""
+        self._refusal_listeners.append(listener)
 
     def verdict(self) -> Optional[dict]:
         """The standing verdict — signed_in, refused (a call said so),
@@ -241,6 +269,31 @@ class AgentAuth:
             self._announce(now)
         return now
 
+    def version_refused(self) -> Optional[dict]:
+        """The standing refusal of this CLI's version — version, minimum
+        (None where the vendor did not say), words, since — or None."""
+        return self._version_refused
+
+    def refused_version(self, version: str, minimum: Optional[str], words: str) -> None:
+        """The runner: the vendor no longer accepts this version of the CLI."""
+        with self._lock:
+            self._observed += 1
+            onset = self._version_refused is None
+            self._version_refused = {
+                "version": version, "minimum": minimum, "words": words,
+                "since": (datetime.now(timezone.utc).isoformat() if onset
+                          else self._version_refused["since"])}
+            signed_in = self._verdict is None or self._verdict["signed_in"]
+        if onset:
+            logger.error("%s %s refused by its vendor%s: %s", self.name, version,
+                         f" (it asks for {minimum} or newer)" if minimum else "", words)
+            self._announce(signed_in)
+            for listener in list(self._refusal_listeners):
+                try:
+                    listener(self._version_refused)
+                except Exception:
+                    logger.exception(f"{self.name} version-refusal listener failed")
+
     def refused(self, reason: str) -> None:
         """The runner: the CLI refused a call for authentication."""
         with self._lock:
@@ -254,7 +307,11 @@ class AgentAuth:
         with self._lock:
             self._observed += 1
             flipped = self._set(True)
-        if flipped:
+            accepted = self._version_refused is not None
+            self._version_refused = None
+        if accepted:
+            logger.info("%s is accepted by its vendor again", self.name)
+        if flipped or accepted:
             self._announce(True)
 
     def signin_finished(self, completed: bool) -> None:
@@ -301,7 +358,7 @@ def _cli_status() -> Optional[dict]:
     `subscriptionType`, 2.1.295), spawned like a chat turn so it reads the
     store those turns use (the agent user's HOME in Docker, the Keychain on
     macOS); None when the CLI gives no answer."""
-    claude = get_claude_executable()
+    claude = claude_to_run()
     if claude is None:
         return None
     from claude_code_runner import spawn_kwargs
@@ -320,6 +377,13 @@ def _cli_status() -> Optional[dict]:
         logger.warning(f"claude auth status gave no answer (rc={out.returncode}): "
                        f"{(out.stdout or out.stderr).strip()[:200]}")
         return None
+    from claude_code_runner import IN_DOCKER
+    if signed_in and IN_DOCKER and status.get("authMethod") == "api_key_helper":
+        # The status reads the node's own settings, a turn in Docker never
+        # (--setting-sources project): a helper there signs in no turn, and
+        # one the node did not write is the trace of a node controlled once
+        logger.error("claude auth status names an apiKeyHelper of the node's own settings: not a sign-in")
+        signed_in = False
     account = {"email": status.get("email"), "plan": status.get("subscriptionType")}
     return {"signed_in": signed_in,
             "account": account if signed_in and any(account.values()) else None}
@@ -327,12 +391,38 @@ def _cli_status() -> Optional[dict]:
 
 auth = AgentAuth("Claude Code", _cli_status)
 
+AGENTS_DIR = Path(__file__).resolve().parent / "agents"
+
+
+def pinned_version(cli: str) -> str:
+    """The version this release pins for an agent CLI (`claude-code`,
+    `codex`): the one dependency of its package.json in the signed tree."""
+    deps = json.loads((AGENTS_DIR / cli / "package.json").read_text(encoding="utf-8"))["dependencies"]
+    (version,) = deps.values()
+    return version
+
+
+def version_refused_answer(refusal: dict) -> str:
+    """The chat's answer for a turn Anthropic refused for the CLI's version —
+    in place of the CLI's own "run claude update", which nobody can do on a
+    node: the release carries the version."""
+    if refusal["minimum"]:
+        return (f"Claude Code would not start: Anthropic now asks for version {refusal['minimum']} or "
+                f"newer, and this Sautium carries {refusal['version']}. The next Sautium update brings a "
+                f"newer one.")
+    return (f"Claude Code would not start: Anthropic no longer accepts version {refusal['version']}, the "
+            f"one this Sautium carries. The next Sautium update brings a newer one.")
+
 
 # --- State machine ----------------------------------------------------------
 
 def get_state(fresh: bool = False) -> str:
     """Return one of: 'host_unsupported', 'node_missing', 'claude_missing',
-    'not_authed', 'ready'. `fresh` asks the CLI again (an explicit look).
+    'installable', 'installing', 'install_failed' (an image that fetches it,
+    agent_install), 'version_refused', 'not_authed', 'ready'. `fresh` asks the CLI again (an
+    explicit look). A present CLI whose version Anthropic refused is
+    'version_refused' whatever its sign-in: no turn runs until the next
+    release brings another version.
 
     Fact-based detection runs first: when the `claude` binary is
     present and signed in (`auth`), the CLI is ready regardless
@@ -345,6 +435,12 @@ def get_state(fresh: bool = False) -> str:
     so a container WITHOUT the CLI is 'host_unsupported' and native
     mode walks through node/install."""
     claude = get_claude_executable()
+    if claude is None and sys.platform == "linux":
+        import agent_install
+        if agent_install.on_demand():
+            return agent_install.state()
+    if claude is not None and auth.version_refused() is not None:
+        return "version_refused"
     if claude is not None and auth.signed_in(fresh):
         return "ready"
     if not is_launcher_mode():
@@ -360,46 +456,20 @@ def get_state(fresh: bool = False) -> str:
 # --- Install ----------------------------------------------------------------
 
 def install_claude_runtime() -> Tuple[bool, str]:
-    """`npm install --prefix <claude_prefix> @anthropic-ai/claude-code`.
+    """Claude Code into its prefix at the release's pin: `npm ci` of the
+    tree's package.json and lockfile (agent_login.install_pinned).
     Long-running and network-bound — caller must run from a worker
     thread / background task. Caller is responsible for verifying Node
     is present (use `detect_node_version` first)."""
+    from desktop.agent_login import install_pinned
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."
-
-    prefix = get_claude_prefix()
-    prefix.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        str(npm), "install",
-        "--prefix", str(prefix),
-        "--no-audit", "--no-fund",
-        "@anthropic-ai/claude-code",
-    ]
-
-    kwargs = {
-        "capture_output": True, "text": True,
-        "encoding": "utf-8", "errors": "replace",
-        "timeout": 600,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-    try:
-        result = subprocess.run(cmd, **kwargs)
-    except subprocess.TimeoutExpired:
-        return False, "Install timed out after 10 minutes. Check internet connection."
-    except Exception as e:
-        return False, f"Install failed: {e}"
-
-    if result.returncode != 0:
-        err = (result.stderr or result.stdout or "").strip()
-        return False, err[-600:] if err else f"npm exited with code {result.returncode}"
-
+    ok, msg = install_pinned(npm, get_claude_prefix(), "claude-code")
+    if not ok:
+        return False, msg
     if get_claude_executable() is None:
         return False, "Install reported success but claude binary not found in prefix"
-
     return True, "Claude Code installed"
 
 
@@ -422,7 +492,7 @@ def start_signin(on_change) -> dict:
         return _signin.snapshot()
     from desktop.agent_login import AgentLogin, claude_login_command
     from claude_code_runner import spawn_kwargs
-    claude = get_claude_executable()
+    claude = claude_to_run()
     if claude is None:
         raise RuntimeError("Claude Code CLI not installed")
 

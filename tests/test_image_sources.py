@@ -1,0 +1,325 @@
+"""The libraries a wheel carries (scripts/image_sources.py): every ELF file a
+distribution's RECORD names that is not one of its extension modules is
+identified through scripts/bundled_libraries.json — a copyleft one with the
+source of the version it carries, a permissive one with its licence text —
+and whatever the table does not know is listed as unknown, by name. ELF
+files made here, byte by byte; the table's own rows checked whole."""
+
+import hashlib
+import http.server
+import importlib.util
+import json
+import re
+import struct
+import threading
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+TABLE = ROOT / "scripts" / "bundled_libraries.json"
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("sautium_image_sources", ROOT / "scripts" / "image_sources.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sources = _module()
+
+
+def elf(*, soname=None, exports=(), comment=None, debuglink=None, build_id=None, program=False,
+        data=b"") -> bytes:
+    """A little-endian ELF64 shared object (or, with `program`, one that
+    names an interpreter) with the sections image_sources reads."""
+    sections = [("", 0, b"", 0)]
+    dynstr = b"\0"
+    offsets = {}
+    for name in [soname, *exports]:
+        if name:
+            offsets[name] = len(dynstr)
+            dynstr += name.encode() + b"\0"
+    sections.append((".dynstr", 3, dynstr, 0))
+    dynamic = (struct.pack("<qQ", 14, offsets[soname]) if soname else b"") + struct.pack("<qQ", 0, 0)
+    sections.append((".dynamic", 6, dynamic, 1))
+    symbols = b"\0" * 24 + b"".join(struct.pack("<IBBHQQ", offsets[n], 0x12, 0, 1, 0, 0) for n in exports)
+    sections.append((".dynsym", 11, symbols, 1))
+    if comment is not None:
+        sections.append((".comment", 1, comment.encode() + b"\0", 0))
+    if debuglink is not None:
+        sections.append((".gnu_debuglink", 1, debuglink.encode() + b"\0\0\0\0\0", 0))
+    if build_id is not None:
+        raw = bytes.fromhex(build_id)
+        sections.append((".note.gnu.build-id", 7, struct.pack("<III", 4, len(raw), 3) + b"GNU\0" + raw, 0))
+    sections.append((".rodata", 1, data, 0))
+    names = b"\0"
+    name_at = []
+    for name, *_ in sections:
+        name_at.append(len(names) if name else 0)
+        if name:
+            names += name.encode() + b"\0"
+    name_at.append(len(names))
+    names += b".shstrtab\0"
+    sections.append((".shstrtab", 3, names, 0))
+    phnum = 1 if program else 0
+    body = bytearray(64 + 56 * phnum)
+    placed = []
+    for _, kind, content, link in sections:
+        placed.append((len(body), len(content)))
+        body += content
+    shoff = len(body)
+    for i, (_, kind, content, link) in enumerate(sections):
+        offset, size = placed[i]
+        entry_size = {6: 16, 11: 24}.get(kind, 0)
+        body += struct.pack("<IIQQQQIIQQ", name_at[i], kind, 0, 0, offset if i else 0, size, link, 0, 1, entry_size)
+    struct.pack_into("<16sHHIQQQIHHHHHH", body, 0, b"\x7fELF\x02\x01\x01" + b"\0" * 9, 3, 62, 1, 0,
+                     64 if program else 0, shoff, 0, 64, 56, phnum, 64, len(sections), len(sections) - 1)
+    if program:
+        struct.pack_into("<IIQQQQQQ", body, 64, 3, 4, 0, 0, 0, 0, 0, 1)
+    return bytes(body)
+
+
+def test_the_elf_reader_says_what_a_file_says_of_itself(tmp_path):
+    lib = tmp_path / "libgomp-0a1b2c3d.so.1.0.0"
+    lib.write_bytes(elf(soname="libgomp-0a1b2c3d.so.1.0.0", comment="GCC: (GNU) 13.3.0\0GCC: (GNU) 8.5.0 20210514",
+                        debuglink="libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug", build_id="ab" * 20))
+    assert sources.elf_facts(lib) == {
+        "soname": "libgomp-0a1b2c3d.so.1.0.0", "program": False, "extension": False, "gcc": ["13.3.0", "8.5.0"],
+        "debuglink": "libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug", "build_id": "ab" * 20}
+    module = tmp_path / "_core.cpython-311-x86_64-linux-gnu.so"
+    module.write_bytes(elf(exports=["PyInit__core"]))
+    assert sources.elf_facts(module)["extension"]
+    # a package whose __init__ is an extension module: its init is named for the package
+    (tmp_path / "pkg").mkdir()
+    init = tmp_path / "pkg" / "__init__.cpython-311-x86_64-linux-gnu.so"
+    init.write_bytes(elf(exports=["PyInit_pkg"]))
+    assert sources.elf_facts(init)["extension"]
+    # a PyInit of another name is not this file's: a library that happens to define one is a library
+    other = tmp_path / "_C.so"
+    other.write_bytes(elf(exports=["PyInit_elsewhere"]))
+    assert not sources.elf_facts(other)["extension"]
+    program = tmp_path / "protoc"
+    program.write_bytes(elf(program=True))
+    assert sources.elf_facts(program)["program"]
+    (tmp_path / "notes.so").write_bytes(b"\x7fELF")
+    (tmp_path / "text.so").write_text("not a library")
+    assert sources.elf_facts(tmp_path / "notes.so") is None and sources.elf_facts(tmp_path / "text.so") is None
+
+
+GOMP_SOURCE = {"url": "https://example.invalid/gcc-8.5.0-28.el8_10.alma.1.src.rpm", "sha256": "1" * 64}
+SNDFILE_SOURCE = {"url": "https://example.invalid/libsndfile-1.2.2.tar.xz", "sha256": "2" * 64}
+PNG_TEXT = {"url": "https://example.invalid/libpng-LICENSE", "sha256": "3" * 64, "file": "libpng-LICENSE"}
+SMALL_TABLE = [
+    {"name": r"libgomp\.so\.1(\.0\.0)?", "project": "libgomp", "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+     "copyleft": True, "version": ["debuglink", "gcc"], "sources": {"8.5.0-28.el8_10.alma.1": GOMP_SOURCE}},
+    {"name": r"libgfortran\.so\.5(\.0\.0)?", "project": "libgfortran", "licence": "GPL-3.0-or-later",
+     "copyleft": True, "version": ["debuglink", "build_id"], "build_ids": {"cd" * 20: "8.3.1-2.1.1.el7"},
+     "sources": {"8.3.1-2.1.1.el7": GOMP_SOURCE}},
+    {"name": r"libsndfile\.so\.1", "project": "libsndfile", "licence": "LGPL-2.1-or-later", "copyleft": True,
+     "version": ["string"], "string": "libsndfile-([0-9.]+[0-9])", "sources": {"1.2.2": SNDFILE_SOURCE}},
+    {"name": r"libpng16\.so\.16(\.[0-9]+)*", "project": "libpng", "licence": "libpng-2.0", "copyleft": False,
+     "texts": ["^LIBPNG$"], "text": PNG_TEXT},
+    {"name": r"_ops\.so", "of": ["alpha"], "own": True, "project": "alpha's own", "licence": "MIT",
+     "copyleft": False},
+]
+
+
+def _distribution(site: Path, name: str, files: dict, licence: str = "") -> None:
+    """A distribution installed in `site`: its METADATA, its files, a RECORD naming them."""
+    info = site / f"{name}-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: 1.0\nLicense-Expression: MIT\n")
+    files = {**files, f"{info.name}/licenses/LICENSE": licence.encode()} if licence else dict(files)
+    for path, content in files.items():
+        (site / path).parent.mkdir(parents=True, exist_ok=True)
+        (site / path).write_bytes(content)
+    (info / "RECORD").write_text("\n".join(f"{p},," for p in [f"{info.name}/METADATA", *files]) + "\n")
+
+
+def _bundled(site: Path, table=SMALL_TABLE) -> dict:
+    return {p["name"]: p for p in sources.python_packages(site, table)}
+
+
+def test_every_library_a_wheel_carries_is_identified_and_its_own_extension_modules_are_not(tmp_path):
+    _distribution(tmp_path, "alpha", {
+        # grafted by auditwheel, its build named in its debug link: copyleft, the source of that build
+        "alpha.libs/libgomp-0a1b2c3d.so.1.0.0": elf(
+            soname="libgomp-0a1b2c3d.so.1.0.0", debuglink="libgomp.so.1.0.0-8.5.0-28.el8_10.alma.1.x86_64.debug"),
+        # grafted twice: two hashes; the version by the build id the table pins
+        "alpha.libs/libgfortran-040039e1-0352e75f.so.5.0.0": elf(
+            soname="libgfortran-040039e1-0352e75f.so.5.0.0", debuglink="libgfortran.so.5.0.0.debug",
+            build_id="cd" * 20),
+        # shipped as data, outside any .libs/: caught all the same, its version its own string
+        "_alpha_data/libsndfile_x86_64.so": elf(soname="libsndfile.so.1", data=b"\0libsndfile-1.2.2\0"),
+        # permissive, its text in the wheel's own licence file
+        "alpha.libs/libpng16-1d1ba958.so.16.58.0": elf(soname="libpng16-1d1ba958.so.16.58.0"),
+        # the distribution's own extension modules: not counted
+        "alpha/_core.cpython-311-x86_64-linux-gnu.so": elf(exports=["PyInit__core"]),
+        "alpha/__init__.abi3.so": elf(exports=["PyInit_alpha"]),
+        # the distribution's own library, loaded by hand: counted, under its own licence
+        "alpha/_ops.so": elf(),
+        "alpha/__init__.py": b"",
+    }, licence="MIT\n\nLIBPNG\n\nPNG Reference Library License version 2\n")
+    found = _bundled(tmp_path)["alpha"]
+    assert [b["file"] for b in found["bundled"]] == [
+        "_alpha_data/libsndfile_x86_64.so", "alpha.libs/libgfortran-040039e1-0352e75f.so.5.0.0",
+        "alpha.libs/libgomp-0a1b2c3d.so.1.0.0", "alpha.libs/libpng16-1d1ba958.so.16.58.0", "alpha/_ops.so"]
+    by_name = {b["name"]: b for b in found["bundled"]}
+    assert by_name["libgomp.so.1.0.0"] == {
+        "file": "alpha.libs/libgomp-0a1b2c3d.so.1.0.0", "name": "libgomp.so.1.0.0", "project": "libgomp",
+        "licence": "GPL-3.0-or-later WITH GCC-exception-3.1", "copyleft": True,
+        "version": "8.5.0-28.el8_10.alma.1", "source": GOMP_SOURCE}
+    assert (by_name["libgfortran.so.5.0.0"]["version"], by_name["libsndfile.so.1"]["version"]) == (
+        "8.3.1-2.1.1.el7", "1.2.2")
+    licence_file = "alpha-1.0.dist-info/licenses/LICENSE"
+    assert by_name["libpng16.so.16.58.0"] == {
+        "file": "alpha.libs/libpng16-1d1ba958.so.16.58.0", "name": "libpng16.so.16.58.0", "project": "libpng",
+        "licence": "libpng-2.0", "copyleft": False, "licence_file": licence_file}
+    assert "source" not in by_name["libpng16.so.16.58.0"]
+    assert by_name["_ops.so"]["licence_file"] == licence_file
+    assert found["licence_texts"] == {licence_file: "MIT\n\nLIBPNG\n\nPNG Reference Library License version 2\n"}
+    assert not any("unknown" in b for b in found["bundled"])
+
+
+def test_a_permissive_library_whose_wheel_holds_no_text_takes_the_tables(tmp_path):
+    _distribution(tmp_path, "beta", {"beta.libs/libpng16.499f6a6c.so.16": elf(soname="libpng16.so.16")},
+                  licence="BSD-3-Clause, and nothing about PNG")
+    (library,) = _bundled(tmp_path)["beta"]["bundled"]
+    assert library["name"] == "libpng16.so.16" and library["licence_text"] == PNG_TEXT
+
+
+@pytest.mark.parametrize("files, what", [
+    ({"gamma.libs/libmystery-12345678.so.1": elf(soname="libmystery-12345678.so.1")},
+     "no row of the table names it"),
+    # a library of the same name in another distribution than the one the row is about
+    ({"gamma/_ops.so": elf()}, "no row of the table names it"),
+    # a GCC runtime whose debug link names no build, whose build id the table does not pin
+    ({"gamma.libs/libgfortran-0a1b2c3d.so.5.0.0": elf(soname="libgfortran-0a1b2c3d.so.5.0.0",
+                                                      debuglink="libgfortran.so.5.0.0.debug", build_id="ee" * 20)},
+     "its version: the library names none"),
+    # a version string that says two versions is no version
+    ({"gamma/libsndfile.so": elf(soname="libsndfile.so.1", data=b"libsndfile-1.2.2\0libsndfile-1.0.31\0")},
+     "its version: the library names none"),
+    # a version the table holds no source of
+    ({"gamma.libs/libgomp-0a1b2c3d.so.1.0.0": elf(debuglink="libgomp.so.1.0.0-8.5.0-99.el8.x86_64.debug")},
+     "the source of version 8.5.0-99.el8: the table has none"),
+    # a permissive library whose text is neither in the wheel nor in the table
+    ({"gamma.libs/libpng16-1d1ba958.so.16": elf(soname="libpng16.so.16")}, "its licence text"),
+], ids=["an unknown soname", "another distribution's own library", "an unknown build", "two versions",
+        "a version with no source", "no licence text"])
+def test_what_the_table_does_not_know_is_listed_as_unknown_by_name(tmp_path, files, what):
+    table = [dict(row, text=None) if row["name"].startswith("libpng") else row for row in SMALL_TABLE]
+    table = [{k: v for k, v in row.items() if v is not None} for row in table]
+    _distribution(tmp_path, "gamma", files)
+    (library,) = _bundled(tmp_path, table)["gamma"]["bundled"]
+    assert library["file"] == next(iter(files)) and library["unknown"].startswith(what), library
+
+
+def test_the_gcc_release_is_the_newest_its_comment_names(tmp_path):
+    table = [dict(SMALL_TABLE[0], sources={"13.3.0": GOMP_SOURCE})]
+    _distribution(tmp_path, "torch", {"torch/lib/libgomp.so.1": elf(
+        soname="libgomp.so.1", comment="GCC: (GNU) 13.3.0\0GCC: (GNU) 8.5.0 20210514 (Red Hat 8.5.0-28)")})
+    (library,) = _bundled(tmp_path, table)["torch"]["bundled"]
+    assert library["version"] == "13.3.0"
+
+
+def test_the_tables_rows_are_complete():
+    rows = sources.load_table(TABLE)
+    names = [row["name"] for row in rows]
+    assert len(names) == len(set(names))
+    for row in rows:
+        re.compile(row["name"])
+        assert {"project", "licence", "copyleft"} <= set(row), row["name"]
+        if row["copyleft"]:
+            assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string"}
+            assert row["sources"], row["name"]
+            for version, source in row["sources"].items():
+                assert source["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+            pinned = [*row.get("build_ids", {}).values(), *row.get("digests", {}).values()]
+            assert set(pinned) <= set(row["sources"]), row["name"]
+        else:
+            assert row.get("texts") or row.get("text") or row.get("own"), row["name"]
+            if "text" in row:
+                assert row["text"]["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}",
+                                                                                   row["text"]["sha256"])
+
+
+@pytest.mark.parametrize("name, plain", [
+    ("libgfortran-040039e1-0352e75f.so.5.0.0", "libgfortran.so.5.0.0"),
+    ("libscipy_openblas64_-32a4b2a6.so", "libscipy_openblas64_.so"),
+    ("libpng16.499f6a6c.so.16", "libpng16.so.16"),
+    ("libgomp.so.1", "libgomp.so.1"),
+])
+def test_a_repair_tools_hash_is_not_part_of_a_librarys_name(name, plain):
+    assert sources._REPAIR_HASH.sub("", name) == plain
+
+
+def test_the_shipped_table_identifies_what_the_measured_wheels_carry(tmp_path):
+    """Rows the 2026-12-02 inventory of the published images met, each by the
+    way its library names its version."""
+    table = sources.load_table(TABLE)
+    _distribution(tmp_path, "scipy", {
+        "scipy.libs/libgfortran-040039e1-0352e75f.so.5.0.0": elf(
+            soname="libgfortran-040039e1-0352e75f.so.5.0.0", debuglink="libgfortran.so.5.0.0.debug",
+            build_id="5bbe74eb6855e0a2c043c0bec2f484bf3e9f14c0"),
+        "scipy.libs/libquadmath-828275a7.so.0.0.0": elf(
+            soname="libquadmath-828275a7.so.0.0.0",
+            debuglink="libquadmath.so.0.0.0-8.5.0-26.el8_10.alma.1.x86_64.debug"),
+        "scipy.libs/libscipy_openblas-6cdc3b4a.so": elf(soname="libscipy_openblas-6cdc3b4a.so"),
+    }, licence="Name: OpenBLAS\nFiles: scipy.libs/libscipy_openblas*.so\n")
+    _distribution(tmp_path, "soundfile", {
+        "_soundfile_data/libsndfile_x86_64.so": elf(soname="libsndfile.so.1", data=b"libsndfile-1.2.2\0")})
+    found = _bundled(tmp_path, table)
+    versions = {(b["name"], b.get("version")): b for p in found.values() for b in p["bundled"]}
+    assert set(versions) == {("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7"),
+                             ("libquadmath.so.0.0.0", "8.5.0-26.el8_10.alma.1"),
+                             ("libscipy_openblas.so", None), ("libsndfile.so.1", None)}
+    # soundfile's build links mpg123, LAME and the Xiph codecs into it: until
+    # the row names them the build stops on it
+    assert versions[("libsndfile.so.1", None)]["unknown"].startswith("the libraries linked into it: mpg123")
+    assert versions[("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7")]["source"]["url"].endswith(
+        "gcc-libraries-8.3.1-2.1.1.el7.src.rpm")
+    assert versions[("libscipy_openblas.so", None)]["licence_file"] == "scipy-1.0.dist-info/licenses/LICENSE"
+
+
+class _Files(http.server.BaseHTTPRequestHandler):
+    files: dict = {}
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = type(self).files.get(self.path)
+        self.send_response(200 if body is not None else 404)
+        self.send_header("Content-Length", str(len(body or b"")))
+        self.end_headers()
+        self.wfile.write(body or b"")
+
+
+@pytest.fixture
+def served():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Files)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_bundled_sources_are_fetched_once_each_and_checked_against_their_digest(tmp_path, served):
+    tarball, text = b"the source of libsndfile", b"the licence of libpng"
+    _Files.files = {"/libsndfile-1.2.2.tar.xz": tarball, "/LICENSE": text}
+    wanted = [{"url": f"{served}/libsndfile-1.2.2.tar.xz", "sha256": hashlib.sha256(tarball).hexdigest(),
+               "file": "libsndfile-1.2.2.tar.xz"},
+              {"url": f"{served}/LICENSE", "sha256": hashlib.sha256(text).hexdigest(),
+               "file": "licences/libpng-LICENSE"}]
+    sources.bundled_sources(wanted, tmp_path / "sources", tmp_path / "listing")
+    assert (tmp_path / "sources" / "libsndfile-1.2.2.tar.xz").read_bytes() == tarball
+    assert (tmp_path / "sources" / "licences" / "libpng-LICENSE").read_bytes() == text
+    assert json.loads((tmp_path / "listing" / "fetched.json").read_text()) == sorted(wanted, key=lambda w: w["file"])
+    _Files.files["/libsndfile-1.2.2.tar.xz"] = b"other bytes"
+    with pytest.raises(SystemExit, match="other bytes than its digest names"):
+        sources.bundled_sources(wanted[:1], tmp_path / "again", tmp_path / "again-listing")
+    assert not (tmp_path / "again" / "libsndfile-1.2.2.tar.xz").exists()
+    assert not (tmp_path / "again-listing").exists()

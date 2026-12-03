@@ -63,6 +63,7 @@ EVENT_KINDS = frozenset({
     "agent.signin_failed",
     "agent.signin_timeout",
     "agent.state_changed",
+    "agent.version_refused",
     "chat.error",
     "sync.failed",
     "sync.import_failed",

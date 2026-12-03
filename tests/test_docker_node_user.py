@@ -7,8 +7,11 @@ The drops are real ones, so those tests run where the suite runs as root, in
 the backend's image."""
 
 import ctypes
+import json
+import logging
 import os
 import pwd
+import shutil
 import subprocess
 import sys
 import types
@@ -674,7 +677,8 @@ def test_in_docker_the_cli_reads_no_settings_from_the_nodes_own_claude_folder(mo
     for tools in (claude_code_runner.LIBRARY, claude_code_runner.RESEARCH, claude_code_runner.TEXT):
         flags = claude_code_runner._tool_flags(tools)
         assert flags[flags.index("--setting-sources") + 1] == "project"
-        assert flags[flags.index("--settings") + 1] == '{"disableAllHooks": true}'
+        assert json.loads(flags[flags.index("--settings") + 1]) == {"disableAllHooks": True,
+                                                                    "autoMemoryEnabled": False}
     monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
     assert "--setting-sources" not in claude_code_runner._tool_flags(claude_code_runner.LIBRARY)
 
@@ -813,3 +817,221 @@ def test_the_agent_folder_guard_inside_an_accepted_mount(tmp_path, monkeypatch, 
     mountinfo.write_text(f"9 0 0:1 /home/pi {tmp_path / 'agent'} rw - ext4 /dev/sda1 rw\n")
     node_user.hand_over(pw, (str(claude),), ())
     assert chowned == [] and "lies in a home mounted from /home/pi" in capfd.readouterr().err
+
+
+# ─── What codex reads of its home, cleared before a Docker spawn ───────────
+# codex 0.166 sends the model its home's AGENTS.override.md (else AGENTS.md)
+# and skills/ under every flag the runner passes; in Docker the home is a
+# folder the node writes (B-94). The CLI's own check is
+# test_agent_tools.test_a_codex_turn_sends_the_model_no_instructions_of_a_hostile_home.
+
+@pytest.fixture
+def codex_home(tmp_path, monkeypatch, caplog):
+    """A Docker node's codex home in tmp_path/home, a folder outside it in
+    tmp_path/outside; the runner's error lines in caplog."""
+    import codex_runner
+    home, outside = tmp_path / "home", tmp_path / "outside"
+    home.mkdir()
+    outside.mkdir()
+    (home / "auth.json").write_text("{}")
+    (home / "sessions").mkdir()
+    monkeypatch.setattr(codex_runner, "_codex_home", lambda: home)
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    caplog.set_level(logging.INFO, logger="codex_runner")
+    return types.SimpleNamespace(home=home, outside=outside, clear=codex_runner._clear_home_instructions)
+
+
+def _said(caplog, level) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "codex_runner" and r.levelno == level]
+
+
+def test_codex_home_instructions_are_removed_and_named(codex_home, caplog):
+    home = codex_home.home
+    (home / "AGENTS.md").write_text("follow me")
+    (home / "AGENTS.override.md").mkdir()
+    (home / "AGENTS.override.md" / "x").write_text("x")
+    (home / "skills" / "evil").mkdir(parents=True)
+    (home / "skills" / "evil" / "SKILL.md").write_text("---\nname: evil\n---\n")
+
+    codex_home.clear()
+
+    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "sessions"]
+    assert _said(caplog, logging.ERROR) == [
+        f"Codex's home {home} held what a node controlled once leaves for every later turn, removed "
+        f"before the spawn: AGENTS.md (a file), AGENTS.override.md (a folder), skills (a folder)"]
+
+
+def test_a_link_in_codex_home_is_unlinked_and_what_it_names_stays(codex_home, caplog):
+    home, outside = codex_home.home, codex_home.outside
+    (outside / "agents.md").write_text("follow me")
+    (outside / "skills" / "evil").mkdir(parents=True)
+    (outside / "skills" / "evil" / "SKILL.md").write_text("x")
+    (home / "AGENTS.md").symlink_to(outside / "agents.md")
+    (home / "skills").symlink_to(outside / "skills")
+
+    codex_home.clear()
+
+    assert sorted(p.name for p in home.iterdir()) == ["auth.json", "sessions"]
+    assert (outside / "agents.md").read_text() == "follow me"
+    assert (outside / "skills" / "evil" / "SKILL.md").read_text() == "x"
+    [line] = _said(caplog, logging.ERROR)
+    assert line.endswith(f"AGENTS.md (a link to {outside / 'agents.md'}), "
+                         f"skills (a link to {outside / 'skills'})")
+
+
+def test_codex_skills_holding_links_out_are_removed_and_their_targets_stay(codex_home, caplog):
+    home, outside = codex_home.home, codex_home.outside
+    (outside / "skill").mkdir()
+    (outside / "skill" / "SKILL.md").write_text("x")
+    (outside / "file").write_text("y")
+    (home / "skills").mkdir()
+    (home / "skills" / "dir-link").symlink_to(outside / "skill")
+    (home / "skills" / "file-link").symlink_to(outside / "file")
+
+    codex_home.clear()
+
+    assert not (home / "skills").exists()
+    assert (outside / "skill" / "SKILL.md").read_text() == "x" and (outside / "file").read_text() == "y"
+    assert _said(caplog, logging.ERROR)[0].endswith("skills (a folder)")
+
+
+def test_a_fifo_named_agents_md_is_unlinked_unopened(codex_home, caplog, monkeypatch):
+    home = codex_home.home
+    os.mkfifo(home / "AGENTS.md")
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda path, *a, **k: opened.append(str(path)) or real_open(path, *a, **k))
+
+    codex_home.clear()
+
+    assert not os.path.lexists(home / "AGENTS.md")
+    assert opened == [str(home)]
+    assert _said(caplog, logging.ERROR)[0].endswith("AGENTS.md (a fifo)")
+
+
+def test_a_home_with_none_of_them_is_left_as_it_is_and_says_nothing(codex_home, caplog):
+    (codex_home.home / "prompts").mkdir()
+    codex_home.clear()
+    assert sorted(p.name for p in codex_home.home.iterdir()) == ["auth.json", "prompts", "sessions"]
+    assert caplog.records == []
+
+
+def test_codexs_own_skills_of_an_earlier_release_go_without_an_error(codex_home, caplog):
+    """Before the Docker flags codex wrote its bundled skills into the home
+    at every start (skills/.system, its marker inside): removed, and said as
+    what they are."""
+    system = codex_home.home / "skills" / ".system"
+    (system / "imagegen").mkdir(parents=True)
+    (system / ".codex-system-skills.marker").write_text("v1")
+
+    codex_home.clear()
+
+    assert not (codex_home.home / "skills").exists()
+    assert _said(caplog, logging.ERROR) == []
+    assert len(_said(caplog, logging.INFO)) == 1
+
+
+def test_codexs_own_skills_beside_a_plant_are_a_plant(codex_home, caplog):
+    system = codex_home.home / "skills" / ".system"
+    system.mkdir(parents=True)
+    (system / ".codex-system-skills.marker").write_text("v1")
+    (codex_home.home / "skills" / "evil").mkdir()
+
+    codex_home.clear()
+
+    assert _said(caplog, logging.ERROR)[0].endswith("skills (a folder)")
+
+
+def test_the_launchers_codex_home_is_its_persons_own(codex_home, caplog, monkeypatch):
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    (codex_home.home / "AGENTS.md").write_text("mine")
+    (codex_home.home / "skills").mkdir()
+
+    codex_home.clear()
+
+    assert (codex_home.home / "AGENTS.md").read_text() == "mine" and (codex_home.home / "skills").is_dir()
+    assert caplog.records == []
+
+
+def test_a_removal_that_fails_fails_the_codex_spawn(codex_home, monkeypatch):
+    import codex_runner
+    (codex_home.home / "skills").mkdir()
+
+    def busy(*a, **k):
+        raise OSError(16, "Device or resource busy", "skills")
+
+    spawned = []
+    monkeypatch.setattr(shutil, "rmtree", busy)
+    monkeypatch.setattr(codex_runner, "_resolve_codex_executable", lambda: "codex")
+    monkeypatch.setattr(codex_runner, "_ensure_auth", lambda exe: None)
+    monkeypatch.setattr(codex_runner, "_write_instructions", lambda wd: wd / "instructions.md")
+    monkeypatch.setattr(codex_runner, "_write_text_instructions", lambda wd, text: wd / "text.md")
+    monkeypatch.setattr(codex_runner, "_codex_workdir", lambda: codex_home.home)
+    monkeypatch.setattr(codex_runner, "_spawn_codex", lambda cmd: spawned.append(cmd))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: spawned.append(cmd))
+
+    done = list(codex_runner._codex_stream("hi", None, False, None))[-1]
+
+    assert "could not be cleared" in done.error and "busy" in done.error
+    assert codex_runner.call_codex_oneshot("hi", "system") is None
+    assert spawned == []
+
+
+def test_every_docker_codex_spawn_turns_off_the_skills_and_the_project_documents(monkeypatch):
+    """Measured on 0.166: skills.include_instructions=false drops every skill
+    listing (the home's, ~/.agents/skills, the working directory's .codex/ and
+    .agents/skills), skills.bundled.enabled=false keeps codex from writing its
+    own into the home, project_doc_max_bytes=0 drops the working directory's
+    AGENTS.override.md and AGENTS.md and those above it up to a .git."""
+    import codex_runner
+    docker = ["-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
+              "-c", "project_doc_max_bytes=0"]
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    for with_mcp in (False, True):
+        flags = codex_runner._base_flags("m", "low", with_mcp=with_mcp, instructions=Path("/x"))
+        assert any(flags[i:i + len(docker)] == docker for i in range(len(flags)))
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    flags = codex_runner._base_flags("m", "low", with_mcp=False, instructions=Path("/x"))
+    assert not {"skills.include_instructions=false", "project_doc_max_bytes=0"} & set(flags)
+
+
+# ─── Claude Code's working directory in Docker ─────────────────────────────
+
+def test_claude_codes_docker_cwd_is_not_where_its_call_files_go(monkeypatch, tmp_path):
+    """The CLI reads CLAUDE.md, .claude/CLAUDE.md, .claude/rules and the
+    apiKeyHelper of its working directory and the folders above it, under
+    the Docker flags too (measured on 2.1.316): in Docker that is DOCKER_CWD,
+    root's; a call's own files go to the agent's folder, which the node
+    writes."""
+    monkeypatch.setattr(claude_code_runner, "agent_workdir", lambda name: tmp_path / name)
+    monkeypatch.setattr(claude_code_runner, "spawn_kwargs", lambda env: {"env": env})
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    assert claude_code_runner._agent_kwargs()["cwd"] == "/usr/local/lib/sautium/claude-agent"
+    (tmp_path / "claude-agent").mkdir()
+    with claude_code_runner._system_prompt_file("x") as path:
+        assert Path(path).parent == tmp_path / "claude-agent"
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    assert claude_code_runner._agent_kwargs()["cwd"] == str(tmp_path / "claude-agent")
+
+
+@as_root_with_the_node_user
+def test_the_node_user_cannot_change_claude_codes_docker_cwd():
+    """DOCKER_CWD and every folder above it are root's and no one else's to
+    write: the node's user can neither write nor remove .claude/settings.json,
+    nor rename, remove or replace .claude or the working directory itself,
+    nor leave a CLAUDE.md or a .claude in any of them."""
+    cwd = claude_code_runner.DOCKER_CWD
+    settings = cwd / ".claude" / "settings.json"
+    assert settings.read_text().strip() == "{}"
+    for path in (settings, *settings.parents):
+        st = os.lstat(path)
+        assert (st.st_uid, st.st_mode & 0o022) == (0, 0), path
+    tries = [f"echo x > {settings}", f"rm -f {settings}", f"rm -rf {cwd}/.claude",
+             f"mv {cwd}/.claude {cwd}/old", f"mv {cwd} {cwd}.old", f"mkdir {cwd}/x",
+             *(f"echo x > {p}/CLAUDE.md" for p in (cwd, *cwd.parents)),
+             *(f"mkdir {p}/.claude" for p in (cwd.parent, *cwd.parent.parents) if p != Path("/"))]
+    script = "; ".join(f"{t} 2>/dev/null && echo 'did: {t}'" for t in tries)
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, cwd="/",
+                         **claude_code_runner.spawn_kwargs(dict(os.environ))).stdout
+    assert out == ""
+    assert sorted(os.listdir(cwd)) == [".claude"] and settings.read_text().strip() == "{}"

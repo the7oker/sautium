@@ -14957,6 +14957,24 @@
       : { title: `The update to ${release} did not start`,
           text: `Sautium is back on ${escapeHtml(d.running || 'the release before')}, with its data as before.` };
   };
+  // The vendor no longer accepts the version of the CLI this release carries
+  // (backend/claude_code.py AgentAuth.version_refused), raised while
+  // something needs it. Where a newer release is offered, its Update is the
+  // fix, so the action is that.
+  function versionRefusedCopy(name, vendor) {
+    return n => {
+      const d = n.data || {};
+      const version = escapeHtml(d.version || '');
+      const asks = d.minimum ? ` (it asks for ${escapeHtml(d.minimum)} or newer)` : '';
+      return { title: `${name} needs a newer version`,
+               text: `${vendor} no longer accepts ${name} ${version}, the version this Sautium carries${asks}. `
+                   + 'The next Sautium update brings a newer one; until then you can pick another assistant.',
+               action: d.update ? { label: 'Update', run: () => navigate('more/profile') }
+                                : { label: 'AI assistant', run: () => navigate('more/ai') } };
+    };
+  }
+  NOTICE_COPY['claude_code.version_refused'] = versionRefusedCopy('Claude Code', 'Anthropic');
+  NOTICE_COPY['codex.version_refused'] = versionRefusedCopy('Codex', 'OpenAI');
   // Raised only while the assistant runs on Codex (backend/codex_cli.py).
   NOTICE_COPY['codex.signed_out'] = () => ({
     title: 'Codex is signed out',
@@ -17302,6 +17320,61 @@
       ? `<div class="row-stack-sub">Last signed in from a Sautium page on ${fmtDayHm(st.signed_in_at)}.</div>` : '';
   }
 
+  // The vendor refused the version this release carries: no sign-in helps,
+  // the next release does (the notice of the same name says it everywhere)
+  function _versionRefusedBlock(name, vendor, r) {
+    const asks = r && r.minimum ? ` It asks for ${escapeProfileHtml(r.minimum)} or newer.` : '';
+    return `
+        <div class="form-row stacked">
+          <div class="row-stack">
+            <span class="row-stack-label">Version</span>
+            <span></span>
+          </div>
+          <div class="row-stack-value" style="${_cliSigninProse}">
+            ${vendor} no longer accepts ${name} ${escapeProfileHtml((r && r.version) || '')}, the version this Sautium carries.${asks} The next Sautium update brings a newer one; until then you can pick another assistant.
+          </div>
+        </div>`;
+  }
+
+  // An image that fetches Claude Code at its first pick (backend/agent_install.py):
+  // offered with its size and whose package it is, its download in MB, a
+  // failure and its Try again. Draft words.
+  function _claudeFetchBlock(ai) {
+    const mb = n => `<span class="num">${Math.round((n || 0) / 1e6)}</span>`;
+    const version = escapeProfileHtml(ai.version || '');
+    const e = ai.error;
+    let line, button = '';
+    if (ai.installing) {
+      line = (ai.why === 'changed'
+        ? 'The copy of Claude Code on this machine changed since Sautium checked it, so it will not run. Downloading it again — '
+        : `Downloading Claude Code ${version} — `)
+        + (ai.total ? `${mb(ai.done)} of ${mb(ai.total)} MB.` : `${mb(ai.done)} MB so far.`);
+    } else if (e && e.kind === 'offline') {
+      line = "Claude Code could not be downloaded: npm's registry (registry.npmjs.org) did not answer. Check the connection, then try again.";
+      button = 'Try again';
+    } else if (e && e.kind === 'refused') {
+      line = `The download of Claude Code ${version} did not match the release's record of it, so it was not installed. Sautium tries again tomorrow, or now if you press Try again.`;
+      button = 'Try again';
+    } else if (e) {
+      line = `Claude Code ${version} was not installed: ${escapeProfileHtml(e.detail || 'an error')}.`;
+      button = 'Try again';
+    } else {
+      line = `Not on this machine yet. Sautium downloads it from npm when you pick it — Anthropic's own package, version ${version}, about <span class="num">150</span> MB.`;
+      button = 'Install';
+    }
+    return `
+        <div class="form-row stacked">
+          <div class="row-stack">
+            <span class="row-stack-label">Setup</span>
+            <span></span>
+          </div>
+          <div class="row-stack-value" style="${_cliSigninProse}">${line}</div>
+          ${button ? `<div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
+            <button class="btn btn-primary" data-action="cc-install">${button}</button>
+          </div>` : ''}
+        </div>`;
+  }
+
   function _renderClaudeCodeBlock(cc) {
     const s = cc.state;
     const installing = cc.install && cc.install.running;
@@ -17326,6 +17399,8 @@
           ${_signinFailureLine(sg)}
         </div>`;
     }
+    if (s === 'version_refused') return _versionRefusedBlock('Claude Code', 'Anthropic', cc.version_refused);
+    if (s === 'installable' || s === 'installing' || s === 'install_failed') return _claudeFetchBlock(cc.agent_install || {});
     if (s === 'host_unsupported') {
       return `
         <div class="form-row stacked">
@@ -17358,7 +17433,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Claude Code is not installed yet. Downloads ~5 MB via npm.
+            Claude Code is not installed yet. Sautium installs this release's version from npm — about 150 MB.
           </div>
           ${installErr ? `<div class="row-stack-sub" style="color:var(--color-negative);white-space:pre-wrap;">${escapeProfileHtml(installErr)}</div>` : ''}
           <div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
@@ -17452,6 +17527,7 @@
           ${_signinFailureLine(sg)}
         </div>`;
     }
+    if (s === 'version_refused') return _versionRefusedBlock('Codex', 'OpenAI', cx.version_refused);
     if (s === 'host_unsupported') {
       return `
         <div class="form-row stacked">
@@ -17825,7 +17901,7 @@
     const parts = [s.enabled && !s.sends_reports
       ? 'This node sends nothing to Sautium support yet: it has no account, or its link to the network did not start'
       : s.enabled
-      ? 'Event reports are sent on their own, and so is a request from Sautium support for facts about this node; a request that also asks for your conversations, logs or playback traces waits — all of it — until you review it, and those go only if you tick them'
+      ? 'Event reports are sent on their own — what failed here, and when an assistant\'s vendor refused the version Sautium carries (its two version numbers, nothing of the conversation) — and so is a request from Sautium support for facts about this node; a request that also asks for your conversations, logs or playback traces waits — all of it — until you review it, and those go only if you tick them'
       : 'Nothing is sent to Sautium support'];
     if (s.pending_events) parts.push(`${fmtNum(s.pending_events)} event${s.pending_events === 1 ? '' : 's'} waiting`);
     return parts.join(' · ');

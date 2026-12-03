@@ -1,0 +1,23 @@
+{
+ "name": "@anthropic-ai/claude-code-linux-x64",
+ "version": "2.1.316",
+ "os": [
+  "linux"
+ ],
+ "cpu": [
+  "x64"
+ ],
+ "libc": [
+  "glibc"
+ ],
+ "dist": {
+  "integrity": "sha512-RQDM6N285IjNKcmlPRriayNzpTkEJreAw5/vBU+V0R3qljkQ5z6/pSbzcVUAXvasoOlvub0RIma3NWvSuZA8Cg==",
+  "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.316.tgz",
+  "signatures": [
+   {
+    "sig": "MEQCIAaeDe5uzQbgC34dgKxrpTMOqK6riI0E9Q9gVdG7iNVfAiBuU1iTasSfsRLFacM8eFda1RxuE5nylSE736C2gspxZw==",
+    "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+   }
+  ]
+ }
+}
