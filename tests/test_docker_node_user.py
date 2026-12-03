@@ -7,6 +7,7 @@ The drops are real ones, so those tests run where the suite runs as root, in
 the backend's image."""
 
 import ctypes
+import json
 import logging
 import os
 import pwd
@@ -676,7 +677,8 @@ def test_in_docker_the_cli_reads_no_settings_from_the_nodes_own_claude_folder(mo
     for tools in (claude_code_runner.LIBRARY, claude_code_runner.RESEARCH, claude_code_runner.TEXT):
         flags = claude_code_runner._tool_flags(tools)
         assert flags[flags.index("--setting-sources") + 1] == "project"
-        assert flags[flags.index("--settings") + 1] == '{"disableAllHooks": true}'
+        assert json.loads(flags[flags.index("--settings") + 1]) == {"disableAllHooks": True,
+                                                                    "autoMemoryEnabled": False}
     monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
     assert "--setting-sources" not in claude_code_runner._tool_flags(claude_code_runner.LIBRARY)
 
