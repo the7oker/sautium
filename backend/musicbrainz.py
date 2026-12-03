@@ -38,6 +38,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import httpx
 
 import api_cooldown
+from desktop import tls_trust
 
 BASE = "https://musicbrainz.org/ws/2"
 USER_AGENT = "Sautium/1.0 ( https://sautium.net )"
@@ -134,7 +135,8 @@ def _get(path: str, params: Dict[str, str], shaped: Callable, fmt: str = "json")
             resp = httpx.get(f"{BASE}/{path}", params={**params, "fmt": fmt},
                              headers={"User-Agent": USER_AGENT,
                                       "Accept": "application/json" if fmt == "json" else "text/plain"},
-                             timeout=TIMEOUT, follow_redirects=True)
+                             timeout=TIMEOUT, follow_redirects=True,
+                             verify=tls_trust.context())
         except _UNREACHABLE as e:
             raise _unreachable(f"MusicBrainz unreachable: {type(e).__name__}") from e
         except httpx.TransportError as e:

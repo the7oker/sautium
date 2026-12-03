@@ -43,6 +43,8 @@ from typing import Optional
 
 import httpx
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 _LATEST = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
@@ -363,7 +365,7 @@ def _digest(sums: bytes, name: str) -> str:
 
 def _client() -> httpx.Client:
     return httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True,
-                        headers={"User-Agent": "Sautium"})
+                        headers={"User-Agent": "Sautium"}, verify=tls_trust.context())
 
 
 def _unpack(archive: Path, into: Path) -> None:

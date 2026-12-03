@@ -17,7 +17,8 @@ REPO = Path(__file__).resolve().parent.parent
 _DISTRIBUTIONS = {
     "aiohttp": "aiohttp", "argon2": "argon2-cffi", "cryptography": "cryptography",
     "libtorrent": "libtorrent", "miniupnpc": "miniupnpc", "nacl": "PyNaCl",
-    "psutil": "psutil", "psycopg2": "psycopg2-binary",
+    "psutil": "psutil", "psycopg2": "psycopg2-binary", "truststore": "truststore",
+    "certifi": "certifi",
 }
 
 
@@ -72,7 +73,8 @@ def _floor(req: Requirement) -> Version:
 
 def test_the_launcher_requirements_carry_every_package_its_p2p_layer_imports():
     import sys
-    sources = sorted((REPO / "desktop" / "p2p").rglob("*.py")) + [REPO / "desktop" / "portmap.py"]
+    sources = sorted((REPO / "desktop" / "p2p").rglob("*.py")) + [REPO / "desktop" / "portmap.py",
+                                                                  REPO / "desktop" / "tls_trust.py"]
     third_party = _imports(sources) - set(sys.stdlib_module_names) - {"desktop"}
     unknown = third_party - set(_DISTRIBUTIONS)
     assert not unknown, f"name the distribution of {sorted(unknown)} in _DISTRIBUTIONS"
@@ -705,6 +707,22 @@ def test_the_arm64_compose_files_are_the_release_file_but_for_what_their_host_ne
         backend = _compose(name)["services"]["backend"]
         assert backend["build"]["dockerfile"] == "Dockerfile.mac" and "deploy" not in backend
     assert flags <= _backend("docker-compose.mac.yml")[3]
+
+
+def test_the_wsl_compose_file_is_the_release_files_twin():
+    """docker-compose.wsl.yml serves the same Windows host from a WSL shell:
+    it lacked the release file's registry mount and WAL lines (RELEASE-FIXES-2,
+    L-pre-2). The same environment, mounts and Postgres flags, but for the
+    identity folder, which this file's nodes keep in their own data bind
+    (./backend/data/node_identity) — a mount added over it would start an
+    existing node empty of its identity. Its ports are compared without
+    their address, e82fa9e3's own decision, held where it was made."""
+    env, mounts, ports, flags = _backend("docker-compose.yml")
+    their_env, their_mounts, their_ports, their_flags = _backend("docker-compose.wsl.yml")
+    assert their_env == env
+    assert their_mounts == mounts - {"/app/data/node_identity"}
+    assert their_flags == flags
+    assert {p.removeprefix("0.0.0.0:") for p in their_ports} == ports
 
 
 def test_the_linux_arm64_file_binds_and_mounts_by_the_security_rules():

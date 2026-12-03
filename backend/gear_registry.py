@@ -116,7 +116,8 @@ def fetch_json(url: str, min_bytes: int = 100_000):
     dataset), and JSON parse — each raises loudly."""
     import httpx
     import json
-    resp = httpx.get(url, timeout=120, follow_redirects=True)
+    from desktop import tls_trust
+    resp = httpx.get(url, timeout=120, follow_redirects=True, verify=tls_trust.context())
     if resp.status_code != 200:
         raise RegistryImportError(f"fetch {url}: HTTP {resp.status_code}")
     if len(resp.content) < min_bytes:

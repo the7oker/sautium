@@ -43,6 +43,7 @@ import psycopg2.extras
 
 from canon.occurrence import settle_slots
 from config import settings
+from desktop import tls_trust
 from uuid_utils import IDENTITY_RULE
 
 logger = logging.getLogger(__name__)
@@ -150,7 +151,8 @@ def ensure_bundle(info: dict) -> Path | None:
     tmp.close()
     try:
         logger.info("seed: downloading %s (%.1f MB)", info["url"], info["size"] / 1_048_576)
-        with urllib.request.urlopen(info["url"], timeout=DOWNLOAD_TIMEOUT_S) as resp, \
+        with urllib.request.urlopen(info["url"], timeout=DOWNLOAD_TIMEOUT_S,
+                                    context=tls_trust.context()) as resp, \
                 open(tmp.name, "wb") as out:
             while chunk := resp.read(1 << 20):
                 out.write(chunk)

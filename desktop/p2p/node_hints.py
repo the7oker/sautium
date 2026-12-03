@@ -26,6 +26,8 @@ import time
 import urllib.request
 from typing import Callable, List, Optional, Tuple
 
+from desktop import tls_trust
+
 logger = logging.getLogger(__name__)
 
 HINTS_TTL_S = 600.0
@@ -47,7 +49,8 @@ def _worker_url() -> str:
 def _get(url: str) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": "Sautium/1.0",
                                                "Accept-Encoding": "identity"})
-    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S,
+                                context=tls_trust.context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -119,7 +122,8 @@ def register(pubkey: str, sign: Callable[[bytes], bytes], port: int,
         headers={"Content-Type": "application/json", "User-Agent": "Sautium/1.0",
                  "Accept-Encoding": "identity"})
     try:
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S,
+                                    context=tls_trust.context()) as resp:
             ok = bool(json.loads(resp.read().decode("utf-8")).get("registered"))
         if ok:
             logger.info("directory: registered %s as %s", pubkey[:8], "+".join(caps))

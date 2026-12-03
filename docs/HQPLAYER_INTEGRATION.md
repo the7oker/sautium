@@ -8,7 +8,10 @@ XML-over-TCP control protocol is the same across them (forward-compatible betwee
 Desktop releases, and Embedded speaks it unchanged: verified 2026-09-27 against
 Embedded 6 / engine 6.2.3 on HQPlayer OS, Raspberry Pi 5), and Sautium discovers all
 DSP options (filters, shapers, modes, rates) dynamically at runtime, so the same code
-drives any of them with no version switch. What differs between an HQPlayer on this
+drives any of them with no version switch — but for the one request 6 added that the
+node sends, `<LibraryGetHash/>`: an HQPlayer 5 is never asked it (`hqp_library.speaks_5`,
+the major of its `<GetInfo version>`, since 2026-12-02; before it an HQPlayer 5 got no
+registry row and was called "not answering"). What differs between an HQPlayer on this
 machine and one on another box is how a track reaches it — see "Where HQPlayer runs".
 
 **Status** (2026-11-18): in daily use as one of the node's outputs — § "Shipped since the first iteration"
@@ -26,8 +29,12 @@ Signalyst — not vendored here). Both SDK generations are supported:
 - **HQP5**: engine version 5.29.2 (hqp-control 5.29.2)
 - **HQP6**: SDK 6.0.1 (hqp-control 6.0.1)
 
-The control protocol is the same on both, so a single client implementation talks to
-either desktop version.
+HQPlayer 6's control protocol is 5's with additions (`LibraryGetHash`, the junk filters
+in place of the 20 kHz switch, a filter's `description`, Status readings), so a single
+client implementation talks to either version: of the additions found in the two SDKs'
+`ControlInterface.hpp` (5.29.2 → 6.0.1) the node sends only `<LibraryGetHash/>`, and never
+to an HQPlayer 5 (`hqp_library.speaks_5`, since
+2026-12-02); the readings are read as absent where a build does not send them.
 
 ### Tested Configuration
 - **HQPlayer**: Desktop 6 — the daily configuration as of 2026-09-21;
@@ -1302,9 +1309,9 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
   source; `transcode.flac_fragment_path_for_file`) — handed to HQPlayer
   through the media proxy. Owned PCM files here only: a track at the HQPlayer's own
   library, a stream or a DSD file is refused in words.
-- **The start is a resume.** The lab run of 2026-11-17 on Legion's HQPlayer
-  (engine 6.3.3, through the capture stand) found Play's own start
-  unstable — Play to the sound at the output moved by up to 0.94 s in PCM
+- **The start is a resume.** The lab run of 2026-11-17 on the development
+  machine's HQPlayer, a laptop with an RTX 4090 (engine 6.3.3, through the
+  capture stand) found Play's own start unstable — Play to the sound at the output moved by up to 0.94 s in PCM
   (once 3.77 s) and 1.4 s in SDM, its median with the filter — and a resume
   from a pause stable (69 ms of spread in PCM, 154 ms in SDM). So each
   fragment is played into its lead, paused at once (nothing is heard), and
@@ -1313,7 +1320,7 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
 - **The pause holds at the lead's start** (since 2026-11-24, AB-2, F12 of
   HQP-BENCH-63): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
-  its meter — 32 of 32 pauses sent so in PCM and SDM on Legion's HQPlayer
+  its meter — 32 of 32 pauses sent so in PCM and SDM on the same HQPlayer
   (2026-11-23; the 32 sent at the first frame on an idle host held there
   too), its answer up to 4.2 s late when a build held the port, so the
   sitting waits for that answer as long as for a build.
@@ -1583,8 +1590,8 @@ about 3.4 hours of float stereo at 44.1 kHz) goes as it is: HQPlayer decodes
 it, and it does not begin at a second (its seek refused in words). The count
 lives with the backend: a restarted one counts again,
 once a file, the lane, a `HEAD` and a `GET` asking it together waiting for one
-decode (an hour of MP3 is several seconds on Legion, tens on a Pi) — another
-file's askers never wait behind it. A WAV cut
+decode (an hour of MP3 is several seconds on the development laptop, tens on a
+Pi) — another file's askers never wait behind it. A WAV cut
 under the line is decoded whole into the opening's answer, told its length. A
 consumer outside the stream contract asking such a cut (a renderer handed a
 lossy file's CUE image of one track) gets the FLAC cut DLNA and the browser
@@ -1790,7 +1797,7 @@ track number — absent for ~11 % of files, `length` in seconds, and `artist` /
 `date` / `genre` / `composer` / `performer` only where they differ from the
 folder's). A track's URI is `file://{directory.path}/{file.name}`, which is how
 HQPDcontrol, HQPlayer Client and HQPWV queue library tracks. `LibraryGetHash`
-answers "has the library changed" cheaply. `LibraryGet picture="1"` embeds no
+(HQPlayer 6) answers "has the library changed" cheaply. `LibraryGet picture="1"` embeds no
 pictures; `PlaylistGet picture="1"` embeds a base64 JPEG per playlist item.
 HQPlayer indexes neither m4a/ape nor CUE sheets (a CUE image is one file).
 Sautium reads it since 2026-09-27 (`backend/hqp_library.py`): the library of
@@ -1932,7 +1939,12 @@ included, see "Finding HQPlayers") and `album_variants.hqp_endpoint_id`
 points at it: the same library answering from a new address after a DHCP
 lease is recognised by its hash and the row moves; a different HQPlayer
 that inherits the address (name or product differ) is a new library and the
-old row keeps its files without an address. A friend's streamer brought over
+old row keeps its files without an address. An HQPlayer 5 has no hash
+(5's protocol has no `<LibraryGetHash/>`; since 2026-12-02): its address is
+its library's identity, so at a new address it is a new library — a row of
+its own, its files imported again at its first import, the old row kept
+with its copies until the owner forgets it. "Imported" is the row's
+`last_synced_at`, a 5's included. A friend's streamer brought over
 is one more row, imported through the same previewed first import, and goes
 with "Forget this library" on its HQPlayer screen or the `×` on its picker
 row (`forget_endpoint_id`) — never on its own. The queue survives an output switch, and since 2026-09-28 so does its
@@ -2010,7 +2022,12 @@ once (2026-09-27) and was reverted with `python -m hqp_library
 decision (which HQPlayer, how many files it lists, how many of them new
 here); after it the output re-checks
 `<LibraryGetHash/>` whenever it attaches or a restarted HQPlayer comes back
-and syncs only when the hash moved. A sync never removes rows; "Rescan"
+and syncs only when the hash moved — an HQPlayer 5, with no hash to compare,
+is synced whole at its first answer to the node (once a link: not at a hold's
+re-attach, nor at a return, which a missed poll is too — each would read the
+whole library on the link) and on the owner's Sync, never on a hash's change.
+Either is followed only while the box at the address is still the library
+synced there (`resolve_endpoint`). A sync never removes rows; "Rescan"
 (confirmed) forgets what the library no longer lists and refuses an empty
 answer. Measured on the reference library: HQPlayer reads FLAC tags as the
 scanner does (99.7 % identical), mp3 tags worse (ID3v1 truncation, encodings,

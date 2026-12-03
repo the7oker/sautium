@@ -1056,7 +1056,7 @@ def _hqp_library_state() -> Dict[str, Any]:
     # first — a friend's streamer that went home still has its rows here
     # until the owner forgets them (an address is not an identity).
     rows = db_query("""
-        SELECT e.id, e.name, e.host, e.port, e.product, e.library_hash IS NOT NULL AS synced,
+        SELECT e.id, e.name, e.host, e.port, e.product, e.last_synced_at IS NOT NULL AS synced,
                e.last_synced_at,
                (SELECT count(*) FROM album_variants av JOIN hqp_library_files f ON f.album_variant_id = av.id
                  WHERE av.hqp_endpoint_id = e.id) AS files,
@@ -1609,7 +1609,7 @@ def _guidance_state() -> Dict[str, Any]:
         host, port = hqp_library.driven() or (None, None)
         if host and hqp_library.has_own_library(host):
             ep = hqp_library.endpoint_by_address(host, port)
-            if ((ep is None or ep["library_hash"] is None)
+            if ((ep is None or not hqp_library.synced(ep))
                     and _read("guidance.hqp_library_seen") != f"{host}:{port}"):
                 tasks.append("hqp_library")
 
@@ -3492,11 +3492,16 @@ class DumpWindow(BaseModel):
 
 def _window_state() -> Dict[str, Any]:
     """The window as the Offline databases screen shows it: the hours, the
-    zone they are read in (None: the machine's own) and the next check."""
+    zone they are read in (None: the machine's own), its next opening with
+    that zone's offset from UTC then — the screen names the zone by that
+    offset, never by a name the machine words in its own language (B-252) —
+    and the next check."""
     w = nightly.window()
+    opens = w.next_start(time.time())
     at = nightly.next_at
     return {"start": w.start, "hours": w.hours, "zone": w.zone,
-            "machine_zone": time.strftime("%Z"),
+            "opens_at": datetime.fromtimestamp(opens, timezone.utc).isoformat(),
+            "opens_utc_offset_min": w.utc_offset_min(opens),
             "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None}
 
 
@@ -3826,8 +3831,9 @@ def trigger_hqp_sync(force: bool = False, confirm: bool = False,
         try:
             ep, how, facts = hqp_library.resolve_endpoint(host, port)
         except OSError as e:
-            raise HTTPException(status_code=503, detail=f"HQPlayer at {host}:{port} is not answering: {e}")
-        if ep is None or ep["library_hash"] is None:
+            # the error says what failed: no answer, or one not read
+            raise HTTPException(status_code=503, detail=f"HQPlayer at {host}:{port} could not be read: {e}")
+        if ep is None or not hqp_library.synced(ep):
             # a library never imported: the decision names the HQPlayer and
             # the size of what it would bring (its own files excluded)
             entries, counts = hqp_library.parse_library(hqp_library.fetch_library(host, port))
@@ -3890,7 +3896,7 @@ def forget_hqp_library(endpoint_id: int) -> Dict[str, Any]:
         # the attached backend looks its row up again. Left unregistered,
         # the benchmark refused it until the Output picker was opened
         # (2026-10-03).
-        hqp_library.request_sync(*hqp_library.driven())
+        hqp_library.request_sync(*hqp_library.driven(), first=False)
         from playback.manager import manager
         if manager.active is not None and manager.active.id == "hqplayer":
             manager.active.endpoint_forgotten()

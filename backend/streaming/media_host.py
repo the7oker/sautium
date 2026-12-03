@@ -52,7 +52,7 @@ def _resolve_candidates(entries: list) -> list:
     lease, not a property. The machine's NAME is the stable thing, and on a
     tunnel with MagicDNS it resolves to the current address from anywhere —
     including from inside the container, which cannot ask Tailscale directly
-    (no CLI, and the local API is on the host). So `SAUTIUM_HOST_IPS=vh11`
+    (no CLI, and the local API is on the host). So `SAUTIUM_HOST_IPS=<host-name>`
     keeps working after the address changes, where a literal would rot
     silently and hand renderers an address nobody answers on."""
     import ipaddress

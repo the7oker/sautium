@@ -35,7 +35,8 @@ that key or keeps it among the keys it retired. pg_dump runs at below-normal
 priority, and the job pauses while HQPlayer plays on this machine — unless a
 person started it (`--now`, since 2026-12-01: the Web UI's and the launcher's
 button, and a hand-run CLI that says so, run beside the music; the weekly
-task waits as before). That is known to the backend process
+task waits as before, and gives its place to a person's that comes while it
+waits — B-244: create(), PlaybackHold.sole_maker). That is known to the backend process
 and the job runs in another, so the signal crosses through PostgreSQL: the
 backend holds a session advisory lock (PLAYBACK_LOCK_KEY) for as long as
 HQPlayer plays on this machine (PlaybackSignal, moved at the edge of the one
@@ -98,6 +99,22 @@ MIN_FREE_BYTES = 3 * 1024 ** 3
 # Held by the backend's session while it does; waited on by a running backup.
 from desktop.p2p.load_meter import PLAYBACK_LOCK_KEY  # noqa: E402
 MAKING_LOCK_KEY = 0x5342434B          # "SBCK": one backup of a node being made
+# Held by a person's backup from its taking the place of a weekly one that
+# waits for the music to its own end (B-244)
+SUPERSEDE_LOCK_KEY = 0x53425350       # "SBSP"
+
+# The session of a backup being made (the making's lock) that waits for the
+# music (the playback lock asked, not granted): a weekly maker paused. Its pid.
+_WAITING_MAKER_SQL = """
+    SELECT m.pid
+      FROM pg_locks m
+      JOIN pg_locks w ON w.pid = m.pid AND w.database = m.database
+     WHERE m.locktype = 'advisory' AND m.granted AND m.mode = 'ExclusiveLock'
+       AND m.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+       AND m.objsubid = 1 AND ((m.classid::bigint << 32) | m.objid::bigint) = %(making)s
+       AND w.locktype = 'advisory' AND NOT w.granted
+       AND w.objsubid = 1 AND ((w.classid::bigint << 32) | w.objid::bigint) = %(playback)s
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -307,40 +324,111 @@ class PlaybackSignal:
         self._wake_r.close()
 
 
+class _GaveWay(Exception):
+    """A person's backup takes the place of this one, which waited for the
+    music (B-244): raised out of the writer's wait, its part removed."""
+
+
 class PlaybackHold:
     """The job's side: a dedicated session that returns at once while nobody
     plays and otherwise blocks on the lock until the backend releases it.
     `cancel()` from another thread aborts a blocked wait (the server cancels
-    the statement) so a cancelled job does not outlive the music."""
+    the statement) so a cancelled job does not outlive the music. Its locks
+    are taken per statement (autocommit: a transaction's lock goes with it)
+    except the making's, which is the session's."""
 
     def __init__(self, dsn: str):
         self._conn = psycopg2.connect(dsn)
         self._conn.autocommit = True
 
-    def sole_maker(self) -> None:
+    def sole_maker(self, person: bool = False) -> bool:
         """One backup of a node at a time, whoever makes it — the Web UI's
         job, the weekly task, a hand-run CLI: this session's lock until it
         closes. A second maker would take the first's part file for a dead
-        job's and delete it under it."""
+        job's and delete it under it. A person's backup (`person`, B-244)
+        takes the place of one that waits for the music — the weekly task's:
+        that one gives way at once (its wait cancelled, or at its next read
+        should the music have stopped meanwhile) and this one is made now;
+        True when it did. Otherwise a second maker is refused."""
         with self._conn.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
-            if not cur.fetchone()[0]:
-                raise nb.Refused("another backup of this node is being made — wait for it to end")
-
-    def wait(self, on_pause: Optional[Callable[[], None]] = None) -> None:
-        with self._conn.cursor() as cur:
-            # Shared: waiters never wait on one another, only on the backend
-            cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-            if cur.fetchone()[0]:
-                cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-                return
-            if on_pause is not None:
-                on_pause()
             try:
-                cur.execute("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
+                if cur.fetchone()[0]:
+                    return False
+                if person:
+                    cur.execute(_WAITING_MAKER_SQL, {"making": MAKING_LOCK_KEY,
+                                                     "playback": PLAYBACK_LOCK_KEY})
+                    waiting = cur.fetchone()
+                    if waiting is not None:
+                        # One person's backup takes its place; another person's is refused
+                        cur.execute("SELECT pg_try_advisory_lock(%s)", (SUPERSEDE_LOCK_KEY,))
+                        if cur.fetchone()[0]:
+                            cur.execute("SELECT pg_cancel_backend(%s)", (waiting[0],))
+                            if cur.fetchone()[0]:
+                                cur.execute("SELECT pg_advisory_lock(%s)", (MAKING_LOCK_KEY,))
+                                return True
+                            # Not signalled: it ended meanwhile, its locks
+                            # with it — made now if the making is free, never
+                            # waiting for the music
+                            cur.execute("SELECT pg_advisory_unlock(%s)", (SUPERSEDE_LOCK_KEY,))
+                            cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
+                            if cur.fetchone()[0]:
+                                return False
             except psycopg2.errors.QueryCanceled:
                 raise nb.Cancelled("backup cancelled")
-            cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+        raise nb.Refused("another backup of this node is being made — wait for it to end")
+
+    def wait(self, on_pause: Optional[Callable[[], None]] = None) -> None:
+        """Before a read of a maker the music pauses: returns while nobody
+        plays; raises _GaveWay once a person's backup takes its place."""
+        with self._conn.cursor() as cur:
+            try:
+                # Shared: waiters never wait on one another, only on the backend
+                cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s), "
+                            "pg_try_advisory_xact_lock_shared(%s)",
+                            (PLAYBACK_LOCK_KEY, SUPERSEDE_LOCK_KEY))
+                free, kept = cur.fetchone()
+                if not kept:
+                    raise _GaveWay()
+                if free:
+                    return
+                if on_pause is not None:
+                    on_pause()
+                cur.execute("SELECT pg_advisory_xact_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+            except psycopg2.errors.QueryCanceled:
+                if not self._kept(cur):
+                    raise _GaveWay()
+                raise nb.Cancelled("backup cancelled")
+
+    @staticmethod
+    def _kept(cur) -> bool:
+        """No person's backup takes this one's place."""
+        cur.execute("SELECT pg_try_advisory_xact_lock_shared(%s)", (SUPERSEDE_LOCK_KEY,))
+        return cur.fetchone()[0]
+
+    def give_place(self, cancelled: Callable[[], bool]) -> None:
+        """This maker gave way to a person's backup: the making's lock let
+        go, it waits for that backup's end (its session holds the supersede
+        lock to its close) and takes the making's lock again. Only its own
+        Cancel (`cancelled()`) ends it: the person's signal may land here
+        rather than at the wait it was meant for — when the music stopped
+        between the person's look and its cancel, this maker gave way at its
+        next read — and then the statement is asked again."""
+        with self._conn.cursor() as cur:
+            for statement in ("SELECT pg_advisory_unlock(%s)",
+                              "SELECT pg_advisory_xact_lock_shared(%s)",
+                              "SELECT pg_advisory_lock(%s)"):
+                key = SUPERSEDE_LOCK_KEY if "shared" in statement else MAKING_LOCK_KEY
+                while True:
+                    # Looked at before each statement too: a Cancel that
+                    # reached the session between two of them was dropped
+                    if cancelled():
+                        raise nb.Cancelled("backup cancelled")
+                    try:
+                        cur.execute(statement, (key,))
+                        break
+                    except psycopg2.errors.QueryCanceled:
+                        pass
 
     def cancel(self) -> None:
         try:
@@ -381,9 +469,14 @@ def create(*, out_dir: Optional[Path] = None,
     account's too (SEC-S5 §16: its identity file opens it on another
     machine). It waits between reads while HQPlayer plays on this machine
     (PlaybackHold) — the weekly task's way — unless `beside_music`: a person
-    started it and it runs at once (B-214). Raises node_backup errors
-    (Refused, Cancelled, BackupError); returns node_backup.create_backup's
-    result."""
+    started it and it runs at once (B-214), in the place of a weekly one
+    that waits for the music (B-244: that one gives way, and this one's
+    result says `took_place`). A maker that gave way waits for the person's
+    backup to end and takes its file for its own (`made_by_person`: it
+    stands for the week — the weekly task uploads the newest file); should
+    that one end with no file, it makes its own after all. Raises
+    node_backup errors (Refused, Cancelled, BackupError); returns
+    node_backup.create_backup's result."""
     from p2p_identity import load_signing_key
 
     progress = progress or (lambda *_a, **_k: None)
@@ -400,33 +493,56 @@ def create(*, out_dir: Optional[Path] = None,
             return                                   # Cancelled is create_backup's to raise
         hold.wait(on_pause=lambda: progress("paused", reason="playback"))
 
+    # A Cancel ends the wait for a weekly maker to give way, and a wait for
+    # the person's backup that took this one's place
+    cancel._hold = hold
     try:
-        hold.sole_maker()
+        took_place = hold.sole_maker(person=beside_music)
         out = Path(out_dir) if out_dir else backup_dir()
         out.mkdir(parents=True, exist_ok=True)
-        # A .part is a job that died with its process (a live one removes its
-        # own on failure, and no other is being made: sole_maker) — never a
-        # file worth keeping.
-        for stale in out.glob("*" + nb.PART_SUFFIX):
-            stale.unlink(missing_ok=True)
-        have = sorted(out.glob("*" + nb.FILE_SUFFIX), key=lambda p: p.stat().st_mtime)
-        last = have[-1].stat().st_size if have else 0
-        need = max(2 * last, MIN_FREE_BYTES) if last else MIN_FREE_BYTES
-        free = shutil.disk_usage(out).free
-        if free < need:
-            raise nb.Refused(f"not enough space in {out}: {_fmt_bytes(free)} free, "
-                             f"{_fmt_bytes(need)} needed")
-        cancel._hold = hold
+        have = _room(out)
         version = build_identity()
-        return nb.create_backup(
-            out, target=pg_target(), seed=seed, username=ident["username"],
-            identity_dir=identity_dir(),
-            app_commit=version["commit"], app_build=version["build"],
-            machine=this_machine(),
-            progress=progress, cancel=cancel.event, wait_ok=wait_ok)
+        while True:
+            try:
+                result = nb.create_backup(
+                    out, target=pg_target(), seed=seed, username=ident["username"],
+                    identity_dir=identity_dir(),
+                    app_commit=version["commit"], app_build=version["build"],
+                    machine=this_machine(),
+                    progress=progress, cancel=cancel.event, wait_ok=wait_ok)
+                return {**result, "took_place": True} if took_place else result
+            except _GaveWay:
+                if cancel.event.is_set():
+                    raise nb.Cancelled("backup cancelled")
+            progress("gave_way")
+            hold.give_place(cancel.event.is_set)
+            made = [p for p in out.glob("*" + nb.FILE_SUFFIX) if p not in have]
+            if made:
+                newest = max(made, key=lambda p: p.stat().st_mtime)
+                return {"path": newest, "size": newest.stat().st_size, "made_by_person": True}
+            logger.info("the backup that took this one's place ended with no file: this one is made")
+            _room(out)              # the sole maker again: what that one left is a dead job's
     finally:
         cancel._hold = None
         hold.close()
+
+
+def _room(out: Path) -> list:
+    """The sole maker's start in `out`: a dead job's part cleared, room for
+    one more backup, refused without; the backups there, oldest first."""
+    # A .part is a job that died with its process (a live one removes its
+    # own on failure, and no other is being made: sole_maker) — never a
+    # file worth keeping.
+    for stale in out.glob("*" + nb.PART_SUFFIX):
+        stale.unlink(missing_ok=True)
+    have = sorted(out.glob("*" + nb.FILE_SUFFIX), key=lambda p: p.stat().st_mtime)
+    last = have[-1].stat().st_size if have else 0
+    need = max(2 * last, MIN_FREE_BYTES) if last else MIN_FREE_BYTES
+    free = shutil.disk_usage(out).free
+    if free < need:
+        raise nb.Refused(f"not enough space in {out}: {_fmt_bytes(free)} free, "
+                         f"{_fmt_bytes(need)} needed")
+    return have
 
 
 # ---------------------------------------------------------------------------
@@ -489,6 +605,12 @@ def restore_start_words(up_to_minutes: Optional[int]) -> List[str]:
             "Some of its steps stand on one line for minutes; the line moves when the next step begins."]
 
 
+# A person's backup that took the place of a weekly one waiting for the music
+# (B-244), said under its result
+_TOOK_PLACE = ("it took the place of the backup that was waiting while HQPlayer played (the weekly one): "
+               "that one takes this file as its own")
+
+
 class HumanProgress:
     """The terminal form: redrawn counters (the weekly task's log filter
     strips `counting…` / `dumping…` / `identity…` lines — keep those words)."""
@@ -536,12 +658,22 @@ class HumanProgress:
             TERMINAL.say(f"merging {f['what']}…")
         elif phase == "paused":
             TERMINAL.say("paused while playing: HQPlayer plays on this machine, and the backup goes on by itself when "
-                         "the music stops — or stop it and run `backup create --now` to make it beside the music…")
+                         "the music stops — or run `backup create --now`: a backup made beside the music takes this "
+                         "one's place…")
+        elif phase == "gave_way":
+            TERMINAL.say("a backup a person started takes the place of this one, which waited while HQPlayer "
+                         "played — waiting for it to end…")
         else:
             TERMINAL.say(f"{phase}…")
 
     def done(self, result: dict) -> None:
+        if result.get("made_by_person"):
+            TERMINAL.say("this week's backup is the one a person started in this one's place:")
+            TERMINAL.say(f"{result['path']}  {result['size']:,} bytes")
+            return
         TERMINAL.say(f"{result['path']}  {result['size']:,} bytes  sha256 {result['sha256']}")
+        if result.get("took_place"):
+            TERMINAL.say(_TOOK_PLACE)
 
     def failed(self, message: str) -> None:
         TERMINAL.end()
@@ -563,8 +695,9 @@ class JsonProgress:
 
     def done(self, result: dict) -> None:
         self._emit({"phase": "done", "path": str(result["path"]), "name": result["path"].name,
-                    "size": result["size"], "sha256": result["sha256"],
-                    "dump_size": result["dump_size"]})
+                    "size": result["size"],
+                    **{k: result[k] for k in ("sha256", "dump_size", "took_place", "made_by_person")
+                       if k in result}})
 
     def failed(self, message: str) -> None:
         self._emit({"phase": "error", "message": message})

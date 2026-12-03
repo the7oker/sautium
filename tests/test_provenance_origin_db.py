@@ -60,6 +60,7 @@ MIGRATION = REPO / "desktop" / "migrations" / "055_analysis_sources_per_origin.s
 
 FP = encode(noise(950, 1))
 NEAR = encode(flip(material.decode(FP), 0.01, 2))      # FP under another decoder
+SPOOLED = "/spool/stream.audio"     # a spooled stream: fpcalc and ffprobe read it where it lies
 NEARER = encode(flip(material.decode(FP), 0.005, 3))
 OTHER = encode(noise(950, 4))                          # another material
 
@@ -104,7 +105,7 @@ def session(conn):
 
 @pytest.fixture
 def prints(monkeypatch):
-    """What fpcalc would print for a path (a file's, or a stream's temp file
+    """What fpcalc would print for a path (a file's, or a stream's spooled file
     — then the one entry under "stream"), and what ffprobe would read of a
     stream."""
     printed = {}
@@ -291,7 +292,7 @@ def test_a_stream_registered_over_an_imported_address_makes_its_own_twin(conn, s
         track = _track(cur)
         foreign = _source(cur, track, FP, imported=True)
     prints.update(stream=FP, stream_dur=240)
-    sid = provenance.create_stream_source(session, track, b"audio", "lossless-test", True,
+    sid = provenance.create_stream_source(session, track, SPOOLED, "lossless-test", True,
                                           ("embeddings", "audio_features"))
     session.commit()
     with conn.cursor() as cur:
@@ -654,7 +655,7 @@ def test_a_stream_of_material_held_higher_in_its_group_is_already_held(conn, ses
     with conn.cursor() as cur:
         _embedding(cur, track, own)
         _features(cur, track, own)
-    assert provenance.create_stream_source(session, track, b"audio", "lossless-test", True,
+    assert provenance.create_stream_source(session, track, SPOOLED, "lossless-test", True,
                                            ("embeddings", "audio_features")) is None
     session.rollback()
     with conn.cursor() as cur:
@@ -685,7 +686,7 @@ def test_a_stream_is_already_held_only_for_the_kinds_a_better_copy_holds(
             _features(cur, track, own)
     for kinds in (("embeddings", "audio_features"), ("track_instruments",),
                   ("embeddings", "audio_features", "track_instruments")):
-        sid = provenance.create_stream_source(session, track, b"audio", "lossless-test", True,
+        sid = provenance.create_stream_source(session, track, SPOOLED, "lossless-test", True,
                                               kinds)
         assert (sid is None) is all(k in held for k in kinds)
         if sid is not None:
@@ -701,9 +702,9 @@ def test_a_lossy_stream_under_a_lossless_one_is_held_and_a_better_stream_is_not(
         _features(cur, lossless, _source(cur, lossless, FP, provider="lossless-test"))
         _features(cur, lossy, _source(cur, lossy, FP, provider="lossy-test", lossless=False))
     prints.update(stream=NEAR, stream_dur=240)
-    assert provenance.create_stream_source(session, lossless, b"a", "lossy-test", False,
+    assert provenance.create_stream_source(session, lossless, SPOOLED, "lossy-test", False,
                                            ("audio_features",)) is None
-    better = provenance.create_stream_source(session, lossy, b"a", "lossless-test", True,
+    better = provenance.create_stream_source(session, lossy, SPOOLED, "lossless-test", True,
                                              ("audio_features",))
     session.commit()
     with conn.cursor() as cur:
@@ -715,7 +716,7 @@ def test_an_imported_twin_holds_nothing_against_a_stream(conn, session, prints):
         track = _track(cur)
         _source(cur, track, NEAR, imported=True)
     prints.update(stream=FP, stream_dur=240)
-    assert provenance.create_stream_source(session, track, b"a", "lossy-test", False,
+    assert provenance.create_stream_source(session, track, SPOOLED, "lossy-test", False,
                                            ("embeddings", "audio_features")) is not None
 
 
@@ -1435,7 +1436,7 @@ def test_a_better_stream_of_one_declaration_deletes_nothing_and_its_save_replace
         lossy = _source(cur, track, FP, provider="lossy-test", lossless=False, bit_depth=None)
         _features(cur, track, lossy)
     prints.update(stream=FP, stream_dur=240)
-    better = provenance.create_stream_source(session, track, b"a", "lossless-test", True,
+    better = provenance.create_stream_source(session, track, SPOOLED, "lossless-test", True,
                                              ("audio_features",))
     session.commit()
     with conn.cursor() as cur:
@@ -1464,7 +1465,7 @@ def test_a_lesser_lossless_stream_of_one_declaration_is_already_held(conn, sessi
         _features(cur, track, cd)
     monkeypatch.setattr(provenance, "_probe_audio", lambda path: (96000, 24, 240))
     prints.update(stream=FP)
-    assert provenance.create_stream_source(session, track, b"a", "lossless-test", True,
+    assert provenance.create_stream_source(session, track, SPOOLED, "lossless-test", True,
                                            ("audio_features",)) is None
     session.rollback()
 
@@ -1921,7 +1922,7 @@ def test_a_streams_analysis_saves_both_records_under_the_streams_row(conn, monke
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)   # any track fits
     enricher = enrichment.PreviewEnricher(tmp_path)
     monkeypatch.setattr(enricher, "_models", lambda sonic, tag: (Embedder(), Analyzer()))
-    enricher._enrich(track, b"stream", (60.0,), True, "lossless-test")
+    enricher._enrich(track, b"stream", tmp_path / f"{track}.audio", (60.0,), True, "lossless-test")
     enricher.stop()
     with conn.cursor() as cur:
         cur.execute("""SELECT instruments, analysis_source_id, analysis_version

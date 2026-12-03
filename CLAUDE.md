@@ -430,7 +430,11 @@ See:
   `hqp_endpoint_id` → `hqp_endpoints` (the library's identity: a name, what
   HQPlayer reports about itself, the library hash the last sync saw — the
   same library at a new address keeps its row, an address is never an
-  identity; forgotten only by the owner's explicit "Forget this library"),
+  identity; an HQPlayer 5, whose protocol has no hash (`hqp_library.speaks_5`,
+  by its `<GetInfo version>`, since 2026-12-02), is known by its address and
+  synced whole at its first answer to the node (once a link); imported =
+  `last_synced_at`; forgotten only
+  by the owner's explicit "Forget this library"),
   its files in `hqp_library_files` (media_files' mirror without bytes: no
   analysis source, no CUE slices, no cover extraction; the canon stamps
   `recording_mbid` on both). It reaches the catalogue through
@@ -583,7 +587,11 @@ See:
   analysis run's among them, and its next batch loads them again (since
   2026-12-01, MODELS-RUN-1: no generator keeps a model of its own; the
   module's cache is its one owner) —, and a stream's analysis and its
-  lyrics wait too, each job at its start, the stream's bytes on disk (below).
+  lyrics' embed wait too, each job at its start, the stream's bytes on disk
+  (below) — the lyrics' fetch from LRCLIB does not, the assistant reads them
+  while the stream plays (since 2026-12-01, PASSES-FIXES-1). A person's
+  analysis run waits for the music before it asks for its turn on the
+  accelerator, and its Stop ends a wait for that turn.
   A dump job holds before it begins and, since
   2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
   connection closed and resumed by Range —, a checksum's block, a table, an
@@ -594,7 +602,9 @@ See:
   waits: playback, the queue, the tracker and scrobbles, the Web UI and the
   assistant, a person's Scan, a backup a person starts (`backup create
   --now`: the Web UI's and the launcher's button; the weekly task waits —
-  since 2026-12-01, B-214), an artist page's LB request, serving peers (a
+  since 2026-12-01, B-214 — and gives its place to a person's that comes
+  while it waits: its part removed, the person's file its result, standing
+  for the week — B-244), an artist page's LB request, serving peers (a
   carry push included), chat and Support, the DHT's key re-announce.
 - **A dump's automatic update runs at night** (since 2026-11-30,
   DUMP-NIGHT-1; before it, once at the backend's start): one window for both
@@ -627,8 +637,8 @@ See:
   takes waits for its analysis on disk (since 2026-12-01, MODELS-RUN-1):
   `data/stream_spool/`, beside the transcode cache and never its LRU's
   victim, 2 GiB, its files the node's own, opened by no route, token or way
-  in of the queue — analysis's input and nothing else — and gone at its
-  job's end.
+  in of the queue — analysis's input and nothing else, fingerprinted where it
+  lies — and gone at its job's end.
 - **P2P-facing settings** (all in `user_settings`, defaults in
   `backend/routers/settings.py` `_DEFAULTS`): `sync.pass_on` ("Pass on what
   this node holds", since 2026-11-19 — the serving side of sharing, split
@@ -779,7 +789,9 @@ See:
   seal-verification gate, the carry SQL, the DHT announce query, the walk —
   lives there and is imported, not copied.
 - Identity documents: `./data/node_identity` → `/app/data/node_identity`
-  — the identity itself (`node_ed25519.key`, `node_info.json`, `account.json`)
+  (under `docker-compose.wsl.yml` the folder is `./backend/data/node_identity`,
+  inside the node's own data bind: a mount added over it would hide an
+  existing node's identity) — the identity itself (`node_ed25519.key`, `node_info.json`, `account.json`)
   with its `birth_certificate.json` + `identity_proof.json`, the same file
   names as the launcher's. An identity is the identity folder's alone, on
   every node (since 2026-11-26, SEC-S5 §18): made by the account's creation,
@@ -1100,6 +1112,28 @@ below bind with or without it.
    workers) are unavailable on the http origin: HMAC comes from
    `sha256.js`, copy has an `execCommand` fallback, and anything
    needing a microphone would need the TLS front.
+9. **Every HTTPS client in the node's code verifies through the operating
+   system's own trust** (since 2026-12-02, TLS-TRUST-1, B-250: a fresh
+   Windows refused the seed's certificate — Python's default context
+   trusts only the roots the machine's store has cached, and Windows
+   fetches a missing one for its own chain engine alone).
+   `desktop/tls_trust.context()` is the one policy — `truststore`
+   (CryptoAPI's chain engine on Windows, the Security framework on macOS,
+   the system store on Linux), certifi's bundle where it cannot run — a
+   fresh context per client (truststore holds its lock across a
+   handshake; pylast's one module-wide context is the exception, two of
+   its overlapping requests waiting for each other's handshake), passed to
+   each: `context=`,
+   `verify=`, `TCPConnector(ssl=)`, an SDK's `http_client`, pylast's
+   `SSL_CONTEXT`. Peer TLS keeps its pin (`peer_auth`), the loopback its
+   plain HTTP. No new `verify=False`, `CERT_NONE` or fallback to an
+   unverified call: `tests/test_tls_trust.py` holds every client to the
+   policy and names the few that are not, each with its reason — among
+   them three unpinned peer reads that predate it (`mb_discovery`,
+   `lan_discovery`, `upnp_service`; open, TLS-TRUST-1 O1). What fetches
+   through a TLS stack of its own (huggingface_hub and lyricsgenius by
+   requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
+   verifies with its own roots, outside this policy (O2).
 
 **Before any public release, multi-user deployment, or remote-access
 feature** (Tailscale exposure, "headless mode", reverse proxy), the

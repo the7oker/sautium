@@ -41,7 +41,7 @@ import tarfile
 import time
 from typing import Dict, Optional, Tuple
 
-from desktop import db_init
+from desktop import db_init, tls_trust
 from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, download_resumable,
                          noop as _noop, rebuild_indexes, table_stats,
                          unlock_all, verify_sha256)
@@ -110,7 +110,8 @@ def latest_version() -> Optional[Tuple[str, str]]:
     for attempt in range(3):
         try:
             with httpx.Client(headers=_HEADERS, follow_redirects=True,
-                              timeout=httpx.Timeout(30.0, connect=30.0)) as c:
+                              timeout=httpx.Timeout(30.0, connect=30.0),
+                              verify=tls_trust.context()) as c:
                 r = c.get(f"{_FULLEXPORT}/")
                 r.raise_for_status()
                 dirs = parse_listing(r.text)
@@ -147,7 +148,8 @@ def expected_sha256(url: str) -> str:
     checksum, no load — a mirror blip here costs a retry, a silently
     truncated 21 GB archive would cost a corrupt statistics layer."""
     import httpx
-    r = httpx.get(url + ".sha256", headers=_HEADERS, timeout=30.0, follow_redirects=True)
+    r = httpx.get(url + ".sha256", headers=_HEADERS, timeout=30.0, follow_redirects=True,
+                  verify=tls_trust.context())
     r.raise_for_status()
     tokens = r.text.split()
     if not tokens or not _HEX64.fullmatch(tokens[0]):

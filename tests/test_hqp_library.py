@@ -238,7 +238,7 @@ def test_the_same_library_at_a_new_address_keeps_its_row(db, monkeypatch):
     monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
     assert hqp_library.sync(*PI)["added"] == 2
-    moved = ("192.168.1.77", 4321)
+    moved = ("192.0.2.77", 4321)
     again = hqp_library.sync(*moved)
     assert (again["unchanged"], again.get("added", 0)) == (True, 0)
     assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 1
@@ -346,10 +346,10 @@ def test_an_hqplayer_on_this_machine_is_never_synced(db, monkeypatch):
     assert _one(db, "SELECT count(*) FROM hqp_library_files") == 0
     assert hqp_library.forget_missing("127.0.0.1", 4321)["refused"] == "here"
     assert not hqp_library.has_own_library("host.docker.internal")
-    assert hqp_library.has_own_library("192.168.1.77")
+    assert hqp_library.has_own_library("192.0.2.77")
     monkeypatch.setattr(hqp_library, "get_info",
                         lambda h, p: {"name": "LAPTOP", "product": "Signalyst HQPlayer Desktop"})
-    assert hqp_library.sync("192.168.1.77", 4321)["added"] == 3
+    assert hqp_library.sync("192.0.2.77", 4321)["added"] == 3
     assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 1
 
 
@@ -396,3 +396,129 @@ def test_a_chosen_hqplayer_is_registered_once_across_its_own_aliases(db, monkeyp
     monkeypatch.setattr(hqp_library, "get_info", down)
     assert hqp_library.register("192.168.1.99", 4321) is None
     assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 2
+
+
+# -- HQP5-COMPAT-1 (B-253): an HQPlayer 5, whose protocol has no library hash --------------------
+
+PI_5_INFO = {**PI_INFO, "version": "5.17.3", "engine": "5.36.3"}
+
+
+def _no_hash_asked(h, p):
+    raise AssertionError("an HQPlayer 5 was asked for its library hash")
+
+
+def test_the_version_hqplayer_gives_decides_whether_it_speaks_5():
+    assert hqp_library.speaks_5({"version": "5.17.3"})
+    assert hqp_library.speaks_5({"version": "4.12"})
+    assert not hqp_library.speaks_5({"version": "6"})
+    assert not hqp_library.speaks_5({"version": "6.2.1"})
+    # a build that names no major is asked as a 6
+    assert not hqp_library.speaks_5({"version": ""})
+    assert not hqp_library.speaks_5({})
+    assert hqp_library.current_hash("192.0.2.1", 4321, {"version": "5.17.3"}) is None
+
+
+def test_an_hqplayer_5_is_synced_whole_every_time_and_known_by_its_address(db, monkeypatch):
+    """No hash: registered and imported as a 6 is, its row holding none; each
+    sync reads the library whole (nothing new, nothing twice); at a new
+    address it is a new library — its address is its identity."""
+    monkeypatch.setattr(hqp_library, "library_hash", _no_hash_asked)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_5_INFO)
+    first = hqp_library.sync(*PI)
+    assert (first["unchanged"], first["added"]) == (False, 2)
+    ep = hqp_library.endpoint_by_address(*PI)
+    assert (ep["library_hash"], ep["hqp_version"], ep["hqp_engine"]) == (None, "5.17.3", "5.36.3")
+    assert hqp_library.synced(ep) and ep["library_read_rev"] == hqp_library.LIBRARY_READ_REV
+    again = hqp_library.sync(*PI)
+    assert (again["unchanged"], again["known"], again["added"]) == (False, 2, 0)
+    assert _one(db, "SELECT count(*) FROM hqp_library_files") == 2
+    # a DHCP lease later: nothing to know it by but its address — a new library
+    moved = ("192.0.2.77", 4321)
+    assert hqp_library.sync(*moved)["added"] == 2
+    assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 2
+    assert _one(db, "SELECT host FROM hqp_endpoints WHERE id = %s", ep["id"]) == PI[0]
+
+
+def _checked(monkeypatch, info, current, first=True):
+    """What request_sync's check starts at a link's first answer, or later."""
+    started = []
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: info)
+    monkeypatch.setattr(hqp_library, "library_hash", current)
+    monkeypatch.setattr(hqp_library, "start_job", lambda h, p, **kw: started.append((h, p)))
+    hqp_library.check_library(*PI, first=first)
+    return started
+
+
+def test_an_attach_syncs_an_imported_hqplayer_5_whole_and_a_6_only_when_its_hash_moved(db, monkeypatch):
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
+    # registered, never imported: the first import is the owner's button, a 5's too
+    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked) == []
+    assert hqp_library.endpoint_by_address(*PI)["last_synced_at"] is None
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_5_INFO)
+    hqp_library.sync(*PI)
+    # imported: a link's first answer from a 5 syncs it, never asking a
+    # hash — and nothing after it does (a missed poll is a return: the
+    # whole library each time)
+    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked) == [PI]
+    assert _checked(monkeypatch, PI_5_INFO, _no_hash_asked, first=False) == []
+    # the same box updated to 6: its hash asked, and moved from none, synced once
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1") == [PI]
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    hqp_library.sync(*PI)
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1") == []
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h1", first=False) == []
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: "h2", first=False) == [PI]
+    # a 6 that tells no hash this time: not followed as a 5 — and the hash
+    # its library is known by across addresses stays, through a Sync too
+    assert _checked(monkeypatch, PI_INFO, lambda h, p: None) == []
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: None)
+    assert hqp_library.sync(*PI)["unchanged"] is False
+    assert hqp_library.endpoint_by_address(*PI)["library_hash"] == "h1"
+
+
+def test_another_hqplayer_at_a_synced_address_is_not_followed(db, monkeypatch):
+    """The box at a synced library's address is another HQPlayer now (its
+    product another — a 5 updated to a 6 named so, another box on the
+    lease): its library is the owner's to import by Sync, never synced by an
+    attach into a row minted behind their back."""
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_5_INFO)
+    monkeypatch.setattr(hqp_library, "library_hash", _no_hash_asked)
+    hqp_library.sync(*PI)
+    other = {**PI_INFO, "product": "Signalyst HQPlayer Embedded 6"}
+    assert _checked(monkeypatch, other, lambda h, p: "h9") == []
+    assert _one(db, "SELECT count(*) FROM hqp_endpoints") == 1
+
+
+def test_a_library_imported_before_the_registry_is_stamped_synced_once(db, dsn):
+    import db_migrate
+    with db.cursor() as cur:
+        cur.execute("INSERT INTO hqp_endpoints (name, host, port, library_hash) VALUES "
+                    "('old', '192.0.2.1', 4321, 'h'), ('picked', '192.0.2.2', 4321, NULL)")
+    conn = psycopg2.connect(dsn)
+    try:
+        assert db_migrate._stamp_synced_libraries(conn) == 1
+        assert db_migrate._stamp_synced_libraries(conn) == 0
+    finally:
+        conn.close()
+    assert hqp_library.synced(hqp_library.endpoint_by_address("192.0.2.1", 4321))
+    assert not hqp_library.synced(hqp_library.endpoint_by_address("192.0.2.2", 4321))
+
+
+def test_a_hash_request_answered_with_none_is_no_hash_and_a_value_not_a_token_an_error(db, monkeypatch):
+    """A 6-numbered build that answers <LibraryGetHash/> with no value — a
+    refusal, a request it does not know — is known by its address as a 5 is,
+    with a warning, never left unregistered; a value that is no token is
+    still refused, never stored."""
+    answers = {"<GetInfo/>": b'<GetInfo name="HQPlayerEmbedded" product="Signalyst HQPlayer Embedded" '
+                             b'version="6" engine="6.2.3"/>',
+               "<LibraryGetHash/>": b'<LibraryGetHash result="Error"/>'}
+    monkeypatch.setattr(hqp_library, "_command", lambda h, p, xml, timeout, limit=None: answers[xml])
+    assert hqp_library.library_hash(*PI) is None
+    ep = hqp_library.register(*PI)
+    assert ep is not None and ep["library_hash"] is None
+    answers["<LibraryGetHash/>"] = b'<LibraryGetHash value="\xc3\xa9t\xc3\xa9"/>'
+    with pytest.raises(ConnectionError):
+        hqp_library.library_hash(*PI)

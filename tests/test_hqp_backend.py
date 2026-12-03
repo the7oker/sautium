@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import selectors
 import socket
 import socketserver
 import struct
@@ -66,6 +67,13 @@ _TRANSPORT_PUSHES = frozenset({"Play", "Pause", "Stop", "SelectTrack", "Next", "
                                "PlaylistClear", "PlaylistAdd"})
 # The lists the fake gives by default: f0…f79 and s0…s79, each at its index
 _NAMED_LISTS = {"GetFilters": ("FiltersItem", "f"), "GetShapers": ("ShapersItem", "s")}
+# What 6's control protocol added (memory reference_hqplayer_protocol_compat):
+# the requests a fake speaking 5 does not know, and its Status readings
+_SIX_REQUESTS = frozenset({"LibraryGetHash", "GetJunkFilters", "SetJunkFilter"})
+_SIX_READINGS = frozenset({"apod", "output_delay", "filter_junk"})
+# What Desktop 5.17.3 says of itself, its name and product as the fake's 6's
+GETINFO_5 = ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
+             'version="5.17.3" platform="macOS" engine="5.36.3"/>')
 
 
 
@@ -86,6 +94,16 @@ class FakeHqp:
     per command with NO newline after it, one line back per command."""
 
     def __init__(self, *, escape_brackets=True):
+        # The clock its own times read — the silences, builds and swaps, an
+        # entry's end: the `fake` fixture puts the test's clock here, so a
+        # jump of the node's clock moves the fake's with it
+        self.clock = time
+        # The connections whose handler is at work (busy): from bytes there to
+        # its wait for more, unless what it carries out is held (_holding):
+        # ("turn", its ticket), ("until", a time of its clock), ("gate", an
+        # Event the test holds)
+        self._active: set = set()
+        self._holding: dict = {}
         self.playlist: list[str] = []
         self.state = int(PlaybackState.STOPPED)
         self.track = 0
@@ -94,6 +112,10 @@ class FakeHqp:
         # HQPlayer says (`<Play result="Error">Empty transport</Play>`).
         self.replies: dict[str, str] = {}
         self.escape_brackets = escape_brackets
+        # The control protocol it speaks: 6, or 5 (as_5); and whether its
+        # Status sends the readings the fake takes for 6's (_SIX_READINGS)
+        self.protocol = 6
+        self.six_readings = True
         self.commands: list[tuple] = []
         # Who sent what, as each command is carried out: (the peer port of
         # its connection, the command, its attributes) — another controller
@@ -273,9 +295,17 @@ class FakeHqp:
                 fake._peer.port = self.client_address[1]
                 buf = ""
                 while True:
+                    # At work from the moment bytes are there to the moment it
+                    # waits for more with none left over (busy): the bytes leave
+                    # the kernel only once it says so
+                    fake._activity(conn, False)
                     try:
+                        with selectors.DefaultSelector() as sel:
+                            sel.register(self.request, selectors.EVENT_READ)
+                            sel.select()
+                        fake._activity(conn, True)
                         chunk = self.request.recv(65536)
-                    except OSError:
+                    except (OSError, ValueError):
                         return
                     if not chunk:
                         return
@@ -284,12 +314,14 @@ class FakeHqp:
                     for m in _CMD_RE.finditer(buf):
                         attrs = dict(_ATTR_RE.findall(m.group(2)))
                         with fake._lock:
-                            fake.arrivals.append((time.time(), m.group(1)))
+                            fake.arrivals.append((fake.clock.time(), m.group(1)))
                             fake._log_wire(conn, "in", m.group(1))
                             held = [(part, ev) for part, ev in fake.probe_holds.items()
                                     if m.group(1) == "PlaylistAdd" and part in attrs.get("uri", "")]
                         for part, ev in held:
+                            fake._hold(conn, ("gate", ev))
                             ev.wait(30)
+                            fake._hold(conn, None)
                             with fake._lock:
                                 dropped = part in fake.probe_drops
                                 fake.probe_drops.discard(part)
@@ -300,18 +332,31 @@ class FakeHqp:
                             ticket = next(fake._tickets)
                         if built is not None and built[1] == "last":
                             fake.silence(built[0])      # its own answer waits out the build
+                        # What it waits for, said to the test's clock (busy, due):
+                        # its turn, a silence's end, the time a command takes,
+                        # a gate the test holds
                         with fake._order:
                             while fake._served != ticket:
+                                fake._hold(conn, ("turn", ticket))
                                 fake._order.wait()
-                            while (left := fake._silent_until - time.monotonic()) > 0:
+                            while (left := fake._silent_until - fake.clock.monotonic()) > 0:
+                                fake._hold(conn, ("until", fake._silent_until))
                                 fake._order.wait(left)
+                            fake._hold(conn, None)
                         try:
                             if fake._epoch != epoch:
                                 return      # dropped by a restart: never carried out
-                            time.sleep(fake.service.get(m.group(1), 0.0))
+                            done = fake.clock.monotonic() + fake.service.get(m.group(1), 0.0)
+                            with fake._order:
+                                while (left := done - fake.clock.monotonic()) > 0:
+                                    fake._hold(conn, ("until", done))
+                                    fake._order.wait(left)
+                                fake._hold(conn, None)
                             gate = fake._gates.get(m.group(1))
                             if gate is not None:
+                                fake._hold(conn, ("gate", gate))
                                 gate.wait(60)
+                                fake._hold(conn, None)
                             reply = fake._dispatch(m.group(1), attrs)
                             if built is not None and built[2]:
                                 with fake._lock:
@@ -364,6 +409,30 @@ class FakeHqp:
         self._handler, self._server = Handler, Server
         self.port = 0
         self._serve()
+        # A fake made inside a test's world runs on its clock (fake_b, a
+        # second box); the `fake` fixture's, made first, joins it at once
+        self.world = None
+        if playback_clocks.current is not None:
+            self.join_world(playback_clocks.current)
+        playback_clocks.FAKES.add(self)
+
+    def join_world(self, world) -> None:
+        self.world, self.clock = world, world.clock
+        world.clock.told_first.append(self.jumped)
+
+    def as_5(self, *, readings: bool = False) -> "FakeHqp":
+        """HQPlayer 5's protocol, as Desktop 5.17.3 speaks it (the Mac's,
+        HQP-STREAM-END-1 §30): its GetInfo names a 5 (version 5.17.3, engine
+        5.36.3, its product as the 6's); the requests 6 added are not its own
+        — refused, as nothing is known of 5's answer to them but that it
+        carries no value (B-253); its Status names no take (track_serial)
+        and, unless `readings`, none of the readings the fake takes for 6's
+        (apod, output_delay, filter_junk: whether 5.17 sends them is not
+        known yet). process_speed it reports (5.17 and later)."""
+        self.protocol = 5
+        self.six_readings = readings
+        self.track_serial = None
+        return self
 
     def hold(self, command: str):
         """The next `command` — and every one after it, on any connection —
@@ -378,18 +447,80 @@ class FakeHqp:
         return release
 
     def silence(self, seconds: float) -> None:
-        self._silent_until = time.monotonic() + seconds
+        self._silent_until = self.clock.monotonic() + seconds
         if self._swap is not None:      # its engine swaps once the build is done
             self._swap = (max(self._swap[0], self._silent_until + self.swap_s), self._swap[1])
-        now = time.time()
+        now = self.clock.time()
         self.silences.append((now, now + seconds))
 
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
-        self.wire.append((time.time(), conn, what, command))
+        self.wire.append((self.clock.time(), conn, what, command))
+        if what == "close":
+            self._active.discard(conn)
+            self._holding.pop(conn, None)
         if self.on_wire is not None:
             self.on_wire(self, conn, what, command)
         playback_clocks.pulse.beat()
+
+    def _activity(self, conn: int, active: bool) -> None:
+        with self._lock:
+            (self._active.add if active else self._active.discard)(conn)
+        playback_clocks.pulse.beat()
+
+    def _hold(self, conn: int, what) -> None:
+        with self._lock:
+            if what is None:
+                self._holding.pop(conn, None)
+            else:
+                self._holding[conn] = what
+        playback_clocks.pulse.beat()
+
+    def busy(self):
+        """At work (playback_clocks.World.busy): a command taken that it is
+        carrying out — not one it holds until a time of the test's clock
+        that has not come, behind another's turn, or at a gate the test
+        holds — or bytes sent to it it has not read."""
+        now = self.clock.monotonic()
+        with self._lock:
+            working = [conn for conn in self._active if not self._holds(self._holding.get(conn), now)]
+            # ...and a connection the kernel took that it has not accepted yet:
+            # the asker's first command may already wait in it
+            conns = list(self._conns) + ([self._srv.socket] if getattr(self, "_srv", None) is not None else [])
+        if working:
+            return f"the fake HQPlayer carries out a command on {len(working)} connection(s)"
+        with selectors.DefaultSelector() as sel:
+            for c in conns:
+                try:
+                    sel.register(c, selectors.EVENT_READ)
+                except (ValueError, OSError):
+                    continue        # closed by another thread meanwhile: nothing to read
+                if playback_clocks._unacked(c):
+                    return "an answer of the fake HQPlayer is on its way"
+            if sel.get_map() and sel.select(0):
+                return "the fake HQPlayer has bytes to read"
+        return None
+
+    def _holds(self, what, now) -> bool:
+        if what is None:
+            return False
+        kind, x = what
+        if kind == "until":
+            return now < x
+        if kind == "turn":
+            return self._served != x
+        return not x.is_set()       # a gate the test holds
+
+    def due(self):
+        """When a command it holds until a time is carried out."""
+        with self._lock:
+            ends = [x for kind, x in self._holding.values() if kind == "until"]
+        return min(ends, default=None)
+
+    def jumped(self) -> None:
+        """The test's clock jumped: a silence it brought to its end ends now."""
+        with self._order:
+            self._order.notify_all()
 
     def max_outstanding(self) -> int:
         """The most requests outstanding at once, over every connection — one
@@ -445,9 +576,9 @@ class FakeHqp:
         if cmd == "SetFilter":
             nx = int(attrs["value"])
             self.slots.update(nx=nx, x1=int(attrs.get("value1x", nx)))
-            self._swap = (time.monotonic() + self.swap_s, nx)
+            self._swap = (self.clock.monotonic() + self.swap_s, nx)
             return '<SetFilter result="OK"/>'
-        if self._swap is not None and time.monotonic() >= self._swap[0]:
+        if self._swap is not None and self.clock.monotonic() >= self._swap[0]:
             self.slots["running"], self._swap = self._swap[1], None
         sl = self.slots
         return (f'<State mode="1" filter="{sl["running"]}" filter1x="{sl["x1"]}" filterNx="{sl["nx"]}" '
@@ -462,7 +593,7 @@ class FakeHqp:
         nxt = self.track + 1
         if self.track_serial is not None:
             self.track_serial += 1
-        self.ended_at = time.monotonic()
+        self.ended_at = self.clock.monotonic()
         self.state, self.track, self.position = int(PlaybackState.STOPPED), 0, 0.0
         if nxt <= len(self.playlist) and not any(part in self.playlist[nxt - 1] for part in self.refuse_play):
             self._advancing = [nxt, self.advance_polls]
@@ -534,6 +665,8 @@ class FakeHqp:
             self.received.append((getattr(self._peer, "port", None), cmd, attrs))
             if cmd in self.replies:
                 return self.replies[cmd]
+            if self.protocol < 6 and cmd in _SIX_REQUESTS:
+                return f'<{cmd} result="Error"/>'
             if self.filter_names is not None and cmd in ("GetFilters", "SetFilter", "State"):
                 return self._selection(cmd, attrs)
             if cmd in _NAMED_LISTS:
@@ -603,7 +736,8 @@ class FakeHqp:
                 tags = ('artist="" album="" song="Roon"' if raw
                         else 'artist="Fake artist" album="Fake album" song="Fake song"')
                 clips = f' clips="{self.clips}"' if self.clips is not None else ""
-                extra = "".join(f' {k}="{v}"' for k, v in self.status_extra.items())
+                extra = "".join(f' {k}="{v}"' for k, v in self.status_extra.items()
+                                if self.six_readings or k not in _SIX_READINGS)
                 if self.track_serial is not None:
                     extra += f' track_serial="{self.track_serial}"'
                 return (f'<Status state="{self.state}" track="{track}" '
@@ -615,6 +749,8 @@ class FakeHqp:
                         f'<metadata {tags} genre=""{uri}'
                         + (f' gain="{self.track_gain}"' if self.track_gain is not None else '')
                         + '/></Status>')
+            if cmd == "GetInfo" and self.protocol < 6:
+                return GETINFO_5
             if cmd == "GetInfo":
                 return ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
                         'version="6" platform="Linux" engine="6.2.3"/>')
@@ -789,7 +925,7 @@ def any_address(monkeypatch):
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeHqp()
-    f.world = playback_clocks.wire(monkeypatch)
+    f.join_world(playback_clocks.wire(monkeypatch))
     monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
     monkeypatch.setattr(settings, "hqplayer_port", f.port)
     monkeypatch.setattr(settings, "music_library_path", "/music")
@@ -806,7 +942,7 @@ def fake(monkeypatch):
     # The attach re-checks the HQPlayer library hash through the database;
     # these tests have none.
     import hqp_library
-    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port: None)
+    monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
     # ...and what GetInfo said goes on the endpoint row, a benchmark the
     # process died in is put back, and one left to the owner is said — all
     # in the database.
@@ -849,7 +985,7 @@ def fake(monkeypatch):
     # are taken away: a thread a moment from its end (a held Status let go)
     # then ran the node's real database calls — an exception in a thread, a
     # red of the next test. The fake's close took half a second and hid it.
-    playback_clocks.pulse.wait(lambda: not f.world.reactions.live(f.world.parked), 5.0)
+    f.world.until(lambda: not f.world.reactions.live(f.world.parked), 5.0)
     f.close()
     _fresh_trace()
     # What the meter showed is stamped by this test's clock, which a jump
@@ -952,9 +1088,10 @@ def _stacks(threads) -> str:
 
 
 def _wait(pred, timeout=10.0):
-    """`pred` holds — read at each thing a fake or the node says
-    (playback_clocks.pulse), not on a timer."""
-    return playback_clocks.pulse.wait(pred, timeout)
+    """`pred` holds — read at each thing a fake or the node says, the
+    test's clock moved through rest to the next thing due (World.until):
+    `timeout` is seconds of that clock, the bound of the wait."""
+    return playback_clocks.wait(pred, timeout)
 
 
 def _poked(backend, pred, timeout=10.0) -> bool:
@@ -1927,6 +2064,13 @@ def traced(fake, monkeypatch):
     b.shutdown()
 
 
+def _now() -> float:
+    """The time by the playback modules' clock — the test's own, which its
+    waits move (playback_clocks.World.until): what a tick, a status said or
+    an attempt is stamped with, never the wall."""
+    return diag.time.time()
+
+
 def _closed(timeout=10.0):
     assert _wait(lambda: diag.attempts(), timeout=timeout), "the attempt never closed"
     return diag.attempts()[0]
@@ -1977,7 +2121,7 @@ def test_a_run_cut_short_is_put_back_at_the_first_answer_when_getinfo_missed_the
         assert calls == []
         assert _poked(lambda: b, lambda: (calls == [7]), 15)   # the first status that answered
         b.poke()
-        time.sleep(0.5)
+        playback_clocks.passes(0.5)
         assert calls == [7]                                      # once, not on every tick
     finally:
         b.shutdown()
@@ -2209,7 +2353,7 @@ def test_a_verdict_the_status_says_is_said_by_a_tick_of_its_own(traced, fake, mo
         woken.append(1) if threading.current_thread() is traced._thread and diag.attempts() else None, poke())[1])
     fake.replies["Play"] = '<Play result="Error">Empty transport</Play>'
     monkeypatch.setattr(hb, "_poll_interval", lambda failures: 60.0)
-    time.sleep(1.5)                                 # the poller now waits for a poke
+    playback_clocks.passes(1.5)                                 # the poller now waits for a poke
     assert traced.play() is False
     if not _wait(lambda: diag.attempts(), 3.0):
         poke()                                      # the pass that judges it
@@ -2941,6 +3085,8 @@ class HqpMeterPort:
     SOUND = HEAD + struct.pack("<2050f", *[0.1] * 2050)
     SILENCE = HEAD + bytes(8 * 1025)
 
+    FRAME_S = 0.05
+
     def __init__(self, fake: FakeHqp, tail_s: float = 0.3):
         self.fake, self.tail_s = fake, tail_s
         # Nothing at all while set: HQPlayer building the entry it says it plays
@@ -2951,7 +3097,46 @@ class HqpMeterPort:
         self.port = self._srv.getsockname()[1]
         self.accepts = 0
         self._stopping = threading.Event()
+        # A frame every FRAME_S of the fake's clock, on each connection: when
+        # the next is due there (the reader's port → its time). The test's
+        # waits move the clock to it (due) and wait for it to be sent and read
+        self._cv = threading.Condition()
+        self._next: dict = {}
+        world = getattr(fake, "world", None)
+        self._ledger = world.meter if world is not None else None
+        if world is not None:
+            world.parts.append(self)
+            fake.clock.woken.append(self._jumped)
         threading.Thread(target=self._serve, daemon=True, name="fake-meter-serve").start()
+
+    def _jumped(self) -> None:
+        with self._cv:
+            self._cv.notify_all()
+
+    # what the test's waits read (playback_clocks.World)
+    def due(self):
+        with self._cv:
+            return min(self._next.values(), default=None)
+
+    def step(self):
+        """The longest step of the clock while it streams: a frame's."""
+        with self._cv:
+            return self.FRAME_S if self._next else None
+
+    def busy(self):
+        now = self.fake.clock.monotonic()
+        with self._cv:
+            late = [p for p, at in self._next.items() if at <= now]
+        if late:
+            return "the fake meter port has a frame to send"
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(self._srv, selectors.EVENT_READ)
+                if sel.select(0):
+                    return "the fake meter port has a connection to take"
+        except (OSError, ValueError):
+            pass            # closed: it takes nothing more
+        return None
 
     def _serve(self) -> None:
         while not self._stopping.is_set():
@@ -2960,7 +3145,14 @@ class HqpMeterPort:
             except OSError:
                 return
             self.accepts += 1
-            threading.Thread(target=self._stream, args=(conn,), daemon=True, name="fake-meter-stream").start()
+            try:
+                port = conn.getpeername()[1]
+            except OSError:
+                conn.close()        # reset before it was taken: no stream for it
+                continue
+            with self._cv:      # its first frame is due now, before its thread runs
+                self._next[port] = self.fake.clock.monotonic()
+            threading.Thread(target=self._stream, args=(conn, port), daemon=True, name="fake-meter-stream").start()
 
     def _frame(self):
         if self.quiet:
@@ -2972,24 +3164,47 @@ class HqpMeterPort:
             if (f.state == int(PlaybackState.PLAYING) and f.track >= 1 and f._advancing is None
                     and f._refusing is None):
                 return self.SILENCE if self.digital_silence else self.SOUND
-            if f.ended_at is not None and time.monotonic() - f.ended_at < self.tail_s:
+            if f.ended_at is not None and f.clock.monotonic() - f.ended_at < self.tail_s:
                 return self.SILENCE
             return None
 
-    def _stream(self, conn) -> None:
-        with conn:
-            while not self._stopping.is_set():
-                frame = self._frame()
-                if frame is not None:
-                    try:
-                        conn.sendall(frame)
-                    except OSError:
-                        return
-                self._stopping.wait(0.05)
+    def _stream(self, conn, port: int) -> None:
+        clock = self.fake.clock
+        if self._ledger is not None:
+            self._ledger.accepted(port)
+        try:
+            with conn:
+                while not self._stopping.is_set():
+                    with self._cv:
+                        while not self._stopping.is_set() and (left := self._next[port] - clock.monotonic()) > 0:
+                            self._cv.wait(left)
+                    frame = self._frame()
+                    if frame is not None:
+                        if self._ledger is not None:
+                            self._ledger.sending(port, 1)
+                        try:
+                            conn.sendall(frame)
+                        except OSError:
+                            return
+                    with self._cv:
+                        # A clock moved far on starts the frames again from now:
+                        # at most one more frame at that instant, never the gap's
+                        self._next[port] = max(self._next[port] + self.FRAME_S, clock.monotonic() - self.FRAME_S / 2)
+                    playback_clocks.pulse.beat()
+        finally:
+            with self._cv:
+                self._next.pop(port, None)
+            if self._ledger is not None:
+                self._ledger.gone(port)
 
     def close(self) -> None:
         self._stopping.set()
+        with self._cv:
+            self._cv.notify_all()
         self._srv.close()
+        world = getattr(self.fake, "world", None)
+        if world is not None and self in world.parts:
+            world.parts.remove(self)
 
 
 @pytest.fixture
@@ -3033,7 +3248,7 @@ def test_a_short_entry_whose_end_its_status_never_shows_is_played(traced, fake, 
     # ran its length. Without them the stop reads as HQPlayer giving up
     monkeypatch.setattr(diag, "OBSERVE_S", 6.0)
     fake.start_polls, fake.length = 100, 4
-    threading.Timer(4.2, fake.end_now).start()
+    fake.world.clock.later(4.2, fake.end_now)          # its end on the test's clock
     assert traced.select(2)
     a = _closed(timeout=15.0)
     ticks = a.facts["ticks"]
@@ -3112,7 +3327,7 @@ def _playing_ticks(ticks):
 
 def test_a_position_kept_at_0_after_the_start_the_meter_heard_runs_on_the_clock(traced, fake, metered, clocked):
     fake.start_polls = 100
-    t0 = time.time()
+    t0 = _now()
     assert traced.select(2)
     assert _wait(lambda: any(p >= 3.0 for *_, p in clocked), 10.0)
     playing = _playing_ticks(clocked)
@@ -3161,7 +3376,7 @@ def test_a_position_that_stands_still_after_it_moved_runs_on_the_clock_from_wher
 def test_a_position_that_stands_still_after_the_stretch_is_a_stall(traced, fake, metered, clocked, monkeypatch):
     monkeypatch.setattr(hb, "CLOCK_SLACK_S", 0.5)
     fake.status_extra["output_delay"] = "1000000"            # the stretch: 1.5 s past the start heard
-    t = time.time()
+    t = _now()
     assert traced.select(2)
     assert _wait(lambda: clocked and clocked[-1][0] > t + 2.5, 10.0)     # past it
     n = len(clocked)
@@ -3194,7 +3409,7 @@ def test_this_nodes_own_seek_sets_the_clock(traced, fake, metered, clocked):
     fake.start_polls = 100
     assert traced.select(2)
     assert _wait(lambda: any(p >= 1.0 for *_, p in clocked), 10.0)
-    t = time.time()
+    t = _now()
     assert traced.seek(120)
     assert _wait(lambda: clocked[-1][0] > t + 1.0, 5.0)
     at, _, raw, p = clocked[-1]
@@ -3216,7 +3431,7 @@ def test_a_new_take_begins_a_clock_of_its_own(traced, fake, metered, clocked):
     fake.start_polls = 100
     assert traced.select(2)
     assert _wait(lambda: any(p >= 3.0 for *_, p in clocked), 10.0)
-    t = time.time()
+    t = _now()
     assert traced.select(1)
     assert _wait(lambda: clocked[-1][0] > t + 1.5 and clocked[-1][1] == PlaybackState.PLAYING, 8.0)
     after = [(at, p) for at, state, _, p in clocked if at > t and state == PlaybackState.PLAYING]
@@ -3230,7 +3445,7 @@ def test_a_take_hqplayer_moves_on_to_inside_a_window_runs_from_where_it_began(tr
     assert traced.select(1)
     assert _wait(lambda: any(p >= 3.0 for *_, p in clocked), 10.0)
     with fake._lock:                                    # its own Next with no gap: the sound runs on
-        t = time.time()
+        t = _now()
         fake.track, fake.position, fake._starting = 2, 0.0, 100
         fake.track_serial += 1
     assert _wait(lambda: clocked[-1][0] > t + 2.5 and clocked[-1][1] == PlaybackState.PLAYING, 8.0)
@@ -3247,13 +3462,13 @@ def test_a_take_hqplayer_says_it_plays_and_does_not_sound_has_no_clock_yet(trace
     assert _wait(lambda: any(p >= 2.0 for *_, p in clocked), 10.0)
     with fake._lock:                                    # its own Next onto an entry it builds, silent
         metered.quiet = True
-        t = time.time()
+        t = _now()
         fake.track, fake.position, fake._starting = 2, 0.0, 100
         fake.track_serial += 1
     assert _wait(lambda: clocked[-1][0] > t + 2.0, 8.0)
     assert all(p == 0.0 for at, _, _, p in clocked if at > t)        # no start heard on it yet
     metered.quiet = False
-    loud = time.time()
+    loud = _now()
     assert _wait(lambda: clocked[-1][3] >= 1.0, 8.0)
     assert all(p <= at - loud for at, _, _, p in clocked if at > loud)
 
@@ -3278,7 +3493,7 @@ def test_now_playing_and_the_play_tracker_read_the_position_on_the_clock(fake, l
 def test_a_resume_runs_the_clock_from_its_second(traced, fake, metered, clocked):
     fake.start_polls = 100
     traced._set_spot(traced._queue.item_at(2), 60)
-    t = time.time()
+    t = _now()
     assert traced.play()
     assert ("Seek", {"position": "60"}) in fake.commands
     assert _wait(lambda: any(p >= 61.0 for *_, p in clocked), 10.0)
@@ -4143,7 +4358,7 @@ def test_overlapping_intents_keep_their_own_commands(fake):
 def said(traced, monkeypatch):
     """Every status the traced backend says, as (when, the status)."""
     out = []
-    monkeypatch.setattr(traced, "_emit", lambda s: out.append((time.time(), s)))
+    monkeypatch.setattr(traced, "_emit", lambda s: out.append((_now(), s)))
     return out
 
 
@@ -4163,14 +4378,14 @@ def test_a_start_is_under_way_from_the_tap_to_the_sound_the_meter_hears(traced, 
     metered.quiet = True                                # building: nothing on the meter
     fake.start_polls = 100                              # Status's position kept at 0
     assert traced.select(2)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len(_said_since(said, t)) >= 3, 8.0)
     building = _said_since(said, t)
     # a tick asked before the tap may be said after it: the start under way all the same
     assert all(_starting(s) for s in building)
     assert any(s.state == "playing" and s.position == 0.0 for s in building)
     metered.quiet = False
-    loud = time.time()
+    loud = _now()
     assert _wait(lambda: not _starting(said[-1][1]), 8.0)
     # judged at the poller's tick past half a second of sound: within two polls of it
     first = next(at for at, s in list(said) if at > loud and not _starting(s))
@@ -4182,7 +4397,7 @@ def test_a_start_is_under_way_from_the_tap_to_the_sound_the_meter_hears(traced, 
 def test_without_a_meter_the_start_is_under_way_until_the_position_moves(traced, fake, said):
     fake.start_polls = 3                                # Status's position at 0 for three reads, then on
     assert traced.select(2)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: any(s.position >= 2.0 for s in _said_since(said, t)), 10.0)
     after = _said_since(said, t)
     assert all(_starting(s) for s in after if s.position == 0.0)
@@ -4196,7 +4411,7 @@ def test_a_start_into_a_sources_digital_silence_is_under_way_until_the_position_
     metered.digital_silence = True
     fake.start_polls = 3
     assert traced.select(2)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: any(s.position >= 2.0 for s in _said_since(said, t)), 10.0)
     after = _said_since(said, t)
     assert any(_starting(s) for s in after)
@@ -4219,7 +4434,7 @@ def test_hqplayers_own_advance_is_a_start_under_way_until_the_next_entry_sounds(
 def test_a_play_hqplayer_refuses_leaves_no_start_under_way(traced, fake, said):
     fake.replies["Play"] = '<Play result="Error">Empty transport</Play>'
     assert traced.play() is False
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len(_said_since(said, t)) >= 2, 5.0)
     assert not any(_starting(s) for s in _said_since(said, t))
 
@@ -4234,9 +4449,9 @@ def test_a_start_hqplayer_takes_and_stops_on_is_under_way_no_more_from_that_stop
     monkeypatch.setattr(diag, "OBSERVE_S", 60.0)
     fake.start_polls = 100
     assert traced.select(1)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len([s for s in _said_since(said, t) if s.state == "playing"]) >= 2, 5.0)
-    stopped_at = time.time()
+    stopped_at = _now()
     with fake._lock:
         fake.state = int(PlaybackState.STOPPED)                     # stopped on it at 0 s
     assert _closed(timeout=8.0).end == "refused"
@@ -4255,7 +4470,7 @@ def test_a_stop_during_the_start_ends_it_at_once(traced, fake, metered, said, mo
     assert traced.select(2)
     assert _wait(lambda: said and _starting(said[-1][1]), 5.0)
     assert traced.stop()
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len(_said_since(said, t)) >= 2, 5.0)
     assert not any(_starting(s) for s in _said_since(said, t))
 
@@ -4271,7 +4486,7 @@ def test_a_resume_hqplayer_builds_is_under_way_until_the_meter_hears_it(traced, 
     traced._set_spot(traced._queue.item_at(2), 60)
     assert traced.play()
     assert ("Seek", {"position": "60"}) in fake.commands
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len(_said_since(said, t)) >= 4, 8.0)
     after = _said_since(said, t)
     assert any(s.state == "playing" and s.position == 60.0 for s in after)
@@ -4290,7 +4505,7 @@ def test_a_seek_while_hqplayer_builds_the_start_leaves_it_under_way(traced, fake
     assert traced.select(2)
     assert _wait(lambda: said and _starting(said[-1][1]), 5.0)
     assert traced.seek(120)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: len(_said_since(said, t)) >= 3, 8.0)
     after = _said_since(said, t)
     assert any(s.position == 120.0 for s in after)
@@ -4330,7 +4545,7 @@ def test_a_start_hqplayer_builds_stopped_is_under_way_past_the_window_until_it_s
     fake.cuda_polls = 7                                 # stopped statuses for seconds: past the 1.5 s window
     assert _wait(lambda: traced._before is not None, 5.0)       # the poller has read HQPlayer: its serial known
     assert traced.select(2)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: fake._cuda is None and fake.state == int(PlaybackState.PLAYING), 15.0)
     builds = [(at, s) for at, s in list(said) if at > t and s.state == "stopped"]
     assert any(at > t + diag.OBSERVE_S + 1.0 for at, _ in builds)         # some well past the window
@@ -4419,7 +4634,7 @@ def test_hqplayers_own_advance_stopped_once_it_took_the_next_entry_is_under_way_
     assert _wait(lambda: said and said[-1][1].state == "playing" and _starting(said[-1][1]), 10.0)
     with fake._lock:
         fake.state = int(PlaybackState.STOPPED)
-    t = time.time()
+    t = _now()
     assert _wait(lambda: said[-1][0] > t and said[-1][1].state == "stopped", 5.0)
     assert att.end is None and not _starting(said[-1][1])
 
@@ -4445,7 +4660,7 @@ def test_a_next_onto_an_entry_of_another_rate_is_under_way_through_its_tail_and_
     assert _wait(lambda: said and said[-1][1].state == "playing" and said[-1][1].position >= 1.0
                  and not _starting(said[-1][1]), 10.0)
     fake.advance_polls = 5                              # its tail and the next entry's build: five reads
-    t = time.time()
+    t = _now()
     assert traced.next()
     assert _wait(lambda: fake._advancing is None and fake.track == 2, 15.0)
     stops = [s for at, s in list(said) if at > t and s.state == "stopped"]
@@ -4472,7 +4687,7 @@ def test_a_next_hqplayer_builds_silent_after_its_first_stop_is_under_way_through
     assert _wait(lambda: said and said[-1][1].state == "playing" and said[-1][1].position >= 2.0
                  and not _starting(said[-1][1]), 10.0)
     fake.advance_polls = 4
-    t = time.time()
+    t = _now()
     assert traced.next()
     att = traced._attempt
     assert att is not None and att.intent == "next"
@@ -4532,7 +4747,7 @@ def test_a_next_a_stopped_hqplayer_answers_by_staying_put_ends_with_its_window(t
     att = traced._attempt
     assert att is not None and att.intent == "next"
     assert _wait(lambda: att.end is not None, diag.OBSERVE_S + 3.0)
-    t = time.time()
+    t = _now()
     _polls(fake, 1)
     assert att.end == "window" and not any(_starting(s) for at, s in list(said) if at > t)
 
@@ -7539,6 +7754,14 @@ def test_a_seek_while_a_tap_waits_moves_the_second_it_starts_at(fake, monkeypatc
         prov.go.set()
         assert _wait(lambda: fake.track == 3 and proxy._begin.get(toks[3]) == 120.0), (fake.track, proxy._begin)
         assert not [c for c, _ in fake.commands[n:] if c == "Seek"]
+        # HQPlayer opens the entry it was handed: the proxy serves it from that
+        # second (the fake reads no URL). Before this test met a read of the
+        # take, it passed on the start's own word alone — the take, read with
+        # no opening, is the track's from its top (_Begun.served)
+        with proxy._lock:                               # MediaProxy.open_stream's own first steps
+            second = proxy._begin.pop(toks[3], 0.0)
+        proxy._count(toks[3], second)
+        _polls(fake, 1)                                 # a read of the take itself, not the start's word
         assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
                         and mgr._latest_status.get("position", 0) >= 120), mgr._latest_status
     finally:
@@ -7582,7 +7805,10 @@ def test_a_waiting_start_whose_bytes_land_during_a_build_goes_after_it(fake, mon
         ended = b._link.build.begin("SetFilter", {})
         n = len(fake.commands)
         prov.go.set()
-        time.sleep(1.0)
+        # The bytes have landed — what is proved is that they wait for the
+        # build, not that the build came before them
+        assert _wait(lambda: streaming_service.get_proxy()._peek(toks[3]).audio is not None, 5.0)
+        playback_clocks.passes(1.0)
         assert ("SelectTrack", "3") not in _starts(fake, n) and raised == []
         ended("answered")
         assert _wait(lambda: ("SelectTrack", "3") in _starts(fake, n)), _starts(fake, n)
@@ -7878,7 +8104,7 @@ def test_a_change_over_another_controllers_entry_resumes_nothing_of_ours(fake, o
     fake.build("SetFilter", 1.0, answer="last", stops=True)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     assert _wait(lambda: _link().build.last_change is not None, timeout=5)
-    time.sleep(0.5)                                  # what a resume would send
+    playback_clocks.passes(0.5)                                  # what a resume would send
     assert not [c for c, _ in fake.commands if c in ("SelectTrack", "Seek", "Play")]
 
 
@@ -8803,8 +9029,8 @@ def test_a_status_that_cannot_be_said_during_a_build_does_not_stop_the_poller(fa
 # interleavings; these pin each one on a case of its own.
 
 @pytest.fixture
-def fake_b():
-    """A second HQPlayer, at another address."""
+def fake_b(fake):
+    """A second HQPlayer, at another address — on the test's clock."""
     f = FakeHqp()
     yield f
     f.close()
@@ -8966,7 +9192,7 @@ def test_a_start_that_meets_someone_elses_build_waits_and_a_switch_drops_it(fake
     assert began and began[0]["building"] is not None
     if switched:
         mgr.activate(None)
-    time.sleep(2.5)
+    playback_clocks.passes(2.5)
     played = [c for ts, c in fake.arrivals if ts >= began[0]["building"]["since"]]
     if switched:
         assert "Play" not in played and fake.state != int(PlaybackState.PLAYING)
@@ -9086,7 +9312,7 @@ def test_a_builds_end_is_never_lost(how, why):
     got = []
     t = threading.Thread(target=lambda: got.append(watch.wait_out()), daemon=True)
     t.start()
-    time.sleep(0.3)
+    playback_clocks.passes(0.3)
     t0 = time.monotonic()
     end(how)
     t.join(2)
@@ -9300,8 +9526,8 @@ def test_past_the_limit_a_silent_hqplayer_is_asked_less_and_less(fake, output, m
     fake.build("SetFilter", 60.0)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     assert _wait(lambda: (_link().build.state or {}).get("unfinished"), timeout=5)
-    t0 = time.time()
-    time.sleep(6.0)
+    t0 = fake.clock.time()                  # the arrivals' own clock
+    playback_clocks.passes(6.0)
     asks = [ts for ts, c in fake.arrivals if c == "Status" and ts >= t0]
     # 0.3 s silent each, then 1, 2, 4 s apart: four or five in six seconds, not twenty
     assert len(asks) <= 6, len(asks)
@@ -9969,7 +10195,7 @@ def test_an_answer_to_any_request_ends_an_unfinished_build(fake, monkeypatch):
     with link.command("dsp"):
         assert not link.client.set_filter(1)
     assert link.build.state is not None and link.build.state.get("unfinished")
-    assert _wait(lambda: time.monotonic() > fake._silent_until, timeout=3)
+    assert _wait(lambda: fake.clock.monotonic() > fake._silent_until, timeout=3)
     with link.asking() as c:
         assert c.get_info() is not None
     assert link.build.state is None
@@ -10179,7 +10405,7 @@ def test_one_refused_file_with_the_mirror_lost_costs_one_handover_not_a_loop(fak
     fake.refuse.add("A/02.flac")
     n = len(fake.commands)
     fake.restart()                                   # back empty and stopped
-    time.sleep(4.0)                                  # what a loop would send meanwhile
+    playback_clocks.passes(4.0)                                  # what a loop would send meanwhile
     adds = [c for c, _ in fake.commands[n:] if c == "PlaylistAdd"]
     assert len(adds) == 3, len(adds)                 # one hand-over, the refused file once
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
@@ -10199,7 +10425,7 @@ def test_a_question_that_times_out_is_no_return_of_hqplayer(fake, output):
     fake.silence(1.0)
     with _link().asking() as c:
         assert c.get_info(wait=0.3) is None                       # unanswered: the socket goes
-    time.sleep(3.0)
+    playback_clocks.passes(3.0)
     assert fake.playlist[-1] == "file:///Elsewhere/theirs.flac"
     assert not [a for c, a in fake.commands[n:] if c == "PlaylistAdd"]
 
@@ -10278,7 +10504,7 @@ def test_a_switch_away_from_a_silent_hqplayer_owes_its_stop(fake, output, monkey
     if case == "back":
         mgr.activate(None)
         mgr.activate("hqplayer")
-    time.sleep(7.5 if case == "limit" else 3.0)
+    playback_clocks.passes(7.5 if case == "limit" else 3.0)
     stops = [c for _, c in fake.arrivals[n:] if c == "Stop"]
     assert len(stops) == (1 if case == "ours" else 0), stops
     assert isinstance(mgr.active, HqpBackend if case == "back" else _Away)
@@ -10536,7 +10762,7 @@ def test_a_loss_while_the_canary_reads_is_not_undone_by_its_stale_verdict(fake, 
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)              # the canary on every tick
     armed.set()
     assert _poked(lambda: b, lambda: not armed.is_set(), timeout=5)
-    time.sleep(1.5)                                               # its next verdicts
+    playback_clocks.passes(1.5)                                               # its next verdicts
     assert b._mirror == "lost"
 
 
@@ -10558,7 +10784,7 @@ def test_a_double_play_during_a_rebuild_is_one_rebuild_and_one_start(fake, outpu
     assert time.monotonic() - t0 < 0.5               # answered at once, "rebuilding"
     assert b.play()
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING), timeout=10)
-    time.sleep(0.5)
+    playback_clocks.passes(0.5)
     clears = [a for c, a in fake.commands if c == "PlaylistAdd" and a.get("clear") == "1"]
     starts = [c for c, _ in fake.commands if c in ("SelectTrack", "Play")]
     assert len(clears) == 1 and starts.count("SelectTrack") == 1, (clears, starts)
@@ -10582,7 +10808,7 @@ def test_a_pause_during_a_rebuild_drops_its_start(fake, output, when):
         assert _wait(lambda: any(c == "PlaylistAdd" for c, _ in fake.commands), timeout=5)
         b.pause()
     assert _wait(lambda: b._pressed is None, timeout=5)
-    time.sleep(0.5)                                  # what a start not dropped would send
+    playback_clocks.passes(0.5)                                  # what a start not dropped would send
     assert [a.get("clear") for c, a in fake.commands if c == "PlaylistAdd"] == ["1", "0", "0"]
     assert fake.state != int(PlaybackState.PLAYING)
     assert "SelectTrack" not in [c for c, _ in fake.commands]
@@ -10598,7 +10824,7 @@ def test_play_on_a_pause_with_the_mirror_lost_only_resumes(fake, output):
     b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
     fake.commands.clear()
     assert b.play()
-    time.sleep(1.0)
+    playback_clocks.passes(1.0)
     assert "Stop" not in [c for c, _ in fake.commands]
     assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
@@ -10892,7 +11118,7 @@ def test_a_removal_before_the_tracks_first_tick_keeps_both_listens_apart(fake, o
     writes, _ = listens
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-1"
     monkeypatch.setattr(hb, "_poll_interval", lambda failures: 60.0)
-    time.sleep(1.5)                                 # the poller now waits for a poke
+    playback_clocks.passes(1.5)                                 # the poller now waits for a poke
     fake.end_now()                                  # HQPlayer's own Next, unseen yet
     assert mgr.remove(2, "track-2")                 # its own Status reads entry 2 playing
     assert b._passing is not None and b._passing.item.track_id == "track-2"
@@ -11073,7 +11299,7 @@ def test_a_play_next_right_after_a_removal_played_out_goes_behind_what_plays(fak
     mgr, b = output
     _removed_at_slot_2(mgr, b, fake)
     monkeypatch.setattr(hb, "_poll_interval", lambda failures: 60.0)
-    time.sleep(1.5)                                 # the poller now waits for a poke
+    playback_clocks.passes(1.5)                                 # the poller now waits for a poke
     fake.end_now()                                  # it played out: track 3 plays, no tick yet
     assert mgr._latest_status.get("plays_out_after") == 1
     assert mgr.append([_item("E:/Music/A/05.flac", 5)], position="next") == 1
@@ -11221,7 +11447,7 @@ def test_a_switch_away_cancels_the_knobs_a_build_held_back(fake, output, monkeyp
     hb.change_dsp({"filter": "f57", "filter1x": "f57", "shaper": "s2"})
     mgr.activate(None)
     mgr.activate("browser")
-    time.sleep(2.5)
+    playback_clocks.passes(2.5)
     assert "SetShaping" not in [c for c, _ in fake.commands]
 
 
@@ -11951,9 +12177,8 @@ def test_a_new_queues_play_that_builds_after_its_answer_is_watched(fake, output,
     buildings = _seen(mgr, "building")
     fake.build("Play", 3.0)                             # answered, then silent
     connections = link.client.connections
-    t0 = time.time()
     mgr.replace_queue([_item(f"E:/Music/C/0{i}.flac", 200 + i) for i in range(1, 4)], play=True)
-    assert _wait(lambda: time.time() > t0 + 4.5, timeout=8)
+    playback_clocks.passes(4.5)
     assert any(buildings), "the build was never said"
     assert link.client.connections == connections, "a request timed out in the build"
 
@@ -11965,9 +12190,8 @@ def test_a_short_start_build_after_a_play_answered_first_is_said(fake, output, m
     _quick_polls(monkeypatch)
     buildings = _seen(mgr, "building")
     fake.build("Play", 2.5)
-    t0 = time.time()
     mgr.replace_queue([_item(f"E:/Music/C/0{i}.flac", 200 + i) for i in range(1, 4)], play=True)
-    assert _wait(lambda: time.time() > t0 + 4.0, timeout=8)
+    playback_clocks.passes(4.0)
     assert any(buildings), "the build was never said"
 
 
@@ -12762,7 +12986,7 @@ def test_an_address_set_back_to_a_building_hqplayer_supersedes_its_owed_stop(
                                                                      port=fake.port))
     try:
         assert mgr.active.link is link_a
-        time.sleep(0.5)
+        playback_clocks.passes(0.5)
         assert [c for ts, c in fake.arrivals if ts >= began and c == "Stop"] == []
     finally:
         mgr.active.shutdown()
@@ -15202,7 +15426,7 @@ def test_a_pause_held_by_the_radios_clear_outlives_a_dsp_changes_resume(fake, ou
     radio.join(10)
     changing.join(10)
     assert _wait(lambda: "SetFilter" in [c for c, _ in fake.commands[n:]], timeout=5)
-    assert _wait(lambda: fake._silent_until <= time.monotonic(), timeout=8)    # the build is over
+    assert _wait(lambda: fake._silent_until <= fake.clock.monotonic(), timeout=8)    # the build is over
     _settled(fake)
     sent = [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
     assert fake.state != int(PlaybackState.PLAYING), (fake.state, sent)

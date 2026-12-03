@@ -381,8 +381,8 @@
       "Sautium's window names (a new one at each start)."
     : "It is on the last screen of the node's setup, and in the node's log (docker logs " +
       "sautium-backend; the node writes a new one at each start) or in setup_code.txt in its " +
-      "identity folder — data/node_identity, or backend/data/node_identity under the WSL and Mac " +
-      "compose files.";
+      "identity folder — data/node_identity, or backend/data/node_identity under the WSL compose " +
+      "file.";
   // What a new identity does to the records the lost one signed, in both
   // states of a node: started on this version before its identity went
   // (the records' cutover ran with it), or not (the next start runs the

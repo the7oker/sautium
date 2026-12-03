@@ -1625,7 +1625,8 @@ def read_log(source: dict, info: dict, uri: Optional[str] = None) -> dict:
     out = {"source": source["kind"], "where": source.get("where"), "read_at": _iso(time.time()),
            "lines": [], "cause": None, "note": None}
     if source["kind"] == "none":
-        major = _major((info or {}).get("version"))
+        import hqp_library
+        major = hqp_library.version_major((info or {}).get("version"))
         name = f"HQPlayer{major}Desktop.log" if major else "HQPlayer<version>Desktop.log"
         out["note"] = (f"HQPlayer runs on another computer; its log is there — on Windows "
                        f"%LOCALAPPDATA%\\HQPlayer\\{name}, on Linux and macOS ~/.hqplayer/{name}, "
@@ -1644,11 +1645,6 @@ def read_log(source: dict, info: dict, uri: Optional[str] = None) -> dict:
     return out
 
 
-def _major(version: Optional[str]) -> Optional[int]:
-    m = re.match(r"\s*(\d{1,2})\b", version or "")
-    return int(m.group(1)) if m else None
-
-
 _MOUNT_HINT = ("On a Docker node, set HQPLAYER_DATA_DIR in .env to HQPlayer's folder on the "
                "host (on Windows %LOCALAPPDATA%\\HQPlayer, on Linux and macOS ~/.hqplayer) and "
                "recreate the container.")
@@ -1660,7 +1656,8 @@ def _local_log(info: dict) -> tuple:
     d = local_log_dir()
     if d is None:
         return None, f"No HQPlayer folder is known on this machine. {_MOUNT_HINT}", None
-    major = _major((info or {}).get("version"))
+    import hqp_library
+    major = hqp_library.version_major((info or {}).get("version"))
     path = d / f"HQPlayer{major}Desktop.log" if major else None
     if path is None or not path.is_file():
         logs = sorted(d.glob("HQPlayer*Desktop.log"), key=lambda p: p.stat().st_mtime,
