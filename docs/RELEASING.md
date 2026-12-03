@@ -386,8 +386,12 @@ makes, so a box downloads what its release names instead of compiling it.
   the table does not know, or a copyleft one whose version or source it
   does not, stops `images build` by name: add its row (pin a new build's
   version by comparing its build id or its bytes with the build's own
-  package) and run it again. `tag` refuses sources whose package list names
-  a copyleft library its `/bundled/` layer does not hold.
+  package) and run it again. A library others are linked into statically
+  stops it too until its row names them (the row's `static`: soundfile's
+  libsndfile, with mpg123, LAME and the Xiph codecs inside, does so today —
+  so `images build` stops on it until that row is completed). `tag` refuses
+  sources whose package list names a copyleft library its `/bundled/` layer
+  does not hold.
 - **The file's format.** An installed node reads the list with the agent
   it has, and a format that agent does not know is a release that names no
   image — a board that cannot build would be stranded on it. A new format is

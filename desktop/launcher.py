@@ -465,10 +465,10 @@ class LauncherApp(ctk.CTk):
         for cli, name, prefix, install in (
                 ("claude-code", "Claude Code", utils.get_claude_prefix(), utils.install_claude_runtime),
                 ("codex", "Codex", utils.get_codex_prefix(), utils.install_codex_runtime)):
-            if not (prefix / "node_modules").is_dir() or at_pin(prefix, cli):
-                continue
-            progress(f"Installing this release's {name}...")
             try:
+                if not (prefix / "node_modules").is_dir() or at_pin(prefix, cli):
+                    continue
+                progress(f"Installing this release's {name}...")
                 ok, msg = install()
             except OSError as e:
                 logger.error(f"{name} was not installed at this release's pin: {e}")

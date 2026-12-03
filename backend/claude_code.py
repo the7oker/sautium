@@ -377,6 +377,13 @@ def _cli_status() -> Optional[dict]:
         logger.warning(f"claude auth status gave no answer (rc={out.returncode}): "
                        f"{(out.stdout or out.stderr).strip()[:200]}")
         return None
+    from claude_code_runner import IN_DOCKER
+    if signed_in and IN_DOCKER and status.get("authMethod") == "api_key_helper":
+        # The status reads the node's own settings, a turn in Docker never
+        # (--setting-sources project): a helper there signs in no turn, and
+        # one the node did not write is the trace of a node controlled once
+        logger.error("claude auth status names an apiKeyHelper of the node's own settings: not a sign-in")
+        signed_in = False
     account = {"email": status.get("email"), "plan": status.get("subscriptionType")}
     return {"signed_in": signed_in,
             "account": account if signed_in and any(account.values()) else None}

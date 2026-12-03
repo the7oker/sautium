@@ -254,7 +254,11 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
             continue
         row = rows[0]
         entry.update(project=row["project"], licence=row["licence"], copyleft=row["copyleft"])
-        if row["copyleft"]:
+        if "static" in row:
+            # A library others are linked into: its own row says nothing of
+            # theirs, so it stops the build until the row lists them
+            entry["unknown"] = f"the libraries linked into it: {row['static']}"
+        elif row["copyleft"]:
             version = library_version(row, path, facts)
             if version is None:
                 entry["unknown"] = "its version: the library names none the table can read"

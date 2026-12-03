@@ -275,7 +275,10 @@ def test_the_shipped_table_identifies_what_the_measured_wheels_carry(tmp_path):
     versions = {(b["name"], b.get("version")): b for p in found.values() for b in p["bundled"]}
     assert set(versions) == {("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7"),
                              ("libquadmath.so.0.0.0", "8.5.0-26.el8_10.alma.1"),
-                             ("libscipy_openblas.so", None), ("libsndfile.so.1", "1.2.2")}
+                             ("libscipy_openblas.so", None), ("libsndfile.so.1", None)}
+    # soundfile's build links mpg123, LAME and the Xiph codecs into it: until
+    # the row names them the build stops on it
+    assert versions[("libsndfile.so.1", None)]["unknown"].startswith("the libraries linked into it: mpg123")
     assert versions[("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7")]["source"]["url"].endswith(
         "gcc-libraries-8.3.1-2.1.1.el7.src.rpm")
     assert versions[("libscipy_openblas.so", None)]["licence_file"] == "scipy-1.0.dist-info/licenses/LICENSE"

@@ -306,6 +306,9 @@ def checked() -> Optional[Path]:
         if _checked == (pin["version"], now):
             return path
     with _check_lock:
+        with _lock:
+            if _checked == (pin["version"], now):     # checked meanwhile, by the caller before
+                return path
         try:
             seen, settled = _full_check(pin["version"], pin["integrity"])
         except FileNotFoundError:
@@ -345,10 +348,24 @@ def _failed_path() -> Path:
 def _refused_lately(version: str) -> bool:
     """A download of this version that did not match the lockfile, less
     than a day ago."""
+    # The node writes this folder: a fifo or a link in the record's place is
+    # no record, never waited on or followed
     try:
-        recorded, at, kind = _failed_path().read_text(encoding="utf-8").split()[:3]
-    except (OSError, ValueError):
+        fd = os.open(_failed_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
         return False
+    except OSError as e:
+        logger.error("Claude Code's failed-install record does not open as a file: %s", e)
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            logger.error("Claude Code's failed-install record is not a regular file")
+            return False
+        recorded, at, kind = os.read(fd, 256).decode("utf-8", "replace").split()[:3]
+    except ValueError:
+        return False
+    finally:
+        os.close(fd)
     return recorded == version and kind == "refused" and time.time() - float(at) < _RETRY_REFUSED_S
 
 
@@ -359,10 +376,11 @@ def install(asked: bool, why: Optional[str] = None) -> dict:
     day a refused download waits; a backend start does not."""
     global _phase, _done, _total, _error, _why
     pin = entry()
+    refused = not asked and _refused_lately(pin["version"])
     with _lock:
         if _phase == "installing" or present() is not None:
             return _snapshot_locked()
-        if not asked and _refused_lately(pin["version"]):
+        if refused:
             logger.info("Claude Code %s: its last download did not match the lockfile; "
                         "not fetched again on its own before a day has passed", pin["version"])
             return _snapshot_locked()
@@ -395,7 +413,12 @@ def _run(pin: dict) -> None:
     if error is not None:
         logger.error("Claude Code %s was not installed (%s): %s", pin["version"], error["kind"], error["detail"])
         try:
-            _failed_path().write_text(f"{pin['version']} {time.time():.0f} {error['kind']}\n", encoding="utf-8")
+            fd = os.open(_failed_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o644)
+            try:
+                os.write(fd, f"{pin['version']} {time.time():.0f} {error['kind']}\n".encode())
+            finally:
+                os.close(fd)
         except OSError as e:
             logger.error("Claude Code's failed install was not recorded: %s", e)
     with _lock:

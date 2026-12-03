@@ -119,13 +119,13 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
     try:
         result = subprocess.run([str(npm), "ci", "--prefix", str(staging), "--no-audit", "--no-fund"], **kwargs)
     except subprocess.TimeoutExpired:
-        _remove(staging)
+        _remove_quietly(staging)
         return False, "Install timed out after 10 minutes. Check internet connection."
     except OSError as e:
-        _remove(staging)
+        _remove_quietly(staging)
         return False, f"Install failed: {e}"
     if result.returncode != 0:
-        _remove(staging)
+        _remove_quietly(staging)
         err = (result.stderr or result.stdout or "").strip()
         # npm errors are verbose — the tail usually has the cause
         return False, err[-600:] if err else f"npm exited with code {result.returncode}"
@@ -143,9 +143,13 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
     try:
         staging.rename(prefix)
     except OSError as e:
-        if old.exists() and not prefix.exists():
-            old.rename(prefix)
         _remove_quietly(staging)
+        if old.exists() and not prefix.exists():
+            try:
+                old.rename(prefix)
+            except OSError as back:
+                logger.error(f"The installed CLI stays at {old}, not put back: {back}")
+                return False, f"The new CLI could not take the installed one's place ({e}), and the old one stays at {old}"
         return False, f"The new CLI could not take the installed one's place: {e}"
     _remove_quietly(old)
     return True, "installed"

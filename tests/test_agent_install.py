@@ -449,3 +449,30 @@ def test_the_launcher_s_cli_checks_run_with_the_updates_shut(tmp_path, monkeypat
     assert len(envs) == 4
     for env in envs:
         assert {k: env.get(k) for k in agent_login.UPDATES_SHUT} == agent_login.UPDATES_SHUT
+
+
+def test_a_fifo_at_the_failed_record_is_no_record_and_never_waited_on(node, tmp_path):
+    node.pin("2.1.316", integrity_of=b"what the release signed")
+    agent_install.root().mkdir(parents=True)
+    os.mkfifo(agent_install._failed_path())
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("lately", agent_install._refused_lately("2.1.316")),
+                         daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive() and out["lately"] is False
+    s = node.install(asked=False)                   # a start: refused, its record not written into the fifo
+    assert s["error"]["kind"] == "refused"
+    assert not agent_install._refused_lately("2.1.316")
+
+
+@pytest.mark.parametrize("in_docker, signed_in", [(True, False), (False, True)])
+def test_an_api_key_helper_of_the_node_s_own_settings_signs_in_no_docker_turn(monkeypatch, tmp_path,
+                                                                             in_docker, signed_in):
+    monkeypatch.setattr(claude_code, "claude_to_run", lambda: tmp_path / "claude")
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", in_docker)
+    monkeypatch.setattr(claude_code_runner, "spawn_kwargs", lambda env: {"env": env})
+    said = json.dumps({"loggedIn": True, "authMethod": "api_key_helper", "apiProvider": "firstParty"})
+    monkeypatch.setattr(claude_code.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=said, stderr=""))
+    assert claude_code._cli_status()["signed_in"] is signed_in
