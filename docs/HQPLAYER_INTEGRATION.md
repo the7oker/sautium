@@ -2032,13 +2032,13 @@ typography the way the identity does. The import stamps `album_variants.raw_titl
 re-stamps a variant imported without it from the library's album tag.
 Inside a folded album, two track rows whose titles differ only by a
 featuring credit — "Eyesdown (feat. Andreya Triana)" here, "Eyesdown ft.
-Andreya Triana" as HQPlayer read the copy — are one track read twice:
-`canon.content.fold_credit_duplicates` (after the edition pass, and
-`python -m mb_split_editions --fold-credits`) folds them when the rows
-never share a variant (a folder holding "X (feat. A)" and "X (feat. B)"
-holds two tracks) and a file of each sits at the same slot or within 3 s
-of length; the row with a file here keeps the identity, the copy's file,
-listens and analysis follow it (`_update_track_uuid`).
+Andreya Triana" as HQPlayer read the copy — are two tracks: a file's title
+is its tag's, less a remaster note alone (`canon.occurrence.file_identity`,
+since 2026-12-02, CANON-SYNC-1), and "feat." is a distinction, not litter.
+The fold that joined them by reading both rows (`fold_credit_duplicates`)
+is retired, as a node holding one copy could not make the same decision. An
+HQPlayer's file moves between tracks by its row as a rip does, the last
+file of a track taking the track whole.
 The scan itself starts in HQPlayer's web interface (or by a Digest-
 authenticated `POST /library` — an unauthenticated POST is dropped without a
 401; leave "Perform analysis" off, it costs ~1.5 min per album on a Pi 5).

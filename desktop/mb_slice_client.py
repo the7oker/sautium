@@ -29,6 +29,7 @@ retry. A later FULL dump load TRUNCATEs the slices away and supersedes them.
 
 import hashlib
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 from uuid import UUID
@@ -525,6 +526,8 @@ class MBSliceClient:
             # author first.
             n_matched = 0
         self._ledger(conn, name, core, author, entry, payload, relay, matched=n_matched)
+        if inserted:
+            _wake_files_naming(conn, nk)
         artists, groups = slice_trust.subjects(core, full)
         slice_trust.index(conn, "mb", nk, author, relay or author, self.source_addr,
                           payload, core.get("dump_version") or "", artists, groups)
@@ -588,6 +591,30 @@ class MBSliceClient:
             result = self.backend_api.canonicalize()
             if not result or not (result.get("started") or result.get("running")):
                 logger.warning(f"backend canonicalize trigger failed: {result}")
+
+
+# The owned artists whose files' tags name the name a slice just answered, as
+# their whole artist or a part of it: a file's identity reads MusicBrainz's
+# rows by that name (canon.occurrence.file_identity — a compound's parts, a
+# name registered whole, a spelling, a bound recording's credit), so the
+# canon's pass of the artist its track is on, which ends by putting every
+# file of its copies where its identity says, is due again. A name matched
+# as a word, not a substring ("Air" wakes no "Fair").
+_WAKE_FILES_NAMING = """
+    UPDATE artists a SET last_mb_sync = NULL
+     WHERE a.last_mb_sync IS NOT NULL AND a.id IN (
+           SELECT ta.artist_id
+             FROM (SELECT track_id, raw_artist, raw_album_artist FROM media_files
+                   UNION ALL
+                   SELECT track_id, raw_artist, raw_album_artist FROM hqp_library_files) f
+             JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+            WHERE lower(coalesce(nullif(f.raw_artist, ''), f.raw_album_artist)) ~ %s)"""
+
+
+def _wake_files_naming(conn, name_key: str) -> None:
+    word = "(^|[^[:alnum:]])" + re.escape(name_key) + "($|[^[:alnum:]])"
+    with conn.cursor() as cur:
+        cur.execute(_WAKE_FILES_NAMING, (word,))
 
 
 def _lost_again(conn, nk: str, payload: str) -> bool:

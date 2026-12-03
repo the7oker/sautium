@@ -140,11 +140,10 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      (tracks.occurrence, delta 080): the copies' later positions move to
      their own tracks with their analysis and listens, a copy held in part
      is completed from the medium its files are bound to, the slots follow
-     (canon.occurrence). The twins step (`copy_twins_v1`, the same day)
-     folds once the owned tracks that are one performance by MusicBrainz's
-     word or the album's, their prints alike (canon.content.fold_copy_twins);
-     from then on the canon's pass and the sonic pass fold them as they
-     come. The composer step (`composer_commas_v2`, the same day) derives
+     (canon.occurrence). The twins step (`copy_twins_v1`, the same day,
+     retired 2026-12-02 by CANON-SYNC-1: a file's identity reads no other
+     copy) folded once the owned tracks that were one performance. The
+     composer step (`composer_commas_v2`, the same day) derives
      once the comma tracks whose last `&` / `and` is now the list's
      (credits._parts, B-136); the composers left holding nothing go by the
      derive's own sweep. The MB facts step (`mb_facts_wake_v1`, 2026-12-01,
@@ -191,6 +190,15 @@ away; `library_roots` is dropped. A launcher's folder (MUSIC_LIBRARY_PATH,
 written from its config.json) is its first row; a setup node's .env folder
 is made sure of at every start besides (library_root.apply). Copies left
 under no folder are counted and said.
+
+Two repair steps of CANON-SYNC-1 (2026-12-02) touch the node's own analysis
+alone. `off_grid_v1`, after the records' cutover, re-points each own grid
+whose segments run past its source's windows to the track's shortest
+first-hand file row they fit, its seals shed for the notary, and deletes one
+that fits none; `stream_off_length_v1` deletes the own records of a stream
+whose declared length fits none of the lengths its track is listed at.
+`file_identity_v1` (the same day) puts every owned file on the track its
+identity names — the file and MusicBrainz alone — and wakes the owned canon.
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -547,6 +555,95 @@ def _drop_sub_floor_analysis(conn) -> dict:
     conn.commit()
     return counts
 
+
+
+def _repair_off_grid(conn) -> dict:
+    """The node's own grids off their declaration's windows
+    (sync_queries.off_grid_sql): segments cut from a longer copy of the
+    track than the source row the embedding links to — every peer's gate
+    refuses them, at every pull (the master's 35 of 2026-07, CANON-SYNC-1
+    §4). Each is re-pointed to the track's first-hand file row its segments
+    fit, the shortest such (the copy they were cut from is the shortest
+    that holds them), and its seals shed for the notary's wake to sign the
+    declaration they were made from; one that fits no row of its track is
+    deleted, and the sonic pass analyses the track again. An imported grid
+    is its author's and is never touched — its seals bind what its author
+    declared."""
+    from desktop.p2p.sync_queries import GRID_WINDOW_S, MAX_GRID_WINDOWS, off_grid_sql
+    fits = (f"LEAST(GREATEST(1, f.duration_seconds / {GRID_WINDOW_S}) + 1, {MAX_GRID_WINDOWS})"
+            " > g.top")
+    with conn.cursor() as cur:
+        cur.execute(f"""
+            CREATE TEMP TABLE off_grid ON COMMIT DROP AS
+            SELECT e.id, e.track_id,
+                   (SELECT max(es.segment_index) FROM embedding_segments es
+                     WHERE es.embedding_id = e.id) AS top
+              FROM embeddings e JOIN analysis_sources s ON s.id = e.analysis_source_id
+             WHERE NOT s.imported AND {off_grid_sql("e", "s")}""")
+        cur.execute(f"""
+            CREATE TEMP TABLE off_grid_fit ON COMMIT DROP AS
+            SELECT g.id, (SELECT f.id FROM analysis_sources f
+                           WHERE f.track_id = g.track_id AND NOT f.imported
+                             AND f.media_file_id IS NOT NULL AND f.duration_seconds > 0
+                             AND {fits}
+                           ORDER BY f.duration_seconds, f.id LIMIT 1) AS source
+              FROM off_grid g""")
+        cur.execute("""
+            UPDATE embeddings e SET analysis_source_id = x.source
+              FROM off_grid_fit x WHERE e.id = x.id AND x.source IS NOT NULL""")
+        repointed = cur.rowcount
+        cur.execute("""
+            UPDATE embedding_segments es
+               SET author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL
+              FROM off_grid_fit x WHERE es.embedding_id = x.id AND x.source IS NOT NULL""")
+        shed = cur.rowcount
+        cur.execute("""
+            DELETE FROM embeddings e USING off_grid_fit x
+             WHERE e.id = x.id AND x.source IS NULL""")
+        deleted = cur.rowcount
+    conn.commit()
+    return {"repointed": repointed, "segment_seals_shed": shed, "deleted": deleted}
+
+
+def _drop_streams_off_length(conn) -> dict:
+    """The node's own analysis of a stream whose declared length fits none
+    of the lengths the catalogue lists its track at (album_tracks.length_ms,
+    within streaming.base's same-recording tolerance): another recording the
+    resolve took for this one before its length gate (2026-08-29) — 77
+    tracks on the master's copy, none owned (CANON-SYNC-1 §3.1). The records
+    and the source row go; the stream played again is analysed again. A
+    track the catalogue lists at no length is left as it is: nothing says it
+    is another recording. Imported records are their authors' to drop."""
+    from provenance import ANALYSIS_KINDS
+    from streaming.base import TOLERANCE_FLOOR_S, TOLERANCE_SHARE
+    counts = {}
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TEMP TABLE stream_off_length ON COMMIT DROP AS
+            SELECT s.id FROM analysis_sources s
+             WHERE s.provider_id IS NOT NULL AND NOT s.imported
+               AND s.duration_seconds IS NOT NULL
+               AND EXISTS (SELECT 1 FROM album_tracks a
+                            WHERE a.track_id = s.track_id AND a.length_ms IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM album_tracks a
+                                WHERE a.track_id = s.track_id AND a.length_ms IS NOT NULL
+                                  AND abs(s.duration_seconds - a.length_ms / 1000.0)
+                                      <= greatest(%(floor)s, %(share)s * a.length_ms / 1000.0))""",
+                    {"floor": TOLERANCE_FLOOR_S, "share": TOLERANCE_SHARE})
+        for table in ANALYSIS_KINDS:
+            cur.execute(f"""
+                DELETE FROM {table} x USING stream_off_length g
+                 WHERE x.analysis_source_id = g.id""")
+            counts[table] = cur.rowcount
+        # A row other rows of its material point to stays: its delete would
+        # set them loose (ON DELETE SET NULL), one group made several.
+        cur.execute("""
+            DELETE FROM analysis_sources s USING stream_off_length g
+             WHERE s.id = g.id
+               AND NOT EXISTS (SELECT 1 FROM analysis_sources m WHERE m.material_of = s.id)""")
+        counts["analysis_sources"] = cur.rowcount
+    conn.commit()
+    return counts
 
 def _scrub_support_records(conn) -> dict:
     """What was kept for support before its text was scrubbed — every event
@@ -1123,13 +1220,6 @@ def apply_pending() -> dict:
                         out["track_occurrences"])
             _mark(conn, "track_occurrences_v1")
 
-        # After the split: a fold never joins two positions of one copy, and
-        # the split's new tracks wait for their prints like any other.
-        if not _marked(conn, "copy_twins_v1"):
-            from canon.content import fold_copy_twins
-            out["copy_twins"] = fold_copy_twins()
-            _mark(conn, "copy_twins_v1")
-
         if not _marked(conn, "composer_commas_v2"):
             from credits import rederive_commas
             from database import get_db_context
@@ -1140,6 +1230,30 @@ def apply_pending() -> dict:
 
         # Before the seed, whose album of the same id would otherwise land
         # on a leftover's row and slots.
+        # After the records' cutover: until it ran, a grid another key sealed
+        # can still stand under a first-hand row (_split_flipped), and it is
+        # not this node's to re-point.
+        if _marked(conn, "analysis_records_v4") and not _marked(conn, "off_grid_v1"):
+            out["off_grid"] = _repair_off_grid(conn)
+            logger.info("own grids off their declaration's windows: %s", out["off_grid"])
+            _mark(conn, "off_grid_v1")
+
+        if not _marked(conn, "stream_off_length_v1"):
+            out["stream_off_length"] = _drop_streams_off_length(conn)
+            logger.info("own stream analysis of a length its track is listed at nowhere: %s",
+                        out["stream_off_length"])
+            _mark(conn, "stream_off_length_v1")
+
+        # After the occurrence split and the twins' retirement: every owned
+        # file to the track its identity names, then the owned canon woken —
+        # each pass ends by settling its artists' copies again, a binding the
+        # current matcher no longer states gone first (CANON-SYNC-1).
+        if not _marked(conn, "file_identity_v1"):
+            out["file_identity"] = _replay_identities(conn)
+            logger.info("owned files at the track their identity names, once: %s",
+                        out["file_identity"])
+            _mark(conn, "file_identity_v1")
+
         if not _marked(conn, "tracklist_leftovers_v1"):
             out["tracklist_leftovers"] = _remove_tracklist_leftovers(conn)
             logger.info("tracklist leftovers (albums with no copy, no release group and no "
@@ -1201,6 +1315,63 @@ def _split_occurrences(conn) -> dict:
     out["slots"] = settle_slots(conn)
     conn.commit()
     return out
+
+
+def _replay_identities(conn) -> dict:
+    """file_identity_v1: every owned file put on the track its identity
+    names — a function of the file and MusicBrainz alone (canon.occurrence.
+    file_identity), not of what the node held or decided before — by the
+    one settle the scanner and the canon run, then the owned canon woken
+    (its passes restate the bindings, drop those the current matcher does
+    not, and settle their copies again). Moves carry their analysis by
+    material and their listens (canon.identity.rehome_file_track)."""
+    from canon.occurrence import settle_copies
+    from database import get_db_context
+    out = {"ai_verdicts": _seed_ai_verdicts()}
+    with get_db_context() as db:
+        out["copies"] = settle_copies(db, complete=True)
+        db.commit()
+    out["canon_woken"] = _wake_owned_canon(conn)
+    return out
+
+
+_AI_NAMED_SQL = """
+    SELECT DISTINCT coalesce(nullif(f.raw_artist, ''), f.raw_album_artist) AS raw, am.mbid::text AS mbid,
+           a.name AS mb_name
+      FROM artist_mbids am
+      JOIN track_artists ta ON ta.artist_id = am.artist_id AND ta.role = 'primary'
+      JOIN (SELECT track_id, raw_artist, raw_album_artist FROM media_files
+            UNION ALL
+            SELECT track_id, raw_artist, raw_album_artist FROM hqp_library_files) f ON f.track_id = ta.track_id
+      JOIN artists a ON a.id = am.artist_id
+     WHERE am.confidence = 'ai'"""
+
+
+def _seed_ai_verdicts() -> int:
+    """The AI canon's verdicts of before, as the reading reads them: it had
+    renamed an artist row to the MB artist it judged; the files on that
+    artist's tracks keep the verdict by the name their tags read as, where
+    the reading's own rules find no one MB artist for it — namesakes
+    included: a verdict is taken only where a copy leaves its name
+    undecided (CANON-SYNC-1)."""
+    from canon.occurrence import _ArtistReading, _Wait
+    from db_pool import db_execute, db_query
+    reading = _ArtistReading()
+    seeded = 0
+    for r in db_query(_AI_NAMED_SQL):
+        if not r["raw"]:
+            continue
+        try:
+            spelling, artists = reading._read(r["raw"])
+        except _Wait:
+            # a node fed by slices whose answers for the name are not here: the
+            # verdict is kept, and is taken only where the name stays undecided
+            spelling, artists = reading._spelling[r["raw"]], {}
+        if len(artists) != 1 or len(next(iter(artists.values()))[1]) > 1:
+            seeded += bool(db_execute("INSERT INTO ai_artist_verdicts (name, mbid, mb_name) "
+                                      "VALUES (%(n)s, %(m)s, %(mn)s) ON CONFLICT (name) DO NOTHING RETURNING name",
+                                      {"n": spelling, "m": r["mbid"], "mn": r["mb_name"]}))
+    return seeded
 
 
 def analyze_unrecorded(dsn: str) -> int:

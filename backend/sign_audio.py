@@ -80,7 +80,7 @@ import psycopg2.extras
 import birth_authority
 import record_sig as rs
 from config import settings
-from desktop.p2p import witness
+from desktop.p2p import sync_queries, witness
 from p2p_identity import load_signing_key
 from record_sig import FEATURE_ORDER, canonical_features_blob, canonical_instruments_blob
 
@@ -192,6 +192,12 @@ def connect():
     return conn
 
 
+# A grid off its declaration's windows is refused by every import gate: its
+# seal would bind a material the vectors were not cut from. Never sealed —
+# db_migrate's off_grid_v1 re-points or drops the ones a node holds.
+_OFF_GRID = sync_queries.off_grid_sql("e", "src")
+
+
 def _pending_tracks(cur) -> list:
     """Tracks with an unsigned analysis row under a first-hand signable
     source. Driven from the unsigned rows (partial indexes), not from the
@@ -201,7 +207,7 @@ def _pending_tracks(cur) -> list:
           FROM embedding_segments s
           JOIN embeddings e         ON e.id = s.embedding_id
           JOIN analysis_sources src ON src.id = e.analysis_source_id
-         WHERE s.signature IS NULL AND {_SIGNABLE_SRC}
+         WHERE s.signature IS NULL AND {_SIGNABLE_SRC} AND NOT {_OFF_GRID}
         UNION
         SELECT a.track_id::text
           FROM audio_features a
@@ -480,7 +486,7 @@ def sign(conn, full=False, limit=None, dry_run=False,
             JOIN embeddings e         ON e.id = s.embedding_id
             JOIN analysis_sources src ON src.id = e.analysis_source_id
             WHERE e.track_id = %(tid)s AND s.signature IS NULL
-              AND {_SIGNABLE_SRC}
+              AND {_SIGNABLE_SRC} AND NOT {_OFF_GRID}
             ORDER BY s.segment_index""", params)
         for seg in cur.fetchall():
             vh = rs.vector_hash(_vector_bytes(seg["vec"]))

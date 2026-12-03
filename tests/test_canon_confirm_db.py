@@ -1,11 +1,15 @@
 """The owned canon of a node with catalogue slices and no dump re-made on
 MusicBrainz's answers (backend/canon/content.py, backend/canon/confirm.py):
-the slice nominates, MusicBrainz decides. A rename, a merge, an edition's
-title, a collaboration's split and a name-only binding happen only on what
+the slice nominates, MusicBrainz decides. A binding, an edition's title, a
+collaboration's split and a name-only binding happen only on what
 MusicBrainz's own answers for the nominated MBIDs confirm, and write
 MusicBrainz's values; a premise they refute binds nothing, ever again; a
-decision whose answers are not here waits with its artist unstamped. A node
-holding the dump asks nothing and behaves as before.
+decision whose answers are not here waits with its artist unstamped. The
+artist's name is the file identity's reading (CANON-SYNC-1: the one writer
+of a file's track, canon.occurrence._ArtistReading), held to the same rule:
+a slice's candidate counts only as MusicBrainz answers it, and the MBIDs
+the canon bound go with the files to the row it names. A node holding the
+dump asks nothing and behaves as before.
 
 On a scratch PostgreSQL built from the migrations; the slice is rows in the
 mb_* tables (tests/mb_fakes.Slice), MusicBrainz is FakeMusicBrainz."""
@@ -68,13 +72,26 @@ def _musicbrainz(mb, artist_gid, name, aliases, group_gid, group_title, release_
 
 def _settle(run, rounds=6):
     """The canon and MusicBrainz's answers in turn, as the consumer's wakes
-    run them, until nothing waits; returns the last run's result."""
+    run them, until nothing waits and no file moved (a file the pass's end
+    settles onto another artist wakes that artist's next pass); returns the
+    last run's result."""
     for _ in range(rounds):
         out = run()
-        if not (out.get("waiting") if isinstance(out, dict) else out):
+        moved = isinstance(out, dict) and (out.get("occurrences") or {}).get("moved")
+        if not (out.get("waiting") if isinstance(out, dict) else out) and not moved:
             return out
         drain()
     raise AssertionError("still waiting after %d rounds" % rounds)
+
+
+def _settle_files():
+    """The file identity's replay over every copy (canon.occurrence)."""
+    import database
+    from canon.occurrence import settle_copies
+    with database.SessionLocal() as db:
+        st = settle_copies(db)
+        db.commit()
+    return st
 
 
 def _artist_rows(cur):
@@ -108,7 +125,8 @@ def test_a_rename_waits_for_musicbrainz_then_takes_its_name(node, mb):
 
     with node.cursor() as cur:
         assert _artist_rows(cur) == [("The Beach Boys", band)]
-    assert {k for k, _ in mb.asked} <= {"artist", "release", "release_group", "recording"}
+    assert {k for k, _ in mb.asked} <= {"artist", "release", "release_group", "recording",
+                                        "artist_release_groups"}
     assert ("artist", band) in mb.asked and ("release", rel) in mb.asked
 
 
@@ -136,9 +154,10 @@ def test_a_forged_alias_on_a_real_mbid_renames_nothing_and_binds_it_never_again(
         assert cur.fetchone() == (0,)
 
 
-def test_recordings_forged_to_the_owned_titles_on_a_real_group_rename_nothing(node, mb):
+def test_recordings_forged_to_the_owned_titles_on_a_real_group_refute_nothing(node, mb):
     """…and refute nothing: the pointers were the slice's to write, the artist
-    is MusicBrainz's own — the binding stays, unproven, and nothing rests on it."""
+    is MusicBrainz's own — the binding stays, unproven, and nothing rests on it.
+    The name is the reading's: MusicBrainz's own alias of the artist."""
     from canon import confirm
     from canon.content import canonicalize_pending
     import mb_answers
@@ -155,13 +174,15 @@ def test_recordings_forged_to_the_owned_titles_on_a_real_group_rename_nothing(no
     _settle(canonicalize_pending)
 
     with node.cursor() as cur:
-        assert _artist_rows(cur) == [("Beach Boys", band)]
+        assert _artist_rows(cur) == [("The Beach Boys", band)]
         cur.execute("SELECT count(*) FROM mb_refuted_bindings")
         assert cur.fetchone() == (0,)
-        cur.execute("SELECT id::text FROM artists")
+        cur.execute("SELECT id::text FROM artists WHERE name = 'The Beach Boys'")
         artist_id = cur.fetchone()[0]
     assert ("release", forged_release) in mb.asked
-    assert len({m for k, m in mb.asked if k == "recording"} & set(recs)) == 3
+    # each binding weighs at most MAX_RECORDINGS; the row the files went to
+    # binds again on its own pass, so the two passes asked between them more
+    assert len({m for k, m in mb.asked if k == "recording"} & set(recs)) >= confirm.MAX_RECORDINGS
     asks = mb_answers.Asks("owned_artist", artist_id, mb_answers.PRIORITY_OWNED)
     assert confirm.binding(artist_id, "Beach Boys", band, asks) is confirm.UNPROVEN
 
@@ -323,9 +344,11 @@ def test_various_artists_takes_musicbrainzs_constant_name_whatever_a_slice_says(
         Library(cur, "VA").album("Café del Mar", [("Lazy Lounge", 300)])
         Slice(cur).artist("89ad4ac3-39f7-470e-963a-56509c546377", "Various Artistz")
     assert _canonicalize_va() == 1
+    _settle_files()
     with node.cursor() as cur:
         cur.execute("""SELECT a.name FROM artists a JOIN artist_mbids am ON am.artist_id = a.id""")
         assert cur.fetchall() == [("Various Artists",)]
+        assert [r[0] for r in _artist_rows(cur)] == ["Various Artists"]
     assert mb.asked == []
 
 
@@ -390,67 +413,40 @@ def test_an_album_is_not_retitled_after_a_box_set_that_merely_holds_its_tracks(n
         assert cur.fetchall() == [("Pet Sounds",)]
 
 
-def test_an_artist_whose_decision_waits_keeps_its_name_until_it_is_decided(node, mb):
-    """A rename re-keys the artist; the answers another of its decisions waits
-    on are keyed by its id, so the rename waits for that decision."""
+def test_a_decision_waiting_under_the_old_artist_holds_no_file_back(node, mb):
+    """The canon renamed and merged an artist row only once no other of its
+    decisions waited under its id. The reading moves files, never a row: a
+    decision waiting under the row the files leave holds them nowhere, and
+    the move wakes the pass of the row they go to, which makes it again on
+    its own evidence; two spellings MusicBrainz names one artist (an alias,
+    its sort name) are one row, and the MBID the canon bound goes with them."""
     import mb_answers
-    from canon.content import rename_to_canonical
-    band, group, rel, edition = mbid(), mbid(), mbid(), mbid()
-    with node.cursor() as cur:
-        lib = Library(cur, "Beach Boys")
-        al = lib.album("Pet Sounds", SONGS)
-        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel)
-        cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s", (band, al))
-        cur.execute("UPDATE album_variants SET release_mbid = %s WHERE album_id = %s", (rel, al))
-        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
-                    "VALUES (%s, %s, 'overlap_verified')", (band, lib.id))
-    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs)
-    mb_answers.enqueue([("artist", band), ("release", rel)], mb_answers.PRIORITY_OWNED)
-    drain()
-    # The rename's own answers are in; an edition's release is still asked.
-    mb_answers.enqueue([("release", edition)], mb_answers.PRIORITY_OWNED, "owned_artist", lib.id)
-
-    assert rename_to_canonical(artist_ids=[lib.id], waiting=set())["renamed"] == 0
-    with node.cursor() as cur:
-        assert [r[0] for r in _artist_rows(cur)] == ["Beach Boys"]
-
-    drain()
-    assert rename_to_canonical(artist_ids=[lib.id], waiting=set())["renamed"] == 1
-    with node.cursor() as cur:
-        assert _artist_rows(cur) == [("The Beach Boys", band)]
-
-
-def test_artists_whose_decision_waits_are_not_merged_until_it_is_decided(node, mb):
-    import mb_answers
-    from canon.content import merge_collisions
     band, group, rel, edition = mbid(), mbid(), mbid(), mbid()
     with node.cursor() as cur:
         one = Library(cur, "Beach Boys")
         two = Library(cur, "Beach Boys, The")
-        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys", "Beach Boys, The"], group,
-                          "Pet Sounds", rel)
+        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel)
+        cur.execute("UPDATE mb_artist SET sort_name = 'Beach Boys, The' WHERE gid = %s", (band,))
         for lib in (one, two):
             al = lib.album("Pet Sounds", SONGS, directory=f"/music/{lib.name}")
             cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s", (band, al))
             cur.execute("UPDATE album_variants SET release_mbid = %s WHERE album_id = %s", (rel, al))
         cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                     "VALUES (%s, %s, 'overlap_verified')", (band, one.id))
-    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys", "Beach Boys, The"], group, "Pet Sounds",
-                 rel, recs)
+    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs)
+    mb.entities["artist"][band]["sort-name"] = "Beach Boys, The"
     mb_answers.enqueue([("artist", band), ("release", rel)], mb_answers.PRIORITY_OWNED)
     drain()
     mb_answers.enqueue([("release", edition)], mb_answers.PRIORITY_OWNED, "owned_artist", two.id)
-
-    merge_collisions(dry_run=False, waiting=set())
     with node.cursor() as cur:
-        cur.execute("SELECT count(*) FROM artists")
-        assert cur.fetchone() == (2,)
+        cur.execute("UPDATE artists SET last_mb_sync = now()")
 
-    drain()
-    merge_collisions(dry_run=False, waiting=set())
+    _settle_files()
+
     with node.cursor() as cur:
-        cur.execute("SELECT name FROM artists")
-        assert cur.fetchall() == [("The Beach Boys",)]
+        assert _artist_rows(cur) == [("The Beach Boys", band)]
+        cur.execute("SELECT last_mb_sync FROM artists WHERE name = 'The Beach Boys'")
+        assert cur.fetchone() == (None,)
 
 
 def test_a_binding_with_nothing_owned_to_weigh_renames_nothing_and_stays(node, mb):
@@ -659,3 +655,106 @@ def test_a_woken_run_judges_only_the_collisions_of_the_artists_it_woke(node, mb)
     with node.cursor() as cur:
         cur.execute("SELECT DISTINCT mbid::text FROM mbws_queue WHERE kind = 'artist'")
         assert cur.fetchall() == [(two,)]
+
+
+# ---- CANON-SYNC-1 review round 1: the reading on a node fed by slices
+def _files(cur):
+    cur.execute("SELECT id, track_id::text FROM media_files ORDER BY id")
+    return cur.fetchall()
+
+
+def _read_until_still(rounds=4):
+    for _ in range(rounds):
+        _settle_files()
+        drain()
+    _settle_files()
+
+
+def test_a_placed_file_stays_on_its_track_while_a_new_candidate_is_asked(node, mb):
+    """A file the reading placed on MusicBrainz's name is not moved back to
+    its tag's spelling while a new slice's candidate waits for MusicBrainz:
+    the answer settles it once, never twice."""
+    band, group, rel, other = mbid(), mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Beach Boys").album("Pet Sounds", SONGS)
+        cur.execute("UPDATE media_files SET raw_artist = 'Beach Boys'")     # the tag's
+        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel)
+    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs)
+    _read_until_still()
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["The Beach Boys"]
+        placed = _files(cur)
+        Slice(cur).artist(other, "Beach Boys")      # a namesake of the tag, not answered yet
+
+    _settle_files()
+
+    with node.cursor() as cur:
+        assert _files(cur) == placed
+        cur.execute("SELECT 1 FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", (other,))
+        assert cur.fetchone() == (1,)
+
+
+def test_a_slices_alias_onto_various_artists_names_nothing(node, mb):
+    """Various Artists is read off a placeholder alone: a slice hanging the
+    tag's name on MusicBrainz's constant as an alias moves no file there."""
+    from canon.content import _VA_GID
+    with node.cursor() as cur:
+        Library(cur, "Foo Fighterz").album("Colour", [("Everlong", 250)])
+        Slice(cur).artist(_VA_GID, "Various Artists", aliases=["Foo Fighterz"])
+    mb.artist(_VA_GID, "Various Artists", aliases=["Foo Fighterz"])
+
+    _read_until_still()
+
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["Foo Fighterz"]
+    assert ("artist_release_groups", _VA_GID) not in mb.asked
+
+
+def test_a_compound_splits_only_on_parts_musicbrainz_names(node, mb):
+    """A slice's row for a part of a compound tag does not split it: each
+    part must be one MusicBrainz names so."""
+    bei, forged = mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Bei Bei & Shawn Lee").album("Into the Wind", [("Cherry Blossom", 210)])
+        s = Slice(cur)
+        s.artist(bei, "Bei Bei")
+        s.artist(forged, "Shawn Lee")
+    mb.artist(bei, "Bei Bei")
+    mb.artist(forged, "Somebody Else")
+
+    _read_until_still()
+
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["Bei Bei & Shawn Lee"]
+
+
+def test_a_copy_any_file_of_which_waits_stays_as_it_is(node, mb):
+    """A file's place is read off its copy's other files: while one of them
+    waits on MusicBrainz, none of the copy's files moves — a title the copy
+    holds twice included (review round 2, M-a)."""
+    band, group, rel, other = mbid(), mbid(), mbid(), mbid()
+    songs = [("Pulses", 153), ("Section I", 157), ("Pulses", 149)]
+    with node.cursor() as cur:
+        Library(cur, "Beach Boys").album("Pet Sounds", songs)
+        # the tags', a position each (Library writes no title: a file with
+        # none is at no position)
+        cur.execute("UPDATE media_files mf SET raw_artist = 'Beach Boys', raw_track_name = t.title "
+                    "FROM tracks t WHERE t.id = mf.track_id")
+        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, songs)
+    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs, songs)
+    _read_until_still()
+    with node.cursor() as cur:
+        placed = _files(cur)
+        cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")
+        queued = cur.fetchall()
+        cur.execute("SELECT t.title, t.occurrence, a.name FROM tracks t JOIN track_artists ta "
+                    "ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id ORDER BY 1, 2")
+        assert len({t for _i, t in placed}) == 3, (cur.fetchall(), queued, mb.asked)
+        # one file's tag now names an artist MusicBrainz has not answered for
+        Slice(cur).artist(other, "Brian Wilson")
+        cur.execute("UPDATE media_files SET raw_artist = 'Brian Wilson' WHERE id = %s", (placed[0][0],))
+
+    _settle_files()
+
+    with node.cursor() as cur:
+        assert _files(cur) == placed

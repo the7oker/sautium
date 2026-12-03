@@ -651,7 +651,19 @@ def repoint_track_credits(db: Session, source: str, target: str) -> None:
     db.execute(text("DELETE FROM track_credits WHERE artist_id = :s"), p)
 
 
-def recanonicalize_artist(db: Session, source_id, canonical_name: str) -> str:
+def names_a_file(db: Session, artist_id) -> bool:
+    """The artist a file's identity names — the primary artist of a track an
+    owned file is on. Its name and its tracks are the file identity's
+    (canon.occurrence, the one writer: CANON-SYNC-1 Q10); what the canon
+    decides of it is written as facts (its MBID, credits, members), never as
+    a rename that moves its tracks."""
+    return bool(db.execute(text("""
+        SELECT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                        WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary')"""),
+                           {"a": str(artist_id)}).scalar())
+
+
+def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bool = False) -> str:
     """Move an artist (and its primary tracks/albums) onto a canonical name.
 
     Generalises the clean-pass rename/merge to an arbitrary target name
@@ -664,8 +676,17 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str) -> str:
     Similar/bio/tag rows pointing at the deleted source fall away by
     CASCADE — same as the existing clean-pass merge; they re-derive on
     enrichment of the canonical artist.
+
+    An artist a file's identity names (names_a_file) is never moved: it is
+    stamped and returned as it is, the caller's facts (its MBID) written
+    onto it — except by `rekey`, the identity rule's own merge of rows one
+    name folds to under the new rule (canon.migrations), which the reading
+    would reach the same way.
     """
     source_str = str(source_id)
+    if not rekey and source_str != str(artist_uuid(canonical_name)) and names_a_file(db, source_str):
+        db.execute(text("UPDATE artists SET last_mb_sync = now() WHERE id = :id"), {"id": source_str})
+        return source_str
     canonical_id = str(_ensure_artist(db, canonical_name))
 
     def _stamp():

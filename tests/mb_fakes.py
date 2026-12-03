@@ -306,7 +306,7 @@ def slice_fed(dsn: str, monkeypatch):
                                 mb_release_group, mb_release, mbws_answers, mbws_artists,
                                 mbws_release_groups, mbws_releases, mbws_recordings, mbws_credits,
                                 mbws_artist_release_groups, mbws_queue, mb_refuted_bindings,
-                                external_api_cooldown CASCADE""")
+                                external_api_cooldown, ai_artist_verdicts, artist_loose_candidates CASCADE""")
         cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
     import api_cooldown
     api_cooldown._cache.clear()

@@ -302,6 +302,24 @@ def test_the_identity_renormalisation_carries_a_merged_artists_credits(db):
     assert _credits(cur) == {(credited, final, "tag", 0)}
 
 
+def test_the_identity_renormalisation_merges_rows_that_both_name_files(db):
+    """The identity rule's own merge is no rename of the canon's: rows one
+    name folds to under the new rule merge whatever files they name
+    (CANON-SYNC-1 review round 1, M2)."""
+    from canon import migrations
+    cur, factory = db
+    one = _artist(cur, "Don't Stop Band", id_=str(uuid.uuid4()))
+    two = _artist(cur, "Dont Stop Band", id_=str(uuid.uuid4()),
+                  created_at=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    _album_with_files(cur, "First", one, [_track(cur, "A", "Don't Stop Band", one)])
+    _album_with_files(cur, "Second", two, [_track(cur, "B", "Dont Stop Band", two)])
+    with factory() as s:
+        stats = migrations._renormalize_artists(s, dry_run=False)
+    final = str(artist_uuid("Don't Stop Band"))
+    assert stats["merged"] == 1
+    assert _artists(cur, one, two, final) == {final}
+
+
 def test_the_renormalisation_keeps_the_credited_row_when_nothing_else_decides(db):
     from canon import migrations
     cur, factory = db

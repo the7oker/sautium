@@ -1299,27 +1299,24 @@ def _away_and_removed(main_module, monkeypatch, library, tmp_path, folder="Ostra
 
 
 def test_a_returned_file_the_canon_re_keys_gets_its_analysis_back(
-        cur, library, main_module, monkeypatch, tmp_path):
-    """The returned file is minted under the track its raw tags name; the
-    canon moves it onto the track that kept the analysis, and only then is
-    there anything to link. The canon here is MusicBrainz's name for an
-    artist with new content (canon.content on a dump node), played by the
-    primitive it calls (recanonicalize_artist): "Bjork" becomes "Björk"."""
+        cur, library, main_module, monkeypatch, tmp_path, request):
+    """The returned file is minted under the track its identity names — the
+    artist layer reads "Bjork" as MusicBrainz's "Björk" (the unaccent fold,
+    CANON-SYNC-1) at the import — and is linked to the track that kept the
+    analysis."""
     from canon import post_import
-    from canon.identity import recanonicalize_artist
-    from database import get_db_context
+    from tests.mb_fakes import Slice, mbid
+    Slice(cur).artist(mbid(), "Björk")
+    request.addfinalizer(lambda: cur.execute(
+        "TRUNCATE mb_artist, mb_artist_alias, artist_loose_candidates CASCADE"))
 
     def canon_then_relink(state, result, since, **kw):
-        with get_db_context() as db:
-            raw = db.execute(text("SELECT id FROM artists WHERE name = 'Bjork'")).scalar()
-            if raw:
-                recanonicalize_artist(db, raw, "Björk")
         post_import.relink(state, result)
 
     _flac(library / "Bjork" / "Vespertine" / "01.flac", 7, "Hidden Place",
           artist="Bjork", album="Vespertine")
     _flac(library / "Keep" / "01.flac", 9, "Anchor", artist="Keeper", album="Keep")
-    _scan(main_module, monkeypatch, False, canon_then_relink)   # the canon names the artist
+    _scan(main_module, monkeypatch, False, canon_then_relink)   # the reading names the artist
     cur.execute("SELECT ar.name FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id "
                 "JOIN tracks t ON t.id = ta.track_id WHERE t.title = 'Hidden Place'")
     assert cur.fetchall() == [("Björk",)]
@@ -1331,7 +1328,7 @@ def test_a_returned_file_the_canon_re_keys_gets_its_analysis_back(
     assert _sources(cur, track_id) == [(None, None)]
     _move(away / "Bjork", library / "Bjork")
 
-    state = _scan(main_module, monkeypatch, False, canon_then_relink)  # minted as "Bjork", canon, re-link
+    state = _scan(main_module, monkeypatch, False, canon_then_relink)  # minted as "Björk", re-linked
 
     assert state["result"]["relinked"] == 1
     [(mf_id, path)] = _sources(cur, track_id)
