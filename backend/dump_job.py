@@ -354,8 +354,9 @@ def _past(until: Optional[float]) -> bool:
 
 def _zone(name: Optional[str]):
     """The window's time zone, or None for the machine's own local time —
-    no zone set yet, or one this machine has no database for (a launcher on
-    Windows without tzdata: there the machine's time is the person's)."""
+    no zone set yet, or one this machine's zone database does not know (a
+    name newer than the tzdata installed: the machine's time is then the
+    best word for the person's)."""
     if not name:
         return None
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -396,6 +397,18 @@ class Window:
             if s <= now < e:
                 return s, e
         return min((s, e) for s, e in spans if s > now)
+
+    def next_start(self, now: float) -> float:
+        """The window's next opening after ``now`` (inside a window: the
+        next night's)."""
+        start, end = self.around(now)
+        return start if start > now else self.around(end)[0]
+
+    def utc_offset_min(self, at: float) -> int:
+        """The window's zone's offset from UTC at ``at``, in minutes."""
+        if self._tz is not None:
+            return int(datetime.fromtimestamp(at, self._tz).utcoffset().total_seconds()) // 60
+        return time.localtime(at).tm_gmtoff // 60
 
 
 class NightlyCheck:

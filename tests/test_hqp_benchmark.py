@@ -1056,6 +1056,9 @@ def run(dsn, signals, library, monkeypatch):
     # Each backend's poller wakes through a StepEvent (Run.hold_poller), and
     # the threads started from here on are known at the teardown
     world = playback_clocks.wire(monkeypatch)
+    # The benchmark measures its points on the wall (playback.hqp_benchmark
+    # reads no test clock): the test's waits move no clock here
+    world.driven = False
     threads_before = set(threading.enumerate())
     b = HqpBackend(emit=mgr._on_backend_status, queue=mgr.queue)
     mgr._active = b

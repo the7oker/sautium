@@ -90,6 +90,26 @@ def test_a_start_the_clocks_repeat_is_its_first_time_and_the_length_is_elapsed()
     assert w.around(_utc(2026, 10, 25, 12)) == (_utc(2026, 10, 26, 1), _utc(2026, 10, 26, 5))
 
 
+def test_the_next_opening_and_the_zones_offset_from_utc_then():
+    w = dump_job.Window(3, 4, KYIV)
+    assert w.next_start(_utc(2026, 12, 1, 12)) == _utc(2026, 12, 2, 1)
+    # Inside a window, or at its very start: the next night's
+    assert w.next_start(_utc(2026, 12, 2, 3)) == _utc(2026, 12, 3, 1)
+    assert w.next_start(_utc(2026, 12, 2, 1)) == _utc(2026, 12, 3, 1)
+    assert w.utc_offset_min(_utc(2026, 12, 2, 1)) == 120
+    assert dump_job.Window(3, 4, "America/St_Johns").utc_offset_min(_utc(2026, 12, 2, 1)) == -210
+
+
+def test_the_offset_is_the_one_at_the_opening_across_the_clocks_change():
+    """The day before Kyiv springs forward (2027-03-28) its offset is +02:00;
+    the window's next opening is after the change, at +03:00."""
+    w = dump_job.Window(3, 4, KYIV)
+    now = _utc(2027, 3, 27, 12)
+    opens = w.next_start(now)
+    assert opens == _utc(2027, 3, 28, 1)
+    assert (w.utc_offset_min(now), w.utc_offset_min(opens)) == (120, 180)
+
+
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="the machine's zone is set by TZ on Unix")
 def test_no_zone_is_the_machines_own_local_time(monkeypatch):
     monkeypatch.setenv("TZ", "JST-9")   # UTC+9, no DST; a POSIX rule needs no zone files (an image may have none)
@@ -97,6 +117,7 @@ def test_no_zone_is_the_machines_own_local_time(monkeypatch):
     try:
         w = dump_job.Window(3, 4, None)
         assert w.around(_utc(2026, 12, 1, 12)) == (_utc(2026, 12, 1, 18), _utc(2026, 12, 1, 22))
+        assert w.utc_offset_min(_utc(2026, 12, 1, 18)) == 540
         # A zone this machine has no database for reads as its own time
         assert dump_job.Window(3, 4, "Nowhere/Atlantis").around(_utc(2026, 12, 1, 12)) == \
             w.around(_utc(2026, 12, 1, 12))
@@ -583,6 +604,18 @@ def test_a_switch_turned_off_saves_no_zone(routes):
     s = routes.s
     s._dump_prefs(s.mb_job, s.DumpPrefs(auto_update=False, zone="Europe/Kyiv"))
     assert routes.store == {"musicbrainz.auto_update": False}
+
+
+def test_the_screen_names_the_zone_by_its_offset_never_by_the_machines_word(routes, monkeypatch):
+    """A Ukrainian Windows words its zone "Фінляндія (зима)" (B-252): no such
+    word reaches the screen — the window's next opening and its offset then."""
+    s = routes.s
+    monkeypatch.setattr(s.time, "strftime", lambda *a: "Фінляндія (зима)")
+    monkeypatch.setattr(s.time, "time", lambda: _utc(2026, 12, 1, 12))
+    monkeypatch.setattr(s.nightly, "window", lambda: dump_job.Window(3, 4, KYIV))
+    state = s._window_state()
+    assert "Фінляндія" not in json.dumps(state, ensure_ascii=False) and "machine_zone" not in state
+    assert (state["opens_at"], state["opens_utc_offset_min"]) == ("2026-12-02T01:00:00+00:00", 120)
 
 
 # ── the classes ──────────────────────────────────────────────────────────────

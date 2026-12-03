@@ -3485,11 +3485,16 @@ class DumpWindow(BaseModel):
 
 def _window_state() -> Dict[str, Any]:
     """The window as the Offline databases screen shows it: the hours, the
-    zone they are read in (None: the machine's own) and the next check."""
+    zone they are read in (None: the machine's own), its next opening with
+    that zone's offset from UTC then — the screen names the zone by that
+    offset, never by a name the machine words in its own language (B-252) —
+    and the next check."""
     w = nightly.window()
+    opens = w.next_start(time.time())
     at = nightly.next_at
     return {"start": w.start, "hours": w.hours, "zone": w.zone,
-            "machine_zone": time.strftime("%Z"),
+            "opens_at": datetime.fromtimestamp(opens, timezone.utc).isoformat(),
+            "opens_utc_offset_min": w.utc_offset_min(opens),
             "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None}
 
 

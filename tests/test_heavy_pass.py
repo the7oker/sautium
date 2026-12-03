@@ -439,8 +439,8 @@ def run(monkeypatch):
     monkeypatch.setattr(enrichment_embeddings, "generate_all_enrichment_embeddings",
                         step("bios and genres"))
     return types.SimpleNamespace(
-        go=lambda cancel=None: track_enrichment.run_parallel_enrichment(
-            skip_lastfm=True, skip_lyrics=True, cancel_flag=cancel),
+        go=lambda cancel=None, progress=None: track_enrichment.run_parallel_enrichment(
+            skip_lastfm=True, skip_lyrics=True, cancel_flag=cancel, progress_cb=progress),
         seen=seen, steps=steps)
 
 
@@ -688,7 +688,7 @@ def test_a_streams_job_is_handed_to_its_workers_under_the_lock_its_stop_takes(mo
     enricher.submit(track, b"stream", (60.0,), True, "youtube")
     writer.submit(lambda: None).result(WAIT)
     lyrics = enrichment.PreviewLyricsEnricher()
-    monkeypatch.setattr(lyrics, "_pool", types.SimpleNamespace(
+    monkeypatch.setattr(lyrics, "_fetcher", types.SimpleNamespace(
         submit=lambda *a: handed.append(("lyrics", lyrics._lock.locked()))))
     lyrics.submit(types.SimpleNamespace(track_id=uuid.uuid4(), title="a title", artist="an artist",
                                         album=None, duration=None))
@@ -802,14 +802,19 @@ def test_a_streams_lyrics_are_embedded_as_a_heavy_pass(stream_db, monkeypatch, l
     seen = []
     monkeypatch.setattr(lyrics_embeddings, "generate_lyrics_embeddings",
                         lambda track_ids: seen.append((track_ids, _holder())))
+    import hardware_profile
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(ml_available=True))
     lyrics = enrichment.PreviewLyricsEnricher()
-    lyrics._enrich(str(track), "demo-track", "demo-artist", None, None)
+    assert lyrics._fetch(str(track), "demo-track", "demo-artist", None, None)   # held: no fetch
+    lyrics._embed_lyrics(str(track))
     assert seen == [([track], "a stream's lyrics")]
     assert lane == ["a stream's lyrics"]
     device.close_heavy_passes()
-    lyrics._enrich(str(track), "demo-track", "demo-artist", None, None)
+    lyrics._embed_lyrics(str(track))
     assert len(seen) == 1                # the node stops: not embedded
     lyrics._end_hold()                   # the queue's drain, which no worker said here
+    lyrics.stop()
 
 
 # ── HQPlayer plays on this machine (LISTEN-YIELD-1) ─────────────────────────
@@ -843,3 +848,192 @@ def test_the_analysis_run_waits_at_its_seam_while_hqplayer_plays_here(run):
     assert [e for e, _ in events] == ["batch 1", "batch 2"]
     assert stopped and events[1][1] >= stopped[0]
     assert ("instruments", AUDIO) in run.seen
+
+
+def test_a_streamed_tracks_lyrics_are_fetched_while_it_plays_and_embedded_after_the_stop(
+        stream_db, monkeypatch, lane):
+    """B-236 O1: the fetch is network and metadata — the assistant's
+    get_lyrics reads it while the stream still plays (LISTEN-YIELD-1: the
+    assistant never waits) — so it runs at once, the next track's too; only
+    the embed waits for the music's stop, holding no model and no turn on
+    the accelerator meanwhile."""
+    import hardware_profile
+    import lrclib
+    import lyrics_embeddings
+    import model_cache
+    from desktop.p2p import load_meter
+    from sqlalchemy import text
+    from streaming import enrichment
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(ml_available=True))
+    tracks = [uuid.uuid4(), uuid.uuid4()]
+    with stream_db.begin() as conn:
+        for t in tracks:
+            conn.execute(text("INSERT INTO tracks (id, title) VALUES (:id, 'demo-track')"),
+                         {"id": t})
+    fetched = []
+
+    class Lrclib:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def fetch_and_store(self, db, track_id, **_kw):
+            db.execute(text("INSERT INTO track_lyrics (track_id, source, plain_lyrics) "
+                            "VALUES (:id, 'lrclib', 'A synthetic line.')"), {"id": track_id})
+            db.commit()
+            fetched.append((track_id, load_meter.listening.active))
+            return {"status": "plain"}
+
+    monkeypatch.setattr(lrclib, "LrclibService", Lrclib)
+    embedded = []
+    monkeypatch.setattr(lyrics_embeddings, "generate_lyrics_embeddings",
+                        lambda track_ids: embedded.append((track_ids, _holder())))
+    lyrics = enrichment.PreviewLyricsEnricher()
+    load_meter.listening.set(True)
+    try:
+        for t in tracks:
+            lyrics.submit(types.SimpleNamespace(track_id=t, title="demo-track",
+                                                artist="demo-artist", album=None, duration=60.0))
+        _until(lambda: len(fetched) == 2)
+        assert fetched == [(t, True) for t in tracks]      # both, while the music plays
+        with stream_db.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM track_lyrics WHERE track_id = ANY(:t)"),
+                                {"t": tracks}).scalar() == 2
+        time.sleep(0.2)
+        assert embedded == [] and lane == [] and _holder() is None
+        assert lyrics._hold is None and "a stream's lyrics" not in model_cache.holders("text")
+        assert set(lyrics._jobs) == {str(t) for t in tracks}   # the embeds wait their turn
+    finally:
+        load_meter.listening.set(False)
+    _until(lambda: lyrics._jobs == {})
+    assert embedded == [([t], "a stream's lyrics") for t in tracks]
+    _until(lambda: lyrics._hold is None)
+    lyrics.stop()
+
+
+def test_a_stopped_lyrics_enricher_ends_its_fetches_and_its_embeds(stream_db, monkeypatch):
+    """A stop cancels the fetches not begun and the embeds waiting for the
+    music, each one's end said: its queue drains, no model held."""
+    import hardware_profile
+    from desktop.p2p import load_meter
+    from streaming import enrichment
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(ml_available=True))
+    lyrics = enrichment.PreviewLyricsEnricher()
+    began, release = threading.Event(), threading.Event()
+    embedded = []
+    first, second, third = (str(uuid.uuid4()) for _ in range(3))
+
+    def fetch(track_id, *a):
+        if track_id == second:
+            began.set()
+            assert release.wait(WAIT)
+        return True
+    monkeypatch.setattr(lyrics, "_fetch", fetch)
+    import lyrics_embeddings
+    monkeypatch.setattr(lyrics_embeddings, "generate_lyrics_embeddings",
+                        lambda track_ids: embedded.append(track_ids))
+    load_meter.listening.set(True)
+    try:
+        for t in (first, second, third):
+            lyrics.submit(types.SimpleNamespace(track_id=t, title="t", artist="a",
+                                                album=None, duration=None))
+        assert began.wait(WAIT)     # the first's embed waits for the music
+        lyrics.stop()               # the third's fetch had not begun
+        release.set()               # the second's ends after the stop: nothing handed on
+        _until(lambda: lyrics._jobs == {})
+        assert lyrics._hold is None and embedded == []
+    finally:
+        load_meter.listening.set(False)
+
+
+# ── a person's run that waits its turn (B-236, MODELS-RUN-1 round 3's L1) ────
+
+def _running(run, cancel=None):
+    """The run in a thread of its own; its progress lines in `said`."""
+    out = types.SimpleNamespace(said=[], result=None)
+
+    def go():
+        out.result = run.go(cancel=cancel, progress=out.said.append)
+    out.thread = threading.Thread(target=go, daemon=True)
+    out.thread.start()
+    return out
+
+
+@pytest.mark.parametrize("where", ["its first turn", "its turn again after a give-way"])
+def test_a_run_waiting_for_its_turn_ends_at_its_stop(run, monkeypatch, where):
+    """A pass ahead of a person's run holds the accelerator — a stream's
+    analysis, which on a CPU node takes minutes: the run's Stop ends its
+    wait at once (as /enrich/cancel asks: the flag, then interrupt_waits),
+    not at that pass's end."""
+    stopped = threading.Event()
+    ahead = Pass("a stream's analysis")
+    if where == "its first turn":
+        ahead.begin()
+    else:
+        def asked_mid_run(cancel):
+            for b in range(1, 3):
+                if cancel():
+                    break
+                if b == 1:
+                    ahead.start()
+                    _until(device.heavy_pass_wanted)
+            return {"success": 1}
+        run.steps["sonic"] = asked_mid_run
+    job = _running(run, cancel=stopped.is_set)
+    if where == "its first turn":
+        _until(device.heavy_pass_wanted)
+    else:
+        assert ahead.inside.wait(WAIT)              # the run gave way at its seam
+        _until(lambda: _waiting() == 1)
+    stopped.set()
+    device.interrupt_waits()
+    job.thread.join(WAIT)
+    assert not job.thread.is_alive()                # ended with the pass ahead still at work
+    assert _holder() == "a stream's analysis" and _waiting() == 0
+    assert ("titles", TEXT) not in run.seen
+    ahead.finish()
+    if where != "its first turn":
+        # the pair it holds no lane to release goes once the lane is idle
+        _until(lambda: ("AST+PaSST released", "the analysis run's release of AST+PaSST")
+               in run.seen)
+
+
+def test_the_runs_stop_wakes_a_wait_for_its_turn(monkeypatch):
+    """/enrich/cancel wakes what waits in the accelerator's lane, as it wakes
+    what waits for the music."""
+    monkeypatch.chdir(BACKEND)
+    import asyncio
+    import main
+    woken = []
+    monkeypatch.setattr(device, "interrupt_waits", lambda: woken.append(True))
+    monkeypatch.setitem(main._enrich_state, "running", True)
+    monkeypatch.setitem(main._enrich_state, "cancel_requested", False)
+    assert asyncio.run(main.enrich_cancel())["success"]
+    assert main._enrich_state["cancel_requested"] and woken == [True]
+
+
+def test_a_run_asked_while_hqplayer_plays_says_so_and_waits_for_the_stop_outside_the_lane(run):
+    """A pass ahead holds the accelerator when HQPlayer starts here and a
+    person starts a run: the run says "Waiting while HQPlayer plays" at once
+    — not after that pass — and asks for its turn after the stop, so the
+    pass behind it is not kept waiting through the listening either."""
+    from desktop.p2p import load_meter
+    ahead = Pass("a stream's analysis").begin()
+    load_meter.listening.set(True)
+    try:
+        job = _running(run)
+        _until(lambda: any(load_meter.LISTENING_WAIT in line for line in job.said))
+        assert _holder() == "a stream's analysis" and _waiting() == 0
+        ahead.finish()
+        time.sleep(0.2)
+        assert _holder() is None and run.seen == []     # the music plays: nothing begins
+    finally:
+        load_meter.listening.set(False)
+    job.thread.join(WAIT)
+    assert not job.thread.is_alive()
+    assert run.seen[0] == ("sonic", AUDIO)
+    assert not any(load_meter.LISTENING_WAIT in line for line in job.said[-1:])
