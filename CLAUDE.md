@@ -577,7 +577,11 @@ See:
   analysis run's among them, and its next batch loads them again (since
   2026-12-01, MODELS-RUN-1: no generator keeps a model of its own; the
   module's cache is its one owner) —, and a stream's analysis and its
-  lyrics wait too, each job at its start, the stream's bytes on disk (below).
+  lyrics' embed wait too, each job at its start, the stream's bytes on disk
+  (below) — the lyrics' fetch from LRCLIB does not, the assistant reads them
+  while the stream plays (since 2026-12-01, PASSES-FIXES-1). A person's
+  analysis run waits for the music before it asks for its turn on the
+  accelerator, and its Stop ends a wait for that turn.
   A dump job holds before it begins and, since
   2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
   connection closed and resumed by Range —, a checksum's block, a table, an
@@ -588,7 +592,9 @@ See:
   waits: playback, the queue, the tracker and scrobbles, the Web UI and the
   assistant, a person's Scan, a backup a person starts (`backup create
   --now`: the Web UI's and the launcher's button; the weekly task waits —
-  since 2026-12-01, B-214), an artist page's LB request, serving peers (a
+  since 2026-12-01, B-214 — and gives its place to a person's that comes
+  while it waits: its part removed, the person's file its result, standing
+  for the week — B-244), an artist page's LB request, serving peers (a
   carry push included), chat and Support, the DHT's key re-announce.
 - **A dump's automatic update runs at night** (since 2026-11-30,
   DUMP-NIGHT-1; before it, once at the backend's start): one window for both
@@ -621,8 +627,8 @@ See:
   takes waits for its analysis on disk (since 2026-12-01, MODELS-RUN-1):
   `data/stream_spool/`, beside the transcode cache and never its LRU's
   victim, 2 GiB, its files the node's own, opened by no route, token or way
-  in of the queue — analysis's input and nothing else — and gone at its
-  job's end.
+  in of the queue — analysis's input and nothing else, fingerprinted where it
+  lies — and gone at its job's end.
 - **P2P-facing settings** (all in `user_settings`, defaults in
   `backend/routers/settings.py` `_DEFAULTS`): `sync.pass_on` ("Pass on what
   this node holds", since 2026-11-19 — the serving side of sharing, split

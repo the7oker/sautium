@@ -327,6 +327,40 @@ def test_a_pass_the_full_device_stops_says_so_once_and_leaves_the_rest_to_the_ne
 
 
 @pytest.mark.parametrize("kind", PASSES)
+def test_a_pass_begun_while_hqplayer_plays_loads_its_encoder_only_after_the_stop(db, kind,
+                                                                               monkeypatch):
+    """RELEASE-READ-1 L2: a pass begun while the music plays (a person's run
+    started then, the text half beginning after the music started) loads its
+    encoder at its first seam, after the wait — never at its start, only to
+    give it back at that wait."""
+    from desktop.p2p import load_meter
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    gen = PASSES[kind][1](db)
+    _encoder(monkeypatch, gen, Encoder())
+    loads, at_the_wait = [], []
+    real = gen.load_model
+    monkeypatch.setattr(gen, "load_model", lambda: loads.append(load_meter.listening.active) or real())
+
+    def the_music(held):
+        if held:
+            at_the_wait.append(list(loads))
+            load_meter.listening.set(False)
+
+    def seam():
+        load_meter.listening.hold(on_wait=the_music)
+        return False
+    load_meter.listening.set(True)
+    try:
+        stats = gen.generate_all(db, cancel_flag=seam)
+    finally:
+        load_meter.listening.set(False)
+    assert at_the_wait == [[]]                    # nothing loaded before the wait
+    assert loads and not any(loads)               # each load after the music's stop
+    assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
+
+
+@pytest.mark.parametrize("kind", PASSES)
 def test_a_text_that_does_not_fit_alone_fails_its_row_and_the_rest_are_written(db, caplog, kind):
     PASSES[kind][0](db, _texts(0))
     db.commit()

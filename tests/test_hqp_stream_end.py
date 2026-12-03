@@ -980,6 +980,75 @@ def test_a_wav_cuts_frames_are_counted_by_one_decode_whoever_asks_together(music
     assert probes == [mp3] and len(found) == 3 and len(set(found)) == 1 and found[0].kind == "float"
 
 
+def test_a_wav_cuts_ffmpeg_that_writes_nothing_is_stopped(tmp_path, monkeypatch):
+    """A source that gives nothing (a stalled share; here a pipe nobody writes): the read of ffmpeg ends at the
+    stall's deadline, ffmpeg stopped — a proxy thread is not held for good."""
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_STALL_S", 0.5)
+    started = []
+    real = transcode._Piped
+    monkeypatch.setattr(transcode, "_Piped", lambda cmd: started.append(real(cmd)) or started[-1])
+    fifo = tmp_path / "stalled.mp3"
+    os.mkfifo(fifo)
+    monkeypatch.setitem(transcode._kinds, (str(fifo), os.path.getmtime(fifo)),
+                        transcode._Kind("float", RATE, 2, 2 * RATE))
+    with transcode.wav_stream(str(fifo), 0.0) as (_at, _size, pieces):
+        next(pieces)
+        with pytest.raises(RuntimeError, match="wrote nothing"):
+            next(pieces)
+    assert started and started[0].proc.poll() is not None
+
+
+def test_a_wav_cuts_shortfall_up_to_a_second_is_made_up_with_silence(music, monkeypatch, caplog):
+    """ffmpeg giving fewer frames than the count (a decoder whose seek was not read): up to a second the stream is
+    made up with silence to its header's size, said; past a second it is an error."""
+    import logging
+    from streaming import transcode
+    caplog.set_level(logging.WARNING, logger="streaming.transcode")
+    mp3 = str(music / "a.mp3")
+    found = transcode._kind(mp3)
+    key = (mp3, os.path.getmtime(mp3))
+    monkeypatch.setitem(transcode._kinds, key, found._replace(frames=found.frames + 1000))
+    with transcode.wav_stream(mp3, 0.0) as (_at, size, pieces):
+        body = b"".join(pieces)
+    assert len(body) == size == 44 + (found.frames + 1000) * 8 and body[-1000 * 8:] == bytes(1000 * 8)
+    assert "1000 frames fewer" in caplog.text
+    monkeypatch.setitem(transcode._kinds, key, found._replace(frames=found.frames + 2 * RATE))
+    with transcode.wav_stream(mp3, 0.0) as (_at, _size, pieces):
+        with pytest.raises(RuntimeError, match="the header names"):
+            b"".join(pieces)
+
+
+def test_one_files_probe_does_not_hold_anothers(music, sources, monkeypatch):
+    """A probe in flight (a decode: tens of seconds an hour of MP3 on a Pi) holds the askers of that file alone."""
+    import threading
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_kinds", {})
+    gate = threading.Event()
+    real = transcode._probe
+    mp3 = str(music / "a.mp3")
+    monkeypatch.setattr(transcode, "_probe", lambda path: (gate.wait(10) if path == mp3 else None, real(path))[1])
+    held = threading.Thread(target=transcode._kind, args=(mp3,))
+    held.start()
+    assert _wait(lambda: (mp3, os.path.getmtime(mp3)) in transcode._probing)
+    assert transcode._kind(str(sources / "float.wav")).kind == "float"         # not behind the held one
+    gate.set()
+    held.join(30)
+    assert transcode._known_kind(mp3) == "float" and transcode._probing == {}
+
+
+def test_a_lossy_file_too_long_for_a_wav_goes_as_it_is(proxy, music, monkeypatch):
+    """Past what RIFF's sizes hold (~3.4 h of float stereo): the file itself goes, handed at once, and its seek is
+    refused in words — it does not begin at a second."""
+    from streaming import transcode
+    monkeypatch.setattr(transcode, "_kinds", {})
+    monkeypatch.setattr(transcode, "_WAV_DATA_MAX", 1000)
+    mp3 = str(music / "a.mp3")
+    assert transcode.cut_path(mp3, 0.0, None, {}) == mp3
+    assert transcode.cut_cached(mp3, 0.0, None) and not transcode.cut_begins(mp3)
+    assert proxy.begins(proxy.register_file(mp3, "audio/mpeg", start=0.0, end=None)) is False
+
+
 def test_a_wav_cut_past_its_end_does_not_begin_and_a_gone_source_is_looked_for(proxy, music, tmp_path, monkeypatch):
     """A second at or past its last frame is no opening of it (NoBegin, as a WAV file's own); a source gone from
     disk sends the node to look at its folder, as a file's own opening does."""

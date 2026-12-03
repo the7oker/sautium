@@ -2964,9 +2964,13 @@ async def enrich_cancel() -> Dict[str, Any]:
     if not _enrich_state["running"]:
         return {"success": False, "message": "No enrichment running"}
     _enrich_state["cancel_requested"] = True
-    # A run waiting for the music at a seam ends there
+    # A run waiting for the music, or for its turn on the accelerator behind
+    # another pass, ends there
     from desktop.p2p import load_meter
     load_meter.listening.interrupt()
+    device = sys.modules.get("device")      # never imported: no pass waits in its lane
+    if device is not None:
+        device.interrupt_waits()
     return {"success": True, "message": "Cancellation requested"}
 
 

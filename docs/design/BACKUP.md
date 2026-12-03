@@ -587,12 +587,24 @@ from the sketch above, each for a reason found while building:
   2026-12-01, B-214): `backup create --now` — the Web UI's "Back up now"
   and the launcher's "Create backup…" pass it, a hand-run CLI says it, and
   the line a paused run prints names it; with no flag, the weekly task's
-  contract, it waits. Since 2026-09-14 the job never runs inside the
-  backend, so the signal crosses through PostgreSQL: the backend holds a
+  contract, it waits. A person's backup that comes while the weekly one
+  waits takes its place (the design session's answer, 2026-12-01, B-244):
+  it cancels that one's wait (`pg_cancel_backend` on the session the
+  catalogue shows holding the making's lock and asking for the playback
+  lock) under a lock of its own held to its end (`SUPERSEDE_LOCK_KEY`); the
+  weekly maker — at its wait, or at its next read should the music have
+  stopped meanwhile — removes its part, lets the making's lock go, waits for
+  the person's backup to end and names its file as its own result, which
+  stands for the week (the weekly script uploads the newest file); should
+  that one end with no file, the weekly one is made after all. Both results
+  say so. A second person's backup meanwhile, or one beside a maker that is
+  not waiting, is refused as before. Since 2026-09-14 the job never runs
+  inside the backend, so the signal crosses through PostgreSQL: the backend holds a
   session advisory lock (`load_meter.PLAYBACK_LOCK_KEY`, `PlaybackSignal`,
   moved at the switch's edge since 2026-11-28 — on every load meter sample
   before) while the switch is on, and the job's dedicated session waits on
-  it, shared, between reads (`PlaybackHold`) — `pg_advisory_lock_shared`
+  it, shared, between reads (`PlaybackHold`) — `pg_advisory_xact_lock_shared`,
+  one statement a read (autocommit: the lock goes with it, since 2026-12-01),
   blocks in the server until the holder releases, an event rather than a
   poll, and a backend that dies takes the lock with it, so no stale flag
   can ever hang a backup. A cancel aborts a blocked wait by cancelling the
@@ -636,7 +648,9 @@ from the sketch above, each for a reason found while building:
   under `/app/data/backup` (bind mount `./data/backup`) with the `.sbk`
   suffix, a non-zero exit on any failure, and a terminal counter whose
   `counting…` / `dumping…` / `identity…` lines the script's log filter
-  strips. It waits while HQPlayer plays on this machine (no `--now`).
+  strips. It waits while HQPlayer plays on this machine (no `--now`), and a
+  person's backup that comes meanwhile takes its place: its result is then
+  that backup's file (B-244).
   Changing any of it means changing that script.
 - **Docker needs the PG 18 client.** jammy's `postgresql-client` is 14 and
   refuses an 18 server; both Dockerfiles install `postgresql-client-18`

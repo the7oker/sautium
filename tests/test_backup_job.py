@@ -43,8 +43,9 @@ def say(**line):
 say(phase="counting")
 say(phase="dumping", bytes=1000, total=4000)
 mode = os.environ["STAND_IN_MODE"]
-if mode == "done":
-    say(phase="done", name="sautium-backup-abc-2026-11-19.sbk", size=4000, sha256="0" * 64)
+if mode in ("done", "took_place"):
+    say(phase="done", name="sautium-backup-abc-2026-11-19.sbk", size=4000, sha256="0" * 64,
+        **({"took_place": True} if mode == "took_place" else {}))
     sys.exit(0)
 if mode == "error":
     say(phase="error", message="not enough space in /app/data/backup: 1.0 GB free, 3.0 GB needed")
@@ -91,7 +92,8 @@ def _ended(seconds: float = 20) -> dict:
 def test_the_job_gets_no_password_and_the_databases_login(job):
     assert backup_job.start() is True
     ended = _ended()
-    assert ended["done"] == {"name": "sautium-backup-abc-2026-11-19.sbk", "size": 4000}
+    assert ended["done"] == {"name": "sautium-backup-abc-2026-11-19.sbk", "size": 4000,
+                             "took_place": False}
     assert ended["error"] is None and job.woken
     seen = json.loads(job.seen.read_text())
     assert seen["env"] == {"SAUTIUM_BACKUP_PASSWORD": None, "POSTGRES_PASSWORD": "the database's",
@@ -103,6 +105,14 @@ def test_the_job_gets_no_password_and_the_databases_login(job):
     assert '"create", "--now", "--progress-json", "--cancel-on-stdin"' in source
     assert "--password" not in source and "stdin.write" not in source
     assert "p2p_password" not in source and "P2P_" not in source
+
+
+def test_a_backup_made_in_the_weekly_ones_place_says_so(job, monkeypatch):
+    """B-244: the result of a person's backup that took the place of the
+    weekly one waiting for the music carries it to the sheet."""
+    monkeypatch.setenv("STAND_IN_MODE", "took_place")
+    assert backup_job.start() is True
+    assert _ended()["done"]["took_place"] is True
 
 
 def test_one_job_at_a_time_and_a_cancel_is_the_pipes_end(job, monkeypatch):

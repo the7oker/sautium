@@ -227,8 +227,8 @@ class _Hold:
     def __init__(self, _dsn):
         pass
 
-    def sole_maker(self):
-        pass
+    def sole_maker(self, person=False):
+        return False
 
     def wait(self, on_pause=None):
         pass
@@ -299,6 +299,9 @@ def test_one_backup_of_a_node_is_made_at_a_time_whoever_makes_it(backup_mod, scr
     try:
         with pytest.raises(backup_mod.nb.Refused, match="another backup of this node is being made"):
             backup_mod.create(out_dir=tmp_path)
+        # a person's too, beside a maker that does not wait for the music (B-244)
+        with pytest.raises(backup_mod.nb.Refused, match="another backup of this node is being made"):
+            backup_mod.create(out_dir=tmp_path, beside_music=True)
         assert part.read_bytes() == b"the first maker's" and made == []
     finally:
         first.close()
@@ -368,3 +371,223 @@ def test_a_backup_a_person_starts_runs_beside_the_music_and_the_weekly_one_waits
         playing.close()                 # the music stops: the backend's session lets go
     job.join(15)
     assert weekly == {"r": {"name": "x.sbk"}}
+
+
+@pytest.fixture
+def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
+    """The weekly task's maker and a person's, each in a thread of its own
+    named after it, writing as node_backup does between reads (a part file,
+    each read asked of `wait_ok`, the part removed whatever ends it); the
+    person's reads wait for `person_reads`; the music plays from the start."""
+    import psycopg2
+    import p2p_identity
+    key = _key()
+    monkeypatch.setattr(p2p_identity, "load_signing_key", lambda _settings: key)
+    monkeypatch.setattr(backup_mod, "node", lambda: {"username": "owner", "pubkey": "ab" * 32})
+    monkeypatch.setattr(type(backup_mod.settings), "database_url", property(lambda self: scratch_dsn))
+    monkeypatch.setattr(backup_mod, "build_identity", lambda: {"commit": "c" * 40, "build": "test"})
+    monkeypatch.setattr(backup_mod, "pg_target", lambda: None)
+    monkeypatch.setattr(backup_mod, "identity_dir", lambda: tmp_path)
+    nb = backup_mod.nb
+    ns = type("Makers", (), {})()
+    ns.person_reads, ns.person_fails, ns.said, ns.ended = threading.Event(), [], [], {}
+    ns.paused = threading.Event()
+
+    def made(out, *, wait_ok, cancel, **_kw):
+        who = threading.current_thread().name
+        part = out / f"{who}{nb.PART_SUFFIX}"
+        part.write_bytes(b"part")
+        try:
+            for _ in range(3):
+                wait_ok()
+                if cancel.is_set():
+                    raise nb.Cancelled("backup cancelled")
+                if who == "person":
+                    assert ns.person_reads.wait(15)
+                    if ns.person_fails:
+                        raise nb.BackupError("pg_dump failed")
+            final = out / f"{who}{nb.FILE_SUFFIX}"
+            part.rename(final)
+            return {"path": final, "size": 4, "sha256": "ab", "dump_size": 3}
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+    monkeypatch.setattr(nb, "create_backup", made)
+
+    def start(who, **kw):
+        def progress(phase, **_f):
+            ns.said.append((who, phase))
+            if phase == "paused":
+                ns.paused.set()
+
+        def run():
+            try:
+                ns.ended[who] = backup_mod.create(out_dir=tmp_path, progress=progress, **kw)
+            except BaseException as e:      # said by the assertions, never lost with the thread
+                ns.ended[who] = e
+        t = threading.Thread(target=run, name=who, daemon=True)
+        t.start()
+        return t
+
+    ns.start, ns.dir = start, tmp_path
+    ns.files = lambda: sorted(p.name for p in tmp_path.iterdir()
+                              if p.name.endswith((nb.PART_SUFFIX, nb.FILE_SUFFIX)))
+    ns.playing = psycopg2.connect(scratch_dsn)
+    ns.playing.autocommit = True
+    ns.playing.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+    yield ns
+    ns.person_reads.set()
+    ns.playing.close()
+
+
+def test_a_persons_backup_takes_the_place_of_the_weekly_one_waiting_for_the_music(
+        backup_mod, two_makers):
+    """B-244, the design session's answer of 2026-12-01 to B-214's decision: a
+    person's backup is made at once, also while the weekly one waits for the
+    music — that one gives way (its part removed) and waits for the person's
+    to end, whose file then stands for the week: the weekly task's result
+    names it (and uploads the newest file). Both results say so."""
+    m = two_makers
+    weekly = m.start("weekly")
+    assert m.paused.wait(15)
+    assert m.files() == ["weekly.sbk.part"]
+    person = m.start("person", beside_music=True)
+    _wait_for(lambda: m.files() == ["person.sbk.part"])          # the weekly one gave way
+    assert ("weekly", "gave_way") in m.said
+    weekly.join(0.3)
+    assert weekly.is_alive() and m.ended == {}                # it waits for the person's end
+    m.person_reads.set()
+    person.join(15)
+    weekly.join(15)
+    path = m.ended["person"]["path"]
+    assert path.name == "person.sbk" and m.ended["person"]["took_place"] is True
+    assert m.ended["weekly"] == {"path": path, "size": 4, "made_by_person": True}
+    assert m.files() == ["person.sbk"]
+
+
+def test_the_weekly_backup_is_made_after_all_when_the_one_in_its_place_ends_with_no_file(
+        backup_mod, two_makers):
+    m = two_makers
+    m.person_fails.append(True)
+    weekly = m.start("weekly")
+    assert m.paused.wait(15)
+    person = m.start("person", beside_music=True)
+    _wait_for(lambda: m.files() == ["person.sbk.part"])
+    m.paused.clear()
+    m.person_reads.set()
+    person.join(15)
+    assert isinstance(m.ended["person"], backup_mod.nb.BackupError)
+    assert m.paused.wait(15)                  # its own again, and the music still plays
+    assert m.files() == ["weekly.sbk.part"]
+    m.playing.close()
+    weekly.join(15)
+    assert m.ended["weekly"]["path"].name == "weekly.sbk"
+
+
+def test_a_second_persons_backup_is_refused_while_one_takes_the_weekly_ones_place(
+        backup_mod, two_makers):
+    m = two_makers
+    m.start("weekly")
+    assert m.paused.wait(15)
+    m.start("person", beside_music=True)
+    _wait_for(lambda: m.files() == ["person.sbk.part"])
+    with pytest.raises(backup_mod.nb.Refused, match="another backup of this node is being made"):
+        backup_mod.create(out_dir=m.dir, beside_music=True)
+
+
+def test_a_weekly_maker_the_music_let_go_gives_way_at_its_next_read(backup_mod, scratch_dsn):
+    """A person's backup decided on a weekly one waiting for the music, whose
+    wait ended meanwhile (the music stopped): its cancel lands nowhere, and
+    the maker gives way at its next read all the same — the supersede lock
+    is what it reads."""
+    import psycopg2
+    person = psycopg2.connect(scratch_dsn)
+    person.autocommit = True
+    hold = backup_mod.PlaybackHold(scratch_dsn)
+    try:
+        hold.wait()                                         # nobody plays, nobody takes its place
+        person.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.SUPERSEDE_LOCK_KEY,))
+        with pytest.raises(backup_mod._GaveWay):
+            hold.wait()
+    finally:
+        hold.close()
+        person.close()
+
+
+def test_a_maker_giving_way_takes_the_persons_late_signal_for_none_and_its_own_cancel(
+        backup_mod, scratch_dsn):
+    """The person's cancel may land on the maker that gave way at its next
+    read, inside its wait for the person's end: that wait is asked again —
+    only the maker's own Cancel ends it."""
+    import psycopg2
+    person = psycopg2.connect(scratch_dsn)
+    person.autocommit = True
+    person.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.SUPERSEDE_LOCK_KEY,))
+    hold = backup_mod.PlaybackHold(scratch_dsn)
+    own = threading.Event()
+    ended = {}
+    try:
+        hold.sole_maker()
+        pid = hold._conn.get_backend_pid()
+
+        def give():
+            try:
+                hold.give_place(own.is_set)
+                ended["r"] = "its making's lock again"
+            except BaseException as e:
+                ended["r"] = e
+        t = threading.Thread(target=give, daemon=True)
+        t.start()
+        waits = ("SELECT count(*) FROM pg_locks WHERE pid = %s AND NOT granted "
+                 "AND locktype = 'advisory'")
+        cur = person.cursor()
+        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
+        cur.execute("SELECT pg_cancel_backend(%s)", (pid,))      # the person's late signal
+        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
+        t.join(0.3)
+        assert t.is_alive() and ended == {}
+        person.close()                                         # the person's backup ends
+        t.join(15)
+        assert ended == {"r": "its making's lock again"}
+
+        # … and its own Cancel ends that wait
+        person = psycopg2.connect(scratch_dsn)
+        person.autocommit = True
+        person.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.SUPERSEDE_LOCK_KEY,))
+        ended.clear()
+        t = threading.Thread(target=give, daemon=True)
+        t.start()
+        cur = person.cursor()
+        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
+        own.set()
+        hold.cancel()
+        t.join(15)
+        assert isinstance(ended["r"], backup_mod.nb.Cancelled)
+    finally:
+        hold.close()
+        person.close()
+
+
+def test_the_result_says_the_person_s_backup_took_the_weekly_ones_place(backup_mod, capsys):
+    path = backup_mod.Path("/x/a.sbk")
+    backup_mod.JsonProgress().done({"path": path, "size": 10, "sha256": "ab", "dump_size": 9,
+                                    "took_place": True})
+    assert json.loads(capsys.readouterr().out) == {
+        "phase": "done", "path": "/x/a.sbk", "name": "a.sbk", "size": 10, "sha256": "ab",
+        "dump_size": 9, "took_place": True}
+    backup_mod.HumanProgress().done({"path": path, "size": 10, "sha256": "ab", "dump_size": 9,
+                                     "took_place": True})
+    assert "took the place of the backup that was waiting" in capsys.readouterr().out
+    backup_mod.HumanProgress().done({"path": path, "size": 10, "made_by_person": True})
+    out = capsys.readouterr().out
+    assert "a person started in this one's place" in out and "/x/a.sbk  10 bytes" in out
+    assert "in the place of the weekly backup" in backup_task.describe_event(
+        {"phase": "done", "name": "a.sbk", "size": 10, "took_place": True}, "Backup")
+
+
+def _wait_for(cond, timeout=15):
+    import time
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
