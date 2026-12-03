@@ -109,7 +109,11 @@ services:
     networks:
       - sautium-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-musicai} -d ${POSTGRES_DB:-music_ai}"]
+      # The maintenance database, never the node's: an update copies the
+      # node's database, and the copy holds it against every new connection
+      # for minutes — a check that asked it read unhealthy, and compose then
+      # starts nothing that depends on it (B-259)
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-musicai} -d postgres"]
       interval: 10s
       timeout: 5s
       retries: 5

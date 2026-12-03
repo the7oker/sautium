@@ -68,6 +68,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -109,6 +110,8 @@ UPDATE_NOOP_FLOOR = 24 * 3600            # not again within a day of one that ch
 DIAGNOSTICS_FLOOR = 600
 HELD_FLOOR = 600                         # after a refusal for the checkout's own files: the person fixes them
 RETRY_BACK = 3600                        # a way back whose database did not go back, tried again
+DATABASE_WAIT = 600                      # how long the agent follows the database's health before it starts the node
+EVENTS_GRACE = 60                        # past a health stream's --until, the agent ends it itself
 # The requests folder: what one run removes at most, and how deep
 DRAIN_MAX = 10000
 DRAIN_DEPTH = 8
@@ -660,6 +663,59 @@ def _close_sessions(name: str) -> str:
             f"WHERE datname = '{name}' AND pid <> pg_backend_pid()")
 
 
+def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
+    """What Docker reads of the database container's health — `healthy`,
+    `starting`, `unhealthy`, or `stopped` where it does not run — once it
+    reads neither `starting` nor `unhealthy`, or at the end of `wait`
+    seconds: followed by Docker's own health events, never asked again on a
+    timer. A copy of the database holds its lock against every new
+    connection to it, and a check that asked that database read `unhealthy`
+    after its retries (B-259) — compose's `up --wait` then fails at once,
+    on the database itself and on every service that depends on it."""
+    container = compose("ps", "-q", "postgres", root=root).stdout.decode().strip()
+    if not container:
+        return "stopped"
+    # Taken before the look: a change after it comes as an event, replayed
+    since = time.time()
+    code, said, err = docker(root)(["container", "inspect", "--format", "{{if .State.Running}}{{if .State.Health}}"
+                                    "{{.State.Health.Status}}{{else}}running{{end}}{{end}}", container], 60)
+    if code != 0:
+        raise Refusal("failed", f"docker could not say how the database's container is: {err.strip()[-300:]}")
+    health = said.strip() or "stopped"
+    if health not in ("starting", "unhealthy"):
+        return health
+    log(f"the database's container reads {health}: waiting for Docker to read it healthy")
+    # How long the stream has, judged on the monotonic clock: a clock stepped
+    # at boot (a Pi has no RTC) moves neither the daemon's timer nor this
+    left, started, fired = since + wait - time.time(), time.monotonic(), []
+    events = subprocess.Popen(["docker", "events", "--since", f"{since:.6f}", "--until", f"{since + wait:.6f}",
+                               "--filter", f"container={container}", "--filter", "event=health_status",
+                               "--filter", "event=die", "--format", "{{.Action}}"],
+                              cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # The stream ends at --until by the daemon's own timer; one that took the
+    # request and never ends it holds no agent past its time
+    guard = threading.Timer(left + EVENTS_GRACE, lambda: fired.append(True) or events.kill())
+    guard.start()
+    try:
+        for line in events.stdout:
+            action = line.decode("utf-8", "replace").strip()
+            if action == "die":
+                return "stopped"
+            health = action.rpartition(" ")[2] or health
+            if health == "healthy":
+                return health
+    finally:
+        guard.cancel()
+        events.kill()
+        _, err = events.communicate()
+    if fired:
+        log(f"Docker's health stream ran {EVENTS_GRACE} s past its end: the agent ended it")
+    elif time.monotonic() - started < left - 1:
+        said = err.decode("utf-8", "replace").strip()[-300:] or f"exit {events.returncode}"
+        raise Refusal("failed", f"Docker's events of the database's container ended before their time: {said}")
+    return health
+
+
 def _database_up(root: Path) -> bool:
     """The database's container up and healthy: after a power cut the agent
     may start before Docker has, or while PostgreSQL recovers. Started
@@ -667,8 +723,13 @@ def _database_up(root: Path) -> bool:
     (--no-recreate): where a line of .env moved, a plain `up` would replace
     the container under the running node — the update's own step, taken
     once the node is stopped (_healthy)."""
-    return compose("up", "-d", "--no-recreate", "--wait", "--wait-timeout", "600", "postgres", root=root,
-                   timeout=700, check=False).returncode == 0
+    if compose("up", "-d", "--no-recreate", "postgres", root=root, timeout=700, check=False).returncode != 0:
+        return False
+    try:
+        return _database_health(root) == "healthy"
+    except Refusal as e:
+        log(f"the database's container is not known to be up: {e.detail}")
+        return False
 
 
 def _database_running(root: Path) -> bool:
@@ -806,16 +867,30 @@ def _restore(root: Path, env: Dict[str, str], copy: str) -> None:
     _psql(root, env, *steps)
 
 
-def _healthy(root: Path) -> bool:
-    """The new node up and answering its health check, by Docker's own wait
-    (the Linux file gives a start half an hour before a failing check
-    counts: its migrations run before it serves)."""
+def _healthy(root: Path) -> Optional[str]:
+    """The node up and answering its health check, by Docker's own wait (the
+    Linux file gives a start half an hour before a failing check counts: its
+    migrations run before it serves): None, else what stopped it, in Docker's
+    words. The database's health first — after its copy, after its restore:
+    compose starts nothing that depends on a database that reads unhealthy,
+    and a container it makes again reads `starting`, which it waits on."""
+    try:
+        health = _database_health(root)
+    except Refusal as e:
+        health = f"unknown ({e.detail})"
+    # Started whatever the database read: where its configuration moved, the
+    # `up` makes it again and waits on the new one — the one way out of a
+    # container that reads unhealthy for good
     result = compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "2400", root=root,
                      timeout=2500, check=False)
-    if result.returncode != 0:
-        said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        log(f"the node did not come up healthy: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}")
-    return result.returncode == 0
+    if result.returncode == 0:
+        return None
+    said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    said = f"docker compose up said: {' / '.join(said[-3:]) or 'exit ' + str(result.returncode)}"
+    if health not in ("healthy", "stopped"):
+        said = f"the database's container read {health} after a wait of up to {DATABASE_WAIT // 60} minutes; {said}"
+    log(f"the node did not come up healthy: {said}")
+    return said
 
 
 def _body_answers(root: Path) -> bool:
@@ -977,9 +1052,13 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
                                                          check=False))
     if moving.get("copy"):
         restored = step("put the database back", lambda: _restore(root, env, moving["copy"]))
-    if not _healthy(root):
-        return "failed", ("the release before it did not start again after the way back"
-                          + (f" ({'; '.join(problems)})" if problems else "") + ": see the node's log"), restored
+    try:
+        said = _healthy(root)
+    except (OSError, subprocess.SubprocessError) as e:
+        said = f"{type(e).__name__}: {e}"
+    if said is not None:
+        return "failed", ("the node is down: the way back's last step, its start, failed — " + said
+                          + (f" (before it, it could not {'; '.join(problems)})" if problems else "")), restored
     if problems:
         return "failed", f"the node is back on the release before it, but: {'; '.join(problems)}", restored
     return "undone", ("the node is back on the release before it"
@@ -1194,7 +1273,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         if moving is None and not was_up:
             # Nothing moved: a node that was stopped whole stays so
             compose("stop", "postgres", root=root, check=False)
-    healthy, why = False, "did not come up healthy"
+    healthy, why = False, None
     try:
         log("stopping the node, then the copy of its database")
         compose("stop", "backend", root=root)
@@ -1208,9 +1287,13 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
         if changed or removed:
             log(".env follows this machine's memory: " + ", ".join(
                 [f"{key}={postgres[key]}" for key in changed] + [f"{key} removed" for key in removed]))
-        healthy = _healthy(root)
-        if healthy and not _body_answers(root):
-            healthy, why = False, "came up, but its host agent does not start"
+        said = _healthy(root)
+        if said is not None:
+            why = f"did not come up healthy ({said})"
+        elif _body_answers(root):
+            healthy = True
+        else:
+            why = "came up, but its host agent does not start"
     except Exception as e:                # whatever stopped it, the way back below runs
         why = f"could not be put in place ({getattr(e, 'detail', None) or f'{type(e).__name__}: {e}'})"
         log(f"the update stopped: {why}")
@@ -1254,7 +1337,7 @@ def resume(state: dict, now: float, root: Path = None) -> Optional[Tuple[str, st
     env = read_env(root / ".env")
     moved = (not moving.get("from_only") and image_of(root) == moving["tag"]
              and git("rev-parse", "--verify", "HEAD", root=root) == moving["to"])
-    if moved and _healthy(root) and _body_answers(root):
+    if moved and _healthy(root) is None and _body_answers(root):
         log(f"an update to {moving['name']} did not finish its run, and the release is up: kept")
         return "updated", "the update finished at the agent's next start: " + \
             _finished(state, root, env, moving, now), moving["name"], None
