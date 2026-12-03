@@ -191,7 +191,8 @@ class _ArtistReading:
     def __init__(self):
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
-        self._works: Dict[str, Tuple[set, Dict[str, list]]] = {}
+        self._albums: Dict[frozenset, set] = {}
+        self._recordings: Dict[frozenset, Dict[str, list]] = {}
         self._verdicts: Optional[Dict[str, str]] = None
         self._mark: Optional[str] = None
         # what the reading left to the AI canon: the name it wrote → the
@@ -206,17 +207,18 @@ class _ArtistReading:
         self._confirmed: Dict[tuple, tuple] = {}
         self._targets: Dict[str, str] = {}
         self._titles: Dict[tuple, Tuple[bool, list]] = {}
+        self._spelling: Dict[str, str] = {}
 
     def __call__(self, name: str, album: Optional[str], titles: Sequence[str],
                  title: Optional[str] = None, seconds: Optional[float] = None) -> str:
-        if name not in self._names:
-            self._names[name] = self._read(name)
-        spelling, artists = self._names[name]
         try:
+            if name not in self._names:
+                self._names[name] = self._read(name)
+            spelling, artists = self._names[name]
             return self._choose(spelling, artists, album, titles, title, seconds)
         except _Wait:
             self.waited = True
-            return spelling
+            return self._spelling[name]
 
     def prints(self, f: dict) -> Sequence:
         """The prints a confident binding of `f` reads ((release gid, title),
@@ -306,16 +308,19 @@ class _ArtistReading:
         the decision lacks is asked at once."""
         import mb_answers
         from canon import confirm
-        from canon.content import _VA_GID
-        key = (spelling, premise.__name__)
+        from canon.content import _VA_GID, _VA_NAME
+        key = (spelling, premise.__name__, frozenset(g for _n, gids in artists.values() for g in gids))
         if key not in self._confirmed:
             out: Dict[str, Tuple[str, list]] = {}
             waits = False
             for _name, gids in artists.values():
                 for g in gids:
-                    if g == _VA_GID:        # MusicBrainz's constant
-                        out.setdefault(str(artist_uuid(_name)), (_name, []))[1].append(g)
-                        self._targets[g] = g
+                    if g == _VA_GID:
+                        # MusicBrainz's constant, read off a placeholder alone
+                        # (_read): a slice's alias onto it names nothing
+                        if spelling == _VA_NAME:
+                            out.setdefault(str(artist_uuid(_VA_NAME)), (_VA_NAME, []))[1].append(g)
+                            self._targets[g] = g
                         continue
                     a = self._answer("artist", g)
                     data = mb_answers.artist(a.target) if a is not None and a.known else None
@@ -341,11 +346,12 @@ class _ArtistReading:
         the candidate."""
         import mb_answers
         from canon import confirm
-        recs = self._works_of(name, gids)[1].get(key, ())
+        recs = self._recordings_of(gids).get(key, ())
         if not self.checked:
             return bool(recs), [ms for _g, ms in recs if ms]
-        if (name, key) in self._titles:
-            return self._titles[(name, key)]
+        memo = (frozenset(gids), key)
+        if memo in self._titles:
+            return self._titles[memo]
         held, lengths, waits = False, [], False
         targets = [self._targets.get(g, g) for g in gids]
         for g, _ms in recs:
@@ -360,7 +366,7 @@ class _ArtistReading:
                     lengths.append(data["length_ms"])
         if waits:
             raise _Wait
-        self._titles[(name, key)] = (held, lengths)
+        self._titles[memo] = (held, lengths)
         return held, lengths
 
     def _verdict(self, spelling: str) -> Optional[str]:
@@ -371,8 +377,8 @@ class _ArtistReading:
                               for r in db_query("SELECT name, mb_name FROM ai_artist_verdicts")}
         return self._verdicts.get(str(artist_uuid(spelling)))
 
-    @staticmethod
-    def _read(name: str):
+    def _read(self, name: str):
+        from canon import confirm
         from canon.content import name_parts
         from canon.identity import _clean_artist_name
         from canon.match import _PHANTOM_SEP, _mb_spelling, _whole_variants, match_whole_gids
@@ -381,16 +387,27 @@ class _ArtistReading:
         from uuid_utils import artist_uuid
         from canon.content import _VA_GID, _VA_NAME, _VA_NAMES
         cleaned = _clean_artist_name(name) or name
+        self._spelling[name] = cleaned
         if cleaned.strip().lower() in _VA_NAMES:
             # a placeholder ("Various", "VA") is MusicBrainz's Various Artists
             return _VA_NAME, {str(artist_uuid(_VA_NAME)): (_VA_NAME, [_VA_GID])}
         safe = detect_compound_type(cleaned)
         if safe:
             cleaned = safe[2][0]
-        elif not match_whole_gids(cleaned):
-            parts = name_parts(cleaned)
-            if parts:
-                cleaned = parts[0][0]
+        else:
+            whole = match_whole_gids(cleaned)
+            # on a node fed by slices, a whole and a compound's parts are
+            # MusicBrainz's as its answers bear them out: a slice's row alone
+            # neither keeps a collaboration whole nor splits one
+            if whole and self.checked:
+                whole = self._confirm(cleaned, {"": (cleaned, whole)}, confirm.phantom_premise)
+            if not whole:
+                parts = name_parts(cleaned)
+                if parts and self.checked and not all(
+                        self._confirm(p, {"": (p, gids)}, confirm.part_premise) for p, gids in parts):
+                    parts = []
+                if parts:
+                    cleaned = parts[0][0]
         spellings = list(dict.fromkeys(v.lower() for n in (cleaned, _mb_spelling(cleaned))
                                        for v in _whole_variants(n)))
         rows = db_query("""
@@ -419,15 +436,15 @@ class _ArtistReading:
                 titles: Sequence[str], title: Optional[str], seconds: Optional[float]) -> str:
         from discography import release_match_key
         names = [n for n, _ in artists.values()]
-        works = {n: self._works_of(n, gids) for n, gids in artists.values()}
+        gids_of = {n: g for n, g in artists.values()}
         key = release_match_key(album) if album else None
-        fit = [n for n in names if key and key in works[n][0]]
+        fit = [n for n in names if key and key in self._albums_of(gids_of[n])]
         if len(fit) == 1:
             return fit[0]
         names = fit or names
         keys = {folded(without_remaster(t)) for t in titles if t}
-        gids_of = {n: g for n, g in artists.values()}
-        held = {n: sum(self._title(n, gids_of[n], k)[0] for k in keys & works[n][1].keys()) for n in names}
+        held = {n: sum(self._title(n, gids_of[n], k)[0]
+                       for k in keys & self._recordings_of(gids_of[n]).keys()) for n in names}
         own = folded(without_remaster(title)) if title else None
         timed = {n for n in names if own and seconds is not None and any(
             abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in self._title(n, gids_of[n], own)[1])}
@@ -442,14 +459,13 @@ class _ArtistReading:
         its length, or two of its copy's titles: the channels that decide
         among names, asked of one."""
         from discography import release_match_key
-        albums, recordings = self._works_of(name, gids)
-        if album and release_match_key(album) in albums:
+        if album and release_match_key(album) in self._albums_of(gids):
             return True
         own = folded(without_remaster(title)) if title else None
         if own and seconds is not None and any(
                 abs(ms / 1000.0 - seconds) <= TRACK_LENGTH_FIT_S for ms in self._title(name, gids, own)[1]):
             return True
-        keys = {folded(without_remaster(t)) for t in titles if t} & recordings.keys()
+        keys = {folded(without_remaster(t)) for t in titles if t} & self._recordings_of(gids).keys()
         return sum(self._title(name, gids, k)[0] for k in keys) >= 2
 
     def _candidates(self, name: str) -> Dict[str, Tuple[str, list]]:
@@ -482,15 +498,14 @@ class _ArtistReading:
             out.setdefault(str(artist_uuid(r["name"])), (r["name"], []))[1].append(r["gid"])
         return out
 
-    def _works_of(self, name: str, gids: list) -> Tuple[set, Dict[str, list]]:
-        """An MB artist's albums (release_match_key of its groups' and
+    def _albums_of(self, gids: list) -> set:
+        """MB artists' albums (release_match_key of their groups' and
         releases' titles — on a node fed by slices, of the groups
-        MusicBrainz's browse of the artist answers) and recordings (folded
-        title → [(gid, length ms)]), its namesakes' of one name together."""
-        if name not in self._works:
+        MusicBrainz's browse of each artist answers)."""
+        memo = frozenset(gids)
+        if memo not in self._albums:
             import mb_answers
             from canon.match import release_title_keys
-            from db_pool import db_query
             from discography import release_match_key
             if self.checked:
                 albums, waits = set(), False
@@ -505,15 +520,24 @@ class _ArtistReading:
                     raise _Wait
             else:
                 albums = set().union(*release_title_keys(gids).values())
+            self._albums[memo] = albums
+        return self._albums[memo]
+
+    def _recordings_of(self, gids: list) -> Dict[str, list]:
+        """MB artists' recordings: folded title → [(gid, length ms)]. Read
+        only where the album channel did not decide."""
+        memo = frozenset(gids)
+        if memo not in self._recordings:
+            from db_pool import db_query
             titles: Dict[str, list] = defaultdict(list)
             for r in db_query("""
                 SELECT DISTINCT r.gid::text AS gid, r.name, r.length FROM mb_artist a
                   JOIN mb_artist_credit_name cn ON cn.artist = a.id
                   JOIN mb_recording r ON r.artist_credit = cn.artist_credit
-                 WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": gids}):
+                 WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": list(gids)}):
                 titles[folded(r["name"])].append((r["gid"], r["length"]))
-            self._works[name] = (albums, titles)
-        return self._works[name]
+            self._recordings[memo] = titles
+        return self._recordings[memo]
 
 
 def file_identity(f: dict, read_artist) -> Tuple[str, str]:
@@ -878,6 +902,11 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
             identify(files, read)
             for f in files:
                 if f["waits"]:
+                    # a placed file stays on its track while MusicBrainz is
+                    # asked (a new namesake, a new release of its group):
+                    # the answer's wake settles it once, never twice
+                    if f["track_artist"]:
+                        f["to"] = (f["track_title"], f["track_artist"])
                     waiting[str(artist_uuid(f["to"][1]))] |= f["asks"]
         # an old track every file of which goes to one track follows them whole
         # (rehome_file_track: listens, sessions, lyrics with it); one whose

@@ -545,7 +545,7 @@ def _renormalize_artists(db: Session, dry_run: bool) -> Dict:
             if mid != sid:
                 # merges tracks/albums under the survivor's name (recomputed
                 # on the current rule) and repoints every association
-                recanonicalize_artist(db, mid, sname)
+                recanonicalize_artist(db, mid, sname, rekey=True)
                 stats["merged"] += 1
         done.update(m[0] for m in members)
     for old, new, _ in changed:

@@ -655,3 +655,74 @@ def test_a_woken_run_judges_only_the_collisions_of_the_artists_it_woke(node, mb)
     with node.cursor() as cur:
         cur.execute("SELECT DISTINCT mbid::text FROM mbws_queue WHERE kind = 'artist'")
         assert cur.fetchall() == [(two,)]
+
+
+# ---- CANON-SYNC-1 review round 1: the reading on a node fed by slices
+def _files(cur):
+    cur.execute("SELECT id, track_id::text FROM media_files ORDER BY id")
+    return cur.fetchall()
+
+
+def _read_until_still(rounds=4):
+    for _ in range(rounds):
+        _settle_files()
+        drain()
+    _settle_files()
+
+
+def test_a_placed_file_stays_on_its_track_while_a_new_candidate_is_asked(node, mb):
+    """A file the reading placed on MusicBrainz's name is not moved back to
+    its tag's spelling while a new slice's candidate waits for MusicBrainz:
+    the answer settles it once, never twice."""
+    band, group, rel, other = mbid(), mbid(), mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Beach Boys").album("Pet Sounds", SONGS)
+        cur.execute("UPDATE media_files SET raw_artist = 'Beach Boys'")     # the tag's
+        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel)
+    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs)
+    _read_until_still()
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["The Beach Boys"]
+        placed = _files(cur)
+        Slice(cur).artist(other, "Beach Boys")      # a namesake of the tag, not answered yet
+
+    _settle_files()
+
+    with node.cursor() as cur:
+        assert _files(cur) == placed
+        cur.execute("SELECT 1 FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", (other,))
+        assert cur.fetchone() == (1,)
+
+
+def test_a_slices_alias_onto_various_artists_names_nothing(node, mb):
+    """Various Artists is read off a placeholder alone: a slice hanging the
+    tag's name on MusicBrainz's constant as an alias moves no file there."""
+    from canon.content import _VA_GID
+    with node.cursor() as cur:
+        Library(cur, "Foo Fighterz").album("Colour", [("Everlong", 250)])
+        Slice(cur).artist(_VA_GID, "Various Artists", aliases=["Foo Fighterz"])
+    mb.artist(_VA_GID, "Various Artists", aliases=["Foo Fighterz"])
+
+    _read_until_still()
+
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["Foo Fighterz"]
+    assert ("artist_release_groups", _VA_GID) not in mb.asked
+
+
+def test_a_compound_splits_only_on_parts_musicbrainz_names(node, mb):
+    """A slice's row for a part of a compound tag does not split it: each
+    part must be one MusicBrainz names so."""
+    bei, forged = mbid(), mbid()
+    with node.cursor() as cur:
+        Library(cur, "Bei Bei & Shawn Lee").album("Into the Wind", [("Cherry Blossom", 210)])
+        s = Slice(cur)
+        s.artist(bei, "Bei Bei")
+        s.artist(forged, "Shawn Lee")
+    mb.artist(bei, "Bei Bei")
+    mb.artist(forged, "Somebody Else")
+
+    _read_until_still()
+
+    with node.cursor() as cur:
+        assert [r[0] for r in _artist_rows(cur)] == ["Bei Bei & Shawn Lee"]

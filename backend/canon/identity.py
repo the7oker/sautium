@@ -663,7 +663,7 @@ def names_a_file(db: Session, artist_id) -> bool:
                            {"a": str(artist_id)}).scalar())
 
 
-def recanonicalize_artist(db: Session, source_id, canonical_name: str) -> str:
+def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bool = False) -> str:
     """Move an artist (and its primary tracks/albums) onto a canonical name.
 
     Generalises the clean-pass rename/merge to an arbitrary target name
@@ -679,10 +679,12 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str) -> str:
 
     An artist a file's identity names (names_a_file) is never moved: it is
     stamped and returned as it is, the caller's facts (its MBID) written
-    onto it.
+    onto it — except by `rekey`, the identity rule's own merge of rows one
+    name folds to under the new rule (canon.migrations), which the reading
+    would reach the same way.
     """
     source_str = str(source_id)
-    if source_str != str(artist_uuid(canonical_name)) and names_a_file(db, source_str):
+    if not rekey and source_str != str(artist_uuid(canonical_name)) and names_a_file(db, source_str):
         db.execute(text("UPDATE artists SET last_mb_sync = now() WHERE id = :id"), {"id": source_str})
         return source_str
     canonical_id = str(_ensure_artist(db, canonical_name))

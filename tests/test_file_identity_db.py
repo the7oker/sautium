@@ -243,10 +243,10 @@ def test_a_binding_the_current_matcher_did_not_state_goes_with_its_files_stamps(
     ids = [r["a"] for r in cur.fetchall()]
 
     cur.execute("UPDATE track_mbids SET matcher_version = %s", (MATCHER_VERSION,))
-    assert content.db_execute(content._UNCONFIRMED_BINDINGS, {"ids": ids, "mv": MATCHER_VERSION}) \
+    assert content.db_execute(content._UNCONFIRMED_BINDINGS, {"ids": ids, "mv": MATCHER_VERSION, "held": []}) \
         == {"bindings": 0, "files": 0}
     cur.execute("UPDATE track_mbids SET matcher_version = 1")
-    assert content.db_execute(content._UNCONFIRMED_BINDINGS, {"ids": ids, "mv": MATCHER_VERSION}) \
+    assert content.db_execute(content._UNCONFIRMED_BINDINGS, {"ids": ids, "mv": MATCHER_VERSION, "held": []}) \
         == {"bindings": 1, "files": 1}
     cur.execute("SELECT recording_mbid FROM media_files")
     assert cur.fetchone()["recording_mbid"] is None

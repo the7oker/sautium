@@ -90,6 +90,15 @@ _PRUNE_STALE_BINDINGS = """
 # asks it afresh (CANON-SYNC-1 Q3: Get Lucky, bound by matcher 1 to a cover,
 # goes back to Daft Punk). The positional pass's bindings are its own
 # methodology's and are asked again by their own inputs (positional_asked).
+# An MBID the canon writes onto a row is taken from the row holding it only
+# where that row names no owned file any more: two rows that both still do
+# are the file identity's to tell apart (its reading moves the files, and
+# occurrence._hand_on_facts the MBIDs with them), never the canon's to
+# swap back and forth on every pass.
+_HOLDER_NAMES_NO_FILE = """
+     WHERE NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                        WHERE ta.artist_id = artist_mbids.artist_id AND ta.role = 'primary')"""
+
 _UNCONFIRMED_BINDINGS = """
     WITH gone AS (
         DELETE FROM track_mbids tm
@@ -97,6 +106,11 @@ _UNCONFIRMED_BINDINGS = """
            AND tm.matcher_version < %(mv)s
            AND tm.track_id IN (SELECT ta.track_id FROM track_artists ta
                                 WHERE ta.role = 'primary' AND ta.artist_id = ANY(%(ids)s::uuid[]))
+           -- only what the pass's plan weighed: an album the positional tier
+           -- bound, or one left to a later pass as still arriving, keeps its own
+           AND NOT EXISTS (SELECT 1 FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
+                            WHERE f.track_id = tm.track_id
+                              AND (av.positional_bound OR av.album_id = ANY(%(held)s::uuid[])))
         RETURNING tm.recording_mbid, tm.track_id),
     m AS (UPDATE media_files f SET recording_mbid = NULL FROM gone g
            WHERE f.track_id = g.track_id AND f.recording_mbid = g.recording_mbid RETURNING 1),
@@ -1047,7 +1061,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'overlap_verified') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
+            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
@@ -1187,11 +1201,12 @@ def merge_collisions(dry_run: bool = True, waiting: set = None, artist_ids: list
             kept_ids = [recanonicalize_artist(db, aid, canonical) for aid in ids]
             canon_id = str(artist_uuid(canonical))
             if canon_id not in kept_ids:
-                canon_id = kept_ids[0]
+                canon_id = min(kept_ids)
             for m in (set(keep) | {target}) - ({mbid} if target != mbid else set()):
                 db.execute(_sql("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                                 "VALUES (:m, :a, 'overlap_verified') "
-                                "ON CONFLICT (mbid) DO UPDATE SET artist_id = :a"),
+                                "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"
+                                + _HOLDER_NAMES_NO_FILE),
                            {"m": m, "a": canon_id})
             db.commit()
     except Exception:
@@ -2411,11 +2426,11 @@ def _canonicalize_va() -> int:
                            {"i": canon_id})
         # a placeholder a file's identity names stays (CANON-SYNC-1 Q10)
         if canon_id not in kept_ids:
-            canon_id = kept_ids[0]
+            canon_id = min(kept_ids)
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'name_exact') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
+            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": _VA_GID, "a": canon_id})
         db.commit()
     finally:
@@ -2699,8 +2714,13 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         # wakes its artists' next pass, which binds it on its own evidence.
         settled = [a for a in done if a not in waiting]
         if settled:
+            held = [] if take_arriving else list(arriving_albums(r["id"] for r in db_query("""
+                SELECT DISTINCT av.album_id::text AS id FROM owned_files f
+                  JOIN album_variants av ON av.id = f.album_variant_id
+                  JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                 WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": settled})))
             st["stale_bindings"] = db_execute(_UNCONFIRMED_BINDINGS,
-                                              {"ids": settled, "mv": MATCHER_VERSION})
+                                              {"ids": settled, "mv": MATCHER_VERSION, "held": held})
     if copies:
         from canon.occurrence import settle_copies
         try:

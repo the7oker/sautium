@@ -135,8 +135,11 @@ def _residue(limit, since=None):
     # a node fed by slices: a name whose candidates MusicBrainz has not
     # answered for is not undecided yet — asked now, the next run weighs it
     occurrence._ask_musicbrainz(read.asks, {})
-    out = [{**r, "gids": [g for _, gids in read.undecided[r["name"]].values() for g in gids]}
-           for r in rows if r["name"] in read.undecided]
+    # a name is its uuid (a row minted under another case or spelling of it)
+    undecided = {str(artist_uuid(n)): c for n, c in read.undecided.items()}
+    judged = {str(artist_uuid(r["name"])) for r in db_query("SELECT name FROM ai_artist_verdicts")}
+    out = [{**r, "gids": [g for _, gids in undecided[u].values() for g in gids]}
+           for r in rows for u in (str(artist_uuid(r["name"])),) if u in undecided and u not in judged]
     return out[:limit] if limit else out
 
 
