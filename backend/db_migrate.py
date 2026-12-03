@@ -1330,13 +1330,19 @@ def _seed_ai_verdicts() -> int:
     the reading's own rules find no one MB artist for it — namesakes
     included: a verdict is taken only where a copy leaves its name
     undecided (CANON-SYNC-1)."""
-    from canon.occurrence import _ArtistReading
+    from canon.occurrence import _ArtistReading, _Wait
     from db_pool import db_execute, db_query
+    reading = _ArtistReading()
     seeded = 0
     for r in db_query(_AI_NAMED_SQL):
         if not r["raw"]:
             continue
-        spelling, artists = _ArtistReading._read(r["raw"])
+        try:
+            spelling, artists = reading._read(r["raw"])
+        except _Wait:
+            # a node fed by slices whose answers for the name are not here: the
+            # verdict is kept, and is taken only where the name stays undecided
+            spelling, artists = reading._spelling[r["raw"]], {}
         if len(artists) != 1 or len(next(iter(artists.values()))[1]) > 1:
             seeded += bool(db_execute("INSERT INTO ai_artist_verdicts (name, mbid, mb_name) "
                                       "VALUES (%(n)s, %(m)s, %(mn)s) ON CONFLICT (name) DO NOTHING RETURNING name",

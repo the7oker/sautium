@@ -208,15 +208,24 @@ class _ArtistReading:
         self._targets: Dict[str, str] = {}
         self._titles: Dict[tuple, Tuple[bool, list]] = {}
         self._spelling: Dict[str, str] = {}
+        self._waiting_reads: Dict[str, set] = {}
 
     def __call__(self, name: str, album: Optional[str], titles: Sequence[str],
                  title: Optional[str] = None, seconds: Optional[float] = None) -> str:
+        before = set(self.call_asks)
         try:
             if name not in self._names:
                 self._names[name] = self._read(name)
+            if self._names[name] is None:       # its read waits (_read's asks are noted)
+                raise _Wait
             spelling, artists = self._names[name]
             return self._choose(spelling, artists, album, titles, title, seconds)
         except _Wait:
+            if name not in self._names:
+                self._names[name] = None
+                self._waiting_reads[name] = self.call_asks - before
+            for item in self._waiting_reads.get(name, ()):
+                self._ask(item)
             self.waited = True
             return self._spelling[name]
 
@@ -312,7 +321,7 @@ class _ArtistReading:
         key = (spelling, premise.__name__, frozenset(g for _n, gids in artists.values() for g in gids))
         if key not in self._confirmed:
             out: Dict[str, Tuple[str, list]] = {}
-            waits = False
+            waits, mine = False, set()
             for _name, gids in artists.values():
                 for g in gids:
                     if g == _VA_GID:
@@ -326,12 +335,13 @@ class _ArtistReading:
                     data = mb_answers.artist(a.target) if a is not None and a.known else None
                     if a is None or (a.known and data is None):
                         self._ask(("artist", g))
+                        mine.add(("artist", g))
                         waits = True
                     elif (data is not None and premise(spelling, data)
                           and not confirm.refuted(str(artist_uuid(spelling)), a.target)):
                         self._targets[g] = a.target
                         out.setdefault(str(artist_uuid(data["name"])), (data["name"], []))[1].append(g)
-            self._confirmed[key] = (None, set(self.call_asks)) if waits else (out, set())
+            self._confirmed[key] = (None, mine) if waits else (out, set())
         out, lacking = self._confirmed[key]
         if out is None:
             for item in lacking:
@@ -374,7 +384,8 @@ class _ArtistReading:
         from db_pool import db_query
         if self._verdicts is None:
             self._verdicts = {str(artist_uuid(r["name"])): r["mb_name"]
-                              for r in db_query("SELECT name, mb_name FROM ai_artist_verdicts")}
+                              for r in db_query("SELECT name, mb_name FROM ai_artist_verdicts "
+                                                "ORDER BY decided_at, name")}
         return self._verdicts.get(str(artist_uuid(spelling)))
 
     def _read(self, name: str):
@@ -425,6 +436,8 @@ class _ArtistReading:
                             {"q": cleaned})
         artists: Dict[str, Tuple[str, list]] = {}
         for r in rows:
+            if r["gid"] == _VA_GID:
+                continue        # Various Artists is read off a placeholder alone, on every node
             u = str(artist_uuid(r["name"]))
             if u not in artists:
                 artists[u] = (r["name"], [])
@@ -902,12 +915,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
             identify(files, read)
             for f in files:
                 if f["waits"]:
-                    # a placed file stays on its track while MusicBrainz is
-                    # asked (a new namesake, a new release of its group):
-                    # the answer's wake settles it once, never twice
-                    if f["track_artist"]:
-                        f["to"] = (f["track_title"], f["track_artist"])
-                    waiting[str(artist_uuid(f["to"][1]))] |= f["asks"]
+                    waiting[str(f["track_artist_id"] or artist_uuid(f["to"][1]))] |= f["asks"]
         # an old track every file of which goes to one track follows them whole
         # (rehome_file_track: listens, sessions, lyrics with it); one whose
         # files part goes file by file, each with its own listens
@@ -915,10 +923,26 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
         planned = []
         for c, files in copies.items():
             placed = [f for f in files if not f["loose"]]
+            if any(f["waits"] for f in files):
+                # a copy any file of which waits on MusicBrainz stays as it is
+                # — a file's place is read off its copy's other files: the
+                # answers' wake settles the copy once, never twice
+                for f in files:
+                    f["k"], f["new"] = f["occurrence"], str(f["track_id"])
+                    dest[str(f["track_id"])].add(f["new"])
+                planned.append((c, files))
+                continue
             places = ordinals((f["pos"], song_key(*f["to"])) for f in placed)
             for f in files:
                 title, artist = f["to"]
-                k = 1 if f["loose"] else places[(f["pos"], song_key(title, artist))] + extra.get(id(f), 0)
+                if f["loose"]:
+                    # a file at no position keeps the place it was read at
+                    # while its identity does (a tag editor cleared its number)
+                    same = (normalize(title) == normalize(f["track_title"])
+                            and normalize(artist) == normalize(f["track_artist"] or ""))
+                    k = f["occurrence"] if same else 1
+                else:
+                    k = places[(f["pos"], song_key(title, artist))] + extra.get(id(f), 0)
                 # a copy held in part never shrinks a place the files alone
                 # may not see the start of
                 if (k < f["occurrence"] and c in part
@@ -960,6 +984,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
             break
     _ask_musicbrainz(read.asks, waiting)
     _hand_on_facts(db, left)
+    _album_credit_follows(db, copies)
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
@@ -980,6 +1005,46 @@ def _hand_on_facts(db: Session, left: Dict[str, set]) -> None:
                AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                                 WHERE ta.artist_id = CAST(:old AS uuid) AND ta.role = 'primary')"""),
                    {"old": old, "new": next(iter(new))})
+
+
+def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
+    """An album credited to its files' own tag artist (the credit the scanner
+    minted from the album artist tag, the spelling of every file's artist)
+    is credited to the row the reading put those files on: the canon's album
+    layer runs per album artist, so an album left under the tag's spelling
+    while its tracks went to MusicBrainz's name was never bound ("Kimiko
+    Ishizaka" → "Kimiko Douglass-Ishizaka"). Only a credit row that names no
+    owned file's track; never a copy that waits."""
+    albums: Dict[str, Tuple[set, set]] = {}
+    for files in copies.values():
+        if any(f["waits"] for f in files):
+            continue
+        for f in files:
+            ys, raws = albums.setdefault(f["album_id"], (set(), set()))
+            ys.add(str(artist_uuid(f["to"][1])))
+            raws.add(normalize(f["artist"] or ""))
+    one = {a: (next(iter(ys)), next(iter(raws))) for a, (ys, raws) in albums.items()
+           if len(ys) == 1 and len(raws) == 1}
+    if not one:
+        return
+    rows = db.execute(text("""
+        SELECT aa.album_id::text AS album, aa.artist_id::text AS artist, a.name
+          FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
+         WHERE aa.album_id = ANY(CAST(:ids AS uuid[])) AND aa.role = 'primary'"""),
+                      {"ids": list(one)}).mappings().all()
+    for r in rows:
+        y, raw = one[r["album"]]
+        if r["artist"] == y or normalize(r["name"]) != raw:
+            continue
+        db.execute(text("""
+            UPDATE album_artists aa SET artist_id = CAST(:y AS uuid)
+             WHERE aa.album_id = CAST(:al AS uuid) AND aa.role = 'primary' AND aa.artist_id = CAST(:x AS uuid)
+               AND EXISTS (SELECT 1 FROM artists WHERE id = CAST(:y AS uuid))
+               AND NOT EXISTS (SELECT 1 FROM album_artists o WHERE o.album_id = aa.album_id
+                                  AND o.role = 'primary' AND o.artist_id = CAST(:y AS uuid))
+               AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                                WHERE ta.artist_id = CAST(:x AS uuid) AND ta.role = 'primary')"""),
+                   {"y": y, "al": r["album"], "x": r["artist"]})
 
 
 def _ask_musicbrainz(asks: set, waiting: Dict[str, set]) -> None:

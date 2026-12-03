@@ -397,6 +397,34 @@ def test_the_ai_canons_verdict_is_taken_only_where_the_reading_left_the_name_und
     assert _on(cur, "Movement") == [str(track_uuid("Movement", "Vangelis"))]
 
 
+def test_the_ai_canons_renames_of_before_are_kept_as_its_verdicts_at_the_start(cur, mb, library):
+    """db_migrate's file_identity_v1 seeds a verdict from the row the AI
+    canon had renamed (artist_mbids 'ai'), by the name its files' tags read
+    as, and the replay keeps the files on it (review round 2, H-a)."""
+    import db_migrate
+    mb.artist(mbid(), "Jon")
+    mb.artist(mbid(), "Jon")
+    anderson = mbid()
+    mb.artist(anderson, "Jon Anderson")
+    _import(_md(library, "Cairo", 1, "State of Independence", "Jon", album="The Friends of Mr. Cairo"))
+    cur.execute("SELECT ta.artist_id::text AS a FROM track_artists ta JOIN media_files mf "
+                "ON mf.track_id = ta.track_id WHERE mf.raw_track_name = 'State of Independence'")
+    row = cur.fetchone()["a"]
+    # the AI canon renamed the row (recanonicalize_artist: its id with its name)
+    from uuid_utils import artist_uuid
+    renamed = str(artist_uuid("Jon Anderson"))
+    cur.execute("UPDATE artists SET id = %s, name = 'Jon Anderson' WHERE id = %s", (renamed, row))
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'ai')",
+                (anderson, renamed))
+
+    assert db_migrate._seed_ai_verdicts() == 1
+    _settle()
+
+    cur.execute("SELECT name, mbid::text AS m, mb_name FROM ai_artist_verdicts")
+    assert [tuple(r.values()) for r in cur.fetchall()] == [("Jon", anderson, "Jon Anderson")]
+    assert _on(cur, "State of Independence") == [str(track_uuid("State of Independence", "Jon Anderson"))]
+
+
 def test_a_various_placeholder_is_musicbrainz_various_artists(cur, mb, library):
     _import(_md(library, "Hits", 1, "Hit", "Various", album="Hits"),
             _md(library, "More Hits", 1, "Another", "VA", album="More Hits"))

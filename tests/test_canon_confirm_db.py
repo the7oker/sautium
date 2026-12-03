@@ -726,3 +726,35 @@ def test_a_compound_splits_only_on_parts_musicbrainz_names(node, mb):
 
     with node.cursor() as cur:
         assert [r[0] for r in _artist_rows(cur)] == ["Bei Bei & Shawn Lee"]
+
+
+def test_a_copy_any_file_of_which_waits_stays_as_it_is(node, mb):
+    """A file's place is read off its copy's other files: while one of them
+    waits on MusicBrainz, none of the copy's files moves — a title the copy
+    holds twice included (review round 2, M-a)."""
+    band, group, rel, other = mbid(), mbid(), mbid(), mbid()
+    songs = [("Pulses", 153), ("Section I", 157), ("Pulses", 149)]
+    with node.cursor() as cur:
+        Library(cur, "Beach Boys").album("Pet Sounds", songs)
+        # the tags', a position each (Library writes no title: a file with
+        # none is at no position)
+        cur.execute("UPDATE media_files mf SET raw_artist = 'Beach Boys', raw_track_name = t.title "
+                    "FROM tracks t WHERE t.id = mf.track_id")
+        recs = _catalogue(cur, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, songs)
+    _musicbrainz(mb, band, "The Beach Boys", ["Beach Boys"], group, "Pet Sounds", rel, recs, songs)
+    _read_until_still()
+    with node.cursor() as cur:
+        placed = _files(cur)
+        cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")
+        queued = cur.fetchall()
+        cur.execute("SELECT t.title, t.occurrence, a.name FROM tracks t JOIN track_artists ta "
+                    "ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id ORDER BY 1, 2")
+        assert len({t for _i, t in placed}) == 3, (cur.fetchall(), queued, mb.asked)
+        # one file's tag now names an artist MusicBrainz has not answered for
+        Slice(cur).artist(other, "Brian Wilson")
+        cur.execute("UPDATE media_files SET raw_artist = 'Brian Wilson' WHERE id = %s", (placed[0][0],))
+
+    _settle_files()
+
+    with node.cursor() as cur:
+        assert _files(cur) == placed
