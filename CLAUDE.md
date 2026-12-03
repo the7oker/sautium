@@ -288,6 +288,14 @@ See:
   undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
   canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
   never travels — the owner's word) is taken there, else the name as read.
+  On a node fed by slices (`confirm.required()`) the slice nominates and
+  MusicBrainz decides here too: a candidate counts only as MusicBrainz's
+  answer for its MBID bears it out (its name, alias or sort name; never a
+  refuted pair), written as MusicBrainz names it, and the album, title and
+  print channels read MusicBrainz's answers; an answer not here yet leaves
+  the tag's spelling and is asked for the artist the file is on, whose pass
+  its arrival wakes. An artist row every file left for one row hands its
+  MBIDs to that row.
   **The reading is the one writer of a file's track**: the canon's rename
   (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
   artist row a file's identity names where it is (`identity.names_a_file`)
