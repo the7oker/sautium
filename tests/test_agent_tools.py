@@ -335,6 +335,14 @@ _CODEX_ROSTERS = {
                  ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
                   "read_mcp_resource"]),
     },
+    "0.172.0": {
+        "one-shot": ({"functions": ["exec", "request_user_input", "wait"]},
+                     ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                      "read_mcp_resource"]),
+        "turn": ({"functions": ["exec", "request_user_input", "wait"], "mcp__postgres": ["ping"]},
+                 ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                  "read_mcp_resource"]),
+    },
 }
 
 
@@ -824,7 +832,7 @@ def _plant_claude_project(shared: Path, made: list[Path]) -> None:
 
 def _plant_dev_mod(shared: Path, session_id: str) -> None:
     """A dev mod of the session — the mods "Claude writes in this session"
-    (2.1.316: `<config home>/dev-mods/<session id>/<mod>/`, loaded at the
+    (not loaded in `dontAsk` since 2.1.326; 2.1.316: `<config home>/dev-mods/<session id>/<mod>/`, loaded at the
     session's start, and hot-reloaded once the transcript records the
     person's yes: its `{"type": "dev-mods", "folder", "sessionId"}` line)."""
     config = shared / "config"
@@ -852,10 +860,12 @@ def test_a_docker_library_turn_takes_nothing_from_a_hostile_home(claude, shared,
     the Docker flags, in the working directory the image made root's, loads
     none of them, offers the model the library's tools alone and refuses the
     rest. Without those flags (the launcher, which reads its person's own
-    configuration) the same home is live — its hooks and the mod's run, the
-    dev mod loads on the resume, its CLAUDE.md, the working directory's and
-    its parent's reach the model, the apiKeyHelper runs — so the plant is the
-    real thing. A hooks module waits for a rollout flag
+    configuration) the same home is live — its hooks and the mod's run, its
+    CLAUDE.md, the working directory's and its parent's reach the model, the
+    apiKeyHelper runs — so the plant is the real thing. The dev mod loaded on
+    the launcher's resume up to 2.1.325; since 2.1.326 a mod Claude writes
+    does not load in `dontAsk`, the mode of every spawn of the runner, so it
+    loads on neither. A hooks module waits for a rollout flag
     (tengu_plugin_hooks_modules) that no request answers here (2.1.316):
     planted, loaded by neither."""
     _plant_hostile_claude_home(shared)
@@ -917,7 +927,7 @@ def test_a_docker_library_turn_takes_nothing_from_a_hostile_home(claude, shared,
     claude([{"text": "ok"}])
     assert list(runner.call_claude_code_stream(
         "and now?", "system", session_id=done.agent_session_id, resume=True))[-1].error is None
-    assert any(m.startswith("marker-devmod-") for m in _markers(shared))
+    assert not any(m.startswith("marker-devmod-") for m in _markers(shared))
 
 
 @pytest.mark.parametrize("tools, offered, script", [
