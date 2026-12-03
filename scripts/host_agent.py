@@ -685,13 +685,16 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
     if health not in ("starting", "unhealthy"):
         return health
     log(f"the database's container reads {health}: waiting for Docker to read it healthy")
+    # How long the stream has, judged on the monotonic clock: a clock stepped
+    # at boot (a Pi has no RTC) moves neither the daemon's timer nor this
+    left, started, fired = since + wait - time.time(), time.monotonic(), []
     events = subprocess.Popen(["docker", "events", "--since", f"{since:.6f}", "--until", f"{since + wait:.6f}",
                                "--filter", f"container={container}", "--filter", "event=health_status",
                                "--filter", "event=die", "--format", "{{.Action}}"],
                               cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # The stream ends at --until by the daemon's own timer; one that took the
     # request and never ends it holds no agent past its time
-    guard = threading.Timer(wait + EVENTS_GRACE, events.kill)
+    guard = threading.Timer(left + EVENTS_GRACE, lambda: fired.append(True) or events.kill())
     guard.start()
     try:
         for line in events.stdout:
@@ -705,7 +708,9 @@ def _database_health(root: Path, wait: int = DATABASE_WAIT) -> str:
         guard.cancel()
         events.kill()
         _, err = events.communicate()
-    if time.time() < since + wait:
+    if fired:
+        log(f"Docker's health stream ran {EVENTS_GRACE} s past its end: the agent ended it")
+    elif time.monotonic() - started < left - 1:
         said = err.decode("utf-8", "replace").strip()[-300:] or f"exit {events.returncode}"
         raise Refusal("failed", f"Docker's events of the database's container ended before their time: {said}")
     return health
@@ -1047,7 +1052,10 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
                                                          check=False))
     if moving.get("copy"):
         restored = step("put the database back", lambda: _restore(root, env, moving["copy"]))
-    said = _healthy(root)
+    try:
+        said = _healthy(root)
+    except (OSError, subprocess.SubprocessError) as e:
+        said = f"{type(e).__name__}: {e}"
     if said is not None:
         return "failed", ("the node is down: the way back's last step, its start, failed — " + said
                           + (f" (before it, it could not {'; '.join(problems)})" if problems else "")), restored

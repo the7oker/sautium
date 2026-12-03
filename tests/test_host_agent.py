@@ -1029,6 +1029,21 @@ def test_a_way_back_that_leaves_the_node_down_says_its_step_and_composes_words(c
             "sautium-backend is unhealthy") in detail
 
 
+def test_a_way_back_whose_start_runs_out_of_its_time_says_so_and_keeps_its_steps(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, healthy=(False,))
+
+    def start(root):
+        if "back" in up.calls:
+            raise subprocess.TimeoutExpired(["docker", "compose", "up"], 2500)
+        return "docker compose up said: container sautium-backend is unhealthy"
+    monkeypatch.setattr(ha, "_healthy", start)
+    state = {}
+    outcome, detail, _, _ = ha.verb_update(state, 1000.0, checkout)
+    assert outcome == "failed" and "its start, failed — TimeoutExpired: Command '['docker', 'compose', 'up']' " \
+                                   "timed out after 2500 seconds" in detail
+    assert state["update_failed"]["commit"] == "c" * 40
+
+
 def test_a_way_back_cut_short_after_its_renames_renames_nothing_more(monkeypatch):
     """A way back interrupted after its renames is resumed: the copy is in
     place already, and the failed release's database stays beside it."""
