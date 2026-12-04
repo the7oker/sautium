@@ -378,13 +378,15 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
 # A wheel carries libraries of other projects (auditwheel's grafts, soundfile's
 # libsndfile and the codecs linked into it), and not always their licences'
 # texts, which every one of them wants beside its copy. These are the texts
-# scripts/bundled_libraries.json pins — each from its project's own release,
-# by digest — all of them in every variant: what a variant's wheels carry is
+# scripts/bundled_libraries.json pins — each by digest, from its project's own
+# release or a distribution's copy of it; a fetch that fails is tried again,
+# there are twenty of them in one step — all of them in every variant: what a
+# variant's wheels carry is
 # known only once it is built (its sources' /packages.json lists it), and a
 # text too many costs kilobytes. A test holds this list to the table's.
 FROM system AS licences
 RUN mkdir /licences && cd /licences \
-    && fetch() { curl -fsSLo $2 "$3" && echo "$1  $2" | sha256sum -c -; } \
+    && fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; } \
     && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
         https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
     && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \

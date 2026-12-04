@@ -5,6 +5,7 @@ internet is held above its last published fix."""
 
 import ast
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -406,7 +407,8 @@ def test_every_download_the_image_makes_is_checked_before_it_is_used():
         text = _dockerfile(name)
         assert "| bash" not in text and "| python" not in text
         assert "get-pip" not in text and "/latest/" not in text
-        fetched = re.findall(r"curl -fsSLo (\S+)", text)
+        # a target quoted (a shell function's argument) is the same file
+        fetched = [target.strip('"') for target in re.findall(r"curl -fsSLo (\S+)", text)]
         for target in fetched:
             assert f'echo "${{' in text and f"  {target}\" | sha256sum -c -" in text, (name, target)
 
@@ -787,7 +789,16 @@ def test_the_image_says_what_it_is_and_where_its_sources_are():
     # the argument is the notice stage's alone: no other layer is built again for a reference
     assert [name for name, text in stages.items() if "SOURCES_REF" in text] == ["notice"]
     text = (REPO / "backend" / "image_notice.txt").read_text(encoding="utf-8")
-    assert text.count("@SOURCES_REF@") == 1 and "|" not in text and "&" not in text
+    assert text.count("@SOURCES_REF@") == 1
+    # every copyleft library the table knows a wheel to carry, or to have linked in, is named
+    table = json.loads((REPO / "scripts" / "bundled_libraries.json").read_text(encoding="utf-8"))["libraries"]
+    named = [part["project"] for row in table
+             for part in (row, *(linked for build in row.get("static", []) for linked in build["linked"]))
+             if part["copyleft"]]
+    assert len(named) == 9
+    flat = " ".join(text.split())
+    for project in named:
+        assert ("GCC's runtime libraries" if project.startswith("GCC's ") else project.split(" (")[0]) in flat, project
     for said in ("/usr/share/doc/<package>/copyright", "/usr/share/common-licenses/",
                  "/usr/local/lib/python3.11/LICENSE.txt", "/usr/local/share/doc/sautium/licences/",
                  "/usr/local/share/doc/node/LICENSE", "/opt/agents/codex/LICENSE", "/opt/agents/codex/NOTICE",
@@ -799,6 +810,10 @@ def test_the_image_says_what_it_is_and_where_its_sources_are():
     assert release.SOURCES_ARG == "SOURCES_REF"
     assert release.sources_reference("ghcr.io/someone/sautium-node", "m1-a1-s1", "ab" * 32) == (
         "ghcr.io/someone/sautium-node:m1-a1-s1-abababababab-sources")
+    # the stage's sed takes what it is given: a name that is no reference's characters never reaches it
+    for odd in ("ghcr.io/someone/node&more", "ghcr.io/some|one/node", "ghcr.io/someone/node\nmore", "ghcr.io/a b", ""):
+        with pytest.raises(SystemExit, match="no reference an image's notice can name"):
+            release.sources_reference(odd, "m1-a1-s1", "ab" * 32)
 
 
 def test_claude_codes_every_road_to_a_new_binary_is_shut_in_both_images():

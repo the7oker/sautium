@@ -409,8 +409,10 @@ makes, so a box downloads what its release names instead of compiling it.
   component's licence lies in it, and names the sources artifact by its
   reference, `<registry>:<variant>-<key12>-sources` — the build argument
   `SOURCES_REF`, which `images build` passes to every variant (the digest
-  cannot be named: it is over the image's own); an image built where it
-  runs is given none and says so. The argument is the `notice` stage's
+  cannot be named: it is over the image's own; the reference is a tag a
+  later build of the variant may take, and the notice says that the
+  release's `sources` digest is the one that is the image's own); an image
+  built where it runs is given none and says so. The argument is the `notice` stage's
   alone, so no other layer is built again for it. Beside the notice,
   `/usr/local/share/doc/sautium/licences/` holds every licence text the
   table pins (a permissive library's text goes with each copy of it, in the

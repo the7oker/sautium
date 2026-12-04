@@ -366,7 +366,7 @@ def test_the_image_lays_in_every_licence_text_the_table_pins():
     stage = DOCKERFILE.read_text(encoding="utf-8").split("\nFROM system AS licences\n", 1)[1].split("\n\n", 1)[0]
     laid = re.findall(r"&& fetch ([0-9a-f]{64}) (\S+) \\\n        (https://\S+)", stage)
     assert stage.count("fetch ") == len(laid)                              # every line of the list was read
-    assert 'fetch() { curl -fsSLo $2 "$3" && echo "$1  $2" | sha256sum -c -; }' in stage
+    assert 'fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; }' in stage
     pins = _text_pins(sources.load_table(TABLE))
     assert sorted(laid) == sorted((pin["sha256"], pin["file"], pin["url"]) for pin in pins)
     assert len({pin["file"] for pin in pins}) == len(pins) == 21

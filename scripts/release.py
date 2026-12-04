@@ -684,8 +684,13 @@ def image_base(commit: str, listed: dict) -> str:
 
 def sources_reference(registry_name: str, variant: str, key: str) -> str:
     """Where a published image's sources are pushed, and what its notice
-    says: one tag of the image's own repository."""
-    return f"{registry_name}:{variant}-{key[:12]}-sources"
+    says: one tag of the image's own repository. The notice's stage puts it
+    into its text with sed, so it is a reference's characters and no other."""
+    reference = f"{registry_name}:{variant}-{key[:12]}-sources"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*", reference):
+        raise SystemExit(f"{reference!r} is no reference an image's notice can name: the registry's name "
+                         f"in desktop/release_images.json")
+    return reference
 
 
 def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
