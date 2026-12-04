@@ -699,6 +699,9 @@ SNDFILE = {"url": "https://github.com/libsndfile/libsndfile/releases/download/1.
            "sha256": "37" * 32}
 PNG_TEXT = {"url": "https://raw.githubusercontent.com/pnggroup/libpng/v1.6.43/LICENSE", "sha256": "73" * 32,
             "file": "libpng-1.6.43-LICENSE"}
+MPG123 = {"url": "https://www.mpg123.de/download/mpg123-1.32.3.tar.bz2", "sha256": "2d" * 32}
+OGG_TEXT = {"url": "https://raw.githubusercontent.com/xiph/ogg/v1.3.5/COPYING", "sha256": "d2" * 32,
+            "file": "libogg-1.3.5-COPYING"}
 
 
 def _wheel_libraries(arch, unknown=None) -> list:
@@ -708,7 +711,12 @@ def _wheel_libraries(arch, unknown=None) -> list:
          "licence": "GPL-3.0-or-later WITH GCC-exception-3.1", "copyleft": True,
          "version": "8.5.0-28.el8_10.alma.1", "source": GOMP},
         {"file": f"_soundfile_data/libsndfile_{arch}.so", "name": "libsndfile.so.1", "project": "libsndfile",
-         "licence": "LGPL-2.1-or-later", "copyleft": True, "version": "1.2.2", "source": SNDFILE},
+         "licence": "LGPL-2.1-or-later", "copyleft": True, "version": "1.2.2", "source": SNDFILE,
+         # what its build links into it: a copyleft part with its source, a permissive one with its text
+         "static": [{"project": "mpg123 (libmpg123)", "licence": "LGPL-2.1-only", "copyleft": True,
+                     "version": "1.32.3", "source": MPG123},
+                    {"project": "libogg", "licence": "BSD-3-Clause", "copyleft": False, "version": "1.3.5",
+                     "licence_text": OGG_TEXT}]},
         {"file": "torchvision.libs/libpng16.499f6a6c.so.16", "name": "libpng16.so.16", "project": "libpng",
          "licence": "libpng-2.0", "copyleft": False, "licence_text": PNG_TEXT},
         {"file": "pillow.libs/libjpeg-6dc8d115.so.62.4.0", "name": "libjpeg.so.62.4.0", "project": "libjpeg-turbo",
@@ -737,8 +745,9 @@ def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tu
     """One artifact of an image's sources in the served registry: (its
     digest, the size of its layers). `bundled`: "held" — the package list
     names copyleft libraries its wheels carry and /bundled/ holds their
-    sources; "short" — it lacks one; "absent" — an artifact with no
-    /bundled/ layer; "unidentified" — the libraries listed by name alone."""
+    sources; "short" — it lacks one; "static-short" — it lacks the one of a
+    library linked into another; "absent" — an artifact with no /bundled/
+    layer; "unidentified" — the libraries listed by name alone."""
     config, raw = _blob({"architecture": "amd64", "os": "linux", "config": {"Labels": labels or {
         "org.sautium.sources-of": image, release_images.LABEL_RUNTIME: runtime,
         release_images.LABEL_VARIANT: variant}}})
@@ -748,7 +757,8 @@ def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tu
         "python": [{"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
                     "bundled": libraries}]}}}
     fetched = [{"file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm", **GOMP},
-               {"file": "libsndfile-1.2.2.tar.xz", **SNDFILE}][:1 if bundled == "short" else 2]
+               {"file": "libsndfile-1.2.2.tar.xz", **SNDFILE},
+               {"file": "mpg123-1.32.3.tar.bz2", **MPG123}][:{"short": 1, "static-short": 2}.get(bundled, 3)]
     big = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
     layers = [*big[:2 if bundled == "absent" else 3],
               *([] if bundled == "absent" else [_layer({"bundled/fetched.json": json.dumps(fetched).encode()})]),
@@ -844,8 +854,8 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
     naming an image for each variant, published in the served registry with
     its sources beside it (`sources`: "published", "absent" from the list,
     "unserved" by the registry, "misnamed" — labelled for another image —,
-    or one of _publish_sources' `bundled` cases: "short", "unbundled" (its
-    "absent"), "unidentified")."""
+    or one of _publish_sources' `bundled` cases: "short", "static-short",
+    "unbundled" (its "absent"), "unidentified")."""
     backend = stand.repo / "backend"
     (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
     for path in INPUTS:
@@ -869,7 +879,7 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
             images[variant]["sources"] = "sha256:" + "8" * 64
         elif sources == "misnamed":
             images[variant]["sources"] = _publish_sources("sha256:" + "7" * 64, key, variant)[0]
-        elif sources in ("short", "unbundled", "unidentified"):
+        elif sources in ("short", "static-short", "unbundled", "unidentified"):
             images[variant]["sources"] = _publish_sources(
                 index, key, variant, bundled={"unbundled": "absent"}.get(sources, sources))[0]
     listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
@@ -902,6 +912,8 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     (dict(sources="unserved"), "does not serve sha256:88888888888"),
     (dict(sources="misnamed"), "are labelled for sha256:77777777777"),
     (dict(sources="short"), "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: libsndfile.so.1 1.2.2"),
+    (dict(sources="static-short"),
+     "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: mpg123 (libmpg123) 1.32.3"),
     (dict(sources="unbundled"), "name copyleft libraries the image's wheels carry, and hold no /bundled/ layer"),
     (dict(sources="unidentified"), "list scikit-learn's libraries by name alone"),
     (dict(move="node_user.py"), "built for other inputs"),
@@ -910,7 +922,8 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     (dict(publish=False), "does not serve"),
     (dict(sizes_off=1), "and the file says"),
 ], ids=["Claude Code in the image", "an image that does not say", "no sources named", "sources nobody serves",
-        "sources of another image", "a bundled library's source missing", "sources with no /bundled/ layer",
+        "sources of another image", "a bundled library's source missing",
+        "the source of a library linked into a bundled one missing", "sources with no /bundled/ layer",
         "sources made before the bundled libraries were identified", "an input moved", "a file added under an input", "no image named",
         "a digest nobody serves", "other sizes than the file's"])
 def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
@@ -1069,6 +1082,10 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     for call in built:
         # every published image without Claude Code: not a variant, an argument of every build
         assert "CLAUDE_CODE=0" in call and call[call.index("CLAUDE_CODE=0") - 1] == "--build-arg"
+        # and each is told where its sources will be, for its notice: the reference they are pushed to
+        variant = call[call.index("-t") + 1].rsplit(":", 1)[1].removesuffix(f"-{key[:12]}")
+        named = f"SOURCES_REF={registry}:{variant}-{key[:12]}-sources"
+        assert named in call and call[call.index(named) - 1] == "--build-arg"
     listed = [c for c in calls if "--output" in c]
     assert [c[c.index("--platform") + 1] for c in listed] == ["linux/amd64,linux/arm64"] * 4
     assert all(c[c.index("--output") + 1].endswith(",platform-split=true") for c in listed)
@@ -1091,11 +1108,14 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
         {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.2"}]
     assert json.loads((made / "pypi.json").read_text()) == [{"name": "mutagen", "version": "1.47.0"}]
     # the copyleft libraries' sources of both architectures, once each, and the licence texts no wheel carries
+    # — and of what is linked statically into one of them: mpg123's source, libogg's text
     assert json.loads((made / "bundled.json").read_text()) == [
         {**GOMP, "file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm"}, {**SNDFILE, "file": "libsndfile-1.2.2.tar.xz"},
-        {"url": PNG_TEXT["url"], "sha256": PNG_TEXT["sha256"], "file": "licences/libpng-1.6.43-LICENSE"}]
+        {"url": OGG_TEXT["url"], "sha256": OGG_TEXT["sha256"], "file": "licences/libogg-1.3.5-COPYING"},
+        {"url": PNG_TEXT["url"], "sha256": PNG_TEXT["sha256"], "file": "licences/libpng-1.6.43-LICENSE"},
+        {**MPG123, "file": "mpg123-1.32.3.tar.bz2"}]
     assert "COPY --link --from=bundled /sources/ /bundled/" in (made / "Dockerfile").read_text()
-    assert "8 libraries their wheels carry (2 copyleft sources, 1 licence texts)" in result.stdout
+    assert "8 libraries their wheels carry (3 copyleft sources, 2 licence texts)" in result.stdout
     held = json.loads((made / "packages.json").read_text())
     assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
     assert sorted(held["platforms"]) == ["amd64", "arm64"] and len(held["platforms"]["arm64"]["ubuntu"]) == 3

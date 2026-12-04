@@ -374,6 +374,78 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
     fi
 
 
+# -- the licence texts of the libraries the wheels carry -----------------------
+# A wheel carries libraries of other projects (auditwheel's grafts, soundfile's
+# libsndfile and the codecs linked into it), and not always their licences'
+# texts, which every one of them wants beside its copy. These are the texts
+# scripts/bundled_libraries.json pins — each by digest, from its project's own
+# release or a distribution's copy of it; a fetch that fails is tried again,
+# there are twenty of them in one step — all of them in every variant: what a
+# variant's wheels carry is
+# known only once it is built (its sources' /packages.json lists it), and a
+# text too many costs kilobytes. A test holds this list to the table's.
+FROM system AS licences
+RUN mkdir /licences && cd /licences \
+    && fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; } \
+    && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
+        https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
+    && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \
+        https://raw.githubusercontent.com/OpenNMT/CTranslate2/v4.9.1/LICENSE \
+    && fetch 9d6e5d1632140a6c135b251260953650d17d87cd1124f87aaf72192aa4580d4b cyrus-sasl-2.1.27-COPYING \
+        https://raw.githubusercontent.com/cyrusimap/cyrus-sasl/cyrus-sasl-2.1.27/COPYING \
+    && fetch 5da5ef153e559c1d990d4c3eedbedd4442db892d37eae1f35fff069de8ec9020 e2fsprogs-1.45.6-NOTICE \
+        https://raw.githubusercontent.com/tytso/e2fsprogs/v1.45.6/NOTICE \
+    && fetch 12600ea1a7affcbf469bd0d8b2cd725e4167114a2ee834b88f5d2857bfd7ddbf flac-1.4.3-COPYING.Xiph \
+        https://raw.githubusercontent.com/xiph/flac/1.4.3/COPYING.Xiph \
+    && fetch b7a5f14a8719bce5e49a761998aa55438fc890fb40f71228d6a49546f6d5690d krb5-1.18.2-NOTICE \
+        https://raw.githubusercontent.com/krb5/krb5/krb5-1.18.2-final/NOTICE \
+    && fetch e548c96c0c09397c94b5c5531836c02ff2c403f1f2b130cad8e3ec9439b5a7cc libjpeg-turbo-3.0.4-LICENSE.md \
+        https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.0.4/LICENSE.md \
+    && fetch d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814 libogg-1.3.5-COPYING \
+        https://raw.githubusercontent.com/xiph/ogg/v1.3.5/COPYING \
+    && fetch 7317e078e2d3b5d7ba5a6159e650945153262b44b76f6700f8e9edb261c5143e libpng-1.6.43-LICENSE \
+        https://raw.githubusercontent.com/pnggroup/libpng/v1.6.43/LICENSE \
+    && fetch 86657b4c0fe868d7cbd977cb04c63b6c667e08fa51595a7bc846ad4bed8fc364 libselinux-2.9-LICENSE \
+        https://raw.githubusercontent.com/SELinuxProject/selinux/libselinux-2.9/libselinux/LICENSE \
+    && fetch ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a libvorbis-1.3.7-COPYING \
+        https://raw.githubusercontent.com/xiph/vorbis/v1.3.7/COPYING \
+    && fetch 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf libwebp-1.4.0-COPYING \
+        https://raw.githubusercontent.com/webmproject/libwebp/v1.4.0/COPYING \
+    && fetch 190b5a9c8d9723fe958ad33916bd7346d96fab3c5ea90832bb02d854f620fcff openblas-0.3.28-LICENSE \
+        https://raw.githubusercontent.com/OpenMathLib/OpenBLAS/v0.3.28/LICENSE \
+    && fetch 310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569 openldap-2.6.6-LICENSE \
+        https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_6/LICENSE \
+    && fetch c32913b33252e71190af2066f08115c69bc9fddadf3bf29296e20c835389841c openssl-1.1.1k-LICENSE \
+        https://raw.githubusercontent.com/openssl/openssl/OpenSSL_1_1_1k/LICENSE \
+    && fetch 7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a openssl-3.0.0-LICENSE.txt \
+        https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.0/LICENSE.txt \
+    && fetch 8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682 opus-1.4-COPYING \
+        https://raw.githubusercontent.com/xiph/opus/v1.4/COPYING \
+    && fetch 3441595e1a5f7970adb99286b68962cc20252aa0fb8b5d7d775f97760083d563 pcre-8.39-LICENCE \
+        https://sources.debian.org/data/main/p/pcre3/2:8.39-15/LICENCE \
+    && fetch c4a8b89cd38d6a7501d5b11a472fa15e71a051b66d6331c6cda364101389d6ee pcre2-10.32-LICENCE \
+        https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.32/LICENCE \
+    && fetch 9bf20ee493926a7e17a74bc7f05089fbc014269667b1540bc35a6b194a40c9de postgresql-17.0-COPYRIGHT \
+        https://raw.githubusercontent.com/postgres/postgres/REL_17_0/COPYRIGHT \
+    && fetch 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 zlib-1.3.1-LICENSE \
+        https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE
+
+
+# -- the image's notice ----------------------------------------------------------
+# What the image is, where each component's licence lies in it, and where
+# the sources of its GPL and LGPL components are: the artifact a release
+# publishes beside each image, named by the argument scripts/release.py
+# images build passes (its reference — its digest is over this image's own).
+# An image built on the machine that runs it is given none and says so.
+FROM system AS notice
+ARG SOURCES_REF=
+COPY image_notice.txt /tmp/image_notice.txt
+RUN mkdir /notice && grep -q '@SOURCES_REF@' /tmp/image_notice.txt \
+    && sed "s|@SOURCES_REF@|${SOURCES_REF:-(none: this image was built on the machine that runs it, and is not a published one)}|" \
+        /tmp/image_notice.txt > /notice/NOTICE \
+    && ! grep -q '@SOURCES_REF@' /notice/NOTICE
+
+
 # -- what the image says of Claude Code ------------------------------------------
 # One stage for each pair of the two arguments, the image built FROM the one
 # they name: its environment and label are metadata, no layer, so the
@@ -435,6 +507,11 @@ ENV DISABLE_UPDATES=1
 # runs as root before it)
 COPY --link --chown=0:0 --chmod=644 node_user.py /usr/local/lib/sautium/node_user.py
 ENTRYPOINT ["python3", "-I", "-S", "/usr/local/lib/sautium/node_user.py"]
+
+# The licence texts the wheels do not bring for the libraries they carry,
+# and — the last piece, the one that names a build — the image's notice
+COPY --link --from=licences /licences/ /usr/local/share/doc/sautium/licences/
+COPY --link --from=notice /notice/NOTICE /usr/local/share/doc/sautium/NOTICE
 
 WORKDIR /app
 

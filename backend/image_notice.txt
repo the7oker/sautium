@@ -1,0 +1,50 @@
+Sautium node image
+==================
+
+This image is the runtime of a Sautium node (https://github.com/the7oker/sautium):
+Ubuntu 22.04 packages, CPython, the Python packages a node imports and, by
+variant, Node.js, the OpenAI Codex CLI and Deno. It holds none of Sautium's
+own code: a node mounts its checkout. A published image holds no Claude
+Code; one built on the machine that runs it may.
+
+Every component keeps its own licence. Where each lies in this image:
+
+  /usr/share/doc/<package>/copyright
+      the Ubuntu packages (the GNU licences' texts they refer to are in
+      /usr/share/common-licenses/)
+  /usr/local/lib/python3.11/LICENSE.txt
+      CPython
+  /usr/local/lib/python3.11/site-packages/<package>-<version>.dist-info/
+      the Python packages: their own licence files, and those their wheels
+      bring for the libraries they carry
+  /usr/local/share/doc/sautium/licences/
+      the licence texts of libraries carried inside those wheels whose
+      wheels do not bring the text. The set is the release's whole list, so
+      a variant may hold the text of a library it does not carry.
+  /usr/local/share/doc/node/LICENSE
+  /opt/agents/codex/LICENSE, /opt/agents/codex/NOTICE
+  /usr/local/share/doc/deno/LICENSE.md
+      Node.js, the Codex CLI and Deno, in the variants that carry them
+
+Sources
+-------
+
+Some of these components are under the GNU General Public License or the GNU
+Lesser General Public License: FFmpeg and other Ubuntu packages, some Python
+packages, and libraries carried inside Python wheels (GCC's runtime
+libraries; libsndfile, with mpg123 and LAME linked into it; libxcrypt;
+keyutils; the GNU C Library's dynamic loader). The source of each, at the
+version this image holds, is published beside the image, with the list of
+every package in the image and its version, as one artifact in the image's
+own repository:
+
+    @SOURCES_REF@
+
+It is an image of files alone: pull it and copy them out, or read it with
+any OCI tool. /packages.json is the list; /ubuntu/ and /pypi/ hold the
+packages' sources, /bundled/ those of the libraries inside the wheels.
+
+The name above is a tag, and a later build of this variant may take it. The
+Sautium release that names this image by its digest names the artifact that
+is this image's own by its digest too, beside it
+(desktop/release_images.json, "sources").

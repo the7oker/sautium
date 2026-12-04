@@ -31,7 +31,8 @@ and writes the file. Beside each image it publishes the image's sources: the
 list of every package in it with its version, and the sources of its GPL and
 LGPL packages at those versions (scripts/image_sources.py), in the same
 repository as `<variant>-<key12>-sources`, its digest in the file beside the
-image's. It never signs in and never reads a token: `docker buildx` pushes
+image's; the image's own notice names that reference (the build argument
+SOURCES_REF). It never signs in and never reads a token: `docker buildx` pushes
 with the credentials of the maintainer's own Docker, which this script does
 not open.
 
@@ -352,6 +353,10 @@ REGISTRY_BODY_MAX = 4 * 1024 * 1024
 PUBLISHED_CLAUDE_CODE = ("on-demand", "none")
 # The image whose package list and sources an artifact holds
 LABEL_SOURCES_OF = "org.sautium.sources-of"
+# The Dockerfile's argument a published image's notice names its sources by
+# (/usr/local/share/doc/sautium/NOTICE): the artifact's reference, known
+# before the image is built — its digest is not, it is over the image's own
+SOURCES_ARG = "SOURCES_REF"
 SOURCES_SCRIPT = ROOT / "scripts" / "image_sources.py"
 # What each library a wheel carries is, under what licence, and where a
 # copyleft one's source is (image_sources.bundled_libraries)
@@ -534,8 +539,9 @@ def layer_file(registry: Registry, layer: dict, name: str) -> Optional[bytes]:
 
 def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) -> None:
     """The sources artifact's package list, and — where it names copyleft
-    libraries the image's wheels carry — each one's source in its /bundled/
-    layer, as that layer's list says it was fetched and checked."""
+    libraries the image's wheels carry, or that are linked statically into
+    one they carry — each one's source in its /bundled/ layer, as that
+    layer's list says it was fetched and checked."""
     listed = layer_file(registry, layers[-1], "packages.json")
     if listed is None:
         raise Refused(f"the sources {digest[:19]}… hold no package list in their last layer")
@@ -547,9 +553,11 @@ def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) ->
                     raise Refused(f"the sources {digest[:19]}… list {dist['name']}'s libraries by name alone: "
                                   "they were made before each library a wheel carries was identified — run "
                                   "images build again")
-                if library["copyleft"]:
-                    copyleft.add((library["source"]["url"], library["source"]["sha256"],
-                                  f"{arch} {dist['name']} {dist['version']}: {library['name']} {library['version']}"))
+                for part in (library, *library.get("static", [])):
+                    if part["copyleft"]:
+                        copyleft.add((part["source"]["url"], part["source"]["sha256"],
+                                      f"{arch} {dist['name']} {dist['version']}: "
+                                      f"{part.get('name') or part['project']} {part['version']}"))
     if not copyleft:
         return
     fetched = layer_file(registry, layers[-2], "bundled/fetched.json") if len(layers) > 1 else None
@@ -674,13 +682,26 @@ def image_base(commit: str, listed: dict) -> str:
     return found.group(1)
 
 
+def sources_reference(registry_name: str, variant: str, key: str) -> str:
+    """Where a published image's sources are pushed, and what its notice
+    says: one tag of the image's own repository. The notice's stage puts it
+    into its text with sed, so it is a reference's characters and no other."""
+    reference = f"{registry_name}:{variant}-{key[:12]}-sources"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*", reference):
+        raise SystemExit(f"{reference!r} is no reference an image's notice can name: the registry's name "
+                         f"in desktop/release_images.json")
+    return reference
+
+
 def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
     """What the sources' /bundled/ layer must hold for the libraries the
-    image's wheels carry: each copyleft one's source, and each permissive
-    one's licence text the wheel does not carry — every file once, by the
-    digest the table pins. A library the table could not identify, or a
-    copyleft one whose version or source it does not know, stops the
-    build by name: never a guess, never a library passed over."""
+    image's wheels carry, and for those linked statically into one of them:
+    each copyleft one's source, and each permissive one's licence text the
+    wheel does not carry — every file once, by the digest the table pins. A
+    library the table could not identify, a copyleft one whose version or
+    source it does not know, or one others are linked into in a build it
+    does not know, stops the build by name: never a guess, never a library
+    passed over."""
     unknown, wanted = [], {}
     for arch, each in sorted(held.items()):
         for dist in each["python"]:
@@ -689,17 +710,18 @@ def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
                     unknown.append(f"    {arch} {dist['name']} {dist['version']}: {library['file']} "
                                    f"({library['name']}) — {library['unknown']}")
                     continue
-                if library["copyleft"]:
-                    item = {**library["source"],
-                            "file": urllib.parse.unquote(library["source"]["url"].rsplit("/", 1)[1])}
-                elif "licence_text" in library:
-                    text = library["licence_text"]
-                    item = {"url": text["url"], "sha256": text["sha256"], "file": f"licences/{text['file']}"}
-                else:
-                    continue
-                if wanted.setdefault(item["file"], item) != item:
-                    raise Refused(f"{BUNDLED_TABLE.name} names two files {item['file']}: "
-                                  f"{wanted[item['file']]['url']} and {item['url']}")
+                for part in (library, *library.get("static", [])):
+                    if part["copyleft"]:
+                        item = {**part["source"],
+                                "file": urllib.parse.unquote(part["source"]["url"].rsplit("/", 1)[1])}
+                    elif "licence_text" in part:
+                        text = part["licence_text"]
+                        item = {"url": text["url"], "sha256": text["sha256"], "file": f"licences/{text['file']}"}
+                    else:
+                        continue
+                    if wanted.setdefault(item["file"], item) != item:
+                        raise Refused(f"{BUNDLED_TABLE.name} names two files {item['file']}: "
+                                      f"{wanted[item['file']]['url']} and {item['url']}")
     if unknown:
         raise Refused(f"{variant} carries libraries {BUNDLED_TABLE.name} does not identify — a published image's "
                       "sources are complete or it is not published:\n" + "\n".join(unknown)
@@ -763,7 +785,7 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
                     "--label", f"{release_images.LABEL_VARIANT}={variant}",
                     "--label", f"{SOURCE_LABEL}={SOURCE}",
                     "--provenance=false", "--sbom=false",
-                    "-t", f"{registry_name}:{variant}-{key[:12]}-sources", "--push",
+                    "-t", sources_reference(registry_name, variant, key), "--push",
                     "--metadata-file", str(metadata), str(context)],
                    f"{variant}'s sources did not build and push")
         sources = json.loads(metadata.read_text(encoding="utf-8")).get("containerimage.digest", "")
@@ -804,6 +826,7 @@ def images_build(builder: str, registry_name: Optional[str], platforms: Tuple[st
                      "--platform", ",".join(f"linux/{arch}" for arch in platforms), "-f", listed["dockerfile"],
                      *[part for arg in release_images.ARGS for part in ("--build-arg", f"{arg}={values[arg]}")],
                      *[part for arg, value in release_images.PUBLISHED for part in ("--build-arg", f"{arg}={value}")],
+                     "--build-arg", f"{SOURCES_ARG}={sources_reference(registries[0], variant, key)}",
                      "--label", f"{release_images.LABEL_RUNTIME}={key}",
                      "--label", f"{release_images.LABEL_VARIANT}={variant}",
                      "--label", f"{SOURCE_LABEL}={SOURCE}",

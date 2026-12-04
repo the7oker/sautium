@@ -955,12 +955,20 @@ See:
   carry — every ELF file of a distribution's RECORD but its extension
   modules, identified by `scripts/bundled_libraries.json` (licence; for a
   copyleft one the source of the build it carries, by digest; an unknown
-  library or version stops `images build` by name) into `/bundled/`, one
+  library or version stops `images build` by name; since 2026-12-04,
+  IMAGES-PREP-1, the libraries linked statically into one — mpg123, LAME and
+  the Xiph codecs in soundfile's libsndfile — named by the build, the file's
+  own digest) into `/bundled/`, one
   artifact `<variant>-<key12>-sources` in the image's repository, its digest
   the entry's `sources` — still format 1: a box's reader passes over the key
   and never pulls it; `tag` refuses an image without it, one whose
   `/bundled/` lacks a copyleft library its list names, or one whose label
-  says it carries Claude Code.
+  says it carries Claude Code. Each CPU image says where its sources are
+  (since 2026-12-04): `/usr/local/share/doc/sautium/NOTICE`
+  (`backend/image_notice.txt`; the sources' reference is the build argument
+  `SOURCES_REF` that `images build` passes, an image built where it runs
+  says it has none), and beside it every licence text the table pins,
+  fetched by digest in a stage a test holds to the table.
   The CUDA release image (`backend/Dockerfile`) is built where it runs and
   is none of this.
 - Build identity: `./.git` → `/checkout/.git:ro` in every compose file

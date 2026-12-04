@@ -18,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "scripts" / "bundled_libraries.json"
+DOCKERFILE = ROOT / "backend" / "Dockerfile.mac"
 
 
 def _module():
@@ -217,6 +218,38 @@ def test_what_the_table_does_not_know_is_listed_as_unknown_by_name(tmp_path, fil
     assert library["file"] == next(iter(files)) and library["unknown"].startswith(what), library
 
 
+MPG123_SOURCE = {"url": "https://example.invalid/mpg123-1.32.3.tar.bz2", "sha256": "4" * 64}
+OGG_TEXT = {"url": "https://example.invalid/ogg-COPYING", "sha256": "5" * 64, "file": "libogg-1.3.5-COPYING"}
+LINKED = [{"project": "mpg123", "licence": "LGPL-2.1-only", "copyleft": True, "version": "1.32.3",
+           "source": MPG123_SOURCE},
+          {"project": "libogg", "licence": "BSD-3-Clause", "copyleft": False, "version": "1.3.5", "text": OGG_TEXT}]
+
+
+def test_what_is_linked_into_a_library_is_named_by_the_build_its_bytes_are(tmp_path):
+    """A library others are linked into statically names none of them in
+    its headers: the row names them for a build, the build by the file's
+    digest — and a build the row does not know is unknown, whatever version
+    the library says."""
+    known = elf(soname="libsndfile.so.1", data=b"libsndfile-1.2.2\0mpg123 inside\0")
+    other = elf(soname="libsndfile.so.1", data=b"libsndfile-1.2.2\0built another day\0")
+    row = dict(SMALL_TABLE[2], static=[{"build": "the wheel's own", "digests": [hashlib.sha256(known).hexdigest()],
+                                        "linked": LINKED}])
+    _distribution(tmp_path, "soundfile", {"_soundfile_data/libsndfile_x86_64.so": known})
+    (library,) = _bundled(tmp_path, [row])["soundfile"]["bundled"]
+    # the library's own version and source as before, and beside them what is inside it
+    assert (library["version"], library["source"]) == ("1.2.2", SNDFILE_SOURCE) and "unknown" not in library
+    assert library["static"] == [
+        {"project": "mpg123", "licence": "LGPL-2.1-only", "copyleft": True, "version": "1.32.3",
+         "source": MPG123_SOURCE},
+        {"project": "libogg", "licence": "BSD-3-Clause", "copyleft": False, "version": "1.3.5",
+         "licence_text": OGG_TEXT}]
+    (tmp_path / "_soundfile_data" / "libsndfile_x86_64.so").write_bytes(other)
+    (library,) = _bundled(tmp_path, [row])["soundfile"]["bundled"]
+    assert library["unknown"] == ("the libraries linked into it: the table names them for no build with this "
+                                  f"file's digest ({hashlib.sha256(other).hexdigest()})")
+    assert "static" not in library and "source" not in library
+
+
 def test_the_gcc_release_is_the_newest_its_comment_names(tmp_path):
     table = [dict(SMALL_TABLE[0], sources={"13.3.0": GOMP_SOURCE})]
     _distribution(tmp_path, "torch", {"torch/lib/libgomp.so.1": elf(
@@ -232,6 +265,14 @@ def test_the_tables_rows_are_complete():
     for row in rows:
         re.compile(row["name"])
         assert {"project", "licence", "copyleft"} <= set(row), row["name"]
+        for build in row.get("static", []):
+            assert build["build"] and build["linked"], row["name"]
+            assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in build["digests"]), row["name"]
+            for part in build["linked"]:
+                assert {"project", "licence", "copyleft", "version"} <= set(part), part
+                pin = part["source"] if part["copyleft"] else part["text"]
+                assert ("source" in part) != ("text" in part), part["project"]
+                assert pin["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
         if row["copyleft"]:
             assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string"}
             assert row["sources"], row["name"]
@@ -276,12 +317,59 @@ def test_the_shipped_table_identifies_what_the_measured_wheels_carry(tmp_path):
     assert set(versions) == {("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7"),
                              ("libquadmath.so.0.0.0", "8.5.0-26.el8_10.alma.1"),
                              ("libscipy_openblas.so", None), ("libsndfile.so.1", None)}
-    # soundfile's build links mpg123, LAME and the Xiph codecs into it: until
-    # the row names them the build stops on it
-    assert versions[("libsndfile.so.1", None)]["unknown"].startswith("the libraries linked into it: mpg123")
+    # soundfile's build links mpg123, LAME and the Xiph codecs into it: a
+    # libsndfile that is not one of the builds the row names stops the build
+    assert versions[("libsndfile.so.1", None)]["unknown"].startswith(
+        "the libraries linked into it: the table names them for no build with this file's digest (")
     assert versions[("libgfortran.so.5.0.0", "8.3.1-2.1.1.el7")]["source"]["url"].endswith(
         "gcc-libraries-8.3.1-2.1.1.el7.src.rpm")
     assert versions[("libscipy_openblas.so", None)]["licence_file"] == "scipy-1.0.dist-info/licenses/LICENSE"
+
+
+def _text_pins(rows) -> list:
+    """Every licence text the table pins: a permissive library's own, and
+    those of the permissive libraries linked into another."""
+    return [*[row["text"] for row in rows if "text" in row],
+            *[part["text"] for row in rows for build in row.get("static", []) for part in build["linked"]
+              if "text" in part]]
+
+
+def test_soundfiles_libsndfile_names_what_its_build_links_in():
+    """soundfile 0.14.0's wheels (manylinux_2_28, both architectures) ship
+    libsndfile-binaries' build at a3e6f9769d0c byte for byte, and each file
+    says its parts' versions itself (IMAGES-PREP-1, 2026-12-04): libsndfile
+    1.2.2, mpg123 1.32.3, LAME 3.100, FLAC 1.4.3, Vorbis 1.3.7, Opus 1.4 —
+    libogg says none, its 1.3.5 is the build recipe's. The two under the
+    LGPL go with their sources, the Xiph four with their licence texts."""
+    (row,) = [row for row in sources.load_table(TABLE) if row["project"] == "libsndfile"]
+    (build,) = row["static"]
+    assert build["digests"] == ["c872fb84af2afc0e96b603e0000f0f407af86c49ad1126f2785e5722c7bb27d7",   # x86_64
+                                "e17f0ffff6d9469069bc71539f90cc1bfbcbbd87ad4a4fdb9507fd9627076493"]   # aarch64
+    stated = {part["project"]: (part["licence"], part["version"], part["copyleft"]) for part in build["linked"]}
+    assert stated == {"mpg123 (libmpg123)": ("LGPL-2.1-only", "1.32.3", True),
+                      "LAME (libmp3lame)": ("LGPL-2.0-or-later", "3.100", True),
+                      "FLAC (libFLAC)": ("BSD-3-Clause", "1.4.3", False),
+                      "libogg": ("BSD-3-Clause", "1.3.5", False),
+                      "libvorbis": ("BSD-3-Clause", "1.3.7", False),
+                      "Opus (libopus)": ("BSD-3-Clause", "1.4", False)}
+    fetched = {part["project"]: (part.get("source") or part["text"])["url"].rsplit("/", 1)[1]
+               for part in build["linked"]}
+    assert (fetched["mpg123 (libmpg123)"], fetched["LAME (libmp3lame)"]) == ("mpg123-1.32.3.tar.bz2",
+                                                                            "lame-3.100.tar.gz")
+
+
+def test_the_image_lays_in_every_licence_text_the_table_pins():
+    """A permissive library's text goes with every copy of it — in the image
+    itself, not only beside it in the sources: the image's `licences` stage
+    fetches each text the table pins, by the table's digest, and nothing
+    else; no two pins share a file name."""
+    stage = DOCKERFILE.read_text(encoding="utf-8").split("\nFROM system AS licences\n", 1)[1].split("\n\n", 1)[0]
+    laid = re.findall(r"&& fetch ([0-9a-f]{64}) (\S+) \\\n        (https://\S+)", stage)
+    assert stage.count("fetch ") == len(laid)                              # every line of the list was read
+    assert 'fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; }' in stage
+    pins = _text_pins(sources.load_table(TABLE))
+    assert sorted(laid) == sorted((pin["sha256"], pin["file"], pin["url"]) for pin in pins)
+    assert len({pin["file"] for pin in pins}) == len(pins) == 21
 
 
 class _Files(http.server.BaseHTTPRequestHandler):
