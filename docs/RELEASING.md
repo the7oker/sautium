@@ -387,11 +387,37 @@ makes, so a box downloads what its release names instead of compiling it.
   does not, stops `images build` by name: add its row (pin a new build's
   version by comparing its build id or its bytes with the build's own
   package) and run it again. A library others are linked into statically
-  stops it too until its row names them (the row's `static`: soundfile's
-  libsndfile, with mpg123, LAME and the Xiph codecs inside, does so today —
-  so `images build` stops on it until that row is completed). `tag` refuses
-  sources whose package list names a copyleft library its `/bundled/` layer
-  does not hold.
+  says nothing of them in its headers, so its row names them by the build
+  (the row's `static`: a build is the file's own SHA-256; each library
+  linked in with its version and, copyleft, its source, permissive, its
+  licence text — fetched as the others are). soundfile's libsndfile is the
+  one such row (since 2026-12-04, IMAGES-PREP-1): soundfile 0.14.0's two
+  Linux wheels ship libsndfile-binaries' build at `a3e6f9769d0c` byte for
+  byte, and each file says its parts' versions itself — libsndfile 1.2.2
+  with mpg123 1.32.3 and LAME 3.100 (LGPL: their sources), FLAC 1.4.3,
+  libvorbis 1.3.7 and Opus 1.4 (BSD: their texts), and libogg, which says no
+  version (1.3.5 by that build's recipe). A libsndfile of another digest —
+  a new soundfile — stops `images build` until its build is read the same
+  way (the wheel's `_soundfile_data` is a git submodule: compare the file
+  with the blob at the commit soundfile's tag names, read that commit's
+  `linux_build.sh`, and the versions the file's own strings say) and added.
+  `tag` refuses sources whose package list names a copyleft library — one a
+  wheel carries or one linked into it — its `/bundled/` layer does not hold.
+- **The image says where its sources are** (since 2026-12-04,
+  IMAGES-PREP-1). `/usr/local/share/doc/sautium/NOTICE` in every CPU image
+  (`backend/image_notice.txt`) says what the image is, where each
+  component's licence lies in it, and names the sources artifact by its
+  reference, `<registry>:<variant>-<key12>-sources` — the build argument
+  `SOURCES_REF`, which `images build` passes to every variant (the digest
+  cannot be named: it is over the image's own); an image built where it
+  runs is given none and says so. The argument is the `notice` stage's
+  alone, so no other layer is built again for it. Beside the notice,
+  `/usr/local/share/doc/sautium/licences/` holds every licence text the
+  table pins (a permissive library's text goes with each copy of it, in the
+  image itself): the `licences` stage fetches each by the table's digest,
+  all of them in every variant, and a test holds the Dockerfile's list to
+  the table's — a `text` added to a row goes into that stage in the same
+  commit.
 - **The file's format.** An installed node reads the list with the agent
   it has, and a format that agent does not know is a release that names no
   image — a board that cannot build would be stranded on it. A new format is

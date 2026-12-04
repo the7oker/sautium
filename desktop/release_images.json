@@ -6,11 +6,12 @@
   "Dockerfile.mac",
   "agents/claude-code",
   "agents/codex",
+  "image_notice.txt",
   "node_user.py",
   "requirements-ml.txt",
   "requirements.txt"
  ],
- "runtime": "a530f85beac8cac5d13f2fcb2e7b2b809b13986200fe85fdc9b9f2fc07ed4762",
+ "runtime": "88f9753fa0c492a9bfba7b977235f55bec8bbe1553ed85d6510d7acfa349f4b2",
  "registries": [
   "ghcr.io/the7oker/sautium-node"
  ],

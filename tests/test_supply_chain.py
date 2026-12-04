@@ -4,6 +4,7 @@ installed by name while the node runs — and a dependency that faces the
 internet is held above its last published fix."""
 
 import ast
+import importlib.util
 import subprocess
 from pathlib import Path
 
@@ -576,7 +577,7 @@ def test_the_cpu_image_leaves_its_compilers_in_the_build_stage():
     that have them, and the image takes what they wrote — Python's own
     headers (a few MB) ride along in /usr/local with the interpreter."""
     stages = _stages(_code(_dockerfile("Dockerfile.mac")))
-    image = "".join(stages[name] for name in ("os", "system", "node", "cli", "codex", "deno", ""))
+    image = "".join(stages[name] for name in ("os", "system", "node", "cli", "codex", "deno", "licences", "notice", ""))
     for package in ("build-essential", "-dev"):
         assert package in stages["build"] and package in stages["python"], package
         assert package not in image + stages["base"], package
@@ -762,6 +763,41 @@ def test_the_cli_licences_the_image_carries_are_taken_by_digest():
     # the binary in bin, its licence among the image's documents — never a licence on PATH
     assert "extractall('/deno/bin')" in deno and "COPY --link --from=deno /deno/ /usr/local/\n" in final
     assert "&& mv /usr/local/LICENSE /usr/local/share/doc/node/LICENSE \\\n" in stages["node"]
+
+
+def test_the_image_says_what_it_is_and_where_its_sources_are():
+    """A published image is distributed: its notice says where each
+    component's licence lies in it and names the artifact that holds its
+    GPL and LGPL components' sources — the reference `images build` passes
+    (scripts/release.py SOURCES_ARG), substituted in a stage of its own and
+    laid in as the last piece; an image built where it runs is given none
+    and says so. The licence texts the wheels do not bring lie beside it."""
+    stages = _stages(_code(_dockerfile("Dockerfile.mac")))
+    notice, final = stages["notice"], stages[""]
+    assert notice.startswith("FROM system AS notice\nARG SOURCES_REF=\nCOPY image_notice.txt /tmp/image_notice.txt\n")
+    assert ('sed "s|@SOURCES_REF@|${SOURCES_REF:-(none: this image was built on the machine that runs it, and is '
+            'not a published one)}|"') in notice
+    # a notice whose placeholder is gone, or stayed, is no notice: the build stops
+    assert "grep -q '@SOURCES_REF@' /tmp/image_notice.txt" in notice
+    assert "! grep -q '@SOURCES_REF@' /notice/NOTICE" in notice
+    copies = [line for line in final.splitlines() if line.startswith("COPY")]
+    assert copies[-2:] == ["COPY --link --from=licences /licences/ /usr/local/share/doc/sautium/licences/",
+                           "COPY --link --from=notice /notice/NOTICE /usr/local/share/doc/sautium/NOTICE"]
+    # the argument is the notice stage's alone: no other layer is built again for a reference
+    assert [name for name, text in stages.items() if "SOURCES_REF" in text] == ["notice"]
+    text = (REPO / "backend" / "image_notice.txt").read_text(encoding="utf-8")
+    assert text.count("@SOURCES_REF@") == 1 and "|" not in text and "&" not in text
+    for said in ("/usr/share/doc/<package>/copyright", "/usr/share/common-licenses/",
+                 "/usr/local/lib/python3.11/LICENSE.txt", "/usr/local/share/doc/sautium/licences/",
+                 "/usr/local/share/doc/node/LICENSE", "/opt/agents/codex/LICENSE", "/opt/agents/codex/NOTICE",
+                 "/usr/local/share/doc/deno/LICENSE.md", "/packages.json", "/ubuntu/", "/pypi/", "/bundled/"):
+        assert said in text, said
+    spec = importlib.util.spec_from_file_location("sautium_release_script", REPO / "scripts" / "release.py")
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    assert release.SOURCES_ARG == "SOURCES_REF"
+    assert release.sources_reference("ghcr.io/someone/sautium-node", "m1-a1-s1", "ab" * 32) == (
+        "ghcr.io/someone/sautium-node:m1-a1-s1-abababababab-sources")
 
 
 def test_claude_codes_every_road_to_a_new_binary_is_shut_in_both_images():

@@ -89,7 +89,81 @@
      "sha256": "3799ca9924d3125038880367bf1468e53a1b7e3686a934f098b7e1d286cdb80e"
     }
    },
-   "static": "mpg123 (LGPL-2.1, 1.32.3 by its strings) and LAME (LGPL-2.0, 3.100), with FLAC, Ogg, Vorbis and Opus, are linked into soundfile's build of libsndfile; their versions, sources and licence texts are not in this table yet (AGENT-PIN-1 review round 2, M2: open before the first images build)"
+   "static": [
+    {
+     "build": "python-soundfile's libsndfile-binaries at a3e6f9769d0c (soundfile 0.14.0's wheels; its linux_build.sh)",
+     "digests": [
+      "c872fb84af2afc0e96b603e0000f0f407af86c49ad1126f2785e5722c7bb27d7",
+      "e17f0ffff6d9469069bc71539f90cc1bfbcbbd87ad4a4fdb9507fd9627076493"
+     ],
+     "linked": [
+      {
+       "project": "mpg123 (libmpg123)",
+       "licence": "LGPL-2.1-only",
+       "copyleft": true,
+       "version": "1.32.3",
+       "source": {
+        "url": "https://www.mpg123.de/download/mpg123-1.32.3.tar.bz2",
+        "sha256": "2d9913a57d4ee8f497a182c6e82582602409782a4fb481e989feebf4435867b4"
+       }
+      },
+      {
+       "project": "LAME (libmp3lame)",
+       "licence": "LGPL-2.0-or-later",
+       "copyleft": true,
+       "version": "3.100",
+       "source": {
+        "url": "https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz",
+        "sha256": "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
+       }
+      },
+      {
+       "project": "FLAC (libFLAC)",
+       "licence": "BSD-3-Clause",
+       "copyleft": false,
+       "version": "1.4.3",
+       "text": {
+        "url": "https://raw.githubusercontent.com/xiph/flac/1.4.3/COPYING.Xiph",
+        "sha256": "12600ea1a7affcbf469bd0d8b2cd725e4167114a2ee834b88f5d2857bfd7ddbf",
+        "file": "flac-1.4.3-COPYING.Xiph"
+       }
+      },
+      {
+       "project": "libogg",
+       "licence": "BSD-3-Clause",
+       "copyleft": false,
+       "version": "1.3.5",
+       "text": {
+        "url": "https://raw.githubusercontent.com/xiph/ogg/v1.3.5/COPYING",
+        "sha256": "d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814",
+        "file": "libogg-1.3.5-COPYING"
+       }
+      },
+      {
+       "project": "libvorbis",
+       "licence": "BSD-3-Clause",
+       "copyleft": false,
+       "version": "1.3.7",
+       "text": {
+        "url": "https://raw.githubusercontent.com/xiph/vorbis/v1.3.7/COPYING",
+        "sha256": "ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a",
+        "file": "libvorbis-1.3.7-COPYING"
+       }
+      },
+      {
+       "project": "Opus (libopus)",
+       "licence": "BSD-3-Clause",
+       "copyleft": false,
+       "version": "1.4",
+       "text": {
+        "url": "https://raw.githubusercontent.com/xiph/opus/v1.4/COPYING",
+        "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682",
+        "file": "opus-1.4-COPYING"
+       }
+      }
+     ]
+    }
+   ]
   },
   {
    "name": "libkeyutils\\.so\\.1(\\.[0-9]+)*",

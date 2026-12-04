@@ -34,8 +34,12 @@ the file's own digest the row pins to a build, the GCC release its
 `.comment` names (a GCC runtime library is compiled by the GCC it belongs
 to), or a version string; the row names that version's source by URL and
 SHA-256. A permissive library is listed with its licence text: the wheel's
-own licence file that holds it, else the text the row pins. What the table
-does not know is listed as unknown, and images build stops on it by name.
+own licence file that holds it, else the text the row pins. A library
+others are linked into statically (soundfile's libsndfile: mpg123, LAME and
+the Xiph codecs) says nothing of them itself, so its row names them by the
+build — the file's own digest: each one's version, a copyleft one's source,
+a permissive one's licence text. What the table does not know is listed as
+unknown, and images build stops on it by name.
 
 `bundled` downloads the copyleft libraries' sources and the pinned licence
 texts, each checked against its digest.
@@ -225,6 +229,14 @@ def library_version(row: dict, path: Path, facts: dict) -> Optional[str]:
     return None
 
 
+def linked_library(part: dict) -> dict:
+    """A library linked statically into another, as the list states it:
+    what its row says of it, a permissive one's pinned text under the key
+    every library's has."""
+    stated = {key: part[key] for key in ("project", "licence", "copyleft", "version")}
+    return {**stated, "source": part["source"]} if part["copyleft"] else {**stated, "licence_text": part["text"]}
+
+
 def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List[str]) -> Tuple[List[dict], dict]:
     """Every library a distribution carries — each ELF file of its RECORD
     that is not one of its extension modules: what a repair tool grafted
@@ -232,8 +244,9 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
     own libraries and programs — identified by the table: (the libraries,
     the texts of the distribution's licence files they cite). A library
     the table does not name, a copyleft one whose version or source it does
-    not know, a permissive one whose licence text is found nowhere, is
-    listed with `unknown`: images build stops on it by name."""
+    not know, a permissive one whose licence text is found nowhere, one
+    others are linked into in a build the table does not know, is listed
+    with `unknown`: images build stops on it by name."""
     licence_files = sorted(f for f in files if _LICENCE_FILE.search(f) or ".dist-info/licenses/" in f)
     own_files = [f for f in licence_files if ".dist-info/" in f]
     texts: Dict[str, str] = {}
@@ -255,10 +268,16 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
         row = rows[0]
         entry.update(project=row["project"], licence=row["licence"], copyleft=row["copyleft"])
         if "static" in row:
-            # A library others are linked into: its own row says nothing of
-            # theirs, so it stops the build until the row lists them
-            entry["unknown"] = f"the libraries linked into it: {row['static']}"
-        elif row["copyleft"]:
+            # A library others are linked into names none of them in its
+            # headers: they are known of a build, and a build by its bytes
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            linked = next((build["linked"] for build in row["static"] if digest in build["digests"]), None)
+            if linked is None:
+                found.append({**entry, "unknown": "the libraries linked into it: the table names them for no "
+                                                  f"build with this file's digest ({digest})"})
+                continue
+            entry["static"] = [linked_library(part) for part in linked]
+        if row["copyleft"]:
             version = library_version(row, path, facts)
             if version is None:
                 entry["unknown"] = "its version: the library names none the table can read"
