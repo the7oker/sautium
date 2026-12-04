@@ -208,7 +208,14 @@ class FakeHqp:
         # setting, or its CPU taken by one it cannot keep up with — and then
         # carries out what it was sent meanwhile (silence()).
         self._silent_until = 0.0
+        # Each silence's (start, end) on the clock it ends on (monotonic)
         self.silences: list[tuple] = []
+        # What arrived while it answered nothing, said as each command
+        # arrives, by the clock the silence ends on — never by comparing
+        # stamps afterwards: the VM's wall clock is stepped by its time sync
+        # (-1.3 s every 32 s on the lab's, 2026-12-04, B-261), and an arrival
+        # stamped after a step back read as one inside a silence just over
+        self.into_silence: list[str] = []
         # The next command of a name that sets off a build (build()).
         self._builds: dict[str, tuple] = {}
         # Seconds a command of a name takes HQPlayer's one control thread to
@@ -262,8 +269,10 @@ class FakeHqp:
         # Bumped by every restart: what a dropped connection had queued into
         # the silence is gone with it, never carried out after the restart
         self._epoch = 0
-        # (time.time(), connection, "in" | "out" | "close", command): what
-        # each connection brought and was answered — max_outstanding reads it
+        # (monotonic, connection, "in" | "out" | "close", command): what
+        # each connection brought and was answered — max_outstanding reads
+        # it, and a pace is read off its stamps: on the clock a pace is kept
+        # on, which no time sync steps
         self.wire: list[tuple] = []
         self._conn_ids = itertools.count(1)
         # Told of each wire event as it is logged, under the lock — the
@@ -315,6 +324,8 @@ class FakeHqp:
                         attrs = dict(_ATTR_RE.findall(m.group(2)))
                         with fake._lock:
                             fake.arrivals.append((fake.clock.time(), m.group(1)))
+                            if fake.clock.monotonic() < fake._silent_until:
+                                fake.into_silence.append(m.group(1))
                             fake._log_wire(conn, "in", m.group(1))
                             held = [(part, ev) for part, ev in fake.probe_holds.items()
                                     if m.group(1) == "PlaylistAdd" and part in attrs.get("uri", "")]
@@ -447,15 +458,14 @@ class FakeHqp:
         return release
 
     def silence(self, seconds: float) -> None:
-        self._silent_until = self.clock.monotonic() + seconds
+        self._silent_until = until = self.clock.monotonic() + seconds
         if self._swap is not None:      # its engine swaps once the build is done
-            self._swap = (max(self._swap[0], self._silent_until + self.swap_s), self._swap[1])
-        now = self.clock.time()
-        self.silences.append((now, now + seconds))
+            self._swap = (max(self._swap[0], until + self.swap_s), self._swap[1])
+        self.silences.append((until - seconds, until))
 
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
-        self.wire.append((self.clock.time(), conn, what, command))
+        self.wire.append((self.clock.monotonic(), conn, what, command))
         if what == "close":
             self._active.discard(conn)
             self._holding.pop(conn, None)
@@ -526,7 +536,7 @@ class FakeHqp:
         """The most requests outstanding at once, over every connection — one
         is outstanding from its arrival until it is answered or its
         connection closes. Read in the order the events were logged (under
-        the lock): the wall clock jitters by microseconds between reads."""
+        the lock)."""
         with self._lock:
             wire = list(self.wire)
         open_by: dict = {}
@@ -544,8 +554,7 @@ class FakeHqp:
     def sent_into_silence(self) -> list:
         """What arrived while it answered nothing, its questions aside — the
         commands a client sent into a build, to be carried out after it."""
-        return [c for ts, c in self.arrivals
-                if c not in _QUESTIONS and any(a <= ts < b for a, b in self.silences)]
+        return [c for c in self.into_silence if c not in _QUESTIONS]
 
     def build(self, command: str, seconds: float, *, answer: str = "first",
               stops: bool = False) -> None:
@@ -7530,9 +7539,7 @@ def test_a_reconverge_due_again_through_a_build_asks_at_the_builds_end(fake, out
         assert _wait(lambda: b._link.build.silent() is not None)
         del fake.replies["PlaylistGet"]                 # over with the build
         assert _wait(lambda: b._mirror == "step", 10.0), b._mirror
-    asked_in_it = [c for ts, c in fake.arrivals if c == "PlaylistGet"
-                   and any(a <= ts < e for a, e in fake.silences)]
-    assert asked_in_it == []
+    assert "PlaylistGet" not in fake.into_silence
 
 
 def test_a_reconverge_whose_status_hqplayer_leaves_unanswered_is_due_again(fake, output, monkeypatch):
@@ -8067,8 +8074,7 @@ def test_a_change_answered_before_its_build_answers_building_and_sends_nothing_i
                  and mgr._latest_status["state"] == "playing")
     # Nothing but Status asks reached it — what the change asks once it is
     # built (the held rate check's State) comes after its silence
-    during = [c for ts, c in fake.arrivals if any(a <= ts < b for a, b in fake.silences) and c != "Status"]
-    assert during == []
+    assert [c for c in fake.into_silence if c != "Status"] == []
     assert "Pause" not in [c for c, _ in fake.commands]
     assert "SelectTrack" not in [c for c, _ in fake.commands]    # it played on: no resume
     assert any(x and x["silent"] for x in buildings)
@@ -10061,8 +10067,41 @@ def test_a_stops_silence_meets_no_question_and_never_says_building(fake, output,
     stopping.join(10)
     assert not any(buildings) and not any(quiet)
     assert fake.sent_into_silence() == []
-    began, over = fake.silences[0]
-    assert len([c for ts, c in fake.arrivals if began <= ts < over and c == "Status"]) <= 1
+    assert fake.into_silence.count("Status") <= 1
+
+
+def test_the_fake_says_what_arrived_in_its_silence_whatever_the_wall_clock_does():
+    """B-261: the lab VM's time sync stepped its wall clock back 1.3 s every
+    32 s, and the fake judged "arrived in the silence" afterwards, by wall
+    stamps — a command sent into a silence read as one before it, one after
+    it as one inside. Said as each arrives, on the clock the silence ends
+    on, a step moves nothing."""
+    class Stepped:
+        back = 0.0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time(self):
+            return time.time() - self.back
+
+    fake = FakeHqp()
+    fake.clock = clock = Stepped()
+    try:
+        fake.build("Stop", 0.3)                              # answered, then silent
+        with socket.create_connection(("127.0.0.1", fake.port), timeout=5) as sock:
+            answers = sock.makefile("rb")
+
+            def say(xml):
+                sock.sendall(xml.encode())
+                return answers.readline()
+            assert say("<Stop/>")
+            clock.back = 1.3                                 # the time sync's step
+            assert say("<Pause/>")                           # into the silence, answered after it
+            assert say("<Play/>")
+        assert fake.sent_into_silence() == ["Pause"]
+    finally:
+        fake.close()
 
 
 def test_a_stop_unanswered_past_its_wait_is_hqplayer_not_answering(fake, output, monkeypatch):
