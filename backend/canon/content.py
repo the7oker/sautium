@@ -33,7 +33,7 @@ from discography import release_match_key, title_residual
 import mb_answers
 from canon import confirm
 from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids
-from canon.identity import _update_album_uuid, _update_track_uuid, recanonicalize_album_variants, recanonicalize_artist
+from canon.identity import _update_album_uuid, recanonicalize_album_variants, recanonicalize_artist
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
 from release_groups import release_group_cluster, simplify_edition_name
@@ -81,6 +81,43 @@ _PRUNE_STALE_BINDINGS = """
                         WHERE f.track_id = tm.track_id AND f.recording_mbid = tm.recording_mbid)
        AND NOT EXISTS (SELECT 1 FROM hqp_library_files f
                         WHERE f.track_id = tm.track_id AND f.recording_mbid = tm.recording_mbid)"""
+
+# A cascade binding of this node's of an older matcher that its artist's pass
+# under this release's matcher did not state again (_LOCAL_BINDING_WINS
+# restates every one it confirms): no word of the current matcher, so it and
+# its files' stamps go, and the file's identity is its tag's reading
+# (canon.occurrence.file_identity) — the cascade of the artist its tag names
+# asks it afresh (CANON-SYNC-1 Q3: Get Lucky, bound by matcher 1 to a cover,
+# goes back to Daft Punk). The positional pass's bindings are its own
+# methodology's and are asked again by their own inputs (positional_asked).
+# An MBID the canon writes onto a row is taken from the row holding it only
+# where that row names no owned file any more: two rows that both still do
+# are the file identity's to tell apart (its reading moves the files, and
+# occurrence._hand_on_facts the MBIDs with them), never the canon's to
+# swap back and forth on every pass.
+_HOLDER_NAMES_NO_FILE = """
+     WHERE NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                        WHERE ta.artist_id = artist_mbids.artist_id AND ta.role = 'primary')"""
+
+_UNCONFIRMED_BINDINGS = """
+    WITH gone AS (
+        DELETE FROM track_mbids tm
+         WHERE NOT tm.imported AND tm.confidence = 'overlap_verified'
+           AND tm.matcher_version < %(mv)s
+           AND tm.track_id IN (SELECT ta.track_id FROM track_artists ta
+                                WHERE ta.role = 'primary' AND ta.artist_id = ANY(%(ids)s::uuid[]))
+           -- only what the pass's plan weighed: an album the positional tier
+           -- bound, or one left to a later pass as still arriving, keeps its own
+           AND NOT EXISTS (SELECT 1 FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
+                            WHERE f.track_id = tm.track_id
+                              AND (av.positional_bound OR av.album_id = ANY(%(held)s::uuid[])))
+        RETURNING tm.recording_mbid, tm.track_id),
+    m AS (UPDATE media_files f SET recording_mbid = NULL FROM gone g
+           WHERE f.track_id = g.track_id AND f.recording_mbid = g.recording_mbid RETURNING 1),
+    h AS (UPDATE hqp_library_files f SET recording_mbid = NULL FROM gone g
+           WHERE f.track_id = g.track_id AND f.recording_mbid = g.recording_mbid RETURNING 1)
+    SELECT (SELECT count(*) FROM gone) AS bindings,
+           (SELECT count(*) FROM m) + (SELECT count(*) FROM h) AS files"""
 
 # Cascade passes (cheap→specialised), each re-tried only on the prior residue:
 #   (label, exact_dur_tol, fuzzy_dur_tol, fuzzy_sim, min_matched, coverage_frac, cap_min_to_ntracks)
@@ -1024,7 +1061,7 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'overlap_verified') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
+            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
@@ -1158,13 +1195,18 @@ def merge_collisions(dry_run: bool = True, waiting: set = None, artist_ids: list
             keep = [r[0] for r in db.execute(_sql(
                 "SELECT DISTINCT mbid::text FROM artist_mbids WHERE artist_id::text = ANY(:ids)"),
                 {"ids": ids}).fetchall()]
-            for aid in ids:
-                recanonicalize_artist(db, aid, canonical)
+            # a row a file's identity names stays (CANON-SYNC-1 Q10): the
+            # MBIDs go to the canonical row where the merge made one, else to
+            # the first row that stayed
+            kept_ids = [recanonicalize_artist(db, aid, canonical) for aid in ids]
             canon_id = str(artist_uuid(canonical))
+            if canon_id not in kept_ids:
+                canon_id = min(kept_ids)
             for m in (set(keep) | {target}) - ({mbid} if target != mbid else set()):
                 db.execute(_sql("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                                 "VALUES (:m, :a, 'overlap_verified') "
-                                "ON CONFLICT (mbid) DO UPDATE SET artist_id = :a"),
+                                "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"
+                                + _HOLDER_NAMES_NO_FILE),
                            {"m": m, "a": canon_id})
             db.commit()
     except Exception:
@@ -1255,291 +1297,6 @@ def _title_key(title: str) -> str:
 # A per-disc folder name — "CD2 - Green", "Disc 2", "LP4", "CD-1", "Side B" —
 # names the disc where the files' tags do not (a local rip's disc_number
 # stays 1 when only the folder says CD3).
-
-
-# Two files of one track read from two copies: the same slot, or the same
-# length give or take a lead-in.
-_CREDIT_LENGTH_TOLERANCE = 3.0
-
-
-def fold_credit_duplicates(dry_run: bool = True, artist_ids: list = None) -> dict:
-    """Two owned track rows of one album whose titles differ only by a
-    featuring credit — "Eyesdown (feat. Andreya Triana)" / "Eyesdown ft.
-    Andreya Triana" / "Eyesdown", the tagger's habit MB keeps off the title
-    — are one track read from two copies of the album (a rip here and the
-    HQPlayer's reading of another, 2026-09-28): fold them into one row.
-    _update_track_uuid moves the loser's files, listens, analysis and
-    slots. Evidence: the rows never share a variant (a folder holding
-    "X (feat. A)" and "X (feat. B)" holds two tracks), and a file of each
-    sits at the same slot or within a few seconds of length — a guest
-    version of a different length stays its own track. Keeper: the one rule
-    of both folds (_keeper) — never which row came first, which differs from
-    node to node. Per-album commit; artist_ids scopes to those primary
-    artists."""
-    st = {"groups": 0, "merged": 0, "vetoed": 0, "unproven": 0}
-    scope = ""
-    params: dict = {"pat": _FEAT_PATTERN, "tol": _CREDIT_LENGTH_TOLERANCE}
-    if artist_ids is not None:
-        if not artist_ids:
-            return st
-        scope = """WHERE av.album_id IN (SELECT aa.album_id FROM album_artists aa
-                                      WHERE aa.role = 'primary' AND aa.artist_id::text = ANY(%(ids)s))"""
-        params["ids"] = [str(a) for a in artist_ids]
-    rows = db_query(f"""
-        WITH f AS (
-            SELECT av.album_id::text AS album_id, av.id AS variant_id, x.track_id::text AS track_id,
-                   x.duration_seconds, x.disc_number, x.track_number, x.location
-            FROM (SELECT track_id, album_variant_id, duration_seconds, disc_number, track_number,
-                         'local'::text AS location FROM media_files
-                  UNION ALL
-                  SELECT track_id, album_variant_id, duration_seconds, disc_number, track_number,
-                         'hqplayer' FROM hqp_library_files) x
-            JOIN album_variants av ON av.id = x.album_variant_id
-            {scope}
-        ),
-        k AS (
-            SELECT f.*, t.title, t.created_at,
-                   regexp_replace(lower(btrim(t.title)), %(pat)s, '') AS key,
-                   EXISTS (SELECT 1 FROM track_mbids tm WHERE tm.track_id = f.track_id::uuid) AS bound
-            FROM f JOIN tracks t ON t.id = f.track_id::uuid
-        ),
-        g AS (SELECT album_id, key FROM k GROUP BY album_id, key HAVING count(DISTINCT track_id) > 1)
-        SELECT k.* FROM k JOIN g USING (album_id, key)
-        ORDER BY k.album_id, k.key, k.created_at, k.track_id
-    """, params)
-    groups: dict = {}
-    for r in rows:
-        groups.setdefault((r["album_id"], r["key"]), []).append(r)
-    names = _recording_names(sorted({r["track_id"] for r in rows})) if groups else {}
-    db = SessionLocal()
-    try:
-        for (album_id, key), files in groups.items():
-            st["groups"] += 1
-            per_variant: dict = {}
-            for r in files:
-                per_variant.setdefault(r["variant_id"], set()).add(r["track_id"])
-            if any(len(s) > 1 for s in per_variant.values()):
-                st["vetoed"] += 1
-                continue
-            tracks: dict = {}
-            for r in files:
-                tracks.setdefault(r["track_id"], []).append(r)
-            keeper = _keeper({t: fs[0]["title"] for t, fs in tracks.items()}, names)
-            for loser, lfiles in tracks.items():
-                if loser == keeper:
-                    continue
-                proven = any(
-                    (kf["disc_number"], kf["track_number"]) == (lf["disc_number"], lf["track_number"])
-                    and kf["track_number"] is not None
-                    or (kf["duration_seconds"] and lf["duration_seconds"]
-                        and abs(float(kf["duration_seconds"]) - float(lf["duration_seconds"]))
-                        <= _CREDIT_LENGTH_TOLERANCE)
-                    for kf in tracks[keeper] for lf in lfiles)
-                if not proven:
-                    st["unproven"] += 1
-                    logger.info("credit fold unproven on album %s: %r vs %r", album_id,
-                                lfiles[0]["title"], tracks[keeper][0]["title"])
-                    continue
-                st["merged"] += 1
-                if dry_run:
-                    logger.info("[dry] track %s %r -> fold into %s %r (album %s)", loser,
-                                lfiles[0]["title"], keeper, tracks[keeper][0]["title"], album_id)
-                    continue
-                logger.info("track %s %r folded into %s %r (album %s)", loser, lfiles[0]["title"],
-                            keeper, tracks[keeper][0]["title"], album_id)
-                try:
-                    _update_track_uuid(db, loser, keeper)
-                    db.commit()
-                except Exception as e:
-                    db.rollback()
-                    st["merged"] -= 1
-                    logger.error("credit fold failed for track %s: %s", loser, e)
-    finally:
-        db.close()
-    return st
-
-
-def _recording_names(track_ids) -> dict:
-    """{track: MusicBrainz's names of the recordings its files are bound to}
-    (the dump's rows or a slice's): what the keeper rule reads, by the
-    recordings' MBIDs (uq_mb_recording_gid)."""
-    out: dict = {}
-    if not track_ids:
-        return out
-    for r in db_query("""
-        WITH g AS (SELECT DISTINCT x.track_id::text AS track_id, x.recording_mbid AS gid
-                     FROM (SELECT track_id, recording_mbid FROM media_files
-                           UNION ALL SELECT track_id, recording_mbid FROM hqp_library_files) x
-                    WHERE x.track_id = ANY(%(t)s::uuid[]) AND x.recording_mbid IS NOT NULL)
-        SELECT g.track_id, r.name FROM g JOIN mb_recording r ON r.gid = g.gid""",
-            {"t": list(track_ids)}):
-        out.setdefault(r["track_id"], set()).add(r["name"])
-    return out
-
-
-def _keeper(titles: dict, names: dict) -> str:
-    """Which of tracks folded into one keeps its id ({track id: title},
-    {track id: MusicBrainz's names of its recordings}, _recording_names) —
-    the one rule of every fold
-    (CANON-TRACKS-1 §3.2, F2), the same on every node that holds them: the
-    one track whose title is a name of its recording ("Music for 18
-    Musicians: Section I" over the box's "Section I"), else, where none is
-    or two are, the smallest uuid. Never which row came first: a node's
-    created_at is its own."""
-    from canon.occurrence import folded
-    wanted = {folded(n) for t in titles for n in names.get(t, ())}
-    named = [t for t, title in titles.items() if folded(title) in wanted]
-    return named[0] if len(named) == 1 else min(titles)
-
-
-# Two owned tracks are one performance (CANON-TRACKS-1 §3.1, B-134) when a
-# file of each is one material with the other (lengths within 2 s, and their
-# own prints alike) and a word says they are the same thing: MusicBrainz's —
-# a file of each bound to one recording — or the album's — a file of each at
-# one position of two copies of one album, their titles alike once folded
-# (canon.occurrence.titled_alike). A print alone is no such word: a vocal
-# and an instrumental edition of one album are one material at two of their
-# positions. Two positions of one copy never fold.
-_TWIN_LENGTH_TOLERANCE = 2.0
-
-_TWIN_PAIRS_SQL = """
-    WITH f AS MATERIALIZED (
-        SELECT x.track_id, x.album_variant_id AS v, av.album_id,
-               coalesce(x.disc_number, 1) AS d, x.track_number AS n,
-               x.duration_seconds::float AS dur, x.recording_mbid AS rec
-          FROM (SELECT track_id, album_variant_id, disc_number, track_number, duration_seconds,
-                       recording_mbid FROM media_files
-                UNION ALL
-                SELECT track_id, album_variant_id, disc_number, track_number, duration_seconds,
-                       recording_mbid FROM hqp_library_files) x
-          JOIN album_variants av ON av.id = x.album_variant_id
-         WHERE av.absent_since IS NULL AND x.duration_seconds IS NOT NULL),
-    a AS MATERIALIZED (
-        SELECT * FROM f
-         WHERE (%(tracks)s::uuid[] IS NULL OR f.track_id = ANY(%(tracks)s::uuid[]))
-           AND (%(artists)s::uuid[] IS NULL OR f.track_id IN (
-                SELECT ta.track_id FROM track_artists ta
-                 WHERE ta.role = 'primary' AND ta.artist_id = ANY(%(artists)s::uuid[])))),
-    -- two equi-joins, each its own hash join: one recording, or one place
-    p AS (
-        SELECT a.track_id AS x, b.track_id AS y, TRUE AS one_recording, FALSE AS one_place
-          FROM a JOIN f b ON b.rec = a.rec
-         WHERE b.track_id <> a.track_id AND b.v <> a.v AND abs(a.dur - b.dur) <= %(tol)s
-        UNION ALL
-        SELECT a.track_id, b.track_id, FALSE, TRUE
-          FROM a JOIN f b ON b.album_id = a.album_id AND b.d = a.d AND b.n = a.n
-         WHERE b.track_id <> a.track_id AND b.v <> a.v AND abs(a.dur - b.dur) <= %(tol)s)
-    SELECT least(x, y)::text AS ta, greatest(x, y)::text AS tb,
-           bool_or(one_recording) AS one_recording, bool_or(one_place) AS one_place
-      FROM p GROUP BY 1, 2
-"""
-
-
-def fold_copy_twins(dry_run: bool = False, artist_ids: list = None, track_ids: list = None) -> dict:
-    """Fold the owned tracks that are one performance (above) into one — a
-    copy of a box's disc beside its album, a compilation of the same master
-    beside the album — by _update_track_uuid (files, listens, slots,
-    bindings, the better analysis), the keeper by _keeper. Scoped to the
-    tracks of `artist_ids` (the canon's pass) or to `track_ids` (the sonic
-    pass that just gave them a print); neither, the whole library (the data
-    step). A pair one side of which holds no print of its own waits for its
-    analysis; a group that would put two positions of one copy on one track,
-    or one title of two places in their tracklists, is left as it is
-    (canon.occurrence would undo it). Idempotent: a folded pair is one
-    track. Per group commit."""
-    from canon.occurrence import copy_root, titled_alike
-    from desktop.p2p.material import same_material
-    st = {"pairs": 0, "groups": 0, "merged": 0, "apart": 0, "waiting": 0, "vetoed": 0}
-    if (artist_ids is not None and not artist_ids) or (track_ids is not None and not track_ids):
-        return st
-    pairs = db_query(_TWIN_PAIRS_SQL, {
-        "tracks": [str(t) for t in track_ids] if track_ids is not None else None,
-        "artists": [str(a) for a in artist_ids] if artist_ids is not None else None,
-        "tol": _TWIN_LENGTH_TOLERANCE})
-    if not pairs:
-        return st
-    st["pairs"] = len(pairs)
-    involved = sorted({p["ta"] for p in pairs} | {p["tb"] for p in pairs})
-    rows = db_query("SELECT id::text AS id, title, occurrence FROM tracks WHERE id = ANY(%(t)s::uuid[])",
-                    {"t": involved})
-    titles = {r["id"]: r["title"] for r in rows}
-    occurrence = {r["id"]: r["occurrence"] for r in rows}
-    prints: dict = {}
-    for r in db_query("""SELECT track_id::text AS track_id, chromaprint, duration_seconds
-                           FROM analysis_sources
-                          WHERE NOT imported AND track_id = ANY(%(t)s::uuid[])""", {"t": involved}):
-        prints.setdefault(r["track_id"], []).append((r["chromaprint"], r["duration_seconds"]))
-    # a copy as the occurrence reads one: a folder or its sibling disc folders
-    copies: dict = {}
-    for r in db_query("""SELECT DISTINCT x.track_id::text AS track_id, av.album_id::text AS album_id,
-                                av.directory_path, av.hqp_endpoint_id
-                           FROM (SELECT track_id, album_variant_id FROM media_files
-                                 UNION ALL SELECT track_id, album_variant_id FROM hqp_library_files) x
-                           JOIN album_variants av ON av.id = x.album_variant_id
-                          WHERE x.track_id = ANY(%(t)s::uuid[])""", {"t": involved}):
-        copies.setdefault(r["track_id"], set()).add(
-            (r["album_id"], copy_root(r["directory_path"]), r["hqp_endpoint_id"]))
-    root = {t: t for t in involved}
-
-    def find(t):
-        while root[t] != t:
-            root[t] = root[root[t]]
-            t = root[t]
-        return t
-
-    for p in pairs:
-        a, b = p["ta"], p["tb"]
-        if not (p["one_recording"] or (p["one_place"] and titled_alike(titles[a], titles[b]))):
-            st["apart"] += 1
-            continue
-        if a not in prints or b not in prints:
-            st["waiting"] += 1
-            continue
-        if not any(same_material(x[0], x[1], y[0], y[1]) for x in prints[a] for y in prints[b]):
-            st["apart"] += 1
-            continue
-        root[find(a)] = find(b)
-    groups: dict = {}
-    for t in involved:
-        groups.setdefault(find(t), []).append(t)
-    folding = [m for m in groups.values() if len(m) > 1]
-    names = _recording_names([t for m in folding for t in m])
-    db = SessionLocal()
-    try:
-        for members in folding:
-            st["groups"] += 1
-            held = [v for t in members for v in copies.get(t, ())]
-            places = {}
-            for t in members:
-                places.setdefault(normalize(titles[t]), set()).add(occurrence[t])
-            if len(held) != len(set(held)) or any(len(k) > 1 for k in places.values()):
-                # two positions of one copy, or one title at two places (the
-                # second "Pulses" of an album and a compilation's first): the
-                # occurrence would move one of them off the keeper again
-                st["vetoed"] += 1
-                logger.info("copy twins %s: two places of one tracklist — left apart", members)
-                continue
-            keeper = _keeper({t: titles[t] for t in members}, names)
-            losers = [t for t in members if t != keeper]
-            for loser in losers:
-                logger.info("%strack %s %r is one performance with %s %r — folded",
-                            "[dry] " if dry_run else "", loser, titles[loser], keeper, titles[keeper])
-            if dry_run:
-                st["merged"] += len(losers)
-                continue
-            try:
-                for loser in losers:
-                    _update_track_uuid(db, loser, keeper)
-                db.commit()
-                st["merged"] += len(losers)
-            except Exception as e:
-                db.rollback()
-                logger.error("copy twins: the fold of %s into %s failed: %s", losers, keeper, e)
-    finally:
-        db.close()
-    if st["merged"]:
-        logger.info("copy twins folded: %s", st)
-    return st
 
 
 def _variant_fingerprints(album_id: str) -> list:
@@ -2366,6 +2123,10 @@ def _follow_merged(artist_id: str, mbid: str, target: str) -> None:
                     {"a": artist_id, "m": mbid, "t": target})
 
 
+# The separators a compound's parts are read by, in the credit and the name paths
+_COLLAB_SEP = r' & | and | with | / |,|;'
+
+
 def _collab_members(artist_id, name: str, plan: dict) -> list:
     """The MB-deterministic 'split this collaboration' signal, or [].
 
@@ -2389,38 +2150,75 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     # pick reached through a candidate's TRACK whose recording another credit
     # names (CANON-COST-2 D1, D2 — a composer's track, the performers' recording)
     # says who performed, not who this artist is.
+    # A multi-artist credit testifies only when it names every part of the
+    # compound that is an MB artist (by its name, as credited, or an alias):
+    # "Hans Zimmer and Lisa Gerrard" is not "Lisa Gerrard & Klaus Badelt",
+    # however many of Gladiator's recordings that pair carries — the credit
+    # most often met would drop Hans Zimmer (CANON-SYNC-1 Q7). The credit
+    # count ties on the credit's id, so two nodes pick the same one.
     recs = [r for alb in plan["albums"] for r in alb["recordings"].values()]
-    top = db_query("""
-        SELECT rec.artist_credit AS cid, ac.artist_count AS n
-        FROM mb_recording rec JOIN mb_artist_credit ac ON ac.id = rec.artist_credit
-        WHERE rec.gid = ANY(%(recs)s::uuid[])
-          AND EXISTS (SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
-                       WHERE acn.artist_credit = rec.artist_credit AND a.gid = ANY(%(voted)s::uuid[]))
-        GROUP BY rec.artist_credit, ac.artist_count
-        ORDER BY count(*) DESC LIMIT 1
-    """, {"recs": recs, "voted": plan["artist_mbids"]}) if recs else []
-    if top:
-        if top[0]["n"] >= 2:
+    parts = [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()]
+    credits = db_query("""
+        WITH c AS (
+            SELECT rec.artist_credit AS cid, ac.artist_count AS n, count(*) AS k
+            FROM mb_recording rec JOIN mb_artist_credit ac ON ac.id = rec.artist_credit
+            WHERE rec.gid = ANY(%(recs)s::uuid[])
+              AND EXISTS (SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
+                           WHERE acn.artist_credit = rec.artist_credit AND a.gid = ANY(%(voted)s::uuid[]))
+            GROUP BY rec.artist_credit, ac.artist_count),
+        known AS (
+            SELECT lower(p) AS p FROM unnest(%(parts)s::text[]) p
+             WHERE EXISTS (SELECT 1 FROM mb_artist a WHERE lower(a.name) = lower(p))
+                OR EXISTS (SELECT 1 FROM mb_artist_alias al WHERE lower(al.name) = lower(p)))
+        SELECT c.cid, c.n,
+               NOT EXISTS (
+                   SELECT 1 FROM known
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM mb_artist_credit_name acn JOIN mb_artist a ON a.id = acn.artist
+                         WHERE acn.artist_credit = c.cid
+                           AND (lower(acn.name) = known.p OR lower(a.name) = known.p
+                                OR EXISTS (SELECT 1 FROM mb_artist_alias al
+                                            WHERE al.artist = a.id AND lower(al.name) = known.p)))) AS names_parts
+        FROM c ORDER BY c.k DESC, c.cid
+    """, {"recs": recs, "voted": plan["artist_mbids"], "parts": parts}) if recs else []
+    if credits:
+        if credits[0]["n"] < 2:
+            return []   # content spoke and said single-artist credit → not a collab
+        top = next((c for c in credits if c["n"] >= 2 and c["names_parts"]), None)
+        if top:
             if confirm.required():
                 tracks = {r: t for alb in plan["albums"] for t, r in alb["recordings"].items()}
-                return _confirmed_credit_members(artist_id, name, top[0]["cid"], tracks)
+                return _confirmed_credit_members(artist_id, name, top["cid"], tracks)
             return [(m["name"], m["mbid"]) for m in db_query("""
                 SELECT mba.name AS name, mba.gid::text AS mbid
                 FROM mb_artist_credit_name acn JOIN mb_artist mba ON mba.id = acn.artist
                 WHERE acn.artist_credit = %(c)s ORDER BY acn.position
-            """, {"c": top[0]["cid"]})]
-        return []   # content spoke and said single-artist credit → not a collab
+            """, {"c": top["cid"]})]
+        # no credit of its recordings is this compound: the name decides
 
-    # Name fallback — no recordings matched that testify (tracks not in MB / on unmatched
-    # compilations), so the credit can't testify. Deterministic name evidence
-    # instead: the whole is NOT an mb_artist (guard above) AND every separator
-    # part IS one (exact name/alias). Then the parts are the members, source
-    # order = credit order (position 0 = primary). A part whose exact name is
-    # ambiguous (several MB namesakes) still splits but gets NO mbid — identity
-    # by name stays deterministic, the MBID waits for content evidence.
-    # `; ` is MusicBrainz's own separator of a classical release's performer
-    # list, and no band name carries one (CANON-CLASSICAL-DESIGN §4.1, D3)
-    parts = [p.strip() for p in re.split(r' & | and | with | / |,|;', name) if p.strip()]
+    # Name fallback — no recordings matched that testify (tracks not in MB / on
+    # unmatched compilations), so the credit can't testify: the name's parts.
+    members = name_parts(name, parts)
+    if not members:
+        return []
+    if confirm.required():
+        return _confirmed_name_members(artist_id, members)
+    return [(p, gids[0] if len(gids) == 1 else None) for p, gids in members]
+
+
+def name_parts(name: str, parts: list = None) -> list:
+    """A compound's parts by the name alone, each with the MB artists that
+    bear it [(part, gids)], or [] — deterministic name evidence: the whole is
+    NOT an mb_artist (a caller that reads no recording asks match_whole_gids
+    first) AND every separator part IS one (exact name/alias). Source order =
+    credit order (position 0 = primary). A part whose exact name is ambiguous
+    (several MB namesakes) still splits, its MBID left to content evidence.
+    `; ` is MusicBrainz's own separator of a classical release's performer
+    list, and no band name carries one (CANON-CLASSICAL-DESIGN §4.1, D3).
+    The collaboration split's name path and the file identity's reading of an
+    unbound file's artist (canon.occurrence) are this one rule."""
+    if parts is None:
+        parts = [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()]
     if len(parts) < 2:
         return []
     # "Kaji, Meiko" is a REORDERED person ("Meiko Kaji"), not a collaboration —
@@ -2445,10 +2243,7 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
         if not gids:
             return []   # any unknown part → don't split on name evidence
         members.append((p, gids))
-    if confirm.required():
-        return _confirmed_name_members(artist_id, members)
-    return [(p, gids[0] if len(gids) == 1 else None) for p, gids in members]
-
+    return members
 
 def _confirmed_credit_members(artist_id, name: str, credit_id: int, tracks: dict) -> list:
     """The content path re-made on MusicBrainz's answers: the recordings that
@@ -2621,16 +2416,21 @@ def _canonicalize_va() -> int:
         return 0
     db = SessionLocal()
     try:
+        kept_ids = []
         for r in rows:
             if r["id"] != canon_id:
-                recanonicalize_artist(db, r["id"], canonical)   # merge + watermark
+                kept_ids.append(recanonicalize_artist(db, r["id"], canonical))   # merge + watermark
             else:
+                kept_ids.append(canon_id)
                 db.execute(_sql("UPDATE artists SET last_mb_sync = now() WHERE id = :i"),
                            {"i": canon_id})
+        # a placeholder a file's identity names stays (CANON-SYNC-1 Q10)
+        if canon_id not in kept_ids:
+            canon_id = min(kept_ids)
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "VALUES (:m, :a, 'name_exact') "
-            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
+            "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": _VA_GID, "a": canon_id})
         db.commit()
     finally:
@@ -2741,8 +2541,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     names; MB never blocks). Idempotent: bumps last_mb_sync so a stable re-scan is free, and a
     crash mid-run leaves un-bumped artists to retry. On a node fed by slices, an artist the
     MB rows here name no candidate for, and whose name no slice has answered yet
-    (mb_slice_queries.unanswered_artists), is decided by its files alone (the credit and copy
-    folds) and by nothing of MusicBrainz's, and is left due — its watermark cleared if a wake
+    (mb_slice_queries.unanswered_artists), is decided by its files alone (their identities,
+    canon.occurrence.file_identity) and by nothing of MusicBrainz's, and is left due — its watermark cleared if a wake
     took it stamped — so the slice pool asks its name; a pass with one artist's rows decides
     nothing for the others (until 2026-12-01 the first slice's pass stamped every due artist, and they left
     the slice pool). Album renames are reversible (raw_title)
@@ -2886,23 +2686,13 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         # is due again, so the slice pool asks its name
         db_execute("UPDATE artists SET last_mb_sync = NULL "
                    "WHERE id::text = ANY(%(ids)s) AND last_mb_sync IS NOT NULL", {"ids": skipped})
-    # What the files alone decide is decided for the skipped artists too
-    folded = done + skipped
-    if folded:
-        fold_credit_duplicates(dry_run=False, artist_ids=folded)   # one track read from two copies
-        # one performance in two copies (CANON-TRACKS-1 §3): its failure is
-        # the pass's, logged and counted, as the positional pass's is
-        try:
-            st["copy_twins"] = fold_copy_twins(dry_run=False, artist_ids=folded)
-        except Exception as e:
-            st["errors"] += 1
-            logger.error("canon: the copy twins' fold failed: %s", e)
+    # the copies of the artists taken, read before a rename re-ids an artist:
+    # what their files alone decide is decided for the skipped artists too
+    copies = [r["v"] for r in db_query("""
+        SELECT DISTINCT mf.album_variant_id AS v FROM owned_files mf
+          JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
+         WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": done + skipped})] if done or skipped else []
     if done:
-        # the done artists' copies, read before a rename re-ids an artist
-        copies = [r["v"] for r in db_query("""
-            SELECT DISTINCT mf.album_variant_id AS v FROM owned_files mf
-              JOIN track_artists ta ON ta.track_id = mf.track_id AND ta.role = 'primary'
-             WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": done})]
         # watermark BEFORE merge: rename leaves artist ids intact, merge re-ids the rare
         # collision survivors (they simply re-canon next scan — idempotent, cheap)
         db_execute("UPDATE artists SET last_mb_sync = now() WHERE id::text = ANY(%(ids)s)",
@@ -2916,11 +2706,22 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
         st["renamed"] = rename_to_canonical(artist_ids=done, waiting=waiting)["renamed"]
         # slowest tier last — only the residue the content layers left mbid-less
         st["name_exact"] = assign_name_exact(done, waiting=waiting)
-        # Last, after every stamp of the pass (the watermark, a rename's): a
-        # copy held in part reads the positions it lacks off the medium its
-        # files are now bound to (canon.occurrence), and a file that moves to
-        # its place wakes its artist's next pass, which binds it on its own
-        # evidence.
+        # Last, after every stamp of the pass (the watermark, a rename's, a
+        # binding no longer confirmed going): every file of the done artists'
+        # copies to the track its identity names (canon.occurrence.
+        # file_identity) — a copy held in part reads the positions it lacks
+        # off the medium its files are now bound to —, and a file that moves
+        # wakes its artists' next pass, which binds it on its own evidence.
+        settled = [a for a in done if a not in waiting]
+        if settled:
+            held = [] if take_arriving else list(arriving_albums(r["id"] for r in db_query("""
+                SELECT DISTINCT av.album_id::text AS id FROM owned_files f
+                  JOIN album_variants av ON av.id = f.album_variant_id
+                  JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                 WHERE ta.artist_id = ANY(%(ids)s::uuid[])""", {"ids": settled})))
+            st["stale_bindings"] = db_execute(_UNCONFIRMED_BINDINGS,
+                                              {"ids": settled, "mv": MATCHER_VERSION, "held": held})
+    if copies:
         from canon.occurrence import settle_copies
         try:
             with SessionLocal() as db:

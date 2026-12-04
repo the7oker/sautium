@@ -2088,3 +2088,149 @@ def test_a_tracklist_row_sign_makes_itself_is_sealed_by_the_pass_that_made_it(
     with conn.cursor() as cur:
         cur.execute("SELECT signature IS NOT NULL FROM album_tracks WHERE track_id = %s", (track,))
         assert cur.fetchall() == [(True,)]
+
+
+# -- CANON-SYNC-1: other material, off-grid grids, streams off length ---------
+
+def _instruments_pending(session, track, reanalyze=False) -> bool:
+    import analysis_pace
+    return _pending(session, track, analysis_pace.INSTRUMENTS_PENDING_SQL, reanalyze)
+
+
+def test_an_imported_record_of_another_length_leaves_the_owned_file_pending(conn, session):
+    """Q6: a peer's analysis of another recording under this track (the
+    master's of Elvis's 141 s "Stuck on You" under Lionel Richie's 194 s
+    file) is no analysis of the file: the policy that leaves imported records
+    alone covers only the file's own material."""
+    with conn.cursor() as cur:
+        track = _track(cur)
+        foreign = _source(cur, track, OTHER, imported=True, duration=141)
+        _embedding(cur, track, foreign)
+        _features(cur, track, foreign)
+        cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
+                                                      analysis_version)
+                       VALUES (%s, '{"piano": 1}', %s, 2)""", (track, foreign))
+        _file(cur, track, "/music/a.flac", duration=194)
+    assert _pending(session, track, EMBEDDINGS)
+    assert _pending(session, track, FEATURES)
+    assert _instruments_pending(session, track)
+
+
+def test_an_imported_record_of_the_files_length_waits_for_its_print(conn, session, prints):
+    """Before the file registers, a record of its length may be its material
+    and the policy holds; once its print joins another group, the record is
+    another material and the file is analysed."""
+    with conn.cursor() as cur:
+        track = _track(cur)
+        foreign = _source(cur, track, OTHER, imported=True, duration=240)
+        _embedding(cur, track, foreign)
+        mf = _file(cur, track, "/music/a.flac", duration=240.4)
+    assert not _pending(session, track, EMBEDDINGS)
+    prints["/music/a.flac"] = FP
+    _register(session, conn, track, mf)
+    assert _pending(session, track, EMBEDDINGS)
+
+
+def _cut_grid(cur, track, source, cut_from) -> tuple:
+    """A grid cut from `cut_from` seconds of audio, linked to `source`:
+    its embedding and how many segments it holds."""
+    eid, idxs = _grid(cur, track, source, cut_from)
+    return eid, len(idxs)
+
+
+def test_an_off_grid_grid_is_never_sealed_nor_served(conn, scratch_dsn, monkeypatch):
+    """§4: segments cut from a 230 s copy under a 183 s declaration — every
+    gate refuses them, so the notary seals none and the sync serves none."""
+    monkeypatch.setattr(p2p_identity, "_signing_key_cache", NODE)
+    with conn.cursor() as cur:
+        track = _track(cur)
+        short = _source(cur, track, FP, duration=183,
+                        media_file=_file(cur, track, "/music/a.flac", duration=183))
+        eid, _ = _cut_grid(cur, track, short, 230)
+    assert _sign(scratch_dsn) == 0
+    with conn.cursor() as cur:
+        _seal_own(cur, eid, track, FP, 183)
+        cur.execute("INSERT INTO signing_batches (batch_root, author_pubkey, worker_date, worker_sig, authority) "
+                    "VALUES (%s, %s, now(), %s, %s)", ("ab" * 32, pub(NODE), "0" * 128, "0" * 64))
+        cur.execute("UPDATE embedding_segments SET batch_root = %s WHERE embedding_id = %s",
+                    ("ab" * 32, eid))
+    assert sync_queries.pull_segments(conn, [track])["items"] == []
+
+
+def test_the_start_re_points_an_own_off_grid_grid_to_the_copy_it_fits(conn, scratch_dsn,
+                                                                         monkeypatch):
+    """off_grid_v1: the grid goes to the shortest first-hand file row its
+    segments fit, its seals shed and signed again over that declaration; a
+    grid no row of its track fits is deleted; an imported one is left."""
+    import db_migrate
+    monkeypatch.setattr(p2p_identity, "_signing_key_cache", NODE)
+    with conn.cursor() as cur:
+        track, lone, theirs = _track(cur), _track(cur), _track(cur)
+        short = _source(cur, track, FP, duration=183,
+                        media_file=_file(cur, track, "/music/a.flac", duration=183))
+        fit = _source(cur, track, NEAR, duration=230,
+                      media_file=_file(cur, track, "/music/b.flac", duration=230, source=False))
+        _source(cur, track, OTHER, duration=300,
+                media_file=_file(cur, track, "/music/c.flac", duration=300, source=False))
+        moved, n = _cut_grid(cur, track, short, 230)
+        _seal_own(cur, moved, track, FP, 183)
+        gone, _ = _cut_grid(cur, lone, _source(cur, lone, FP, duration=60,
+                                            media_file=_file(cur, lone, "/music/d.flac",
+                                                             duration=60)), 230)
+        kept, _ = _cut_grid(cur, theirs, _source(cur, theirs, FP, imported=True, duration=60), 230)
+    c = psycopg2.connect(scratch_dsn)
+    try:
+        assert db_migrate._repair_off_grid(c) == {"repointed": 1, "segment_seals_shed": n,
+                                                  "deleted": 1}
+    finally:
+        c.close()
+    with conn.cursor() as cur:
+        kept_source = cur_source(cur, kept)
+        cur.execute("SELECT id, analysis_source_id FROM embeddings ORDER BY id")
+        assert cur.fetchall() == sorted([(moved, fit), (kept, kept_source)])
+        assert gone not in (moved, kept)
+    assert _sign(scratch_dsn) == n
+    with conn.cursor() as cur:
+        assert _verifies(cur, moved, track, NEAR)
+
+
+def cur_source(cur, eid):
+    cur.execute("SELECT analysis_source_id FROM embeddings WHERE id = %s", (eid,))
+    return cur.fetchone()[0]
+
+
+def _slot(cur, track, length_ms):
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'LP')", (album,))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, length_ms) "
+                "VALUES (%s, %s, 1, 1, %s)", (album, track, length_ms))
+
+
+def test_the_start_drops_own_stream_analysis_of_a_length_its_track_has_nowhere(
+        conn, scratch_dsn):
+    """stream_off_length_v1 (§3.1): a stream resolved to another recording
+    before the length gate; one within the tolerance, one of a track listed
+    at no length and an imported one stay."""
+    import db_migrate
+    with conn.cursor() as cur:
+        off, near, unlisted, theirs = (_track(cur) for _ in range(4))
+        for t in (off, near, theirs):
+            _slot(cur, t, 194000)
+            _slot(cur, t, 360000)
+        _slot(cur, unlisted, None)
+        for t, dur, imported in ((off, 141, False), (near, 200, False), (unlisted, 141, False),
+                                 (theirs, 141, True)):
+            src = _source(cur, t, OTHER, duration=dur, imported=imported,
+                          provider=None if imported else "lossy-test", lossless=False)
+            _embedding(cur, t, src)
+            _features(cur, t, src)
+    c = psycopg2.connect(scratch_dsn)
+    try:
+        counts = db_migrate._drop_streams_off_length(c)
+    finally:
+        c.close()
+    assert counts == {"embeddings": 1, "audio_features": 1, "track_instruments": 0,
+                      "analysis_sources": 1}
+    with conn.cursor() as cur:
+        cur.execute("SELECT track_id::text FROM embeddings")
+        assert sorted(r[0] for r in cur.fetchall()) == sorted([near, unlisted, theirs])

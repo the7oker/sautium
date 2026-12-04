@@ -41,11 +41,15 @@ def norm_key(s: str) -> str:
                    if ch.isalnum())
 
 
+# How far a source may sit from a catalog length and still be the same
+# recording: 5 %, never under 7 s. Room for a remaster's fade or a trimmed
+# lead-in; not for an edit, a live take or a different song.
+TOLERANCE_FLOOR_S = 7.0
+TOLERANCE_SHARE = 0.05
+
+
 def recording_tolerance(expected_s: float) -> float:
-    """How far a source may sit from a catalog length and still be the same
-    recording: 5 %, never under 7 s. Room for a remaster's fade or a trimmed
-    lead-in; not for an edit, a live take or a different song."""
-    return max(7.0, 0.05 * expected_s)
+    return max(TOLERANCE_FLOOR_S, TOLERANCE_SHARE * expected_s)
 
 
 def same_recording(actual_s: float, expected_s: float) -> bool:

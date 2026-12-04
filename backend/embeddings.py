@@ -131,7 +131,11 @@ def _padded_to_rung(inputs, pad_token_id: int) -> dict:
 # — it ranks below every file — but re-deriving it from the owned file is a
 # POLICY, not a repair: first-hand matches this node's actual rip and is the
 # network's poison detector, yet it re-spends GPU on tracks that already
-# work. enrichment.reanalyze_imported picks the policy; default off. A file
+# work. enrichment.reanalyze_imported picks the policy; default off. The
+# policy covers only an imported record of the file's own material
+# (provenance.file_material_sql): one of another recording under this track —
+# a peer whose canon put another performance here — leaves the file pending
+# whatever the switch says (CANON-SYNC-1 Q6). A file
 # that returned after a prune is linked back to its analysis
 # (provenance.relink_returned_files) after the import's canon and again
 # before each pass reads this queue, so it is not pending here.
@@ -146,14 +150,16 @@ _SONIC_ROWS_SQL = f"""
            (e.id IS NULL
             OR e.analysis_source_id IS NULL
             OR (NOT {provenance.file_in_group_sql("easrc")}
-                AND (:reanalyze OR NOT easrc.imported))
+                AND (:reanalyze OR NOT easrc.imported
+                     OR NOT {provenance.file_material_sql("easrc")}))
             OR (NOT easrc.imported
                 AND NOT EXISTS (SELECT 1 FROM embedding_segments g
                                  WHERE g.embedding_id = e.id))) AS embedding_pending,
            (af.id IS NULL
             OR af.analysis_source_id IS NULL
             OR (NOT {provenance.file_in_group_sql("fasrc")}
-                AND (:reanalyze OR NOT fasrc.imported))) AS features_pending
+                AND (:reanalyze OR NOT fasrc.imported
+                     OR NOT {provenance.file_material_sql("fasrc")}))) AS features_pending
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     LEFT JOIN embeddings e ON e.track_id = mf.track_id
@@ -804,9 +810,6 @@ class AudioEmbeddingGenerator:
                     "because this node's own analysis made vectors that are not unit vectors — a "
                     "fault of its model or code, not of the files (each is named above)")
 
-        # a print is what a pair of copy twins waited for (CANON-TRACKS-1 §3.1)
-        from canon.content import fold_copy_twins
-        fold_copy_twins(track_ids=sorted({str(r.track_id) for r in rows}))
         return stats
 
     def _plan_track(self, db: Session, row, model, force: bool):

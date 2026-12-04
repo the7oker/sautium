@@ -468,6 +468,30 @@ def _batches_map(conn, roots: set) -> dict:
     }
 
 
+# The canonical grid's window (mirrors backend/embeddings.WINDOW_SECONDS) and
+# the most windows a bundle may hold — 24 h of track: the importer stores
+# every segment it is given, so a bundle is bounded by its track's length.
+GRID_WINDOW_S = 10
+MAX_GRID_WINDOWS = 24 * 3600 // GRID_WINDOW_S
+
+
+def off_grid_sql(embedding: str = "e", source: str = "s") -> str:
+    """The import gate's grid (sync_client._on_the_grid) as SQL over a held
+    embedding and its source row: a segment at or past the declared
+    duration's windows (one over the tag's whole tens), or a declared length
+    under one second; no source row, or one declaring no length, holds the
+    gate's whole day of windows. Such a bundle is refused by every gate, so a node neither
+    seals (sign_audio) nor serves (pull_segments) one — the master's 35
+    grids cut from a longer copy than their source declares were asked for
+    and refused at every pull (CANON-SYNC-1 §4)."""
+    windows = (f"LEAST(GREATEST(1, {source}.duration_seconds / {GRID_WINDOW_S}) + 1, "
+               f"{MAX_GRID_WINDOWS})")
+    return f"""(COALESCE({source}.duration_seconds <= 0, false)
+             OR EXISTS (SELECT 1 FROM embedding_segments og
+                         WHERE og.embedding_id = {embedding}.id
+                           AND (og.segment_index < 0
+                                OR og.segment_index >= COALESCE({windows}, {MAX_GRID_WINDOWS}))))"""
+
 def pull_segments(conn, uuids: list[str], own=None) -> dict:
     """Per-track CLAP segment bundles with their seals — the signed, synced
     unit (the importer derives the mean locally; see record_sig.py). Vectors
@@ -496,6 +520,7 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
             LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
             WHERE e.track_id = ANY(%s::uuid[])
               AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
+              AND NOT {off_grid_sql()}
             ORDER BY e.track_id, es.segment_index""",
         [uuids],
     )

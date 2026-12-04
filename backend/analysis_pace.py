@@ -72,8 +72,9 @@ UNKNOWN_SECONDS = 300.0
 # instruments record yet, a record linked to no source, or one made from
 # material other than this file's group holds at its rank (provenance.
 # file_in_group_sql — a better rip elected, a stream's record awaiting the
-# owned file) — an imported record only under enrichment.reanalyze_imported,
-# as the sonic pass's records. Material under one grid window is never
+# owned file) — an imported record of the file's own material only under
+# enrichment.reanalyze_imported, as the sonic pass's records (one of another
+# material is pending whatever the switch says, provenance.file_material_sql). Material under one grid window is never
 # queued (provenance.MIN_MATERIAL_SECONDS), nor a file of a copy that is
 # away (album_variants.absent_since). Kept here, not with the pass, so the
 # estimate reads it without the ML stack.
@@ -95,7 +96,8 @@ INSTRUMENTS_PENDING_SQL = INSTRUMENTS_ROWS_SQL + f"""
        AND (ti.id IS NULL
             OR ti.analysis_source_id IS NULL
             OR (NOT {provenance.file_in_group_sql()}
-                AND (:reanalyze OR NOT asrc.imported)))
+                AND (:reanalyze OR NOT asrc.imported
+                     OR NOT {provenance.file_material_sql()})))
 """
 
 

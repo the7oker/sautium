@@ -54,7 +54,7 @@ def test_the_canon_names_the_album_folder_below_the_library_root(cur):
     artist = _artist_with_album_in(cur, f"{ROOT}/Кино/1988 - Группа крови",
                                    "/home/someone/Downloads/stray")
 
-    ctx, cands = ai_canon._context(artist, "Кино")
+    ctx, cands = ai_canon._context(artist, [])
     prompt = ai_canon._prompt([{"n": 1, "name": "Кино", "ctx": ctx, "cands": cands}])
 
     assert ctx["path"] == "Кино/1988 - Группа крови"
@@ -66,7 +66,7 @@ def test_an_album_only_outside_the_library_root_names_no_folder(cur):
     from canon import ai_canon
     artist = _artist_with_album_in(cur, "/home/someone/Music/Кино")
 
-    ctx, cands = ai_canon._context(artist, "Кино")
+    ctx, cands = ai_canon._context(artist, [])
 
     assert ctx["path"] is None
     assert "/home/" not in ai_canon._prompt([{"n": 1, "name": "Кино", "ctx": ctx, "cands": cands}])
@@ -80,7 +80,7 @@ def test_a_windows_root_names_the_same_folder(cur, monkeypatch):
     monkeypatch.setattr(settings, "music_host_path", "E:\\Music\\")
     artist = _artist_with_album_in(cur, "E:/Music/Кино/1988 - Группа крови")
 
-    ctx, cands = ai_canon._context(artist, "Кино")
+    ctx, cands = ai_canon._context(artist, [])
 
     assert ctx["path"] == "Кино/1988 - Группа крови"
     assert "E:/Music" not in ai_canon._prompt([{"n": 1, "name": "Кино", "ctx": ctx, "cands": cands}])
@@ -93,6 +93,6 @@ def test_a_copy_at_the_hqplayer_names_no_folder(cur):
     artist = _artist_with_album_in(cur, f"{ROOT}/Кино/1988 - Группа крови",
                                    endpoint=cur.fetchone()[0])
 
-    ctx, _ = ai_canon._context(artist, "Кино")
+    ctx, _ = ai_canon._context(artist, [])
 
     assert ctx["path"] is None

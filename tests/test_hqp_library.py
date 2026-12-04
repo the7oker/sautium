@@ -195,15 +195,20 @@ genre="Classical" hash="d4" path="/media/FLASH/Bocelli/Duets" rate="44100">\
 """
 
 
-def test_credit_duplicates_fold_across_copies_never_within_one(db, dsn, monkeypatch):
-    """A featuring credit spelt two ways minted two rows for one track — a
-    rip here and the HQPlayer's reading of a copy; they fold. Two duets with
-    different guests in ONE folder are two tracks and stay."""
+def test_an_hqplayer_file_moves_to_its_identity_and_its_last_file_takes_the_track(db, dsn, monkeypatch):
+    """A featuring credit spelt two ways — a rip here and the HQPlayer's
+    reading of a copy — is two tracks: "feat." is a distinction, and the fold
+    that read both rows is retired (CANON-SYNC-1). The HQPlayer's file whose
+    tag carries a remaster note goes, once bound, to the title without it, by
+    its row; as its track's last file it takes the track whole (no row left
+    behind). Two duets with different guests in ONE folder are two tracks and
+    stay."""
     import database
     from sqlalchemy.orm import sessionmaker
     from scanner import LOCAL_FILES, import_metadata
-    from canon import content
-    monkeypatch.setattr(content, "SessionLocal", sessionmaker(bind=database.make_engine(dsn)))
+    from canon import occurrence
+    from tests.mb_fakes import Slice, mbid
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=database.make_engine(dsn)))
     local_dir = "E:/Music/Bonobo/Black Sands"
 
     def scan(title, number, seconds):
@@ -220,14 +225,28 @@ def test_credit_duplicates_fold_across_copies_never_within_one(db, dsn, monkeypa
     assert _one(db, "SELECT count(*) FROM tracks") == 5          # Eyesdown x2, Kong, Canto x2
     assert _one(db, "SELECT count(*) FROM tracks WHERE title LIKE %s", "Eyesdown%") == 2
 
-    st = content.fold_credit_duplicates(dry_run=False)
-    assert (st["groups"], st["merged"], st["vetoed"], st["unproven"]) == (2, 1, 1, 0)
-    assert _one(db, "SELECT count(*) FROM tracks WHERE title LIKE %s", "Eyesdown%") == 1
-    # the keeper is the row with the file here; the copy's file followed it
+    with db.cursor() as c:
+        c.execute("TRUNCATE mb_artist, mb_artist_credit, mb_artist_credit_name, mb_recording, "
+                  "track_mbids CASCADE")
+        mb = Slice(c)
+        bonobo = mb.artist(mbid(), "Bonobo")
+        rec = mbid()
+        c.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) "
+                  "VALUES (90001, %s, 'Eyesdown', %s, 331000)", (rec, mb.credit((bonobo, "Bonobo"))))
+        c.execute("UPDATE media_files SET recording_mbid = %s WHERE raw_track_name LIKE 'Eyesdown%%'", (rec,))
+        c.execute("UPDATE hqp_library_files SET recording_mbid = %s, "
+                  "raw_track_name = 'Eyesdown (2010 Remastered Version)' "
+                  "WHERE raw_track_name LIKE 'Eyesdown%%'", (rec,))
+    with database.SessionLocal() as s:
+        occurrence.settle_copies(s, complete=True)
+        s.commit()
+    assert _one(db, "SELECT count(*) FROM tracks WHERE title LIKE %s", "Eyesdown%") == 2
     assert _one(db, """SELECT count(*) FROM hqp_library_files hf JOIN tracks t ON t.id = hf.track_id
+                       WHERE t.title = 'Eyesdown'""") == 1
+    assert _one(db, """SELECT count(*) FROM media_files mf JOIN tracks t ON t.id = mf.track_id
                        WHERE t.title = 'Eyesdown (feat. Adreya Triana)'""") == 1
+    assert _one(db, "SELECT count(*) FROM tracks WHERE title = 'Eyesdown ft. Andreya Triana'") == 0
     assert _one(db, "SELECT count(*) FROM tracks WHERE title LIKE %s", "Canto della terra%") == 2
-    assert content.fold_credit_duplicates(dry_run=False)["merged"] == 0
 
 
 def test_the_same_library_at_a_new_address_keeps_its_row(db, monkeypatch):
