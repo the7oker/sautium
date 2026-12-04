@@ -1042,6 +1042,10 @@ implementation details live in the code, DB and git history.
   fold since 2026-11-26 (`content._keeper`): the title MusicBrainz's
   recording carries, else the smallest uuid — it had been the older row,
   which differs from node to node.
+  Retired 2026-12-02 (CANON-SYNC-1): a file's title is its tag's, less a
+  remaster note alone (`canon.occurrence.file_identity`) — "feat." is a
+  distinction — and a fold that read both rows was a decision a node
+  holding one copy could not make.
   Same night: rows of one tag holding different discs fold on their
   folder names (CD1/CD2/CD3, Disc 2) — the local scanner leaves
   `disc_number` at 1 for such rips — and the fingerprint titles run
@@ -5060,6 +5064,11 @@ Musicians: …": 27 rows for 14 positions (B-134). CANON-TRACKS-1-PROPOSAL
   a second start changed nothing. The case that showed it was a binding error too: the album's
   copy had five positions bound outside its own release (two concerts'
   recordings, an educational excerpt) — BACKLOG B-165.
+  Retired 2026-12-02 (CANON-SYNC-1), with the keeper: a file's track id
+  is a function of the file and MusicBrainz alone, so two copies are one
+  track where they read one identity (`canon.occurrence.file_identity`,
+  its title the bound recording's name where the words agree — since
+  2026-12-04), never by a fold a node holding one copy could not make.
 - **Nothing new travels.** The pull and carry match a record on its uuid
   and its recording; a split or folded track's records travel under its
   new uuid, which a node that has not updated does not hold, and the
