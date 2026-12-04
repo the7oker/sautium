@@ -210,48 +210,102 @@ def _three_prints(cur, mb, folder, artist, artist_gid, recording_name, prints, s
     return rec, group, releases
 
 
-def test_one_file_reads_one_title_on_a_dump_node_and_on_a_node_fed_by_slices(cur, mb, library, monkeypatch):
-    """M4 (CANON-SYNC-1B): two releases of the group print the file's track
-    "Señorita", a third "Senorita". A node with the dump votes across the
-    group's releases; a node fed by slices reads the one release its copy is
-    identified to — here the third. The binding is one recording on both,
-    which MusicBrainz names "Señorita": its name is the title on both, before
-    any print. Red before: the node fed by slices put the file on "Senorita"."""
+def _slice_fed(monkeypatch):
+    """This node decides on MusicBrainz's answers (canon.confirm.required: its
+    mb_* rows came from slices, it holds no dump); MusicBrainz is the fake,
+    and an answer wakes nobody."""
     import mb_answers
     import mb_backend
-    from tests.mb_fakes import FakeMusicBrainz, credit, drain
-    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"))
-    artist_gid = mbid()
-    rec, group, releases = _three_prints(cur, mb, "Romance", "Camila Cabello", artist_gid, "Señorita",
-                                         ("Señorita", "Señorita", "Senorita"))
-    _bind(cur, "Senorita", rec)
-    want = [str(track_uuid("Señorita", "Camila Cabello"))]
-
-    # a node with the dump: no release of its own, the group's releases vote
+    from tests.mb_fakes import FakeMusicBrainz
     monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
-    cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
-    _settle()
-    assert _on(cur, "Senorita") == want
-
-    # the same file on a node fed by slices, its copy identified to the third
-    # release; MusicBrainz answers what the slice nominated
-    cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
-    cur.execute("UPDATE album_variants SET release_mbid = %s", (releases[2],))
     monkeypatch.setattr(mb_answers, "_wakers", {})
-    fake = FakeMusicBrainz().install(monkeypatch)
-    by = credit(("Camila Cabello", artist_gid))
-    fake.artist(artist_gid, "Camila Cabello")
-    fake.release_group(group, "Romance", by)
-    fake.release(releases[2], "Romance", group, by,
-                 [{"title": "Senorita", "length": 191_000, "recording": rec, "recording_title": "Señorita"}])
+    return FakeMusicBrainz().install(monkeypatch)
+
+
+def _settle_answered():
+    """Settle, answer what the settle asked, again until nothing is asked."""
+    from tests.mb_fakes import drain
     for _ in range(6):
         _settle()
         if not drain():
-            break
-    cur.execute("SELECT kind::text AS k FROM mbws_answers WHERE mbid = %s OR mbid = %s ORDER BY 1",
-                (rec, releases[2]))
-    assert [r["k"] for r in cur.fetchall()] == ["recording", "release"]
-    assert _on(cur, "Senorita") == want
+            return
+
+
+@pytest.mark.parametrize("node", ["dump", "slices"])
+def test_one_file_reads_one_title_on_a_dump_node_and_on_a_node_fed_by_slices(node, cur, mb, library, monkeypatch):
+    """M4 (CANON-SYNC-1B): the group's releases print the file's track
+    "Senorita" twice and "Señorita" once. A node with the dump votes across
+    them ("Senorita"); a node fed by slices reads the one release its copy is
+    identified to (here a "Senorita" one). The binding is one recording on
+    both, which MusicBrainz names "Señorita": its name is the title on both,
+    from the tag's track. Red before: both left the file on "Senorita"."""
+    from tests.mb_fakes import credit
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"))
+    assert _on(cur, "Senorita") == [str(track_uuid("Senorita", "Camila Cabello"))]
+    artist_gid = mbid()
+    rec, group, releases = _three_prints(cur, mb, "Romance", "Camila Cabello", artist_gid, "Señorita",
+                                         ("Senorita", "Senorita", "Señorita"))
+    _bind(cur, "Senorita", rec)
+    if node == "dump":
+        import mb_backend
+        monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
+        _settle()
+    else:
+        cur.execute("UPDATE album_variants SET release_mbid = %s", (releases[0],))
+        fake = _slice_fed(monkeypatch)
+        by = credit(("Camila Cabello", artist_gid))
+        fake.artist(artist_gid, "Camila Cabello")
+        fake.release_group(group, "Romance", by)
+        fake.release(releases[0], "Romance", group, by,
+                     [{"title": "Senorita", "length": 191_000, "recording": rec, "recording_title": "Señorita"}])
+        _settle_answered()
+    assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Camila Cabello"))]
+
+
+def _single(cur, mb, library, slice_name):
+    """"Senorita" on an album with no group (no print to read), bound to a
+    recording the slice names `slice_name`. (artist gid, recording gid)."""
+    _import(_md(library, "Single", 1, "Senorita", "Camila Cabello", 191.0, album="Single"))
+    artist_gid, rec = mbid(), mbid()
+    a = mb.artist(artist_gid, "Camila Cabello")
+    mb.cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) VALUES (%s, %s, %s, %s, 191000)",
+                   (next(_ids), rec, slice_name, mb.credit((a, "Camila Cabello"))))
+    _bind(cur, "Senorita", rec)
+    return artist_gid, rec
+
+
+def test_on_a_node_fed_by_slices_the_recordings_name_is_musicbrainzs_answer_the_copy_waiting_for_it(
+        cur, mb, library, monkeypatch):
+    """The slice names the recording "Senorita", MusicBrainz "Señorita": the
+    copy stays on its tag's track, the recording asked, until the answer is
+    here — then the title is MusicBrainz's spelling, not the slice's."""
+    from tests.mb_fakes import credit
+    artist_gid, rec = _single(cur, mb, library, "Senorita")
+    fake = _slice_fed(monkeypatch)
+    fake.artist(artist_gid, "Camila Cabello")
+    fake.recording(rec, "Señorita", 191_000, credit(("Camila Cabello", artist_gid)))
+    _settle()
+    assert _on(cur, "Senorita") == [str(track_uuid("Senorita", "Camila Cabello"))]
+    cur.execute("SELECT kind::text AS k FROM mbws_queue WHERE mbid = %s", (rec,))
+    assert [r["k"] for r in cur.fetchall()] == ["recording"]
+    _settle_answered()
+    assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Camila Cabello"))]
+
+
+def test_on_a_node_fed_by_slices_a_name_musicbrainz_does_not_bear_out_is_not_the_title(
+        cur, mb, library, monkeypatch):
+    """The slice names the recording "Señorita", MusicBrainz "Señorita
+    (Remix)" — other words: the title is the tag's (no print to read)."""
+    from tests.mb_fakes import credit
+    artist_gid, rec = _single(cur, mb, library, "Señorita")
+    fake = _slice_fed(monkeypatch)
+    fake.artist(artist_gid, "Camila Cabello")
+    fake.recording(rec, "Señorita (Remix)", 191_000, credit(("Camila Cabello", artist_gid)))
+    _settle_answered()
+    cur.execute("SELECT count(*) AS n FROM mbws_answers WHERE mbid = %s AND kind = 'recording'", (rec,))
+    assert cur.fetchone()["n"] == 1
+    assert _on(cur, "Senorita") == [str(track_uuid("Senorita", "Camila Cabello"))]
 
 
 def test_a_recording_named_in_other_words_leaves_the_title_to_the_prints_as_before(cur, mb, library):
