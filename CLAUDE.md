@@ -273,10 +273,14 @@ See:
   primary artist are a function of the file and MusicBrainz alone** (since
   2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
   title less the remaster notes — the one litter; live, remix, a version,
-  feat. are distinctions — spelt as its release prints it where its binding
-  is confident (its recording the track at its position on the release its
-  copy is identified to, its length within 2 s) and the print says the same
-  words (`bound_title`); and its tag's artist read at the artist layer
+  feat. are distinctions — spelt as the recording it is bound to is named
+  where the name says the same words (since 2026-12-04, CANON-SYNC-1B M4:
+  the binding is one recording on a node with the dump and on one fed by
+  slices, the release each reads a print from is not), else as its release
+  prints it where its binding is confident (its recording the track at its
+  position on the release its copy is identified to, its length within
+  2 s) and the print says the same words (`bound_title`); and its tag's
+  artist read at the artist layer
   (`_ArtistReading`, the owner's three layers, artist → album → track, one
   way: the credit never names it): cleaned, a VA placeholder MB's Various
   Artists, a featuring compound's first part, a name MB registers whole

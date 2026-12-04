@@ -40,13 +40,16 @@ from uuid_utils import track_uuid  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _clean_mb(cur, monkeypatch):
-    """The module's database keeps mb_* rows between tests; canon.content
-    holds its own name of the session factory."""
+    """The module's database keeps mb_* rows and MusicBrainz's answers
+    between tests; canon.content holds its own name of the session factory."""
     import database
     monkeypatch.setattr(content, "SessionLocal", database.SessionLocal)
     cur.execute("TRUNCATE mb_artist, mb_artist_alias, mb_artist_credit, mb_artist_credit_name, "
                 "mb_recording, mb_track, mb_medium, mb_release, mb_release_group, track_mbids, "
-                "ai_artist_verdicts, artist_loose_candidates CASCADE")
+                "ai_artist_verdicts, artist_loose_candidates, mbws_answers, mbws_artists, "
+                "mbws_release_groups, mbws_releases, mbws_recordings, mbws_credits, "
+                "mbws_artist_release_groups, mbws_queue CASCADE")
+    cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
 
 
 @pytest.fixture
@@ -136,6 +139,15 @@ def test_a_bound_title_is_the_tags_less_its_remaster_note_spelt_as_a_confident_r
     # several releases print several spellings: most of them, a tie to the smallest release MBID
     assert t("Dont Stop", [("c", "Don’t Stop"), ("a", "Don't Stop"), ("b", "Don’t Stop")]) == "Don’t Stop"
     assert t("Dont Stop", [("c", "Don’t Stop"), ("a", "Don't Stop")]) == "Don't Stop"
+    # the bound recording's name where it says the same words, before any print (M4)
+    assert t("Senorita", [("c", "Senorita")], "Señorita") == "Señorita"
+    assert t("Senorita", (), "Señorita") == "Señorita"
+    assert t("Cirrus minor (2011 Remastered Version)", (), "Cirrus Minor") == "Cirrus Minor"
+    # a name that says less, or other words, leaves the title to the prints and the tag
+    assert t("Senorita (Live)", [("a", "Señorita (Live)"), ("b", "Señorita (Live)"), ("c", "Senorita (Live)")],
+             "Señorita") == "Señorita (Live)"
+    assert t("Senorita (Live)", (), "Señorita") == "Senorita (Live)"
+    assert t("Mothers Pride (Remastered)", (), "Mothers Pride (2011 remaster)") == "Mothers Pride"
 
 
 def test_two_copies_whose_tags_say_one_title_under_their_remaster_notes_are_one_track_on_any_node(
@@ -165,14 +177,98 @@ def test_two_copies_whose_tags_say_one_title_under_their_remaster_notes_are_one_
 
 
 def test_a_print_of_another_length_or_off_the_copys_release_is_not_taken(cur, mb, library):
+    """The print's rule, its recording named in other words (a recording
+    named as the tag says is the title before any print: M4)."""
     _import(_md(library, "Voglio", 3, "Voglio restare cosi", "Andrea Bocelli", 232.0, album="Bocelli"))
     rec = _on_release(cur, mb, "Voglio", "Voglio restare così", "Andrea Bocelli", position=3)
+    cur.execute("UPDATE mb_recording SET name = 'Voglio restare così (1995)' WHERE gid = %s", (rec,))
     _bind(cur, "Voglio restare cosi", rec)
     _settle()
     assert _on(cur, "Voglio restare cosi") == [str(track_uuid("Voglio restare cosi", "Andrea Bocelli"))]
     cur.execute("UPDATE mb_track SET length = 232400 WHERE name = 'Voglio restare così'")
     _settle()
     assert _on(cur, "Voglio restare cosi") == [str(track_uuid("Voglio restare così", "Andrea Bocelli"))]
+
+
+def _three_prints(cur, mb, folder, artist, artist_gid, recording_name, prints, seconds=191):
+    """A recording MusicBrainz names `recording_name`, credited to `artist`,
+    at position 1 of three releases of one group, each printing its track as
+    `prints` say; the group `folder`'s album is identified to. (recording
+    gid, group gid, [release gids])."""
+    a = mb.artist(artist_gid, artist)
+    c = mb.credit((a, artist))
+    rec, group = mbid(), mbid()
+    mb.cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) VALUES (%s, %s, %s, %s, %s)",
+                   (next(_ids), rec, recording_name, c, seconds * 1000))
+    g = mb.release_group(group, folder, c)
+    releases = [mbid() for _ in prints]
+    for rel, printed in zip(releases, prints):
+        mb.release(rel, folder, g, c, [(printed, seconds * 1000, rec)])
+    cur.execute("""UPDATE albums SET musicbrainz_id = %s WHERE id IN (
+                     SELECT av.album_id FROM album_variants av WHERE av.directory_path LIKE %s)""",
+                (group, f"%/{folder}"))
+    return rec, group, releases
+
+
+def test_one_file_reads_one_title_on_a_dump_node_and_on_a_node_fed_by_slices(cur, mb, library, monkeypatch):
+    """M4 (CANON-SYNC-1B): two releases of the group print the file's track
+    "Señorita", a third "Senorita". A node with the dump votes across the
+    group's releases; a node fed by slices reads the one release its copy is
+    identified to — here the third. The binding is one recording on both,
+    which MusicBrainz names "Señorita": its name is the title on both, before
+    any print. Red before: the node fed by slices put the file on "Senorita"."""
+    import mb_answers
+    import mb_backend
+    from tests.mb_fakes import FakeMusicBrainz, credit, drain
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"))
+    artist_gid = mbid()
+    rec, group, releases = _three_prints(cur, mb, "Romance", "Camila Cabello", artist_gid, "Señorita",
+                                         ("Señorita", "Señorita", "Senorita"))
+    _bind(cur, "Senorita", rec)
+    want = [str(track_uuid("Señorita", "Camila Cabello"))]
+
+    # a node with the dump: no release of its own, the group's releases vote
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+    cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
+    _settle()
+    assert _on(cur, "Senorita") == want
+
+    # the same file on a node fed by slices, its copy identified to the third
+    # release; MusicBrainz answers what the slice nominated
+    cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+    cur.execute("UPDATE album_variants SET release_mbid = %s", (releases[2],))
+    monkeypatch.setattr(mb_answers, "_wakers", {})
+    fake = FakeMusicBrainz().install(monkeypatch)
+    by = credit(("Camila Cabello", artist_gid))
+    fake.artist(artist_gid, "Camila Cabello")
+    fake.release_group(group, "Romance", by)
+    fake.release(releases[2], "Romance", group, by,
+                 [{"title": "Senorita", "length": 191_000, "recording": rec, "recording_title": "Señorita"}])
+    for _ in range(6):
+        _settle()
+        if not drain():
+            break
+    cur.execute("SELECT kind::text AS k FROM mbws_answers WHERE mbid = %s OR mbid = %s ORDER BY 1",
+                (rec, releases[2]))
+    assert [r["k"] for r in cur.fetchall()] == ["recording", "release"]
+    assert _on(cur, "Senorita") == want
+
+
+def test_a_recording_named_in_other_words_leaves_the_title_to_the_prints_as_before(cur, mb, library):
+    """M4 reads the recording's name only where it says what the tag says:
+    "Senorita (Live)", bound to a recording MusicBrainz names "Señorita"
+    (its live album's "(Live)" not in the name), keeps today's rule — spelt
+    as the releases print it where the binding is confident, else as
+    tagged."""
+    _import(_md(library, "Live", 1, "Senorita (Live)", "Camila Cabello", 191.0, album="Live"))
+    rec, _group, _releases = _three_prints(cur, mb, "Live", "Camila Cabello", mbid(), "Señorita",
+                                           ("Señorita (Live)", "Señorita (Live)", "Senorita (Live)"))
+    _bind(cur, "Senorita (Live)", rec)
+    _settle()
+    assert _on(cur, "Senorita (Live)") == [str(track_uuid("Señorita (Live)", "Camila Cabello"))]
+    cur.execute("UPDATE mb_track SET length = 200000")
+    _settle()
+    assert _on(cur, "Senorita (Live)") == [str(track_uuid("Senorita (Live)", "Camila Cabello"))]
 
 
 def test_copies_whose_tags_tell_them_apart_stay_apart_bound_or_not(cur, mb, library):

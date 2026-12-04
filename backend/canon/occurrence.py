@@ -35,8 +35,10 @@ see an earlier position.
 
 What a file's id is made from besides its place is `file_identity`
 (CANON-SYNC-1, 2026-12-02): the file and MusicBrainz alone — its tag's
-title less the remaster notes, spelt as the release its copy is identified
-to prints it where the binding is confident, and its tag's artist read at
+title less the remaster notes, spelt as the recording it is bound to is
+named where the name says the same words (since 2026-12-04, CANON-SYNC-1B
+M4), else as the release its copy is identified to prints it where the
+binding is confident, and its tag's artist read at
 the artist layer (`_ArtistReading`; a credit never names it) — so two nodes
 holding the file reach one track whatever else each holds or decided
 before; the AI canon's verdict (local) is read only where that reading is
@@ -128,18 +130,27 @@ def without_remaster(title: str) -> str:
     return out.strip()
 
 
-def bound_title(tag: str, printed: Sequence[Tuple[str, str]]) -> str:
+def bound_title(tag: str, printed: Sequence[Tuple[str, str]], recording: Optional[str] = None) -> str:
     """A bound file's title: its tag's without the remaster notes, spelt as
-    MusicBrainz prints it where the binding is confident — `printed` is
-    [(release MBID, title)] of the tracks at the file's position, of its
-    recording and of a length within TRACK_LENGTH_FIT_S of the file's, on the
-    release its copy is identified to (the variant's, else a release of its
-    album's group) — and the printed title says what the tag says, folded
-    (case, accents, typography). MusicBrainz moves "feat." into the credit
-    and drops a live album's "(Live)": a printed title that says less is not
-    taken. Several releases print several spellings: the one most of them
-    print, a tie to the smallest release MBID's."""
+    the recording it is bound to is named where that name says what the tag
+    says, folded (case, accents, typography) — before any release's print:
+    the binding is one recording on a node with the dump and on one fed by
+    slices, the release each reads a print from is not (a node with the dump
+    votes across its group's releases, one fed by slices reads the one
+    release its copy is identified to), and two releases may spell one title
+    apart by an accent ("Señorita" / "Senorita"; CANON-SYNC-1B, M4). Else
+    spelt as MusicBrainz prints it where the binding is confident —
+    `printed` is [(release MBID, title)] of the tracks at the file's
+    position, of its recording and of a length within TRACK_LENGTH_FIT_S of
+    the file's, on the release its copy is identified to (the variant's,
+    else a release of its album's group) — and the printed title says what
+    the tag says, folded. MusicBrainz moves "feat." into the credit and
+    drops a live album's "(Live)": a name or a printed title that says less
+    is not taken. Several releases print several spellings: the one most of
+    them print, a tie to the smallest release MBID's."""
     own = without_remaster(tag)
+    if recording and folded(recording) == folded(own):
+        return recording
     alike = [(rel, t) for rel, t in printed if folded(t) == folded(own)]
     if not alike:
         return own
@@ -255,6 +266,26 @@ class _ArtistReading:
                         and abs(t["length_ms"] / 1000.0 - float(f["duration_seconds"])) <= TRACK_LENGTH_FIT_S):
                     out.append((data["mbid"], t["title"]))
         return out
+
+    def recording_name(self, f: dict) -> Optional[str]:
+        """The name of the recording `f` is bound to, where it says what the
+        file's tag says (folded, the remaster notes off): bound_title takes
+        it before any print (M4). On a node fed by slices, as MusicBrainz
+        answers the recording — a name the slice holds only nominates it,
+        and the copy waits while the answer is not here."""
+        import mb_answers
+        own = folded(without_remaster(f["title"] or ""))
+        if not f["rec_name"] or folded(f["rec_name"]) != own:
+            return None
+        if not self.checked:
+            return f["rec_name"]
+        a = self._answer("recording", f["rec"])
+        data = mb_answers.recording(a.target) if a is not None and a.known else None
+        if a is None or (a.known and data is None):
+            self._ask(("recording", f["rec"]))
+            self.waited = True
+            return None
+        return data["title"] if data is not None and folded(data["title"]) == own else None
 
     def _choose(self, spelling: str, artists: Dict[str, Tuple[str, list]], album: Optional[str],
                 titles: Sequence[str], title: Optional[str], seconds: Optional[float]) -> str:
@@ -557,18 +588,19 @@ def file_identity(f: dict, read_artist) -> Tuple[str, str]:
     """(title, primary artist) a file's track id is made from (CANON-SYNC-1):
     a function of the file and MusicBrainz alone, so two nodes holding the
     file reach one track whatever else each holds or decided before. Its
-    title: bound_title — the tag's less the remaster notes, spelt as
-    MusicBrainz prints it only where the binding is confident (the file's
-    recording the track at its position on the release its copy is
-    identified to, of a length within TRACK_LENGTH_FIT_S of the file's: the
-    owner's word, Q2). Its artist: the tag's, read by fixed rules
+    title: bound_title — the tag's less the remaster notes, spelt as its
+    recording is named where the file is bound and the name says the same
+    words (M4), else as MusicBrainz prints it only where the binding is
+    confident (the file's recording the track at its position on the release
+    its copy is identified to, of a length within TRACK_LENGTH_FIT_S of the
+    file's: the owner's word, Q2). Its artist: the tag's, read by fixed rules
     (_ArtistReading), bound or not (Q9) — never a binding's credit: the
     canon runs per artist, so an artist read from what a pass decided (the
     album's group, the binding) chooses the next pass, which decides again,
     and the file went back and forth between two artists' tracks. The place
     in its copy is the occurrence's."""
     seconds = None if f["duration_seconds"] is None else float(f["duration_seconds"])
-    return (bound_title(f["title"], f["printed"] or ()),
+    return (bound_title(f["title"], f["printed"] or (), f["recording"]),
             read_artist(f["artist"], f["album"], f["kin"], f["title"], seconds))
 
 
@@ -582,6 +614,7 @@ def identify(files: list, read_artist) -> None:
         f["kin"] = sorted(t for t in kin[f["artist"]] if t)
         read_artist.call_asks, read_artist.waited = set(), False
         f["printed"] = read_artist.prints(f)
+        f["recording"] = read_artist.recording_name(f)
         f["to"] = file_identity(f, read_artist)
         f["asks"], f["waits"] = read_artist.call_asks, read_artist.waited
 
@@ -625,10 +658,10 @@ def batch_places(entries, dir_albums) -> Dict[Tuple[str, float], int]:
 
 # The files of the copies of the albums asked, with what their ids are
 # made from (file_identity): the file's own tags, as the scanner's import reads
-# them (the track credit, else the album's), and the titles MusicBrainz prints
-# for its recording where the binding is confident (`printed`); the track each
-# is on, with its title, its occurrence and its primary credit with that
-# artist's MBIDs.
+# them (the track credit, else the album's), the name of the recording it is
+# bound to (`rec_name`) and the titles MusicBrainz prints for that recording
+# where the binding is confident (`printed`); the track each is on, with its
+# title, its occurrence and its primary credit with that artist's MBIDs.
 _FILES_SQL = """
     WITH f AS (
         SELECT 'media_files' AS tbl, mf.id, mf.album_variant_id AS v, mf.track_id,
@@ -646,6 +679,7 @@ _FILES_SQL = """
     SELECT f.*, f.track_id::text AS track, av.album_id::text AS album_id, av.directory_path,
            av.hqp_endpoint_id, t.title AS track_title, t.occurrence,
            pa.name AS track_artist, pa.id AS track_artist_id, pa.mbids AS track_artist_mbids,
+           r.name AS rec_name,
            (SELECT array_agg(ARRAY[rl.gid::text, mt.name] ORDER BY rl.gid)
               FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
               JOIN mb_release rl ON rl.id = md.release
