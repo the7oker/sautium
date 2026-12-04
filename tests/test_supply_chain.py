@@ -443,6 +443,7 @@ def test_the_arm64_image_fingerprints_with_the_release_images_ffmpeg():
     assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS system",
                             "FROM system AS base", "FROM base AS build", "FROM build AS bytecode",
                             "FROM system AS node", "FROM node AS cli", "FROM node AS codex", "FROM base AS deno",
+                            "FROM system AS licences", "FROM system AS notice",
                             "FROM system AS claude-code-a1-c1", "FROM system AS claude-code-a1-c0",
                             "FROM system AS claude-code-a0-c0", "FROM claude-code-a0-c0 AS claude-code-a0-c1",
                             "FROM claude-code-a${ASSISTANT_CLI}-c${CLAUDE_CODE}"]

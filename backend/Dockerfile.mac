@@ -384,7 +384,7 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
 # text too many costs kilobytes. A test holds this list to the table's.
 FROM system AS licences
 RUN mkdir /licences && cd /licences \
-    && fetch() { curl -fsSLo "$2" "$3" && echo "$1  $2" | sha256sum -c -; } \
+    && fetch() { curl -fsSLo $2 "$3" && echo "$1  $2" | sha256sum -c -; } \
     && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
         https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
     && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \
