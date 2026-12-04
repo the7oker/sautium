@@ -17,7 +17,7 @@ from uuid_utils import artist_uuid, track_uuid, album_uuid
 from canon.identity import (
     _clean_artist_name, _filter_parts, _ensure_artist,
     _update_track_uuid, _update_album_uuid, _merge_album_variants,
-    recanonicalize_artist,
+    names_a_file, recanonicalize_artist,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,8 @@ def normalize_compound_artist(
 ) -> Dict:
     """
     Split compound artist into primary + featured artists.
-    Recalculates track/album UUIDs and cascades all FK references.
+    Recalculates track/album UUIDs and cascades all FK references — not of a
+    compound a file's identity names, whose members are recorded alone.
 
     Args:
         db: Database session
@@ -114,8 +115,12 @@ def normalize_compound_artist(
             ON CONFLICT DO NOTHING
         """), {"cid": compound_str, "mid": fid})
 
+    # An artist a file's identity names keeps its tracks and albums: the
+    # members are facts about it (CANON-SYNC-1 Q10)
+    named = names_a_file(db, compound_str)
+
     # ── Process tracks ────────────────────────────────────────────────────
-    tracks = db.execute(text("""
+    tracks = [] if named else db.execute(text("""
         SELECT t.id::text, t.title, t.occurrence
         FROM tracks t
         JOIN track_artists ta ON ta.track_id = t.id
@@ -162,7 +167,7 @@ def normalize_compound_artist(
             """), {"tid": final_id, "aid": fid})
 
     # ── Process albums ────────────────────────────────────────────────────
-    albums = db.execute(text("""
+    albums = [] if named else db.execute(text("""
         SELECT a.id::text, a.title
         FROM albums a
         JOIN album_artists aa ON aa.album_id = a.id

@@ -568,7 +568,7 @@ def test_an_ai_canon_request_names_the_folder_below_the_library_root(claude, db,
     db.execute("INSERT INTO album_artists (album_id, artist_id) VALUES (%s, %s)", (album, artist))
     db.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s)",
                (album, "/srv/library-root/Кино/1988 - Группа крови"))
-    ctx, cands = ai_canon._context(artist, "Кино")
+    ctx, cands = ai_canon._context(artist, [])
     api = claude([{"text": "[]"}])
 
     ai_canon._ask(ai_canon._prompt([{"n": 1, "name": "Кино", "ctx": ctx, "cands": cands}]),

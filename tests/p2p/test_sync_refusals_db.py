@@ -76,8 +76,15 @@ class _Peer:
             seal_track(cur, author, track, MODEL, recording=str(uuid.uuid4()),
                        instruments={"piano": 0.5}, **seal)
             self.inventory = sync_queries.get_inventory(conn, [track])
-            self.payloads = {c: sync_queries.PULL_HANDLERS[k](conn, [track])
-                             for c, k in CATEGORIES.items()}
+            # a peer of a release before CANON-SYNC-1, whose pull served an
+            # off-the-grid bundle (sync_queries.off_grid_sql) as any other
+            grid = sync_queries.off_grid_sql
+            sync_queries.off_grid_sql = lambda *a, **k: "false"
+            try:
+                self.payloads = {c: sync_queries.PULL_HANDLERS[k](conn, [track])
+                                 for c, k in CATEGORIES.items()}
+            finally:
+                sync_queries.off_grid_sql = grid
             _forget(cur, track)
         self.pulls = []
 

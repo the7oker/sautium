@@ -313,19 +313,24 @@ def test_a_copy_lacking_a_middle_disc_reads_it_off_the_release(cur, library):
 
 def test_a_rename_and_the_identity_rule_keep_the_place(cur, library, scratch_dsn, monkeypatch):
     """Every rule that recomputes a track's id from its row takes the
-    occurrence: an artist's rename re-keys the closing Pulses to the second
-    place under the new name, and the identity re-normalization finds
+    occurrence: the artist layer's rename (the tag's name MusicBrainz's
+    alias of another name, CANON-SYNC-1) re-keys the closing Pulses to the
+    second place under the new name, and the identity re-normalization finds
     nothing to change."""
-    from canon.identity import recanonicalize_artist
     from canon.migrations import _renormalize_tracks
+    from canon.occurrence import settle_copies
     from config import settings
     from database import get_db_context
+    from tests.mb_fakes import Slice, mbid
     from urllib.parse import urlparse
-    from uuid_utils import artist_uuid
     _import(_disc4(library))
-    with get_db_context() as db:
-        recanonicalize_artist(db, str(artist_uuid(REICH)), "Steve Reich & Musicians")
-        db.commit()
+    Slice(cur).artist(mbid(), "Steve Reich & Musicians", aliases=[REICH])
+    try:
+        with get_db_context() as db:
+            settle_copies(db, complete=False)
+            db.commit()
+    finally:
+        cur.execute("TRUNCATE mb_artist, mb_artist_alias, artist_loose_candidates CASCADE")
     assert _on(cur, 14)["track_id"] == str(track_uuid("Pulses", "Steve Reich & Musicians", 2))
     assert _on(cur, 1)["track_id"] == str(track_uuid("Pulses", "Steve Reich & Musicians"))
     url = urlparse(scratch_dsn)
