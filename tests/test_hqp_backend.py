@@ -214,7 +214,7 @@ class FakeHqp:
         # arrives, by the clock the silence ends on — never by comparing
         # stamps afterwards: the VM's wall clock is stepped by its time sync
         # (-1.3 s every 32 s on the lab's, 2026-12-04, B-261), and an arrival
-        # stamped after a step back read as one inside a silence long over
+        # stamped after a step back read as one inside a silence just over
         self.into_silence: list[str] = []
         # The next command of a name that sets off a build (build()).
         self._builds: dict[str, tuple] = {}
@@ -458,10 +458,10 @@ class FakeHqp:
         return release
 
     def silence(self, seconds: float) -> None:
-        self._silent_until = self.clock.monotonic() + seconds
+        self._silent_until = until = self.clock.monotonic() + seconds
         if self._swap is not None:      # its engine swaps once the build is done
-            self._swap = (max(self._swap[0], self._silent_until + self.swap_s), self._swap[1])
-        self.silences.append((self._silent_until - seconds, self._silent_until))
+            self._swap = (max(self._swap[0], until + self.swap_s), self._swap[1])
+        self.silences.append((until - seconds, until))
 
     def _log_wire(self, conn: int, what: str, command) -> None:
         """Called under the lock."""
@@ -536,8 +536,7 @@ class FakeHqp:
         """The most requests outstanding at once, over every connection — one
         is outstanding from its arrival until it is answered or its
         connection closes. Read in the order the events were logged (under
-        the lock), never by their stamps: two threads' reads of the clock
-        come microseconds out of that order."""
+        the lock)."""
         with self._lock:
             wire = list(self.wire)
         open_by: dict = {}
@@ -10069,6 +10068,40 @@ def test_a_stops_silence_meets_no_question_and_never_says_building(fake, output,
     assert not any(buildings) and not any(quiet)
     assert fake.sent_into_silence() == []
     assert fake.into_silence.count("Status") <= 1
+
+
+def test_the_fake_says_what_arrived_in_its_silence_whatever_the_wall_clock_does():
+    """B-261: the lab VM's time sync stepped its wall clock back 1.3 s every
+    32 s, and the fake judged "arrived in the silence" afterwards, by wall
+    stamps — a command sent into a silence read as one before it, one after
+    it as one inside. Said as each arrives, on the clock the silence ends
+    on, a step moves nothing."""
+    class Stepped:
+        back = 0.0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time(self):
+            return time.time() - self.back
+
+    fake = FakeHqp()
+    fake.clock = clock = Stepped()
+    try:
+        fake.build("Stop", 0.3)                              # answered, then silent
+        with socket.create_connection(("127.0.0.1", fake.port), timeout=5) as sock:
+            answers = sock.makefile("rb")
+
+            def say(xml):
+                sock.sendall(xml.encode())
+                return answers.readline()
+            assert say("<Stop/>")
+            clock.back = 1.3                                 # the time sync's step
+            assert say("<Pause/>")                           # into the silence, answered after it
+            assert say("<Play/>")
+        assert fake.sent_into_silence() == ["Pause"]
+    finally:
+        fake.close()
 
 
 def test_a_stop_unanswered_past_its_wait_is_hqplayer_not_answering(fake, output, monkeypatch):
