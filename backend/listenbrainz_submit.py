@@ -53,9 +53,12 @@ def _running_version() -> str:
 # next token) — read in the statement that queues, so a listen is queued
 # exactly when the switch is on as it is queued (the tracker asks again at
 # every tick past the scrobble point and at the listen's end, as for Last.fm)
+# — the token row FOR SHARE: a disconnect or another account's connect
+# committing meanwhile is waited for and read, so no listen is queued for an
+# account that is gone (listenbrainz_auth)
 _GATE_SQL = """EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.submit'
                                                      AND value = 'true'::jsonb)
-               AND EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.token')"""
+               AND EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.token' FOR SHARE)"""
 
 
 def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: str, title: str,
@@ -96,7 +99,7 @@ def playing_now(*, artist: str, title: str, album: Optional[str], duration: Opti
     import listenbrainz_auth
     if not (artist and title) or not listenbrainz_auth.held() or not listenbrainz_auth.submitting():
         return
-    token = listenbrainz_auth.token()
+    token, gen = listenbrainz_auth.credentials()
     listen = _listen({"artist": artist, "title": title, "release": album, "recording_mbid": None,
                       "release_mbid": None, "artist_mbids": [],
                       "duration_ms": round(duration * 1000) if duration and duration > 0 else None},
@@ -104,10 +107,12 @@ def playing_now(*, artist: str, title: str, album: Optional[str], duration: Opti
 
     def _send():
         import listenbrainz_api as api
+        if not listenbrainz_auth.current(gen):
+            return
         try:
             api.submit(token, "playing_now", [listen])
         except api.Unauthorized:
-            listenbrainz_auth.token_refused()
+            listenbrainz_auth.token_refused(gen)
         except (api.Unavailable, api.Refused) as e:
             logger.info("ListenBrainz now-playing not sent: %s", e)
 
@@ -181,7 +186,7 @@ def drain() -> None:
     import listenbrainz_api as api
     import listenbrainz_auth
     while listenbrainz_auth.submitting():
-        token = listenbrainz_auth.token()
+        token, gen = listenbrainz_auth.credentials()
         rows = _waiting(api.SUBMIT_BATCH)
         if not rows:
             return
@@ -190,12 +195,15 @@ def drain() -> None:
             # ListenBrainz's own word on when its window opens again
             time.sleep(pause)
             continue
+        if not listenbrainz_auth.current(gen):
+            # Replaced or disconnected since the rows were read: read again
+            continue
         try:
             api.submit(token, "single" if len(rows) == 1 else "import", [_listen(r) for r in rows])
         except api.RateLimited:
             continue
         except api.Unauthorized:
-            listenbrainz_auth.token_refused()
+            listenbrainz_auth.token_refused(gen)
             return
         except api.Unavailable as e:
             logger.info("ListenBrainz did not take %d listen(s) now (%s) — they wait for the next one",
@@ -203,26 +211,28 @@ def drain() -> None:
             return
         except api.Refused as e:
             if len(rows) > 1:
-                if _one_by_one(token, rows) or api.paused_for() > 0:
+                if _one_by_one(token, gen, rows) or api.paused_for() > 0:
                     continue
                 return
             logger.error("ListenBrainz refused a listen for good (%s) — it is dropped", e)
         _sent(rows)
 
 
-def _one_by_one(token: str, rows: List[Dict[str, Any]]) -> bool:
+def _one_by_one(token: str, gen: int, rows: List[Dict[str, Any]]) -> bool:
     """A batch ListenBrainz refused: each listen alone, the refused one
     dropped, the rest sent. False when a send failed otherwise (the rest
-    waits, as in drain)."""
+    waits, as in drain); True (read again) when the account changed."""
     import listenbrainz_api as api
     import listenbrainz_auth
     for r in rows:
+        if not listenbrainz_auth.current(gen):
+            return True
         try:
             api.submit(token, "import", [_listen(r)])
         except api.Refused as e:
             logger.error("ListenBrainz refused a listen for good (%s) — it is dropped", e)
         except api.Unauthorized:
-            listenbrainz_auth.token_refused()
+            listenbrainz_auth.token_refused(gen)
             return False
         except api.Unavailable:
             return False

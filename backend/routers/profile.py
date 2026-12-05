@@ -333,7 +333,9 @@ def remove_lastfm_history() -> Dict[str, Any]:
 # `act`: the page's own name for the change, carried into its report
 # (routers/settings.report_change)
 class ListenBrainzConnect(BaseModel):
-    token: str = Field(min_length=1, max_length=200)
+    # Printable ASCII and nothing else (around it, the spaces a paste
+    # brings): what can ride an HTTP header as it is
+    token: str = Field(min_length=1, max_length=200, pattern=r"^\s*[\x21-\x7e]+\s*$")
     submit: bool = False
     act: str = Field(default="", max_length=64)
 
@@ -374,7 +376,10 @@ async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnec
     try:
         name = await asyncio.to_thread(api.validate_token, token)
     except api.Unavailable:
-        raise HTTPException(status_code=503, detail="ListenBrainz did not answer — try again in a moment")
+        # 502, not 503: the box says a 503 is this node being busy
+        raise HTTPException(status_code=502, detail="ListenBrainz did not answer — try again in a moment")
+    except (api.Unauthorized, api.NotFound, api.Refused):
+        name = None
     if name is None:
         raise HTTPException(status_code=422, detail="ListenBrainz does not accept this token")
     listenbrainz_history.stop()

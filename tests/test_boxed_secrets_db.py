@@ -340,7 +340,14 @@ def test_the_listenbrainz_token_lands_on_the_box_alone_is_said_and_never_served(
     off = node.client.delete("/api/profile/listenbrainz", params={"act": "page-1"})
     assert off.json()["connected"] is False and _setting(node.dsn, "listenbrainz.token") is None
     assert _report(node, "change.listenbrainz")["data"]["change"] == "disconnected"
-    _no_secret_in(node, r.text, state.text, off.text, json.dumps(said))
+    _no_secret_in(node, r.text, json.dumps(answer), state.text, off.text, json.dumps(said))
+
+
+def test_a_token_no_header_can_carry_is_refused_at_the_door(node, listenbrainz):
+    for bad in ("two words", "zero\u200bwidth", "   "):
+        r, _ = _send(node.client, "PUT", "/api/profile/listenbrainz", {"token": bad})
+        assert r.status_code == 422, bad
+    assert _setting(node.dsn, "listenbrainz.token") is None and listenbrainz.starts == []
 
 
 def test_a_token_listenbrainz_refuses_stores_nothing_and_says_nothing(node, listenbrainz):

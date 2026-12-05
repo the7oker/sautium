@@ -91,6 +91,9 @@ _again: Dict[str, Optional[str]] = {"reason": None}
 # meanwhile waits for its end (opened(), reopen()) — begun before it, the
 # session would read the bounds the removal is about to clear
 _closed = False
+# The account generation the running session read its token at
+# (listenbrainz_auth.credentials)
+_session: Dict[str, int] = {"gen": -1}
 
 
 class _Stopped(Exception):
@@ -348,9 +351,19 @@ class _Reading:
 
 def _locked(cur) -> None:
     """The listens lock, then the cancellation: what a session writes lands
-    before a Remove or Disconnect or not at all."""
+    before a Remove or Disconnect or not at all — nor once the account it
+    read its token for is replaced or gone (a start that raced a stop)."""
+    import listenbrainz_auth
     cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-    if _cancel.is_set():
+    if _cancel.is_set() or not listenbrainz_auth.current(_session["gen"]):
+        raise _Stopped()
+
+
+def _check() -> None:
+    """Before a request with the session's token: none once the session is
+    stopped or its account replaced or gone."""
+    import listenbrainz_auth
+    if _cancel.is_set() or not listenbrainz_auth.current(_session["gen"]):
         raise _Stopped()
 
 
@@ -390,7 +403,8 @@ def _run(user: str, reason: str) -> None:
     import listenbrainz_api as api
     import listenbrainz_auth
     try:
-        token, name = listenbrainz_auth.token(), listenbrainz_auth.user()
+        name = listenbrainz_auth.user()
+        token, _session["gen"] = listenbrainz_auth.credentials()
         if token is None or name is None:
             return
         db_execute("UPDATE listenbrainz_import SET last_error = NULL WHERE username = %s", (user,))
@@ -405,7 +419,10 @@ def _run(user: str, reason: str) -> None:
     except _Stopped:
         logger.info("ListenBrainz history: session stopped")
     except api.Unauthorized:
-        listenbrainz_auth.token_refused()
+        if not listenbrainz_auth.current(_session["gen"]):
+            # The token of an account since replaced or disconnected
+            return
+        listenbrainz_auth.token_refused(_session["gen"])
         _fail(user, "ListenBrainz no longer accepts this token — paste a new one, then Sync.")
     except api.RateLimited as e:
         logger.info("ListenBrainz history: rate limited (%s) — resumes on the next sync", e)
@@ -513,6 +530,7 @@ def _from_export(user: str, token: str, row: Dict[str, Any]) -> bool:
              progress="ListenBrainz is preparing your history — this can take a while.")
         if _cancel.wait(max(wait, _ask_delay(asked))):
             raise _Stopped()
+        _check()
         asked += 1
         try:
             export = api.export_status(token, export["export_id"])
@@ -566,6 +584,7 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
     _set(phase="downloading", progress="Downloading your history from ListenBrainz…")
     tries = 0
     while True:
+        _check()
         try:
             _download(api, token, export_id, part)
             break
@@ -652,8 +671,7 @@ def _walk(user: str, name: str, token: str, row: Dict[str, Any]) -> None:
     with _Reading(user):
         while True:
             load_meter.listening.hold(stop=_cancel.is_set)
-            if _cancel.is_set():
-                raise _Stopped()
+            _check()
             try:
                 page = api.listens(name, max_ts=int(cursor.timestamp()), token=token)
             except api.RateLimited as e:

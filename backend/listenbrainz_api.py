@@ -115,7 +115,8 @@ def _call(method: str, path: str, *, token: Optional[str] = None,
                 else:
                     resp.read()
     except _UNREACHABLE as e:
-        raise Unavailable(f"ListenBrainz unreachable: {type(e).__name__}") from e
+        # Not chained: a transport's own words may quote the request's headers
+        raise Unavailable(f"ListenBrainz unreachable: {type(e).__name__}") from None
     reset = _reset_in(resp)
     if resp.status_code == 429 or (resp.headers.get("X-RateLimit-Remaining") == "0"
                                    and reset is not None):

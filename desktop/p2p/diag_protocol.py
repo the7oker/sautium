@@ -278,6 +278,12 @@ _SECRET_PATTERNS = (
      r"\1\2[redacted]"),
     (re.compile(r"(?i)\b(postgres(?:ql)?://[^:/\s@]+:)[^@\s]+@"), r"\1[redacted]@"),
     (re.compile(r"\b[0-9a-f]{128}\b"), "[redacted]"),          # signatures, key material
+    # ListenBrainz's scheme (Authorization: Token <token>)
+    (re.compile(r"(?i)\b(authorization\W{0,4}token\s+)[^\s\"',;&]+"), r"\1[redacted]"),
+    # A setting row's value as PostgreSQL's log quotes a failed statement:
+    # ... VALUES ('listenbrainz.token', '"<token>"'::jsonb)
+    (re.compile(r"(?i)('(?:[\w.]*token|[\w.]*session_key|[\w.]*api_key)',\s*')[^']*'"),
+     r"\1[redacted]'"),
 )
 
 

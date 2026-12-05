@@ -256,8 +256,9 @@ def node(scratch_dsn, fake, monkeypatch, tmp_path, caplog):
     for t in threading.enumerate():
         if t.name in ("listenbrainz-history", "listenbrainz-now"):
             t.join(10)
-    # The token rides one header and nothing else
+    # The token rides one header and nothing else: no log line, no URL, no body
     assert TOKEN not in caplog.text and OTHER_TOKEN not in caplog.text
+    assert TOKEN not in json.dumps(fake.calls) and OTHER_TOKEN not in json.dumps(fake.calls)
     conn.close()
     pool.closeall()
 
@@ -709,6 +710,65 @@ def test_a_listen_listenbrainz_refuses_is_dropped_and_the_rest_sent(node, fake):
     assert sorted(p[0]["track_metadata"]["track_name"] for _, p in fake.submitted) == ["Also good", "Good"]
 
 
+def test_disconnect_midway_through_a_refused_batch_sends_nothing_more(node, fake, monkeypatch):
+    """A batch ListenBrainz refused goes out a listen at a time; a Disconnect
+    meanwhile ends it — no listen goes out with the token disconnected."""
+    listenbrainz_auth.set_submit(True)
+    for m in range(4):
+        assert listenbrainz_submit.queue(**_played(node, minutes=m, title=f"Song {m}"))
+    fake.refuse_titles = {"Song 0"}
+    sent = []
+    real = listenbrainz_api.submit
+
+    def submit(token, kind, payload):
+        if kind == "import" and len(payload) == 1:
+            sent.append(payload[0]["track_metadata"]["track_name"])
+            if len(sent) == 2:
+                listenbrainz_auth.disconnect()
+        return real(token, kind, payload)
+    monkeypatch.setattr(listenbrainz_api, "submit", submit)
+
+    listenbrainz_submit.drain()
+
+    assert sent == ["Song 0", "Song 1"]
+    assert [p[0]["track_metadata"]["track_name"] for _, p in fake.submitted] == ["Song 1"]
+
+
+def test_a_401_to_a_token_since_replaced_is_no_verdict_on_the_new_one(node):
+    _, gen = listenbrainz_auth.credentials()
+    listenbrainz_auth.connect(OTHER_TOKEN, NAME, submit=True)
+    listenbrainz_auth.token_refused(gen)
+    assert listenbrainz_auth.refused() is False and listenbrainz_auth.submitting() is True
+    _, gen = listenbrainz_auth.credentials()
+    listenbrainz_auth.token_refused(gen)
+    assert listenbrainz_auth.refused() is True
+
+
+def test_a_session_whose_account_changed_writes_nothing(node, fake, monkeypatch):
+    """A Sync that raced a Disconnect and a Connect began with the old
+    account's token: it writes nothing and asks nothing more with it."""
+    fake.archive = _archive([_lb(0)])
+    real = listenbrainz_api.create_export
+
+    def create_then_reconnect(token, end_time):
+        answer = real(token, end_time)
+        listenbrainz_auth.connect(OTHER_TOKEN, "Someone Else", submit=False)
+        return answer
+    monkeypatch.setattr(listenbrainz_api, "create_export", create_then_reconnect)
+
+    listenbrainz_history._run(NAME.lower(), "sync")
+
+    assert _waiting(node) == [] and _asked(fake, "GET", "/1/export/") == []
+
+
+def test_a_listen_queued_as_the_account_goes_is_not_kept_for_the_next(node):
+    listenbrainz_auth.set_submit(True)
+    listenbrainz_auth.disconnect()
+    assert not listenbrainz_submit.queue(**_played(node))
+    listenbrainz_auth.connect(OTHER_TOKEN, NAME, submit=True)
+    assert _outbox(node) == 0
+
+
 def test_another_account_starts_afresh(node, fake):
     listenbrainz_auth.set_submit(True)
     listenbrainz_submit.queue(**_played(node))
@@ -774,3 +834,14 @@ def test_no_support_bundle_carries_a_token_or_a_session_key(node, scratch_dsn):
         conn.close()
     assert TOKEN not in said and "sk-lbu1" not in said
     assert not any("listenbrainz" in r or "lastfm" in r for r in diag_bundle.BACKEND_READS)
+
+
+def test_a_collected_log_line_carries_no_listenbrainz_token():
+    """PostgreSQL logs a failed statement's text, the setting row's value in
+    it; a request's headers are ListenBrainz's Token scheme."""
+    from desktop.p2p.diag_protocol import scrub_secrets
+    for line in (f"STATEMENT:  INSERT INTO user_settings (key, value) VALUES "
+                 f"('listenbrainz.token', '\"{TOKEN}\"'::jsonb)",
+                 f"Authorization: Token {TOKEN}",
+                 f"{{'authorization': 'Token {TOKEN}'}}"):
+        assert TOKEN not in scrub_secrets(line), line
