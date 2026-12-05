@@ -881,7 +881,10 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     lock_credits(db)
     old = str(f["track_id"])
     p = {"old": old, "new": new, "id": f["id"], "rec": f["rec"], "v": f["v"]}
-    others = _other_recordings_slots(db, p) if f["rec"] else []
+    # the file's stamp as it stands: a collapse earlier in this settle may
+    # have taken it (and a file bound to nothing tells no slot apart)
+    rec = db.execute(text(f"SELECT recording_mbid::text FROM {f['tbl']} WHERE id = :id"), p).scalar()
+    others = _other_recordings_slots(db, {**p, "rec": rec}) if rec else []
     if collapsed:
         db.execute(text("DELETE FROM track_mbids WHERE track_id = :old"), p)
         for table in ("media_files", "hqp_library_files"):

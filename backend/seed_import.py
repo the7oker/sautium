@@ -265,7 +265,8 @@ _FOLDED_MINT_SLOTS_SQL = """
              WHERE i.album_id = al.id AND i.imported)
        AND NOT EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = al.id AND i.imported
                         GROUP BY i.disc
-                       HAVING min(i.position) > 1 OR count(*) <> max(i.position) - min(i.position) + 1)
+                       HAVING min(i.position) > 1 OR max(i.position) < 1
+                           OR count(*) <> max(i.position) - min(i.position) + 1)
     RETURNING m.track_id::text
 """
 

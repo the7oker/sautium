@@ -465,3 +465,26 @@ def test_a_slot_no_held_name_re_titles_keeps_its_track(cur, library, monkeypatch
     _restate()
     assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
     assert _slot(cur, album, 2) == (elsewhere, "Havana")
+
+
+def test_a_slot_minted_before_its_recording_was_merged_finds_its_release(cur, library, monkeypatch):
+    """The album's "Havana" holds an MBID MusicBrainz has since merged into
+    the recording the dump's tracklist names: through the dump's redirect
+    the release is still the album's, and the step keys its re-titled
+    "Senorita" (round 3; unheld before)."""
+    _dump_node(monkeypatch)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
+    senorita, havana, merged = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    for gid, name in ((senorita, "Señorita"), (havana, "Havana")):
+        cur.execute("INSERT INTO mb_recording (id, gid, name) VALUES ((SELECT coalesce(max(id), 0) + 1 "
+                    "FROM mb_recording), %s, %s)", (gid, name))
+    cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, havana))
+    album, (_, kept) = _phantom(cur, artist, [("Senorita", senorita), ("Havana", havana)])
+    cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 2",
+                (merged, album))
+    st = _restate()
+    assert (st["slots"], st["albums_unheld"]) == (1, 0)
+    assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
+    assert _slot(cur, album, 2) == (kept, "Havana")

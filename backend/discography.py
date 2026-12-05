@@ -594,8 +594,22 @@ def _carry_rekeyed_slots(album_id: str, slot_rows: list, slot_artists: dict,
     return len(moves)
 
 
+def album_artist_rows(album_id: str, artist_id: str) -> list:
+    """The album's artists and the syncing artist's anchors: who a credit's
+    head may be (slot_keys)."""
+    return db_query("""
+        SELECT a.id::text AS id, a.name, aa.mbid::text AS mbid
+        FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
+        WHERE aa.album_id = %(al)s::uuid
+        UNION
+        SELECT a.id::text, a.name, am.mbid::text
+        FROM artist_mbids am JOIN artists a ON a.id = am.artist_id
+        WHERE am.artist_id = %(ar)s::uuid
+    """, {"al": album_id, "ar": artist_id})
+
+
 def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
-              named: bool = True) -> List[dict]:
+              named: bool = True, album_rows: Optional[list] = None) -> List[dict]:
     """The mint's one keying of a release's tracks as one album's slots — the
     mint itself, and every rule that puts a minted slot back on its key (the
     slot-name step, the file layer's rehome: one rule, B-267 (c)). Each track
@@ -632,15 +646,8 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
     could never collapse with a rip (530 same-recording pairs on the master
     under two uuids)."""
     from canon.occurrence import minted_title
-    album_rows = db_query("""
-        SELECT a.id::text AS id, a.name, aa.mbid::text AS mbid
-        FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
-        WHERE aa.album_id = %(al)s::uuid
-        UNION
-        SELECT a.id::text, a.name, am.mbid::text
-        FROM artist_mbids am JOIN artists a ON a.id = am.artist_id
-        WHERE am.artist_id = %(ar)s::uuid
-    """, {"al": album_id, "ar": artist_id})
+    if album_rows is None:
+        album_rows = album_artist_rows(album_id, artist_id)
     album_by_mbid = {r["mbid"]: (r["id"], r["name"]) for r in album_rows if r["mbid"]}
     album_by_key = {normalize(r["name"]): (r["id"], r["name"]) for r in album_rows}
     album_by_key.setdefault(normalize(artist_name), (artist_id, artist_name))
@@ -850,7 +857,15 @@ def held_slot_keys(album_id: str, db=None) -> Optional[Dict[Tuple[int, int], dic
                 releases.append({"tracks": [_answer_track(t) for t in data["tracks"]]})
     else:
         releases = mb.fetch_release_tracklists(al["rg"])
+        # a slot minted before MusicBrainz merged its recording holds the
+        # merged MBID; the dump's tracklists name the recording it went into
+        merged = {r["gid"]: r["now"] for r in db_query("""
+            SELECT g.gid::text AS gid, r.gid::text AS now
+              FROM mb_recording_gid_redirect g JOIN mb_recording r ON r.id = g.new_id
+             WHERE g.gid = ANY(%(g)s::uuid[])""", {"g": sorted({v for v in slots.values() if v})})}
+        slots = {p: merged.get(v, v) for p, v in slots.items()}
     best, best_score = None, None
+    artists = album_artist_rows(album_id, al["artist_id"])
 
     def bears(keys) -> int:
         return sum(k["track_id"] == now.get((k["disc"], k["position"])) for k in keys)
@@ -860,8 +875,9 @@ def held_slot_keys(album_id: str, db=None) -> Optional[Dict[Tuple[int, int], dic
                   for t in rel["tracks"] if (t["title"] or "").strip()}
         if titled != slots:
             continue
-        keys = slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"])
-        score = (bears(slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], named=False)),
+        keys = slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], album_rows=artists)
+        score = (bears(slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], named=False,
+                                 album_rows=artists)),
                  bears(keys))
         if best_score is None or score > best_score:
             best, best_score = {(k["disc"], k["position"]): k for k in keys}, score
@@ -945,10 +961,13 @@ def move_slots(db, moves: list) -> Dict[str, int]:
     from sqlalchemy import text
     from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
     from canon.occurrence import settle_slots
+    from credits import lock_credits
     from transliterate import latinize
     st = {"slots": len(moves), "renamed": 0, "merged": 0, "repointed": 0, "tracks_removed": 0}
     if not moves:
         return st
+    # a merge carries credits: the order every writer of credits takes
+    lock_credits(db)
     pending: Dict[str, list] = defaultdict(list)
     for old, album, disc, position, key in moves:
         pending[old].append((album, disc, position, key))
@@ -968,13 +987,15 @@ def move_slots(db, moves: list) -> Dict[str, int]:
         return len({k["track_id"] for _, _, _, k in slots}) == 1 and holders(old) == len(slots)
 
     while pending:
-        ready = sorted(o for o in pending
-                       if not ({k["track_id"] for _, _, _, k in pending[o]} - {o}) & pending.keys())
+        # the ids this loop made sort after the others: one order every run
+        order = sorted(pending, key=lambda o: (o in stepped, o))
+        ready = [o for o in order
+                 if not ({k["track_id"] for _, _, _, k in pending[o]} - {o}) & pending.keys()]
         if not ready:
             # a ring: a track its slots alone hold steps aside under a fresh
             # id (what it carries with it); with none such, the slots of one
             # are re-pointed and its track stays
-            ring = next((o for o in sorted(pending) if o not in stepped and whole(o, pending[o])), None)
+            ring = next((o for o in order if o not in stepped and whole(o, pending[o])), None)
             if ring is not None:
                 free = str(_uuid.uuid4())
                 _update_track_uuid(db, ring, free)
@@ -982,7 +1003,7 @@ def move_slots(db, moves: list) -> Dict[str, int]:
                 swept.add(free)
                 stepped.add(free)
                 continue
-            ready = [min(pending)]
+            ready = order[:1]
         for old in ready:
             slots = pending.pop(old)
             # read as the loop finds it, never before: an earlier move may

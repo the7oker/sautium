@@ -324,15 +324,16 @@ def test_the_step_leaves_a_copys_slots_and_a_tracklist_of_the_nodes_own(cur, lib
     keeps it."""
     import db_migrate
     owned, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
-    cur.execute("UPDATE album_tracks SET source = 'tag' WHERE album_id = %s AND NOT imported", (owned,))
     cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/music/hosono')", (owned,))
+    tagged, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
+    cur.execute("UPDATE album_tracks SET source = 'tag' WHERE album_id = %s AND NOT imported", (tagged,))
     group, seed = str(uuid.uuid4()), str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Hosono House', %s, true)",
                 (seed, group))
     _, mint_tracks = _mint(cur, group)
     cur.execute("UPDATE album_tracks SET album_id = %s WHERE track_id = ANY(%s::uuid[])", (seed, mint_tracks))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
-    assert len(_slots(cur, owned)) == 4 and len(_slots(cur, seed)) == 3
+    assert len(_slots(cur, owned)) == len(_slots(cur, tagged)) == 4 and len(_slots(cur, seed)) == 3
 
 
 def test_the_step_leaves_a_tracklist_minted_before_the_authors_slots_arrived(cur, library):
@@ -355,6 +356,19 @@ def test_the_step_reads_an_authors_disc_with_a_pregap_whole(cur, library):
     cur.execute("UPDATE album_tracks SET position = 3 WHERE album_id = %s AND NOT imported", (seed,))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 1
     assert [t for _, t, _ in _slots(cur, seed)] == tracks[:3]
+
+
+def test_the_step_leaves_a_tracklist_beside_an_authors_pregap_alone(cur, library):
+    """The node's tracklist took every place the author's held but its
+    pregap: the author's slot at 0 alone landed, which is no whole
+    tracklist (round 3)."""
+    import db_migrate
+    seed, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
+    cur.execute("UPDATE album_tracks SET imported = (position = 1), author_pubkey = NULL, signature = NULL "
+                "WHERE album_id = %s", (seed,))
+    cur.execute("UPDATE album_tracks SET position = 0 WHERE album_id = %s AND imported", (seed,))
+    assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
+    assert len(_slots(cur, seed)) == 4
 
 
 # --- B-267 (b): a row another author sealed keeps its payload as signed
