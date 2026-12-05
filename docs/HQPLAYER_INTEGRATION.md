@@ -1000,8 +1000,16 @@ comes after the control port answers again — so neither can end the wait.
     leave the removed entry behind the one it lands on) and Next (HQPlayer's
     own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
     entry then, the radio behind it. A new order made while it plays out is
-    refused: the reorder route asks for a playing slot (409). What stays
-    left with it is listed in PROGRESS. The status names
+    refused: the reorder route asks for a playing slot (409). Left with it
+    (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
+    answered late — or a tick read just before it — loses it, reported as
+    another controller's with a short skip written; Previous pressed in
+    HQPlayer's own window replays the removed track after the one it lands
+    on, as another controller's, untracked; a Next or a Previous held during
+    a play next or a removal while it plays out counts from nothing and goes
+    nowhere; a DSP change that leaves HQPlayer stopped meanwhile resumes
+    nothing; and the end-of-queue archive does not run when the queue's last
+    slot played out. The status names
     it at no slot and as no other controller's, and its listen goes on;
     stopped on it, the play press goes on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
@@ -1103,7 +1111,9 @@ comes after the control port answers again — so neither can end the wait.
   became, holding no Pause or Stop, rebuilds nothing, never leaving HQPlayer
   stopped (since 2026-10-14). Not to a Next or a Previous at a stopped spot
   made with nothing in flight: it moves the spot without the command lock
-  and takes no number, and the tap still plays (left, PROGRESS). A start so
+  and takes no number, and the tap still plays (left as of 2026-10-24:
+  whether such a step is numbered, the tap yielding to it, is the owner's
+  call). A start so
   superseded takes no more words (since 2026-10-23): the words held after
   it count from what played, and the press, holding no Pause or Stop,
   takes none but a start of its own — a Pause, a Stop or a Seek made
