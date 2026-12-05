@@ -2116,7 +2116,7 @@ checked in this order — positive evidence before any absence of it:
 | `proxy_error` | the media proxy answered 404 (token not registered — the restart race), 500 (file gone, CUE cut failed), 502/504 (provider), 401/403 (a bug) | play again / check the music folder |
 | `no_fetch` | an http hand-over HQPlayer never requested (none from the hand-over to 5 s after Play) | same LAN, the firewall for the media port, the Docker forward — host and port named |
 | `rejected` | PlaylistAdd or Play refused (HQPlayer's words quoted; "Empty transport" = nothing was taken), or the expected entry missing from its playlist | the file must be readable here; a copy in HQPlayer's library: Rescan it |
-| `rate_refused` | taken, then stopped at its start without moving, where the rate check (`backend/hqp_rate_check.py`) names why — the filter HQPlayer ran, by the ratio class HQPlayer describes it with and, on an engine of 6.2.4's major, the rule drawn from what was measured there: a filter described "up" under the track's rate (sinc-M aside; one HQPlayer stopped will stop, one not tried may — sinc-Mx too, since 2026-10-23), FFT or FIR at 1:1; a DSD track by the PCM rate HQPlayer's log names it converted the track to, never by its own (PCM mode only, since 2026-10-21); in SDM first the modulator, at a rate the atlas as published (the shipped file, its release dated) measured it refused for the track's family — or HQPlayer's log names a refused rate combination (its line quoted, attributed to nothing); judged at HQPlayer's first stop when the check names a cause without a hedge — a hedged one, the adaptive output rate not known, an "up" filter not tried, and a DSD track's, at the window; HQPlayer's own advance at its deadline, or at once on its log line here | a filter HQPlayer describes as Any, the adaptive output rate in HQPlayer's own settings, a rate of HQPlayer's list every track still to play reaches (named only when every one is refused, all of one family); after an "up" filter's stop, a filter described without "up", or the track's own rate or a power-of-two multiple of it (a DSD track: twice the rate HQPlayer converted it to, or a higher power-of-two multiple); after a 1:1 refusal, another filter or rate; another modulator or rate |
+| `rate_refused` | taken, then stopped at its start without moving, where the rate check (`backend/hqp_rate_check.py`) names why — the filter HQPlayer ran, by the ratio class HQPlayer describes it with and, on an engine of 6.2.4's major, the rule drawn from what was measured there: a filter described "up" under the track's rate (sinc-M aside; one HQPlayer stopped will stop, one not tried may — sinc-Mx too, since 2026-10-23), FFT or FIR at 1:1; a DSD track by the PCM rate HQPlayer's log names it converted the track to, never by its own (PCM mode only, since 2026-10-21); in SDM first the modulator, at a rate the atlas as published (the shipped file, its release dated) measured it refused for the track's family; with the adaptive output rate on, the cause HQPlayer finds no output rate for (no rate of the track's family listed, the family's rate above the chosen one, the modulator refused at all under it; since 2026-12-05, HQPlayer's "No suitable output rate" line quoted) — or HQPlayer's log names a refused rate combination (its line quoted, attributed to nothing); judged at HQPlayer's first stop when the check names a cause without a hedge — a hedged one, the adaptive output rate not known, an "up" filter not tried, and a DSD track's, at the window; HQPlayer's own advance at its deadline, or at once on its log line here | a filter HQPlayer describes as Any, the adaptive output rate in HQPlayer's own settings, a rate of HQPlayer's list every track still to play reaches (named only when every one is refused, all of one family); after an "up" filter's stop, a filter described without "up", or the track's own rate or a power-of-two multiple of it (a DSD track: twice the rate HQPlayer converted it to, or a higher power-of-two multiple); after a 1:1 refusal, another filter or rate; another modulator or rate; with the adaptive output rate on, “48k DSD” turned on, the family's rate as the output rate, another output rate or modulator |
 | `not_played` | taken (bytes served, or a path) but never `playing`, or it stopped again | HQPlayer's log, the DSP line |
 | `unknown` / `interrupted` | nothing explains it / another action took over first (not counted) | HQPlayer's log |
 
@@ -2323,8 +2323,25 @@ from its `settings.xml`: the three-state box is two values of `<engine>`,
 grayed, `"1"`/`"1"` checked (Desktop 6.2.4, observed 2026-10-18) — named as
 the manual names them. Grayed or checked, HQPlayer picks the rate as it plays
 (grayed took 705.6 kHz for a 44.1 kHz track under a 768 kHz default and a 2^x
-filter), so the check says nothing; another pair, or an HQPlayer elsewhere,
-reads as not known.
+filter), so the fixed rate's rule says nothing; another pair, or an HQPlayer
+elsewhere, reads as not known.
+
+Since 2026-12-05 the check also says where HQPlayer picking the rate itself
+finds none (its log: "No suitable output rate for 48000, stop"). Up to the
+chosen rate — the ceiling — the rates of HQPlayer's list the filter's class
+reaches and the modulator was not refused at are its candidates: those of
+the source's family alone when checked, any when grayed or not known; a rate
+under the source takes unless an "up" filter was measured to stop there.
+None left, the check names the first of three causes that holds: the list
+holds no rate of the family (in SDM for 48k sources: "48k DSD" off for the
+output, read from the list), the family's rate is above the ceiling (that
+rate named, the fix), or the modulator was refused at every rate of the
+family under it. A 44.1k or 48k source alone: which family HQPlayer takes
+32 kHz to is not measured. Not known, it is judged as grayed and hedged ("If
+HQPlayer picks the output rate itself…"). HQPlayer's no-rate line, read at a
+stop, lets these causes speak alone; where the check names none of them, the
+line speaks alone. The rate lists are asked again at the check's next event
+once HQPlayer here saved its `settings.xml` anew.
 
 Since 2026-10-21 the check also says what Sautium measured of HQPlayer's
 "up" on engine 6.2.4 (Desktop, PCM mode, each filter in both slots, the
@@ -2385,7 +2402,8 @@ or one bit a sample).
 
 Before a play the check speaks on the HQPlayer screen (since 2026-10-18):
 `GET /api/hqplayer/state?dsp=1` carries `rate_check`, `{"filter": […],
-"modulator": […]}` — its phrases under the row each names — for the queue
+"modulator": […], "rate": […]}` (the adaptive output rate's, under the
+output rate's row, since 2026-12-05) — its phrases under the row each names — for the queue
 from the slot HQPlayer reads (the first while nothing has played) to the
 end, judged on that read's State and lists; there the node's own atlas copy
 speaks too, the screen being the node's own. The key is absent with nothing

@@ -395,7 +395,9 @@ def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int
     (None), it is judged as grayed.
     `stage`: `s` is the rate HQPlayer converted a DSD track to (refusal)."""
     base = _base(s)
-    if base is None or not inp.rates:
+    # 44.1k and 48k alone: which family HQPlayer's own picker takes a 32 kHz
+    # source to is not measured, so no stop is claimed for one
+    if base not in (44100, 48000) or not inp.rates:
         return None
     f = running_slot(inp.nx, inp.x1, s)
 
@@ -417,7 +419,10 @@ def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int
     if above:
         return "ceiling", min(above), ()
     under = [r for r in family if r <= inp.rate]
-    if inp.mode == "sdm" and inp.modulator and under and all(refuses(r) for r in under):
+    # the modulator's alone: the filter takes each of them, so another modulator would
+    if inp.mode == "sdm" and inp.modulator and under and all(refuses(r) and not (
+            f is not None and f.ratio and refusal(f, s, r, inp.measured, stage) not in (None, "may"))
+            for r in under):
         return "modulator", base, tuple(under)
     return None
 
@@ -613,9 +618,12 @@ def notice(c: Check, unsaid: frozenset = frozenset()) -> Optional[Dict[str, Any]
 def _speaking(c: Check, line: Optional[str]) -> Check:
     """The check a stop's words are said from: HQPlayer's "No suitable output
     rate" says its adaptive output rate was on, so the adaptive output
-    rate's groups alone, unhedged, where there are any."""
-    rated = tuple(g for g in c.groups if g.cause == "rate")
-    return c._replace(groups=rated, hedged=False) if line and line.startswith(NO_RATE) and rated else c
+    rate's groups alone, unhedged — none, where the check names no such
+    cause (a settings.xml read "not checked", stale or unknown): HQPlayer's
+    line then speaks alone, never a fixed rate's words it contradicts."""
+    if not (line and line.startswith(NO_RATE)):
+        return c
+    return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
 
 
 def verdict_cause(c: Check, line: Optional[str]) -> str:

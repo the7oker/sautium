@@ -3569,21 +3569,24 @@ class HqpBackend(PlayerBackend):
         node's or the first time HQPlayer plays a slot of ours after the park
         ("again", once a park) — and any other event is spent unasked. The
         park and its end are said once each. The lists are asked again, too,
-        at any event after this machine's HQPlayer saved its settings anew:
-        an output setting changed in its own window ("48k DSD") changes the
-        rates it lists with no mode moved and no return (B-32)."""
+        at any event after this machine's HQPlayer saved its settings anew,
+        a park's included: an output setting changed in its own window ("48k
+        DSD", the device) changes the rates it lists with no mode moved and no
+        return (B-32). The file itself raises no event — no watch on a
+        mount that may send none — so a finding it moves waits for the next
+        event of the check, however long HQPlayer stands still."""
         import hqp_library
         with self._rate_lock:
             asks, raised = set(self._rate_due or ()), self._rate_events
         again = self._rate_refused
-        if again and not asks & {"lists", "again"}:
+        saved = None if _stream_mode() else hqp_library.local_engine()
+        if again and not asks & {"lists", "again"} and saved is self._rate_settings:
             self._rate_spent(raised)
             return
         held = self._rate_reads
         generation = self._queue.generation
         state = hqp.get_state() if "state" in asks or held is None else held[0]
         lists = held[1] if held is not None else None
-        saved = None if _stream_mode() else hqp_library.local_engine()
         if state is not None and (lists is None or again or "lists" in asks
                                   or state.get("mode") != held[0].get("mode") or saved is not self._rate_settings):
             lists, refused = {}, []
@@ -3595,6 +3598,7 @@ class HqpBackend(PlayerBackend):
             if refused:
                 self._rate_park(refused)
                 self._rate_reads = (state, None)
+                self._rate_settings = saved
                 self._rate_spent(raised)
                 return
         if state is None or any(v is None for v in lists.values()):

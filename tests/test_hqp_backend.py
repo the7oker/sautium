@@ -6770,6 +6770,20 @@ def _parked(fake, output, monkeypatch, tmp_path):
     return mgr, b, playing, rates
 
 
+def test_a_parked_rate_check_asks_again_after_hqplayer_saved_its_settings(fake, output, monkeypatch, tmp_path):
+    """The output device set again in HQPlayer's own window is a save of its
+    settings.xml: the park's lists are asked at the next event, once."""
+    mgr, b, playing, rates = _parked(fake, output, monkeypatch, tmp_path)
+    fake.replies["GetRates"] = _RATE_PCM[1]
+    _settings_xml(tmp_path, ("0", "0"), 2)
+    mark = len(fake.arrivals)
+    b._rate_event("state")                                  # as a new queue asks
+    assert _wait(lambda: rates(mark) == 1, 5.0)
+    assert _wait(lambda: not b._rate_refused, 5.0)
+    _polls(fake, 3)
+    assert rates(mark) == 1
+
+
 def test_a_parked_rate_check_asks_again_once_when_hqplayer_plays_a_slot_of_ours(fake, output, monkeypatch,
                                                                                  tmp_path, caplog):
     caplog.set_level(logging.INFO)

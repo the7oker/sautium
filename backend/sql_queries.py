@@ -479,7 +479,9 @@ NEGATIVE_CACHE_WINDOW = """
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
 # B-27) and no verdict of the source within its window — the precondition of
 # the background step, an opened composer's page and the manual run's
-# network half (Pipeline B).
+# network half (Pipeline B). The per-track status (TrackEnricher.
+# _check_track_status, _build_needs_enrichment_filter) and the CLI's
+# enrich_artists_batch keep their own "any row or verdict" test.
 ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                     WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
                       AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))

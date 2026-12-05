@@ -246,6 +246,11 @@ def test_a_rate_under_the_source_takes_by_what_was_measured_alone():
     assert not rc.check(pcm._replace(rate=88200), _src(192000)).groups
 
 
+def test_no_stop_is_claimed_for_a_32_khz_source_whose_family_hqplayer_picks_is_not_measured():
+    pcm = Inputs("pcm", 768000, "checked", PLAIN, PLAIN, (44100, 48000, 96000, 192000, 384000, 768000))
+    assert not rc.check(pcm, _src(32000)).groups
+
+
 def test_a_dsd_track_stopped_for_want_of_a_rate_is_named_as_a_dsd_track():
     pcm = Inputs("pcm", 768000, "checked", PLAIN, PLAIN, (48000, 96000, 192000, 384000, 768000))
     c = rc.check(pcm, Sources({176400: 1}, first=176400, of_dsd=2822400))
