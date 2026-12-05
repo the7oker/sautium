@@ -22,7 +22,10 @@ _DOC_DIRS = (ROOT, ROOT / "docs", ROOT / "docs" / "design")
 _BACKTICKED = re.compile(r"`([\w./-]+\.md)`(?: § ([^.;:,()|`§\n]+))?")
 _QUOTED = re.compile(r"\b([\w-]+\.md) § \"([^\"]+)\"")
 _SHORT = re.compile(r"\b([A-Z][A-Z0-9_-]{3,}) § ")
-_SECTION = re.compile(r"[^.;:,()|`§\n]+")
+_SECTION = re.compile(r"[^.;:,()|`§\n]*")
+# A slice's record ("AGENT-PIN-1 § 5", "SEC-S5 § 18", "B-113") is private and
+# carries a number; every other short name must be a doc's stem.
+_RECORD = re.compile(r"\d")
 
 
 def _text() -> str:
@@ -72,10 +75,8 @@ def test_every_section_claude_md_points_to_is_a_heading_of_its_doc():
     text = _text()
     pointers = [(m.group(1), m.group(2)) for m in _BACKTICKED.finditer(text) if m.group(2)]
     pointers += [(m.group(1), m.group(2)) for m in _QUOTED.finditer(text)]
-    # A bare capitalised name before "§" is a doc's stem or a slice's record
-    # ("AGENT-PIN-1 § 5", private): only a stem the doc folders hold is checked.
     pointers += [(m.group(1), _SECTION.match(text, m.end()).group(0)) for m in _SHORT.finditer(text)
-                 if _docs(m.group(1))]
+                 if _docs(m.group(1)) or not _RECORD.search(m.group(1))]
     assert pointers
     unmatched = []
     for name, section in pointers:
@@ -84,7 +85,7 @@ def test_every_section_claude_md_points_to_is_a_heading_of_its_doc():
             continue
         docs = _docs(name)
         heads = [h for doc in docs for h in _headings(doc)]
-        if not docs or not any(h.lower().startswith(section.lower()) for h in heads):
+        if not section or not docs or not any(h.lower().startswith(section.lower()) for h in heads):
             unmatched.append(f"{name} § {section}")
     assert not unmatched, f"CLAUDE.md points to sections no heading of its doc begins with: {unmatched}"
 

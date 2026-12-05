@@ -2,8 +2,9 @@
 
 Sautium plays through HQPlayer Desktop 5 or 6 and HQPlayer Embedded 6: it
 keeps the queue, mirrors it into HQPlayer's playlist, and sets the filter,
-modulator, mode and rate and the matrix profile from its HQPlayer screen (its
-assistant sets the filter, the modulator and the matrix profile). HQPlayer itself — its licence, and its output device on Windows
+modulator, mode and rate and the matrix profile from its HQPlayer screen; its
+assistant sets the filter, the modulator, the matrix profile and convolution,
+never mode or rate. HQPlayer itself — its licence, and its output device on Windows
 and macOS — is set in HQPlayer's own window. (Checked against the code on
 2026-12-05.)
 
