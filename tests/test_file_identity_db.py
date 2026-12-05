@@ -694,19 +694,32 @@ def test_a_rehome_takes_its_recordings_slots_and_puts_another_recordings_on_its_
     assert _slot_of(cur, album) == [(str(track_uuid(title, artist)), title, artist)]
 
 
-def test_a_slot_of_the_files_recording_under_a_merged_mbid_goes_with_the_file(cur, mb, library):
-    """The phantom slot was stamped with an MBID MusicBrainz has since merged
-    into the file's recording: one recording, so it is the file's slot and
+@pytest.mark.parametrize("shape", ["slot_merged", "file_merged", "both_merged", "forwarded"])
+def test_a_slot_of_the_files_recording_under_another_mbid_goes_with_the_file(cur, mb, library, shape):
+    """The phantom slot and the file name one recording under two MBIDs — one
+    merged into the other, both into a third (the dump's redirect), or one
+    MusicBrainz answered forwarded to the other: it is the file's slot and
     goes with it."""
     artist = "Nat King Cole"
     _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
     (old,) = _on(cur, "Azure‐te")
     rec = _recording(mb, "Azure‐té", artist)
-    _bind(cur, "Azure‐te", rec)
-    merged = mbid()
-    cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
-                "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, rec))
-    album = _phantom_slot_on(cur, old, artist, merged)
+    merged, other = mbid(), mbid()
+
+    def redirect(gid):
+        cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                    "SELECT %s, id FROM mb_recording WHERE gid = %s", (gid, rec))
+    file_rec, slot_rec = {"slot_merged": (rec, merged), "file_merged": (merged, rec),
+                          "both_merged": (merged, other), "forwarded": (rec, merged)}[shape]
+    if shape == "forwarded":
+        cur.execute("INSERT INTO mbws_answers (kind, mbid, status, target) "
+                    "VALUES ('recording', %s, 'forwarded', %s)", (merged, rec))
+    else:
+        redirect(merged)
+        if shape == "both_merged":
+            redirect(other)
+    _bind(cur, "Azure‐te", file_rec)
+    album = _phantom_slot_on(cur, old, artist, slot_rec)
     _settle()
     new = str(track_uuid("Azure‐té", artist))
     assert _on(cur, "Azure‐te") == [new]

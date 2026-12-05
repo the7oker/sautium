@@ -951,7 +951,8 @@ def _other_recordings_slots(db: Session, p: dict) -> list:
     names = ("(SELECT mbid AS gid, title AS name FROM mbws_recordings)" if confirm.required()
              else "mb_recording")
     # one recording under two MBIDs (one merged into the other since a stamp)
-    # is the file's recording all the same
+    # is the file's recording all the same; a slot with no recording tells
+    # nothing apart, and goes with the file
     rows = db.execute(text(f"""
         SELECT atr.album_id::text AS album_id, atr.disc, atr.position, rn.name AS recording
           FROM album_tracks atr
@@ -984,11 +985,18 @@ def _other_recordings_slots(db: Session, p: dict) -> list:
     return out
 
 
-# Two MBIDs that are not one recording by the dump's redirect (B-265): both
-# rows of mb_recording, or one merged into the other.
-_SAME_RECORDING_NOT = """NOT EXISTS (
-    SELECT 1 FROM mb_recording_gid_redirect g JOIN mb_recording r ON r.id = g.new_id
-     WHERE (g.gid = {a} AND r.gid = {b}) OR (g.gid = {b} AND r.gid = {a}))"""
+# Two MBIDs that are not one recording: neither merged into the other nor
+# both into a third — by the dump's redirect (B-265), or on a node fed by
+# slices by MusicBrainz's forward it answered (mbws_answers).
+_SAME_RECORDING_NOT = """NOT (
+    coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = {a}),
+             (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = {a}), -1)
+    = coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = {b}),
+               (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = {b}), -2)
+    OR coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording' AND w.mbid = {a}
+                    AND w.status = 'forwarded'), {a})
+       = coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording' AND w.mbid = {b}
+                      AND w.status = 'forwarded'), {b}))"""
 
 
 def _slots_to_their_keys(db: Session, track: str, slots: list) -> None:
@@ -1003,7 +1011,7 @@ def _slots_to_their_keys(db: Session, track: str, slots: list) -> None:
     moves = []
     for r, was in slots:
         if r["album_id"] not in held:
-            held[r["album_id"]] = held_slot_keys(r["album_id"])
+            held[r["album_id"]] = held_slot_keys(r["album_id"], db)
         keys = held[r["album_id"]]
         key = (keys.get((r["disc"], r["position"])) if keys else None) or was
         if key is not None and key["track_id"] != track:

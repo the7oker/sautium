@@ -348,6 +348,15 @@ def test_the_step_leaves_a_tracklist_minted_before_the_authors_slots_arrived(cur
     assert len(_slots(cur, seed)) == 4
 
 
+def test_the_step_reads_an_authors_disc_with_a_pregap_whole(cur, library):
+    import db_migrate
+    seed, tracks = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
+    cur.execute("UPDATE album_tracks SET position = position - 1 WHERE album_id = %s AND imported", (seed,))
+    cur.execute("UPDATE album_tracks SET position = 3 WHERE album_id = %s AND NOT imported", (seed,))
+    assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 1
+    assert [t for _, t, _ in _slots(cur, seed)] == tracks[:3]
+
+
 # --- B-267 (b): a row another author sealed keeps its payload as signed
 
 def test_a_fold_into_a_sealed_row_with_no_year_keeps_its_seal(cur, library, scratch_dsn):

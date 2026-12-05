@@ -250,7 +250,8 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
 # fold's own rule: this node's own MusicBrainz slots ('mb', not imported)
 # beside its author's imported ones, on an album with no copy (a copy's files
 # make 'tag' slots), where the author's tracklist stands whole — every disc
-# from the first, every position of each from the first, imported: the fold
+# from the first, every position of each from the first (or a pregap's 0),
+# imported: the fold
 # moved the mint's slots only into the places the author's release lacks. A
 # node's own tracklist minted on an imported row before its author's slots
 # arrived kept its places (theirs land ON CONFLICT DO NOTHING), so the
@@ -263,7 +264,8 @@ _FOLDED_MINT_SLOTS_SQL = """
        AND (SELECT count(DISTINCT i.disc) = max(i.disc) FROM album_tracks i
              WHERE i.album_id = al.id AND i.imported)
        AND NOT EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = al.id AND i.imported
-                        GROUP BY i.disc HAVING count(*) <> max(i.position))
+                        GROUP BY i.disc
+                       HAVING min(i.position) > 1 OR count(*) <> max(i.position) - min(i.position) + 1)
     RETURNING m.track_id::text
 """
 
