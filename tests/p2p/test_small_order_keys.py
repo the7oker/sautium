@@ -238,6 +238,7 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
     import ast
     repo = BACKEND.parent
     allowed = {("desktop/release_verify.py", "Ed25519PublicKey"),
+               ("desktop/release_verify.py", "from_public_bytes.verify"),
                ("desktop/node_identity.py", "VerifyKey.verify")}
     found = []
     for part in ("backend", "desktop", "mcp", "scripts/setup.py", "scripts/host_agent.py"):
@@ -253,7 +254,7 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
                       and node.func.attr == "verify" and isinstance(node.func.value, ast.Call)
                       and getattr(node.func.value.func, "id", getattr(node.func.value.func, "attr", None))
                       in ("VerifyKey", "from_public_bytes")):
-                    what = "VerifyKey.verify"
+                    what = getattr(node.func.value.func, "id", getattr(node.func.value.func, "attr", None)) + ".verify"
                 else:
                     continue
                 if (rel, what) not in allowed:
