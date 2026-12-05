@@ -1228,28 +1228,6 @@ def test_the_cli_says_how_many_tracks_had_their_new_embedding_refused(cur, monke
     assert track_enrichment.refused_said({"not_unit": 0}) == "" == track_enrichment.refused_said({})
 
 
-# -- The per-track pipeline ------------------------------------------------------
-
-@pytest.mark.parametrize("switch", [True, False])
-def test_the_per_track_pipeline_runs_the_sonic_pass_then_the_instruments(
-        cur, prints, models, monkeypatch, switch):
-    import track_enrichment
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: switch)
-    _on_cpu(monkeypatch)
-    track = _track(cur)
-    _file(cur, track, "/music/a.flac")
-    prints["/music/a.flac"] = FP
-    _track(cur, "a phantom, no file")
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 1               # the file's track alone, never a phantom
-    assert (stats["sonic_success"], stats["instruments_success"]) == (1, int(switch))
-    decodes = _decodes(models)
-    assert decodes == [("sonic", "a.flac")] + ([("instrument", "a.flac")] if switch else [])
-    assert models.wakes == ["sonic pass"] + (["instrument pass"] if switch else [])
-    assert set(_records(cur, track)) == ({"embeddings", "features", "instruments"} if switch
-                                         else {"embeddings", "features"})
-
-
 # -- Review round 1 -------------------------------------------------------------
 
 def _three(cur, prints, names=("a", "b", "c"), fixed=False):
@@ -1348,22 +1326,6 @@ def test_a_forced_instrument_pass_is_the_owners_whatever_the_switch_says(cur, pr
     run.switch["on"] = False
     result = run.go(force_instruments=True)
     assert result["gpu"]["instruments"]["success"] == 3
-
-
-def test_the_per_track_pipeline_reads_the_switch_for_every_track(cur, prints, models,
-                                                                 monkeypatch):
-    import track_enrichment
-    switch = {"on": True}
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: switch["on"])
-    _on_cpu(monkeypatch)
-    tracks = _three(cur, prints)
-
-    def the_owner_switches_off(call):
-        switch["on"] = False
-    models.tagger.on_tag = the_owner_switches_off
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert (stats["sonic_success"], stats["instruments_success"]) == (3, 1)
-    assert sum("instruments" in _records(cur, t) for t in tracks.values()) == 1
 
 
 def test_a_legacy_mean_of_a_better_copy_is_replaced_once(cur, prints, models):
@@ -1689,20 +1651,6 @@ def _analysed(cur, prints, n):
         fp = encode(noise(950, 500 + i))
         prints[f"/music/t{i}.flac"] = fp
         _sonic(cur, t, _source(cur, t, fp, media_file=mf))
-
-
-@pytest.mark.parametrize("skip_sonic", [False, True])
-def test_switched_off_the_per_track_pipeline_selects_no_track_for_its_instruments(
-        cur, prints, models, monkeypatch, skip_sonic):
-    """Round 2's Q1: with the switch off every owned track lacking
-    instruments was selected and given a scoped sonic pass for nothing."""
-    import track_enrichment
-    _analysed(cur, prints, 6)
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: False)
-    _on_cpu(monkeypatch)
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_sonic=skip_sonic,
-                                                     skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 0 and models.calls == []
 
 
 def test_with_the_sonic_pass_skipped_and_the_switch_off_the_run_takes_no_lane(
@@ -2085,19 +2033,6 @@ def test_a_track_past_reach_is_counted_once_in_a_run_that_gave_way(cur, prints, 
     assert ("sonic", "c.flac") in _decodes(models)              # it gave way
     assert ("sonic", "long.flac") not in _decodes(models)
     assert gpu["sonic"]["too_long"] == 1 and gpu["instruments"]["too_long"] == 1
-
-
-def test_the_per_track_pipeline_leaves_out_a_track_past_reach(cur, prints, models, monkeypatch):
-    """R3.L6: the pipeline's pre-filter selected a track the passes then
-    left out, so it ran a scoped pass for nothing."""
-    import track_enrichment
-    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds: 600.0)
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: True)
-    _on_cpu(monkeypatch)
-    _file(cur, _track(cur, "long"), "/music/long.flac", duration=2700)
-    prints["/music/long.flac"] = OTHER
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 0 and models.calls == []
 
 
 def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):

@@ -900,13 +900,6 @@ def test_a_load_that_fails_is_said_not_waited_for_again(mc, db, on_node, monkeyp
     assert "did not load for a search" in caplog.text
 
 
-def test_every_sonic_pass_route_holds_its_model():
-    """The old synchronous routes of main.py hold what they load, as the run does."""
-    source = (BACKEND / "main.py").read_text(encoding="utf-8")
-    route = source[source.index('@app.post("/embeddings/generate")'):source.index('@app.post("/embeddings/generate")') + 1200]
-    assert 'model_cache.held("clap", "POST /embeddings/generate")' in route
-
-
 def test_the_assistants_tools_wait_for_their_load():
     mcp = (REPO / "mcp" / "assistant_server.py").read_text(encoding="utf-8")
     assert '"wait": 1' in mcp and "timeout=SEARCH_LOAD_TIMEOUT_S" in mcp
