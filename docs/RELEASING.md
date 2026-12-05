@@ -430,6 +430,65 @@ makes, so a box downloads what its release names instead of compiling it.
   build` — the one build that compiles Python (minutes on a desktop, about
   twenty on a Raspberry Pi 5).
 
+## The seed bundle
+
+Every node imports the cold-start seed at its first start
+(`backend/seed_import.py`): the curated picks' albums, tracklists and sealed
+analysis, built from the master's database by `backend/seed_export.py`. The
+file (about 18 MB) is the asset of the GitHub release `seed-v<N>`, never in
+the tree. The tree carries its digest, `backend/seed/bundle.json` (version,
+URL, sha256, size), and a release ships whichever bundle that file names.
+
+**The version.** `BUNDLE_VERSION` in `seed_export.py` is the version of the
+bundle the exporter makes: its file, its release and its own `version`. The
+importer reads `bundle.json` alone, and its marker is `seed_v<that version>`,
+so the constant is bumped in the commit that changes what a bundle holds,
+ahead of the build. Until the build's `bundle.json` is committed, a node of
+that tree imports the bundle `bundle.json` still names, as before. Since
+2026-12-05 (SEED-V5-1) the constant is 5 and `bundle.json` names seed v4.
+
+**The record versions.** Since v5 a bundle states the record version of each
+analysis category it was built under, and the matcher version
+(`record_versions`, `matcher_version`). A node whose release verifies another
+version of a category skips that category whole, with one INFO line at the
+seed's import: `seed: the bundle's <category> are records of v<N> and this
+release verifies v<M> — skipped`. A fresh node's log is where a seed older
+than its tree's records shows. Seed v4 states none and is read as of its own
+versions, so from 0.3.5 on its 195 bindings (track_mbid v2) are skipped. The
+releases 0.3.0 to 0.3.4 verify v3 too but dropped them as "seal invalid".
+A bundle stating a matcher above its release's has the bindings of that
+matcher skipped the same way.
+
+**When.** Build a new bundle once the master runs a release whose records or
+catalogue it should carry: a record version moved, the master's notary has
+re-sealed, and the coverage report is green. Seed v5 is built once the master
+runs 0.3.5 (the design session's word of 2026-12-05).
+
+**The build** is the owner's alone. No agent builds or publishes a bundle.
+
+1. On the master:
+
+       docker exec -u agent sautium-backend python seed_export.py --report
+       docker exec -u agent sautium-backend python seed_export.py
+
+   The first command prints the coverage, the second writes
+   `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. Both
+   exit 1 while a pick is excluded, and only a bundle whose export ended 0 is
+   published. An unsealed slot or track binding of the master's own means its
+   notary is behind: wait for it and run them again.
+2. Copy those two files off the master. Then publish from the checkout that
+   will commit, on `main`:
+
+       SEED_DIR=<the copied folder> scripts/seed-publish.sh
+
+   It makes the release `seed-v<N>`, uploads the bundle, fetches it back over
+   the public URL, checks it against the digest and writes
+   `backend/seed/bundle.json`. Never run it in the master's own release
+   checkout: the host agent refuses to update a tree with local changes.
+3. Commit `backend/seed/bundle.json`. The next release imports the new
+   bundle at every node's next start, including nodes that hold an earlier
+   one: the marker is new and the import is idempotent.
+
 ## Rotation and recovery
 
 - **A new key** reaches launchers in a release that a key already on the list

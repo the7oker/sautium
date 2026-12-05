@@ -10289,6 +10289,45 @@
     return (filters || []).find(f => f.index === st.filterNx) || null;
   }
 
+  // HQPlayer's two filter slots (B-264, the owner's layout and words of
+  // EVENING-FIX-1 §3.3): 1x runs a source under 50 kHz, Nx every other. Both
+  // rows wherever HQPlayer reports its slots, the one in use (the state's
+  // `in_use`) badged "playing", or "next" for the track Play would start;
+  // one row, "Filter", where it reports none (HQPlayer 5, whose `filterNx` is
+  // the filter it runs). A favourite's chip is lit (`lit`) only while both
+  // slots hold its filter; `line`, under the favourites, says the slot a tap
+  // sets — none while nothing plays or waits in the queue: a tap sets both.
+  const HQP_SLOT_HINT = { '1x': '44.1 and 48 kHz sources', nx: '88.2 kHz and above' };
+  // What the slot in use (the state's `in_use`, read where the screen reads
+  // HQPlayer) follows, from the player's status: playing or paused, the
+  // rate of the source HQPlayer decodes (`src_rate`) — the slot is the
+  // rate's, whoever queued the track —; stopped, the slot the queue rests
+  // on and its file (a copy of another rate is another file). The screen
+  // reads HQPlayer again when it moves; a status that says nothing of it —
+  // disconnected, a play whose rate HQPlayer has not said yet — is null.
+  function hqpHeardKey(st) {
+    if (!st || st.state === 'disconnected') return null;
+    if (st.state === 'playing' || st.state === 'paused') return st.src_rate ? `on ${st.src_rate}` : null;
+    return `off ${st.track_index} ${st.media_file_id} ${st.track_id}`;
+  }
+  function hqpFilterSlots(st, filters, inUse, slotWord) {
+    if (!st.slots_reported) {
+      const f = hqpFilterSet(st, filters);
+      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }],
+               lit: f ? f.name : null, line: '' };
+    }
+    const x1 = (filters || []).find(f => f.index === st.filter1x) || null;
+    const nx = hqpFilterSet(st, filters);
+    const row = (slot, word, f) => ({ slot, label: `${slotWord} · ${word}`, filter: f, hint: HQP_SLOT_HINT[slot],
+                                      badge: inUse && inUse.slot === slot ? inUse.by : '' });
+    return {
+      rows: [row('1x', '1x', x1), row('nx', 'Nx', nx)],
+      lit: x1 && nx && x1.index === nx.index ? nx.name : null,
+      line: inUse ? `a tap sets the ${inUse.slot === '1x' ? '1x' : 'Nx'} filter — the one ${
+        inUse.by === 'playing' ? 'this track' : 'the next track'} uses` : '',
+    };
+  }
+
   function filterNameFromIndex(idx, filters) {
     if (!filters) return '—';
     const f = filters.find(x => x.index === idx);
@@ -11088,15 +11127,17 @@
     el.querySelector('[data-close]').focus();
   }
 
-  // Every DSP change from the HQPlayer screen goes through here. HQPlayer
+  // Every DSP change from the HQPlayer screen goes through here — a filter
+  // into a slot through /filter, every other knob through /config. HQPlayer
   // can refuse one (a filter its current mode cannot run, a profile that is
   // gone) and says why: the route returns `failed` in its words, toasted —
-  // the screen used to drop it in the console.
-  async function postHqpConfig(payload) {
+  // the screen used to drop it in the console. The route's answer, or null
+  // when it gave none.
+  async function postHqpChange(path, payload) {
     const title = 'HQPlayer did not take the change';
     let r, out;
     try {
-      r = await fetch('/api/hqplayer/config', {
+      r = await fetch(path, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(payload),
@@ -11105,13 +11146,23 @@
     } catch (err) {
       notices.toast({ kind: 'error', key: 'hqp.config', title,
                       text: 'The node is not answering right now.' });
-      return;
+      return null;
     }
     const reasons = r.ok ? Object.values(out.failed || {}) : [out.detail || `HTTP ${r.status}`];
     if (reasons.length) {
       notices.toast({ kind: 'error', key: 'hqp.config', title,
                       text: escapeProfileHtml(reasons.join(' · ')) });
     }
+    return r.ok ? out : null;
+  }
+  function postHqpConfig(payload) {
+    return postHqpChange('/api/hqplayer/config', payload);
+  }
+  // A filter by name into HQPlayer's slot '1x', 'nx' or 'both' — null: the
+  // slot in use, which the route reads at the change (routers/hqplayer.py
+  // set_filter, its `slot` and `by` in the answer)
+  function postHqpFilter(name, slot) {
+    return postHqpChange('/api/hqplayer/filter', { name, slot });
   }
 
   /* HQPlayer on this computer (HQP-SERVICE-1, backend/hqp_here.py): started,
@@ -11380,6 +11431,11 @@
     // every start) waits for nothing: its line changes in place.
     const buildKey = (b) => (!b ? '' : b.unfinished ? 'unfinished' : b.silent ? 'silent' : '');
     let shownBuilding = buildKey(window.currentStatus && window.currentStatus.building);
+    // The filter slot in use follows what is heard (hqpHeardKey): the key
+    // the screen was drawn at — null, a status that did not say it (a play
+    // whose rate is not said yet: its rate, when it comes, is read), or
+    // undefined, no status yet (the first one only says where things are)
+    let shownHeard = window.currentStatus ? hqpHeardKey(window.currentStatus) : undefined;
     const detachDiag = () => {
       document.removeEventListener('np-update', onDiagnosis);
       window.removeEventListener('sautium:route', onRoute);
@@ -11387,20 +11443,29 @@
       hereReconnect.abort();
       if (hqpScreenMounted && hqpScreenMounted.screen === screen) hqpScreenMounted = null;
     };
+    // One status may move several of these at once: the screen is read once
     const onDiagnosis = (e) => {
       if (!document.contains(screen)) return detachDiag();
+      let reload = false;
       const d = e.detail && e.detail.diagnosis;
-      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; load(); }
+      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; reload = true; }
       const hold = e.detail && e.detail.hold;
       if (hold && hold.by === 'benchmark') {
         const hint = screen.querySelector('[data-hqp-bench-hint]');
         if (hint) hint.textContent = hqpBenchProgress(hold);
       }
-      if (!!hold !== shownHold) { shownHold = !!hold; load(); }
+      if (!!hold !== shownHold) { shownHold = !!hold; reload = true; }
+      const heard = hqpHeardKey(e.detail);
+      if (heard !== null) {
+        if (shownHeard !== undefined && heard !== shownHeard) reload = true;
+        shownHeard = heard;
+      } else if (shownHeard === undefined) {
+        shownHeard = null;
+      }
       const building = e.detail && e.detail.building;
       if (buildKey(building) !== shownBuilding) {
         shownBuilding = buildKey(building);
-        load();
+        reload = true;
       } else {
         const note = screen.querySelector('[data-hqp-build-note]');
         if (note) {
@@ -11408,6 +11473,7 @@
           note.hidden = !note.textContent;
         }
       }
+      if (reload) load();
     };
     const onRoute = () => { if (!document.contains(screen)) detachDiag(); };
     document.addEventListener('np-update', onDiagnosis);
@@ -11569,8 +11635,6 @@
       const st = s.state || {};
       const modeName = modeNameFromState(st, s.modes);
       const rateName = rateNameFromState(st, s.rates);
-      const activeFilter = hqpFilterSet(st, s.filters);
-      const filterName = activeFilter ? activeFilter.name : '—';
       // When the queue meets a rate HQPlayer cannot reach, or may not: the
       // server's phrases (hqp_rate_check), each under the row it names — the
       // filter's after its facts, the modulator's under its row, the adaptive
@@ -11598,7 +11662,6 @@
       const shortMark = {
         shaper: hqpHeadroomMark((hr.shapers || {})[shaperName], { onlyShort: true }),
         rate: hqpHeadroomMark((hr.rates || {})[String(currentRateHz)], { onlyShort: true }),
-        filter: hqpHeadroomMark((hr.filters || {})[filterName], { onlyShort: true }),
       };
       const profiles = s.matrix_profiles || [];
       const favourites = s.favorite_filters || [];
@@ -11717,30 +11780,30 @@
       // the strip only waits, like the Filter row above it.
       const filtersMissing = missing.has('filters');
       const availableNames = new Set((s.filters || []).map(f => f.name));
-      // HQPlayer's two filter slots, 1x and Nx (§14.5 of AB-1): one row while
-      // they hold the same filter, two when they differ — the one the track
-      // runs marked "playing" — each opening the picker for its slot.
-      const filter1x = (s.filters || []).find(f => f.index === st.filter1x) || null;
-      const twoSlots = !!(activeFilter && filter1x) && st.filter1x !== st.filterNx;
-      const playingSlot = s.ab && s.ab.context ? s.ab.context.slot : null;
-      const filterRow = (slot, f, label) => {
-        const name = f ? f.name : '—';
+      // HQPlayer's two filter slots (hqpFilterSlots), each row opening the
+      // picker for its slot
+      const inUse = s.in_use || null;
+      const slots = hqpFilterSlots(st, s.filters, inUse, isSdm ? 'SDM filter' : 'PCM filter');
+      // A name too long for the row beside its badge breaks where HQPlayer's
+      // names do, at a hyphen — never inside a word
+      const filterRow = (row) => {
+        const name = row.filter ? row.filter.name : '—';
         // Its facts: none for a filter HQPlayer does not describe (HQPlayer 5)
         // while the node holds no atlas
-        const facts = f ? hqpFactsHtml(f.facts, { twin: false }) : '';
-        const mark = slot ? hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true }) : shortMark.filter;
+        const facts = row.filter ? hqpFactsHtml(row.filter.facts, { twin: false }) : '';
+        // The marks are read for the source heard: the slot that runs it
+        const mark = !inUse || inUse.slot === row.slot
+          ? hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true }) : '';
         return `
-          <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter"${slot ? ` data-slot="${slot}"` : ''}${waits || filtersMissing ? ' disabled' : ''}>
-            <span class="hqp-row-label">${label} ${mark}${slot && slot === playingSlot ? '<span class="ab-badge is-row">playing</span>' : ''}</span>
-            <span class="hqp-row-value">${escapeHtml(name)}</span>
+          <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter" data-slot="${row.slot}"${waits || filtersMissing ? ' disabled' : ''}>
+            <span class="hqp-row-label">${row.label} ${mark}${row.badge ? `<span class="ab-badge is-row">${row.badge}</span>` : ''}</span>
+            <span class="hqp-row-value is-words">${escapeHtml(name)}</span>
             ${HQP_CHEVRON}
           </button>
+          ${row.hint ? `<p class="hqp-row-hint is-left">${row.hint}</p>` : ''}
           ${facts ? `<p class="hqp-row-hint hqp-row-facts">${facts}</p>` : ''}`;
       };
-      const slotWord = isSdm ? 'SDM filter' : 'PCM filter';
-      const filterRows = twoSlots
-        ? filterRow('1x', filter1x, `${slotWord} · 1x`) + filterRow('nx', activeFilter, `${slotWord} · Nx`)
-        : filterRow(null, activeFilter, 'Active');
+      const filterRows = slots.rows.map(filterRow).join('');
       // The comparison's door (AB-1 §7.1): while HQPlayer is the output and
       // no benchmark run has it — a sitting already going on is joined.
       const otherHold = window.currentStatus && window.currentStatus.hold
@@ -11755,7 +11818,7 @@
       const hasUnavailableFav = !filtersMissing && favourites.some(name => !availableNames.has(name));
       const favouritesStrip = favourites.length
         ? `<div class="hqp-fav-strip">${favourites.map(name => {
-            const isCurrent = name === filterName;
+            const isCurrent = name === slots.lit;
             const available = filtersMissing || availableNames.has(name);
             return `<button type="button" class="hqp-fav-chip${
               isCurrent ? ' is-current' : ''}${available ? '' : ' is-unavailable'}"${
@@ -11765,6 +11828,7 @@
               <span class="hqp-fav-name">${escapeHtml(name)}</span>
             </button>`;
           }).join('')}</div>${
+            slots.line ? `<p class="hqp-fav-note">${slots.line}</p>` : ''}${
             hasUnavailableFav
               ? `<p class="hqp-fav-note">Dimmed filters aren't available in the current output mode/rate.</p>`
               : ''}`
@@ -11927,8 +11991,14 @@
           const name = btn.dataset.fav;
           const filt = (s.filters || []).find(f => f.name === name);
           if (!filt) return;
+          // To the slot in use, read by the route at the tap; to both while
+          // none is known — nothing plays or waits in the queue, or a stream
+          // not played yet — said, as no row is marked
           serialized('hqp.config', async () => {
-            await postHqpConfig({filter: name, filter1x: name});
+            const out = await postHqpFilter(name, null);
+            if (out && (out.by === 'nothing' || out.by === 'unknown') && !Object.keys(out.failed).length) {
+              notices.toast({ kind: 'info', key: 'hqp.slots', title: 'Set for 1x and Nx' });
+            }
             await load();
           });
         });
@@ -11987,16 +12057,15 @@
 
       body.querySelectorAll('[data-action="open-filter"]').forEach(row => row.addEventListener('click', (e) => {
         if (e.detail > 1) return;        // the second click of a double-click
-        // A pick of the filter both slots hold sends no SetFilter: the DSP
-        // change finds it held (hqp_backend._DspChange._knob). With the two
-        // slots apart a pick changes its row's slot, the other as it is.
-        const slot = row.dataset.slot || null;
+        // A pick changes its row's slot, the other sent as HQPlayer reports
+        // it at the pick (the route reads it); a pick both slots then hold
+        // sends no SetFilter: the DSP change finds it held
+        // (hqp_backend._DspChange._knob). HQPlayer 5's one row sets both.
+        const slot = row.dataset.slot;
         openHqpSheet(s, 'filter', (chosen) => serialized('hqp.config', async () => {
-          await postHqpConfig(slot === '1x' ? {filter: activeFilter.name, filter1x: chosen.name}
-            : slot === 'nx' ? {filter: chosen.name, filter1x: filter1x.name}
-            : {filter: chosen.name, filter1x: chosen.name});
+          await postHqpFilter(chosen.name, slot);
           await load();
-        }), { slot });
+        }), { slot: slot === 'both' ? null : slot });
       }));
       const abDoorEl = body.querySelector('[data-action="ab-open"]');
       if (abDoorEl) abDoorEl.addEventListener('click', () => onceInFlight(abDoorEl, () => openCompareByEar({ form: 'chain' })));
@@ -12039,15 +12108,15 @@
 
       // ...opened as the person's own tap on its row opens it; a control
       // that waits (a build, a list HQPlayer did not give) opens nothing
-      // With the two filter rows apart, the one of the slot the track plays in
+      // The filter's, the row of the slot in use
       // A failing run's toast asks for the Diagnostics block: brought into view
       if (pickerWanted === 'diagnostics') {
         const diag = body.querySelector('[data-hqp-diag]');
         if (diag) diag.scrollIntoView({ block: 'start' });
         return;
       }
-      const opener = pickerWanted && ((pickerWanted === 'filter' && playingSlot
-        && body.querySelector(`${HQP_PICKER_OPENERS.filter}[data-slot="${playingSlot}"]`))
+      const opener = pickerWanted && ((pickerWanted === 'filter' && inUse
+        && body.querySelector(`${HQP_PICKER_OPENERS.filter}[data-slot="${inUse.slot}"]`))
         || body.querySelector(HQP_PICKER_OPENERS[pickerWanted]));
       if (opener && !opener.disabled) opener.click();
     }
@@ -12105,7 +12174,9 @@
     const favs = new Set(filter ? state.favorite_filters || [] : []);
     const st = state.state || {};
     const currentIdx = (slot === '1x' ? st.filter1x : (filter ? st.filterNx : st.shaper)) ?? -1;
-    const hr = state.headroom || {};
+    // The marks are read for the source heard: the sheet of the other slot,
+    // which does not run it, shows none — nor offers to measure for it
+    const hr = (slot && state.in_use && state.in_use.slot !== slot ? null : state.headroom) || {};
     const measured = hr[filter ? 'filters' : 'shapers'] || {};
     // Asked here and refused, never got going, or over a minute to start:
     // measured, with no speed
