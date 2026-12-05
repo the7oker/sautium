@@ -74,7 +74,7 @@ SETTINGS_ALLOWLIST = frozenset({
     "sync.p2p_enabled", "sync.auto_interval_min", "sync.announce_limit", "sync.carry_limit",
     "p2p.gate_mode",
     "enrichment.background_enabled",
-    "lastfm.scrobbling_enabled", "albums.sort", "ui.language",
+    "lastfm.scrobbling_enabled", "listenbrainz.submit", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
 })
@@ -451,7 +451,7 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
         repair_naive_listen_times(cur, f"{SCRATCH}.listening_history")
         run(f"""DELETE FROM listening_history h
-                 WHERE h.source = 'lastfm'
+                 WHERE h.source <> 'sautium'
                    AND EXISTS (SELECT 1 FROM _S_.listening_history s
                                 WHERE s.source = 'sautium'
                                   AND EXISTS (SELECT 1 FROM tracks t WHERE t.id = s.track_id)
@@ -469,7 +469,7 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
                  WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.id = s.track_id)
                    AND NOT EXISTS (SELECT 1 FROM listening_history h
                                     WHERE h.track_id = s.track_id AND h.started_at = s.started_at)
-                   AND NOT (s.source = 'lastfm' AND (
+                   AND NOT (s.source <> 'sautium' AND (
                            EXISTS (SELECT 1 FROM listening_history h
                                     WHERE {same_listen('h', 's.started_at')})
                         OR EXISTS (SELECT 1 FROM _S_.listening_history n

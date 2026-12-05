@@ -183,7 +183,7 @@ PERSON_SETTINGS = frozenset({
     # The night's window: when the person does not use the node, in their
     # time zone — their use, not the machine's (DUMP-NIGHT-1)
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
-    "lastfm.scrobbling_enabled",
+    "lastfm.scrobbling_enabled", "listenbrainz.submit",
 })
 # The migration step that applies this machine's birth preset (db_migrate):
 # it follows the machine like the settings it writes

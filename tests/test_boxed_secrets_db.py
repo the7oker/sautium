@@ -19,6 +19,8 @@ serve mode):
   address only where the node sees the real one — counted until the owner
   has seen it; a link without rights and a narrowing are not said;
 - the Codex device code leaves the state every browser reads in the clear;
+- the ListenBrainz user token lands on the box alone, is said as a change
+  of the account, and no route serves it back;
 - no secret appears in a log line at any level."""
 
 import asyncio
@@ -59,6 +61,7 @@ from config import settings  # noqa: E402
 from desktop import node_identity  # noqa: E402
 from routers import auth as auth_router  # noqa: E402
 from routers import p2p  # noqa: E402
+from routers import profile as profile_router  # noqa: E402
 from routers import settings as settings_router  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "p2p" / "worker_harness.mjs"
@@ -67,6 +70,7 @@ PASSWORD = "the right one"
 API_KEY = "sk-ant-b93-throwaway-" + os.urandom(8).hex()
 CLAUDE_CODE = "b93-oauth-code-" + os.urandom(6).hex()
 DEVICE_CODE = "B93X-" + os.urandom(2).hex().upper()
+LB_TOKEN = "lbu1-" + os.urandom(16).hex()
 
 
 # -- the box, as auth.js seals it ------------------------------------------
@@ -134,7 +138,8 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     with psycopg2.connect(scratch_dsn) as c, c.cursor() as cur:
         cur.execute("TRUNCATE invite_tokens CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key LIKE 'ai.%%' OR key LIKE 'change.%%' "
-                    "OR key IN (%s, 'notice.seen')", (device_auth.LOGIN_FAILURES_KEY,))
+                    "OR key LIKE 'listenbrainz.%%' OR key IN (%s, 'notice.seen')",
+                    (device_auth.LOGIN_FAILURES_KEY,))
         cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
         cur.execute("""INSERT INTO user_settings (key, value) VALUES ('ai.provider', '"anthropic"')""")
     # PUT /ai/key overlays the key on the process's settings, as a node does
@@ -159,7 +164,7 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
     caplog.set_level(logging.DEBUG)
     app = FastAPI()
-    for module in (auth_router, settings_router, p2p):
+    for module in (auth_router, settings_router, p2p, profile_router):
         app.include_router(module.router)
     client = TestClient(app)
     yield SimpleNamespace(client=client, dsn=scratch_dsn, dir=tmp_path, caplog=caplog, anonymous=anonymous)
@@ -194,7 +199,7 @@ def _report(node, key):
 
 
 def _no_secret_in(node, *texts):
-    for secret in (API_KEY, PASSWORD, CLAUDE_CODE, DEVICE_CODE):
+    for secret in (API_KEY, PASSWORD, CLAUDE_CODE, DEVICE_CODE, LB_TOKEN):
         assert secret not in node.caplog.text
         for text in texts:
             assert secret not in text
@@ -289,11 +294,78 @@ def test_the_report_carries_the_address_it_was_given(node, monkeypatch):
     ("POST", "/api/p2p/email/send-code"), ("POST", "/api/p2p/email/verify-code"),
     ("POST", "/api/p2p/tokens"), ("PATCH", "/api/p2p/tokens/00000000-0000-0000-0000-000000000000"),
     ("POST", "/api/p2p/friends/add"), ("POST", "/api/auth/change-identity"),
+    ("PUT", "/api/profile/listenbrainz"),
 ])
 def test_every_boxed_route_refuses_the_plain_body_before_reading_it(node, method, path):
-    r = node.client.request(method, path, json={"code": CLAUDE_CODE, "api_key": API_KEY, "password": PASSWORD})
+    r = node.client.request(method, path, json={"code": CLAUDE_CODE, "api_key": API_KEY, "password": PASSWORD,
+                                                "token": LB_TOKEN})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     _no_secret_in(node, r.text)
+
+
+# -- ListenBrainz ---------------------------------------------------------------
+
+@pytest.fixture
+def listenbrainz(monkeypatch):
+    """ListenBrainz validating LB_TOKEN as "Listener" and no other; the
+    import's and the outbox's starts recorded, nothing run."""
+    import listenbrainz_api
+    import listenbrainz_history
+    import listenbrainz_submit
+    import listenbrainz_auth
+    said = SimpleNamespace(starts=[], wakes=0)
+    monkeypatch.setattr(listenbrainz_auth, "_held", False)
+    monkeypatch.setattr(listenbrainz_api, "validate_token", lambda t: "Listener" if t == LB_TOKEN else None)
+    monkeypatch.setattr(listenbrainz_history, "start", lambda reason: said.starts.append(reason) or True)
+    monkeypatch.setattr(listenbrainz_history, "stop", lambda: None)
+
+    def wake():
+        said.wakes += 1
+    monkeypatch.setattr(listenbrainz_submit, "wake", wake)
+    return said
+
+
+def test_the_listenbrainz_token_lands_on_the_box_alone_is_said_and_never_served(node, listenbrainz):
+    r, answer = _send(node.client, "PUT", "/api/profile/listenbrainz",
+                      {"token": LB_TOKEN, "submit": True, "act": "page-1"})
+    assert r.status_code == 200
+    assert _setting(node.dsn, "listenbrainz.token") == LB_TOKEN
+    assert (answer["connected"], answer["user"], answer["submit"]) == (True, "Listener", True)
+    assert listenbrainz.starts == ["connected"] and listenbrainz.wakes == 1
+    said = _report(node, "change.listenbrainz")
+    assert said["report"] and said["domain"] == "account" and said["data"]["act"] == _act("page-1")
+    assert (said["data"]["change"], said["data"]["user"]) == ("connected", "Listener")
+    state = node.client.get("/api/profile/listenbrainz")
+    assert state.json()["user"] == "Listener"
+    off = node.client.delete("/api/profile/listenbrainz", params={"act": "page-1"})
+    assert off.json()["connected"] is False and _setting(node.dsn, "listenbrainz.token") is None
+    assert _report(node, "change.listenbrainz")["data"]["change"] == "disconnected"
+    _no_secret_in(node, r.text, json.dumps(answer), state.text, off.text, json.dumps(said))
+
+
+def test_a_token_no_header_can_carry_is_refused_at_the_door(node, listenbrainz, monkeypatch):
+    import listenbrainz_api
+    asked = []
+    monkeypatch.setattr(listenbrainz_api, "validate_token", lambda t: asked.append(t) or "Listener")
+    for bad in ("two words", "zero\u200bwidth", "   "):
+        r, _ = _send(node.client, "PUT", "/api/profile/listenbrainz", {"token": bad})
+        assert r.status_code == 422, bad
+    assert asked == [] and _setting(node.dsn, "listenbrainz.token") is None and listenbrainz.starts == []
+
+
+def test_a_token_listenbrainz_refuses_stores_nothing_and_says_nothing(node, listenbrainz):
+    r, _ = _send(node.client, "PUT", "/api/profile/listenbrainz", {"token": LB_TOKEN + "x"})
+    assert r.status_code == 422
+    assert _setting(node.dsn, "listenbrainz.token") is None and _report(node, "change.listenbrainz") is None
+    assert listenbrainz.starts == []
+    _no_secret_in(node, r.text)
+
+
+def test_the_submit_switch_needs_an_account_listenbrainz_accepts(node, listenbrainz):
+    assert node.client.put("/api/profile/listenbrainz/submit", json={"enabled": True}).status_code == 409
+    _send(node.client, "PUT", "/api/profile/listenbrainz", {"token": LB_TOKEN})
+    r = node.client.put("/api/profile/listenbrainz/submit", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["submit"] is True and listenbrainz.wakes == 2
 
 
 # -- who the node is: still asked ------------------------------------------------

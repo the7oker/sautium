@@ -808,6 +808,8 @@ async def lifespan(app: FastAPI):
     # Overlay Last.fm credentials from user_settings (Pydantic Settings
     # only reads .env at startup; the OAuth callback persists to DB).
     lastfm_auth.load_from_db()
+    import listenbrainz_auth
+    listenbrainz_auth.load_from_db()
 
     # Warm the external-API rate-limit cooldown cache from its table so a
     # restart mid-cooldown doesn't resume hammering a still-banning source.
@@ -824,6 +826,14 @@ async def lifespan(app: FastAPI):
     import lastfm_history
     lastfm_history.reset_reading()
     lastfm_history.resume()
+    # The same for ListenBrainz's — and an export it waits for or places goes
+    # on (listenbrainz_history) —, and Sautium's listens waiting to be sent
+    # to it go out (listenbrainz_submit)
+    import listenbrainz_history
+    import listenbrainz_submit
+    listenbrainz_history.reset_reading()
+    listenbrainz_history.resume()
+    listenbrainz_submit.start()
     from canon import scrobbles as scrobble_canon
     scrobble_canon.start()
 
