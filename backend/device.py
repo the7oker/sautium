@@ -162,8 +162,8 @@ def out_of_memory(exc: Optional[BaseException]) -> Optional[str]:
 
 class DeviceFull(RuntimeError):
     """The device is full for an audio pass: a track's forward (CLAP's, the
-    tagger's) ran out of its memory and one window of silence did not fit
-    either. The pass stops at that track, which stays missing for the next
+    tagger's) ran out of its memory, one window at a time too, and one window
+    of silence did not fit either. The pass stops at that track, which stays missing for the next
     run, as a text pass stops at text_embedder.OutOfMemory (C1B1(k); B-17) —
     a full device would fail every track after it, one decode each. Its words
     only (out_of_memory), raised outside the handler: the error it replaces
