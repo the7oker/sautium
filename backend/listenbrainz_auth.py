@@ -170,9 +170,13 @@ def token_refused(gen: int) -> None:
     account was revoked or the token regenerated. Kept as a verdict — the
     page says so and asks for a new token; listens wait for it. A 401 to a
     token since replaced or disconnected says nothing of the one kept."""
-    if not current(gen):
-        return
-    _put(REFUSED_KEY, datetime.now(timezone.utc).isoformat())
+    with transaction() as cur:
+        # Under the account's lock, asked again there: a connect moves the
+        # generation before it takes the lock, so one under way is seen
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (ACCOUNT_LOCK_KEY,))
+        if not current(gen):
+            return
+        cur.execute(_PUT_SQL, (REFUSED_KEY, json.dumps(datetime.now(timezone.utc).isoformat())))
     logger.warning("ListenBrainz refused the token — listens wait for a new one")
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()

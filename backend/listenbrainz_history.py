@@ -257,6 +257,7 @@ def reopen(reason: str) -> None:
     global _closed
     with _lock:
         _closed = False
+        _again["reason"] = None
         if _state["running"]:
             _again["reason"] = reason
             _cancel.set()
@@ -300,7 +301,11 @@ def resume() -> None:
     downloaded afresh."""
     if EXPORT_DIR.is_dir():
         for leftover in EXPORT_DIR.iterdir():
-            leftover.unlink()
+            if leftover.is_file() or leftover.is_symlink():
+                leftover.unlink(missing_ok=True)
+            else:
+                logger.warning("ListenBrainz history: %s in the export folder is not this node's file",
+                               leftover.name)
     user = _account()
     row = db_query_one("""SELECT export_id, walk_top_at FROM listenbrainz_import
                            WHERE username = %(u)s""", {"u": user}) if user else None
@@ -403,15 +408,15 @@ def _run(user: str, reason: str) -> None:
     import listenbrainz_api as api
     import listenbrainz_auth
     try:
-        name = listenbrainz_auth.user()
         token, _session["gen"] = listenbrainz_auth.credentials()
+        name = listenbrainz_auth.user()
         if token is None or name is None:
             return
         db_execute("UPDATE listenbrainz_import SET last_error = NULL WHERE username = %s", (user,))
         row = _row(user)
         logger.info("ListenBrainz history: session for %s (%s)", user, reason)
         if row["watermark_at"] is None:
-            if not _from_export(user, token, row):
+            if not _from_export(user, name, token, row):
                 return
             row = _row(user)
         _walk(user, name, token, row)
@@ -496,7 +501,7 @@ def _pending(api, token: str) -> Optional[Dict[str, Any]]:
     return next((e for e in api.exports(token) if e["status"] in ("waiting", "in_progress")), None)
 
 
-def _from_export(user: str, token: str, row: Dict[str, Any]) -> bool:
+def _from_export(user: str, name: str, token: str, row: Dict[str, Any]) -> bool:
     """The whole history through ListenBrainz's export: asked once, waited
     for, downloaded, placed, removed. Returns True once the history up to the
     export's top is placed (the watermark set), False when the session ends
@@ -505,6 +510,7 @@ def _from_export(user: str, token: str, row: Dict[str, Any]) -> bool:
     if row["export_id"] is None:
         top = _top()
         _set(phase="exporting", progress="Asking ListenBrainz for your history…")
+        _check()
         try:
             export = api.create_export(token, int(top.timestamp()))
         except api.Refused:
@@ -550,7 +556,7 @@ def _from_export(user: str, token: str, row: Dict[str, Any]) -> bool:
         _save_export(user, None)
         _fail(user, "ListenBrainz could not prepare your history — Sync asks again.")
         return False
-    return _place_export(user, token, export["export_id"])
+    return _place_export(user, name, token, export["export_id"])
 
 
 def _export_top(export: Dict[str, Any]) -> Optional[datetime]:
@@ -558,6 +564,15 @@ def _export_top(export: Dict[str, Any]) -> Optional[datetime]:
     if isinstance(end, (int, float)) and not isinstance(end, bool):
         return datetime.fromtimestamp(int(end), tz=timezone.utc)
     return None
+
+
+def _has_listens(user: str, name: str, token: str) -> bool:
+    """Whether the account holds a listen up to the export's top — asked of
+    the listens endpoint, where an export gave none."""
+    import listenbrainz_api as api
+    _check()
+    top = _row(user)["export_top_at"]
+    return bool(api.listens(name, max_ts=int(top.timestamp()) + 1, token=token))
 
 
 def _download(api, token: str, export_id: int, part: Path) -> None:
@@ -571,7 +586,7 @@ def _download(api, token: str, export_id: int, part: Path) -> None:
         raise
 
 
-def _place_export(user: str, token: str, export_id: int) -> bool:
+def _place_export(user: str, name: str, token: str, export_id: int) -> bool:
     """The completed export downloaded to the spool, its listens placed batch
     by batch, the file removed, the watermark moved to the export's top, the
     export deleted on ListenBrainz's side (it is the person's copy of their
@@ -619,10 +634,13 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
             if batch:
                 _store(user, batch)
                 placed += len(batch)
-            if seen["lines"] and not seen["listens"]:
-                # Lines and not one listen: a form this release does not
-                # read. The watermark stays, so nothing of it is taken as read
-                logger.error("ListenBrainz history: the export's %d lines gave no listen", seen["lines"])
+            if not seen["listens"] and _has_listens(user, name, token):
+                # Not one listen, and ListenBrainz holds some up to the
+                # export's top: a form this release does not read (another
+                # layout, another line). The watermark stays, so nothing of
+                # it is taken as read
+                logger.error("ListenBrainz history: the export gave no listen (%d lines read)",
+                             seen["lines"])
                 _save_export(user, None)
                 _fail(user, "The export of your history could not be read — Sautium may need an update.")
                 return False
@@ -641,6 +659,7 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
         logger.info("ListenBrainz history: the export placed — %d listens read", placed)
     finally:
         path.unlink(missing_ok=True)
+    _check()
     try:
         api.delete_export(token, export_id)
     except (api.Unavailable, api.NotFound) as e:
@@ -723,25 +742,29 @@ def remove_imported() -> Dict[str, int]:
     A connected Last.fm account reads its history again at once."""
     import lastfm_history
     from canon import scrobbles
-    stop(close=True)
-    # The other import's session too, before the lock: remove_source clears
-    # its bounds, and a write of it waiting on the lock would land after
-    lastfm_history.stop(close=True)
-    try:
-        with transaction() as cur:
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-            removed = scrobbles.remove_source(cur, SOURCE)
-            cur.execute("""UPDATE listenbrainz_import
-                              SET watermark_at = NULL, export_id = NULL, export_state = NULL,
-                                  export_top_at = NULL, export_asked = 0, walk_top_at = NULL,
-                                  walk_cursor_at = NULL, walk_fetched = 0, last_error = NULL""")
-    except BaseException:
-        opened()
-        lastfm_history.opened()
-        raise
-    logger.info("ListenBrainz history removed: %d listens over %d tracks, %d waiting",
-                removed["listens"], removed["tracks"], removed["waiting"])
-    _set(phase="idle", progress="", error=None, paused=None)
-    opened()
-    lastfm_history.reopen("the other history removed")
+    with scrobbles.REMOVAL:
+        done = False
+        try:
+            stop(close=True)
+            # The other import's session too, before the lock: remove_source
+            # clears its bounds, and a write of it waiting on the lock would
+            # land after
+            lastfm_history.stop(close=True)
+            with transaction() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
+                removed = scrobbles.remove_source(cur, SOURCE)
+                cur.execute("""UPDATE listenbrainz_import
+                                  SET watermark_at = NULL, export_id = NULL, export_state = NULL,
+                                      export_top_at = NULL, export_asked = 0, walk_top_at = NULL,
+                                      walk_cursor_at = NULL, walk_fetched = 0, last_error = NULL""")
+            done = True
+            logger.info("ListenBrainz history removed: %d listens over %d tracks, %d waiting",
+                        removed["listens"], removed["tracks"], removed["waiting"])
+            _set(phase="idle", progress="", error=None, paused=None)
+        finally:
+            opened()
+            if done:
+                lastfm_history.reopen("the other history removed")
+            else:
+                lastfm_history.opened()
     return {"listens": removed["listens"], "sessions": removed["sessions"], "waiting": removed["waiting"]}

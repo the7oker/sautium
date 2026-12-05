@@ -244,6 +244,8 @@ def node(scratch_dsn, fake, monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(listenbrainz_auth, "_held", False)
     listenbrainz_history._cancel.clear()   # start() clears it; these tests call _run directly
     listenbrainz_history._again["reason"] = None
+    monkeypatch.setattr(listenbrainz_history, "_closed", False)
+    monkeypatch.setattr(listenbrainz_history, "_session", {"gen": -1})
     caplog.set_level(logging.DEBUG)
     conn = psycopg2.connect(scratch_dsn, options="-c timezone=UTC")
     conn.autocommit = True
@@ -506,6 +508,19 @@ def test_removing_the_other_history_brings_back_the_listen_it_held(node, fake, m
     assert len(_created(fake)) == 1
 
 
+def test_a_removal_that_fails_holds_no_start_back(node, monkeypatch):
+    from canon import scrobbles
+    import lastfm_history
+
+    def broken(cur, source):
+        raise RuntimeError("the disk is full")
+    monkeypatch.setattr(scrobbles, "remove_source", broken)
+    monkeypatch.setattr(lastfm_history, "_closed", False)
+    with pytest.raises(RuntimeError):
+        listenbrainz_history.remove_imported()
+    assert listenbrainz_history._closed is False and lastfm_history._closed is False
+
+
 def test_a_start_while_a_removal_runs_waits_for_its_end(node, monkeypatch):
     begun = []
     monkeypatch.setattr(listenbrainz_history, "_run", lambda user, reason: begun.append(reason))
@@ -590,6 +605,7 @@ def test_an_export_whose_lines_give_no_listen_moves_no_watermark(node, fake):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("listens/2026/12.jsonl", '{"listened_at": "2026-12-05T10:00:00Z"}\n')
     fake.archive = buf.getvalue()
+    fake.history = [_lb(0)]        # what ListenBrainz holds, and the export did not give
 
     listenbrainz_history._run(NAME.lower(), "connected")
 
@@ -749,24 +765,49 @@ def test_a_session_whose_account_changed_writes_nothing(node, fake, monkeypatch)
     account's token: it writes nothing and asks nothing more with it."""
     fake.archive = _archive([_lb(0)])
     real = listenbrainz_api.create_export
+    at = {}
 
     def create_then_reconnect(token, end_time):
         answer = real(token, end_time)
-        listenbrainz_auth.connect(OTHER_TOKEN, "Someone Else", submit=False)
+        # The same account, a new token: its import row stays
+        listenbrainz_auth.connect(OTHER_TOKEN, NAME, submit=False)
+        at["calls"] = len(fake.calls)
         return answer
     monkeypatch.setattr(listenbrainz_api, "create_export", create_then_reconnect)
 
     listenbrainz_history._run(NAME.lower(), "sync")
 
-    assert _waiting(node) == [] and _asked(fake, "GET", "/1/export/") == []
+    assert _waiting(node) == [] and fake.calls[at["calls"]:] == []
+    assert _import_row(node)[1] is None          # nothing of the export written
 
 
-def test_a_listen_queued_as_the_account_goes_is_not_kept_for_the_next(node):
+def test_a_listen_queued_as_the_account_goes_is_not_kept_for_the_next(node, scratch_dsn):
+    """A disconnect under way (its token and outbox deleted, not committed):
+    a listen queued meanwhile waits for it and is not queued — read without
+    the lock, its gate would see the token still there and the listen would
+    outlive the disconnect."""
     listenbrainz_auth.set_submit(True)
-    listenbrainz_auth.disconnect()
-    assert not listenbrainz_submit.queue(**_played(node))
-    listenbrainz_auth.connect(OTHER_TOKEN, NAME, submit=True)
-    assert _outbox(node) == 0
+    listen = _played(node)
+    other = psycopg2.connect(scratch_dsn)
+    try:
+        with other.cursor() as cur:
+            cur.execute("DELETE FROM user_settings WHERE key = 'listenbrainz.token'")
+            cur.execute("DELETE FROM listenbrainz_outbox")
+        queued = []
+        t = threading.Thread(target=lambda: queued.append(listenbrainz_submit.queue(**listen)))
+        t.start()
+        deadline = datetime.now() + timedelta(seconds=10)
+        with node.cursor() as cur:
+            while t.is_alive() and datetime.now() < deadline:
+                cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND query LIKE '%%listenbrainz_outbox%%'")
+                if cur.fetchone()[0]:
+                    break
+        other.commit()
+        t.join(10)
+    finally:
+        other.close()
+    assert queued == [False] and _outbox(node) == 0
 
 
 def test_another_account_starts_afresh(node, fake):
@@ -843,5 +884,8 @@ def test_a_collected_log_line_carries_no_listenbrainz_token():
     for line in (f"STATEMENT:  INSERT INTO user_settings (key, value) VALUES "
                  f"('listenbrainz.token', '\"{TOKEN}\"'::jsonb)",
                  f"Authorization: Token {TOKEN}",
-                 f"{{'authorization': 'Token {TOKEN}'}}"):
+                 f"{{'authorization': 'Token {TOKEN}'}}",
+                 f'{{\\"authorization\\": \\"Token {TOKEN}\\"}}',
+                 f'DETAIL:  Failing row contains (listenbrainz.token, "{TOKEN}", 2026-12-05).',
+                 f"{{'token': '{TOKEN}'}}"):
         assert TOKEN not in scrub_secrets(line), line

@@ -126,7 +126,11 @@ def start(reason: str) -> bool:
             _again["reason"] = reason
             return True
         if _state["running"]:
-            return False
+            if not _cancel.is_set():
+                return False
+            # Stopped and not yet ended: its end begins this one
+            _again["reason"] = reason
+            return True
         _cancel.clear()
         _state.update(running=True, phase="starting", progress="", pct=None,
                       error=None, paused=None, budget=False)
@@ -145,6 +149,10 @@ def stop(close: bool = False) -> None:
     with _lock:
         _again["reason"] = None
         _closed = _closed or close
+        if close:
+            # No budget pause outlives a removal: the next canon pass would
+            # resume it (resume_below_budget) and read back what goes
+            _state["budget"] = False
     _cancel.set()
     from desktop.p2p import load_meter
     load_meter.listening.interrupt()
@@ -159,6 +167,7 @@ def reopen(reason: str) -> None:
     global _closed
     with _lock:
         _closed = False
+        _again["reason"] = None
         if _state["running"]:
             _again["reason"] = reason
             _cancel.set()
@@ -382,25 +391,27 @@ def remove_imported() -> Dict[str, int]:
     ListenBrainz account reads its history again at once."""
     import listenbrainz_history
     from canon import scrobbles
-    stop(close=True)
-    # The other import's session too, before the lock: remove_source clears
-    # its bounds, and a write of it waiting on the lock would land after
-    listenbrainz_history.stop(close=True)
-    try:
-        with transaction() as cur:
-            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-            removed = scrobbles.remove_source(cur, "lastfm")
-            cur.execute("DELETE FROM lastfm_import")
-    except BaseException:
-        opened()
-        listenbrainz_history.opened()
-        raise
-    logger.info("Last.fm history removed: %d listens over %d tracks, %d waiting",
-                removed["listens"], removed["tracks"], removed["waiting"])
-    # No budget pause outlives the history: the next canon pass would resume
-    # it (resume_below_budget) and read back what was just removed.
-    _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
-    opened()
-    listenbrainz_history.reopen("the other history removed")
+    with scrobbles.REMOVAL:
+        done = False
+        try:
+            stop(close=True)
+            # The other import's session too, before the lock: remove_source
+            # clears its bounds, and a write of it waiting on the lock would
+            # land after
+            listenbrainz_history.stop(close=True)
+            with transaction() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
+                removed = scrobbles.remove_source(cur, "lastfm")
+                cur.execute("DELETE FROM lastfm_import")
+            done = True
+            logger.info("Last.fm history removed: %d listens over %d tracks, %d waiting",
+                        removed["listens"], removed["tracks"], removed["waiting"])
+            _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
+        finally:
+            opened()
+            if done:
+                listenbrainz_history.reopen("the other history removed")
+            else:
+                listenbrainz_history.opened()
     return {"listens": removed["listens"], "sessions": removed["sessions"],
             "waiting": removed["waiting"]}

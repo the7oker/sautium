@@ -274,12 +274,14 @@ def decode_report(raw: bytes) -> list:
 _SECRET_PATTERNS = (
     (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "[redacted]"),
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [redacted]"),
-    (re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd)(\"?\s*[:=]\s*\"?)[^\s\"',;&]+"),
+    (re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd)([\"'\\]{0,2}\s*[:=]\s*[\"'\\]{0,2})[^\s\"',;&\\]+"),
      r"\1\2[redacted]"),
     (re.compile(r"(?i)\b(postgres(?:ql)?://[^:/\s@]+:)[^@\s]+@"), r"\1[redacted]@"),
     (re.compile(r"\b[0-9a-f]{128}\b"), "[redacted]"),          # signatures, key material
     # ListenBrainz's scheme (Authorization: Token <token>)
-    (re.compile(r"(?i)\b(authorization\W{0,4}token\s+)[^\s\"',;&]+"), r"\1[redacted]"),
+    (re.compile(r"(?i)\b(authorization\W{0,8}token\s+)[^\s\"',;&\\]+"), r"\1[redacted]"),
+    # PostgreSQL's DETAIL of a failing row: (listenbrainz.token, "<token>", ...)
+    (re.compile(r"(?i)(\b[\w.]*(?:\.token|session_key|api_key),\s*\"?)[^\s\",)]+"), r"\1[redacted]"),
     # A setting row's value as PostgreSQL's log quotes a failed statement:
     # ... VALUES ('listenbrainz.token', '"<token>"'::jsonb)
     (re.compile(r"(?i)('(?:[\w.]*token|[\w.]*session_key|[\w.]*api_key)',\s*')[^']*'"),

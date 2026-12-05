@@ -347,6 +347,13 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
     return touched
 
 
+# One removal of an imported history at a time: each stops both imports'
+# sessions, holds their starts until it is done (stop(close=True), opened())
+# and reopens the other; two at once would reopen a session the other is
+# about to clear the bounds of
+REMOVAL = threading.Lock()
+
+
 def remove_source(cur, source: str) -> Dict[str, int]:
     """Delete one import's listens and waiting scrobbles, on a cursor holding
     the listens lock. The generated cards of the sittings its listens were in
