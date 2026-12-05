@@ -800,6 +800,14 @@ async def lifespan(app: FastAPI):
     import lastfm_history
     lastfm_history.reset_reading()
     lastfm_history.resume()
+    # The same for ListenBrainz's — and an export it waits for or places goes
+    # on (listenbrainz_history) —, and Sautium's listens waiting to be sent
+    # to it go out (listenbrainz_submit)
+    import listenbrainz_history
+    import listenbrainz_submit
+    listenbrainz_history.reset_reading()
+    listenbrainz_history.resume()
+    listenbrainz_submit.start()
     from canon import scrobbles as scrobble_canon
     scrobble_canon.start()
 

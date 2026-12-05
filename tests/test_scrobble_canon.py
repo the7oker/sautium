@@ -102,6 +102,19 @@ def _wait(cur, minutes, title, artist="Sade", album=None):
                 (T0 + timedelta(minutes=minutes), artist, title, album, nk))
 
 
+def _wait_lb(cur, minutes, title, artist="Sade", recording=None, artist_mbid=None):
+    """A listen of the ListenBrainz history, waiting: the client's MBIDs
+    with it (listenbrainz_history.item)."""
+    import lastfm_history
+    nk = lastfm_history.name_key(artist)
+    cur.execute("INSERT INTO pending_scrobble_artists (name_key) VALUES (%s) ON CONFLICT DO NOTHING",
+                (nk,))
+    cur.execute("""INSERT INTO pending_scrobbles (played_at, artist, title, name_key, artist_mbid,
+                                                  recording_mbid, source)
+                   VALUES (%s, %s, %s, %s, %s, %s, 'listenbrainz')""",
+                (T0 + timedelta(minutes=minutes), artist, title, nk, artist_mbid, recording))
+
+
 def _slot(cur, track_id, title, seconds, recording=None, album="Love Deluxe"):
     album_id = str(uuid.uuid4())
     cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING",
@@ -142,6 +155,65 @@ def test_stage_a_places_known_tracks_once_and_leaves_echoes(db):
         assert cur.fetchone() == (0,)
         cur.execute("SELECT play_count FROM local_play_stats WHERE track_id = %s", (known,))
         assert cur.fetchone() == (2,)
+
+
+def test_stage_a_prime_places_a_listen_on_the_track_its_recording_names(db):
+    """A ListenBrainz listen whose recording a track here carries is placed
+    on it whatever its credit says — but only when its title is that
+    track's: a wrong MBID a client sent places nothing."""
+    slot_track = str(uuid.uuid4())
+    with db.cursor() as cur:
+        _slot(cur, slot_track, "Kiss of Life", 330, recording=KISS_REC)
+        _wait_lb(cur, 0, "Kiss Of Life", artist="Sade Adu", recording=KISS_REC)
+        _wait_lb(cur, 10, "Smooth Operator", artist="Sade Adu", recording=KISS_REC)
+
+    assert scrobbles.bind_known(None) == [T0]
+
+    with db.cursor() as cur:
+        assert _listens(cur) == [(slot_track, T0, 330, "listenbrainz")]
+        cur.execute("SELECT title, source FROM pending_scrobbles")
+        assert cur.fetchall() == [("Smooth Operator", "listenbrainz")]
+
+
+def test_a_recording_mbid_no_track_here_carries_mints_nothing_on_its_own(db, monkeypatch):
+    """ListenBrainz's word names no entity: a listen whose recording MBID
+    (and artist MBID) MusicBrainz knows, under a credit that names no artist
+    here or in MusicBrainz, mints no artist, no track and no listen."""
+    import background_enrichment
+    monkeypatch.setattr(background_enrichment, "wake", lambda reason="": None)
+    monkeypatch.setattr(background_enrichment, "wake_db_steps", lambda reason="": None)
+    with db.cursor() as cur:
+        _wait_lb(cur, 0, "Kiss of Life", artist="Somebody Else", recording=KISS_REC, artist_mbid=SADE)
+
+    scrobbles.run_pass({"full": True, "names": [], "artists": []})
+
+    with db.cursor() as cur:
+        assert _listens(cur) == []
+        cur.execute("SELECT (SELECT count(*) FROM tracks), (SELECT count(*) FROM artists), "
+                    "(SELECT count(*) FROM pending_scrobbles)")
+        assert cur.fetchone() == (0, 0, 1)
+
+
+def test_one_listen_in_both_histories_is_one_listen_under_the_first_placed(db):
+    from uuid_utils import track_uuid
+    known = str(track_uuid("Kiss of Life", "Sade"))
+    with db.cursor() as cur:
+        _slot(cur, known, "Kiss of Life", 330)
+        _wait(cur, 0, "Kiss of Life")
+        # The same play in the ListenBrainz history, three seconds off
+        _wait_lb(cur, 0.05, "Kiss of Life", recording=KISS_REC)
+
+    assert scrobbles.bind_known(None) == [T0]
+
+    with db.cursor() as cur:
+        assert _listens(cur) == [(known, T0, 330, "lastfm")]
+        cur.execute("SELECT count(*) FROM pending_scrobbles")
+        assert cur.fetchone() == (0,)
+        # Read again from either history, it never enters the waiting room
+        again = {"played_at": T0 + timedelta(seconds=2), "artist": "Sade", "title": "Kiss of Life",
+                 "album": None, "recording_mbid": KISS_REC}
+        assert scrobbles.enter_waiting_room(cur, [again], "listenbrainz") == []
+        assert scrobbles.enter_waiting_room(cur, [again], "lastfm") == []
 
 
 def test_stage_b_takes_the_namesake_the_evidence_names(db):
@@ -308,7 +380,7 @@ def test_a_pass_resolves_places_and_wakes_what_feeds_on_listens(db, monkeypatch)
         assert cur.fetchone() == (0,)
         cur.execute("SELECT artist_id::text FROM artist_mbids WHERE mbid = %s", (SADE,))
         assert cur.fetchone() == (sade,)
-    assert woken == ["lastfm import", "lastfm import"]
+    assert woken == ["history import", "history import"]
 
 
 def test_imported_listens_become_album_mix_and_track_cards(db):

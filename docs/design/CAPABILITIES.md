@@ -1,7 +1,7 @@
 # Sautium — Capabilities
 
 _2026-09-29 · derived from the code at commit `c5613ce`, brought current by
-hand in the commits since (last 2026-11-18) · regenerate by running
+hand in the commits since (last 2026-12-05) · regenerate by running
 `CAPABILITIES-DOC-PROMPT.md` (private) against a newer commit._
 
 What Sautium does, what it deliberately does not do, and what is planned.
@@ -61,7 +61,9 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] Gender and vocalist classified from the bio — `lastfm.py: _update_artist_gender`, `_update_artist_is_vocalist`
 - [UI] An album page shows a description where one exists; today they come with the cold-start picks and travel in a share file — nothing fetches or writes a new one — `routers/albums.py: _album_description`; `seed_import.py: apply_seed`
 - [UI] Last.fm listening history import: walk, resume, sync, remove imported — `lastfm_history.py: start`, `remove_imported`; `POST /api/profile/lastfm/history/sync`, `/remove`
-- [auto] Imported scrobbles are placed on canonical tracks and become listens (`source = 'lastfm'`) — `canon/scrobbles.py: run_pass`
+- [UI] ListenBrainz account (since 2026-12-05): connect by the user token (pasted through the credential box, checked with ListenBrainz), replace it, disconnect; each said as a change report — `PUT`/`DELETE /api/profile/listenbrainz`; `listenbrainz_auth.py`
+- [UI] ListenBrainz listening history import: the whole history once through ListenBrainz's export (its status asked on ListenBrainz's schedule, a restart resuming the same export), later listens by `/listens`, sync, remove imported — `listenbrainz_history.py: start`, `remove_imported`; `POST /api/profile/listenbrainz/history/sync`, `/remove`
+- [auto] Imported scrobbles and listens are placed on canonical tracks and become listens (`source = 'lastfm'` or `'listenbrainz'`); a ListenBrainz recording MBID places one only on a track here that carries it — `canon/scrobbles.py: run_pass`, `_bind_by_recording`
 - [auto] ListenBrainz listen counts rank popular tracks and the popularity sort — `routers/artists.py: get_artist`
 - [UI] Background enrichment loop: lyrics → bios → genre descriptions → similars → text, lyrics, bio embeddings → canon → discography; one switch — `background_enrichment.py: _NETWORK_STEPS`, `_LOCAL_MODEL_STEPS`; `PUT /api/settings/sync`
 - [UI][AI] Offline databases: MusicBrainz dump (7.5 GB archive, 21 GB of tables) and ListenBrainz statistics (22 GB archive, 2 GB of tables); download, update, delete, automatic update — `POST /api/settings/{musicbrainz|listenbrainz}/update`, `/delete`; `mb_dump_load.py: TABLES_GB`; `lb_dump_load.py`
@@ -119,6 +121,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] A queued file that leaves the library (a rescan's prune, a superseded CUE image) moves its slot to a live copy of the track, else to the track itself, streamed; a queued file of a copy that is away moves to a present copy of the track, else keeps its file as its origin and streams (since 2026-11-09; a stream since 2026-11-24, before it the slot opened the missing file); a queued file under a music folder that does not answer — its disk pulled, its root not mounted — streams likewise, or waits where this node streams nothing, and is its file again when the folder is back (since 2026-11-24: `scanner.gone_prefixes`, `PlaybackManager.reach_changed`, the routes' 409 `not_here`); the persisted queue is re-bound on restore — `playback/manager.py: rebind_files`, woken by the `media_files` delete trigger (`032_files_removed_notify.sql`), a Rescan that sets a copy aside and an import while copies are away; `playback/queue.py: rebind_origins`
 - [auto] Status reaches every tab over one event stream — `GET /api/events`
 - [auto] Listens are recorded per track identity; Last.fm scrobble after half the track or 4 minutes — `playback/tracker.py: _SCROBBLE_MIN_SECONDS`
+- [UI] ListenBrainz submission at the same point, with now-playing at a listen's start, behind the person's switch (off by default): an outbox sent on events, MBIDs and the length with it — `listenbrainz_submit.py: queue`, `drain`; `PUT /api/profile/listenbrainz/submit`
 - [auto] Lock-screen metadata and play, pause, previous, next — browser output only — `static/player.js: _mediaSession`
 
 | Output | Gapless | Seek | Volume | Exclusive mode | Formats and transcoding | How it is found |
@@ -321,7 +324,6 @@ any doc.
 | CD ripping | `cdparanoia\|cd.?rip\|libcdio` | 0 (the matches are the words "CD rip") |
 | AirPlay, Chromecast, Bluetooth outputs | `airplay\|chromecast\|googlecast\|raop\|bluetooth` | 0 |
 | Multi-room grouping | `multi.?room\|party.?mode\|group.?play` | 0 |
-| ListenBrainz listen submission | `submit-listens\|submit_listens` | 0 — scrobbling goes to Last.fm only |
 | Offline downloads to the phone; a service worker | `offline.?download\|serviceWorker` | 0 |
 | CarPlay, Android Auto | `carplay\|android.?auto` | 0 |
 | Podcasts, internet radio | `podcast\|internet.?radio\|icecast\|shoutcast` | 0 (one comment) |

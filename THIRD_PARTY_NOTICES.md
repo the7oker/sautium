@@ -192,8 +192,8 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   crediting), and the connected account in Profile links to its
   `last.fm/user/<name>` page. Clause 3.1 limits the data to non-commercial
   use, which is where Sautium's own licence already sits.
-- **ListenBrainz** (MetaBrainz Foundation) — listening statistics. A node
-  that opts in downloads the public statistics dump
+- **ListenBrainz** (MetaBrainz Foundation) — listening statistics, and the
+  person's own account. A node that opts in downloads the public statistics dump
   (`data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport/`, CC0)
   with a contact `User-Agent`, and aggregates the users' top-1000 lists into
   per-recording and per-artist listen counts. Being CC0, those counts are
@@ -201,7 +201,17 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   key, no account; the popularity API is not used (its answers include the
   non-commercial MLHD+ dataset). Credited on the Artist and Genre screens
   (`listening statistics from ListenBrainz`) wherever its counts ranked
-  something.
+  something. Since 2026-12-05 a person may also connect their own
+  ListenBrainz account by its user token, through the ListenBrainz API: the
+  node reads that account's listens — the whole history once through the
+  export API, as ListenBrainz asks clients to, later listens from
+  `/1/user/{name}/listens` — and, with the person's switch, submits what is
+  played here (`/1/submit-listens`, naming Sautium as the player and the
+  submitting client). One call a second, ListenBrainz's rate-limit headers
+  honoured, the project's contact `User-Agent`. What is read stays on the
+  node that asked, as the Last.fm history does; the Profile row and the
+  generated Listening-history cards link to the account's
+  `listenbrainz.org/user/<name>` page.
 - **MusicBrainz** — metadata and the optional local database dump (data under
   CC0 / CC BY-NC-SA as published by MetaBrainz); API use follows the
   MusicBrainz rate and user-agent rules. Two pieces of its CC0 core data ship

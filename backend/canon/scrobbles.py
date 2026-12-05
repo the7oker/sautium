@@ -1,26 +1,35 @@
-"""Place the owner's imported scrobbles on canonical tracks (Last.fm history).
+"""Place the owner's imported scrobbles on canonical tracks (the Last.fm and
+ListenBrainz histories).
 
-lastfm_history fills the waiting room (`pending_scrobbles`) with raw strings;
-this module places them. A scrobble becomes a listen only on a CANONICAL track
-— an owned file's, or a slot MusicBrainz minted — whose length is known:
+lastfm_history and listenbrainz_history fill the waiting room
+(`pending_scrobbles`, enter_waiting_room) with raw strings, each row under
+the source that brought it; this module places them, the same rules for
+both. A scrobble becomes a listen only on a CANONICAL track — an owned
+file's, or a slot MusicBrainz minted — whose length is known:
 
+  A′ bind by recording: a ListenBrainz listen whose recording MBID (the
+     client's, else ListenBrainz's mapping) is a recording a track here
+     already carries binds to that track when its title folds to the track's.
+     The MBID points at what this node holds; it names nothing;
   A  bind to a track this node already has: the name-derived track UUID of the
      scrobble's title and artist, or of their decoration-free forms, names an
      owned or minted track;
   B  resolve the artist name against MusicBrainz from the waiting scrobbles'
      evidence — the heard track titles and album titles must overlap the
      candidate's catalogue. It is the owned canon's anchor with heard albums in
-     place of owned ones; Last.fm's MBIDs only break ties (they are its own
-     name-based guesses, never anchors);
+     place of owned ones; the scrobbles' artist MBIDs only break ties (Last.fm's
+     and ListenBrainz's mapper match them from the same names, a client's may
+     be anything — never anchors);
   C  mint the resolved artist's discography (discography.sync_artist_discography,
      its gates and "fully timed editions only" unchanged);
   D  bind through the artist's MB catalogue: a scrobble title matched against
      every track and recording name credited to the artist — edition
      decorations like "2011 Remaster" live there — gives the recording, and the
-     recording the local track;
-  E  write the listens (source 'lastfm'; the seconds listened are the track's
-     length — Last.fm only knows the scrobble rule was met) and let the waiting
-     rows go.
+     recording the local track; a scrobble's recording MBID ranks first,
+     only among the resolved artist's own recordings;
+  E  write the listens (under the waiting row's source; the seconds listened
+     are the track's length — the service only knows the scrobble rule was
+     met) and let the waiting rows go.
 
 What cannot be placed waits — a name MusicBrainz does not know, a recording
 nothing minted (a standalone single, a compilation, a live record) — and is
@@ -30,6 +39,9 @@ it re-runs A over everything. No timer: one consumer thread wakes on events —
 and places nothing while an import session runs (it reads pages newest first;
 a pass and its reading never overlap); names and artists are decided and
 minted in random order, never most-scrobbled first.
+
+Nothing a service says names an entity: an MBID it carries only points at a
+recording or artist MusicBrainz's own data, or this node, already holds.
 """
 
 import hashlib
@@ -196,7 +208,8 @@ def _pending(cur, name_keys: Optional[List[str]], after: Optional[Tuple]) -> Lis
     chunk: bound rows leave, so the position is what moves the reading on)."""
     cur.execute(f"""
         SELECT played_at, artist, title, album, name_key, artist_mbid::text AS artist_mbid,
-               album_mbid::text AS album_mbid, track_mbid::text AS track_mbid
+               album_mbid::text AS album_mbid, track_mbid::text AS track_mbid,
+               recording_mbid::text AS recording_mbid, source::text AS source
           FROM pending_scrobbles
          WHERE {'name_key = ANY(%(names)s)' if name_keys is not None else 'TRUE'}
            AND (%(p)s::timestamptz IS NULL OR (played_at, artist, title) < (%(p)s, %(a)s, %(t)s))
@@ -261,8 +274,10 @@ def _seconds(entry: Row, album: Optional[str]) -> Optional[float]:
 def _commit_binds(cur, binds: List[Row]) -> List[datetime]:
     """Write placed scrobbles as listens and release their waiting rows;
     returns the starts of the listens written. Two
-    scrobbles of one play (two scrobblers reporting it) become one listen; a
-    record of the same listen already here wins (play_stats.same_listen)."""
+    scrobbles of one play (two scrobblers reporting it, or the play in both
+    histories) become one listen, under the earlier row's source; a record of
+    the same listen already here — native, or placed from either import —
+    wins (play_stats.same_listen)."""
     if not binds:
         return []
     binds = sorted(binds, key=lambda b: b["played_at"])
@@ -276,13 +291,14 @@ def _commit_binds(cur, binds: List[Row]) -> List[datetime]:
                                        duration_listened, percent_listened, completed,
                                        skipped, source)
         SELECT v.media_file_id, v.track_id, v.played_at,
-               v.played_at + v.seconds * interval '1 second', v.seconds, NULL, TRUE, FALSE, 'lastfm'
-          FROM (VALUES %s) AS v(media_file_id, track_id, played_at, seconds)
+               v.played_at + v.seconds * interval '1 second', v.seconds, NULL, TRUE, FALSE, v.source
+          FROM (VALUES %s) AS v(media_file_id, track_id, played_at, seconds, source)
          WHERE NOT EXISTS (SELECT 1 FROM listening_history h
                             WHERE {same_listen('h', 'v.played_at')})
         RETURNING track_id::text AS track_id, started_at""",
-        [(b["media_file_id"], b["track_id"], b["played_at"], round(b["seconds"], 2)) for b in kept],
-        template="(%s::int, %s::uuid, %s::timestamptz, %s::numeric)", fetch=True)
+        [(b["media_file_id"], b["track_id"], b["played_at"], round(b["seconds"], 2), b["source"])
+         for b in kept],
+        template="(%s::int, %s::uuid, %s::timestamptz, %s::numeric, %s::listen_source)", fetch=True)
     execute_values(cur, """
         DELETE FROM pending_scrobbles p USING (VALUES %s) AS v(played_at, artist, title)
          WHERE p.played_at = v.played_at AND p.artist = v.artist AND p.title = v.title""",
@@ -290,6 +306,81 @@ def _commit_binds(cur, binds: List[Row]) -> List[datetime]:
         template="(%s::timestamptz, %s, %s)")
     refresh_play_stats(cur, sorted({r["track_id"] for r in rows}))
     return [r["started_at"] for r in rows]
+
+
+def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
+    """One page of an import's scrobbles into the waiting room, under
+    `source` — their names, then the scrobbles no record here already holds
+    (play_stats.same_listen: a native listen, or one either import placed);
+    a row of the same key already waiting keeps the source that brought it.
+    Each item: played_at, artist, title, album and the MBID hints
+    (artist_mbid, album_mbid, track_mbid, recording_mbid — None where the
+    service has none). Called under the listens lock; returns the name keys
+    that received scrobbles."""
+    from lastfm_history import name_key
+    keyed = [dict(i, name_key=name_key(i["artist"])) for i in items]
+    names = sorted({i["name_key"] for i in keyed})
+    if not names:
+        return []
+    execute_values(cur, "INSERT INTO pending_scrobble_artists (name_key) VALUES %s "
+                        "ON CONFLICT DO NOTHING", [(n,) for n in names])
+    rows = execute_values(cur, f"""
+        INSERT INTO pending_scrobbles (played_at, artist, title, album, name_key, artist_mbid,
+                                       album_mbid, track_mbid, recording_mbid, source)
+        SELECT v.played_at, v.artist, v.title, v.album, v.name_key, v.artist_mbid,
+               v.album_mbid, v.track_mbid, v.recording_mbid, v.source
+          FROM (VALUES %s) AS v(played_at, artist, title, album, name_key, artist_mbid,
+                                album_mbid, track_mbid, recording_mbid, source)
+         WHERE NOT EXISTS (SELECT 1 FROM listening_history h
+                            WHERE {same_listen('h', 'v.played_at')})
+        ON CONFLICT DO NOTHING
+        RETURNING name_key""",
+        [(i["played_at"], i["artist"], i["title"], i["album"], i["name_key"], i.get("artist_mbid"),
+          i.get("album_mbid"), i.get("track_mbid"), i.get("recording_mbid"), source) for i in keyed],
+        template="(%s::timestamptz, %s, %s, %s, %s, %s::uuid, %s::uuid, %s::uuid, %s::uuid, "
+                 "%s::listen_source)",
+        fetch=True)
+    touched = sorted({r[0] for r in rows})
+    if touched:
+        cur.execute("UPDATE pending_scrobble_artists SET touched_at = now() "
+                    "WHERE name_key = ANY(%s)", (touched,))
+    return touched
+
+
+def remove_source(cur, source: str) -> Dict[str, int]:
+    """Delete one import's listens and waiting scrobbles, on a cursor holding
+    the listens lock. The generated cards are rebuilt whole from what stays
+    (a card is a projection of both imports' listens; `sessions` counts the
+    cards there were). The other import's watermark is cleared: a listen in
+    both histories was kept under the source placed first, and the other's
+    own copy of it was left out as that listen — its next sync reads its
+    whole history again and brings those back. Returns the counts."""
+    from playback.sessions import rebuild_imported_sessions
+    cur.execute("DELETE FROM listening_history WHERE source = %s RETURNING track_id::text", (source,))
+    deleted = [r[0] for r in cur.fetchall()]
+    tracks = sorted(set(deleted))
+    refresh_play_stats(cur, tracks)
+    cur.execute("DELETE FROM pending_scrobbles WHERE source = %s", (source,))
+    waiting = cur.rowcount
+    cur.execute("DELETE FROM pending_scrobble_artists n WHERE NOT EXISTS "
+                "(SELECT 1 FROM pending_scrobbles p WHERE p.name_key = n.name_key)")
+    cur.execute("DELETE FROM listening_sessions WHERE source <> 'sautium'")
+    sessions = cur.rowcount
+    with cur.connection.cursor(cursor_factory=RealDictCursor) as dcur:
+        rebuild_imported_sessions(dcur, full=True)
+    # The walk's bounds too: a session of the other running now ends with no
+    # watermark (its close copies the cleared top), so nothing it was to skip
+    # is taken as read; the caller reopens it (reopen()). An export the other
+    # waits for stays: it is the whole history already
+    if source == "lastfm":
+        cur.execute("""UPDATE listenbrainz_import
+                          SET watermark_at = NULL, walk_top_at = NULL, walk_cursor_at = NULL,
+                              walk_fetched = 0""")
+    else:
+        cur.execute("""UPDATE lastfm_import
+                          SET watermark_at = NULL, walk_top_at = NULL, walk_cursor_at = NULL,
+                              walk_total = NULL, walk_fetched = 0""")
+    return {"listens": len(deleted), "tracks": len(tracks), "sessions": sessions, "waiting": waiting}
 
 
 def drop_echoes() -> int:
@@ -308,11 +399,45 @@ def drop_echoes() -> int:
 # A — tracks this node already has
 # --------------------------------------------------------------------------
 
+def _bind_by_recording(cur, rows: List[Row]) -> List[Row]:
+    """Stage A′: the rows whose recording MBID is a recording a track here
+    already carries (_local_tracks), placed on that track when the row's
+    title folds to the track's own — a wrong MBID a client sent never places
+    a listen on another song. Rows whose MBID names nothing here are left to
+    the stages after: the MBID alone mints nothing."""
+    recs = sorted({r["recording_mbid"] for r in rows if r.get("recording_mbid")})
+    if not recs:
+        return []
+    local = _local_tracks(cur, recs)
+    track_ids = sorted({t for ts in local.values() for t in ts})
+    if not track_ids:
+        return []
+    cur.execute("SELECT id::text AS id, title FROM tracks WHERE id = ANY(CAST(%(ids)s AS uuid[]))",
+                {"ids": track_ids})
+    titles = {r["id"]: r["title"] for r in cur.fetchall()}
+    track_keys = _mb_keys(titles.values())
+    lengths = _track_lengths(cur, track_ids)
+    row_keys = _title_keys(r["title"] for r in rows if r.get("recording_mbid") in local)
+    binds = []
+    for r in rows:
+        for track_id in local.get(r.get("recording_mbid"), []):
+            entry = lengths.get(track_id)
+            seconds = _seconds(entry, r["album"]) if entry else None
+            if seconds and track_keys.get(titles.get(track_id)) in row_keys.get(r["title"], ()):
+                binds.append({**r, "track_id": track_id, "seconds": seconds,
+                              "media_file_id": entry["media_file_id"]})
+                break
+    return binds
+
+
 def _bind_known(cur, rows: List[Row]) -> List[Row]:
+    """Stages A′ and A over `rows`."""
+    binds = _bind_by_recording(cur, rows)
+    placed = {(b["played_at"], b["artist"], b["title"]) for b in binds}
+    rows = [r for r in rows if (r["played_at"], r["artist"], r["title"]) not in placed]
     wanted = [[str(track_uuid(t, a)) for a in _artist_variants(r["artist"])
                for t in _title_variants(r["title"])] for r in rows]
     lengths = _track_lengths(cur, (u for us in wanted for u in us))
-    binds = []
     for r, uuids in zip(rows, wanted):
         for u in uuids:
             entry = lengths.get(u)
@@ -325,7 +450,7 @@ def _bind_known(cur, rows: List[Row]) -> List[Row]:
 
 
 def bind_known(name_keys: Optional[List[str]] = None) -> List[datetime]:
-    """Stage A over the waiting scrobbles of `name_keys` (all when None);
+    """Stages A′ and A over the waiting scrobbles of `name_keys` (all when None);
     returns the starts of the listens written."""
     return [at for cur, rows in _chunks(name_keys) for at in _commit_binds(cur, _bind_known(cur, rows))]
 
@@ -659,11 +784,13 @@ def mint_resolved(limit: int = _MINT_PER_PASS) -> Row:
 # D — through the resolved artist's catalogue
 # --------------------------------------------------------------------------
 
-def _catalogue(gids: List[str], forms: List[str], track_hints: List[str]) -> List[Row]:
+def _catalogue(gids: List[str], forms: List[str], track_hints: List[str],
+               recording_hints: List[str] = ()) -> List[Row]:
     """The artist's credited tracks and recordings whose name key is one of
-    `forms` (or whose MB track gid Last.fm hinted): the key, MB's own name,
-    recording gid and length, track gid, and whether the artist heads the
-    credit."""
+    `forms` (or whose MB track gid Last.fm hinted, or whose recording gid a
+    ListenBrainz listen carried — still only the artist's own credits): the
+    key, MB's own name, recording gid and length, track gid, and whether the
+    artist heads the credit."""
     t_key, r_key = _TITLE_KEY_SQL.format(x="t.name"), _TITLE_KEY_SQL.format(x="r.name")
     return db_query(f"""
         WITH a AS (SELECT id FROM mb_artist WHERE gid = ANY(%(g)s::uuid[])),
@@ -675,11 +802,12 @@ def _catalogue(gids: List[str], forms: List[str], track_hints: List[str]) -> Lis
           FROM cred cr JOIN mb_track t ON t.artist_credit = cr.artist_credit
           JOIN mb_recording rec ON rec.id = t.recording
          WHERE {t_key} = ANY(%(f)s) OR t.gid = ANY(CAST(%(h)s AS uuid[]))
+            OR rec.gid = ANY(CAST(%(rh)s AS uuid[]))
         UNION
         SELECT {r_key}, r.name, r.gid::text, r.length, NULL, cr.pos = 0
           FROM cred cr JOIN mb_recording r ON r.artist_credit = cr.artist_credit
-         WHERE {r_key} = ANY(%(f)s)
-    """, {"g": gids, "f": forms, "h": track_hints})
+         WHERE {r_key} = ANY(%(f)s) OR r.gid = ANY(CAST(%(rh)s AS uuid[]))
+    """, {"g": gids, "f": forms, "h": track_hints, "rh": list(recording_hints)})
 
 
 def _local_tracks(cur, recordings: List[str]) -> Dict[str, List[str]]:
@@ -707,12 +835,14 @@ def _pick(row: Row, forms: List[str], names: List[Row], local: Dict[str, List[st
           fallback: Dict[str, str], lengths: Dict[str, Row]) -> Tuple[Optional[str], Optional[Row]]:
     """(track id, best) for one scrobble with title keys `forms`: the most
     precise form that names a recording this node holds a track for — the
-    recording Last.fm's track MBID points at first, the artist's own credits
+    recording a scrobble's track or recording MBID points at first (found among
+    the artist's own credits alone, _catalogue), the artist's own credits
     before guest spots. When nothing here carries it, `best` is the catalogue
     row that match would have been (None when MB names no recording)."""
     ranked = []
     for i, n in enumerate(names):
-        if row["track_mbid"] and n["track_gid"] == row["track_mbid"]:
+        if ((row["track_mbid"] and n["track_gid"] == row["track_mbid"])
+                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"])):
             rank = -1
         elif n["n"] in forms:
             rank = forms.index(n["n"])
@@ -760,7 +890,8 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
     waits for it)."""
     ranked = []
     for i, n in enumerate(names):
-        if row["track_mbid"] and n["track_gid"] == row["track_mbid"]:
+        if ((row["track_mbid"] and n["track_gid"] == row["track_mbid"])
+                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"])):
             rank = -1
         elif n["n"] in forms:
             rank = forms.index(n["n"])
@@ -849,7 +980,8 @@ def bind_catalogue(extra_artists: Iterable[str] = ()) -> Row:
             keys = _title_keys(r["title"] for r in rows)
             forms = sorted({f for ks in keys.values() for f in ks})
             hints = sorted({r["track_mbid"] for r in rows if r["track_mbid"]})
-            names = _catalogue(art["gids"], forms, hints)
+            recs = sorted({r["recording_mbid"] for r in rows if r["recording_mbid"]})
+            names = _catalogue(art["gids"], forms, hints, recs)
             local = _local_tracks(cur, sorted({n["recording"] for n in names}))
             if checked:
                 answers = _answered_recordings(n["recording"] for n in names)
@@ -920,21 +1052,24 @@ def bind_catalogue(extra_artists: Iterable[str] = ()) -> Row:
     return stats
 
 
-def waiting_breakdown() -> Row:
+def waiting_breakdown(source: Optional[str] = None) -> Row:
     """The waiting scrobbles by what comes next: `queue` — the resolver will
     still try (a name not decided since its last change or with MB data to
     come, an artist whose discography is not minted, a placement not tried
     since the last change); `no_artist` — decided: MusicBrainz cannot place
     the artist; `no_title` — tried: the artist's catalogue holds no match
     (MB does not know the title, never timed the recording, or the artist
-    only guests on it). Decided per name, weighted by its scrobbles."""
+    only guests on it). Decided per name, weighted by its scrobbles — of
+    `source` alone, or of every import."""
     from discography import _MB_SOURCE_COVERS_SQL
     covered = _MB_SOURCE_COVERS_SQL.format(name="n.name_key")
     # COALESCE: a node without a dump reads NULL from the dump-marker arm,
     # and a name must land in exactly one count.
     b_due, d_due = f"COALESCE({_B_DUE_SQL}, FALSE)", f"COALESCE({_D_DUE_SQL}, FALSE)"
     return db_query_one(f"""
-        WITH w AS (SELECT name_key, count(*) AS c FROM pending_scrobbles GROUP BY name_key)
+        WITH w AS (SELECT name_key, count(*) AS c FROM pending_scrobbles
+                    WHERE %(s)s::listen_source IS NULL OR source = %(s)s::listen_source
+                    GROUP BY name_key)
         SELECT COALESCE(sum(w.c) FILTER (
                    WHERE n.artist_id IS NULL AND (NOT ({covered}) OR {b_due})
                       OR n.artist_id IS NOT NULL AND (a.last_album_sync IS NULL OR {d_due})), 0)::int
@@ -945,7 +1080,7 @@ def waiting_breakdown() -> Row:
                    WHERE n.artist_id IS NOT NULL AND a.last_album_sync IS NOT NULL
                      AND NOT {d_due}), 0)::int AS no_title
           FROM w JOIN pending_scrobble_artists n USING (name_key)
-          LEFT JOIN artists a ON a.id = n.artist_id""")
+          LEFT JOIN artists a ON a.id = n.artist_id""", {"s": source})
 
 
 # --------------------------------------------------------------------------
@@ -986,15 +1121,16 @@ def start() -> None:
 
 
 def _take_scope() -> Optional[Row]:
-    """The scope the next pass takes — None while an import session runs
-    (lastfm_history.reading, from its start to its end), the scope kept for
-    the pass the session's end wakes. The session reads the newest scrobbles
+    """The scope the next pass takes — None while an import session reads
+    (lastfm_history.reading, listenbrainz_history.reading), the scope kept
+    for the pass the session's end wakes. The session reads the newest scrobbles
     first: a pass meanwhile would grow the engaged set — and what feeds on
     it, the similar artists and both slice streams — in the order the owner
     listened. Taken under _pass_lock, which a session waits on before it reads
     (wait_for_pass): a pass and a session's reading never overlap."""
     import lastfm_history
-    if lastfm_history.reading():
+    import listenbrainz_history
+    if lastfm_history.reading() or listenbrainz_history.reading():
         return None
     with _scope_lock:
         scope = {"full": _scope["full"], "names": sorted(_scope["names"]),
@@ -1005,7 +1141,7 @@ def _take_scope() -> Optional[Row]:
 
 def wait_for_pass() -> None:
     """Return once no pass runs — for an import session about to read, which
-    has made lastfm_history.reading() true already, so none starts after."""
+    has made its reading() true already, so none starts after."""
     with _pass_lock:
         pass
 
@@ -1080,8 +1216,8 @@ def _after_binding(minted: bool, newest) -> None:
     with transaction(RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
         rebuild_imported_sessions(cur, touched=newest)
-    background_enrichment.wake("lastfm import")
-    background_enrichment.wake_db_steps("lastfm import")
+    background_enrichment.wake("history import")
+    background_enrichment.wake_db_steps("history import")
     notify_library_subscribers()
     if minted:
         import notary

@@ -769,6 +769,7 @@ def pending_slice_names(conn, limit: int = 200) -> list:
                 WHERE n.artist_id IS NULL
                   AND EXISTS (SELECT 1 FROM pending_scrobbles ps WHERE ps.name_key = n.name_key)
                   AND NOT EXISTS (SELECT 1 FROM lastfm_import li WHERE li.reading_since IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM listenbrainz_import li WHERE li.reading_since IS NOT NULL)
                 UNION ALL
                 SELECT a.name
                 FROM artists a
@@ -864,11 +865,11 @@ def unanswered_artists(conn, artist_ids) -> set:
 RESERVE_BLOB_MAX_GZ = 2 * 1024 * 1024
 
 # An artist {a} (an SQL expression) the imported history placed: a waiting
-# name resolved to it, or a listen imported from Last.fm.
+# name resolved to it, or a listen imported from Last.fm or ListenBrainz.
 _HISTORY_ARTIST_SQL = """(EXISTS (SELECT 1 FROM pending_scrobble_artists lo_n WHERE lo_n.artist_id = {a})
        OR EXISTS (SELECT 1 FROM track_artists lo_ta
                     JOIN listening_history lo_lh ON lo_lh.track_id = lo_ta.track_id
-                   WHERE lo_ta.artist_id = {a} AND lo_lh.source = 'lastfm'))"""
+                   WHERE lo_ta.artist_id = {a} AND lo_lh.source <> 'sautium'))"""
 # What another node may already know of an artist {a}: a file owned here or at
 # the HQPlayer, or a completed listen on this node.
 _KNOWN_ARTIST_SQL = """(EXISTS (SELECT 1 FROM track_artists lo_ta
