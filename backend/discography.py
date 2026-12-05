@@ -280,10 +280,15 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     review). Which group the row's first mint takes is the caller's: one
     that cannot be given a tracklist never gets there.
     """
-    existing = db_query_one(
-        "SELECT id::text FROM albums WHERE musicbrainz_id = %(rg)s::uuid LIMIT 1",
-        {"rg": rg["rg_mbid"]},
-    )
+    # The group's row with a copy first, then an imported one (a seed's, a
+    # share's — sealed by its author), then by id: with several rows the
+    # same one every time (B-262).
+    existing = db_query_one("""
+        SELECT al.id::text FROM albums al
+         WHERE al.musicbrainz_id = %(rg)s::uuid
+         ORDER BY EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id) DESC,
+                  al.imported DESC, al.id
+         LIMIT 1""", {"rg": rg["rg_mbid"]})
     if existing:
         db_execute("""
             INSERT INTO album_artists (album_id, artist_id, role, mbid)
