@@ -5225,7 +5225,15 @@ nothing (B-222, OUTPUT-SCAN-1).
   (`stop_grace_period`, after `docker compose up -d`). Measured 2026-10-04:
   the shutdown now starts 2–3 s in; the benchmark's put-back, first in it,
   is done in a second, and the steps after it (DHT, walks, models — none
-  of them logs) still ran past 10 s.
+  of them logs) still ran past 10 s. Since 2026-12-05 (B-155) nothing
+  after the lifespan waits on the network: the process's exit joins every
+  worker thread, and the LISTEN waits (a 5 s select each), a peer exchange
+  in flight (up to a pull's five minutes, its connect unwatched) and the
+  DHT stop's save each held it — now each ends with the stop (a wake of its
+  own, `api_client.end_peer_exchanges`, a daemon thread), and the mailbox's
+  close waits for no answer. A stop with nothing in flight takes 1.3 s from
+  SIGTERM (2.6–2.9 s before, on a lab node); the bounds sum to ten, and the
+  compose files give fifteen.
 - **A signal is said before the end** (2026-10-21). The launcher had no
   handler at all, so SIGTERM and SIGHUP ended it at Python's default —
   nothing in launcher.log, the backend and PostgreSQL left running — and

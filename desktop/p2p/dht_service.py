@@ -44,8 +44,10 @@ had no lookup_user and no reachability gate, was retired 2026-11-17 (B-91).
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import threading
 import time
 from collections import deque
 from typing import Callable, Optional
@@ -117,8 +119,8 @@ TAIL_IDLE_RECHECK = 60.0
 # How long to wait for DHT bootstrap (seconds)
 DHT_BOOTSTRAP_TIMEOUT = 30
 # How long the service's stop waits for its save of the routing table: inside
-# the ten seconds a backend's stop has in all (the compose files' grace, the
-# launcher's), whatever the database's connection does
+# the ten seconds a backend's stop has in all (the launcher's; the compose
+# files give fifteen), whatever the database's connection does
 STOP_SAVE_S = 5.0
 
 # How long to wait for get_peers results, and the collection window a
@@ -545,9 +547,25 @@ class DHTService:
             # Off the loop, as every other save, and waited for only so long:
             # a save that does not return — a periodic one caught on a peer
             # that vanished holds the store, and this one waits behind it —
-            # must not hold the node's stop with it
-            save = asyncio.get_running_loop().run_in_executor(None, self._save_state)
-            saved = bool((await asyncio.wait({save}, timeout=STOP_SAVE_S))[0])
+            # must not hold the node's stop with it. Nor its exit: a thread of
+            # the loop's executor is one asyncio.run's close waits for, so the
+            # save is a daemon thread's own (B-155)
+            loop = asyncio.get_running_loop()
+            done = asyncio.Event()
+
+            def save() -> None:
+                try:
+                    self._save_state()
+                finally:
+                    # a loop closed meanwhile: the stop gave this save up already
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(done.set)
+
+            threading.Thread(target=save, name="dht-stop-save", daemon=True).start()
+            try:
+                await asyncio.wait_for(done.wait(), STOP_SAVE_S)
+            except TimeoutError:
+                saved = False
             if not saved:
                 logger.warning(f"DHT: state not saved at the stop: the database did not answer in {STOP_SAVE_S:g} s")
             self._session.pause()

@@ -86,7 +86,7 @@ def main() -> int:
     # owner's HQPlayer back — never runs (exit 137, 2026-10-03: the Web UI's
     # event streams, which serving.Server ends as its stop begins since
     # 2026-10-25; the reload path's own server does not). The compose files
-    # give the stop 10 s (stop_grace_period); these 2 are the open requests'
+    # give the stop 15 s (stop_grace_period); these 2 are the open requests'
     # share, after the peer surface's 1 (main._PEER_GRACE_S: SIGTERM reaches
     # it first).
     if RELOAD:

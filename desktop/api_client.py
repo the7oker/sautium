@@ -79,20 +79,32 @@ _ERROR_BODY_CAP = 64 * wire.KiB
 PEER_SESSION_S = 20 * 60
 
 
+def _shut(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass   # the exchange ended in between and its reader closed the socket
+
+
 class _Watchdog:
     """Shuts a peer exchange's socket down once its deadline has passed, so
-    the read blocked on it returns. One thread for the process, asleep until
-    the nearest deadline or the next one armed."""
+    the read blocked on it returns — and every one at once when the node
+    stops (end_all). One thread for the process, asleep until the nearest
+    deadline or the next one armed."""
 
     def __init__(self):
         self._cond = threading.Condition()
         self._armed: dict = {}
         self._tokens = itertools.count()
         self._thread: Optional[threading.Thread] = None
+        self.ended: Optional[str] = None
 
     def arm(self, sock: socket.socket, deadline: float) -> int:
         with self._cond:
             token = next(self._tokens)
+            if self.ended is not None:
+                _shut(sock)
+                return token
             self._armed[token] = (deadline, sock)
             if self._thread is None:
                 self._thread = threading.Thread(
@@ -100,6 +112,20 @@ class _Watchdog:
                 self._thread.start()
             self._cond.notify()
             return token
+
+    def end_all(self, why: str) -> None:
+        """The node is stopping (`why`): every peer exchange in flight ends
+        now — its socket shut down, so the connect or the read blocked on it
+        returns — and none begins after it (_Exchange.within). Its thread is
+        a worker's that asyncio.run's close and the interpreter's exit join:
+        left to its deadline (up to a pull's five minutes) it held the stop
+        past Docker's grace (B-155)."""
+        with self._cond:
+            self.ended = why
+            held = [sock for _, sock in self._armed.values()]
+            self._armed.clear()
+        for sock in held:
+            _shut(sock)
 
     def disarm(self, token: int) -> None:
         with self._cond:
@@ -112,10 +138,7 @@ class _Watchdog:
                 for token in [t for t, (d, _) in self._armed.items() if d <= now]:
                     _, sock = self._armed.pop(token)
                     logger.info("peer exchange past its deadline — connection closed")
-                    try:
-                        sock.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass   # the exchange ended in between and its reader closed the socket
+                    _shut(sock)
                 nearest = min((d for d, _ in self._armed.values()), default=None)
                 self._cond.wait(None if nearest is None else max(0.0, nearest - now))
 
@@ -123,11 +146,19 @@ class _Watchdog:
 _WATCHDOG = _Watchdog()
 
 
+def end_peer_exchanges(why: str) -> None:
+    """The node is stopping: every peer exchange ends now, and none begins
+    (_Watchdog.end_all)."""
+    _WATCHDOG.end_all(why)
+
+
 class _Exchange:
     """One peer request's deadline. The watchdog holds a duplicate of each
-    socket the request opens — taken before TLS wraps (and detaches) the
-    original, so the handshake is inside the deadline too; shutdown() on the
-    duplicate ends the connection for every descriptor of it."""
+    socket the request opens, from before its connect — so a stop ends a
+    connect to an address that never answers too — and before TLS wraps
+    (and detaches) the original, so the handshake is inside the deadline;
+    shutdown() on the duplicate ends the connection for every descriptor of
+    it."""
 
     def __init__(self, seconds: float, connect_s: Optional[float] = None):
         self.deadline = time.monotonic() + seconds
@@ -143,27 +174,38 @@ class _Exchange:
         return time.monotonic() >= self.deadline
 
     def within(self, timeout: float) -> float:
-        """`timeout` cut to what is left of the deadline — the connect
-        happens before the watchdog holds the socket."""
+        """`timeout` cut to what is left of the deadline; none once the node
+        stops."""
+        if _WATCHDOG.ended is not None:
+            raise ConnectionAbortedError(f"peer exchange refused: {_WATCHDOG.ended}")
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("peer exchange past its deadline")
         return min(timeout, left)
 
-    def connect(self, address, timeout: float, *rest) -> socket.socket:
+    def connect(self, address, timeout: float, source_address=None) -> socket.socket:
         """A connection inside the deadline and, where the client set one,
         its connect bound: an address that drops the connection's first
         packet costs that bound, not the whole exchange. The socket's reads
-        keep `timeout` (create_connection leaves its own on the socket)."""
-        if self.connect_s is None:
-            return socket.create_connection(address, self.within(timeout), *rest)
-        sock = socket.create_connection(address, self.within(min(timeout, self.connect_s)), *rest)
-        try:
-            sock.settimeout(self.within(timeout))
-        except TimeoutError:
-            sock.close()
-            raise
-        return sock
+        keep `timeout`. socket.create_connection's walk of the addresses,
+        each socket watched before its connect."""
+        host, port = address
+        error = None
+        for family, kind, proto, _, at in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+            sock = socket.socket(family, kind, proto)
+            try:
+                self.watched(sock)
+                sock.settimeout(self.within(timeout if self.connect_s is None
+                                            else min(timeout, self.connect_s)))
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(at)
+                sock.settimeout(self.within(timeout))
+                return sock
+            except OSError as e:
+                error = e
+                sock.close()
+        raise error if error is not None else OSError(f"no address for {host}")
 
     def close(self) -> None:
         for dup, token in self._held:
@@ -182,9 +224,7 @@ def _peer_opener(ssl_ctx, exchange: _Exchange) -> urllib.request.OpenerDirector:
         class _Connection(base):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, **kwargs)
-                self._create_connection = (
-                    lambda address, timeout, *rest: exchange.watched(
-                        exchange.connect(address, timeout, *rest)))
+                self._create_connection = exchange.connect
         return _Connection
 
     class _HTTP(urllib.request.HTTPHandler):

@@ -396,14 +396,14 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
         def close(self):
             pass
 
-    def readable(conn, timeout):
+    async def wait_readable(conn):
         waits.append(len(conn.notifies))
-        manager._running = False
-        return False
+        raise asyncio.CancelledError            # the stop: its cancel ends the wait
 
     monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn: _Conn())
-    monkeypatch.setattr(sync_walk, "readable", readable)
-    asyncio.run(manager._listen_for_db_notifications())
+    monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(manager._listen_for_db_notifications())
     # the connect's look for decided support requests, then the notice
     # handled first, then the wait
     assert handled == ["listening", {"sautium_diag"}] and waits == [0]
@@ -443,13 +443,13 @@ def test_the_relay_off_notice_ends_the_slots_and_the_capability(monkeypatch):
         def close(self):
             pass
 
-    def readable(conn, timeout):
-        manager._running = False
-        return False
+    async def wait_readable(conn):
+        raise asyncio.CancelledError            # the stop: its cancel ends the wait
 
     monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn: _Conn())
-    monkeypatch.setattr(sync_walk, "readable", readable)
-    asyncio.run(manager._listen_for_db_notifications())
+    monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(manager._listen_for_db_notifications())
     assert closed == [True] and withdrawn == ["relay"]
 
 
