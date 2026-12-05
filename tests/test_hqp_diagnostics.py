@@ -1253,7 +1253,7 @@ def test_hqplayers_no_rate_line_speaks_only_for_the_adaptive_output_rates_cause(
     was on. Where the check names that cause, the verdict is its words,
     unhedged, with the line quoted; where it names only a fixed rate's cause
     (settings.xml read "not checked": stale), the line speaks alone — never
-    words it contradicts."""
+    words it contradicts — and still names the output rate's picker."""
     import hqp_rate_check as rc
     up = rc.Filter("demo-sinc-a", "2^x", True)
     line = {"cause": diag.classify(["& 2026/11/02 18:00:00 No suitable output rate for 48000, stop"])}
@@ -1264,8 +1264,8 @@ def test_hqplayers_no_rate_line_speaks_only_for_the_adaptive_output_rates_cause(
 
     fixed = refused("not checked", (44100, 88200, 705600, 768000))
     assert (fixed["cause"], fixed["sentence"], fixed["next"]) == (
-        "line", "HQPlayer stopped on it: “No suitable output rate for 48000, stop”.",
-        "Pick another filter or output rate.")
+        "rate", "HQPlayer stopped on it: “No suitable output rate for 48000, stop”.",
+        "Pick another output rate, or turn off adaptive output rate in HQPlayer's own settings (Output).")
     said = ("HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): it lists no rate of "
             "the 48k family, and it stopped on this 48 kHz track. HQPlayer's log: “No suitable output rate for "
             "48000, stop”.")

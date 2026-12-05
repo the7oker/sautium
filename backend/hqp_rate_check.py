@@ -630,9 +630,11 @@ def verdict_cause(c: Check, line: Optional[str]) -> str:
     """The setting `verdict`'s words name, as the picker a "HQPlayer
     settings" action opens (app-shell.js HQP_PICKER_FOR): "filter",
     "modulator", "rate" — or "line", HQPlayer's line alone."""
+    no_rate_said = bool(line and line.startswith(NO_RATE))
     c = _speaking(c, line)
     if not c.groups:
-        return "line"
+        # HQPlayer's no-rate line alone still names the output rate
+        return "rate" if no_rate_said else "line"
     g = c.groups[0]
     return "modulator" if g.cause == "rate" and g.why == "modulator" else g.cause
 
@@ -647,12 +649,13 @@ def verdict(c: Check, source: Optional[int], line: Optional[str],
     rate, `source` then the PCM rate HQPlayer's log named it converted the
     track to. HQPlayer's "No suitable output rate" lets the adaptive output
     rate's cause speak alone (_speaking)."""
-    c = _speaking(c, line)
+    c = _speaking(c, line)._replace(hedged=False)
     if not c.groups:
         if not line:
             return None
         return {"title": VERDICT_TITLE, "sentence": VERDICT_LINE.format(line=line),
-                "next": LINE_FIX["sdm" if c.mode == "sdm" else "pcm"]}
+                "next": RATE_FIX["family"] if line.startswith(NO_RATE)
+                else LINE_FIX["sdm" if c.mode == "sdm" else "pcm"]}
     g = c.groups[0]
     # a DSD file whose tags give no DSD rate (WavPack's) is named DSD alone
     dsd_name = rate_name(dsd) if dsd else ""

@@ -5563,17 +5563,15 @@
   /** Trim Last.fm boilerplate after the user-facing prose. */
   function trimLastFmTail(text) {
     if (!text) return '';
-    // Cut at common Last.fm tail markers.
+    // Cut at the earliest of Last.fm's tail markers, as the backend's
+    // lastfm.bio_text does: a text that is the tail alone is no bio.
     const markers = [
       'Read more on Last.fm',
       'User-contributed text is available',
       'This article uses material from the Wikipedia article',
     ];
-    for (const m of markers) {
-      const idx = text.indexOf(m);
-      if (idx > 0) return text.slice(0, idx).trim();
-    }
-    return text.trim();
+    const cuts = markers.map(m => text.indexOf(m)).filter(i => i >= 0);
+    return (cuts.length ? text.slice(0, Math.min(...cuts)) : text).trim();
   }
 
   /* Clause 2.7 of the Last.fm API terms: where Last.fm data is displayed,

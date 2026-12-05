@@ -174,8 +174,7 @@ def strip_html(s: str) -> str:
 
 # What Last.fm appends to every bio: its link back, its licence, and on a
 # text taken from Wikipedia that notice. A person reads the text before the
-# earliest of them (app-shell.js trimLastFmTail cuts the page's text at its
-# own list of the same markers). A marker added here makes
+# earliest of them, as app-shell.js trimLastFmTail cuts the page's. A marker added here makes
 # stored texts no bio that were one: its change wants a data step like
 # lastfm_bio_stubs_v1 and a new enrichment_embeddings.BIO_TEXT_RULE.
 _BIO_TAIL = re.compile(

@@ -1495,7 +1495,7 @@ states at every opening, `Stream buffer <bytes>/<read size>`: its FLAC reader
 16/44.1), its WAV reader 10 s, its DSF reader 10 s of the DSD bytes (DSD64
 read), its MP3 reader 400 000 bytes whatever the stream; a format whose
 buffer was not read is told no length. The line itself was read to the byte at
-16/44.1 (2026-12-01, §27): 873 180, 882 000 — exactly the buffer — and 890 820
+16/44.1 (measured 2026-12-01): 873 180, 882 000 — exactly the buffer — and 890 820
 bytes; the first two play only told their length, the last only told none, so
 a stream of exactly the buffer is told it. A DSF told its length is read with
 a range for its ID3 tag at the end first, and HQPlayer retries near the end
