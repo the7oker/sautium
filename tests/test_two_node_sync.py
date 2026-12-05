@@ -40,8 +40,6 @@ import asyncio
 import json
 import math
 import sys
-import threading
-import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -69,7 +67,7 @@ from desktop.p2p import (birth_cert, identity_proof, identity_registry,  # noqa:
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
 from tests.p2p.sealed_records import pub, seal_track, vector  # noqa: E402
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
-from tests.p2p.test_witness_launcher import Served, _tls_context  # noqa: E402
+from tests.p2p.pinned_peer import DockerSurface, Served, tls_context  # noqa: E402
 from tests.walk_plans import fixed_plan  # noqa: E402
 
 MODEL = sync_client.model_uuid("clap")     # the id the importer takes for that name
@@ -112,41 +110,6 @@ def _connect(dsn):
     conn = psycopg2.connect(dsn)
     conn.autocommit = True
     return conn
-
-
-class _Docker:
-    """`p2p_app.app` on uvicorn with the peer protocol, over TLS bound to the
-    node's key, on its own loop thread."""
-
-    def __init__(self, node: _Node, tls_dir: Path):
-        import ssl
-
-        import uvicorn
-        from uvicorn.protocols.http.auto import AutoHTTPProtocol
-
-        import p2p_app
-        import serving
-        import tls_gen
-        cert, key = tls_gen.ensure_cert(tls_dir, binding=(node.pub, node.key.sign))
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(str(cert), str(key))
-        http = serving.peer_protocol(AutoHTTPProtocol, head_s=10, head_max=65536, stall_s=10,
-                                     max_connections=64, per_address=None, tls=ctx)
-        self.server = uvicorn.Server(uvicorn.Config(
-            p2p_app.app, host="127.0.0.1", port=0, http=http, lifespan="off",
-            log_level="warning", timeout_keep_alive=1, timeout_graceful_shutdown=1))
-        self.thread = threading.Thread(target=self.server.run, daemon=True)
-        self.thread.start()
-        deadline = time.monotonic() + 15
-        while not self.server.started:
-            assert time.monotonic() < deadline, "the Docker peer surface never started"
-            time.sleep(0.05)
-        port = self.server.servers[0].sockets[0].getsockname()[1]
-        self.url = f"https://127.0.0.1:{port}"
-
-    def close(self):
-        self.server.should_exit = True
-        self.thread.join(10)
 
 
 def _snapshot(cur, node: _Node, track: str, recording: str) -> None:
@@ -317,8 +280,13 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
         for n in ("D", "G"):
             _wanted(cur, tracks[n], recordings[n])
 
-    docker = _Docker(D, tmp_path / "tls")
-    launcher = Served(srv.build_app(), _tls_context(L))
+    import ssl
+    import tls_gen
+    cert, key = tls_gen.ensure_cert(tmp_path / "tls", binding=(D.pub, D.key.sign))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cert), str(key))
+    docker = DockerSurface(ctx)
+    launcher = Served(srv.build_app(), tls_context(L))
     try:
         yield dict(L=L, D=D, C=C, E=E, F=F, G=G, tracks=tracks, srv=srv, manager=manager,
                    docker=docker, launcher=launcher, docker_db=docker_db, launcher_db=launcher_db,
