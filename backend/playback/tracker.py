@@ -25,7 +25,7 @@ from psycopg2.extras import RealDictCursor
 from api_cooldown import cooling_down
 from config import settings
 from db_pool import transaction as _transaction
-from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_SHARE_SQL, track_now_sql
+from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, track_now_sql
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ _carried = False
 # Listens a tick ended and is writing: taken off the open listen under the
 # lock, written after it — a write waits out a rewrite of its track (B-146),
 # and what reads the open listen under the lock (an output switch, the
-# Last.fm import's stop, the canon's word) never waits on the database
+# Last.fm import's stop, the canon's word) never waits on a listen's write
 _saving: list = []
 _scrobbler = None
 # The last queue item that sounded, the second it was at and its length —
@@ -315,11 +315,17 @@ _INSERT_LISTEN = (
 
 def _write_listen(p: dict) -> None:
     """A finished listen's row and its track's stats, in one transaction
-    that first waits out a rewrite of that track in flight — its row shared
-    (play_stats.TRACK_LISTEN_SHARE_SQL, B-146): the row is written before
+    that first waits out a rewrite of that track in flight — its row locked
+    (play_stats.TRACK_LISTEN_LOCK_SQL, B-146): the row is written before
     the canon's rewrite, which then carries it, or after it — the track read
-    again once the row is held, against what the rewrite left."""
+    again once the row is held, against what the rewrite left — and after
+    another save of the track, whose listen its stats then count."""
     with _transaction(cursor_factory=RealDictCursor) as cur:
+        # The file's row before the track's, as a removal of files takes them
+        # (the file, then its orphaned track): the other way round, a removal
+        # that has the file and waits for the track waits on the save as the
+        # save waits on it
+        cur.execute("SELECT 1 FROM media_files WHERE id = %(mf)s FOR KEY SHARE", p)
         held = None
         cur.execute("SAVEPOINT hop")
         while True:
@@ -329,14 +335,14 @@ def _write_listen(p: dict) -> None:
                 break
             # A rewrite that committed between the read and the lock moved the
             # listen on (a row renamed or merged away is no longer there to
-            # share), to a track whose next rewrite only that track's row
+            # lock), to a track whose next rewrite only that track's row
             # holds off: its row too, until the read stands under the row
             # held. The row of a track the read left is let go (the hop's
             # savepoint rolled back): held, a rewrite that locks the next one
             # first and then it would wait on the save as the save waits on it
             if held is not None:
                 cur.execute("ROLLBACK TO SAVEPOINT hop")
-            cur.execute(TRACK_LISTEN_SHARE_SQL, {"t": track})
+            cur.execute(TRACK_LISTEN_LOCK_SQL, {"t": track})
             held = track
         cur.execute(_INSERT_LISTEN, dict(p, track=held))
         row = cur.fetchone()
@@ -350,7 +356,8 @@ def track_play_event(state_name: str, position: float, length: float,
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
     too. Runs on the active backend's status thread, outside its locks;
-    DB writes go through the autocommit pool, Last.fm calls are fired async.
+    a listen it ends is written in a transaction of its own after the
+    tracker's lock, Last.fm calls are fired async.
 
     Sessions are keyed on the item's track UUID, NOT its queue slot: queue
     mutations shift every slot (a removal ahead of the playing track moves it

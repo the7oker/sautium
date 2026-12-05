@@ -222,7 +222,7 @@ def test_a_removal_waits_for_the_sync_batch_that_adds_a_copy_of_its_track(db, mo
     while not _one(db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
                        "AND wait_event_type = 'Lock'") and time.monotonic() < end:
         time.sleep(0.02)
-    assert removal.is_alive()
+    assert time.monotonic() < end and removal.is_alive()
     go.set()
     sync.join(20)
     removal.join(20)

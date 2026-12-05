@@ -270,7 +270,7 @@ def _join_target_group(db: Session, sid: int, track: str) -> None:
 
 def lock_listens(db: Session, *track_ids) -> None:
     """Lock the row of each track that exists until this transaction ends,
-    against a listen of it being written (play_stats.TRACK_LISTEN_SHARE_SQL)
+    against a listen of it being written (play_stats.TRACK_LISTEN_LOCK_SQL)
     — the tracks of one call in one order; a transaction of many rewrites
     takes them call by call, as it changes them."""
     db.execute(text("SELECT 1 FROM tracks WHERE id = ANY(CAST(:ids AS uuid[])) "
@@ -298,7 +298,7 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         return new_str
 
     # A listen of either track being written waits for this change, or this
-    # change for it (play_stats.TRACK_LISTEN_SHARE_SQL)
+    # change for it (play_stats.TRACK_LISTEN_LOCK_SQL)
     lock_listens(db, old_str, new_str)
     # The queue holds track uuids of its own, and so does the listen in
     # progress (play tracking keys on them): told at this transaction's

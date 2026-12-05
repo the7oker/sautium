@@ -558,7 +558,7 @@ def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_writ
     the next one's row, and writes once the read stands — on the uuid the
     last rewrite leaves, never against a row a rewrite has locked and then
     moved."""
-    from play_stats import TRACK_LISTEN_SHARE_SQL
+    from play_stats import TRACK_LISTEN_LOCK_SQL
     from playback import tracker
     it = _queue(node)[0]
     first, second, last = it.track_id, str(uuid.uuid4()), str(uuid.uuid4())
@@ -574,7 +574,7 @@ def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_writ
             self._cur = cur
 
         def execute(self, sql, params=None):
-            if sql != TRACK_LISTEN_SHARE_SQL or in_flight:
+            if sql != TRACK_LISTEN_LOCK_SQL or in_flight:
                 return self._cur.execute(sql, params)
             _Rewriting(scratch_dsn, first, second).commit()        # before the lock
             self._cur.execute(sql, params)
@@ -627,6 +627,54 @@ def test_a_transaction_that_rewrites_many_tracks_holds_no_lock_entry_a_track(nod
     engine.dispose()
 
 
+def test_two_saves_of_one_track_at_once_count_both_listens(node, scratch_dsn, monkeypatch):
+    """Two listens of one track end at once — a repeat-one restart on the
+    poll thread, a Stop on a request thread — and their saves run after the
+    tracker's lock. The second waits for the first's commit before it writes
+    and counts: its stats are read with the first listen in them, never a
+    count one short."""
+    from datetime import datetime, timedelta, timezone
+    from play_stats import PLAY_STATS_SQL
+    from playback import tracker
+    t, f = node["tracks"][0], node["files"][0]
+    now = datetime.now(timezone.utc)
+
+    def listen(start):
+        return {"mf": f, "tid": t, "start": start, "end": start + timedelta(seconds=150),
+                "dur": 150.0, "pct": 75.0, "comp": True, "skip": False}
+    second = threading.Thread(target=tracker._write_listen, args=(listen(now + timedelta(minutes=3)),))
+
+    class _First:
+        """The first save's cursor: the second save begins once the first
+        has counted, its commit still to come."""
+
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, sql, params=None):
+            self._cur.execute(sql, params)
+            if sql == PLAY_STATS_SQL:
+                second.start()
+                assert _waiting_on_a_lock(node)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+    real = tracker._transaction
+
+    @contextlib.contextmanager
+    def first(**kwargs):
+        with real(**kwargs) as cur:
+            yield _First(cur) if second.ident is None else cur
+
+    monkeypatch.setattr(tracker, "_transaction", first)
+    tracker._write_listen(listen(now))
+    second.join(10)
+    assert not second.is_alive()
+    node["cur"].execute("SELECT play_count FROM local_play_stats WHERE track_id = %s", (t,))
+    assert node["cur"].fetchall() == [(2,)]
+
+
 def test_a_save_lets_go_of_the_row_of_a_track_its_read_left(node, lastfm, scratch_dsn, monkeypatch):
     """B-146: the save shares its track's row, and the read moves on while
     that track stays — the file moved to another track that exists (a
@@ -636,7 +684,7 @@ def test_a_save_lets_go_of_the_row_of_a_track_its_read_left(node, lastfm, scratc
     other until PostgreSQL ended one — the listen, or the rewrite. The save
     lets the first row go before it asks for the second."""
     import psycopg2
-    from play_stats import TRACK_LISTEN_SHARE_SQL
+    from play_stats import TRACK_LISTEN_LOCK_SQL
     from playback import tracker
     it = _queue(node)[0]
     first, second = it.track_id, node["tracks"][1]
@@ -669,10 +717,10 @@ def test_a_save_lets_go_of_the_row_of_a_track_its_read_left(node, lastfm, scratc
             self._cur = cur
 
         def execute(self, sql, params=None):
-            if sql == TRACK_LISTEN_SHARE_SQL and params["t"] == first:
+            if sql == TRACK_LISTEN_LOCK_SQL and params["t"] == first:
                 node["cur"].execute("UPDATE media_files SET track_id = %s WHERE id = %s",
                                     (second, node["files"][0]))
-            elif sql == TRACK_LISTEN_SHARE_SQL and params["t"] == second:
+            elif sql == TRACK_LISTEN_LOCK_SQL and params["t"] == second:
                 rewriting.start()
                 look = psycopg2.connect(scratch_dsn)
                 look.autocommit = True
@@ -901,10 +949,14 @@ def test_the_maps_delta_brings_an_older_database_to_001s_table_and_runs_twice(no
                       ["CREATE UNIQUE INDEX track_rewrites_pkey ON public.track_rewrites USING btree (old_id)"])
     cur.execute(delta)
     assert shape() == of_001
-    cur.execute("DROP TABLE track_rewrites")
-    cur.execute(delta)
-    cur.execute(delta)
-    assert shape() == of_001
+    cur.execute("BEGIN")                            # the older database, rolled back after
+    try:
+        cur.execute("DROP TABLE track_rewrites")
+        cur.execute(delta)
+        cur.execute(delta)
+        assert shape() == of_001
+    finally:
+        cur.execute("ROLLBACK")
 
 
 def test_the_canons_words_are_read_once_each_and_a_slot_ends_where_they_end():

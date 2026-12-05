@@ -44,18 +44,20 @@ LISTENS_LOCK_KEY = 0x6C73746E  # "lstn"
 
 # A track's new listen and a rewrite of its uuid never interleave (B-146): the
 # canon locks the row of each track it rewrites (canon.identity.lock_listens:
-# a rename, a merge, a file moved to another track — FOR NO KEY UPDATE, which
-# leaves other writers' foreign keys to the row alone) from the start of that
+# a rename, a merge, a file moved to another track) from the start of that
 # change to its commit, the identity migration's bulk rename each row it
-# renames, and the play tracker's save shares the row of the track it writes
-# against. The listen is written before the rewrite — which carries it, like
-# every listen of the track — or after it, against what it left; written
-# inside it, a rename broke the row's foreign key at its commit, and a merge's
-# cascade took a row written after the history had moved. The row's own lock,
-# never an advisory key a track: one transaction of the canon rewrites every
-# track of an artist — thousands on a phantom discography — and a key each
-# outgrew PostgreSQL's lock table, where a granted row lock takes no place.
-TRACK_LISTEN_SHARE_SQL = "SELECT 1 FROM tracks WHERE id = CAST(%(t)s AS uuid) FOR SHARE"
+# renames, and the play tracker's save locks the row of the track it writes
+# against — FOR NO KEY UPDATE both, which leaves other writers' foreign keys
+# to the row alone, and keeps two saves of one track one after the other (the
+# second's stats read with the first's listen in them). The listen is written
+# before the rewrite — which carries it, like every listen of the track — or
+# after it, against what it left; written inside it, a rename broke the row's
+# foreign key at its commit, and a merge's cascade took a row written after
+# the history had moved. The row's own lock, never an advisory key a track:
+# one transaction of the canon rewrites every track of an artist — thousands
+# on a phantom discography — and a key each outgrew PostgreSQL's lock table,
+# where a granted row lock takes no place.
+TRACK_LISTEN_LOCK_SQL = "SELECT 1 FROM tracks WHERE id = CAST(%(t)s AS uuid) FOR NO KEY UPDATE"
 
 
 def track_now_sql(uuid_expr: str) -> str:
