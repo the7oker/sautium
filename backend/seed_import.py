@@ -249,14 +249,21 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
 # The slots a fold before B-267 (a) moved into an imported phantom row, by the
 # fold's own rule: this node's own MusicBrainz slots ('mb', not imported)
 # beside its author's imported ones, on an album with no copy (a copy's files
-# make 'tag' slots). The mint gives a tracklist only to an album with none, so
-# such a slot is a fold's — or a hand-run remint's over the author's
-# tracklist, which the author's tracklist wins alike.
+# make 'tag' slots), where the author's tracklist stands whole — every disc
+# from the first, every position of each from the first, imported: the fold
+# moved the mint's slots only into the places the author's release lacks. A
+# node's own tracklist minted on an imported row before its author's slots
+# arrived kept its places (theirs land ON CONFLICT DO NOTHING), so the
+# author's has holes there, and it stays. A hand-run remint over the
+# author's whole tracklist is dropped alike: the author's tracklist wins.
 _FOLDED_MINT_SLOTS_SQL = """
     DELETE FROM album_tracks m USING albums al
      WHERE al.id = m.album_id AND al.imported AND NOT m.imported AND m.source = 'mb'
        AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
-       AND EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = al.id AND i.imported)
+       AND (SELECT count(DISTINCT i.disc) = max(i.disc) FROM album_tracks i
+             WHERE i.album_id = al.id AND i.imported)
+       AND NOT EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = al.id AND i.imported
+                        GROUP BY i.disc HAVING count(*) <> max(i.position))
     RETURNING m.track_id::text
 """
 

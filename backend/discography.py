@@ -350,6 +350,8 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
         "shelf": shelf,
     })
     if not res:
+        logger.debug("phantom %s (%s): its id is a row with a copy, another author's or another "
+                     "group of the shelf — not minted", aid, rg["rg_mbid"])
         return None, False
     return aid, bool(res.get("inserted"))
 
@@ -806,10 +808,12 @@ def held_slot_keys(album_id: str) -> Optional[Dict[Tuple[int, int], dict]]:
     asked: a dump node's catalogue (mb_local's tracklists of the album's
     group), on a node fed by slices the release answers it holds of that
     group. The release is the one whose titled tracks are the album's slots,
-    each the slot's recording at the slot's position; the syncing artist is
-    the album's first primary by id (as remint_tracklists takes it). None
-    when the node holds no such release (a dump reloaded since the mint, an
-    answer never had)."""
+    each the slot's recording at the slot's position — of several such, the
+    one whose keys the slots' tracks bear most; the syncing artist is the
+    album's first primary by id (as remint_tracklists takes it). None when
+    the node holds no such release (a dump reloaded since the mint, an
+    answer never had, a release MusicBrainz files under a group merged into
+    the album's)."""
     from canon import confirm
     al = db_query_one("""
         SELECT al.musicbrainz_id::text AS rg, a.id::text AS artist_id, a.name AS artist_name
@@ -832,13 +836,26 @@ def held_slot_keys(album_id: str) -> Optional[Dict[Tuple[int, int], dict]]:
                 releases.append({"tracks": [_answer_track(t) for t in data["tracks"]]})
     else:
         releases = mb.fetch_release_tracklists(al["rg"])
+    # Pressings of one group often hold the same recordings at the same
+    # places and print them apart (a national edition's translated titles, a
+    # credit printed otherwise): the one minted from is the one whose keys
+    # the slots' tracks bear most — every slot but those a held name
+    # re-titles — the first in the held order on a tie.
+    now = {(r["disc"], r["position"]): r["t"] for r in db_query("""
+        SELECT disc, position, track_id::text AS t FROM album_tracks
+         WHERE album_id = %(al)s::uuid""", {"al": album_id})}
+    best, best_score = None, -1
     for rel in releases:
         titled = {(t["disc"] or 1, t["position"]): t["recording_mbid"]
                   for t in rel["tracks"] if (t["title"] or "").strip()}
-        if titled == slots:
-            return {(k["disc"], k["position"]): k
-                    for k in slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"])}
-    return None
+        if titled != slots:
+            continue
+        keys = {(k["disc"], k["position"]): k
+                for k in slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"])}
+        score = sum(k["track_id"] == now.get(p) for p, k in keys.items())
+        if score > best_score:
+            best, best_score = keys, score
+    return best
 
 
 # The phantom slots whose recording MusicBrainz names otherwise than their
@@ -895,6 +912,7 @@ def restate_slot_names(db) -> Dict[str, int]:
             if k["track_id"] != r["track_id"]:
                 moves.append((r["track_id"], album, r["disc"], r["position"], k))
     st.update(move_slots(db, moves))
+    logger.info("phantom slots on their keys: %s", st)
     return st
 
 
@@ -905,8 +923,13 @@ def move_slots(db, moves: list) -> Dict[str, int]:
     `_update_track_uuid` (what it carries goes along: listens, analysis); one
     something else holds too — another slot, an owned file — stays as it is,
     and the slot is re-pointed to its own track, made with the key's
-    credits where none is. Then the albums' tracklists are settled and the
-    tracks nothing refers to dropped. On `db`'s transaction."""
+    credits where none is. A track is moved before the tracks whose key it
+    is: merged into while its own slots were still to leave, it would hand
+    their recording's listens and analysis to the other's; a ring of such
+    tracks (two spellings swapped) is opened by renaming one to a fresh id
+    first. Then the albums' tracklists are settled and the tracks nothing
+    refers to dropped. On `db`'s transaction."""
+    import uuid as _uuid
     from sqlalchemy import text
     from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
     from canon.occurrence import settle_slots
@@ -914,53 +937,72 @@ def move_slots(db, moves: list) -> Dict[str, int]:
     st = {"slots": len(moves), "renamed": 0, "merged": 0, "repointed": 0, "tracks_removed": 0}
     if not moves:
         return st
-    moving: Dict[str, list] = defaultdict(list)
+    pending: Dict[str, list] = defaultdict(list)
     for old, album, disc, position, key in moves:
-        moving[old].append((album, disc, position, key))
-    albums = set()
-    for old in sorted(moving):
-        slots = moving[old]
-        albums.update(a for a, _, _, _ in slots)
-        news = {k["track_id"] for _, _, _, k in slots}
-        # Read as the loop finds it, never before: two recordings whose
-        # spellings swap ("Aida" named "Aïda", "Aïda" named "Aida") make
-        # each old track the other's new one, and a count taken first would
-        # merge back what the other's move had just re-pointed.
-        held = db.execute(text("""
+        pending[old].append((album, disc, position, key))
+    swept = set(pending)
+    albums = {a for slots in pending.values() for a, _, _, _ in slots}
+
+    def holders(t: str) -> int:
+        return db.execute(text("""
             SELECT (SELECT count(*) FROM album_tracks a WHERE a.track_id = :t)
                    + (SELECT count(*) FROM media_files f WHERE f.track_id = :t)
                    + (SELECT count(*) FROM hqp_library_files h WHERE h.track_id = :t)"""),
-                          {"t": old}).scalar()
-        if len(news) == 1 and held == len(slots):
-            key = slots[0][3]
-            new = key["track_id"]
-            renamed = not db.execute(text("SELECT 1 FROM tracks WHERE id = :id"), {"id": new}).fetchone()
-            _update_track_uuid(db, old, new)
-            if renamed:
-                db.execute(text("UPDATE tracks SET title = :t, title_latin = :tl, occurrence = :k "
-                                "WHERE id = :id"),
-                           {"t": key["title"], "tl": latinize(key["title"]), "k": key["occurrence"],
-                            "id": new})
-                _credit_slot_track(db, key)
-            st["renamed" if renamed else "merged"] += 1
-            continue
-        for album, disc, position, key in slots:
-            if db.execute(text("""
-                    INSERT INTO tracks (id, title, title_latin, occurrence)
-                    VALUES (:id, :t, :tl, :k) ON CONFLICT (id) DO NOTHING"""),
-                    {"id": key["track_id"], "t": key["title"], "tl": latinize(key["title"]),
-                     "k": key["occurrence"]}).rowcount:
-                _credit_slot_track(db, key)
-            db.execute(text("""
-                UPDATE album_tracks SET track_id = :new, updated_at = now()
-                 WHERE album_id = :al AND disc = :d AND position = :p"""),
-                       {"new": key["track_id"], "al": album, "d": disc, "p": position})
-            st["repointed"] += 1
+                          {"t": t}).scalar()
+
+    def whole(old: str, slots: list) -> bool:
+        """All `old` holds is these slots, and they go to one track."""
+        return len({k["track_id"] for _, _, _, k in slots}) == 1 and holders(old) == len(slots)
+
+    while pending:
+        ready = sorted(o for o in pending
+                       if not ({k["track_id"] for _, _, _, k in pending[o]} - {o}) & pending.keys())
+        if not ready:
+            # a ring: a track its slots alone hold steps aside under a fresh
+            # id (what it carries with it); with none such, the slots of one
+            # are re-pointed and its track stays
+            ring = next((o for o in sorted(pending) if whole(o, pending[o])), None)
+            if ring is not None:
+                free = str(_uuid.uuid4())
+                _update_track_uuid(db, ring, free)
+                pending[free] = pending.pop(ring)
+                swept.add(free)
+                continue
+            ready = [min(pending)]
+        for old in ready:
+            slots = pending.pop(old)
+            # read as the loop finds it, never before: an earlier move may
+            # have taken or left a holder of this track
+            if whole(old, slots):
+                key = slots[0][3]
+                new = key["track_id"]
+                renamed = not db.execute(text("SELECT 1 FROM tracks WHERE id = :id"), {"id": new}).fetchone()
+                _update_track_uuid(db, old, new)
+                if renamed:
+                    db.execute(text("UPDATE tracks SET title = :t, title_latin = :tl, occurrence = :k "
+                                    "WHERE id = :id"),
+                               {"t": key["title"], "tl": latinize(key["title"]), "k": key["occurrence"],
+                                "id": new})
+                    _credit_slot_track(db, key)
+                st["renamed" if renamed else "merged"] += 1
+                continue
+            for album, disc, position, key in slots:
+                if db.execute(text("""
+                        INSERT INTO tracks (id, title, title_latin, occurrence)
+                        VALUES (:id, :t, :tl, :k) ON CONFLICT (id) DO NOTHING"""),
+                        {"id": key["track_id"], "t": key["title"], "tl": latinize(key["title"]),
+                         "k": key["occurrence"]}).rowcount:
+                    _credit_slot_track(db, key)
+                db.execute(text("""
+                    UPDATE album_tracks SET track_id = :new, updated_at = now()
+                     WHERE album_id = :al AND disc = :d AND position = :p"""),
+                           {"new": key["track_id"], "al": album, "d": disc, "p": position})
+                st["repointed"] += 1
     settle_slots(db.connection().connection.driver_connection, sorted(albums))
     st["tracks_removed"] = db.execute(text(
         f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
-        {"t": sorted(moving)}).rowcount
-    logger.info("phantom slots on their keys: %s", st)
+        {"t": sorted(swept)}).rowcount
+    logger.debug("phantom slots on their keys: %s", st)
     return st
 
 
@@ -977,6 +1019,9 @@ def _credit_slot_track(db, key: dict) -> None:
                {"t": key["track_id"], "a": key["head_id"]})
     db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'primary', :a) "
                     "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": key["head_id"]})
+    db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'featured' "
+                    "AND NOT artist_id = ANY(CAST(:f AS uuid[]))"),
+               {"t": key["track_id"], "f": [fid for fid, _ in key["featured"]]})
     for fid, _name in key["featured"]:
         db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'featured', :a) "
                         "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": fid})

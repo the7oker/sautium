@@ -648,40 +648,69 @@ def test_slices_first_then_the_dump_land_on_the_dump_nodes_id(cur, mb, library):
     assert _on(cur, "Into the Green") == [str(track_uuid("Into the Green", "Bei Bei"))]
 
 
+def _phantom_slot_on(cur, track, artist, rec, group=None):
+    """A phantom album (no copy) of `group` by `artist` whose one slot, of
+    the recording `rec`, sits on `track`."""
+    from uuid_utils import artist_uuid
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Sings', %s)",
+                (album, group or mbid()))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (album, str(artist_uuid(artist))))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, source) "
+                "VALUES (%s, %s, 1, 1, %s, 'mb')", (album, track, rec))
+    return album
+
+
+def _slot_of(cur, album):
+    cur.execute("SELECT at.track_id::text AS t, tr.title, a.name FROM album_tracks at "
+                "JOIN tracks tr ON tr.id = at.track_id "
+                "JOIN track_artists ta ON ta.track_id = tr.id AND ta.role = 'primary' "
+                "JOIN artists a ON a.id = ta.artist_id WHERE at.album_id = %s", (album,))
+    return [tuple(r.values()) for r in cur.fetchall()]
+
+
 @pytest.mark.parametrize("held", [True, False])
 def test_a_rehome_takes_its_recordings_slots_and_puts_another_recordings_on_its_key(cur, mb, library, held):
-    """L-c's step left a phantom slot of the recording MusicBrainz names
-    "Azure‐te" on the track the owned file of "Azure‐té" held (the master's
-    copy had one, Nat King Cole). The file's rehome takes the track whole, and
-    the other recording's slot goes to its own key — the mint's off the release
-    the node holds, else the track it was on (B-267 (d))."""
-    from uuid_utils import artist_uuid
+    """A phantom slot of the recording MusicBrainz names "Azure‐tè" sits on
+    the track the owned file of "Azure‐té" held (the master's copy had one
+    such, Nat King Cole). The file's rehome takes the track whole, and the
+    other recording's slot goes to its own key: the mint's off the release
+    the node holds ("Azure‐tè (Live)", as it prints it), else the old
+    track's credit under the recording's name (B-267 (d))."""
+    artist = "Nat King Cole"
+    _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
+    (old,) = _on(cur, "Azure‐te")
+    _bind(cur, "Azure‐te", _recording(mb, "Azure‐té", artist))
+    other, group = _recording(mb, "Azure‐tè", artist), mbid()
+    if held:
+        credit = mb.credit((mb.artist(mbid(), artist), artist))
+        mb.release(mbid(), "Sings", mb.release_group(group, "Sings", credit), credit,
+                   [("Azure‐tè (Live)", 181_000, other)])
+    album = _phantom_slot_on(cur, old, artist, other, group)
+    _settle()
+    assert _on(cur, "Azure‐te") == [str(track_uuid("Azure‐té", artist))]
+    title = "Azure‐tè (Live)" if held else "Azure‐tè"
+    assert _slot_of(cur, album) == [(str(track_uuid(title, artist)), title, artist)]
+
+
+def test_a_slot_of_the_files_recording_under_a_merged_mbid_goes_with_the_file(cur, mb, library):
+    """The phantom slot was stamped with an MBID MusicBrainz has since merged
+    into the file's recording: one recording, so it is the file's slot and
+    goes with it."""
     artist = "Nat King Cole"
     _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
     (old,) = _on(cur, "Azure‐te")
     rec = _recording(mb, "Azure‐té", artist)
     _bind(cur, "Azure‐te", rec)
-    other, group, album = mbid(), mbid(), str(uuid.uuid4())
-    head = mb.artist(mbid(), artist)
-    credit = mb.credit((head, artist))
-    if held:
-        mb.release(mbid(), "Sings", mb.release_group(group, "Sings", credit), credit,
-                   [("Azure‐te", 181_000, other)])
-    else:
-        mb.cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) "
-                       "VALUES (%s, %s, 'Azure‐te', %s, 181000)", (next(_ids), other, credit))
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Sings', %s)", (album, group))
-    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
-                (album, str(artist_uuid(artist))))
-    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, source) "
-                "VALUES (%s, %s, 1, 1, %s, 'mb')", (album, old, other))
+    merged = mbid()
+    cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, rec))
+    album = _phantom_slot_on(cur, old, artist, merged)
     _settle()
-    assert _on(cur, "Azure‐te") == [str(track_uuid("Azure‐té", artist))]
-    cur.execute("SELECT at.track_id::text AS t, tr.title, a.name FROM album_tracks at "
-                "JOIN tracks tr ON tr.id = at.track_id "
-                "JOIN track_artists ta ON ta.track_id = tr.id AND ta.role = 'primary' "
-                "JOIN artists a ON a.id = ta.artist_id WHERE at.album_id = %s", (album,))
-    assert [tuple(r.values()) for r in cur.fetchall()] == [(old, "Azure‐te", artist)]
+    new = str(track_uuid("Azure‐té", artist))
+    assert _on(cur, "Azure‐te") == [new]
+    assert _slot_of(cur, album) == [(new, "Azure‐té", artist)]
 
 
 def _merged_away(cur, mb, title, artist):

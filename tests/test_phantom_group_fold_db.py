@@ -288,9 +288,9 @@ def test_a_mint_beside_an_imported_row_with_no_tracklist_still_gives_it_its_slot
 
 
 def _folded_before(cur, group, extra_listened=True):
-    author = f"細野晴臣 {uuid.uuid4().hex[:6]}"
     """An imported row as 0.3.4's fold left it: the author's three slots
     and the mint's fourth, moved in at the position the author's lacked."""
+    author = f"細野晴臣 {uuid.uuid4().hex[:6]}"
     seed = str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported, author_pubkey, signature) "
                 "VALUES (%s, 'Hosono House', %s, true, %s, %s)", (seed, group, KEY, SIG))
@@ -333,6 +333,19 @@ def test_the_step_leaves_a_copys_slots_and_a_tracklist_of_the_nodes_own(cur, lib
     cur.execute("UPDATE album_tracks SET album_id = %s WHERE track_id = ANY(%s::uuid[])", (seed, mint_tracks))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
     assert len(_slots(cur, owned)) == 4 and len(_slots(cur, seed)) == 3
+
+
+def test_the_step_leaves_a_tracklist_minted_before_the_authors_slots_arrived(cur, library):
+    """The node minted its four slots on the imported row while it held none;
+    the author's tracklist then landed only where the node's left a place
+    (its first three positions refused): the author's has holes, and the
+    node's slots stay."""
+    import db_migrate
+    seed, tracks = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
+    cur.execute("UPDATE album_tracks SET imported = (position = 4), author_pubkey = NULL, signature = NULL "
+                "WHERE album_id = %s", (seed,))
+    assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
+    assert len(_slots(cur, seed)) == 4
 
 
 # --- B-267 (b): a row another author sealed keeps its payload as signed

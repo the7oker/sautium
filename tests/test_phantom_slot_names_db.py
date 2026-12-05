@@ -109,7 +109,7 @@ def _hold(cur, album, artist, name, slots, held=True):
     HELD[group] = [{"release_mbid": rel, "tracks": tracks}]
 
 
-def _phantom(cur, artist, slots, held=True):
+def _phantom(cur, artist, slots, held=True, name=ARTIST):
     """A phantom album (no copy) and its slots [(title, recording or None)],
     minted from a release the node holds (unless `held` is false)."""
     album = str(uuid.uuid4())
@@ -117,7 +117,7 @@ def _phantom(cur, artist, slots, held=True):
     out, places = [], {}
     for n, (title, rec) in enumerate(slots, 1):
         places[title] = places.get(title, 0) + 1
-        tid = str(track_uuid(title, ARTIST, places[title]))
+        tid = str(track_uuid(title, name, places[title]))
         cur.execute("INSERT INTO tracks (id, title, occurrence) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
                     (tid, title, places[title]))
         cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary') "
@@ -125,7 +125,7 @@ def _phantom(cur, artist, slots, held=True):
         cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid) "
                     "VALUES (%s, %s, 1, %s, %s)", (album, tid, n, rec))
         out.append(tid)
-    _hold(cur, album, artist, ARTIST, slots, held)
+    _hold(cur, album, artist, name, slots, held)
     return album, out
 
 
@@ -252,6 +252,68 @@ def test_the_step_counts_places_by_the_minted_title(cur, library, monkeypatch):
     assert _restate()["slots"] == 0
 
 
+def _listen(cur, track):
+    cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
+                "VALUES (%s, now(), true, 'sautium') RETURNING id", (track,))
+    return cur.fetchone()["id"]
+
+
+def _listened_on(cur, listen):
+    cur.execute("SELECT track_id::text AS t FROM listening_history WHERE id = %s", (listen,))
+    return cur.fetchone()["t"]
+
+
+def _name_reading(first: str, then: str) -> str:
+    """An artist name under which the track `first` keys sorts before `then`'s."""
+    for n in range(200):
+        name = f"Camila Cabello {n}"
+        if str(track_uuid(first, name)) < str(track_uuid(then, name)):
+            return name
+    raise AssertionError("no such name in 200")
+
+
+@pytest.mark.parametrize("first, then", [("Senorita", "Señorita"), ("Señorita", "Senorita")])
+def test_a_track_whose_slot_moves_on_is_never_merged_into_before_it_has(cur, library, monkeypatch, first, then):
+    """"Senorita" goes to the first "Señorita", whose own slot goes to the
+    second: in either order of their ids, each slot's listens stay with its
+    recording (red before for one of the two orders)."""
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    name = _name_reading(first, then)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, name))
+    album, (one, two) = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita")),
+                                               ("Señorita", _named(cur, "Señorita"))], name=name)
+    heard_one, heard_two = _listen(cur, one), _listen(cur, two)
+    _restate()
+    first_key, second_key = str(track_uuid("Señorita", name)), str(track_uuid("Señorita", name, 2))
+    assert (_slot(cur, album, 1)[0], _slot(cur, album, 2)[0]) == (first_key, second_key)
+    assert (_listened_on(cur, heard_one), _listened_on(cur, heard_two)) == (first_key, second_key)
+
+
+def test_of_several_pressings_the_step_keys_off_the_one_minted_from(cur, library, monkeypatch):
+    """Two releases of the group hold the same recordings at the same places;
+    the one with the lower id prints the titles translated. The slots were
+    minted from the other: the step keys off it (B-267 (c), round 1)."""
+    _dump_node(monkeypatch)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
+    rec = str(uuid.uuid4())
+    cur.execute("INSERT INTO mb_recording (id, gid, name) VALUES ((SELECT coalesce(max(id), 0) + 1 "
+                "FROM mb_recording), %s, 'Señorita')", (rec,))
+    other = str(uuid.uuid4())
+    album, (_, kept) = _phantom(cur, artist, [("Senorita", rec), ("Havana", other)])
+    cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE id = %s", (album,))
+    group = cur.fetchone()["g"]
+    minted = HELD[group][0]
+    translated = {"release_mbid": str(uuid.uuid4()), "tracks": [
+        dict(t, title=title) for t, title in zip(minted["tracks"], ("セニョリータ", "ハバナ"))]}
+    HELD[group] = [translated, minted]
+    _restate()
+    assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
+    assert _slot(cur, album, 2) == (kept, "Havana")
+
+
 def _artist_reading_first(accented_first: bool) -> str:
     """An artist name under which the step (ordered by track id) reads the
     "Aïda" track before the "Aida" one, or after it."""
@@ -280,10 +342,12 @@ def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, 
     one = _one_slot(cur, artist, name, "Aida", accented)
     two = _one_slot(cur, artist, name, "Aida", plain)
     three = _one_slot(cur, artist, name, "Aïda", plain)
+    heard = _listen(cur, aida_accent)                   # the "Aida" recording's, through slot three
     _restate()
     assert _slot(cur, one, 1) == (aida_accent, "Aïda")
     assert _slot(cur, two, 1) == (aida, "Aida")
     assert _slot(cur, three, 1) == (aida, "Aida")
+    assert _listened_on(cur, heard) == aida
     assert _restate()["slots"] == 0
 
 
