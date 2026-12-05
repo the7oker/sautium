@@ -99,7 +99,10 @@ class DockerSurface:
     """An ASGI app (the Docker node's peer surface: `p2p_app.app` unless
     another is given) on uvicorn with the peer protocol, over TLS from
     `ssl_ctx`, on its own loop thread. `census` counts its connections.
-    Needs backend/ on sys.path."""
+    Uvicorn's records go to the loggers as they are (no logging config of
+    its own: a test's caplog sees them), and `p2p_app.app` starts with its
+    request windows empty, as a node's start does. Needs backend/ on
+    sys.path."""
 
     def __init__(self, ssl_ctx: ssl.SSLContext, app=None, **bounds):
         import uvicorn
@@ -109,6 +112,8 @@ class DockerSurface:
         if app is None:
             import p2p_app
             app = p2p_app.app
+            for window in (p2p_app._hits, p2p_app._health_hits, p2p_app._search_hits):
+                window.clear()
         http = serving.peer_protocol(AutoHTTPProtocol, tls=ssl_ctx, **{**BOUNDS, **bounds})
         self.census = http.census
         up = threading.Event()
@@ -121,7 +126,7 @@ class DockerSurface:
                     up.set()                     # listening, or its start failed
 
         self.server = Server(uvicorn.Config(
-            app, host="127.0.0.1", port=0, http=http, lifespan="off",
+            app, host="127.0.0.1", port=0, http=http, lifespan="off", log_config=None,
             log_level="warning", timeout_keep_alive=1, timeout_graceful_shutdown=1))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()

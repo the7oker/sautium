@@ -1101,14 +1101,14 @@ async def lifespan(app: FastAPI):
             from routers.sync import serving_enabled, sharing_hooks
             try:
                 await _lan_discovery.start()
-                # The beacon names this node only while it passes on
-                _lan_discovery.set_beaconing(serving_enabled())
-                # The switch moves in a thread — a request's, the chat
-                # lane's — and the beacon lives on this loop: the value is
-                # read there, so two moves told out of order end on the last
+                # The beacon names this node only while it passes on. The
+                # switch moves in a thread — a request's, the chat lane's —
+                # and the beacon lives on this loop, where the value is read;
+                # told first, then set: a move meanwhile is not missed
                 loop = asyncio.get_running_loop()
                 sharing_hooks.append(lambda: loop.call_soon_threadsafe(
                     lambda: _lan_discovery.set_beaconing(serving_enabled())))
+                _lan_discovery.set_beaconing(serving_enabled())
                 logger.info("LAN discovery on the host's network (peer port %d)", announce_port)
             except OSError as e:
                 logger.warning(f"LAN discovery could not start: {e}")

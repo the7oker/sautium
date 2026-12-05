@@ -81,7 +81,7 @@ async def _client_left(request: Request, exc: ClientDisconnect):
     diag routes read their own; an identity-bound body is read whole by
     PeerAuthMiddleware). Anyone who can reach the port can cause it,
     unsigned: a line at debug, and an answer nobody reads."""
-    logger.debug("%s %s from %s: the client left mid-body", request.method, request.url.path,
+    logger.debug("%s %s from %s: the client left mid-body", request.method, request.scope["path"],
                  request.client.host if request.client else None)
     return JSONResponse({"error": "request body not received"}, status_code=400)
 

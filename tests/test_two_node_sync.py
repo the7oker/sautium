@@ -282,7 +282,6 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
 
     # The sharing switch as the backend's start reads it (main.lifespan)
     from routers import sync as sync_router
-    monkeypatch.setattr(sync_router, "_switches_read", None)
     sync_router.sharing_changed()
 
     import ssl

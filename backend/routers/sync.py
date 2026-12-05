@@ -32,7 +32,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from config import settings
-from db_pool import Listener, get_conn, in_peer_lane, on_chat_lane
+from db_pool import Listener, db_query, get_conn, in_peer_lane, on_chat_lane
 from desktop.p2p import wire
 
 logger = logging.getLogger(__name__)
@@ -64,16 +64,14 @@ SYNC_CAPABILITIES = ["segments"]
 # /health run on the loop the Web UI shares, and a read there stalled it on
 # a slow database and failed closed whenever a Web UI burst held the pool
 # (B-44). The pair in memory is read at the start, again at every move of a
-# switch (the settings route, in its own thread), and at every NOTIFY
-# sautium_sharing and every reconnect of its listener, on the chat lane —
-# a writer in another process (a merge) says so there. Closed until the
-# first read.
+# switch (the settings route, in its own thread, after the commit that also
+# sends the event), and at every NOTIFY sautium_sharing and every reconnect
+# of its listener, on the chat lane — a writer in another process (a merge)
+# says so there. Closed until the first read.
 _switches_read: Optional[tuple[bool, bool]] = None    # (sync.p2p_enabled, sync.pass_on)
+# One read at a time, each applied before the next begins: a read that saw
+# the switch before a move never lands after one that saw the move
 _switches_lock = threading.Lock()
-# The reads in the order they began, and the latest one kept: a read begun
-# before another that is kept already never puts back what it saw — and one
-# that fails stops no other from being kept
-_switches_begun = _switches_kept = 0
 
 
 def _switches() -> tuple[bool, bool]:
@@ -96,31 +94,35 @@ def serving_enabled() -> bool:
 
 
 # Told when the switch moves (main.py: a host-networked node's LAN beacon,
-# which names this node on the LAN only while it shares).
+# which names this node on the LAN only while it shares) — under the read's
+# lock, in the order of the reads: a hook hands its work on, never waits.
 sharing_hooks: list = []
+
+
+def _read_switches() -> tuple[bool, bool]:
+    """(sync.p2p_enabled, sync.pass_on) in one statement — never one side
+    before a write and the other after it — each its default where unset."""
+    from routers.settings import _DEFAULTS
+    held = {row["key"]: row["value"] for row in db_query(
+        "SELECT key, value FROM user_settings WHERE key IN ('sync.p2p_enabled', 'sync.pass_on')")}
+    return (bool(held.get("sync.p2p_enabled", _DEFAULTS["sync.p2p_enabled"])),
+            bool(held.get("sync.pass_on", _DEFAULTS["sync.pass_on"])))
 
 
 def sharing_changed() -> None:
     """Both switches read now, and serving — and what /health says of it —
-    follows at once (blocking: a thread's call, never the loop's). The owner
-    moved one (routers/settings.put_sync_prefs), the start reads them, and
-    so does every NOTIFY sautium_sharing."""
-    global _switches_read, _switches_begun, _switches_kept
-    from routers.settings import _read
+    follows at once (blocking: a thread's call, never the loop's). The start
+    reads them, the owner's move of one (routers/settings.put_sync_prefs),
+    and every NOTIFY sautium_sharing. A read that fails raises and moves
+    nothing: every committed move is read again by the listener, whose read
+    is made again until it holds (db_pool.Listener's notify_sweeps)."""
+    global _switches_read
     with _switches_lock:
-        _switches_begun += 1
-        mine = _switches_begun
-    read = (bool(_read("sync.p2p_enabled")), bool(_read("sync.pass_on")))
-    with _switches_lock:
-        if mine < _switches_kept:
-            return
-        _switches_kept = mine
         before = _switches()
-        _switches_read = read
-        moved = _switches() != before
-    if moved:
-        for hook in sharing_hooks:
-            hook()
+        _switches_read = _read_switches()
+        if _switches() != before:
+            for hook in sharing_hooks:
+                hook()
 
 
 def _heard(_notifies=None) -> None:

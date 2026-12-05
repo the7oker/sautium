@@ -4,9 +4,9 @@ never a traceback. On the wire, each peer surface served over TLS as a node
 serves it — the Docker node's (`p2p_app.app` on the peer protocol) and the
 launcher's (SyncServer's middleware on aiohttp) — for a body the identity
 gate reads whole (an identity-bound path) and one a route reads itself (a
-chat route). The client leaves once the server reads the body: it asks for
-`100 Continue`, which both servers send only when the app first asks for
-the body."""
+chat route). The client leaves once the server is ready for the body: it
+asks for `100 Continue`, which uvicorn sends at the app's first read of it
+and aiohttp before its handler runs."""
 
 import logging
 import queue
@@ -52,14 +52,13 @@ def _leave_mid_body(port: int, path: str) -> None:
 
 
 @pytest.fixture
-def lines(caplog):
-    """Every record at debug and above, uvicorn's own included (its
-    configuration may stop `uvicorn` propagating to the root)."""
+def lines(caplog, monkeypatch):
+    """Every record at debug and above, uvicorn's own included: DockerSurface
+    gives uvicorn no logging config of its own, and one an earlier server in
+    this process gave (`uvicorn` propagating nothing) is undone here."""
     caplog.set_level(logging.DEBUG)
-    uvicorn_logger = logging.getLogger("uvicorn")
-    uvicorn_logger.addHandler(caplog.handler)
-    yield caplog
-    uvicorn_logger.removeHandler(caplog.handler)
+    monkeypatch.setattr(logging.getLogger("uvicorn"), "propagate", True)
+    return caplog
 
 
 def _quiet_but_said(lines, path: str) -> None:
