@@ -1818,15 +1818,14 @@ def test_a_point_at_auto_playing_across_families_off_hqplayers_list_waits_for_th
 def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch):
     """BENCH-GUARD-1 Gap 2: the run ended at the bound, HQPlayer built on and
     answered the playback link by itself: the slow start's end is
-    'answered', with the seconds from its Play to that answer — the build
-    the fake states, as the run reckons it: its row, written once the bound
-    ran out, stands for the Play plus the bound, and the answer is the
-    first one it read after the build, before it puts anything back — so
-    the row's lateness is not counted and the read's is. Never a floor a
-    loaded block falls under (B-266): the moments are the monotonic
-    clock's, and the run reckons on the wall clock, which the lab VM's time
-    sync steps back — the step between the row and the read is counted in
-    (TEST-STEADY-1)."""
+    'answered', with the seconds from its Play to that answer as the run
+    reckons them — its row, written once the bound ran out, stands for the
+    Play plus the bound, and the answer is the one its put-back reads
+    before it puts anything back, after the build the fake states: the
+    row's lateness is not counted and the read's is. Never a floor a loaded
+    block falls under (B-266): the run's moments are held to the fake's on
+    the monotonic clock, and its seconds to its own wall readings — the
+    clock the lab VM's time sync steps back (TEST-STEADY-1)."""
     rows, reads = [], []
     ledger, now = bench._ledger, bench._now
 
@@ -1840,8 +1839,9 @@ def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, mo
             rows.append((before, (time.monotonic(), time.time())))
 
     def now_seen():
+        before = time.monotonic()
         reading = now()
-        reads.append((time.monotonic(), time.time()))
+        reads.append((before, time.monotonic(), reading.timestamp()))
         return reading
     monkeypatch.setattr(bench, "_ledger", ledger_seen)
     monkeypatch.setattr(bench, "_now", now_seen)
@@ -1851,19 +1851,21 @@ def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, mo
                          "WHERE result = 'slow_start'")
     assert end == "answered", end
     # The fake's word: its build, from the Play that set it off; its first
-    # answer after it; the put-back's first setting, which follows the read
+    # answer after it; the put-back's first setting
     played, built = run.fake.silences[-1]
     answered = next(t for t, _, what, _ in run.fake.wire if what == "out" and t >= built)
     put_back = next(t for t, _, what, c in run.fake.wire if what == "in" and t >= built and c.startswith("Set"))
     (row, row_wall), (written, written_wall) = rows[-1]
-    read, read_wall = reads[-1]
-    late = [mono - played - bench.BUILD_LIMIT_S for mono in (row, written)]     # the row's `at` is between
-    assert late[0] >= 0, late                   # the row stands for that Play, the bound run out
-    assert answered <= read <= put_back         # the answer it timed: the first after the build
-    steps = [(read_wall - read) - (wall - mono) for mono, wall in ((row, row_wall), (written, written_wall))]
-    stated, waited = built - played, read - built
-    assert stated - late[1] + waited + min(steps) - 0.05 <= took <= stated - late[0] + waited + max(steps) + 0.05, (
-        took, stated, late, waited, steps)                  # build_s is kept to a tenth
+    before_read, after_read, read_wall = reads[-1]
+    assert row >= played + bench.BUILD_LIMIT_S                  # the row stands for that Play, the bound run out
+    assert answered <= before_read and after_read <= put_back   # the end read: after the build, before the put-back
+    # Its seconds: the bound, and from the row's `at` — PostgreSQL's wall
+    # time while the row was written, a step inside that write counted
+    # either way — to the wall time the read took
+    offsets = [row_wall - row, written_wall - written]
+    low = bench.BUILD_LIMIT_S + read_wall - written - max(offsets)
+    high = bench.BUILD_LIMIT_S + read_wall - row - min(offsets)
+    assert low - 0.05 <= took <= high + 0.05, (took, low, high, built - played)    # build_s is kept to a tenth
     assert f"HQPlayer took {took:.0f} s to prepare sinc-L" in note, note
 
 

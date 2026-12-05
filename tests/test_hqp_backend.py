@@ -259,9 +259,9 @@ class FakeHqp:
         # arrived on whichever connection: HQPlayer's one control thread
         # works through what it was sent meanwhile. An assertion reads their
         # ORDER — `len(arrivals)` taken at the event it means. Stamped on the
-        # clock `wire` and `silences` are, which no time sync steps: a wall
-        # stamp read against a time taken before the lab VM's step back
-        # (B-261) lost every arrival after it (TEST-STEADY-1)
+        # clock `wire` and `silences` are, which no time sync steps: read
+        # against a time taken before the lab VM's step back (B-261), a wall
+        # stamp put an arrival up to the step after it before it (TEST-STEADY-1)
         self.arrivals: list[tuple] = []
         self._tickets = itertools.count()
         self._served = 0
@@ -10008,7 +10008,8 @@ def test_a_question_is_stamped_when_its_bytes_go_not_while_it_waits_for_the_conn
     asked, which orders it exactly against a command another thread sends.
     The client's stamp is read here on the clock the fake's wire is stamped
     on, its monotonic one: what is judged is the moment it is taken, and the
-    lab VM's time sync steps the wall clock (B-261)."""
+    lab VM's time sync steps the wall clock (B-261) — so "stepped" here steps
+    only the wall clock of the rest of the product."""
     import hqplayer_client
     jumped = hqplayer_client.time
 
