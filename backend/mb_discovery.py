@@ -64,13 +64,15 @@ _remote_rr = 0                   # round-robin cursor
 # makes a TLS handshake a request; the httpx pool this replaced spared it, a
 # measured ~0.2 s). A search on a source, its first /health included, has
 # the five seconds the read had: a live source slow to say its /health (its
-# counts read again on a busy node) is still a source, a dead one costs that
-# once a search — counted against its burst — and its client is dropped, so
-# the next search asks its /health again. A search beside one in flight on
+# counts read again on a busy node) is still a source. An address that
+# answers nothing costs the connect's second and a half, as before — counted
+# against its burst — and its client is dropped, so the next search asks its
+# /health again. A search beside one in flight on
 # the same source takes a client of its own rather than wait behind it (a
 # client is one exchange at a time: it keeps the last one's status and
 # deadline).
 REMOTE_SEARCH_S = 5.0
+REMOTE_CONNECT_S = 1.5
 _remote_clients: dict = {}       # (url, node key, signer's key) -> (client, its lock)
 
 SOURCES_KEY = "mb.search_sources"
@@ -202,6 +204,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
         kept = in_use.acquire(blocking=False)
         if not kept:
             api = BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url])
+        api.connect_timeout = REMOTE_CONNECT_S
         try:
             found = None
             api.session_deadline = time.monotonic() + REMOTE_SEARCH_S

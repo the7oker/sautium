@@ -137,7 +137,8 @@ def test_a_search_is_signed_for_and_pinned_to_the_listed_key(node, peer):
     assert out == {"status": "ok", "artists": [{"gid": "g-1", "name": asked}], "node": peer.url}
     assert mb_discovery.remote_search("klaus schulze")["status"] == "ok"
     assert peer.healths == 1
-    (_, in_use), = mb_discovery._remote_clients.values()
+    (kept, in_use), = mb_discovery._remote_clients.values()
+    assert kept.connect_timeout == mb_discovery.REMOTE_CONNECT_S    # an address that answers nothing
     with in_use:
         assert mb_discovery.remote_search("ash ra tempel")["status"] == "ok"
     assert peer.healths == 2
