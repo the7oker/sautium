@@ -613,10 +613,13 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
     read = read._replace(atlas=hqp_atlas.read(hqp_atlas.SHIPPED, None))
     if tool in ("filter_facts", "compare"):
         queue = _rate_queue(state, lists)
+        # the source heard, read once: the slot a filter would go to and compare's marks are of one source
+        source = _source_heard(status) if queue is not None or tool == "compare" else None
         if queue is not None:
             active = manager.active
             heard = active.rate_heard if active is not None and active.id == "hqplayer" else None
-            read = read._replace(adaptive=queue[0], sources=queue[1], heard=heard, slot=_slot_for(state, status))
+            read = read._replace(adaptive=queue[0], sources=queue[1], heard=heard,
+                                 slot=_slot_for(state, status, source))
     if tool == "compare":
         import hqp_library
         ep = hqp_library.driven_endpoint()
@@ -624,7 +627,7 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
         # endpoint's last one while it reports none — as host_fit reads them
         live = ({**ep, "hqp_engine": info.get("engine") or ep["hqp_engine"]}
                 if ep and ep.get("hqp_engine") else ep)
-        read = read._replace(endpoint=ep, headroom=_headroom(live, state, status, lists, _source_heard(status)))
+        read = read._replace(endpoint=ep, headroom=_headroom(live, state, status, lists, source))
     return read
 
 
@@ -702,7 +705,7 @@ def set_filter(req: FilterRequest) -> Dict[str, Any]:
                     return {**_not_sent(f"HQPlayer did not report its state ({hqp.refusal()})"),
                             "slot": None, "by": None}
                 status = hqp.get_status()
-            aimed = _slot_for(state, status)
+            aimed = _slot_for(state, status, _source_heard(status))
         if aimed["slot"] == "both":
             return {**change_dsp({"filter": req.name, "filter1x": req.name}), **aimed}
         return {**change_dsp({"filter": req.name, "slot": aimed["slot"]}), **aimed}
@@ -712,10 +715,12 @@ def set_filter(req: FilterRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"HQPlayer not reachable: {e}")
 
 
-def _slot_for(state: dict, status) -> Dict[str, str]:
+def _slot_for(state: dict, status, heard: Optional[_Heard]) -> Dict[str, str]:
     """The slot a filter named with no slot goes to (set_filter), from
-    HQPlayer's State and Status: the slot in use, else both — and why."""
-    in_use = _in_use(state, _source_heard(status))
+    HQPlayer's State and Status and the source heard (_source_heard of that
+    Status, read once by the caller — the assistant's read hands the same
+    one to its headroom): the slot in use, else both — and why."""
+    in_use = _in_use(state, heard)
     if in_use is not None:
         return in_use
     if not state["slots_reported"]:

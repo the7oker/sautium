@@ -397,7 +397,11 @@ gives HQPlayer's own facts and this host's speeds, and says that nothing is
 published. `hqplayer_filter_facts` and `hqplayer_compare` check a filter's
 rates where `hqplayer_set_filter` would set it told no slot (since
 2026-12-05): the slot in use, the other as State reports it — both when none
-is — and name that slot as its answer does.
+is — and name that slot and why as its answer does. Set in one slot, a filter
+is checked on the tracks that slot runs alone, and the other slot's tracks in
+the queue are said in one line, unchecked, even where the slot checked has
+nothing to say; an HQPlayer that reports no slots (5) is named none, its one
+filter checked on every track.
 
 The module also holds the node's one rate namer (since 2026-10-17):
 `hqp_atlas.rate_name` names a rate HQPlayer reports as the screen's

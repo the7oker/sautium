@@ -6519,8 +6519,8 @@ def test_a_track_an_up_filter_not_tried_may_stop_on_plays_and_the_notice_warns_o
     # the setting it asks of
     _picker(monkeypatch, fake)
     told = hqp_router.assistant("filter_facts", name="demo-sinc-a")["text"].split("\n")
-    at = told.index("With demo-sinc-a in the Nx slot (88.2 kHz and above), the one this track uses, at this output "
-                    "rate and queue:")
+    at = told.index("With demo-sinc-a in the Nx slot (88.2 kHz and above) — the one this track uses —, at this "
+                    "output rate and queue:")
     assert told[at + 1].endswith("so HQPlayer may stop on the 96 kHz tracks in the queue at 44.1 kHz.")
     assert sum("may stop" in line for line in told) == 1
     since = b.rate_notice()["since"]
@@ -18041,7 +18041,8 @@ def test_filter_facts_adds_the_rate_checks_lines_through_the_route(fake, output,
     hqp_router = _rate_screen(monkeypatch, fake, tmp_path, mgr, Sources({44100: 2, 48000: 1}, first=44100))
     said = hqp_router.assistant("filter_facts", name="demo-sinc-b")["text"].split("\n")
     # HQPlayer plays a track whose rate its Status does not say: both slots, as hqplayer_set_filter sets them
-    at = said.index("With demo-sinc-b in both slots, 1x and Nx, at this output rate and queue:")
+    at = said.index("With demo-sinc-b in both slots, 1x and Nx — the track's rate is known only once HQPlayer plays "
+                    "it —, at this output rate and queue:")
     assert said[at + 1] == ("  HQPlayer describes demo-sinc-b as 2^x up: 705.6 kHz is no power-of-two multiple of "
                             "48 kHz, so HQPlayer will stop on the 48 kHz tracks in the queue.")
 
@@ -18049,7 +18050,10 @@ def test_filter_facts_adds_the_rate_checks_lines_through_the_route(fake, output,
 def test_filter_facts_checks_the_filter_where_hqplayer_set_filter_sets_it(fake, output, monkeypatch, tmp_path):
     """Told no slot, hqplayer_set_filter sets the slot in use; filter_facts'
     rate check sets the name there too and says which in set_filter's own
-    words — one answer from both surfaces (HQP-SLOTS-1, O1)."""
+    words — one answer from both surfaces (HQP-SLOTS-1, O1) —, an HQPlayer
+    that reports no slots (5) named none, as set_filter's answer names none.
+    The source heard is read once a call: the slot and compare's marks are of
+    one source."""
     import assistant_queries as aq
     from hqp_rate_check import Sources
     mgr, b = output
@@ -18059,13 +18063,36 @@ def test_filter_facts_checks_the_filter_where_hqplayer_set_filter_sets_it(fake, 
     here, there = _both_say(server, "hqplayer_filter_facts", {"name": "demo-sinc-b"})
     assert here == there
     said = here.split("\n")
-    at = said.index("With demo-sinc-b in the 1x slot (44.1 and 48 kHz sources), the one this track uses, at this "
-                    "output rate and queue:")
+    at = said.index("With demo-sinc-b in the 1x slot (44.1 and 48 kHz sources) — the one this track uses —, at "
+                    "this output rate and queue:")
     assert said[at + 1] == ("  HQPlayer describes demo-sinc-b as 2^x up: 705.6 kHz is no power-of-two multiple of "
                             "48 kHz, so HQPlayer will stop on the 48 kHz tracks in the queue.")
+    heard = []
+    real = hqp_router._source_heard
+    monkeypatch.setattr(hqp_router, "_source_heard", lambda status: heard.append(status) or real(status))
+    for tool, args in (("filter_facts", {"name": "demo-sinc-b"}), ("compare", {"name_a": "demo-sinc-a",
+                                                                               "name_b": "demo-sinc-b"})):
+        heard.clear()
+        hqp_router.assistant(tool, **args)
+        assert len(heard) == 1, tool
     out = hqp_router.set_filter(hqp_router.FilterRequest(name="demo-sinc-b"))
     assert (out["slot"], out["by"]) == ("1x", "playing")
-    assert said[at].startswith(f"With demo-sinc-b in {aq.HQP_SLOTS[out['slot']]}, {aq.HQP_SLOT_BY[out['by']]}, ")
+    assert said[at].startswith(f"With demo-sinc-b in {aq.HQP_SLOTS[out['slot']]} — {aq.HQP_SLOT_BY[out['by']]} —, ")
+    # HQPlayer 5: no slots in its State
+    fake.replies["State"] = _RATE_PCM[0].replace(' filter1x="5" filterNx="5"', "")
+    here, there = _both_say(server, "hqplayer_filter_facts", {"name": "demo-sinc-b"})
+    assert here == there
+    said = here.split("\n")
+    at = said.index("With demo-sinc-b as the filter, at this output rate and queue:")
+    assert said[at + 1] == ("  HQPlayer describes demo-sinc-b as 2^x up: 705.6 kHz is no power-of-two multiple of "
+                            "48 kHz, so HQPlayer will stop on the 48 kHz tracks in the queue.")
+    here, there = _both_say(server, "hqplayer_compare", {"name_a": "demo-sinc-a", "name_b": "demo-sinc-b"})
+    assert here == there and [line for line in here.split("\n") if line.endswith("at this output rate and queue:")] \
+        == ["With demo-sinc-a as the filter, at this output rate and queue:",
+            "With demo-sinc-b as the filter, at this output rate and queue:"]
+    out = hqp_router.set_filter(hqp_router.FilterRequest(name="demo-sinc-a"))
+    assert (out["slot"], out["by"]) == ("both", "unreported")
+    assert "slot" not in aq.hqp_filter_text(out, "demo-sinc-a", "")
 
 
 def test_compare_and_host_fit_read_this_hosts_own_speeds(fake, monkeypatch, tmp_path):
