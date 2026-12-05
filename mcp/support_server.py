@@ -23,12 +23,6 @@ from mcp.server.fastmcp import FastMCP
 
 import support_desk as desk
 
-logging.basicConfig(
-    stream=sys.stderr,
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
-
 mcp = FastMCP(
     "Sautium Support",
     instructions="The Sautium master's support desk, reading only: which user nodes "
@@ -168,6 +162,10 @@ def support_bundles(node: str = "") -> str:
 
 
 def main():
+    # stderr, never stdout: stdout is the STDIO transport. force: FastMCP set
+    # a handler of its own when `mcp` was made
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True,
+                        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
     mcp.run(transport="stdio")
 
 

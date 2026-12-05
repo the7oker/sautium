@@ -35,11 +35,6 @@ import sys
 import psycopg2
 from mcp.server.fastmcp import FastMCP
 
-logging.basicConfig(
-    stream=sys.stderr,
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
 logger = logging.getLogger("postgres-mcp")
 
 DB = {
@@ -127,6 +122,10 @@ def query(sql: str) -> str:
 
 
 def main():
+    # stderr, never stdout: stdout is the STDIO transport. force: FastMCP set
+    # a handler of its own when `mcp` was made
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True,
+                        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
     mcp.run(transport="stdio")
 
 

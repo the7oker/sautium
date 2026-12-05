@@ -85,7 +85,6 @@ from desktop.p2p import sync_queries, witness
 from p2p_identity import load_signing_key
 from record_sig import FEATURE_ORDER, canonical_features_blob, canonical_instruments_blob
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("sign_audio")
 
 WORKER_URL = "https://sautium-verify.sautium.workers.dev"
@@ -1088,6 +1087,7 @@ def resign_timestamps():
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int)
     ap.add_argument("--dry-run", action="store_true")

@@ -20,12 +20,6 @@ from mcp.server.fastmcp import FastMCP
 
 import support_desk as desk
 
-logging.basicConfig(
-    stream=sys.stderr,
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
-
 WARRANT_KEYS = {"id", "node_pubkey", "scopes", "dispatched", "expires_at"}
 OPENED_KEYS = {"bundle_id", "node_pubkey", "path"}
 
@@ -110,6 +104,10 @@ def support_delete_bundle(bundle_id: str) -> str:
 
 
 def main():
+    # stderr, never stdout: stdout is the STDIO transport. force: FastMCP set
+    # a handler of its own when `mcp` was made
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True,
+                        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
     mcp.run(transport="stdio")
 
 

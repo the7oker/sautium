@@ -3,7 +3,8 @@ saved report can carry: no query string of a request (a search, a signed
 media URL, a one-use token), no request URL httpx would name at INFO, no
 title of a track played or skipped, no text of a message to the assistant, no
 email address; a saved report scrubbed of addresses and paths; and on
-Docker, a bounded log per container.
+Docker, a bounded log per container. And where logging is set: by a
+process's entry point, never by an import.
 """
 
 import ast
@@ -52,6 +53,51 @@ def test_the_access_line_keeps_no_query_and_no_client_names_a_lookup():
     assert "private" not in out and "abc123" not in out
     assert "someone" not in out and "httpx warns: kept" in out
     assert "Private" not in out and "track.scrobble" not in out
+
+
+_LOGGING_SETUP = {"basicConfig", "dictConfig", "fileConfig"}
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+            and test.left.id == "__name__" and len(test.comparators) == 1
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value == "__main__")
+
+
+def _set_up_at_import(tree: ast.Module) -> list:
+    """The lines of a module that configure logging as it is imported: a
+    call outside every function and `__main__` block. A stack, not
+    recursion: a long chain of `+` is as deep as it is long."""
+    found, todo = [], [tree]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.If) and _is_main_guard(node.test):
+            todo.extend(node.orelse)
+            continue
+        if isinstance(node, ast.Call) and getattr(
+                node.func, "attr", getattr(node.func, "id", None)) in _LOGGING_SETUP:
+            found.append(node.lineno)
+        todo.extend(ast.iter_child_nodes(node))
+    return sorted(found)
+
+
+def test_no_module_configures_logging_when_it_is_imported():
+    """B-277: cli.py's dictConfig at its import took pytest's log capture
+    from the first test that imported it, as any import that configures
+    logging sets the handlers and levels of whatever process imported it.
+    A process's entry point configures it: entrypoint.py and
+    desktop.backend_serve for the backend, a script's `main` or `__main__`.
+    What a library does in its own code is not ours: FastMCP's constructor,
+    run as an MCP server's module is imported, calls basicConfig — a no-op
+    wherever the root has a handler, and replaced by the server's `main`."""
+    found = [f"{f.relative_to(REPO_ROOT).as_posix()}:{line}"
+             for part in ("backend", "desktop", "mcp", "scripts", "tests")
+             for f in sorted((REPO_ROOT / part).rglob("*.py"))
+             for line in _set_up_at_import(ast.parse(f.read_text(encoding="utf-8")))]
+    assert found == []
 
 
 def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):

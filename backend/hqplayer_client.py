@@ -789,15 +789,19 @@ class HQPlayerClient:
             return None
 
     def disconnect(self):
-        """Disconnect from HQPlayer"""
-        if self.socket:
-            try:
-                self.socket.close()
-            except:
-                pass
-            self.socket = None
-            self.buffer = bytearray()
-            (logger.debug if self.quiet else logger.info)("Disconnected from HQPlayer")
+        """Disconnect from HQPlayer. The client lets go of its socket before
+        it closes it: whoever sees the close — HQPlayer, another thread
+        reading `socket` — finds no connection here, never a closed one."""
+        sock = self.socket
+        if sock is None:
+            return
+        self.socket = None
+        self.buffer = bytearray()
+        try:
+            sock.close()
+        except OSError as e:
+            logger.debug(f"Closing the HQPlayer connection: {e}")
+        (logger.debug if self.quiet else logger.info)("Disconnected from HQPlayer")
 
     def is_connected(self) -> bool:
         """Check if connected to HQPlayer"""
