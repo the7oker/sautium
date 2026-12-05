@@ -439,7 +439,7 @@ def _schedule_mix_title(session_id: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# Cards from imported listens (the Last.fm history)
+# Cards from imported listens (the Last.fm and ListenBrainz histories)
 # --------------------------------------------------------------------------
 
 # A listen that starts more than this after the previous one ended begins a
@@ -449,12 +449,38 @@ _ALBUM_BLOCK = 3
 _IMPORTED_WINDOW_DAYS = 30
 
 
-def rebuild_imported_sessions(cur, touched=None) -> int:
+def imported_sittings(cur, source: str):
+    """The sittings of the imported listens (their 30-minute runs, as the
+    cards cut them) that hold a listen of `source` and lie where a generated
+    card does — read before that source's listens are removed: the cards a
+    removal has to re-derive, and no others."""
+    cur.execute(f"""
+        WITH x AS (
+            SELECT started_at, ended_at, source,
+                   sum(gap) OVER (ORDER BY started_at) AS sitting
+              FROM (SELECT started_at, ended_at, source,
+                           CASE WHEN started_at - lag(ended_at) OVER (ORDER BY started_at)
+                                     > interval '{_RUN_GAP_MIN} minutes' THEN 1 ELSE 0 END AS gap
+                      FROM listening_history WHERE source <> 'sautium') g),
+        s AS (SELECT min(started_at) AS lo, max(ended_at) AS hi FROM x
+               GROUP BY sitting HAVING bool_or(source = %s::listen_source))
+        SELECT lo, hi FROM s
+         WHERE EXISTS (SELECT 1 FROM listening_sessions ls
+                        WHERE ls.source <> 'sautium' AND ls.started_at BETWEEN s.lo AND s.hi)
+         ORDER BY lo""", (source,))
+    return [(r[0], r[1]) for r in cur.fetchall()]
+
+
+def rebuild_imported_sessions(cur, touched=None, spans=None) -> int:
     """The Listening-history cards of the imported listens, rebuilt with them —
-    a projection of `listening_history` rows with source 'lastfm', re-derivable
-    like local_play_stats, so replacing them removes nothing the owner did.
-    Covers the 30 days before the newest imported listen (an account that went
-    quiet still yields cards); older generated cards stay as they were.
+    a projection of every imported `listening_history` row (either source: a
+    sitting may mix them; a card takes its first listen's source),
+    re-derivable like local_play_stats, so replacing them removes nothing the
+    owner did. Covers the 30 days before the newest imported listen (an
+    account that went quiet still yields cards); older generated cards stay as
+    they were. `spans` — (start, end) pairs of whole sittings — covers those
+    sittings instead, wherever they lie: a removal of one source re-derives
+    the sittings its listens were in (imported_sittings), and nothing else.
 
     A sitting is a run of listens with no gap over 30 minutes. Inside it,
     three or more consecutive listens sharing an album become that album's
@@ -468,20 +494,30 @@ def rebuild_imported_sessions(cur, touched=None) -> int:
     while the window stays at its newest month. Returns the cards written."""
     import uuid
     from uuid_utils import NAMESPACE
-    cur.execute("SELECT max(started_at) AS newest FROM listening_history WHERE source = 'lastfm'")
-    newest = cur.fetchone()["newest"]
+    cur.execute("SELECT max(started_at) AS newest, min(started_at) AS oldest FROM listening_history "
+                "WHERE source <> 'sautium'")
+    bounds = cur.fetchone()
+    newest = bounds["newest"]
     if newest is None:
-        cur.execute("DELETE FROM listening_sessions WHERE source = 'lastfm'")
+        cur.execute("DELETE FROM listening_sessions WHERE source <> 'sautium'")
         return 0
-    since = newest - timedelta(days=_IMPORTED_WINDOW_DAYS)
-    if touched is not None and touched < since:
-        return 0
-    cur.execute("DELETE FROM listening_sessions WHERE source = 'lastfm' AND started_at >= %s",
-                (since,))
+    if spans is not None:
+        lows, highs = [s[0] for s in spans], [s[1] for s in spans]
+        scope = ("EXISTS (SELECT 1 FROM unnest(%(lo)s::timestamptz[], %(hi)s::timestamptz[]) sp(lo, hi) "
+                 "WHERE {col} BETWEEN sp.lo AND sp.hi)")
+        params = {"lo": lows, "hi": highs}
+    else:
+        since = newest - timedelta(days=_IMPORTED_WINDOW_DAYS)
+        if touched is not None and touched < since:
+            return 0
+        scope, params = "{col} >= %(since)s", {"since": since}
+    cur.execute("DELETE FROM listening_sessions WHERE source <> 'sautium' AND "
+                + scope.format(col="started_at"), params)
     cur.execute(f"""
-        SELECT track_id, media_file_id, started_at, ended_at, albums,
+        SELECT track_id, media_file_id, started_at, ended_at, source, albums,
                sum(gap) OVER (ORDER BY started_at) AS sitting
           FROM (SELECT lh.track_id::text AS track_id, lh.media_file_id, lh.started_at, lh.ended_at,
+                       lh.source::text AS source,
                        CASE WHEN lh.started_at - lag(lh.ended_at) OVER (ORDER BY lh.started_at)
                                  > interval '{_RUN_GAP_MIN} minutes' THEN 1 ELSE 0 END AS gap,
                        ARRAY(SELECT at.album_id::text FROM album_tracks at
@@ -491,8 +527,8 @@ def rebuild_imported_sessions(cur, touched=None) -> int:
                                JOIN album_variants av ON av.id = mf.album_variant_id
                               WHERE mf.track_id = lh.track_id) AS albums
                   FROM listening_history lh
-                 WHERE lh.source = 'lastfm' AND lh.started_at >= %s) x
-         ORDER BY started_at""", (since,))
+                 WHERE lh.source <> 'sautium' AND {scope.format(col="lh.started_at")}) x
+         ORDER BY started_at""", params)
     listens = cur.fetchall()
     album_ids = sorted({a for l in listens for a in l["albums"]})
     cur.execute("""
@@ -530,6 +566,8 @@ def rebuild_imported_sessions(cur, touched=None) -> int:
         if origin == "mix" and len(block) == 1:
             origin = "track"
         first = block[0]
+        # The key predates the second source; it stays, so a rebuild keeps
+        # every card's id
         sid = str(uuid.uuid5(NAMESPACE, f"listening_session:lastfm:{int(first['started_at'].timestamp())}"))
         snapshot = [(l["track_id"], l["media_file_id"], album_id or best(l["albums"])) for l in block]
         active = {"id": sid, "origin": origin, "origin_album_id": album_id,
@@ -539,9 +577,9 @@ def rebuild_imported_sessions(cur, touched=None) -> int:
             INSERT INTO listening_sessions (id, origin, origin_album_id, seed_track_id,
                                             seed_media_file_id, track_count, started_at,
                                             ended_at, source)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'lastfm')""",
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::listen_source)""",
             (sid, origin, album_id, first["track_id"], first["media_file_id"], len(block),
-             first["started_at"], block[-1]["ended_at"]))
+             first["started_at"], block[-1]["ended_at"], first["source"]))
         execute_values(cur, """INSERT INTO session_tracks (session_id, position, track_id,
                                                            media_file_id, album_id) VALUES %s""",
                        [(sid, n, t, mf, a) for n, (t, mf, a) in enumerate(snapshot)],

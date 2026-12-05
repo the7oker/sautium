@@ -3749,8 +3749,9 @@
       ? `<span class="album-tile-editions">${Number(item.album_count)}</span>` : '';
     const repeat = (item.repeat_count > 1)
       ? `<span class="album-tile-repeat">×${Number(item.repeat_count)}</span>` : '';
-    // A card generated from the imported Last.fm history says so, quietly.
-    const source = item.source === 'lastfm' ? ' <span class="tile-source">· last.fm</span>' : '';
+    // A card generated from an imported history says so, quietly.
+    const source = item.source === 'lastfm' ? ' <span class="tile-source">· last.fm</span>'
+      : item.source === 'listenbrainz' ? ' <span class="tile-source">· listenbrainz</span>' : '';
     // A card of one album none of whose files opens here now: the album
     // tile's mark (B-152), set again in place by its album id (homeShelf)
     const out = item.not_here
@@ -7013,6 +7014,8 @@
           ${kind ? `<span class="am-kind">${kind}</span>` : ''}
           ${d.source === 'lastfm' && d.lastfm_url ? `<a class="am-kind" href="${escapeHtml(d.lastfm_url)}"
                target="_blank" rel="noopener">last.fm</a>` : ''}
+          ${d.source === 'listenbrainz' && d.listenbrainz_url ? `<a class="am-kind" href="${escapeHtml(d.listenbrainz_url)}"
+               target="_blank" rel="noopener">listenbrainz</a>` : ''}
         </div>
       </div>
       <div class="album-actions${singleAlbumId ? ' has-album' : ''}">
@@ -14171,7 +14174,7 @@
         <h1>Profile</h1>
         <button class="icon-btn" aria-label="edit" data-edit-toggle disabled>${PROFILE_ICONS.edit}</button>
       </div>` });
-    let profile = null, account = null, config = null, scrobbling = null;
+    let profile = null, account = null, config = null, scrobbling = null, lb = null;
     // emailStatus stays null at first paint — fetched in background
     // after render so a slow Worker can't hang the page. The verify
     // status seldom changes, so checking-in-the-background is the
@@ -14179,11 +14182,12 @@
     const emailStatus = null;
     let authStatus = null;
     try {
-      const [pr, ar, cr, sr, au] = await Promise.all([
+      const [pr, ar, cr, sr, lr, au] = await Promise.all([
         fetch('/api/profile'),
         fetch('/api/p2p/account'),
         fetch('/config'),
         fetch('/api/profile/scrobbling'),
+        fetch('/api/profile/listenbrainz'),
         // Through auth.js: it keeps what the status says of the node (its
         // host, its key) for the boxes and the password field's words
         window.Sautium.auth.status().catch(() => null),
@@ -14192,6 +14196,7 @@
       if (ar.ok) account = await ar.json();
       if (cr.ok) config = await cr.json();
       if (sr.ok) scrobbling = await sr.json();
+      if (lr.ok) lb = await lr.json();
       authStatus = au;
     } catch (_) { /* fall through */ }
 
@@ -14335,9 +14340,33 @@
                 <button class="toggle disabled" disabled><span class="knob"></span></button>
               </div>`;
           })()}
+          ${(() => {
+            // The person's ListenBrainz account (routers/profile.py): its
+            // name, the token's verdict and the switch — never the token
+            const on = !!(lb && lb.connected);
+            const value = !on ? '<span class="form-value muted">Not connected</span>'
+              : lb.refused ? '<span class="form-value muted">Token no longer accepted</span>'
+              : `<span class="form-value"><a class="form-value-link" target="_blank" rel="noopener"
+                    href="https://listenbrainz.org/user/${encodeURIComponent(lb.user)}/"
+                 >${escapeProfileHtml(lb.user)}</a></span>
+                 <span class="verified">${PROFILE_ICONS.check}connected</span>`;
+            const submitOk = on && !lb.refused;
+            return `
+              <div class="form-row is-clickable" data-action="listenbrainz">
+                <span class="form-label">ListenBrainz</span>
+                <span class="form-actions">${value}<span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">Submit listens</span>
+                <button class="toggle ${submitOk && lb.submit ? 'on' : ''}${submitOk ? '' : ' disabled'}"
+                        ${submitOk ? 'data-action="lb-submit-toggle"' : 'disabled'}><span class="knob"></span></button>
+              </div>`;
+          })()}
         </div>
 
-        ${(config && config.lastfm_authorized) ? '<div data-lfm-history></div>' : ''}
+        <div class="profile-group-label" data-history-label hidden>Listening history</div>
+        ${(config && config.lastfm_authorized) ? '<div data-history="lastfm"></div>' : ''}
+        <div data-history="listenbrainz"></div>
 
         <div data-hw-block></div>
 
@@ -14365,7 +14394,7 @@
     `);
 
     _loadHwBlock(root);
-    _loadLfmHistoryBlock(root);
+    _loadHistoryBlocks(root);
     wireIdentityCopy(root);
 
     root.querySelectorAll('[data-gear-id]').forEach(btn => {
@@ -14393,6 +14422,8 @@
 
     const lfmRow = root.querySelector('[data-action="lastfm"]');
     if (lfmRow) lfmRow.addEventListener('click', () => openLastfmAuthFlow());
+    const lbRow = root.querySelector('[data-action="listenbrainz"]');
+    if (lbRow) lbRow.addEventListener('click', () => openListenBrainzSheet(lb));
 
     const identityRow = root.querySelector('[data-action="change-identity"]');
     if (identityRow) identityRow.addEventListener('click', () => openChangeIdentityFlow(account, authStatus));
@@ -14436,6 +14467,26 @@
             if (!r.ok) scrobBtn.classList.toggle('on', !next); // rollback
           } catch (_) {
             scrobBtn.classList.toggle('on', !next);
+          }
+        });
+      });
+    }
+
+    const lbSubmit = root.querySelector('[data-action="lb-submit-toggle"]');
+    if (lbSubmit) {
+      lbSubmit.addEventListener('click', () => {
+        const next = !lbSubmit.classList.contains('on');
+        lbSubmit.classList.toggle('on', next); // optimistic
+        serialized('profile.listenbrainz.submit', async () => {
+          try {
+            const r = await fetch('/api/profile/listenbrainz/submit', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: next }),
+            });
+            if (!r.ok) lbSubmit.classList.toggle('on', !next); // rollback
+          } catch (_) {
+            lbSubmit.classList.toggle('on', !next);
           }
         });
       });
@@ -14984,6 +15035,22 @@
             'Invites and friends\' adds are mailed there. Not you? Change it back in Profile.',
       action: { label: 'Profile', run: () => navigate('more/profile') },
     };
+  };
+  // The person's ListenBrainz account connected (its token kept, its
+  // history read, and with the switch on what is played here submitted to
+  // it) or disconnected (routers/profile.py)
+  NOTICE_COPY['change.listenbrainz'] = n => {
+    const d = n.data || {};
+    const user = `<b>${escapeHtml(d.user || '')}</b>`;
+    return d.change === 'disconnected'
+      ? { title: 'ListenBrainz disconnected',
+          text: `The ListenBrainz account ${user} was disconnected ${changeWhen(d)}. Not you? Connect it ` +
+                'again in Profile.',
+          action: { label: 'Profile', run: () => navigate('more/profile') } }
+      : { title: 'ListenBrainz connected',
+          text: `The ListenBrainz account ${user} was connected ${changeWhen(d)}: its history is read here` +
+                `${d.submit ? ', and what you play is submitted to it' : ''}. Not you? Disconnect it in Profile.`,
+          action: { label: 'Profile', run: () => navigate('more/profile') } };
   };
   const RIGHT_WORDS = { can_message: 'can message you', can_search: 'can search your library' };
   NOTICE_COPY['change.invite_link'] = n => {
@@ -16068,6 +16135,95 @@
       } catch (err) {
         say(String(err), 'var(--color-negative)');
       }
+    }));
+  }
+
+  /* ListenBrainz (routers/profile.py): the person's user token, pasted and
+     sent through the credential box (auth.js boxed; the Web UI is plain
+     HTTP), checked with ListenBrainz before it is kept; the switch for
+     submitting listens set here, at the connection. A connected account's
+     sheet takes a new token or disconnects. Draft words for the owner's
+     words review. */
+  function openListenBrainzSheet(state) {
+    const on = !!(state && state.connected);
+    const overlay = document.createElement('div');
+    overlay.className = 'add-gear-overlay';
+    overlay.innerHTML = `
+      <div class="add-gear-sheet">
+        <div class="sheet-handle"></div>
+        <div class="add-gear-head">
+          <h2 class="add-gear-title">${on ? 'ListenBrainz' : 'Connect ListenBrainz'}</h2>
+          <button class="icon-btn" data-cancel aria-label="close">${PROFILE_ICONS.close}</button>
+        </div>
+        <div class="add-gear-row">
+          <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
+            ${on && !state.refused
+              ? `Connected as <b>${escapeProfileHtml(state.user)}</b>. Paste a new token to replace this one.`
+              : on ? `ListenBrainz no longer accepts the token of <b>${escapeProfileHtml(state.user)}</b> — paste the one your settings page shows now.`
+              : 'Sautium imports your ListenBrainz listening history — kept on this node only — so Home knows your taste, and can submit what you play here to your ListenBrainz profile. Both need your user token.'}
+            Copy it from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener" style="color:var(--color-amber);">listenbrainz.org/settings</a>; it stays on this node and is sent only to ListenBrainz.
+          </p>
+          <input class="add-gear-input" id="lbToken" type="password" placeholder="User token" maxlength="200" autocomplete="off" spellcheck="false">
+          ${on ? '' : `
+          <div class="form-row">
+            <span class="form-label">Submit what I play</span>
+            <button class="toggle" data-lb-submit><span class="knob"></span></button>
+          </div>
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.45;">
+            Submitted listens are public on your ListenBrainz profile. You can change this in Profile at any time.
+          </p>`}
+          <div id="lbMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
+          <button class="btn btn-primary" data-save>${on ? 'Replace token' : 'Connect'}</button>
+          ${on ? '<button class="btn btn-secondary" data-disconnect>Disconnect</button>' : ''}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('#lbToken');
+    const msg = overlay.querySelector('#lbMsg');
+    const submitToggle = overlay.querySelector('[data-lb-submit]');
+    if (submitToggle) submitToggle.addEventListener('click', () => submitToggle.classList.toggle('on'));
+    setTimeout(() => input.focus(), 50);
+    const close = () => overlay.remove();
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    overlay.querySelector('[data-cancel]').addEventListener('click', close);
+    const say = (text, tone) => { msg.style.color = tone; msg.textContent = text; };
+
+    const save = overlay.querySelector('[data-save]');
+    const submit = () => onceInFlight(save, async () => {
+      const token = input.value.trim();
+      if (!token) { say('Paste the token first.', 'var(--color-negative)'); return; }
+      say('Checking the token with ListenBrainz…', 'var(--color-text-muted)');
+      try {
+        const r = await window.Sautium.auth.boxed('/api/profile/listenbrainz', {
+          token, act: notices.ownChange(),
+          submit: on ? !!state.submit : !!(submitToggle && submitToggle.classList.contains('on')),
+        }, { method: 'PUT' });
+        if (!r.ok) { say(r.error || 'Not connected.', 'var(--color-negative)'); return; }
+        input.value = '';
+        close();
+        render();
+      } catch (err) {
+        say(String(err), 'var(--color-negative)');
+      }
+    });
+    save.addEventListener('click', submit);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+
+    const disconnect = overlay.querySelector('[data-disconnect]');
+    if (disconnect) disconnect.addEventListener('click', () => onceInFlight(disconnect, async () => {
+      const ok = await confirmDestructive({
+        title: 'Disconnect ListenBrainz?',
+        message: 'This node forgets the token, and listens waiting to be submitted are not sent. '
+               + 'The history already imported stays — Remove imported takes it away.',
+        confirmText: 'Disconnect',
+      });
+      if (!ok) return;
+      const r = await fetch('/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange()),
+                            { method: 'DELETE' });
+      if (!r.ok) { say('The node did not take it. Try again.', 'var(--color-negative)'); return; }
+      close();
+      render();
     }));
   }
 
@@ -20043,22 +20199,56 @@
     }
   }
 
-  /* Last.fm listening history (Profile screen, when Last.fm is connected).
-     The connection starts the import; Sync reads what Last.fm gained since —
-     other players and services too. Loads itself after render and follows
-     the walk over the Library's shared wake, in place: the counts, the
-     progress line and the bar change; the block re-renders only when a walk
-     ends. Remove is the owner's explicit, confirmed removal of everything
-     the import brought in. */
-  let _lfmHistoryCtrl = null;
+  /* The imported listening histories (Profile screen, one block per
+     connected source: Last.fm, ListenBrainz). The connection starts each
+     import; Sync reads what the source gained since — other players and
+     services too. Each block loads itself after render and follows its
+     import over the Library's shared wake, in place: the counts, the
+     progress line and the bar change; a block re-renders only when an
+     import starts or ends. Remove is the owner's explicit, confirmed
+     removal of everything that source brought in. Draft words for
+     ListenBrainz's for the owner's words review. */
+  const HISTORY_SOURCES = {
+    lastfm: {
+      name: 'Last.fm',
+      api: '/api/profile/lastfm/history',
+      page: user => `https://www.last.fm/user/${encodeURIComponent(user)}/library`,
+      user: async () => {
+        try { const r = await fetch('/lastfm/auth/status'); return r.ok ? (await r.json()).username : ''; }
+        catch (_) { return ''; }
+      },
+      reading: 'Reading your scrobbles…',
+      about: 'Your scrobbles become listens on the tracks they name, so Home knows your taste. They stay on this node.',
+      removal: 'Every listen and Listening-history card brought in from Last.fm is removed from '
+             + 'this node, with the scrobbles still waiting. Plays on this node stay. '
+             + 'Sync brings the history back.',
+    },
+    listenbrainz: {
+      name: 'ListenBrainz',
+      api: '/api/profile/listenbrainz/history',
+      page: user => `https://listenbrainz.org/user/${encodeURIComponent(user)}/`,
+      user: async () => {
+        try { const r = await fetch('/api/profile/listenbrainz'); return r.ok ? (await r.json()).user : ''; }
+        catch (_) { return ''; }
+      },
+      reading: 'Reading your listens…',
+      about: 'Your listens become listens on the tracks they name, so Home knows your taste. They stay on '
+           + 'this node. The first sync asks ListenBrainz for your whole history, which it prepares in its '
+           + 'own time.',
+      removal: 'Every listen brought in from ListenBrainz is removed from this node, with the listens '
+             + 'still waiting, and the Listening-history cards are made again from what stays. Plays on '
+             + 'this node stay. Sync brings the history back.',
+    },
+  };
+  let _historyCtrl = null;
 
-  function _lfmHistoryCounts(h) {
+  function _historyCounts(h) {
     return `${fmtNum(h.imported)} imported${h.waiting ? ` · ${fmtNum(h.waiting)} waiting` : ''}`;
   }
 
-  // What the waiting scrobbles wait for: the resolver's queue, then what it
+  // What the waiting listens wait for: the resolver's queue, then what it
   // has tried and cannot place — the two are never summed into one number.
-  function _lfmWaitingText(h) {
+  function _historyWaitingText(h) {
     const why = h.waiting_why;
     const parts = why ? [
       why.queue ? `${fmtNum(why.queue)} still being placed` : '',
@@ -20068,110 +20258,115 @@
     return parts.length ? `Waiting: ${parts.join(' · ')}.` : '';
   }
 
-  function _lfmHistoryHTML(h, user) {
+  function _historyHTML(src, h, user) {
     const running = !!h.running;
     const pct = typeof h.pct === 'number' ? h.pct : null;
-    const waitingText = _lfmWaitingText(h);
+    const waitingText = _historyWaitingText(h);
     const note = h.error || h.paused || '';
-    const lastfm = user
-      ? `<a class="form-value-link" target="_blank" rel="noopener"
-            href="https://www.last.fm/user/${encodeURIComponent(user)}/library">Last.fm</a>`
-      : 'Last.fm';
+    const name = user
+      ? `<a class="form-value-link" target="_blank" rel="noopener" href="${src.page(user)}">${src.name}</a>`
+      : src.name;
     const actions = running ? `
-      <div class="action-progress" data-lfm-progress>${escapeProfileHtml(h.progress || 'Reading your scrobbles…')}</div>
-      <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-lfm-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
+      <div class="action-progress" data-hist-progress>${escapeProfileHtml(h.progress || src.reading)}</div>
+      <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-hist-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${note ? `<div class="action-progress${h.error ? ' failed' : ''}">${escapeProfileHtml(note)}</div>` : ''}
       <div class="btn-row">
-        <button class="btn btn-secondary" data-action="lfm-sync">Sync</button>
-        ${h.imported || h.waiting ? '<button class="btn btn-secondary" data-action="lfm-remove">Remove imported</button>' : ''}
+        ${h.connected ? '<button class="btn btn-secondary" data-action="hist-sync">Sync</button>' : ''}
+        ${h.imported || h.waiting ? '<button class="btn btn-secondary" data-action="hist-remove">Remove imported</button>' : ''}
       </div>`;
     return `
-      <div class="profile-group-label">Listening history</div>
       <div class="form-group">
-        <div class="form-row"><span class="form-label">From ${lastfm}</span><span class="form-value" data-lfm-counts>${_lfmHistoryCounts(h)}</span></div>
-        <div class="form-row stacked"><div class="row-stack-sub">Your scrobbles become listens on the tracks they name, so Home knows your taste. They stay on this node.${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
-        <div class="form-row stacked" data-lfm-waiting${waitingText ? '' : ' hidden'}><div class="row-stack-sub">${waitingText}</div></div>
+        <div class="form-row"><span class="form-label">From ${name}</span><span class="form-value" data-hist-counts>${_historyCounts(h)}</span></div>
+        <div class="form-row stacked"><div class="row-stack-sub">${src.about}${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
+        <div class="form-row stacked" data-hist-waiting${waitingText ? '' : ' hidden'}><div class="row-stack-sub">${waitingText}</div></div>
       </div>
-      <div data-lfm-actions>${actions}</div>`;
+      <div data-hist-actions>${actions}</div>`;
   }
 
-  async function _fetchLfmHistory() {
+  async function _fetchHistory(src) {
     try {
-      const r = await fetch('/api/profile/lastfm/history');
+      const r = await fetch(src.api);
       return r.ok ? await r.json() : null;
     } catch (_) { return null; }
   }
 
-  function _paintLfmHistory(root, holder, h, user) {
-    holder.innerHTML = _lfmHistoryHTML(h, user);
-    const sync = holder.querySelector('[data-action="lfm-sync"]');
+  function _paintHistory(holder, src, h, user) {
+    holder.innerHTML = _historyHTML(src, h, user);
+    const sync = holder.querySelector('[data-action="hist-sync"]');
     if (sync) sync.addEventListener('click', () => onceInFlight(sync, async () => {
-      const r = await fetch('/api/profile/lastfm/history/sync', { method: 'POST' });
-      if (r.ok) _paintLfmHistory(root, holder, await r.json(), user);
+      const r = await fetch(src.api + '/sync', { method: 'POST' });
+      if (r.ok) _paintHistory(holder, src, await r.json(), user);
     }));
-    const remove = holder.querySelector('[data-action="lfm-remove"]');
+    const remove = holder.querySelector('[data-action="hist-remove"]');
     if (remove) remove.addEventListener('click', () => onceInFlight(remove, async () => {
       const ok = await confirmDestructive({
         title: 'Remove the imported history?',
-        message: 'Every listen and Listening-history card brought in from Last.fm is removed from '
-               + 'this node, with the scrobbles still waiting. Plays on this node stay. '
-               + 'Sync brings the history back.',
+        message: src.removal,
         confirmText: 'Remove',
       });
       if (!ok) return;
-      const r = await fetch('/api/profile/lastfm/history/remove', { method: 'POST' });
-      if (r.ok) _paintLfmHistory(root, holder, await r.json(), user);
+      const r = await fetch(src.api + '/remove', { method: 'POST' });
+      if (r.ok) _paintHistory(holder, src, await r.json(), user);
       else notices.toast({ kind: 'error', title: 'Not removed', text: 'The node refused the removal.' });
     }));
   }
 
-  async function _loadLfmHistoryBlock(root) {
-    const holder = root.querySelector('[data-lfm-history]');
-    if (!holder) return;
-    const user = (await (async () => {
-      try { const r = await fetch('/lastfm/auth/status'); return r.ok ? (await r.json()).username : ''; }
-      catch (_) { return ''; }
-    })()) || '';
-    const h = await _fetchLfmHistory();
-    if (!h || !h.connected) { holder.innerHTML = ''; return; }
-    _paintLfmHistory(root, holder, h, user);
+  // One block in place: progress and bar while its import runs, the
+  // buttons after — so only an import starting or ending repaints it; the
+  // counts and the waiting line change in place.
+  function _refreshHistory(holder, src, h, user) {
+    const line = holder.querySelector('[data-hist-progress]');
+    const counts = holder.querySelector('[data-hist-counts]');
+    const waiting = holder.querySelector('[data-hist-waiting]');
+    if (!!h.running !== !!line || !counts || !waiting) {
+      _paintHistory(holder, src, h, user);
+      return;
+    }
+    if (h.running) {
+      if (line.textContent !== h.progress && h.progress) line.textContent = h.progress;
+      const bar = holder.querySelector('[data-hist-bar]');
+      const fill = bar && bar.querySelector('.fill');
+      if (bar && typeof h.pct === 'number') {
+        bar.classList.remove('indeterminate');
+        if (fill) fill.style.width = h.pct + '%';
+      }
+    }
+    const text = _historyCounts(h);
+    if (counts.textContent !== text) counts.textContent = text;
+    const waitingText = _historyWaitingText(h);
+    const sub = waiting.firstElementChild;
+    if (sub.textContent !== waitingText) sub.textContent = waitingText;
+    waiting.hidden = !waitingText;
+  }
 
-    if (_lfmHistoryCtrl) _lfmHistoryCtrl.abort();
-    _lfmHistoryCtrl = libraryWake.on(async () => {
-      if (!parseHash().startsWith('more/profile') || !holder.isConnected) {
-        _lfmHistoryCtrl && _lfmHistoryCtrl.abort();
-        _lfmHistoryCtrl = null;
+  async function _loadHistoryBlocks(root) {
+    const blocks = await Promise.all([...root.querySelectorAll('[data-history]')].map(async holder => {
+      const src = HISTORY_SOURCES[holder.dataset.history];
+      const [user, h] = await Promise.all([src.user(), _fetchHistory(src)]);
+      // ListenBrainz's block stays while its imported history does, connected
+      // or not: Disconnect keeps the history, and Remove is its own act
+      if (!h || !(h.connected || h.imported || h.waiting)) { holder.innerHTML = ''; return null; }
+      _paintHistory(holder, src, h, user || '');
+      return { holder, src, user: user || '' };
+    }));
+    const live = blocks.filter(Boolean);
+    const label = root.querySelector('[data-history-label]');
+    if (label) label.hidden = !live.length;
+    if (_historyCtrl) _historyCtrl.abort();
+    _historyCtrl = null;
+    if (!live.length) return;
+    _historyCtrl = libraryWake.on(async () => {
+      if (!parseHash().startsWith('more/profile') || !live[0].holder.isConnected) {
+        _historyCtrl && _historyCtrl.abort();
+        _historyCtrl = null;
         return;
       }
-      const isFresh = claimFresh('lfm.history');
-      const next = await _fetchLfmHistory();
-      if (!next || !isFresh()) return;
-      const line = holder.querySelector('[data-lfm-progress]');
-      const counts = holder.querySelector('[data-lfm-counts]');
-      const waiting = holder.querySelector('[data-lfm-waiting]');
-      // The block's shape follows the walk — progress and bar while it runs,
-      // the buttons after — so only a walk starting or ending repaints it;
-      // the counts and the waiting line change in place.
-      if (!!next.running !== !!line || !counts || !waiting) {
-        _paintLfmHistory(root, holder, next, user);
-        return;
+      for (const b of live) {
+        const isFresh = claimFresh('history.' + b.holder.dataset.history);
+        const next = await _fetchHistory(b.src);
+        if (next && isFresh()) _refreshHistory(b.holder, b.src, next, b.user);
       }
-      if (next.running) {
-        if (line.textContent !== next.progress && next.progress) line.textContent = next.progress;
-        const bar = holder.querySelector('[data-lfm-bar]');
-        const fill = bar && bar.querySelector('.fill');
-        if (bar && typeof next.pct === 'number') {
-          bar.classList.remove('indeterminate');
-          if (fill) fill.style.width = next.pct + '%';
-        }
-      }
-      const text = _lfmHistoryCounts(next);
-      if (counts.textContent !== text) counts.textContent = text;
-      const waitingText = _lfmWaitingText(next);
-      const sub = waiting.firstElementChild;
-      if (sub.textContent !== waitingText) sub.textContent = waitingText;
-      waiting.hidden = !waitingText;
     });
   }
 

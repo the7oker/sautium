@@ -322,7 +322,7 @@ def test_listens_that_land_wake_no_network_lane(node, scratch_dsn, monkeypatch):
         assert _heard(listener) == set()
     finally:
         listener.close()
-    assert ("notary", "scrobble canon") in woken and ("enrich", "lastfm import") in woken
+    assert ("notary", "scrobble canon") in woken and ("enrich", "history import") in woken
 
 
 def test_a_discography_with_no_source_yet_wakes_no_slice_cycle(node, scratch_dsn, monkeypatch):

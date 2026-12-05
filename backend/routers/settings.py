@@ -623,6 +623,10 @@ _DEFAULTS: Dict[str, Any] = {
     "listenbrainz.auto_update":   False,
     "listenbrainz.last_update_at": None,
     "listenbrainz.last_check":    None,
+    # Sautium's listens submitted to the person's ListenBrainz account
+    # (listenbrainz_submit) — the person's switch alone, off until they tick
+    # it; it sends nothing without a token ListenBrainz validated
+    "listenbrainz.submit":        False,
     # The night's window both dumps update in (dump_job.NightlyCheck): the
     # start hour, the length in hours, and the IANA zone the person's browser
     # named when they set it — none: the machine's own local time
@@ -1725,7 +1729,7 @@ def _end_reached(at) -> None:
 # notice's domain is the screen that undoes it.
 CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
                   "change.signin.codex": "assistant", "change.email": "account",
-                  "change.invite_link": "account"}
+                  "change.invite_link": "account", "change.listenbrainz": "account"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "auth.login_failures",
             "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
 _change_lock = threading.Lock()

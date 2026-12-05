@@ -38,7 +38,12 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE listen_source AS ENUM ('sautium', 'lastfm');
+    CREATE TYPE listen_source AS ENUM ('sautium', 'lastfm', 'listenbrainz');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- A ListenBrainz export's state, as ListenBrainz names it (GET /1/export/{id})
+DO $$ BEGIN
+    CREATE TYPE listenbrainz_export_state AS ENUM ('waiting', 'in_progress', 'completed', 'failed');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -2024,11 +2029,13 @@ CREATE TABLE IF NOT EXISTS listening_history (
     completed BOOLEAN DEFAULT FALSE,
     skipped BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    -- Who recorded the listen: this node's player, or the owner's Last.fm
-    -- history (backend/lastfm_history.py). An imported listen is a completed
+    -- Who recorded the listen: this node's player, or the owner's imported
+    -- history — Last.fm's (backend/lastfm_history.py) or ListenBrainz's
+    -- (backend/listenbrainz_history.py). An imported listen is a completed
     -- scrobble bound to a canonical track; it gives way to the native row of
-    -- the same listen (play_stats.same_listen) and is what "Remove imported
-    -- history" removes.
+    -- the same listen (play_stats.same_listen), and of two imports of one
+    -- listen the one placed first is kept. "Remove imported history" removes
+    -- one source's.
     source listen_source NOT NULL DEFAULT 'sautium'
 );
 
@@ -2089,9 +2096,10 @@ CREATE TABLE IF NOT EXISTS listening_sessions (
     started_at         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ended_at           TIMESTAMPTZ,
     created_at         TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    -- 'lastfm' = a card generated from imported listens (a projection of
-    -- them, rebuilt with them — playback/sessions.rebuild_imported_sessions),
-    -- not a queue this node played.
+    -- 'lastfm' / 'listenbrainz' = a card generated from imported listens (a
+    -- projection of them, rebuilt with them — playback/sessions.
+    -- rebuild_imported_sessions — its source the first listen's), not a queue
+    -- this node played.
     source             listen_source NOT NULL DEFAULT 'sautium',
     CONSTRAINT chk_listening_sessions_track_count CHECK (track_count >= 0)
 );
@@ -2166,10 +2174,14 @@ CREATE TABLE IF NOT EXISTS pending_scrobble_artists (
 
 -- Scrobbles not yet bound to a track: raw strings, kept only while unbound
 -- (a bound scrobble becomes a listening_history row and leaves). The key is
--- the scrobble's natural identity, so a re-fetch inserts nothing. The three
--- MBIDs are Last.fm's hints — compared only inside a candidate artist's MB
--- catalogue, never stored as anchors (album_mbid is an MB release gid,
--- track_mbid often an MB track gid, not a recording).
+-- the scrobble's natural identity, so a re-fetch inserts nothing — and one
+-- listen scrobbled to both services under the same strings waits once, under
+-- the source that brought it first. `source` is the import it came from, the
+-- source its listen is written with. The MBIDs are hints — compared only
+-- inside a candidate artist's MB catalogue or against a track this node
+-- holds, never stored as anchors: album_mbid is an MB release gid, track_mbid
+-- (Last.fm's) often an MB track gid, recording_mbid (ListenBrainz's: the
+-- client's own, else ListenBrainz's mapping) a recording gid.
 CREATE TABLE IF NOT EXISTS pending_scrobbles (
     played_at   TIMESTAMPTZ NOT NULL,
     artist      TEXT NOT NULL,
@@ -2179,7 +2191,50 @@ CREATE TABLE IF NOT EXISTS pending_scrobbles (
     artist_mbid UUID,
     album_mbid  UUID,
     track_mbid  UUID,
+    source      listen_source NOT NULL DEFAULT 'lastfm',
+    recording_mbid UUID,
     PRIMARY KEY (played_at, artist, title)
+);
+
+-- ListenBrainz listening-history import (backend/listenbrainz_history.py) —
+-- LOCAL-ONLY like Last.fm's: never synced, shared or seeded. One row per
+-- account (the user name the token validated as, lowercased). The history is
+-- read once through ListenBrainz's export (export_*: the job ListenBrainz
+-- runs, asked at the connection — export_top_at the moment it covers up to,
+-- export_asked the status asks so far, which a restart's waiter resumes its
+-- schedule from); every later sync walks /listens down from now to
+-- watermark_at minus the late window (walk_*, as lastfm_import's).
+-- watermark_at: every listen at or before it has been fetched.
+CREATE TABLE IF NOT EXISTS listenbrainz_import (
+    username       TEXT PRIMARY KEY,
+    watermark_at   TIMESTAMPTZ,
+    export_id      BIGINT,
+    export_state   listenbrainz_export_state,
+    export_top_at  TIMESTAMPTZ,
+    export_asked   INTEGER NOT NULL DEFAULT 0,
+    walk_top_at    TIMESTAMPTZ,
+    walk_cursor_at TIMESTAMPTZ,
+    walk_fetched   INTEGER NOT NULL DEFAULT 0,
+    last_sync_at   TIMESTAMPTZ,
+    last_error     TEXT,
+    reading_since  TIMESTAMPTZ
+);
+
+-- Sautium's listens on their way to the person's ListenBrainz account
+-- (backend/listenbrainz_submit.py): written at the scrobble rule's point,
+-- deleted once ListenBrainz said 200, sent by one consumer woken by events.
+-- What it would send, in columns: the listen's start, its names, the MBIDs
+-- this node held for it, its length. LOCAL-ONLY; Disconnect empties it.
+CREATE TABLE IF NOT EXISTS listenbrainz_outbox (
+    listened_at    TIMESTAMPTZ PRIMARY KEY,
+    artist         TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    release        TEXT,
+    recording_mbid UUID,
+    release_mbid   UUID,
+    artist_mbids   UUID[] NOT NULL DEFAULT '{}',
+    duration_ms    INTEGER CHECK (duration_ms > 0),
+    queued_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS track_lyrics (
@@ -2432,8 +2487,8 @@ CREATE INDEX IF NOT EXISTS idx_listening_history_media_file ON listening_history
 CREATE INDEX IF NOT EXISTS idx_listening_history_track ON listening_history(track_id);
 CREATE INDEX IF NOT EXISTS idx_listening_history_started ON listening_history(started_at);
 CREATE INDEX IF NOT EXISTS idx_listening_history_track_started ON listening_history(track_id, started_at DESC);
--- Imported listens: the generated-card window, the Profile count, Remove.
-CREATE INDEX IF NOT EXISTS idx_listening_history_imported ON listening_history(started_at) WHERE source = 'lastfm';
+-- Imported listens (either import): the generated-card window, the Profile counts, Remove.
+CREATE INDEX IF NOT EXISTS idx_listening_imported ON listening_history(source, started_at) WHERE source <> 'sautium';
 CREATE INDEX IF NOT EXISTS idx_pending_scrobble_artists_artist ON pending_scrobble_artists(artist_id) WHERE artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_pending_scrobbles_name ON pending_scrobbles(name_key);
 
