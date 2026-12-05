@@ -969,9 +969,14 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     whichever way it came. A track with no primary credit keeps such a slot
     where its release is not held. Idempotent: a slot on its key is not one."""
     from canon import confirm
+    from credits import lock_credits
     from discography import held_slot_keys, move_slots
     if tracks is not None and not tracks:
-        return {**move_slots(db, []), "unheld": 0}
+        return {**move_slots(db, []), "fallback": 0}
+    # the credits' lock before the read: the order every writer of credits
+    # takes, and no import lays an unbound file on a track between the read
+    # and the move
+    lock_credits(db)
     names = ("(SELECT mbid AS gid, title AS name FROM mbws_recordings)" if confirm.required()
              else "mb_recording")
     rows = db.execute(text(_OFF_OWNED_SQL.format(
@@ -982,7 +987,7 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     held: Dict[str, object] = {}
     parts: Dict[str, Optional[dict]] = {}
     moves = []
-    unheld = 0
+    fallback = 0
     for r in rows:
         t = r["track_id"]
         if t not in parts:
@@ -1000,10 +1005,10 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
             key = {"track_id": str(track_uuid(title, pt["head"]["name"], pt["occurrence"])),
                    "title": title, "occurrence": pt["occurrence"], "head_id": pt["head"]["id"],
                    "head": pt["head"]["name"], "featured": pt["featured"]}
-            unheld += key["track_id"] != t
+            fallback += key["track_id"] != t
         if key is not None and key["track_id"] != t:
             moves.append((t, r["album_id"], r["disc"], r["position"], key))
-    return {**move_slots(db, moves), "unheld": unheld}
+    return {**move_slots(db, moves), "fallback": fallback}
 
 
 def _key_parts(db: Session, track: str) -> Optional[dict]:
@@ -1056,7 +1061,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     st = {"copies": 0, "moved": 0}
     read = _ArtistReading()
     left: Dict[str, set] = defaultdict(set)     # an artist its files left → the artists they went to
-    moved_on: set = set()                       # the tracks files left
+    moved_on: set = set()                       # the tracks files left or reached
     vs = None if variant_ids is None else sorted({int(v) for v in variant_ids})
     if vs == []:
         return st
@@ -1133,7 +1138,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                 shared = len(on[t]) > 1 and f["pos"] != min(on[t])
                 _move(db, f, new, f["k"], *f["to"], shared and len(older[t]) > 1,
                       len(dest[t]) > 1, st)
-                moved_on.add(t)
+                moved_on |= {t, new}
                 on[t].discard(f["pos"])
                 on[new].add(f["pos"])
                 touched = True
@@ -1149,9 +1154,9 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     if vs is None:
         slots_off_owned(db)
     else:
-        slots_off_owned(db, sorted(moved_on | {r[0] for r in db.execute(text("""
-            SELECT DISTINCT track_id::text FROM owned_files
-             WHERE album_variant_id = ANY(CAST(:v AS int[]))"""), {"v": vs})}))
+        # the copies' own files (a copy is its album's folders and their
+        # sibling discs, not only the variants named)
+        slots_off_owned(db, sorted(moved_on | {str(f["track_id"]) for fs in copies.values() for f in fs}))
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
