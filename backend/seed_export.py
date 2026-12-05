@@ -8,7 +8,14 @@ first-start import (backend/seed_import.py). The bundle version moves with
 its content: v2 (2026-09-18) shipped seals made under audio payload v3, v3
 (2026-09-19) dropped the Last.fm layer, v4 (2026-11-10) the records of a
 version per kind — features v4, the instruments a v1 record of their own —
-exported after the master's re-seal is stamped.
+exported after the master's re-seal is stamped; v5 (the constant bumped
+2026-12-05, SEED-V5-1, ahead of its build on the master) states the record
+version of each analysis category and the matcher version it was built
+under (`record_versions`, `matcher_version`), and its bindings are
+track_mbid v3. The importer reads backend/seed/bundle.json alone, never this
+constant: a tree whose exporter makes v{N} imports the bundle bundle.json
+names until the build's bundle.json is committed (docs/RELEASING.md § "The
+seed bundle").
 
 The bundle never enters the tree (17 MB per version, for ever, in every
 clone): it is published as the asset of the GitHub release `seed-v{N}` by
@@ -33,7 +40,8 @@ for any other.
 
 Reliability over coverage: a pick with any integrity gap — a slot without
 a catalog length, a tracklist with position gaps (a partial mint), no
-tracklist, no cover, no description, unsealed rows, unsealed or missing
+tracklist, no cover, no description, unsealed rows (its own track bindings
+among them: the notary behind), unsealed or missing
 analysis — is EXCLUDED from the bundle and named in the output, never
 shipped half-right. The exit status is 1 while anything is excluded, so
 the bundle is complete only when the run ends with 0. The one curatorial
@@ -45,10 +53,12 @@ Deterministic output: rows sorted by primary key, canonical JSON, gzip
 mtime=0 — re-exporting unchanged data is byte-identical and makes no git
 churn.
 
-Run inside the backend container, then publish from the host:
+Run inside the master's backend container, then publish from the checkout
+that commits — never the master's release checkout, whose update refuses a
+tree with local changes (docs/RELEASING.md § "The seed bundle"):
     docker exec -u agent sautium-backend python seed_export.py --report   # coverage only
     docker exec -u agent sautium-backend python seed_export.py            # export
-    scripts/seed-publish.sh                                      # release asset + backend/seed/bundle.json
+    SEED_DIR=<a copy of the master's data/seed> scripts/seed-publish.sh   # release asset + backend/seed/bundle.json
     git commit backend/seed/bundle.json
 """
 
@@ -62,15 +72,16 @@ from pathlib import Path
 import psycopg2
 
 from config import settings
-from desktop.p2p import sync_queries as sq
+from desktop.p2p import record_sig as rs, sync_queries as sq
 from caa import CAA_FRONT_URL as _CAA_FRONT_URL
+from seed_import import RECORD_VERSIONS
 from uuid_utils import IDENTITY_RULE, album_uuid, artist_uuid
 
 MANIFEST_PATH = Path(__file__).resolve().parent / "seed" / "manifest_v1.json"
 BUNDLE_INFO_PATH = Path(settings.seed_dir) / "bundle.json"
 
 BUNDLE_FORMAT = "sautium-seed"
-BUNDLE_VERSION = 4
+BUNDLE_VERSION = 5
 BUNDLE_PATH = Path(settings.seed_dir) / f"seed_v{BUNDLE_VERSION}.json.gz"
 RELEASE_URL = ("https://github.com/the7oker/sautium/releases/download/"
                f"seed-v{BUNDLE_VERSION}/{BUNDLE_PATH.name}")
@@ -207,6 +218,28 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
         if analysis["no_instruments"]:
             warns.append(f"{label}: {analysis['no_instruments']}/{analysis['n']} tracks "
                          "without sealed instruments (informational)")
+
+        # Nor is a binding (a track the matcher bound to no recording has
+        # none), but one the master holds unsealed would be left out of the
+        # bundle unsaid: its own, the notary behind it — the export waits —,
+        # or an imported one whose seal a move shed, which no notary here
+        # makes again.
+        bindings = sq.db_query(
+            conn,
+            """SELECT COUNT(*) AS n,
+                      COUNT(*) FILTER (WHERE NOT imported AND (signature IS NULL OR batch_root IS NULL))
+                          AS own_unsealed,
+                      COUNT(*) FILTER (WHERE imported AND (signature IS NULL OR batch_root IS NULL))
+                          AS shed
+               FROM track_mbids
+               WHERE track_id IN (SELECT track_id FROM album_tracks WHERE album_id = %s::uuid)""",
+            [p["album_id"]])[0]
+        if bindings["own_unsealed"]:
+            fatal.append(f"{label}: {bindings['own_unsealed']}/{bindings['n']} track bindings "
+                         "unsealed — run sign_audio on the master first")
+        if bindings["shed"]:
+            warns.append(f"{label}: {bindings['shed']}/{bindings['n']} imported track bindings "
+                         "whose seal was shed — not shipped (informational)")
 
         manifest_owned = next(
             e["owned_on_master"] for e in _manifest_cache["picks"]
@@ -357,6 +390,10 @@ def build_bundle(conn, picks: list[dict]) -> dict:
         "format": BUNDLE_FORMAT,
         "version": BUNDLE_VERSION,
         "identity_rule": IDENTITY_RULE,
+        # what its records were sealed under, read by the importer before
+        # any of them (seed_import._readable_envelopes)
+        "record_versions": dict(RECORD_VERSIONS),
+        "matcher_version": rs.MATCHER_VERSION,
         "manifest": [
             {"rank": p["rank"], "tier": p["tier"], "artist": p["artist"],
              "title": p["title"], "album_id": p["album_id"],
