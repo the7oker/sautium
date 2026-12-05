@@ -83,7 +83,9 @@ def change_dsp(knobs: Dict[str, Any]) -> Dict[str, Any]:
     then. A filter (`filter`, `filter1x`) and a shaper are given by name and
     sent as the index HQPlayer's list gives that name right before its Set*
     (_DspChange._knob): a name it does not list now is refused in words and
-    nothing is sent for it. A refused knob is reported in HQPlayer's words
+    nothing is sent for it. `slot` ("1x" or "nx") with `filter` alone sets
+    that one of HQPlayer's two filter slots, the other sent as State reports
+    it in the same sequence (B-264). A refused knob is reported in HQPlayer's words
     and the rest still go; a held Status HQPlayer did not answer — a build it did not finish, a
     connection that broke — an output lent meanwhile, and a newer intent that
     supersedes the rest of the change (another DSP change, a switch away:
@@ -252,6 +254,21 @@ class _DspChange:
             state = hqp.get_state()
             if state is None and not hqp.answered:
                 raise _Unanswered(f"HQPlayer did not answer ({hqp.refusal()})")
+            slot = self.knobs.get("slot")
+            if slot is not None:
+                # One slot: HQPlayer has no command for one, so the other goes
+                # with it as State reports it here, in this sequence — one its
+                # own window set a moment ago stays. An unset 1x stays as it is
+                # sent: `value` alone, as HQPlayer's SDK sends it.
+                if state is None or not state["slots_reported"]:
+                    self.failed[knob] = (
+                        f"HQPlayer did not report its state ({hqp.refusal()})" if state is None
+                        else "HQPlayer does not report its 1x and Nx filters apart, so one cannot be set alone")
+                    return None
+                if slot == "1x":
+                    one = {"filter": state["filterNx"], "filter1x": one["filter"]}
+                elif state["filter1x"] >= 0:
+                    one["filter1x"] = state["filter1x"]
             if (state is not None and state["slots_reported"] and one["filter"] == state["filterNx"]
                     and one.get("filter1x", state["filter1x"]) == state["filter1x"]):
                 self.applied.update(one)
@@ -4595,6 +4612,7 @@ class HqpBackend(PlayerBackend):
         idx, item, foreign = playing
         extra = {"genre": status.genre, "process_speed": status.process_speed,
                  "limited": status.limited, "active_mode": status.active_mode,
+                 "src_rate": status.src_rate,
                  **{k: getattr(status, k) for k in STATUS_READINGS}}
         if foreign:
             extra["source"] = "external"

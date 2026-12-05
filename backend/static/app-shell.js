@@ -10301,14 +10301,16 @@
   // sets — none while nothing plays or waits in the queue: a tap sets both.
   const HQP_SLOT_HINT = { '1x': '44.1 and 48 kHz sources', nx: '88.2 kHz and above' };
   // What the slot in use (the state's `in_use`, read where the screen reads
-  // HQPlayer) follows, from the player's status: a play that starts or
-  // stops, another track, and — stopped — the queue the next play starts
-  // from, edited. The screen reads HQPlayer again when it moves; a status
-  // that says nothing of the output (disconnected, none yet) moves nothing.
+  // HQPlayer) follows, from the player's status: playing or paused, the
+  // rate of the source HQPlayer decodes (`src_rate`) — the slot is the
+  // rate's, whoever queued the track —; stopped, the slot the queue rests
+  // on, its file and the queue's version. The screen reads HQPlayer again
+  // when it moves; a status that says nothing of it — disconnected, none
+  // yet, a play whose rate HQPlayer has not said yet — moves nothing.
   function hqpHeardKey(st) {
     if (!st || st.state === 'disconnected') return null;
-    return st.state === 'playing' || st.state === 'paused' ? `on ${st.track_id}`
-      : `off ${st.track_id} ${st.playlist_version}`;
+    if (st.state === 'playing' || st.state === 'paused') return st.src_rate ? `on ${st.src_rate}` : null;
+    return `off ${st.track_index} ${st.media_file_id} ${st.track_id} ${st.playlist_version}`;
   }
   function hqpFilterSlots(st, filters, inUse, slotWord) {
     if (!st.slots_reported) {
@@ -11440,25 +11442,27 @@
       hereReconnect.abort();
       if (hqpScreenMounted && hqpScreenMounted.screen === screen) hqpScreenMounted = null;
     };
+    // One status may move several of these at once: the screen is read once
     const onDiagnosis = (e) => {
       if (!document.contains(screen)) return detachDiag();
+      let reload = false;
       const d = e.detail && e.detail.diagnosis;
-      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; load(); }
+      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; reload = true; }
       const hold = e.detail && e.detail.hold;
       if (hold && hold.by === 'benchmark') {
         const hint = screen.querySelector('[data-hqp-bench-hint]');
         if (hint) hint.textContent = hqpBenchProgress(hold);
       }
-      if (!!hold !== shownHold) { shownHold = !!hold; load(); }
+      if (!!hold !== shownHold) { shownHold = !!hold; reload = true; }
       const heard = hqpHeardKey(e.detail);
       if (heard !== null) {
-        if (shownHeard !== null && heard !== shownHeard) load();
+        if (shownHeard !== null && heard !== shownHeard) reload = true;
         shownHeard = heard;
       }
       const building = e.detail && e.detail.building;
       if (buildKey(building) !== shownBuilding) {
         shownBuilding = buildKey(building);
-        load();
+        reload = true;
       } else {
         const note = screen.querySelector('[data-hqp-build-note]');
         if (note) {
@@ -11466,6 +11470,7 @@
           note.hidden = !note.textContent;
         }
       }
+      if (reload) load();
     };
     const onRoute = () => { if (!document.contains(screen)) detachDiag(); };
     document.addEventListener('np-update', onDiagnosis);
@@ -11782,7 +11787,9 @@
         // Its facts: none for a filter HQPlayer does not describe (HQPlayer 5)
         // while the node holds no atlas
         const facts = row.filter ? hqpFactsHtml(row.filter.facts, { twin: false }) : '';
-        const mark = hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true });
+        // The marks are read for the source heard: the slot that runs it
+        const mark = !inUse || inUse.slot === row.slot
+          ? hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true }) : '';
         return `
           <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter" data-slot="${row.slot}"${waits || filtersMissing ? ' disabled' : ''}>
             <span class="hqp-row-label">${row.label} ${mark}${row.badge ? `<span class="ab-badge is-row">${row.badge}</span>` : ''}</span>
@@ -11980,10 +11987,11 @@
           const filt = (s.filters || []).find(f => f.name === name);
           if (!filt) return;
           // To the slot in use, read by the route at the tap; to both while
-          // nothing plays or waits in the queue — said, as no row is marked
+          // none is known — nothing plays or waits in the queue, or a stream
+          // not played yet — said, as no row is marked
           serialized('hqp.config', async () => {
             const out = await postHqpFilter(name, null);
-            if (out && out.by === 'nothing' && !Object.keys(out.failed).length) {
+            if (out && (out.by === 'nothing' || out.by === 'unknown') && !Object.keys(out.failed).length) {
               notices.toast({ kind: 'info', key: 'hqp.slots', title: 'Set for 1x and Nx' });
             }
             await load();

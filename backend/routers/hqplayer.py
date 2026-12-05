@@ -20,8 +20,8 @@ six filter and modulator tools read through /assistant/{tool}
 (hqp_assistant), the one path of both its tool surfaces.
 
 The screen reads state on mount and at the player status's events (a
-build, a hold, a diagnosis, another track or its start or stop) — no
-polling. If the user changes settings via HQP Desktop, a manual refresh
+build, a hold, a diagnosis, the rate HQPlayer decodes, and stopped the
+slot the queue rests on) — no polling. If the user changes settings via HQP Desktop, a manual refresh
 in the UI picks up the new values.
 """
 
@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from config import settings
 
@@ -87,6 +87,9 @@ def _save_favorites(favs: List[str]) -> None:
 # -- Request models -----------------------------------------------------------
 
 class ConfigRequest(BaseModel):
+    # A filter is /filter's: a page or an assistant still sending one here is
+    # refused (422), never answered "ok" with nothing changed
+    model_config = ConfigDict(extra="forbid")
     # A shaper by the name HQPlayer lists it under, as a filter (/filter):
     # the DSP change sends the index its list gives the name at that moment
     # (hqp_backend._DspChange._knob) — an index read when the screen was
@@ -101,8 +104,7 @@ class ConfigRequest(BaseModel):
 class FilterRequest(BaseModel):
     name: str = Field(..., max_length=128)      # as HQPlayer lists it
     # HQPlayer's slot it goes to — 1x (a source under 50 kHz), Nx (every
-    # other) or both; none named: the slot in use (_in_use), both while
-    # nothing plays or waits in the queue
+    # other) or both; none named: the slot in use, else both (_slot_for)
     slot: Optional[Literal["1x", "nx", "both"]] = None
 
 
@@ -410,8 +412,8 @@ def _in_use(state: Optional[dict], heard: Optional[_Heard]) -> Optional[Dict[str
     under 50 kHz while HQPlayer has a 1x filter set, else Nx
     (hqp_rate_check.running_slot) — and whether that source plays
     (`by`: "playing", paused included) or is the one Play would start
-    ("next"). None while HQPlayer reports no slots (HQPlayer 5) or nothing
-    plays or waits in the queue: a favourite goes to both then."""
+    ("next"). None while HQPlayer reports no slots (HQPlayer 5) or no source
+    is known (_source_heard): a favourite goes to both then (_slot_for)."""
     if not state or not state["slots_reported"] or heard is None:
         return None
     return {"slot": running_slot("nx", "1x" if state["filter1x"] >= 0 else None, heard.rate),
@@ -677,66 +679,55 @@ def set_config(req: ConfigRequest) -> Dict[str, Any]:
 def set_filter(req: FilterRequest) -> Dict[str, Any]:
     """A filter by name into one of HQPlayer's two slots, or both (B-264) —
     the HQPlayer screen's rows and favourites, and the assistant's
-    hqplayer_set_filter on both its surfaces. HQPlayer takes the two in one
-    SetFilter (`value` the Nx slot, `value1x` the 1x) and has no command for
-    one: a slot is changed by sending the other's filter as HQPlayer reports
-    it now, read here right before the change — its own window may have
-    changed it since a screen was drawn — and an unset 1x slot stays unset
-    (no `value1x`, as HQPlayer's control SDK sends it). No slot named: the
-    slot in use (_in_use), both while nothing plays or waits in the queue.
-    The change is change_dsp's, and its answer is too, with `slot` — the one
-    set — and `by`, why that one: "asked", "playing", "next", "nothing"
-    (nothing plays or waits) or "unreported" (an HQPlayer that reports no
-    slots — 5 — has one filter row, set in both). One slot alone of such an
-    HQPlayer, or one whose other slot holds a filter its list does not name
-    now, is refused in `failed` and nothing is sent. 409 and 503 as /config."""
+    hqplayer_set_filter on both its surfaces. The change is change_dsp's —
+    one slot set with the other as HQPlayer reports it in the change's own
+    sequence (`slot`, _DspChange._knob) — and its answer is too, with `slot`,
+    the one set, and `by`, why that one: "asked"; with none named the slot
+    in use (_in_use) — "playing" or "next" —, else both: "nothing" (nothing
+    plays or waits in the queue), "unknown" (what plays or waits says its
+    rate only once HQPlayer plays it: a stream) or "unreported" (an HQPlayer
+    that reports no slots — 5 — has one filter row, set in both). 409 and
+    503 as /config."""
     link = _chosen_link()
     try:
-        if req.slot == "both":
-            return {**change_dsp({"filter": req.name, "filter1x": req.name}), "slot": "both", "by": "asked"}
-        if manager.held is not None:
-            raise OutputHeld(manager.held)
-        link.refuse()
-        with link.asking() as hqp:
-            state = hqp.get_state()
-            if state is None:
-                raise HTTPException(status_code=503, detail=f"HQPlayer did not report its state ({hqp.refusal()})")
-            filters = hqp.get_filters()
-            unlisted = None if filters is not None else hqp.refusal()
-            status = hqp.get_status() if req.slot is None else None
-        in_use = _in_use(state, _source_heard(status)) if req.slot is None else None
         if req.slot is not None:
-            slot, by = req.slot, "asked"
-        elif in_use is not None:
-            slot, by = in_use["slot"], in_use["by"]
+            aimed = {"slot": req.slot, "by": "asked"}
         else:
-            slot, by = "both", "nothing" if state["slots_reported"] else "unreported"
-        aimed = {"slot": slot, "by": by}
-        if slot == "both":
+            if manager.held is not None:
+                raise OutputHeld(manager.held)
+            link.refuse()
+            with link.asking() as hqp:
+                state = hqp.get_state()
+                if state is None:
+                    return {**_not_sent(f"HQPlayer did not report its state ({hqp.refusal()})"),
+                            "slot": None, "by": None}
+                status = hqp.get_status()
+            aimed = _slot_for(state, status)
+        if aimed["slot"] == "both":
             return {**change_dsp({"filter": req.name, "filter1x": req.name}), **aimed}
-        if not state["slots_reported"]:
-            return {**_not_sent("HQPlayer does not report its 1x and Nx filters apart, "
-                                "so one cannot be set alone"), **aimed}
-        nx, x1 = state["filterNx"], state["filter1x"]
-        if slot == "nx" and x1 < 0:
-            return {**change_dsp({"filter": req.name}), **aimed}
-        if filters is None:
-            return {**_not_sent(f"HQPlayer did not list its filters ({unlisted})"), **aimed}
-        kept = next((f["name"] for f in filters if f["index"] == (nx if slot == "1x" else x1)), None)
-        if kept is None:
-            return {**_not_sent(f"HQPlayer does not list the filter its {'Nx' if slot == '1x' else '1x'} "
-                                "slot holds now"), **aimed}
-        return {**change_dsp({"filter": kept, "filter1x": req.name} if slot == "1x"
-                             else {"filter": req.name, "filter1x": kept}), **aimed}
+        return {**change_dsp({"filter": req.name, "slot": aimed["slot"]}), **aimed}
     except (OutputHeld, Building, Dropped, NotAnswering) as e:
         raise _busy(e)
     except (BrokenPipeError, ConnectionError, OSError) as e:
         raise HTTPException(status_code=503, detail=f"HQPlayer not reachable: {e}")
 
 
+def _slot_for(state: dict, status) -> Dict[str, str]:
+    """The slot a filter named with no slot goes to (set_filter), from
+    HQPlayer's State and Status: the slot in use, else both — and why."""
+    in_use = _in_use(state, _source_heard(status))
+    if in_use is not None:
+        return in_use
+    if not state["slots_reported"]:
+        return {"slot": "both", "by": "unreported"}
+    playing = status is not None and status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+    waiting = manager.queue.item_at(manager.latest_status.get("track_index") or 1) is not None
+    return {"slot": "both", "by": "unknown" if playing or waiting else "nothing"}
+
+
 def _not_sent(why: str) -> Dict[str, Any]:
     """/filter's answer for a filter it sends nothing for, as change_dsp
-    answers a knob HQPlayer does not list."""
+    answers a knob it cannot send."""
     return {"ok": False, "applied": {}, "failed": {"filter": why}, "building": None, "pending": []}
 
 

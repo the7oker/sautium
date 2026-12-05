@@ -188,7 +188,8 @@ _HQP_SLOTS = {"1x": "the 1x slot (44.1 and 48 kHz sources)",
               "both": "both slots, 1x and Nx"}
 _HQP_SLOT_BY = {"playing": "the one this track uses",
                 "next": "the one the next track uses",
-                "nothing": "nothing plays or waits in the queue"}
+                "nothing": "nothing plays or waits in the queue",
+                "unknown": "the track's rate is known only once HQPlayer plays it"}
 
 
 def hqp_slot(slot: str) -> tuple:

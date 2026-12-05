@@ -8301,6 +8301,27 @@ def test_a_pick_in_one_slot_sends_the_other_as_hqplayer_reports_it_at_the_pick(
     assert (st["filterNx"], st["filter1x"], st["slots_reported"]) == (1, 1, True)
 
 
+def test_the_other_slot_is_read_in_the_changes_own_sequence(fake, output, monkeypatch):
+    """The other slot's filter is read where the change is sent — the DSP
+    change's own command sequence (_DspChange._knob) —, never where the
+    route chose the slot: a change in HQPlayer's own window while the change
+    waits for its turn stays."""
+    hqp_router = _screen(monkeypatch)
+    fake.filter_names = ["poly-sinc-gauss-long", "poly-sinc-ext2", "sinc-M"]
+    fake.sources["A/01.flac"] = (44100, False)
+    before, out = len(fake.arrivals), []
+    release = fake.hold("GetFilters")               # the change's list: its sequence under way
+    picking = threading.Thread(target=lambda: out.append(_set_slot(hqp_router, "sinc-M")), daemon=True)
+    picking.start()
+    assert _wait(lambda: "GetFilters" in [c for _, c in fake.arrivals[before:]], timeout=5)
+    with fake._lock:
+        fake.slots["nx"] = 1                        # HQPlayer's own window, meanwhile
+    release()
+    picking.join(10)
+    assert (out[0]["slot"], out[0]["by"]) == ("1x", "playing")
+    assert _set_filters(fake) == [{"value": "1", "value1x": "2"}]
+
+
 @pytest.mark.parametrize("value_alone", ["both", "keeps"])
 def test_a_filter_with_no_slot_named_goes_to_the_slot_in_use(fake, output, monkeypatch, value_alone):
     """The owner's word (EVENING-FIX-1 §3.5): a favourite — and the assistant
@@ -8308,7 +8329,9 @@ def test_a_filter_with_no_slot_named_goes_to_the_slot_in_use(fake, output, monke
     (`in_use`): the one the source playing runs (1x under 50 kHz while HQPlayer
     has a 1x filter set, else Nx), paused or not; with nothing playing, the one
     of the file the queue rests on, the track Play would start ("next"); with
-    nothing there, or a stream whose format is not known yet, both."""
+    nothing there ("nothing"), or a stream whose rate is not known until it
+    plays ("unknown"), both. The player status carries the rate HQPlayer
+    decodes (`src_rate`): the screen reads the slot again when it moves."""
     from playback import hqp_load
     mgr, b = output
     hqp_router = _screen(monkeypatch)
@@ -8318,6 +8341,7 @@ def test_a_filter_with_no_slot_named_goes_to_the_slot_in_use(fake, output, monke
     fake.sources["A/01.flac"] = (44100, False)
     in_use = lambda: hqp_router.get_state(dsp=True)["in_use"]               # noqa: E731
     assert in_use() == {"slot": "1x", "by": "playing"}
+    assert _wait(lambda: mgr._latest_status.get("src_rate") == 44100)
     out = _set_slot(hqp_router, "sinc-M")
     assert (out["slot"], out["by"]) == ("1x", "playing") and _set_filters(fake)[-1] == {"value": "0", "value1x": "2"}
     fake.sources["A/01.flac"] = (96000, False)
@@ -8340,11 +8364,11 @@ def test_a_filter_with_no_slot_named_goes_to_the_slot_in_use(fake, output, monke
     assert in_use() == {"slot": "nx", "by": "next"}
     out = _set_slot(hqp_router, "sinc-M")
     assert (out["slot"], out["by"]) == ("nx", "next") and _set_filters(fake)[-1] == {"value": "2"}
-    # nothing to rest on that says its format: both
+    # what the queue rests on says no rate (a stream, until it plays): both
     monkeypatch.setattr(hqp_load, "file_source", lambda opener: None)
     assert in_use() is None
     out = _set_slot(hqp_router, "poly-sinc-ext2")
-    assert (out["slot"], out["by"]) == ("both", "nothing") and _set_filters(fake)[-1] == {"value": "1", "value1x": "1"}
+    assert (out["slot"], out["by"]) == ("both", "unknown") and _set_filters(fake)[-1] == {"value": "1", "value1x": "1"}
     # an empty queue
     monkeypatch.setattr(hqp_router, "manager", types.SimpleNamespace(
         held=None, active=None, latest_status={}, queue=types.SimpleNamespace(item_at=lambda index: None)))
@@ -8372,20 +8396,24 @@ def test_hqplayer_5s_one_filter_row_sets_both_and_no_slot_alone(fake, output, mo
     assert len(_set_filters(fake)) == 1
 
 
-def test_a_slot_whose_other_holds_a_filter_hqplayer_does_not_list_is_refused_in_words(fake, output, monkeypatch):
-    """One slot is set only with the other's filter beside it: one HQPlayer's
-    list does not name now, or a list it did not give, refuses the pick in
-    words and sends nothing — never a SetFilter that would change both."""
+def test_one_slot_keeps_the_others_index_as_hqplayer_reports_it(fake, output, monkeypatch):
+    """The other slot goes back as State reports it — its index, whatever
+    HQPlayer's list names now —, and a pick HQPlayer gives no list for is
+    refused in its words, nothing sent; a filter /config is sent is refused
+    there, never answered "ok" with nothing changed."""
+    from pydantic import ValidationError
     hqp_router = _screen(monkeypatch)
     fake.filter_names = ["poly-sinc-gauss-long", "sinc-M"]
     with fake._lock:
-        fake.slots.update(nx=7, x1=1)
-    out = _set_slot(hqp_router, "sinc-M", "1x")
-    assert out["ok"] is False and out["failed"] == {"filter": "HQPlayer does not list the filter its Nx slot holds now"}
+        fake.slots.update(nx=7, x1=0)
+    assert _set_slot(hqp_router, "sinc-M", "1x")["ok"]
+    assert _set_filters(fake) == [{"value": "7", "value1x": "1"}]
     fake.replies["GetFilters"] = '<GetFilters result="Error">no output device</GetFilters>'
     out = _set_slot(hqp_router, "sinc-M", "nx")
     assert out["ok"] is False and out["failed"] == {"filter": "HQPlayer did not list its filters (no output device)"}
-    assert _set_filters(fake) == []
+    assert len(_set_filters(fake)) == 1
+    with pytest.raises(ValidationError):
+        hqp_router.ConfigRequest(filter="sinc-M", filter1x="sinc-M")
 
 
 def test_the_assistant_sets_the_slot_in_use_or_the_one_asked_and_says_which(fake, output, monkeypatch):
