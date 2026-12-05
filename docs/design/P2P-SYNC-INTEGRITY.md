@@ -432,7 +432,9 @@ data "when" is what defeats a plagiarist (identical content signed later =
 endorser, not author; see *The karma curve* and *Notary scaling*). So
 phase-1 signing is a **two-signature** flow: the node author-signs its
 records, batches them into a Merkle tree, submits the **root** to the
-Worker once, and gets back `sautium-timestamp:v1:{root}:{date}` signed by
+Worker once, and gets back `sautium-timestamp:v1:{root}:{date}` (v2 since
+2026-09-06: `sautium-timestamp:v2:{root}:{date}:{ip_hash}`, the requesting
+address's peppered hash added — `record_sig.timestamp_payload`) signed by
 the master authority. Each record then stores its author signature **plus**
 a Merkle inclusion proof to that batch root and the Worker's signed
 `{root, date}`. This is the per-batch notary Merkle (one Worker call per
@@ -756,7 +758,10 @@ the ceiling and collapsed the planned tiers into one task.
   2026-11-02 a daily cap per address (the exact IPv4, the IPv6 /48)
   under the Worker's daily ceiling on births: identity birth is a
   once-per-lifetime event, so no honest CGNAT crowd approaches them.
-- **Certificate v2 wire format (shipped 2026-08-17):**
+- **Certificate v2 wire format (shipped 2026-08-17;** as of 2026-12-05 the
+  certificate is v4, `CERT_VERSION` 4, over an eleven-field payload that adds
+  the email domain token and the predecessor key — `canonical_payload` in
+  `desktop/p2p/birth_cert.py`, mirrored in `worker/verify.js`**):**
   `{v: 2, pubkey, issued_at, method: pow|email, difficulty,
   params_version, email_token, email_class, issuer, sig}` over the
   fixed nine-field payload
@@ -1446,8 +1451,9 @@ price(action, client) = base(action) × load_mult(headroom) × sim_mult(cluster)
   legitimately dearer, its ceiling below 25%. Merges with the planned
   hardware-tier work.
 - **load_mult** — progressive near the ceiling; HQP playing = low
-  headroom = expensive. Merges with the backlogged playback-aware
-  throttling — one mechanism serves both.
+  headroom = expensive. Merges with the playback-aware throttling — one
+  mechanism serves both (that throttling shipped 2026-11-28 as
+  `load_meter.listening`: `docs/design/HARDWARE-TIERS.md` § 7).
 - **sim_mult** — the statistical layer above.
 
 Engineering shape:

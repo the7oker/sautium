@@ -100,8 +100,16 @@ A. Outbound destinations. List every host the software can connect to, with
        sign-in or key),
      desktop/db_init.py, desktop/python_env.py and desktop/service_manager.py
        (components the launcher downloads: PostgreSQL, Python, packages,
-       ffmpeg, Node.js), backend/streaming/service.py (the audition
-       downloader updates itself from PyPI at backend start),
+       ffmpeg, Node.js), backend/streaming/ytdlp_release.py (the audition
+       downloader: yt-dlp's own build from its GitHub release, checked
+       against yt-dlp's pinned release key before it is unpacked — at the
+       backend's start, then daily; since 2026-11-02),
+     backend/agent_install.py (Claude Code fetched from npm on a published
+       image, the first time the person picks it, at the version the
+       release's lockfile pins and checked against it — since 2026-12-02),
+     desktop/tls_trust.py (how every HTTPS client of the node's code
+       verifies: the operating system's trust; tests/test_tls_trust.py
+       names each client that is not held to it, with its reason),
      backend/gear_registry.py and backend/routers/gear_models.py (the
        loudspeaker measurement registry, on the owner's request),
      backend/model_cache.py, backend/clap_model.py, backend/translation.py,
@@ -160,10 +168,10 @@ D. Demo policy. The claim: a track not owned by the node streams in full from
 
 E. Sync gate. The claim: a record arriving over the peer network is
    inserted only if its author seal verifies; unsigned or mis-signed records
-   are dropped; the Last.fm tables never travel. One exception is by
-   design: the mean `embeddings` row carries no seal — the signed unit is
-   the segment (docs/design/P2P-SYNC-INTEGRITY.md) — so state it rather
-   than report it, and confirm nothing else lands unsigned. Verify in
+   are dropped; the Last.fm tables never travel. The mean `embeddings` row
+   carries no seal and does not travel (since 2026-11-03): the signed unit
+   is the segment (docs/design/P2P-SYNC-INTEGRITY.md), and the importer
+   derives the mean itself — so confirm that nothing lands unsigned. Verify in
    desktop/sync_client.py (_import_items — the one import gate, imported by
    the Docker backend from the read-only desktop mount), desktop/p2p/record_sig.py
    (verify_seal / verify), backend/routers/sync.py (_load_carry and the
@@ -252,7 +260,8 @@ and by design; the report should list them as matches, not discrepancies:
   the `sync.p2p_enabled` setting); chat, relay and diagnostics are not.
 - The **Last.fm keys ship in source** (`backend/app_keys.py`), as in every
   desktop scrobbler; `.gitleaks.toml` allowlists those, the master node's
-  public pins, the test vectors and fixtures, and one type annotation.
+  public pins, the test vectors and fixtures, npm's public registry signing
+  keys (a test fixture), and one type annotation.
 - The **output scan** sends two datagrams (SSDP to UDP 1900, HQPlayer's
   `<discover/>` to UDP 4321) to every address of the node's own subnets when
   the Output picker opens; nothing listens for it and nothing in it
@@ -288,9 +297,14 @@ and by design; the report should list them as matches, not discrepancies:
   CORS preflight the node never answers, about a page on one of the node's
   own hosts; it reads 16 KiB at most and logs each kind of violation once, 32
   kinds at most (`backend/csp.py`). A device on the LAN can still post its own.
-- The audition downloader (yt-dlp) **updates itself from PyPI** at every
-  backend start (`backend/streaming/service.py`) — a supply-chain channel
-  the project accepts knowingly, because the tool breaks weekly otherwise.
+- The audition downloader (yt-dlp) **updates itself from its GitHub
+  releases** — at the backend's start, then daily — because the tool breaks
+  weekly otherwise: upstream's own self-contained build, taken only when the
+  release's sums carry a signature of yt-dlp's release key pinned in
+  `backend/streaming/ytdlp_release.py` and the archive matches them, run
+  from the node's cache and checked again before each process runs it
+  (since 2026-11-02; before that, from PyPI). The channel is yt-dlp's
+  release process, accepted knowingly.
 - A **third public pin** ships beside the master's: the birth authority's
   key (`backend/birth_authority.py`, `desktop/p2p/birth_cert.py`).
 - The updater takes signed release tags only (`docs/RELEASING.md`): an

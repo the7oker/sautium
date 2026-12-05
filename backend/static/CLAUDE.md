@@ -285,7 +285,8 @@ architecture is **done**, and the legacy single-file prototype
   Queue sheet), the AI overlay, and most screen-scoped `fetch` calls.
 - **`player.js`** — transport/SSE primitives shared across screens:
   the `/api/events` subscription (one multiplexed stream per tab:
-  hello, status, preview, research, chat, mb, lb, notice, meter, library —
+  hello, status, preview, slots, reach, research, chat, mb, lb, artist,
+  notice, identity, meter, library —
   `hello` opens every connection, the page's cue to re-state what it asks
   of the stream; `library` carries the Library's words, handed on as
   `sautium:library` to `libraryWake`) plus `window.playerCmd`, `window.playTrack`,
@@ -628,8 +629,8 @@ The active set comes from the server as a **snapshot** on
 `/api/events` (`{"t": "notice"}`), derived in
 `backend/routers/settings.py::_notices_state()` from the cooldown
 ledger, the slice cycles' status rows (`mb_slice.status`,
-`lb_slice.status`), the music folder (owned
-files known but the path empty), the media binaries on PATH, the
+`lb_slice.status`), the music folders (since 2026-11-26 one look each of
+the library's folders: owned files known, the folder not answering), the media binaries on PATH, the
 stream providers' health (`streaming.service.provider_health`), the
 providers that stepped aside by their own word (`providers_aside`, since
 2026-11-14: the provider's state read as it stands, its own id for the key
@@ -668,8 +669,9 @@ and the action runs. A condition with no
 ledger
 keeps its `since` in `_derived_since` (`routers/settings.py`); its
 producers wake the channel on the bad AND the good transition. The music
-folder: every stream derives the set on every wake, so the readers share
-one look run by a worker thread (`scanner.folder_unreachable_now`) and wait
+folders: every stream derives the set on every wake, so the readers share
+one look run by a worker thread (`scanner.folders_unreachable_now`, a look
+at each folder of the library since 2026-11-26) and wait
 for it a few seconds at most — a look that takes longer reads as a dead
 mount, unless a newer word says the folder answers — and the derivation
 never wakes the channel itself (on a flapping share it would wake itself
