@@ -84,8 +84,17 @@ def test_the_one_verify_refuses_every_small_order_encoding(key):
 def test_the_one_verify_says_no_to_what_is_not_a_key_or_a_signature():
     sig = REAL.sign(b"m")
     for pub, signature in ((REAL.pub[:-2], sig), ("zz" * 32, sig), (None, sig), (REAL.pub, sig[:63]),
-                           (REAL.pub, None), (REAL.pub, sig + b"\x00")):
+                           (REAL.pub, None), (REAL.pub, sig + b"\x00"), (REAL.pub, sig.hex())):
         assert node_identity.verify_signature(b"m", signature, pub) is False
+    # No signature is not the message's first 64 bytes read as one (PyNaCl's
+    # combined form).
+    assert node_identity.verify_signature(sig + b"m", None, REAL.pub) is False
+
+
+def test_the_one_verify_takes_any_bytes_like_signature():
+    sig = REAL.sign(b"m")
+    for form in (sig, bytearray(sig), memoryview(sig)):
+        assert node_identity.verify_signature(b"m", form, REAL.pub) is True
 
 
 @SIGNERS
@@ -229,17 +238,49 @@ def test_receipts_and_vouchers(who, holds):
     assert chat_wire.mail_voucher_holds(voucher, OTHER.pub, who.pub, chat_client._verify) is holds
 
 
+@SIGNERS
+def test_slice_receipts(who, holds, monkeypatch):
+    """A catalogue slice's receipt, MB's and LB's, under a certificate the
+    authority did sign for the key: the receipt is still the key's to make."""
+    import base64
+    import gzip
+
+    from desktop.p2p import lb_slice_queries, mb_slice_queries
+    from tests.slice_certs import certificate, certified, trust
+
+    trust(monkeypatch)
+    gid = "0b0c25f4-f31c-46a5-a4fb-ccbf53d663bd"
+    mb = {"dump_version": "20260916-002105", "artists_matched": {"Jon Hopkins": [1]}, "truncated": [],
+          "tables": {"mb_artist": [[1, gid, "Jon Hopkins", "Jon Hopkins"] + [None] * 15]}}
+    lb = {"dump_version": "20260915-000002", "artist": [1200, 340], "truncated": False,
+          "recordings": [["11111111-1111-4111-8111-111111111111", 900, 250, [gid]]]}
+    for queries, key, one in ((mb_slice_queries, "Jon Hopkins", mb), (lb_slice_queries, gid, lb)):
+        blob = (queries.name_blob if queries is mb_slice_queries else queries.slice_blob)(key, one)
+        entry = certified({"dump_version": one["dump_version"], "author_pubkey": who.pub,
+                           "sig": who.sign(queries.receipt_message_for(blob)).hex(),
+                           "blob_gz": base64.b64encode(gzip.compress(blob)).decode("ascii")},
+                          certificate(who.pub))
+        assert (queries.verify_slice_entry(key, entry) is not None) is holds
+
+
 def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
     """The node's code holds no other Ed25519 verify — a new one would take
-    small-order keys again: no `Ed25519PublicKey` at all, and no
-    `VerifyKey(…).verify(…)` but the one. release_verify checks release tags
-    against the keys the installed tree lists (desktop/release_signers), the
-    owner's, with no peer's key in reach."""
+    small-order keys again: no `Ed25519PublicKey` at all (imported, aliased
+    or reached as an attribute), no libsodium verify by its bindings, and no
+    `.verify(…)` on a `VerifyKey` — made in the call or bound to a name first
+    — but the one. release_verify checks release tags against the keys the
+    installed tree lists (desktop/release_signers), the owner's, with no
+    peer's key in reach."""
     import ast
     repo = BACKEND.parent
     allowed = {("desktop/release_verify.py", "Ed25519PublicKey"),
                ("desktop/release_verify.py", "from_public_bytes.verify"),
                ("desktop/node_identity.py", "VerifyKey.verify")}
+    bindings = {"crypto_sign_open", "crypto_sign_verify_detached"}
+
+    def callee(call):
+        return getattr(call.func, "id", getattr(call.func, "attr", None))
+
     found = []
     for part in ("backend", "desktop", "mcp", "scripts/setup.py", "scripts/host_agent.py"):
         path = repo / part
@@ -247,14 +288,27 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
             rel = f.relative_to(repo).as_posix()
             if "/tests/" in rel or f.name.startswith("test_"):
                 continue
-            for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"), filename=rel)):
-                if isinstance(node, ast.ImportFrom) and any(a.name == "Ed25519PublicKey" for a in node.names):
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=rel)
+            verify_keys = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                           and isinstance(node.value, ast.Call) and callee(node.value) == "VerifyKey"
+                           for t in node.targets if isinstance(t, ast.Name)}
+            for node in ast.walk(tree):
+                if ((isinstance(node, (ast.ImportFrom, ast.Import))
+                     and any(a.name.rsplit(".", 1)[-1] == "Ed25519PublicKey" for a in node.names))
+                        or (isinstance(node, ast.Attribute) and node.attr == "Ed25519PublicKey")):
                     what = "Ed25519PublicKey"
-                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                      and node.func.attr == "verify" and isinstance(node.func.value, ast.Call)
-                      and getattr(node.func.value.func, "id", getattr(node.func.value.func, "attr", None))
-                      in ("VerifyKey", "from_public_bytes")):
-                    what = getattr(node.func.value.func, "id", getattr(node.func.value.func, "attr", None)) + ".verify"
+                elif ((isinstance(node, (ast.ImportFrom, ast.Import)) and any(a.name in bindings for a in node.names))
+                        or (isinstance(node, ast.Attribute) and node.attr in bindings)
+                        or (isinstance(node, ast.Name) and node.id in bindings)):
+                    what = "libsodium binding"
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "verify":
+                    made = node.func.value
+                    if isinstance(made, ast.Call) and callee(made) in ("VerifyKey", "from_public_bytes"):
+                        what = callee(made) + ".verify"
+                    elif isinstance(made, ast.Name) and made.id in verify_keys:
+                        what = "VerifyKey.verify"
+                    else:
+                        continue
                 else:
                     continue
                 if (rel, what) not in allowed:

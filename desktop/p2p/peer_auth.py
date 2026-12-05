@@ -15,7 +15,8 @@ the server only records it (verification is lazy — identity_registry.py).
 
 Shared by the launcher and the Docker backend; both peer surfaces verify
 with the same function, both peer clients sign with the same function.
-Depends on `cryptography` only.
+Signatures verify through the node's one verify
+(node_identity.verify_signature, libsodium's).
 """
 
 import base64

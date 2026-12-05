@@ -8,7 +8,8 @@ Supports two modes:
 
 Identity files are stored in %APPDATA%/Sautium/node_identity/.
 
-Requires: `cryptography`, `argon2-cffi` (for accounts), `PyNaCl` (for chat encryption).
+Requires: `cryptography`, `argon2-cffi` (for accounts), `PyNaCl` (every signature check —
+`verify_signature`, the one verify — and chat encryption).
 """
 
 import base64
@@ -1125,8 +1126,11 @@ def verify_signature(message: bytes, signature: bytes, pubkey_hex: str) -> bool:
     key or a signature that is not one."""
     from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
+    # Without a signature PyNaCl reads the message's first 64 bytes as one.
+    if not isinstance(signature, (bytes, bytearray, memoryview)) or len(signature) != 64:
+        return False
     try:
-        VerifyKey(bytes.fromhex(pubkey_hex)).verify(message, signature)
+        VerifyKey(bytes.fromhex(pubkey_hex)).verify(message, bytes(signature))
         return True
     except (BadSignatureError, ValueError, TypeError):
         return False
