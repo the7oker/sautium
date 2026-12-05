@@ -141,9 +141,13 @@ plaintext inside the stream = a tar:
 
 ### Creating a backup (backend job)
 
-_Superseded 2026-09-14: there is no Web UI surface — the backup is a
-launcher function and a CLI, see § "Phase 1 as built". The sketch stays as
-the record of the job's policy, which is unchanged._
+_Superseded 2026-09-14: the backup became a launcher function and a CLI,
+see § "Phase 1 as built". The sketch stays as the record of the job's
+policy, which is unchanged. The Web UI makes one again since 2026-11-19 —
+"Back up now", `POST /api/backup` (`backend/routers/backup.py`,
+`backend/backup_job.py`): no password, the file kept on the node, no route
+serving it — so the `/api/settings/backup` routes below are the sketch's,
+never built (corrected 2026-12-05)._
 
 `POST /api/settings/backup` `{password}` → the job:
 
@@ -427,8 +431,9 @@ loaded 3,894 listens, 657 sessions, 5,729 session tracks and the rest in
 The format and the drivers live in **`desktop/node_backup.py`** — shared by
 the launcher (its own process restores) and the backend (which imports it
 the way `db_migrate` imports `db_init`), not in `backend/backup.py` as
-sketched; that module is the node binding (the job and the CLI; no Web UI
-surface since 2026-09-14). Departures
+sketched; that module is the node binding (the job and the CLI; the Web
+UI's "Back up now" is `backend/backup_job.py` + `routers/backup.py`, since
+2026-11-19 — between 2026-09-14 and then it had no Web UI surface). Departures
 from the sketch above, each for a reason found while building:
 
 - **AEAD with associated data, not SecretBox.** The header must be
@@ -609,7 +614,8 @@ from the sketch above, each for a reason found while building:
   poll, and a backend that dies takes the lock with it, so no stale flag
   can ever hang a backup. A cancel aborts a blocked wait by cancelling the
   statement. pg_dump keeps its snapshot across the pause.
-- **Launcher and CLI only — no Web UI (2026-09-14).** A browser cannot
+- **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
+  again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where
   the file lands, so the Settings › Library card and `/api/settings/backup*`
   were removed. (Since 2026-11-19 the Web UI makes one again — "Back up now",
@@ -710,7 +716,11 @@ launcher helpers); the database half is `python -m backup selftest`.
   import; "Export identity…" / "Import identity…", the identity file of
   `desktop/identity_file.py` since 2026-11-26), `ExportDialog`, `IdentityExportDialog`, `IdentityImportDialog`.
 - `backend/main.py` — wires `PlaybackSignal` to the load meter's samples.
-  No router, no Web UI.
+- `backend/backup_job.py` + `backend/routers/backup.py` — the Web UI's "Back
+  up now" (since 2026-11-19): `POST /api/backup` starts the CLI as the
+  backend's child, `GET` its state and the folder's files, `/cancel`,
+  `/keep-newest`; no route serves a backup file (corrected 2026-12-05: this
+  list said "no router, no Web UI").
 - `backend/share.py` — Product B: the JSON-lines file (writer, reader,
   signed trailer), scope selection, `export_file`, `plan_import`,
   `apply_import` (default / `existing_only`); `python -m backup
@@ -770,3 +780,11 @@ launcher helpers); the database half is `python -m backup selftest`.
   from a *different* account's backup (the same person under two names
   without a rotation record) is refused today; a "listens and preferences
   only" mode for that case is a possible follow-up.
+
+## Key modules
+
+- `backend/backup_job.py` + `backend/routers/backup.py` — "Back up now" in the Web UI: the backup CLI as a child of the backend, no password and no step-up (the file is keyed on the node's own seed, since 2026-11-26), the file kept on the node — no route serves it
+- `desktop/node_backup.py` — Node backup format v2 (`.sbk`: KEK = HKDF-SHA256 of the identity's seed, bound to its public key — whoever holds the seed opens its backups, since 2026-11-26; v1 refused with its words; per-file data key, chunked XChaCha20-Poly1305 with the header as AAD, framed members) + `pg_dump`/`pg_restore` drivers, staged restore opened by the seeds the node holds, the identity folder completed from its own key's backup, selftest on a throwaway seed — shared by launcher and backend (`docs/design/BACKUP.md`)
+- `backend/backup.py` — The node binding and the ONE "make a backup": `python -m backup create\|inspect\|restore\|selftest\|export\|import\|merge` on either interpreter (loads `<data_dir>/backend.env` under the launcher), the node's seed from `p2p_identity.load_signing_key` (restore/inspect/merge open with the seeds the node holds, current and retired), the playback signal as a PostgreSQL session advisory lock (`PlaybackSignal` held by the backend, `PlaybackHold` waited on by the job). The weekly task calls `create` (no password, no flag: it waits while HQPlayer plays here) — a contract; a person's roads pass `--now` and run beside the music. The Web UI makes one and downloads none (`backend/backup_job.py`, since 2026-11-19)
+- `backend/share.py` — Share export/import (BACKUP.md Product B): gzip'd JSON lines with a signed trailer, streamed both ways; every sealed record the node holds under its author's seal, structural rows from the seed builders; import through `SyncClient._import_items` (the gate) after a verify pass, default (add phantoms) or `--existing-only` (create no artist/album/track)
+- `backend/life_merge.py` — Own life-data merge (BACKUP.md Product C): `python -m backup merge <own .sbk>` — same-account rule, the dump streamed once through `pg_restore --data-only -t …` into a scratch schema in the live database, keyed union (listens, sessions, friends, messages, chats, gear, comparisons by ear, allowlisted settings, rotation records) in one transaction, unknown tracks wait; `--dry-run` = rollback

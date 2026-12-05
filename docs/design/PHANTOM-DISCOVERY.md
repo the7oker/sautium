@@ -277,6 +277,47 @@ without audio. This feeds the Discovery
 engine: a phantom is just another row the engine can target and
 score (`DISCOVERY-SEARCH-ENGINE.md` §4).
 
+## Streaming: the switch and the demo channel
+
+The records behind CLAUDE.md's rule "Streaming is a demo channel, and an
+excerpt is nothing" — moved here from CLAUDE.md on 2026-12-05. The audition
+itself is D4 above.
+
+### Streaming follows the streaming library's switch
+
+**Streaming follows the streaming library's switch** (since 2026-11-19):
+`streaming.service.follow_switch` brings the providers, yt-dlp's build and
+its refresh loop up and down with `discovery.phantom_layer`, at the start
+and when the switch moves; `STREAMING_PREVIEW_ENABLED=false` is a
+deployment's own off, never a second switch for a person, and so is
+`STREAMING_PREVIEW_ANALYZE=false` (a line of every compose file since
+2026-11-30): a stream still plays, and the node neither analyses its
+audio nor fetches and embeds its lyrics.
+
+### Streaming is a demo channel, and an excerpt is nothing
+
+**Streaming is a demo channel, and an excerpt is nothing.** The core
+provider (YouTube, `manifest.demo_limited`) streams a track in full at
+most ONCE — the listen is spent past 90 % (`demo_plays`, life data;
+`backend/streaming/demo.py`) — after which the track plays as the
+catalog's 30 s clip (`deezer_preview`, `manifest.excerpt`), the same
+fallback as when the core channel is missing or has nothing. A
+bring-your-own full-length provider is never limited. An excerpt
+(`FetchedAudio.excerpt`) is refused by `PreviewEnricher` before any
+write, decode or provenance row and ignored by the play tracker: no
+analysis, no listen, no scrobble. The ledger has no settings toggle — it
+is the product's legal posture, not a preference. A stream the enricher
+takes waits for its analysis on disk (since 2026-12-01, MODELS-RUN-1):
+`data/stream_spool/`, beside the transcode cache and never its LRU's
+victim, 2 GiB, its files the node's own, opened by no route, token or way
+in of the queue — analysis's input and nothing else, fingerprinted where it
+lies — and gone at its job's end.
+
+### Key modules
+
+- `backend/streaming/demo.py` — The demo policy: the `demo_plays` ledger (one full demo-channel listen per track), the resolve's per-track provider order, the proxy's fetch-time gate (`link_admissible`), the status observer that spends the listen past 90 % and drops the spent buffer
+- `backend/streaming/deezer_catalog.py` + `deezer_preview.py` — Deezer public API in core: the catalog resolve (barcode → album tracklist → track gate, one pacer + memo per process) shared as `DeezerCatalogProvider` by the BYO lossless module and the core 30 s excerpt provider (`deezer_preview`, `manifest.excerpt`, always last in `providers_preferred()`)
+
 ## UI
 
 - **Artist screen → Similar artists**: render local similars first,
@@ -490,8 +531,11 @@ asked by MBID (`backend/canon/confirm.py`, `backend/mb_answers.py`).
 
 - **Volume explosion** — mitigated by D2 (artist eager, albums/tracks
   lazy, 1-hop bound). Never recurse the similarity graph.
-- **External rate limits** — Deezer ~50 req/5s; route all phantom
-  enrichment through the existing global throttle/cooldown. **Log
+- **External rate limits** — phantom discographies come from MusicBrainz
+  (the dump or its slices), not Deezer, since 2026-06-12 (7c4adc60). Deezer's
+  public API (~50 req/5 s) is still asked for artist images, the catalog
+  resolve and the 30 s excerpt, through one pacer per process
+  (`streaming/deezer_catalog.py`) and the global throttle/cooldown. **Log
   what was skipped** — silent truncation reads as "fully enriched"
   when it isn't.
 - **P2P data poisoning** — structure never travels as rows: each node

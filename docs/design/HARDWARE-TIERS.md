@@ -448,6 +448,9 @@ min and 7 h 2 min.
    (auto-detect + `SAUTIUM_PROFILE` env override for diagnostics; the manual
    user_settings picker was built and then REMOVED same day per Valerii's
    call), `/api/settings/hardware` GET (read-only), Library-screen info block.
+   (Since moved and widened — 2026-12-05: the block is on More › Profile ›
+   Hardware profile, and the owner's two model switches write through
+   `PUT /api/settings/hardware/models` and `/hardware/models/kept`.)
 6. ✅ Prewarm list is profile-driven (full = all 4; standard leaves the
    translator lazy — since §6.17 it loads on the first non-ASCII Sound
    query, not on a Cyrillic trigger; lite warms nothing).
@@ -562,3 +565,101 @@ min and 7 h 2 min.
     independence fallback. Mega.nz was evaluated and rejected as a
     bootstrap source (encrypted links need a Mega client, per-IP transfer
     quotas, not a CDN).
+
+---
+
+## 7. The owner's switches and background work (records)
+
+The records behind CLAUDE.md's rules "A hardware profile governs compute,
+never retention" and "Background work waits while HQPlayer plays on this
+machine", and the night window of the dumps' updates — moved here from
+CLAUDE.md on 2026-12-05.
+
+### A hardware profile governs compute, never retention; the model switches; the start-up steps at the owner's yes
+
+**A hardware profile governs compute, never retention.** `full/standard/
+lite` decides what the node derives locally (analysis, pre-warm, thread
+caps); it never decides what the node stores. The model axis is the
+owner's switch since 2026-11-19 (`compute.models`, "AI models on this
+machine": `hardware_profile.models` is `on`, `off` or `absent`, read once
+a process before anything imports torch; lite with no model is "Nano") —
+off, nothing stored is removed. How long a loaded model stays is the
+owner's too since 2026-11-28 (`compute.models_kept`, "Models in memory",
+MODELS-ON-DEMAND-1; no restart): kept — the profile's pre-warm and
+whatever loads stays — or loaded when needed, held by each piece of work
+that uses it (`model_cache.held`/`Hold`: a query, a page's search
+session, the assistant's turns, a pass, a drain) and given back at the
+last hold's end — an event, never an idle timer; the default kept on
+full and standard, when needed on lite. Every load and give-back trims
+the C library's heap (`model_cache.trim`). Rows the owner can see are
+deleted only by an explicit, confirmed user action (Settings › Library ›
+"Remove phantom layer", Rescan's question, the Away row — a copy whose
+files a Rescan did not find is away, never gone, since 2026-11-09) — no
+startup job, boot-streak counter or tier
+heuristic may drop them. The phantom layer's growth is the owner's switch
+(`discovery.phantom_layer`, default on). The lite phantom prune of
+2026-07-10 broke this rule and was removed 2026-08-27. One start-up step
+removes such rows, once a database, at the owner's own yes of 2026-11-24
+for that named step: `db_migrate`'s `tracklist_leftovers_v1` completes
+removals he had confirmed — the albums they left with no copy, no release
+group and no imported row or slot (never one the seed picked), their
+slots, and those slots' tracks nothing else refers to.
+A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
+that named step, clears what was never a bio — Last.fm's link and
+licence stored as one — and its embeddings, a row of no counts with them:
+the node's own copy of Last.fm, asked again by the bio step.
+
+### Background work waits while HQPlayer plays on this machine
+
+**Background work waits while HQPlayer plays on this machine** (since
+2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
+every status passes (`PlaybackManager._push_status`: HQPlayer here playing,
+starting or building, or lent to a job — never another machine's HQPlayer,
+the browser, DLNA or the built-in player) and, while the node's output is
+elsewhere, by HQPlayer here's own pushed Status — playing for Roon,
+HQPlayer Client or another node (since 2026-12-02, HQP-HERE-1: the link of
+the driven HQPlayer on this machine keeps one read-only subscribed
+connection, `hqp_here.follow`; a dial it lost is made again at an event or
+after a pause growing to 5 min, never at once — B-231); the switch is the
+OR of the two sources, and it is followed across processes
+through `PLAYBACK_LOCK_KEY` + `NOTIFY sautium_listening`
+(`backup.PlaybackSignal`, `load_meter.PlaybackLockFollower`). Every
+self-initiated pass waits on it at an item boundary — `hold()` /
+`hold_async()`, no timer, never inside a transaction or under a lock another
+party needs (the canon before `algo_canon`) — and goes on at the stop; a new
+background loop does the same. A pass that holds models lets its hold go
+for the wait — in "loaded when needed" they are given back, a person's
+analysis run's among them, and its next batch loads them again (since
+2026-12-01, MODELS-RUN-1: no generator keeps a model of its own; the
+module's cache is its one owner) —, and a stream's analysis and its
+lyrics' embed wait too, each job at its start, the stream's bytes on disk
+(below) — the lyrics' fetch from LRCLIB does not, the assistant reads them
+while the stream plays (since 2026-12-01, PASSES-FIXES-1). A person's
+analysis run waits for the music before it asks for its turn on the
+accelerator, and its Stop ends a wait for that turn.
+A dump job holds before it begins and, since
+2026-11-30 (DUMP-NIGHT-1), between its items (a download's chunk — the
+connection closed and resumed by Range —, a checksum's block, a table, an
+index build, a staging batch; `dump_common.Hold`): those past the first
+COPY under its own load lock — its try-lock readers back off as for the
+whole load, its blocking takers (a slice import, a slice rebuild) wait the
+listen too — and the downloads before it is taken. What never
+waits: playback, the queue, the tracker and scrobbles, the Web UI and the
+assistant, a person's Scan, a backup a person starts (`backup create
+--now`: the Web UI's and the launcher's button; the weekly task waits —
+since 2026-12-01, B-214 — and gives its place to a person's that comes
+while it waits: its part removed, the person's file its result, standing
+for the week — B-244), an artist page's LB request, serving peers (a
+carry push included), chat and Support, the DHT's key re-announce.
+
+### A dump's automatic update runs at night
+
+**A dump's automatic update runs at night** (since 2026-11-30,
+DUMP-NIGHT-1; before it, once at the backend's start): one window for both
+families (`dumps.window_start`/`_hours`/`_zone`, 03:00 for four hours in
+the IANA zone the person's browser named when they set it — none yet: the
+machine's own time), one thread (`dump_job.NightlyCheck`) that sleeps to
+its start — the time the person chose is the event — asks each family's
+mirror once and queues what is newer to begin only inside the window; a
+load running at its end goes on. A backend started inside the window
+checks at once, one started outside it waits for the night.

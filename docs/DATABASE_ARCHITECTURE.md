@@ -1,15 +1,532 @@
-# Database Architecture - Sautium
+# The data model — Sautium
 
-## Overview
+This doc is the data model's record:
+- the conventions, each with its mechanics and dates (their rules, one line
+  each, are CLAUDE.md § Data Model Conventions; the records moved here from
+  CLAUDE.md on 2026-12-05);
+- the external services and the pace each is asked at;
+- the enrichment pipeline's gates;
+- the Last.fm layer's tables and the fetch ledger that keeps enrichment
+  idempotent;
+- the key modules.
 
-Sautium uses a **hybrid approach** for metadata storage:
-- **Normalized tables** for the metadata itself
-- **A fetch ledger** (`external_metadata`) recording which external source was
-  asked for what, and what it answered — including "nothing"
+The whole schema — every table, index and enum — is
+`desktop/migrations/001_initial.sql`, the single readable source of truth
+(CLAUDE.md § Migration & DB Workflow).
 
 ---
 
-## Normalized Tables
+## Conventions and their records
+
+### Normalized schemas, not JSONB blobs
+
+**Normalized schemas, not JSONB blobs.** External metadata (Last.fm,
+MusicBrainz, ListenBrainz) lives in normalized tables (`artist_bios`,
+`artist_tags`, `similar_artists`, `album_descriptions`, `lb_recording`)
+with a `source` column or a `dump_version` for provenance. We migrated away from JSONB — functions on JSONB
+get unreadable fast and can't be indexed cleanly.
+
+### The Last.fm layer is LOCAL-ONLY
+
+**The Last.fm layer is LOCAL-ONLY.** `artist_bios`, `artist_tags`,
+`similar_artists`, `genre_descriptions` carry no seal columns and no
+`imported` flag, and stay out of the sync protocol, the holdings filter,
+carry, the share export and the seed bundle (since 2026-09-19, migration
+019): Last.fm's API terms do not allow redistributing its answers, so
+every node fetches its own by name — the layer is reproducible from the
+API for two calls per artist. The `listeners` count is still read
+LOCALLY as the rarity proxy (announce tail, carry order).
+`album_descriptions` and `album_genres` are local for a different
+reason: albums never sync by UUID.
+
+### The owner's imported histories are LOCAL-ONLY and born canonical
+
+**The owner's imported histories — Last.fm's and ListenBrainz's — are
+LOCAL-ONLY and born canonical** (Last.fm's since 2026-09-24,
+ListenBrainz's since 2026-12-05). Connecting Last.fm — and its Sync
+button — walks `user.getRecentTracks` (`backend/lastfm_history.py`);
+connecting ListenBrainz by the person's user token reads the whole
+history once through its export API, then later listens by `/listens`
+down to the watermark (`backend/listenbrainz_history.py`). Both enter
+one waiting room of raw strings (`pending_scrobbles` /
+`pending_scrobble_artists`, a `source` column, kept only until placed;
+`canon.scrobbles.enter_waiting_room`); the canon
+(`backend/canon/scrobbles.py`) places a scrobble only on a canonical
+track — owned, a minted MB slot, or for a recording no album here
+carries (a single, a compilation or live cut, a bonus track) the
+recording's own track, MB's name and length, never its album — after
+resolving its artist from the heard titles and albums (compared by a
+folded key: accents, typography, a store's annotation), and only then
+writes a `listening_history` row with its source, `'lastfm'` or
+`'listenbrainz'` (the track's length as the seconds listened); a reader
+that means "imported" reads `source <> 'sautium'`. No entity is ever named
+after a service's strings or MBIDs, which are hints: a ListenBrainz
+recording MBID places a listen only on a track here that already carries
+that recording and whose title is the listen's (stage A′), and ranks first
+only inside the resolved artist's catalogue. Sautium's own plays come back
+from both (it scrobbles to Last.fm and, with the person's switch, submits
+to ListenBrainz — `backend/listenbrainz_submit.py`, an outbox sent on
+events): "the same listen" is `play_stats.same_listen` (the start within
+10 s, time only — autocorrect renames), and the native record always
+wins; one listen in both histories is one row, under the source placed
+first. Removing one source's history clears the other's watermark and
+reads it again (its copy of a shared listen was left out). Imported
+listens count as engagement like any completed listen; their
+Listening-history cards are generated (`listening_sessions.source`, the
+first listen's) and rebuilt with them. Nothing of it leaves the node but
+the owner's own `.sbk`; the ListenBrainz token is the account's
+(`user_settings`, restored by a `.sbk`, never merged, served by no route).
+
+### Listening statistics come from ListenBrainz and DO travel
+
+**Listening statistics come from ListenBrainz and DO travel.** Track
+popularity left Last.fm on 2026-09-20 (migration 020 dropped
+`track_stats`): `lb_recording` / `lb_artist` hold per-MBID listen and
+listener counts aggregated from the ListenBrainz statistics dump (CC0).
+They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
+not every listen — so consumers rank by them and never quote them as
+totals. A dump node (`backend/lb_dump_load.py`, opt-in like the MB
+dump, its own `listenbrainz.db_version` marker) serves per-artist-MBID
+signed slices (`desktop/p2p/lb_slice_queries.py`, context
+`sautium-lb-slice-v1:`); every other node runs the shared cycle
+(`desktop/p2p/lb_slice_cycle.py` — launcher AND Docker) for its owned
+and engaged artists, and for a phantom artist when its page is opened
+(`lb_slice_requests`). The ledger `lb_slice_fetches` is versioned:
+requests carry `min_version`, a source's `/health` says which dump it
+serves, and a row older than the newest reachable version is re-asked —
+a signed zero-match included. A SEPARATE family from the MB slices in
+every artefact (context, ledgers, `/api/lb/slice`, `lbdump`/`lbslices`
+capabilities): a node may hold either dump. Widening the blob means
+bumping the context AND wiping every node's ledgers.
+
+### UUID v5 for all shareable entities; a file's identity
+
+**UUID v5 for all shareable entities.** Same data on different nodes
+must collapse to the same ID. Namespace
+`adc1ec0b-2c81-5e26-9938-a369c6f7a5e1` (in `backend/uuid_utils.py`).
+Formula: `uuid5(NAMESPACE, "entity_type:{normalize(identifier)}")`.
+Covers: Artist, Album, Track, Genre, Tag, EmbeddingModel. `normalize`
+(v2, 2026-08-25) folds typography: apostrophes dropped, every other
+non-word character → space, collapsed — `Hello Dolly!`/`Hello Dolly`,
+`Don’t`/`Don't`/`Dont` are one id; a name that folds to nothing (`!!!`)
+keeps its key form. Identifier-like keys (model names, spec attribute
+keys, registry sources) use `normalize_key` (NFC/lower/trim only).
+**Changing either is an identity migration** — bump
+`uuid_utils.IDENTITY_RULE` with it: every node's backend re-normalizes at
+its next start (`db_migrate`, marker `identity_rule_v{N}`,
+`canon.migrations.renormalize_identities`); the seals bind the uuids and
+get re-signed. **A title's place in its tracklist is an input of a
+track's id** (since 2026-11-26, CANON-TRACKS-1): the k-th position of a
+title in one copy or one release is `song:{artist}:{title}#k`
+(`track_uuid`'s `occurrence`, stored as `tracks.occurrence`; the first
+keeps the plain key; a copy is a folder or its sibling disc folders, a
+position (disc, track, cue start)), so two movements titled alike are two
+tracks (`canon.occurrence`: the scanner's import and re-read, the mint,
+the slots, a copy held in part completed from its bound release); every
+rule that recomputes an id from a row takes it. **A file's title and
+primary artist are a function of the file and MusicBrainz alone** (since
+2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
+title less the remaster notes — the one litter; live, remix, a version,
+feat. are distinctions — spelt as the recording it is bound to is named
+where the name says the same words (since 2026-12-04, CANON-SYNC-1B M4:
+the binding is one recording on a node with the dump and on one fed by
+slices, the release each reads a print from is not), else as its release
+prints it where its binding is confident (its recording the track at its
+position on the release its copy is identified to, its length within
+2 s) and the print says the same words (`bound_title`); and its tag's
+artist read at the artist layer
+(`_ArtistReading`, the owner's three layers, artist → album → track, one
+way: the credit never names it): cleaned, a VA placeholder MB's Various
+Artists, a featuring compound's first part, a name MB registers whole
+kept, a compound every part of which MB knows its first part; then ONE MB
+artist, written as its name — by name (&↔and, MB's punctuation, the
+unaccent fold), by alias where the name is no compound, an inverted
+"Last, First" by sort name. Several candidates: the one whose
+discography holds the copy's album, else whose recording of the file's
+title is of its length (2 s), or two of the copy's titles, while no title
+is another's; a name that is one candidate's own MB name is that artist.
+No fit: the canon's looser candidates (a prefix, a reorder, a re-encoding,
+the trigram search — `artist_loose_candidates`, kept under
+`MB_DATA_MARK_SQL`) only by the album. What is left — no fit, an
+undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
+canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
+never travels — the owner's word) is taken there, else the name as read.
+On a node fed by slices (`confirm.required()`) the slice nominates and
+MusicBrainz decides here too: a candidate counts only as MusicBrainz's
+answer for its MBID bears it out (its name, alias or sort name; never a
+refuted pair), written as MusicBrainz names it, and the album, title and
+print channels read MusicBrainz's answers; an answer not here yet leaves
+the tag's spelling and is asked for the artist the file is on, whose pass
+its arrival wakes. An artist row every file left for one row hands its
+MBIDs to that row.
+**The reading is the one writer of a file's track**: the canon's rename
+(`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
+artist row a file's identity names where it is (`identity.names_a_file`)
+and write facts only (an MBID, members); the AI canon writes a verdict and
+settles. `occurrence.settle_copies` is the one replay: the scanner's import
+and re-read, the end of a canon pass (after an own cascade binding of an
+older matcher the pass did not state again is dropped), a slice import
+that names a file's artist (it wakes that artist's pass), an AI verdict,
+the end of an identity migration, and `db_migrate`'s `file_identity_v1`.
+The folds that read other copies (the B-134 twins, the featuring-credit
+fold) are retired: two copies whose tags say one title are one track;
+whose tags tell them apart, two.
+
+### A composer is a credit, never an artist role
+
+**A composer is a credit, never an artist role** (since 2026-11-18,
+CREDITS-1): `track_credits` (`track_credit_role`, `composer` alone so far;
+`source` `tag` | `mb` — what the file says is the floor, MusicBrainz's work
+relations the authority). No reader of `track_artists` sees one, so no
+engagement gate and no per-artist fan-out does. `artist_id` is `ON DELETE
+RESTRICT`: every sweep and merge of artists names the table (the scanner's
+prune, the HQPlayer forget, the phantom discard, the un-split GC, the artist
+merges) or fails. A track merge is not guarded so: `track_id` cascades, so
+`_update_track_uuid`, the one track merge, copies the credits itself. The
+tag rows are DERIVED (since 2026-11-21, step 2b; `backend/credits.py`):
+each file keeps the composers its tags name (`raw_composers` on
+`media_files` and `hqp_library_files` — COMPOSER, TCOM, ©wrt, a cue's
+SONGWRITER, HQPlayer's `composer`; split on `;` and a spaced ` / `,
+`Various`, `Various Composers` and `Unknown` read as none — since
+2026-11-22), and `derive_composers` rewrites a track's rows from its owned
+files, best copy first, at every write of them; the name is the artist's
+by the UUID v5 rule (a composer who performs is one row), "Last, First"
+turned by an MB sort name among the MB rows the node holds — the dump's
+or a slice's —, and a value with `, ` a list of its writers unless the
+node knows it whole (an artist row something besides a credit holds, or
+an MB name or sort name it holds: `Earth, Wind & Fire`; since 2026-11-22)
+— on a node without the dump a two-part value whose first part is one word
+(`Debussy, Claude`) is one name as written — not in an unspaced script
+or beside `Traditional`/`Anonymous` —, and a generational suffix
+(`Ray Parker, Jr.`) is part of the name before it (since 2026-11-23,
+LIBRARY-FIXES-1); inside a comma list the last part's ` & ` / ` and ` is
+the list's (`Hans Zimmer, Klaus Badelt & Lisa Gerrard` is three) unless
+that part is known whole, a value without a comma a team (`Lennon &
+McCartney`; since 2026-11-26, B-136); the comma tracks that would now
+read otherwise are derived again whenever MB rows arrive or go. Owned through a credit is owned
+(`sql_queries.ARTIST_OWNED`), never engaged. Nothing of it travels.
+
+### Album has no `artist_id`
+
+**Album has no `artist_id`.** Artists derived via `track_artists` —
+compilations, features and collaborations work without nullable FKs.
+
+### Genre is album-grain
+
+**Genre is album-grain** (`album_genres`, since 2026-06-17): the filetag
+counts derive from the files' own genre tags (`media_files.raw_genre`,
+since 2026-11-17), the `mb` rows from MusicBrainz.
+
+### `ON UPDATE CASCADE` on all track/album UUID FKs
+
+**`ON UPDATE CASCADE` on all track/album UUID FKs.** Artist normalization
+rewrites UUIDs when cleaning names — cascade makes rewrites safe.
+
+### PostgreSQL ENUM over VARCHAR+CHECK
+
+**PostgreSQL ENUM over VARCHAR+CHECK** for constrained string columns
+(e.g. `artist_gender`, `artist_vocalist`). Type-level enforcement,
+smaller on-disk footprint, self-documenting schema.
+
+### A FILE and the MUSIC: `media_files.id` and `tracks.id`
+
+**`media_files.id` (SERIAL) identifies a FILE; `tracks.id` (UUID) identifies
+the MUSIC.** An owned file is reached by its media_file id, but everything
+above the file speaks the UUID — the canonical queue (`QueueItem.track_id`),
+play tracking, and the whole AI surface (search tools return it, play/queue
+tools take it, `[SAUTIUM_BLOCKS]` carries it). That is what makes not-owned
+("phantom") music playable through the same tools: it has a track UUID and no
+file, so the player streams it. Never make an AI-facing or queue-facing API
+take a media_file id — that is the mistake that left the assistant unable to
+play anything the user did not own (fixed 2026-08-25).
+
+### CUE images
+
+**CUE images = N virtual `media_files` rows on one `file_path`**, bounded
+by `cue_start_seconds`/`cue_end_seconds` (NULL for regular files, end NULL
+= to EOF; `UNIQUE NULLS NOT DISTINCT (file_path, cue_start_seconds)`).
+The cue governs the image (scanner reconciliation supersedes whole-image
+rows + their analysis); a slice is always consumed as its own resource —
+ffmpeg `-ss/-t` locally, a cached FLAC cut (`flac_slice_path_for_file`)
+for HQPlayer/DLNA/browser. The chromaprint is per-slice. See
+`PROGRESS.md` § CUE images.
+
+### The zero-shot values are derived, not stored
+
+**The zero-shot values are derived, not stored** (since 2026-11-10).
+Moods, the vocal score and danceability are `zero_shot_scores` rows the
+DATABASE derives from the segment embeddings a node holds — per segment
+the softmax within each label set, per embedding the mean over its
+segments (`zero_shot_derive`, kept by two statement triggers on
+`embedding_segments`) — against label embeddings that ship with the
+release (`backend/zero_shot_labels/labels.json`, its digest pinned in
+`backend/zero_shot.py`). They never travel and are never signed. Presence
+is a read-time threshold in `zero_shot.py`; gates read `zero_shot_scores`,
+display reads the `track_zero_shot` view. A bundle holding a segment
+that is not a unit vector (norm outside 0.99..1.01) derives none, the
+import gate refuses one, and since 2026-11-11 the node's own passes save
+none (`embeddings._persist_analysis`, by the gate's own `is_unit`: such a
+track's new embedding is not saved — one it held before stays, and its
+features and instruments are saved all the same — with an error in the
+log and in the pass's count). Discovery,
+search, Now Playing, the assistant and the CLI read these; no analysis
+writes them and no record carries them (since 2026-11-10, the records'
+cutover below). The thresholds were set
+2026-11-11 from a measurement on a real library of ~41 000 tracks: one
+per mood (`MOOD_MIN`, a map, 0.048..0.089) and 0.48 for danceable, each
+the threshold at which its gate passes the share of that library's
+tracks the stored value passed, to the rounding of the threshold to three
+decimals (under 0.2 points of share). **There is no vocal/instrumental
+class**: the vocal score does not separate singing artists' tracks from
+instrumental ones (AUC 0.67), so it is shown as a number and nothing
+derives a class from it —
+for vocal/instrumental queries, use `artists.is_vocalist` (classified from
+bio keywords). See `PROGRESS.md` design decisions.
+
+### A record version per kind
+
+**A record version per kind** (since 2026-11-10, `record_sig.py`): the
+segments v3, the features v4 (`audio_features`: tempo, key, the amplitude
+block — the nine fields of `FEATURE_ORDER`), the instruments v1, a record
+of their own in `track_instruments` (the AST+PaSST tagger's raw score per
+label, `analysis_version` the tagger's methodology). A kind's format
+changes without touching another's seals; an older format of a kind is
+refused at the import gate, never shimmed. A node's first start on that
+release ran the cutover (`db_migrate`'s `analysis_records_v4`): its own
+features re-sealed in v4 and instruments in v1 with no audio decoded,
+other authors' features and instruments deleted (they come again from
+their authors), the grids a registration had flipped split back onto
+their imported twins; it fails closed while no key of the node resolves.
+An imported record of a newer methodology replaces an imported one of an
+older, never a first-hand one (`sync_queries.KEPT_RECORD`), and only up to
+the methodology this release computes (`record_sig.FEATURES_ANALYSIS_VERSION`,
+`INSTRUMENTS_ANALYSIS_VERSION`): the gate refuses a newer one, so no seal
+over a version no release makes replaces every imported record of its kind.
+Two passes make them, one decode a track each (since 2026-11-11): the
+**sonic pass** (segments + features — `embeddings.AudioEmbeddingGenerator.
+sonic_pass`, every profile with the ML stack, lite included) and, after
+every track's sonic pass, the **instrument pass**
+(`audio_analysis.AudioAnalyzer.instrument_pass`) behind the owner's switch
+`enrichment.instruments`; each registers before it computes and skips what
+the material group holds at a rank no lower (`provenance.held_in_group`).
+
+### A binding names its matcher
+
+**A binding names its matcher** (since 2026-11-19, CANON-CLASSICAL): the
+`track_mbid` record is v3, its payload carrying `matcher_version`
+(`record_sig.MATCHER_VERSION`, 2 — the matcher that reads a classical
+album: the numbers in a title, the timed cascade — a track's length
+beside its recording's, the album's own group before timed over
+lengthless —, the positional pass; 3 since 2026-12-01, CANON-COST-2: a
+candidate's MB track whose recording another credit names is a
+candidate, and a grouped album's own tracks come first — in the
+cascade's re-pick, the one at the file's position first, and in the
+track layer's stamp, now per file and after the pass's album layer — a
+group track with a length only within the layer's tolerance; an album's
+group set or changed wakes the track-only artists of its files
+(`trg_albums_group_wakes_track_layer`); `db_migrate`'s `canon_cost2_v1`
+woke the owned canon).
+The gate refuses a binding without one or above this release's; an
+imported binding of a newer matcher replaces an imported one of an older,
+never this node's own, and the sync asks for no binding of a track that
+holds one (`sync_queries._LACKS`: nothing pulled only to be dropped). A node's first start on that release deleted the imported
+bindings and shed its own seals (`db_migrate`'s `track_mbids_v2`, no key
+needed: `imported` tells them apart) and woke every owned artist's canon
+(`canon_classical_v1`); the canon restates its own rows of an older matcher
+(`content._LOCAL_BINDING_WINS`) and drops the ones no file of the track
+carries. The scanner reads a TITLE of several values as one
+`Work: Movement`, drops a rights society from a publishing credit
+(`Society / status`; `backend/rights_societies/rights_societies.json`,
+MusicBrainz's labels of type Rights Society less those that are none,
+made by `scripts/make_rights_societies.py`) and keeps
+the barcode; a file read by an older reader (`scanner.TAGS_READ_REV`) is
+read again by the next scan that meets it — a node whose mount sends no
+events queues one at its start until a whole walk has read the library
+under that reader —, and a track whose files now name two or more
+identities is split. The **positional pass** (`canon/positional.py`, after
+the cascade, on the copies it left without a group) binds a copy to the
+one release group of its bound artists whose release's — or one medium's
+of a release of several: a box's disc fits the box's group too — every
+position fits the file's length (Digital Media 0.5 s, or [−0.5, 1.5) s where MB
+keeps whole seconds; every other medium 2 s), `mb_match_confidence =
+'positional'`; MusicBrainz's special-purpose artists are never its
+candidates; the album's copies are asked together (one group per album),
+an album still arriving waits as in the cascade, and a copy it abstained
+on is asked again only when what it was asked with changes
+(`album_variants.positional_asked`).
+
+### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
+
+**A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`.**
+Since 2026-09-27 an album's copy in the library of the HQPlayer the node
+drives (a disk on an Embedded box, a mounted share, a hi-res subset copied
+there) is an `album_variants` row with `location = 'hqplayer'` +
+`hqp_endpoint_id` → `hqp_endpoints` (the library's identity: a name, what
+HQPlayer reports about itself, the library hash the last sync saw — the
+same library at a new address keeps its row, an address is never an
+identity; an HQPlayer 5, whose protocol has no hash (`hqp_library.speaks_5`,
+by its `<GetInfo version>`, since 2026-12-02), is known by its address and
+synced whole at its first answer to the node (once a link); imported =
+`last_synced_at`; forgotten only
+by the owner's explicit "Forget this library"),
+its files in `hqp_library_files` (media_files' mirror without bytes: no
+analysis source, no CUE slices, no cover extraction; the canon stamps
+`recording_mbid` on both). It reaches the catalogue through
+`scanner.import_metadata` with an HQPlayer `FileSink` (`hqp_library.sync`),
+so identities land on the tracks a local scan minted. Presence, coverage,
+engagement and orphan rules read the `owned_files` view — never
+`media_files` alone — and per-file things (analysis, `file://` paths
+HQPlayer opens) stay where the bytes are. When that endpoint is the active
+output its variants outrank local ones; elsewhere an HQP-only track
+streams like a phantom. The queue keeps identities across an output
+switch and re-reads each slot's way in for the new output
+(`QueueItem.play`, `playback/substitute.py`: a rip here, this
+HQPlayer's copy, else a lazily fetched stream) — `source` is the origin,
+which no switch touches; since 2026-09-30 it changes only when its file
+leaves the library (the `media_files` delete trigger wakes
+`PlaybackManager.rebind_files`: a live copy of the track, else the track
+itself, streamed) and, since 2026-11-09, when its file's copy is away
+while a copy of the track is here (it moves to that copy). Since
+2026-11-24 a slot's way in is also read again when the folder its file
+lies in stops or starts answering (`scanner.gone_prefixes`, the process's
+recorded observation — one look a folder of the library since
+2026-11-26, LIBRARY-FOLDERS-1; its change is the queue's event,
+`PlaybackManager.reach_changed` — the slot the output sounds is read when
+the output leaves it), and a file that does not open here now — its
+folder not answering, its copy away, or the file itself not found by the
+one look a start takes at the file it would open (`substitute.observe`:
+the latest look's observation, never a second definition of "here") — is
+never a way in: the slot keeps
+its origin and streams like a phantom, the demo channel's one listen
+included, or is refused where nothing streams (`sql_queries.HERE`; the
+play routes' one split, 409 `not_here`), and is its file again, with no
+question, when the file is back. A slot an automatic fill queued as the owner's own
+copy (radio, Play similar: `QueueItem.own_fill`) never streams for want of
+that copy unless `radio.streamed` is on — it is a gap of its slot until
+the file is back. A listen in progress is one listen across the canon's
+rewrite of its track's uuid: the rewrite says so with its wake, and a
+slot bound to a file and its open listen follow in one step
+(`tracker.follow`); a streamed slot keeps the uuid it was queued with
+(its outputs know its stream by it), and its listen is written on the
+track that uuid is now — the rewrite keeps its word in its own
+transaction (`track_rewrites`, read by `play_stats.track_now_sql`), and
+the save locks the track's row as the rewrite does
+(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146); the stored
+queue is moved through the map at the backend's start, which drops what
+it read: the map lives one process's life. A slot that is a file is read by its `media_file_id`, never by
+the track uuid its enqueue saw (the canon rewrites it). How an owned file reaches HQPlayer is read off its
+address, never configured (`_stream_mode`, `auth_hmac.is_own_address`):
+on this machine by path, anywhere else as a stream from the media proxy
+— a share the HQPlayer would mount is an extra setup for the same bytes,
+so there is no mount mode. Only an HQPlayer on another machine has a
+library of its own (an Embedded box, a Desktop on a second computer —
+`has_own_library`, by address); one on this machine reads this node's
+folder and is never synced. No path
+mapping of a moved disk: the sync adds the copy, and a Rescan then asks to
+remove the local copy as one found again at the HQPlayer (before the
+sync, the local copy is away); the UUID keeps the analysis. Since 2026-09-28 `hqp_endpoints` is
+also the registry of every HQPlayer the owner picked (`hqp_library.
+register`, a Desktop included): the Output picker lists each one found
+by the network scan (HQPlayer's own `<discover/>` datagram on UDP 4321,
+sent unicast in the same sweep as the DLNA M-SEARCH — broadcast dies at
+the docker bridge) or added by address (one "Add device by address" for
+HQPlayers and renderers, HQPlayer probed first), and tapping one makes
+it the HQPlayer the node drives; its screen syncs its library. This
+machine's aliases (`localhost`, `host.docker.internal`, its LAN address)
+are one HQPlayer (`address_key`); there is no connection editor. The
+HQPlayer a node drives is ONE fact, the saved pick (`hqp_library.driven`,
+since 2026-11-22): with none picked there is no link and no connection —
+the environment's `HQPLAYER_HOST` and any default address are dialled by
+nothing (an install older than the picker had its choice saved once,
+`db_migrate`'s `hqp_choice_v1`), an unset `output.type` is this device to
+every gate, and the link's own connect refuses an address that is neither
+chosen, registered nor being probed by the person's own look
+(`HqpLink._may_dial`).
+
+---
+
+## External services and their pace
+
+### Rate-limit external APIs
+
+**Rate-limit external APIs.** Last.fm: one pace per process for every
+request (`lastfm.lastfm_network`, 0.34 s ≈ 3 req/s, since 2026-09-24) —
+never a sleep in a caller's loop. MusicBrainz's web service: lookups by
+MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
+through the one queue's consumer (`mb_answers`), and only on a node without
+the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
+failed connection or an answer that is not MusicBrainz's arms the persistent
+cooldown, and an error tied to one entity backs that item off alone
+(`mbws_queue.attempts`/`not_before`). The one other request is the genre vocabulary
+(`mb_dump_load.load_genre_list` → `musicbrainz.genre_names`, `ws/2/genre/all`,
+which the dump archives do not carry), an item of the same queue
+(`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a
+failure, and the one item a node with the dump asks): queued at every dump
+load, and on a slice-fed node while it has none. ListenBrainz's API for the
+person's own account (`listenbrainz_api`, since 2026-12-05): one pace per
+process (1.05 s — its "one call a second" per client) and its own word on
+the rest (`X-RateLimit-Reset-In` after a spent window or a 429 pauses every
+call). Its export of a history is **the one stated exception to the ban on
+polling**: ListenBrainz offers a client no event for an export it builds
+(it mails the person) and prescribes the schedule its status is asked on —
+30 s growing to 120 s, jittered (`listenbrainz_history._ask_delay`). The ban
+is about our own state, whose mutating party can send us an event; this is
+no precedent for it. One waiter per pending export, persisted
+(`listenbrainz_import.export_*`: a restart resumes it and never asks for a
+second), ended by completed, failed, expired or Disconnect, holding no model
+and no transaction while it waits. Query translation: ASCII queries bypass
+MT entirely.
+
+---
+
+## The enrichment pipeline
+
+### Each step checks its own precondition
+
+**Each step checks its own precondition.** The bio step
+(`background_enrichment._step_missing_artists`) picks only artists with
+no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
+same for an opened composer's page and the manual run: "not found",
+"found, no bio" or an error); the gender and vocalist
+classifiers (`LastFmService._update_artist_gender`,
+`_update_artist_is_vocalist`) run only on a bio just stored, etc.
+
+### Anything that fans out per artist is gated on human engagement
+
+**Anything that fans out per artist must be gated on HUMAN ENGAGEMENT** —
+an OWNED file (`track_artists JOIN owned_files` — here or at the HQPlayer) or a COMPLETED listen
+(`listening_history.completed AND NOT skipped`, the scrobble rule) — never
+on `track_artists` alone: phantom tracklists made that column meaningless
+as "in catalog". Both signals are linear in user behavior, so a minted
+similar-stub only becomes a seed via a new human listen — no transitive
+expansion. Last.fm similars (`lastfm.backfill_similar`, the background
+`similar` step) and the sync's core pull (`sync_queries.split_engaged`)
+carry this gate — an imported Last.fm scrobble or ListenBrainz listen
+placed on a canonical track is such a listen; the DHT announce tail is gated differently — on
+held analysis ("serveability", `ANNOUNCE_TAIL_SQL`), which name-only
+stubs never enter, and on the SIZE of the network (`desktop/p2p/network_size.py`:
+per-artist keys are announced AND searched only past ~1000 reachable
+nodes — below that the node key lists everyone and a per-artist key can
+name nobody it doesn't; the rare search set is the ENGAGED artists with
+an audio gap, never the phantom layer). Tail announces and rare lookups
+share one traversal lane in `dht_service` — one initiation per ≥3 s,
+alternating. Without a gate every hop multiplies by ~50 Last.fm entries
+and the pipeline walks all recorded music. The background Last.fm bio
+step (`background_enrichment._step_missing_artists`) is one hop wider by
+design (2026-08-28): engaged, OR an MB anchor (`artist_mbids`), OR an
+edge in `similar_artists` — the discovery graph around engaged artists,
+whose pages have a bio before anyone opens one; a tracklist's name-only
+credits carry neither (on the master, 2026-11-28: 84 of the 384 599
+artists with no bio pass it). An artist Last.fm does not know is asked
+once in 90 days: the verdict's `updated_at` is when it was asked; so is
+one it knows and has no bio for — an answer that is its link line alone
+is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
+counts, the text is not stored, and the embedding pass embeds what a
+person reads, without Last.fm's licence tail).
+
+---
+
+## The Last.fm layer: its normalized tables
 
 The four Last.fm tables below are **node-local**: no seal columns, never on
 the P2P wire, in a share file or in the seed bundle (since 2026-09-19 —
@@ -22,14 +539,14 @@ LOWER BOUNDS: each LB user's top-1000 list), reached through `track_mbids`,
 held whole on a dump node or as per-artist P2P slices
 (`lb_slice_fetches` / `lb_slice_blobs` / `lb_slice_requests`).
 
-### 1. `similar_artists` - Artist Similarity Relationships
+### `similar_artists` - Artist Similarity Relationships
 
 ```sql
 similar_artists:
   artist_id → artists (who)
   similar_artist_id → artists (similar to whom)
   match_score (0.0-1.0)
-  source ('lastfm', 'musicbrainz')
+  source — only 'lastfm' is written (a column for a second source)
 ```
 
 **Purpose**: Many-to-many artist relationships with similarity scores
@@ -42,7 +559,7 @@ see `docs/design/PHANTOM-DISCOVERY.md`
 
 ---
 
-### 2. `tags` + `artist_tags` - Universal Tag System
+### `tags` + `artist_tags` - Universal Tag System
 
 ```sql
 tags:
@@ -66,7 +583,7 @@ leaves room for user tags
 
 ---
 
-### 3. `artist_bios` - Artist Biographies
+### `artist_bios` - Artist Biographies
 
 ```sql
 artist_bios:
@@ -80,7 +597,7 @@ artist_bios:
 
 **Purpose**: Artist biographical information with popularity stats
 **Sources**: Last.fm (36,843 rows on 2026-09-18), the only source written —
-others are under "Sources still open" below
+others are under "Sources" below
 **Use cases**:
 - Display artist info in UI
 - Rank by popularity (listeners/playcount)
@@ -89,7 +606,7 @@ others are under "Sources still open" below
 
 ---
 
-### 4. `genre_descriptions` - Genre Information
+### `genre_descriptions` - Genre Information
 
 ```sql
 genre_descriptions:
@@ -131,7 +648,7 @@ source was asked about which entity, and whether it had anything. The value is
 mostly in the negatives: an artist with no Last.fm bio, a track LRCLIB has
 never heard of. Without the row, every pass of the background loop would ask
 again, and the rate limiter would spend its budget re-learning the same
-absence (CLAUDE.md § "Each step checks its own precondition").
+absence (§ The enrichment pipeline, "Each step checks its own precondition").
 
 Written by `backend/lastfm.py`, `backend/lrclib.py`, `backend/genius.py`.
 
@@ -155,20 +672,7 @@ The ledger is node-local: it describes this node's own calls, so it rides in a
 node backup but in no share file and in no sync category
 (`docs/design/BACKUP.md` § Data classes).
 
----
-
-## Design Philosophy
-
-### When to use normalized tables:
-✅ Data structure is well-understood
-✅ Frequently queried
-✅ Relationships with other entities
-✅ Need efficient indexes
-✅ Need data integrity (FK constraints)
-
-**Examples**: artist_bios, tags, similar_artists
-
-### When to write a ledger row:
+### When to write a ledger row
 ✅ An external source was asked about an entity
 ✅ ...especially when it answered "nothing" — that is the row that saves the
    next pass a call
@@ -179,7 +683,7 @@ node backup but in no share file and in no sync category
 
 ---
 
-## Migration Pattern
+## History: from JSONB to normalized tables
 
 All existing metadata has been normalized:
 
@@ -196,19 +700,6 @@ genre_descriptions — and `external_metadata` holds the 79,118 fetch
 records behind them. A fifth table, `track_stats` (36,358 rows), was
 dropped on 2026-09-20 with migration 020; ListenBrainz carries listening
 statistics now.
-
----
-
-## Benefits of Current Architecture
-
-1. **Performance**: Efficient queries with proper indexes
-2. **Data Integrity**: Foreign key constraints, CASCADE DELETE
-3. **No Duplication**: Each tag/genre stored once
-4. **Type Safety**: Proper column types (INTEGER, DECIMAL, TEXT)
-5. **Multi-Source**: Can aggregate data from multiple sources
-6. **Idempotence**: the `external_metadata` ledger, so a re-run costs no calls
-7. **Extensibility**: Easy to add new sources to existing tables
-8. **Clear Schema**: Self-documenting structure
 
 ---
 
@@ -262,7 +753,7 @@ AND EXISTS (
 
 ---
 
-## Future Considerations
+## Sources
 
 Audio features are derived here, not bought: `audio_features` comes from
 librosa over the file itself (`backend/audio_analysis.py`), the instruments
@@ -270,20 +761,24 @@ librosa over the file itself (`backend/audio_analysis.py`), the instruments
 from the CLAP segments in SQL (`zero_shot_scores`) — no catalog API is in
 that path, and none is planned.
 
-Sources still open:
-- MusicBrainz as a source of prose and credits: it already anchors identity
-  (`artist_mbids`, `track_mbids`, `album_tracks.recording_mbid`, from the
-  optional `mb_*` dump or the P2P slices) but feeds none of the tables above
+MusicBrainz anchors identity (`artist_mbids`, `track_mbids`,
+`album_tracks.recording_mbid`, from the optional `mb_*` dump or the P2P
+slices) and the `mb` rows of `album_genres` and the minted tracklists, but
+feeds none of the Last.fm tables above. Sources still open (2026-12-05):
+- MusicBrainz as a source of prose (bios, descriptions) and of composer
+  credits: `track_credits` has the `mb` source value, which nothing writes
+  yet (`backend/credits.py` leaves it to CREDITS-MB)
 - Wikipedia: structured data, infoboxes
 - User-generated: custom tags, ratings, notes
 
 ---
 
-## Summary
+## Key modules
 
-**Current State**: normalized metadata tables plus the `external_metadata`
-fetch ledger that keeps their enrichment idempotent.
-
-This file covers the Last.fm enrichment layer only. The whole schema — every
-table, index and enum — is `desktop/migrations/001_initial.sql`, which is the
-single readable source of truth (CLAUDE.md § Migration & DB Workflow).
+- `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` — MusicBrainz's web service by MBID only (one pace, the persistent cooldown, the project's User-Agent), its answers kept by MBID with the queue that asks for them, and the premises every irreversible canon decision of a node without the dump is re-made on
+- `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (stream the archive once, COPY two members into staging, `GROUP BY` into `lb_recording`/`lb_artist`, swap), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
+- `backend/play_stats.py` — `local_play_stats` is DERIVED from `listening_history` — the one statement the play tracker and the merge share; never increment those counters in place. Also the one "same listen" rule (`same_listen`, `LISTENS_LOCK_KEY`) and the repair of pre-2026-09-24 naive listen starts
+- `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --report` measure it read-only)
+- `backend/track_similarity.py` — The ONE "similar tracks" scorer — recall by mean-KNN plus a kin arm, rank by segment chamfer minus a Last.fm tag bonus — behind radio, the Now Playing Similar shelf, `play-similar` and Discovery's seed (`_SEED_SCORE` imports its weights). Radio itself (the drifting batch fill, the refill observer on the status tick, `manager.radio_mode`) is `backend/routers/player.py` § "Radio mode"; the decisions are in PROGRESS.md § "Radio and track similarity"
+- `backend/hqp_library.py` + `backend/playback/substitute.py` — An HQPlayer's own library as album variants (`<LibraryGet/>` → `scanner.import_metadata` with an HQPlayer `FileSink`; `hqp_endpoints` as the library's identity and the registry of chosen HQPlayers; a sync never removes rows) and what the ACTIVE output opens for each queue slot (`QueueItem.play`, re-read on an output switch: a rip here, that HQPlayer's copy, else a stream fetched lazily a lead window ahead of the playhead)
+- `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` — The zero-shot values as readers see them: the release's label embeddings (made once by `scripts/make_zero_shot_labels.py`, loaded only under the pinned digest), the read-time thresholds (`MOOD_MIN`, `DANCEABLE_MIN`) and the SQL fragments the gates share. The derivation itself is SQL — `zero_shot_derive` and the two triggers on `embedding_segments` in `001_initial.sql`; `db_migrate`'s `zero_shot_labels_v1` loads the labels and scores what a node already held

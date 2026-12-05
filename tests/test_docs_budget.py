@@ -1,0 +1,98 @@
+"""CLAUDE.md is loaded into every agent session and every subagent, and is
+carried in every turn after that, so each byte of it is paid on every turn of
+every agent (DOCS-AUDIT-1 measured 9.7 % of all agent context in one week at
+108 KB). It holds the rules and the pointers; a slice's dated facts, its
+mechanisms and its records go to the doc of their area, which the table at its
+top names (CLAUDE.md § Code Quality Rules). This holds the budget, and holds
+the pointers to the docs and headings they name."""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CLAUDE_MD = ROOT / "CLAUDE.md"
+
+# "32 KB" as DOCS-AUDIT-1 counts it: 108 267 bytes was its "108.3 KB".
+BUDGET_BYTES = 32_000
+
+# Named in CLAUDE.md, never in the tree: the maintainer's private docs.
+_PRIVATE = "docs/private/"
+_DOC_DIRS = (ROOT, ROOT / "docs", ROOT / "docs" / "design")
+
+_BACKTICKED = re.compile(r"`([\w./-]+\.md)`(?: § ([^.;:,()|`\n]+))?")
+_QUOTED = re.compile(r"\b([\w-]+\.md) § \"([^\"]+)\"")
+_SHORT = re.compile(r"\b([A-Z][A-Z0-9_-]{3,}) § ([^.;:,()|`\n]+)")
+
+
+def _text() -> str:
+    return CLAUDE_MD.read_text(encoding="utf-8")
+
+
+def _doc(name: str) -> Path:
+    """A doc as CLAUDE.md names it: a path from the root, or a stem (with or
+    without `.md`) that one tracked doc alone carries."""
+    path = ROOT / name
+    if path.exists():
+        return path
+    stem = name[:-3] if name.endswith(".md") else name
+    found = [d / f"{stem}.md" for d in _DOC_DIRS if (d / f"{stem}.md").exists()]
+    assert len(found) == 1, f"CLAUDE.md names {name!r}: {len(found)} docs carry that name"
+    return found[0]
+
+
+def _headings(doc: Path) -> list:
+    return [line.lstrip("#").strip() for line in doc.read_text(encoding="utf-8").splitlines()
+            if line.startswith("#")]
+
+
+def test_claude_md_stays_under_its_budget():
+    size = len(CLAUDE_MD.read_bytes())
+    assert size <= BUDGET_BYTES, (
+        f"CLAUDE.md is {size} bytes, over its budget of {BUDGET_BYTES}. It holds rules and "
+        "pointers only. Move the new text — a dated fact, a mechanism, a record, a "
+        "\"(since DATE, SLICE)\" clause — to the doc of its area, as the table at the top of "
+        "CLAUDE.md names it (the data model: docs/DATABASE_ARCHITECTURE.md; Docker and the "
+        "runtime: docs/design/NODE-RUNTIME.md; P2P: P2P_NETWORK.md; profiles and background "
+        "work: docs/design/HARDWARE-TIERS.md; releases and images: docs/RELEASING.md; decisions: "
+        "PROGRESS.md), and leave in CLAUDE.md the rule alone, in a line or two; the slice's "
+        "PROPOSAL names the doc that took the facts.")
+
+
+def test_every_doc_claude_md_names_exists():
+    named = {m.group(1) for m in _BACKTICKED.finditer(_text())}
+    missing = sorted(n for n in named if not n.startswith(_PRIVATE) and not (ROOT / n).exists())
+    assert not missing, f"CLAUDE.md names docs the tree does not hold: {missing}"
+
+
+def test_every_section_claude_md_points_to_is_a_heading_of_its_doc():
+    text = _text()
+    pointers = [(m.group(1), m.group(2)) for m in _BACKTICKED.finditer(text) if m.group(2)]
+    pointers += [(m.group(1), m.group(2)) for m in _QUOTED.finditer(text)]
+    pointers += [(m.group(1), m.group(2)) for m in _SHORT.finditer(text)]
+    assert pointers
+    unmatched = []
+    for name, section in pointers:
+        section = section.strip()
+        if name.startswith(_PRIVATE):
+            continue
+        heads = _headings(_doc(name))
+        if not any(h.lower().startswith(section.lower()) for h in heads):
+            unmatched.append(f"{name} § {section}")
+    assert not unmatched, f"CLAUDE.md points to sections no heading of its doc begins with: {unmatched}"
+
+
+def test_every_module_of_the_code_map_exists():
+    readme = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+    rows = [line for line in readme.split("## Code map", 1)[1].splitlines() if line.startswith("| `")]
+    assert rows
+    missing = []
+    for row in rows:
+        module = row.split(" | ", 1)[0]
+        paths = re.findall(r"`([\w./-]+)`", module)
+        first = Path(paths[0]).parent
+        for path in paths:
+            # A bare name beside a path is that path's sibling.
+            full = ROOT / (path if "/" in path else first / path)
+            if not full.exists():
+                missing.append(path)
+    assert not missing, f"docs/README.md § Code map names modules the tree does not hold: {missing}"

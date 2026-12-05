@@ -33,7 +33,7 @@ private notes; listening history.
 Sautium Node
 ├── Local layer: PostgreSQL+pgvector, FastAPI, CLAP/text embeddings, HQPlayer, Web UI
 ├── P2P layer:    Account identity (Argon2id+Ed25519) → aiohttp sync server
-│                 libtorrent DHT (per-artist + per-user announces)
+│                 libtorrent DHT (node + per-user keys; per-artist past ~1000 nodes)
 │                 E2E chat (NaCl Box) → NAT traversal (UPnP)
 │                 Sync client (HTTP pull, layered LAN→DHT)
 └── UI layer:     Connect/Disconnect, peers list, Friends/Chat
@@ -88,7 +88,7 @@ For P2P exchange the same data must carry the same ID on every node. Namespace
 |--------|---------|
 | Artist | `uuid5(NS, "artist:{normalize(name)}")` |
 | Album | `uuid5(NS, "album:{normalize(artist)}:{normalize(title)}")` |
-| Track | `uuid5(NS, "song:{normalize(artist)}:{normalize(title)}")` |
+| Track | `uuid5(NS, "song:{normalize(artist)}:{normalize(title)}")`; the k-th place (k ≥ 2) of one title in one tracklist appends `#k` (since 2026-11-26, `uuid_utils.track_uuid`) |
 | Genre | `uuid5(NS, "genre:{normalize(name)}")` |
 | Tag | `uuid5(NS, "tag:{normalize(name)}")` |
 | EmbeddingModel | `uuid5(NS, "embedding_model:{normalize(name)}")` |
@@ -563,11 +563,10 @@ logged at info once per change; while a message waits kept for Support the
 master's stream is dialled again at most a minute after a failure (else
 five), since the master's drain pings a stream that is not back yet.
 
-**A master fails closed** (since 2026-11-22, B-113 — on 2026-11-19 the
-master started with a password changed by accident in its `.env`, derived
-another key and ran as an ordinary node: it seeded itself as its own Support
-contact, stored a certificate of the new key over its own and sealed rows
-under the wrong key, and every node saw Support offline). Each process
+**A master fails closed** (since 2026-11-22, B-113 — a master that came up
+under another key had run as an ordinary node: it seeded itself as its own
+Support contact, stored a certificate of the new key over its own and sealed
+rows under the wrong key, and every node saw Support offline). Each process
 decides its role at its start (`desktop/p2p/master_node.decide`; again where
 its key itself changes — an account made later, a rotation): the master
 exactly when its key is the pin. A backend is *meant* to be the
@@ -671,7 +670,7 @@ nothing on the wire describes the author's copy.
   "model_name": "laion/clap-htsat-unfused",
   "analysis_version": 2,
   "provenance": {"chromaprint": "...", "duration_seconds": 382,
-                 "grid_version": 0, "is_lossless": true},
+                 "grid_version": 1, "is_lossless": true},
   "segments": [{"i": 0, "v": "<base64 float32-LE>", "author_pubkey": "...",
                 "signature": "...", "batch_root": "...", "proof": ["..."]}]
 }
@@ -840,6 +839,51 @@ catalogue, so closing it is a carry-design change.
 
 ---
 
+## P2P-facing settings
+
+The record behind the settings a node's owner sets for its part in the
+network — moved here from CLAUDE.md on 2026-12-05.
+
+### The settings, their defaults and what each one gates
+
+**P2P-facing settings** (all in `user_settings`, defaults in
+`backend/routers/settings.py` `_DEFAULTS`): `sync.pass_on` ("Pass on what
+this node holds", since 2026-11-19 — the serving side of sharing, split
+from the taking side: off, the node still asks and takes, and answers no
+peer sync route, says `sharing: false` and nothing of what it holds in
+`/health`, beacons and announces no tail and offers no carrier anything;
+default on, on every node — since 2026-11-22 a node born Nano passes on
+too, and its preset turns only `p2p.relay_enabled` off (a node born Nano
+before that keeps the off its birth wrote); shown only where it is off or
+the node is Nano), `sync.announce_limit` (rare
+artist DHT tail; 150 = half the traversal lane, announced only under the
+computed `p2p.rare_mode`), `sync.carry_limit` (foreign TRACKS carried, ~46 KB
+each), `p2p.relay_enabled` (relay role), `enrichment.reanalyze_imported`
+(re-derive first-hand analysis over P2P-imported — default off: the
+sync's whole point is not doing the work twice; an imported record of
+another material than the owned file's — another length, another print
+group — leaves the file pending whatever the switch says, since
+2026-12-02, CANON-SYNC-1), `enrichment.instruments`
+("Recognise instruments" — the instrument pass and the tagging of
+streams; a computed default, on for full and standard, off for lite;
+off, the node computes no instruments, removes none, and still pulls,
+serves and carries other authors'), `p2p.gate_mode`
+(`off|shadow|enforce`, default `shadow` — the admission gate prices
+strangers' requests in 64 MiB tasks; arming is a release decision, see
+P2P-SYNC-INTEGRITY.md § "Pricing formula v1"), `support.diagnostics_enabled`
+(default on: answer the master's signed diagnostic warrants and send
+content-free event reports — every node's one shipper does both, the
+launcher's and, since 2026-11-21 (B-99), a Docker node's that owns its peer
+surface, the same worker (`desktop/p2p/diag_worker.py`); on a Linux Docker
+node the machine's facts and the containers' logs come from the host
+agent's `diagnostics` — silent for facts about the node alone, the
+switch and the "Support" row are the disclosure; a warrant that also names
+conversations, logs or playback traces waits, whole, for the person's own
+ticks on the request sheet, since 2026-11-04; P2P_NETWORK.md § "Support
+diagnostics").
+
+---
+
 ## Design Decisions (lessons learned)
 
 | Decision | Rationale |
@@ -972,7 +1016,12 @@ runtimes, `desktop/p2p/chat_client.py` (the Docker node's since 2026-11-17: unti
 then it held no stream and delivered nothing, and its relay role assumed it was
 reachable; now the role follows its verdict, as a launcher's).
 
-**Deposit/collect (a mailbox) — CANCELLED.** The reasons, recorded 2026-08-02:
+**Deposit/collect (a mailbox) — CANCELLED** as the network's delivery path
+(2026-12-05: still so; one mailbox exists for the master alone — a message to
+Support that no direct path delivered is parked, still E2E-encrypted, in the
+master's Worker mailbox and is "kept", never "delivered", until a proof,
+`chat_client._mailbox_deposit`; and the master is a host-networked Linux node
+since 2026-11-30, no longer a laptop). The reasons, recorded 2026-08-02:
 (1) the master is the maintainer's laptop, not infrastructure, and a network
 whose guaranteed delivery rests on one machine is client-server with a P2P
 façade; (2) to DELIVER a message you do not need to store it — the mailbox
@@ -1604,7 +1653,7 @@ sees a peer's address: every published port is reached through user-space
 hops — `netsh portproxy` (Windows) and Docker Desktop's own port forwarder —
 that rewrite the source, so inside the container `scope["client"]` is the
 bridge gateway (`172.x.0.1`) for everyone. Measured on the master before
-the change: all 261 contact events and all 5 registry rows carried ONE addr
+the change: every contact event and every registry row carried ONE addr
 token. Consequences: the similarity addr/subnet axes are blind, the per-address
 backstop is really a global one, and `/api/relay/probe-connect` — the
 "definitive" reachability oracle launcher nodes ask the master for — called
@@ -1615,8 +1664,8 @@ are untouched by all of this.
 **Since 2026-11-30 the master itself runs without the front:** it moved to a
 host-networked Linux Docker node (`docker-compose.pi.yml`), which is the
 native case above — the peer surface binds its port on the host's own stack
-and maps it at the router itself. The front stays shipped for a peer surface
-behind Docker Desktop, a master kept in reserve on such a host among them.
+and maps it at the router itself. The front stays shipped for any peer
+surface behind Docker Desktop.
 
 **The fix — a front on the host, a knob in the container.** Topology:
 
@@ -1964,7 +2013,7 @@ answers, so all of that stopped at once:
   classifiers went with the bios they read.
 - **Files**: the share export is format v2 (a v1 file carried the layer and
   is refused); the seed bundle went to v3 (`seed-v3` release,
-  `backend/seed/bundle.json`) with the analysis half only — a fresh node's own
+  `backend/seed/bundle.json`; v4 since — 2026-12-05) with the analysis half only — a fresh node's own
   enrichment fetches the picks' bios and tags on its first background pass,
   as for any artist.
 - **What stays local and keeps working**: the Last.fm `listeners` count as
@@ -1972,7 +2021,24 @@ answers, so all of that stopped at once:
   bio-derived classifiers on the node's own bios, scrobbling.
 
 Why not filter by `source` and keep the categories: every row in those
-tables IS Last.fm (measured on the master: 36.8k bios, 285k tags, 73k
-similars, 36k track stats, 2.3k genre descriptions, all `source='lastfm'`).
+tables IS Last.fm (measured 2026-09-19 on a node with the full layer: every
+row of the five tables had `source='lastfm'`).
 A category with one forbidden source and no other is a category that does
 not exist.
+
+---
+
+## Key modules
+
+- `backend/device_auth.py` — Device tokens (derived from the epoch + the account's random id, `account.json`'s — born with the account, before its key — never stored); a password checked by the account's sign-in hash, never by deriving the key; the account made at once and its key made in the background and followed on its arrival (`create_account`, `rotate_identity`, `decide_new_identity`, `_key_arrived`; desktop/identity_birth) and the boxed credential channel every login/pair/create-account/logout-all/change-identity exchange — and every secret typed in the Web UI — rides, padded to a whole bucket both ways — the Web UI has no TLS (rule 8); `vouch_identity` (the password, or the host's code for an account with no password), asked only for a change of who the node is — a paired browser is the owner otherwise (since 2026-12-01); the new password's edge at every door (`check_new_password`), the time said once at a sign-in (`told_once`), the 140-bit pairing code nobody types
+- `desktop/password_strength.py` + `desktop/password_lists/` — The one password estimate (since 2026-11-25, SEC-S2): zxcvbn 4.5.0 pinned, widened language-free (years to 2050, the account's own words, EFF's list at its uniform rank, Wikidata's famous phrases, a separators pass), turned into the time one GPU takes at the key's actual cost (`node_identity.ONE_GPU_GUESSES_PER_SECOND`, scaled by t·m); refused under an hour, the person's word under a year; the four-word EFF phrase drawn by `secrets`. Every door, the wizard and the Web UI's meter (asked through the box) read it; the lists come from `scripts/make_password_lists.py` under pinned digests
+- `desktop/node_identity.py` + `desktop/identity_birth.py` + `desktop/identity_file.py` — The identity: `derive_seed`, the ONE derivation (NFKC, Argon2id t=8000 over 128 MiB — minutes, since 2026-11-26), the account file (`account.json`: the sign-in hash, the token's id, the key to come), a random key wherever no password was given; the worker that makes a key once, in the background, its estimate said at its start and its end an event; the identity file (the key, the documents, the retired keys; an optional passphrase), `python -m desktop.identity_file new` the master's random identity
+- `backend/master_node.py` + `desktop/p2p/master_node.py` — Shipped master identity pins (mirrored), and in the desktop copy alone the role each process's start decides (`decide`, `is_master` — raises before a decision; decided again where the process's key itself changes: an account made later, a rotation): the master exactly when its key is the pin. Paths that act AS the master read the role; "that peer is the master" stays a comparison with the pin. A backend meant to be the master — its database's signing key of record is the pin, or `SAUTIUM_MASTER=1` — whose key is not the pin refuses to start, before anything is written, one `error` line naming the pinned invite code and the one it holds instead (`p2p_identity.master_refusal`, since 2026-11-22, B-113); the trusted front and the username are no signal
+- `backend/invite_tokens.py` — Invite tokens + signed grants (mirrored in desktop/p2p/)
+- `desktop/mb_slice_client.py` — Slice requester — per-name verification against the original author's key and certificate, its own subtree only, clashes (an id under another MBID, an artist's or group's MBID under another id) held back and asked about one at a time, every import indexed with its author and the node that passed it
+- `desktop/p2p/slice_trust.py` + `slice_checks.py` + `slice_rebuild.py` — Slices from any certified author: the subject index, proven and suspected falsifications, the penalties of the slice lanes, the check before passing a slice on, the drop in the verdict's transaction, and the rebuild of the catalogue rows a backend worker runs on request
+- `desktop/p2p/mb_slice_cycle.py` + `desktop/p2p/slice_sources.py` — The MB slice requester shared by the launcher's P2PManager and the Docker backend (one pool of every reason canon waits on, drawn at random in one form and asked at one pace — imported-scrobble names once their import session stops —, `mb.search_sources`, `mb_slice.status`) and the source finder both slice families share (every DHT holder; the directory and the master hint whenever no primary source is usable; the verified set kept between runs)
+- `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` — The LB slice protocol (per-artist-MBID signed blobs, versioned serve/verify/import, the pending pool — an opened page's MBIDs and a random draw of the owned and engaged) and the requester cycle shared by the launcher's P2PManager and the Docker backend (sources through `slice_sources.py`, `min_version`, one request to a source a minute, an opened page's MBIDs asked at once)
+- `backend/notary.py` + `backend/sign_audio.py` — The sealing owner (one thread, woken by every producer of signable state) and its two stages: `sign()` author-signs at once, `stamp()` Merkle-batches + Worker-timestamps on the notary's cadence
+- `desktop/p2p/chat_client.py` — The client half of chat, one implementation for the launcher's P2PManager and the Docker backend (`p2p_chat.start_client`): the friends' addresses, the Support contact and the handshakes, the outbox (direct push, relay forward with the recipient's receipt, the master's Worker mailbox — "kept", not delivered, until a proof), the history pull, the wake streams it holds, the reachability verdict; the master runs none, a launcher-mode backend builds none (one deliverer per database)
+- `desktop/p2p/diag_worker.py` + `backend/diag_node.py` — Support diagnostics on a node: the one worker both runtimes run (warrants verified, the person's decision awaited, bundles collected over the runtime's `diag_bundle.Sources`, boxed and uploaded, event reports shipped; one connection of its own), and a Docker node's side of it — built beside its chat client, its LISTEN, its sources (a config view, its own API on loopback through `diag_bundle.BACKEND_READS`, the host agent's report asked and awaited as an event), `node.started` once the Web UI's server listens

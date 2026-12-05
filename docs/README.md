@@ -1,193 +1,115 @@
 # Sautium — Documentation
 
-## Layout
+Every document in the repository, by who reads it, then a map of the key
+modules to the document that describes each. The rules an agent (or a
+contributor) follows are `CLAUDE.md`; the dated records live in the
+documents below.
 
-### 📐 Design & architecture
+## For people who run Sautium
 
-- **[design/POSITIONING.md](design/POSITIONING.md)** — product positioning,
-  audience, tone, design principles and the palette (source of truth)
-- **[design/INFORMATION-ARCHITECTURE.md](design/INFORMATION-ARCHITECTURE.md)**
-  — navigation model, screen inventory, state flows, layout modes
-- **[design/DISCOVERY-SEARCH-ENGINE.md](design/DISCOVERY-SEARCH-ENGINE.md)** —
-  the search engine: tools, sources, bridges, corpus layers
-- **[design/PHANTOM-DISCOVERY.md](design/PHANTOM-DISCOVERY.md)** — music
-  beyond the local catalog (phantom artists, albums, tracklists)
-- **[design/HARDWARE-TIERS.md](design/HARDWARE-TIERS.md)** — the measured
-  resource map and the `full/standard/lite` profile layer
-- **[design/P2P-SYNC-INTEGRITY.md](design/P2P-SYNC-INTEGRITY.md)** —
-  provenance, seals and the recompute detector on the peer network
-- **[design/BACKUP.md](design/BACKUP.md)** — node backup, share export/import,
-  own life-data merge
-- **[design/GEAR-ADVISOR.md](design/GEAR-ADVISOR.md)** — system analysis and
-  upgrade strategy for the audio chain
+- **[../README.md](../README.md)** — what Sautium is, installing it,
+  requirements, security in short.
+- **[../HQPLAYER_QUICKSTART.md](../HQPLAYER_QUICKSTART.md)** — setting
+  HQPlayer up as Sautium's output: Desktop on this computer, on a Linux node,
+  an Embedded box; the firewall; when it is not found.
+- **[HQPLAYER_KNOWLEDGE_BASE.md](HQPLAYER_KNOWLEDGE_BASE.md)** — HQPlayer's
+  modes, filters, modulators and rates, the advice that has a source, and
+  where Signalyst's manuals are (linked, never redistributed here).
 - **[design/CAPABILITIES.md](design/CAPABILITIES.md)** — what Sautium does,
-  does not do by design, and plans, derived from the code at a stated commit
-- **[DATABASE_ARCHITECTURE.md](DATABASE_ARCHITECTURE.md)** — the Last.fm
-  enrichment layer and the `external_metadata` fetch ledger
+  does not do by design, and plans, derived from the code at a stated commit.
 
-The repository root carries the rest: `CLAUDE.md` (spec and conventions),
-`PROGRESS.md` (design log), `P2P_NETWORK.md` (peer network), `SECURITY.md`.
+## Security, releases, licences
 
-### 🔍 Security
-
+- **[../SECURITY.md](../SECURITY.md)** — the security model: surfaces,
+  threat model, accepted limits, how to report.
 - **[AUDIT.md](AUDIT.md)** — "Audit it yourself": the ready-to-paste agent
-  prompt that checks the tree at one commit against `SECURITY.md` —
-  destinations, ports, credentials, the demo ledger, the sync gate, support
-  diagnostics, installer provenance
+  prompt that checks the tree at one commit against `SECURITY.md`.
+- **[RELEASING.md](RELEASING.md)** — signed tags and the release chain, the
+  node's images, the seed bundle, the installers' checksums.
+- **[../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)** — every
+  dependency, model and binary, with its licence.
 
-### 📘 HQPlayer integration
+## Design and architecture
 
-- **[HQPLAYER_INTEGRATION.md](HQPLAYER_INTEGRATION.md)** — technical
-  documentation of the HQPlayer integration
-  - API reference
-  - Where HQPlayer runs and how files reach it; finding HQPlayers on the
-    network; the HQPlayer's own library as a catalogue source
-  - Usage examples
-  - Troubleshooting
+- **[../CLAUDE.md](../CLAUDE.md)** — the rules and the pointers (loaded by
+  every agent session).
+- **[../PROGRESS.md](../PROGRESS.md)** — the design log: decisions, rejected
+  alternatives, gotchas.
+- **[DATABASE_ARCHITECTURE.md](DATABASE_ARCHITECTURE.md)** — the data model:
+  the conventions and their records, the external services' pace, the
+  enrichment pipeline's gates, the Last.fm layer, the fetch ledger.
+- **[design/NODE-RUNTIME.md](design/NODE-RUNTIME.md)** — the stack, and the
+  Docker node's runtime: mounts, the read-only code, the host agent, library
+  roots and folders, identity documents, the agent CLIs.
+- **[../P2P_NETWORK.md](../P2P_NETWORK.md)** — the peer network: identity
+  and accounts, the DHT, sync, carry, relays, slices, chat, support
+  diagnostics, the P2P-facing settings.
+- **[design/P2P-SYNC-INTEGRITY.md](design/P2P-SYNC-INTEGRITY.md)** —
+  provenance, seals and the recompute detector on the peer network.
+- **[design/HARDWARE-TIERS.md](design/HARDWARE-TIERS.md)** — the measured
+  resource map, the `full/standard/lite` profiles, the owner's model
+  switches, background work while music plays, the night dumps.
+- **[design/BACKUP.md](design/BACKUP.md)** — node backup, share
+  export/import, own life-data merge.
+- **[design/PHANTOM-DISCOVERY.md](design/PHANTOM-DISCOVERY.md)** — music
+  beyond the local catalog; streaming and the demo channel.
+- **[design/DISCOVERY-SEARCH-ENGINE.md](design/DISCOVERY-SEARCH-ENGINE.md)** —
+  the search engine: tools, sources, bridges, corpus layers.
+- **[HQPLAYER_INTEGRATION.md](HQPLAYER_INTEGRATION.md)** — how Sautium drives
+  HQPlayer: the client, playback, where files come from, the HQPlayer's own
+  library, diagnostics, the benchmark, Compare by ear.
+- **[design/GEAR-ADVISOR.md](design/GEAR-ADVISOR.md)** — system analysis and
+  upgrade strategy for the audio chain.
+- **[design/POSITIONING.md](design/POSITIONING.md)** — product positioning,
+  audience, tone, design principles and the palette (source of truth).
+- **[design/INFORMATION-ARCHITECTURE.md](design/INFORMATION-ARCHITECTURE.md)**
+  — navigation model, screen inventory, state flows, layout modes.
+- **[design/reference/](design/reference/)** — visual references: the Claude
+  Design handoff bundle (`claude-design-bundle/`), the wide layout, the
+  HQPlayer meter.
+- **[../backend/static/CLAUDE.md](../backend/static/CLAUDE.md)** — the Web
+  UI's conventions; **[../.claude/rules/db-migrations.md](../.claude/rules/db-migrations.md)**
+  — the migration runner and its steps.
 
-- **[HQPLAYER_KNOWLEDGE_BASE.md](HQPLAYER_KNOWLEDGE_BASE.md)** — a reference
-  for people
-  - The filter and modulator names HQPlayer 6.2.3 lists at runtime, by
-    family
-  - Every DSP setting explained
-  - The advice that has a source — the manual, the author's dated posts —
-    attributed; it ranks nothing
+## Code map
 
-### 📖 Official manuals
+The key modules, each with the document that holds its record (that doc's
+§ Key modules says more).
 
-- **[HQPLAYER_MANUALS.md](HQPLAYER_MANUALS.md)** — where to get the HQPlayer 5
-  and 6 Desktop user manuals (Signalyst's documents, not redistributed here)
-  and the version notes that matter to Sautium
-
-### 🚀 Quick-start guides
-
-- **[../HQPLAYER_QUICKSTART.md](../HQPLAYER_QUICKSTART.md)** — quick start
-  - Basic instructions
-  - First steps
-  - Fast smoke test
-
-- **[../DSP_CONTROLS_SUMMARY.md](../DSP_CONTROLS_SUMMARY.md)** — DSP control
-  summary
-  - Practical examples
-  - Every available setting
-  - Code snippets
-
-## Reading the HQPlayer documents
-
-These files are for people. The assistant does not load them: it works from
-its prompt (`backend/assistant_prompt.py`) and from the filter, shaper and
-mode lists it reads live through `hqplayer_get_settings`.
-
-### What each one covers
-
-1. **Technical specifications** (HQPLAYER_INTEGRATION.md)
-   - How to connect
-   - Which commands exist
-   - How to test
-
-2. **Audio-processing knowledge** (HQPLAYER_KNOWLEDGE_BASE.md)
-   - What PCM/DSD are
-   - The filters and modulators by name, and how to read HQPlayer's own
-     line for each
-   - What the manual and the author advise, with the source
-
-3. **The official manual** (see HQPLAYER_MANUALS.md)
-   - Detailed technical descriptions
-   - Algorithm specifications
-
-### Recommended reading order
-
-1. **First**: HQPLAYER_QUICKSTART.md (quick orientation)
-2. **Then**: HQPLAYER_KNOWLEDGE_BASE.md (detailed knowledge)
-3. **If needed**: HQPLAYER_INTEGRATION.md (technical implementation)
-4. **For reference**: the official manual (see HQPLAYER_MANUALS.md)
-
-## Key concepts
-
-### Operating modes
-- **[source]** — no processing
-- **PCM** — a rate conversion of PCM (needs a filter)
-- **SDM (DSD)** — conversion to DSD
-
-### DSP pipeline
-```
-Source → Filter            → Modulator/Shaper → Output
-         (rate conversion)   (noise shaping)
-```
-
-### Automatic setting selection
-
-The agent can pick optimal settings from:
-- Source quality (sample rate, bit depth)
-- DAC type (when known)
-- Musical genre
-- CPU headroom
-
-**Example:**
-```
-Hi-res FLAC (192 kHz/24-bit) + R2R DAC
-→ PCM mode
-→ poly-sinc-ext2 filter
-→ 768 kHz output
-→ LNS15 noise shaping
-```
-
-## Practical use
-
-### Scenarios
-
-1. **Basic playback**
-   - Add a track to the playlist
-   - Play
-   - Volume control
-
-2. **Quality optimization**
-   - Identify the source type
-   - Pick the right mode
-   - Configure filters
-
-## Integration with Sautium
-
-### Capabilities
-
-- ✅ Automatic setting selection based on the track — the assistant reads the
-  status and applies filters/shapers/matrix profiles through its MCP tools
-- ✅ Saved matrix profiles and favourite filters, switched from the HQPlayer
-  screen or by the assistant
-- Per-genre and per-DAC choices are a conversation with the assistant, not
-  a stored profile
-
-### Where the integration lives
-
-HQPlayer is one `PlayerBackend` among several (`backend/playback/` —
-HQPlayer, DLNA, the browser and the local output). Playback goes through
-the canonical queue and the playback manager, which speak the track UUID;
-the file path is resolved from `media_files` (or, for a copy held in the
-HQPlayer's own library, from `hqp_library_files`) at the moment the active
-backend needs it, and a phantom track resolves to a stream instead. The
-DSP side is `backend/hqplayer_client.py`, reached by the assistant through
-the `hqplayer_*` MCP tools — that is the path "pick settings for this
-track" actually takes, not a helper in application code.
-
-## Keeping the documentation current
-
-When a new HQPlayer version appears:
-1. Note the new manual version in HQPLAYER_MANUALS.md
-2. Review HQPLAYER_KNOWLEDGE_BASE.md
-3. Add new functions to HQPLAYER_INTEGRATION.md
-4. Refresh the code examples
-
-## Contributing
-
-When adding information:
-- Keep the structure
-- Add examples
-- Check that it is still accurate
-- Update version numbers
-
----
-
-**HQPlayer version tested:** Desktop 6 — the daily configuration as of
-2026-09-21; Desktop 5.16.3 (Engine 5.34.14) also tested; HQPlayer Embedded 6
-(engine 6.2.3) verified 2026-09-27 — same client
-**Last reviewed:** 2026-11-18
+| Module | What | Record |
+|---|---|---|
+| `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` | the console setup of a Linux Docker node; the one tier rule | NODE-RUNTIME |
+| `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
+| `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
+| `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |
+| `desktop/agent_login.py` | headless sign-in of the agent CLIs; their pinned install | NODE-RUNTIME |
+| `backend/agent_install.py` | Claude Code fetched on demand, checked against the lockfile | NODE-RUNTIME |
+| `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |
+| `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` | MusicBrainz by MBID, its kept answers, the canon's premises | DATABASE_ARCHITECTURE |
+| `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` | the ListenBrainz dump loader; the dumps' shared mechanics and job | DATABASE_ARCHITECTURE |
+| `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
+| `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |
+| `backend/track_similarity.py` | the one "similar tracks" scorer | DATABASE_ARCHITECTURE; PROGRESS § Radio and track similarity |
+| `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |
+| `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` | the zero-shot values as readers see them | DATABASE_ARCHITECTURE |
+| `backend/streaming/demo.py` | the demo policy: one full listen, then the excerpt | PHANTOM-DISCOVERY § Streaming |
+| `backend/streaming/deezer_catalog.py` + `deezer_preview.py` | the Deezer public API in core | PHANTOM-DISCOVERY § Streaming |
+| `backend/device_auth.py` | device tokens, the account, the boxed credential channel | P2P_NETWORK |
+| `desktop/password_strength.py` + `desktop/password_lists/` | the one password estimate | P2P_NETWORK |
+| `desktop/node_identity.py` + `desktop/identity_birth.py` + `desktop/identity_file.py` | the identity: derivation, the key's making, the identity file | P2P_NETWORK |
+| `backend/master_node.py` + `desktop/p2p/master_node.py` | the master's pins; the role each start decides | P2P_NETWORK |
+| `backend/invite_tokens.py` | invite tokens and signed grants (mirrored in `desktop/p2p/`) | P2P_NETWORK |
+| `desktop/mb_slice_client.py` | the MB slice requester's verification and import | P2P_NETWORK |
+| `desktop/p2p/slice_trust.py` + `slice_checks.py` + `slice_rebuild.py` | slices from any author: trust, checks, rebuild | P2P_NETWORK |
+| `desktop/p2p/mb_slice_cycle.py` + `desktop/p2p/slice_sources.py` | the MB slice cycle; the sources both slice families share | P2P_NETWORK |
+| `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` | the LB slice protocol and its cycle | P2P_NETWORK |
+| `backend/notary.py` + `backend/sign_audio.py` | the sealing owner: sign at once, stamp in batches | P2P_NETWORK |
+| `desktop/p2p/chat_client.py` | the client half of chat, on both runtimes | P2P_NETWORK |
+| `desktop/p2p/diag_worker.py` + `backend/diag_node.py` | support diagnostics on a node | P2P_NETWORK |
+| `backend/backup_job.py` + `backend/routers/backup.py` | the Web UI's "Back up now" | BACKUP |
+| `desktop/node_backup.py` | the `.sbk` format; the `pg_dump`/`pg_restore` drivers | BACKUP |
+| `backend/backup.py` | `python -m backup`: create, inspect, restore, export, import, merge | BACKUP |
+| `backend/share.py` | share export and import | BACKUP |
+| `backend/life_merge.py` | the merge of one's own life data | BACKUP |
+| `desktop/release_images.py` + `desktop/release_images.json` | the node image a release names | RELEASING |
+| `desktop/release_verify.py` + `desktop/updater.py` + `scripts/release.py` | signed releases and the release chain | RELEASING |
