@@ -11,12 +11,20 @@ the output rate ("Requested filter not possible with this rate combination
 lInRate > lOutRate". The rule takes each distinct PCM source rate still to
 play:
 
-- Nothing is said in the mode [source] or at the rate Auto, where the chosen
-  rate only sets a default and a ceiling (HQPlayer Desktop manual 6.1,
-  §4.4), nor while HQPlayer's adaptive output rate is grayed or checked: it
-  then picks the rate as it plays (§4.2) — grayed, the default rate or a
-  lower one the filter and the DAC take; checked, a multiple of the
-  source's base rate.
+- Nothing is said in the mode [source] or at the rate Auto.
+- While HQPlayer's adaptive output rate is grayed or checked it picks the
+  rate as it plays (§4.2), the chosen rate a default and a ceiling (§4.4):
+  grayed, the default rate or a lower one the filter and the DAC take;
+  checked, a multiple of the source's base rate. Each source is then judged
+  against the rates HQPlayer lists for the mode (GetRates) up to that
+  ceiling — checked, those of the source's family alone — by the filter's
+  class and the modulator's refusals below (B-32): where none is left,
+  HQPlayer finds no rate and stops ("No suitable output rate for 96000,
+  stop"). What is missing is named in HQPlayer's terms, the first that
+  holds: no rate of the source's family in the list (in SDM, for the 48k
+  family, "48k DSD" off for the output), the ceiling under the family's
+  rate the filter and the modulator take, or the modulator refused at every
+  rate of the family up to the ceiling. Anything else is not said.
 - In SDM mode the modulator comes first: an output rate the atlas measured
   it refused, for a source of the family the refusal was measured from, on
   the engine the atlas shows this HQPlayer's modulators from
@@ -47,7 +55,9 @@ play:
   poly-sinc-ext2 played there.
 
 Where the adaptive output rate is not known (an HQPlayer on another
-machine), every claim is hedged. DSD and streamed tracks are not checked
+machine), every claim is hedged: the fixed rate's "unless its adaptive output
+rate is on", and the adaptive rule's, judged as grayed (the wider of the two:
+a source it finds no rate for, checked finds none for either), "if" it is. DSD and streamed tracks are not checked
 before they play: a DSD file reaches the filter at a PCM rate HQPlayer
 names only as it converts it — its log's "Rate:" (176.4 kHz for DSD64 on
 6.2.4), never assumed here — and a stream's rate is known only once it
@@ -140,6 +150,35 @@ VERDICT_LOG = " HQPlayer's log: “{line}”."
 LINE_FIX = {"sdm": "Pick another filter, modulator or output rate.",
             "pcm": "Pick another filter or output rate."}
 LOG_CAUSE = "HQPlayer refused this rate combination."
+# HQPlayer's line where its adaptive output rate finds none (Desktop 6.1.1 on)
+NO_RATE = "No suitable output rate for "
+# The adaptive output rate's (B-32): its lead, said ("on") or hedged ("if"), then
+# the piece missing, by the family's name as HQPlayer's settings name it ("48k DSD")
+RATE_LEAD = {False: "HQPlayer picks the output rate itself, up to {out} (adaptive output rate):",
+             True: "If HQPlayer picks the output rate itself, up to {out} (adaptive output rate),"}
+RATE_LINE = {
+    "family": "{lead} it lists no rate of the {family} family{dsd}, so it will stop on the {tracks} tracks "
+              "in the queue.",
+    "ceiling": "{lead} the {family} family's rate it can play the {tracks} tracks in the queue at is {above}, "
+               "above it, so it will stop on them.",
+    "modulator": "{lead} it refused {modulator} at {refused} on engine {engine}, the {family} family's rates up "
+                 "to it, so it will stop on the {tracks} tracks in the queue.",
+}
+DSD_OFF = " (“{family} DSD” is off for this output)"
+RATE_FIX = {
+    "family": "Pick another output rate, or turn off adaptive output rate in HQPlayer's own settings (Output).",
+    "dsd": "Turn on “{family} DSD” for this output in HQPlayer's own settings (Output).",
+    "ceiling": "Pick {above} as the output rate: HQPlayer then picks every family's rate up to it.",
+    "modulator": "Pick another modulator, or another output rate.",
+}
+NOTICE_TITLE_RATE = "HQPlayer finds no output rate for some tracks in the queue"
+VERDICT_RATE = {
+    "family": "{lead} it lists no rate of the {family} family{dsd}, and it stopped on this {source} track.",
+    "ceiling": "{lead} the {family} family's rate it can play this {source} track at is {above}, above it, "
+               "and it stopped on the track.",
+    "modulator": "{lead} it refused {modulator} at {refused} on engine {engine}, the {family} family's rates up "
+                 "to it, and it stopped on this {source} track.",
+}
 OR = " or "
 
 BASE_LIMIT = 50_000       # a source under it runs the 1x filter (running_slot)
@@ -247,7 +286,7 @@ class Inputs(NamedTuple):
     adaptive: Optional[str]              # its box: "not checked", "grayed", "checked"; None: not known
     nx: Optional[Filter]
     x1: Optional[Filter]                 # None: no 1x filter set
-    rates: Tuple[int, ...] = ()          # HQPlayer's rate list, for the fix that names one
+    rates: Tuple[int, ...] = ()          # HQPlayer's rate list (GetRates): the fix that names one, the adaptive rule
     modulator: Optional[str] = None      # SDM
     refused: Mapping[int, int] = {}      # its refused output rates → the source rate each was measured from
     engine: Optional[str] = None         # the atlas engine they were measured on
@@ -268,12 +307,14 @@ class Sources(NamedTuple):
 
 
 class Group(NamedTuple):
-    cause: str                           # "modulator" | "filter"
-    name: str
-    ratio: str                           # the class as HQPlayer writes it; "" for a modulator
+    cause: str                           # "modulator" | "filter" | "rate" (the adaptive output rate's)
+    name: str                            # the filter's or the modulator's; "" for a rate's but its "modulator"
+    ratio: str                           # the class as HQPlayer writes it; "" for a modulator or a rate
     sources: Tuple[int, ...]             # ascending
     why: str = ""                        # a filter's: "class", "down", "may", "one" (refusal); a note's:
-                                         # "plays" (sinc-M)
+                                         # "plays" (sinc-M); a rate's: "family", "ceiling", "modulator" (no_rate)
+    rate: int = 0                        # a rate's: the family's base, or for "ceiling" the rate above it
+    refused: Tuple[int, ...] = ()        # a rate's "modulator": the rates the modulator was refused at
 
 
 class Check(NamedTuple):
@@ -302,11 +343,17 @@ def check(inp: Inputs, src: Sources) -> Check:
     x1 = inp.x1 or inp.nx
     key = (inp.mode, inp.rate, x1.name if x1 else None, inp.nx.name if inp.nx else None, inp.modulator,
            inp.adaptive)
-    silent = inp.mode is None or not inp.rate or inp.adaptive in PICKS_RATE
+    silent = inp.mode is None or not inp.rate
+    fixed = not silent and inp.adaptive not in PICKS_RATE
     fs_in = inp.refused.get(inp.rate) if inp.mode == "sdm" and inp.modulator else None
     found: Dict[tuple, List[int]] = {}
     noted: Dict[tuple, List[int]] = {}
-    for s in () if silent else sorted(src.pcm):
+    unplaced: Dict[tuple, List[int]] = {}
+    for s in () if silent or inp.adaptive == "not checked" else sorted(src.pcm):
+        why = no_rate(inp, s, stage=src.of_dsd is not None)
+        if why:
+            unplaced.setdefault(why, []).append(s)
+    for s in sorted(src.pcm) if fixed else ():
         if fs_in is not None and same_family(s, fs_in):
             found.setdefault(("modulator", inp.modulator, "", ""), []).append(s)
             continue
@@ -320,12 +367,64 @@ def check(inp: Inputs, src: Sources) -> Check:
             noted.setdefault(("filter", f.name, f.described(), "plays"), []).append(s)
     groups = sorted((Group(*k[:3], tuple(v), k[3]) for k, v in found.items()),
                     key=lambda g: (g.cause != "modulator", g.sources[0]))
+    fix_rate = _fix_rate(inp, src, groups)
+    # the adaptive output rate's after the fixed rate's: where it is not
+    # known, a stop is the fixed rate's first
+    groups += sorted((Group("rate", inp.modulator if k[0] == "modulator" else "", "", tuple(v), k[0], k[1],
+                            k[2]) for k, v in unplaced.items()), key=lambda g: g.sources[0])
     will = {s for g in groups if g.why != "may" for s in g.sources}
     may = {s: g.name for g in groups if g.why == "may" for s in g.sources}
     return Check(inp.mode, inp.rate, tuple(groups), inp.adaptive is None,
                  not silent and src.dsd > 0, not silent and src.streamed > 0,
-                 src.first in will, _fix_rate(inp, src, groups), inp.engine, key, inp.measured,
+                 src.first in will, fix_rate, inp.engine, key, inp.measured,
                  tuple(Group(*k[:3], tuple(v), k[3]) for k, v in noted.items()), src.first, may.get(src.first))
+
+
+def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int, Tuple[int, ...]]]:
+    """With the adaptive output rate on, why HQPlayer finds no output rate
+    for the PCM source `s` (the module's docstring), among the rates of its
+    list up to the chosen one: a rate the filter and the modulator take is
+    one — under the source, by what was measured alone (refusal: an "up"
+    filter's "may" is no claim of a stop, so it takes): (why, rate, refused) —
+    "family" and the family's base, where its list holds no rate of the
+    source's family; "ceiling" and the lowest rate of the family above the
+    chosen one the filter and the modulator take; "modulator" and the base,
+    with the rates of the family up to the chosen one the modulator was
+    refused at, where that is every one. None: a rate is left, or none of
+    these is what is missing, or HQPlayer's list was not read. Not known
+    (None), it is judged as grayed.
+    `stage`: `s` is the rate HQPlayer converted a DSD track to (refusal)."""
+    base = _base(s)
+    # 44.1k and 48k alone: which family HQPlayer's own picker takes a 32 kHz
+    # source to is not measured, so no stop is claimed for one
+    if base not in (44100, 48000) or not inp.rates:
+        return None
+    f = running_slot(inp.nx, inp.x1, s)
+
+    def refuses(r: int) -> bool:
+        fs_in = inp.refused.get(r) if inp.mode == "sdm" and inp.modulator else None
+        return fs_in is not None and same_family(s, fs_in)
+
+    def takes(r: int) -> bool:
+        why = refusal(f, s, r, inp.measured, stage) if f is not None and f.ratio else None
+        return why in (None, "may") and not refuses(r)
+
+    own = inp.adaptive == "checked"
+    if any(takes(r) for r in inp.rates if r <= inp.rate and (not own or _base(r) == base)):
+        return None
+    family = [r for r in inp.rates if _base(r) == base]
+    if not family:
+        return "family", base, ()
+    above = [r for r in family if r > inp.rate and r >= s and takes(r)]
+    if above:
+        return "ceiling", min(above), ()
+    under = [r for r in family if r <= inp.rate]
+    # the modulator's alone: the filter takes each of them, so another modulator would
+    if inp.mode == "sdm" and inp.modulator and under and all(refuses(r) and not (
+            f is not None and f.ratio and refusal(f, s, r, inp.measured, stage) not in (None, "may"))
+            for r in under):
+        return "modulator", base, tuple(under)
+    return None
 
 
 def _base(hz: int) -> Optional[int]:
@@ -410,8 +509,33 @@ def _names(rates: Tuple[int, ...], last: str) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + last + names[-1]
 
 
+def _family(hz: int) -> str:
+    """A family as HQPlayer's settings name it: "44.1k", "48k", "32k"."""
+    base = _base(hz) or hz
+    return f"{base / 1000:g}k"
+
+
+def _rate_words(c: Check, g: Group, template: Mapping[str, str], **more: str) -> str:
+    family = _family(g.sources[0])
+    return template[g.why].format(
+        lead=RATE_LEAD[c.hedged].format(out=rate_name(c.rate)), family=family,
+        dsd=DSD_OFF.format(family=family) if c.mode == "sdm" and family == "48k" else "",
+        above=rate_name(g.rate), modulator=g.name, refused=_names(g.refused, AND) if g.refused else "",
+        engine=c.engine, **more)
+
+
+def _rate_fix(c: Check, g: Group) -> str:
+    if g.why == "family":
+        family = _family(g.sources[0])
+        return (RATE_FIX["dsd"].format(family=family) if c.mode == "sdm" and family == "48k"
+                else RATE_FIX["family"])
+    return RATE_FIX[g.why].format(above=rate_name(g.rate))
+
+
 def _claim(c: Check, g: Group) -> str:
     """One group's sentence, as the screen and the notice say it."""
+    if g.cause == "rate":
+        return _rate_words(c, g, RATE_LINE, tracks=_names(g.sources, AND))
     if g.cause == "modulator":
         text = MODULATOR_LINE.format(modulator=g.name, rate=rate_name(c.rate), engine=c.engine,
                                      tracks=_names(g.sources, AND))
@@ -445,7 +569,7 @@ def _standing(c: Check, unsaid: frozenset) -> List[Group]:
 
 def lines(c: Check, heard: frozenset = frozenset()) -> Dict[str, List[List[Dict[str, str]]]]:
     """The HQPlayer screen's phrases, each list under the row it names —
-    {"filter": [...], "modulator": [...]}; empty when there is nothing to
+    {"filter": [...], "modulator": [...], "rate": [...]}; empty when there is nothing to
     say. A filter's claims come before their fixes, each fix once, and
     sinc-M's words after them; the tracks not checked are said
     after the last line. A "may" HQPlayer disproved (`heard`: the rates the
@@ -458,12 +582,15 @@ def lines(c: Check, heard: frozenset = frozenset()) -> Dict[str, List[List[Dict[
         out["modulator"].append(wire([MODULATOR_FIX]))
     for fix in dict.fromkeys(_filter_fix(c, g.why, c.hedged) for g in groups if g.cause == "filter"):
         out["filter"].append(wire([fix]))
+    for fix in dict.fromkeys(_rate_fix(c, g) for g in groups if g.cause == "rate"):
+        out["rate"].append(wire([fix]))
     for g in c.notes:
         out.setdefault("filter", []).append(wire([DOWN_NOTE.format(
             filter=g.name, ratio=g.ratio, out=rate_name(c.rate), tracks=_names(g.sources, AND),
             engine=c.measured)]))
     if out and (c.dsd or c.streamed):
-        out["filter" if "filter" in out else "modulator"].append(wire([NOT_CHECKED[(c.dsd, c.streamed)]]))
+        row = next(r for r in ("filter", "modulator", "rate") if r in out)
+        out[row].append(wire([NOT_CHECKED[(c.dsd, c.streamed)]]))
     return out
 
 
@@ -479,9 +606,37 @@ def notice(c: Check, unsaid: frozenset = frozenset()) -> Optional[Dict[str, Any]
     groups = _standing(c, unsaid)
     if not groups:
         return None
-    title = NOTICE_TITLE_MAY if all(g.why == "may" for g in groups) else NOTICE_TITLE
+    # the fixed rate's findings title it where there are any (the adaptive
+    # output rate's are said after them, under their own lead)
+    fixed = [g for g in groups if g.cause != "rate"]
+    title = (NOTICE_TITLE_RATE if not fixed
+             else NOTICE_TITLE_MAY if all(g.why == "may" for g in fixed) else NOTICE_TITLE)
     return {"title": wire([title.format(out=rate_name(c.rate))]),
             "text": [wire([_claim(c, g)]) for g in groups]}
+
+
+def _speaking(c: Check, line: Optional[str]) -> Check:
+    """The check a stop's words are said from: HQPlayer's "No suitable output
+    rate" says its adaptive output rate was on, so the adaptive output
+    rate's groups alone, unhedged — none, where the check names no such
+    cause (a settings.xml read "not checked", stale or unknown): HQPlayer's
+    line then speaks alone, never a fixed rate's words it contradicts."""
+    if not (line and line.startswith(NO_RATE)):
+        return c
+    return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
+
+
+def verdict_cause(c: Check, line: Optional[str]) -> str:
+    """The setting `verdict`'s words name, as the picker a "HQPlayer
+    settings" action opens (app-shell.js HQP_PICKER_FOR): "filter",
+    "modulator", "rate" — or "line", HQPlayer's line alone."""
+    no_rate_said = bool(line and line.startswith(NO_RATE))
+    c = _speaking(c, line)
+    if not c.groups:
+        # HQPlayer's no-rate line alone still names the output rate
+        return "rate" if no_rate_said else "line"
+    g = c.groups[0]
+    return "modulator" if g.cause == "rate" and g.why == "modulator" else g.cause
 
 
 def verdict(c: Check, source: Optional[int], line: Optional[str],
@@ -492,18 +647,26 @@ def verdict(c: Check, source: Optional[int], line: Optional[str],
     neither. Nothing is hedged: the stop is the evidence, so an "up" filter
     not tried is said as one measured stopping. `dsd`: a DSD track's own
     rate, `source` then the PCM rate HQPlayer's log named it converted the
-    track to."""
+    track to. HQPlayer's "No suitable output rate" lets the adaptive output
+    rate's cause speak alone (_speaking)."""
+    c = _speaking(c, line)._replace(hedged=False)
     if not c.groups:
         if not line:
             return None
         return {"title": VERDICT_TITLE, "sentence": VERDICT_LINE.format(line=line),
-                "next": LINE_FIX["sdm" if c.mode == "sdm" else "pcm"]}
+                "next": RATE_FIX["family"] if line.startswith(NO_RATE)
+                else LINE_FIX["sdm" if c.mode == "sdm" else "pcm"]}
     g = c.groups[0]
     # a DSD file whose tags give no DSD rate (WavPack's) is named DSD alone
     dsd_name = rate_name(dsd) if dsd else ""
     of = (STAGE.format(stage=rate_name(source), dsd=dsd_name if dsd_name.startswith("DSD") else "DSD") if dsd
           else rate_name(source))
-    if g.cause == "modulator":
+    if g.cause == "rate":
+        # a DSD track by its own name: the family judged is its converted rate's
+        sentence = _rate_words(c, g, VERDICT_RATE, source=(dsd_name if dsd_name.startswith("DSD") else "DSD")
+                               if dsd else rate_name(source))
+        nxt = _rate_fix(c, g)
+    elif g.cause == "modulator":
         sentence = VERDICT_MODULATOR.format(modulator=g.name, rate=rate_name(c.rate), engine=c.engine,
                                             source=rate_name(source))
         nxt = MODULATOR_FIX

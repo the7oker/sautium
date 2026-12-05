@@ -23,7 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
-                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]]) -> List[str]:
+                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]],
+                 fixed: Optional[Dict[str, int]] = None) -> List[str]:
     """Write one batch of the text model's vectors into `table` — `rows` are
     (owner id, chunk index, chunk text, vector), the chunk None for a table of
     one vector an owner (text_embeddings) — in one statement that takes each
@@ -39,7 +40,8 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
     lyrics, the artists' bios, the genres' descriptions: until 2026-12-01
     each flushed row by row, and one owner merged under a batch failed the
     flush and the session with it — the rest of the batch was lost, or rolled
-    back while counted written (MASTER-PI F23, NODE-FIXES-2 B-210)."""
+    back while counted written (MASTER-PI F23, NODE-FIXES-2 B-210). `fixed`
+    names columns every row of the batch takes the same value of."""
     if not rows:
         return []
     chunked = rows[0][1] is not None
@@ -50,6 +52,10 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
     if chunked:
         columns, source = ", chunk_index, chunk_text", ", r.chunk_index, r.chunk_text"
         params.update(chunks=[r[1] for r in rows], texts=[r[2] for r in rows])
+    for column, value in (fixed or {}).items():
+        columns += f", {column}"
+        source += f", :fixed_{column}"
+        params[f"fixed_{column}"] = value
     written = db.execute(sa_text(f"""
         INSERT INTO {table} ({owner}, model_id, vector{columns})
         SELECT r.owner, CAST(:model AS uuid), CAST(r.vector AS vector){source}

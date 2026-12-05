@@ -133,6 +133,10 @@ See:
   removals he had confirmed — the albums they left with no copy, no release
   group and no imported row or slot (never one the seed picked), their
   slots, and those slots' tracks nothing else refers to.
+  A second, `lastfm_bio_stubs_v1` (since 2026-12-05, B-27, the step his
+  P2-CODE-1 ordered), clears what was never a bio — Last.fm's link and
+  licence stored as one — and its embeddings, a row of no counts with them:
+  the node's own copy of Last.fm, asked again by the bio step.
 - **No mocking the database or external enrichment APIs in tests** that are
   supposed to verify DB behavior. Integration tests that run against a real
   pgvector DB catch migration-and-query mismatches that mocks hide.
@@ -581,7 +585,9 @@ See:
   error isolation. A failure on one track must not stop the run.
 - **Each step checks its own precondition.** The bio step
   (`background_enrichment._step_missing_artists`) picks only artists with
-  no Last.fm bio and no recent "not found" or error; the gender and vocalist
+  no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
+  same for an opened composer's page and the manual run: "not found",
+  "found, no bio" or an error); the gender and vocalist
   classifiers (`LastFmService._update_artist_gender`,
   `_update_artist_is_vocalist`) run only on a bio just stored, etc.
 - **Explicit per-step stats.** Return a dict of `{step: count}` and log
@@ -612,7 +618,11 @@ See:
   whose pages have a bio before anyone opens one; a tracklist's name-only
   credits carry neither (on the master, 2026-11-28: 84 of the 384 599
   artists with no bio pass it). An artist Last.fm does not know is asked
-  once in 90 days: the verdict's `updated_at` is when it was asked.
+  once in 90 days: the verdict's `updated_at` is when it was asked; so is
+  one it knows and has no bio for — an answer that is its link line alone
+  is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
+  counts, the text is not stored, and the embedding pass embeds what a
+  person reads, without Last.fm's licence tail).
 - **Background work waits while HQPlayer plays on this machine** (since
   2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
   every status passes (`PlaybackManager._push_status`: HQPlayer here playing,

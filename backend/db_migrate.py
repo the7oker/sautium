@@ -208,6 +208,11 @@ node holds (L-c). Since CANON-SYNC-1D the fold drops the mint's slots where
 the imported row holds a tracklist, and `folded_mint_slots_v1` (2026-12-05)
 drops the ones an earlier fold had moved (B-267 (a)).
 
+The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
+the text of the Last.fm bios that were none — an artist Last.fm knows and no
+one wrote about is answered with its link line alone, which was stored and
+embedded as a bio — and their chunks (_clear_bio_stubs).
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -505,6 +510,47 @@ def _remove_tracklist_leftovers(conn) -> dict:
         counts["albums"] = cur.rowcount
     conn.commit()
     return {k: counts[k] for k in ("albums", "slots", "tracks")}
+
+
+def _clear_bio_stubs(conn) -> dict:
+    """The Last.fm bios that are none (B-27): until 2026-12-05 an artist
+    Last.fm knows and no one wrote about was stored with its answer's summary
+    — `Read more on Last.fm`, the link line alone — as a bio, the artist page
+    showed that line as one, and the embedding pass made it a chunk
+    (`Artist: X. Read more on Last.fm`) near every query's top. Such a text
+    is a misreading of Last.fm's answer, not a row the owner made: the layer
+    is this node's own copy of Last.fm (local only, fetched again by name),
+    and the retention rule's "explicit, confirmed user action" guards what
+    the owner holds, which loses nothing here — the row keeps Last.fm's page
+    and counts where it has them (the credit link, the rarity proxy); a row
+    with no counts goes whole, its page link with it (chk_has_bio counts no
+    link — the rows of an older store, 5 on the master's copy), written again
+    at the bio step's next ask. Each artist is then due again by the bio
+    step's own precondition (sql_queries.ARTIST_BIO_DUE) and its answer
+    stored as it now is. The one predicate is lastfm.bio_text. Returns the
+    counts."""
+    from lastfm import bio_text
+    stubs = []
+    with conn.cursor(name="bio_stubs") as cur:
+        cur.itersize = 2000
+        cur.execute("SELECT id, summary, content FROM artist_bios WHERE source = 'lastfm' "
+                    "AND (summary IS NOT NULL OR content IS NOT NULL)")
+        for bio_id, summary, content in cur:
+            if not bio_text(summary, content):
+                stubs.append(bio_id)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM artist_bio_embeddings e USING artist_bios b "
+                    "WHERE b.id = ANY(%s) AND e.artist_id = b.artist_id", (stubs,))
+        chunks = cur.rowcount
+        cur.execute("DELETE FROM artist_bios WHERE id = ANY(%s) "
+                    "AND listeners IS NULL AND playcount IS NULL", (stubs,))
+        removed = cur.rowcount
+        cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL WHERE id = ANY(%s)",
+                    (stubs,))
+        cleared = cur.rowcount
+    conn.commit()
+    return {"stubs": len(stubs), "texts_cleared": cleared, "rows_removed": removed,
+            "chunks_removed": chunks}
 
 
 def _repair_naive_listen_times(conn) -> int:
@@ -1297,6 +1343,12 @@ def apply_pending() -> dict:
             out["library_folders"] = _library_folders(conn)
             logger.info("the library's folders, from the one folder of before: %s", out["library_folders"])
             _mark(conn, "library_folders_v1")
+
+        if not _marked(conn, "lastfm_bio_stubs_v1"):
+            out["lastfm_bio_stubs"] = _clear_bio_stubs(conn)
+            logger.info("Last.fm bios that were its link line alone, their text and chunks "
+                        "taken once: %s", out["lastfm_bio_stubs"])
+            _mark(conn, "lastfm_bio_stubs_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
