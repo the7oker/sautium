@@ -110,6 +110,11 @@ RELAY_CAP_STEP = 20
 # voucher from a relay whose client silently vanished mid-window.
 
 
+class NoListener(RuntimeError):
+    """The peer surface's TLS setup failed, so the port has no listener
+    (SECURITY-PRE-RELEASE §6 F2, §8 Q5; BACKLOG B-108)."""
+
+
 class SyncServer:
     """HTTP server that serves sync endpoints for peer-to-peer data exchange."""
 
@@ -2269,14 +2274,14 @@ class SyncServer:
         """Build aiohttp app, bind to port, start serving.
 
         Over TLS bound to the node key, or not at all: a TLS setup that
-        fails raises before anything starts, and the port — the one UPnP
-        maps — has no listener (SECURITY-PRE-RELEASE §6 F2, §8 Q5; BACKLOG
-        B-108). The caller's log line is the one that says so."""
+        fails raises NoListener before anything starts, and the port — the
+        one UPnP maps — has no listener. The caller's log line is the one
+        that says so."""
         from desktop.node_identity import get_server_ssl_context
         try:
             ssl_ctx = get_server_ssl_context()
         except Exception as e:
-            raise RuntimeError(f"the peer surface's TLS setup failed, so it opens no listener: {e}") from e
+            raise NoListener(f"the peer surface's TLS setup failed, so it opens no listener: {e}") from e
         try:
             def _prep():
                 with self._db() as conn:
@@ -2321,6 +2326,10 @@ class SyncServer:
             await self._site.stop()
         if self._runner:
             await self._runner.cleanup()
+        # A start that fails after this leaves no stopped site behind: the
+        # health check then reads "no site" and starts again, where a stale
+        # site wedged it (its stop() raised at every later restart).
+        self._site = self._runner = self._app = None
         await asyncio.get_event_loop().run_in_executor(None, self._contact_log.stop)
         if self._pool is not None:
             self._pool.closeall()

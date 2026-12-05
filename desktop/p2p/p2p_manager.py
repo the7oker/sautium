@@ -30,7 +30,7 @@ from desktop.p2p.lan_discovery import LANDiscovery
 from desktop.p2p.lb_slice_cycle import LbSliceCycle
 from desktop.p2p.mb_slice_cycle import MbSliceCycle
 from desktop.p2p.sync_walk import SyncWalk
-from desktop.p2p.sync_server import SyncServer
+from desktop.p2p.sync_server import NoListener, SyncServer
 from desktop.p2p.upnp_service import UPnPService, leads_here
 
 logger = logging.getLogger(__name__)
@@ -179,6 +179,7 @@ class P2PManager:
             backend_port=backend_port,
             mb_serve=self.config.get("mb_slice", {}).get("serve", True),
         )
+        self._no_listener = False
         try:
             self._sync_server.read_dumps()
         except psycopg2.Error as e:
@@ -383,7 +384,7 @@ class P2PManager:
         try:
             # Start HTTP sync server
             _progress("Starting sync server...")
-            await self._sync_server.start()
+            await self._open_listener()
 
             # Start LAN discovery (always — works behind any NAT); it beacons
             # only while P2P sharing is on (_sharing_changed follows the switch)
@@ -501,9 +502,9 @@ class P2PManager:
                     )
                     try:
                         await self._sync_server.stop()
-                        await self._sync_server.start()
-                        self._health_fail_count = 0
-                        _progress("Sync server restarted")
+                        if await self._open_listener():
+                            self._health_fail_count = 0
+                            _progress("Sync server restarted")
                     except Exception as e:
                         logger.error(f"Sync server restart failed: {e}")
 
@@ -555,6 +556,20 @@ class P2PManager:
         )
         self._walk.first_source.set()
 
+    async def _open_listener(self) -> bool:
+        """The peer surface's listener, over TLS bound to the node key or not
+        at all (SECURITY-PRE-RELEASE §8 Q5, B-108). A TLS setup that fails is
+        said once, at error level, and leaves the port without a listener
+        until the launcher's next start: the rest of P2P goes on, as on a
+        node nobody can reach, and the health check asks no restart."""
+        try:
+            await self._sync_server.start()
+            return True
+        except NoListener as e:
+            self._no_listener = True
+            logger.error(f"{e} — P2P goes on without it until the launcher's next start")
+            return False
+
     async def _check_sync_server_health(self) -> bool:
         """Check if the sync server is actually accepting connections.
 
@@ -566,6 +581,8 @@ class P2PManager:
         self-connection probe every 3 consecutive failures to avoid
         false positives from transient network hiccups.
         """
+        if self._no_listener:
+            return None
         if not self._sync_server or not self._sync_server._site:
             return "no site"
 
