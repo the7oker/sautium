@@ -162,3 +162,57 @@ def test_on_a_node_with_the_dump_the_names_are_its_catalogues(cur, library, monk
     assert _slot(cur, a, 1) == _slot(cur, b, 1) == (new, "Señorita")
     cur.execute("SELECT 1 FROM tracks WHERE id = %s", (old,))
     assert cur.fetchone() is None
+
+
+def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, library, monkeypatch):
+    """"Aida" holds a slot of the recording MusicBrainz names "Aïda" and one
+    of the recording it names "Aida"; "Aïda" holds a slot of the latter.
+    Each old track is the other's new one: whichever the step reads first,
+    every slot ends on its recording's name, and a second run finds none
+    (the master's copy had six such slots)."""
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Miles Davis')", (artist,))
+    accented, plain = _named(cur, "Aïda"), _named(cur, "Aida")
+    aida, aida_accent = str(track_uuid("Aida", "Miles Davis")), str(track_uuid("Aïda", "Miles Davis"))
+    one = _one_slot(cur, artist, "Aida", accented)
+    two = _one_slot(cur, artist, "Aida", plain)
+    three = _one_slot(cur, artist, "Aïda", plain)
+    _restate()
+    assert _slot(cur, one, 1) == (aida_accent, "Aïda")
+    assert _slot(cur, two, 1) == (aida, "Aida")
+    assert _slot(cur, three, 1) == (aida, "Aida")
+    assert _restate()["slots"] == 0
+
+
+def _one_slot(cur, artist, title, rec):
+    """A phantom album of one slot, keyed under Miles Davis."""
+    album = str(uuid.uuid4())
+    tid = str(track_uuid(title, "Miles Davis"))
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Sorcerer')", (album,))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING", (tid, title))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary') "
+                "ON CONFLICT DO NOTHING", (tid, artist))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid) "
+                "VALUES (%s, %s, 1, 1, %s)", (album, tid, rec))
+    return album
+
+
+def test_on_a_node_fed_by_slices_the_mint_takes_the_name_its_release_answer_carried(cur, library):
+    """mb_answers.release gives each track the name the release answer
+    filed for its recording (mbws_recordings), and the mint's reader of the
+    answer carries it: no recording is asked."""
+    import discography
+    import mb_answers
+    from db_pool import db_execute
+    rel, rec, group = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    db_execute("INSERT INTO mbws_releases (mbid, title, release_group) VALUES (%(r)s, 'Romance', %(g)s)",
+               {"r": rel, "g": group})
+    db_execute("INSERT INTO mbws_recordings (mbid, title, length_ms) VALUES (%(c)s, 'Señorita', 191000)",
+               {"c": rec})
+    db_execute("INSERT INTO mbws_tracks (release, disc, position, title, length_ms, recording) "
+               "VALUES (%(r)s, 1, 1, 'Senorita', 191000, %(c)s)", {"r": rel, "c": rec})
+    track = discography._answer_track(mb_answers.release(rel)["tracks"][0])
+    assert (track["title"], track["recording_name"]) == ("Senorita", "Señorita")
+

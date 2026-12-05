@@ -40,6 +40,7 @@ from pathlib import Path
 
 import psycopg2
 import psycopg2.extras
+import sqlalchemy.exc
 
 from canon.occurrence import settle_slots
 from config import settings
@@ -238,7 +239,7 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
     return st
 
 
-def insert_structural(conn, structural: dict) -> None:
+def insert_structural(conn, structural: dict, fold: bool = True) -> None:
     """Structural rows in FK order, batches first; every statement is
     ON CONFLICT DO NOTHING (a node that holds a row keeps its own). Shared
     with the share import (backend/share.py), which feeds it one section
@@ -254,19 +255,12 @@ def insert_structural(conn, structural: dict) -> None:
 
     Before the slots are settled, this node's own mint of a group whose
     imported row's tracklist lands here is folded into that row
-    (fold_phantom_mints) — once its slots are in, so the author's slots hold
-    their positions (the share import gives the albums and their slots in
-    sections of their own)."""
-    from database import session_on
+    (fold_phantom_mints) — once the whole tracklist is in, so the author's
+    slots hold their positions. A caller that gives the rows in pieces (the
+    share import: a section at a time, a section in lines of 500 rows, one
+    album's slots across two) passes `fold=False` and folds once after the
+    last (land_tracklists)."""
     slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
-    db = session_on(conn)
-    try:
-        _insert_structural(conn, db, structural, slotted)
-    finally:
-        db.close()
-
-
-def _insert_structural(conn, db, structural: dict, slotted: set) -> None:
     from desktop.sync_client import SyncClient
     with conn.cursor() as cur:
         batches = structural.get("batches") or {}
@@ -284,10 +278,27 @@ def _insert_structural(conn, db, structural: dict, slotted: set) -> None:
             if rows:
                 psycopg2.extras.execute_values(cur, sql, rows, template=template,
                                                page_size=500)
-        fold_phantom_mints(db, slotted)
-        settle_slots(conn, slotted)
         cur.execute("NOTIFY sautium_library")
-    conn.commit()
+    if fold:
+        land_tracklists(conn, slotted)
+    else:
+        settle_slots(conn, slotted)
+        conn.commit()
+
+
+def land_tracklists(conn, album_ids) -> None:
+    """The imported tracklists of `album_ids` landed: this node's own mint of
+    each one's group folded in (fold_phantom_mints, through a Session over
+    `conn`), the slots settled, and `conn` committed — what the caller's
+    cursors wrote in the same transaction."""
+    from database import session_on
+    db = session_on(conn)
+    try:
+        fold_phantom_mints(db, album_ids)
+        settle_slots(conn, album_ids)
+        conn.commit()
+    finally:
+        db.close()
 
 
 def _count_present(conn, sql: str, ids: list[str]) -> int:
@@ -370,7 +381,7 @@ def apply_seed(conn, db_dsn: str, info: dict) -> dict:
     out: dict = {"complete": False}
     try:
         insert_structural(conn, bundle["structural"])
-    except psycopg2.Error as e:
+    except (psycopg2.Error, sqlalchemy.exc.DBAPIError) as e:
         conn.rollback()
         logger.error("seed: structural import failed, will retry next start: %s", e)
         out["error"] = str(e)[:500]

@@ -824,17 +824,20 @@ def restate_slot_names(db) -> Dict[str, int]:
     if not moving:
         return st
     st["slots"] = sum(len(v) for v in moving.values())
-    held = {r[0]: r[1] for r in db.execute(text("""
-        SELECT t.id::text,
-               (SELECT count(*) FROM album_tracks a WHERE a.track_id = t.id)
-               + (SELECT count(*) FROM media_files f WHERE f.track_id = t.id)
-               + (SELECT count(*) FROM hqp_library_files h WHERE h.track_id = t.id)
-          FROM tracks t WHERE t.id = ANY(CAST(:ids AS uuid[]))"""), {"ids": list(moving)})}
     albums = set()
     for old, slots in moving.items():
         albums.update(a for a, _, _, _ in slots)
         news = {n for _, _, _, n in slots}
-        if len(news) == 1 and held.get(old, 0) == len(slots):
+        # Read as the loop finds it, never before: two recordings whose
+        # spellings swap ("Aida" named "Aïda", "Aïda" named "Aida") make
+        # each old track the other's new one, and a count taken first would
+        # merge back what the other's move had just re-pointed.
+        held = db.execute(text("""
+            SELECT (SELECT count(*) FROM album_tracks a WHERE a.track_id = :t)
+                   + (SELECT count(*) FROM media_files f WHERE f.track_id = :t)
+                   + (SELECT count(*) FROM hqp_library_files h WHERE h.track_id = :t)"""),
+                          {"t": old}).scalar()
+        if len(news) == 1 and held == len(slots):
             new = next(iter(news))
             renamed = not db.execute(text("SELECT 1 FROM tracks WHERE id = :id"),
                                      {"id": new}).fetchone()

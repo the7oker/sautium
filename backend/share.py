@@ -519,7 +519,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     continue
                 if existing_only and section in _ROW_REFS:
                     rows = keep_existing(_ROW_REFS[section], rows, have)
-                seed_import.insert_structural(conn, {section: rows})
+                seed_import.insert_structural(conn, {section: rows}, fold=False)
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
             elif "envelope" in obj:
@@ -533,10 +533,10 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     progress("importing", tracks_done=done, tracks=total_tracks)
         # the mint's rule over the tracklists it landed, once their tracks'
         # credits are in (a section is a chunk; insert_structural's own pass
-        # saw the slots before the credits): canon.occurrence
-        from canon.occurrence import settle_slots
-        settle_slots(conn, slotted)
-        conn.commit()
+        # saw the slots before the credits): canon.occurrence; and this
+        # node's own mints of their groups folded in, once every slot of an
+        # album is (a line of 500 rows can end inside one: B-262)
+        seed_import.land_tracklists(conn, slotted)
     finally:
         client._close_conn()
         conn.close()

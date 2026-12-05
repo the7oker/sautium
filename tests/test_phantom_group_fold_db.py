@@ -87,6 +87,21 @@ def _insert(dsn, structural):
         conn.close()
 
 
+def _share(dsn, chunks):
+    """What share.apply_import does: each chunk on its own, unfolded, and
+    the landing once at the end."""
+    import seed_import
+    conn = psycopg2.connect(dsn)
+    try:
+        slotted = set()
+        for chunk in chunks:
+            seed_import.insert_structural(conn, chunk, fold=False)
+            slotted.update(s["album_id"] for s in chunk.get("album_tracks") or [])
+        seed_import.land_tracklists(conn, slotted)
+    finally:
+        conn.close()
+
+
 def _group_rows(cur, group):
     cur.execute("SELECT id::text AS id, imported, signature FROM albums WHERE musicbrainz_id = %s "
                 "ORDER BY id", (group,))
@@ -140,13 +155,16 @@ def test_a_mint_after_the_seed_finds_the_seeds_row(cur, library, scratch_dsn, mo
 
 
 def test_the_group_lookup_takes_the_imported_row_before_a_mint(cur, library, scratch_dsn):
+    """Mints written first (the heap's first rows), the imported row after
+    them — as an import before the fold left them: the lookup still finds
+    the imported one."""
     import discography
     group = str(uuid.uuid4())
-    seed, _, structural = _structural(group)
-    _insert(scratch_dsn, structural)
-    # a mint that stands beside it anyway (an older node's, before the step)
     for _ in range(3):
         _mint(cur, group, artist_name=f"Hosono {uuid.uuid4().hex[:6]}")
+    seed = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Hosono House', %s, true)",
+                (seed, group))
     artist = str(uuid.uuid4())
     cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Hosono Haruomi')", (artist,))
     album, _ = discography._upsert_phantom_album(
@@ -154,17 +172,19 @@ def test_the_group_lookup_takes_the_imported_row_before_a_mint(cur, library, scr
     assert album == seed
 
 
-def test_a_share_import_section_by_section_folds_once_the_slots_are_in(cur, library, scratch_dsn):
-    """The share import gives each section on its own, in FK order: the
-    albums section lands the row, and the fold waits for the slots, so the
-    author's slots hold their positions."""
+def test_a_share_import_folds_once_every_slot_of_the_album_is_in(cur, library, scratch_dsn):
+    """The share import gives each section on its own, in FK order, a
+    section in lines of 500 rows — one album's slots may straddle two. The
+    fold waits for the last: the author's slots hold every position, the
+    third included, which a fold after the first line would have filled
+    with the mint's."""
     group = str(uuid.uuid4())
     mint, _ = _mint(cur, group)
-    shared, shared_tracks, structural = _structural(group, picked=False)
-    for section in ("artists", "albums", "tracks", "album_tracks", "track_artists", "album_artists"):
-        _insert(scratch_dsn, {section: structural[section]})
-        if section == "albums":
-            assert {r["id"] for r in _group_rows(cur, group)} == {mint, shared}
+    shared, shared_tracks, s = _structural(group, picked=False)
+    slots = s["album_tracks"]
+    _share(scratch_dsn, [{"artists": s["artists"]}, {"albums": s["albums"]}, {"tracks": s["tracks"]},
+                         {"album_tracks": slots[:2]}, {"album_tracks": slots[2:]},
+                         {"track_artists": s["track_artists"]}, {"album_artists": s["album_artists"]}])
     assert [r["id"] for r in _group_rows(cur, group)] == [shared]
     assert _slots(cur, shared) == [(n, t, SIG) for n, t in enumerate(shared_tracks, 1)]
 
