@@ -1753,7 +1753,9 @@ def test_a_full_device_stops_the_sonic_pass_at_its_track(cur, prints, models, mo
     assert "out of memory" in stats["stopped"]
     assert (stats["processed"], stats["success"], stats["failed"], stats["embeddings"]) == (
         1, 1, 0, 1)
-    assert [n for n in tracks if _records(cur, tracks[n])] == ["a"]
+    # a batch's tracks are worked in the order their decodes end: one of three
+    saved = [n for n in tracks if _records(cur, tracks[n])]
+    assert (saved == ["a"]) if batches == "one a batch" else (len(saved) == 1)
     assert models.wakes == ["sonic pass"]
     cur.execute("SELECT coalesce(sum(batches), 0) FROM analysis_pace WHERE pass = 'sonic'")
     assert cur.fetchone() == ((1,) if batches == "one a batch" else (0,))
