@@ -13,7 +13,6 @@ from database import get_db_context
 from models import Genre
 from uuid_utils import genre_uuid
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -345,6 +344,7 @@ def show_genre_statistics(db: Session):
 if __name__ == "__main__":
     import sys
 
+    logging.basicConfig(level=logging.INFO)
     dry_run = '--dry-run' in sys.argv
 
     with get_db_context() as db:

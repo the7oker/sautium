@@ -68,8 +68,8 @@ def _wait_for_database() -> None:
 
 def main() -> int:
     undumpable()
-    # The app's own logging from the first line, as main.py sets it at its
-    # import: a stop heard before then is said too
+    # The app's own logging from the first line — main.py's import sets
+    # none: a stop heard before the app is imported is said too
     logging.config.dictConfig(LOGGING_CONFIG)
     if os.geteuid() == 0:
         # An image built before the node ran as its own user: its entrypoint
@@ -92,7 +92,8 @@ def main() -> int:
     if RELOAD:
         # The development path: the reload supervisor runs the server in a
         # process of its own
-        uvicorn.run("main:app", host=HOST, port=PORT, reload=True, timeout_graceful_shutdown=2)
+        uvicorn.run("main:app", host=HOST, port=PORT, reload=True, timeout_graceful_shutdown=2,
+                    log_config=LOGGING_CONFIG)
         return 0
     # Built here, not by uvicorn.run, which imports the app before its server
     # holds the signals: PID 1 has no default action for SIGTERM, so a stop

@@ -59,7 +59,7 @@ def main() -> None:
                 announce_ready(settings.database_url, token)
 
     served()
-    # The app's logging from the start, not from main.py's import: a stop
+    # The app's logging from the start — main.py's import sets none: a stop
     # the server hears during the import is said too. Open requests get two
     # of the ten seconds the launcher waits (service_manager), as in Docker
     # (entrypoint.py): the event streams end as the stop begins, and the

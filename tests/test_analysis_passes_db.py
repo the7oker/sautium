@@ -2227,20 +2227,11 @@ def test_a_track_past_reach_is_counted_once_in_a_run_that_gave_way(cur, prints, 
     assert gpu["sonic"]["too_long"] == 1 and gpu["instruments"]["too_long"] == 1
 
 
-@pytest.fixture
-def cli(monkeypatch):
-    """The CLI's module, imported before the test's own phase: its first
-    import applies the backend's logging (config.LOGGING_CONFIG), which takes
-    the root logger's handlers — caplog's of the phase it happens in among
-    them (the lab's file split into chunks ran this test first)."""
-    monkeypatch.chdir(BACKEND)
-    import cli
-    return cli
-
-
-def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog, cli):
+def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):
     """R3.L9: the CLI's sample was caught and ignored."""
     from click.testing import CliRunner
+    monkeypatch.chdir(BACKEND)
+    import cli
 
     def unreadable():
         raise RuntimeError("the database went away")

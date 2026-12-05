@@ -32,10 +32,6 @@ from datetime import datetime
 import psycopg2
 import psycopg2.extras
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
 logger = logging.getLogger(__name__)
 
 # --- UUID generation (same as backend/uuid_utils.py) ---
@@ -1450,6 +1446,7 @@ def verify(cur):
 # ═══════════════════════════════════════════════════════════════════════════
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     parser = argparse.ArgumentParser(description="Migrate to UUID canonical schema")
     parser.add_argument("--db-url", default=os.environ.get("DATABASE_URL", "postgresql://musicai:supervisor@localhost:5432/music_ai"))
     parser.add_argument("--phase", choices=["A", "B", "C", "D", "all", "verify"], default="all")

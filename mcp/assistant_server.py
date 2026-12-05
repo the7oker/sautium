@@ -43,12 +43,6 @@ import assistant_queries as aq
 import hqp_assistant
 import hqp_atlas
 
-# -- Logging to stderr (NEVER stdout — would corrupt STDIO transport) ---------
-logging.basicConfig(
-    stream=sys.stderr,
-    level=logging.INFO,
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-)
 logger = logging.getLogger("hqplayer-mcp")
 
 # -- Configuration from environment -------------------------------------------
@@ -1524,6 +1518,10 @@ def gear_add_candidate(brand: str, model: str, category: str) -> str:
 # =============================================================================
 
 def main():
+    # stderr, never stdout: stdout is the STDIO transport. force: FastMCP set
+    # a handler of its own when `mcp` was made
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True,
+                        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
     mcp.run(transport="stdio")
 
 

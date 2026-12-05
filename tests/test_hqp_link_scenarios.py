@@ -395,8 +395,9 @@ class World:
             if client.gate is None:
                 return write(client, xml_command)
             named = _TAG.match(xml_command)
+            sock = client.socket
             try:
-                port = client.socket.getsockname()[1] if client.socket is not None else None
+                port = sock.getsockname()[1] if sock is not None else None
             except OSError:
                 port = None
             went = dict(link=lid(client.gate), command=named.group(1) if named else xml_command, port=port)
