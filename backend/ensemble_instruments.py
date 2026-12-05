@@ -133,25 +133,34 @@ def present_instruments(instruments: Optional[Dict[str, float]]) -> Dict[str, fl
     return {k: v for k, v in instruments.items() if v >= threshold_for(k)}
 
 
+def _passt_checkpoint() -> Path:
+    import torch
+    return Path(torch.hub.get_dir()) / "checkpoints" / PASST_CHECKPOINT_URL.rsplit("/", 1)[1]
+
+
+def _passt_stamp(path: Path) -> str:
+    st = path.stat()
+    return f"{PASST_CHECKPOINT_SHA256} {st.st_size} {st.st_mtime_ns}"
+
+
+def _passt_verdict(path: Path) -> Path:
+    return path.with_name(path.name + ".sha256")
+
+
 def pinned_passt_checkpoint() -> Path:
     """The PaSST checkpoint where hear21passt looks for it, put there only
     once it is the pinned file. A file found there is hashed once and its
     verdict kept beside it, keyed by its size and modification time; one
-    that is not the pinned file is fetched again."""
-    import torch
+    that is not the pinned file is fetched again. A fetch, run outside
+    model_cache._factory_lock (InstrumentEnsembleTagger.fetch)."""
     import dump_common
-    path = Path(torch.hub.get_dir()) / "checkpoints" / PASST_CHECKPOINT_URL.rsplit("/", 1)[1]
-    verdict = path.with_name(path.name + ".sha256")
-
-    def stamp() -> str:
-        st = path.stat()
-        return f"{PASST_CHECKPOINT_SHA256} {st.st_size} {st.st_mtime_ns}"
-
+    path = _passt_checkpoint()
+    verdict = _passt_verdict(path)
     if path.exists():
-        if verdict.exists() and verdict.read_text(encoding="ascii") == stamp():
+        if verdict.exists() and verdict.read_text(encoding="ascii") == _passt_stamp(path):
             return path
         if dump_common.sha256_file(str(path)) == PASST_CHECKPOINT_SHA256:
-            verdict.write_text(stamp(), encoding="ascii")
+            verdict.write_text(_passt_stamp(path), encoding="ascii")
             return path
         logger.warning("The PaSST checkpoint at %s is not the pinned file: fetching it again", path)
         path.unlink()
@@ -163,7 +172,21 @@ def pinned_passt_checkpoint() -> Path:
         part.unlink()
         raise
     os.replace(part, path)
-    verdict.write_text(stamp(), encoding="ascii")
+    verdict.write_text(_passt_stamp(path), encoding="ascii")
+    return path
+
+
+def held_passt_checkpoint() -> Path:
+    """The pinned PaSST checkpoint as pinned_passt_checkpoint left it, its
+    verdict beside it, read without fetching or hashing: the pair's load runs
+    under model_cache._factory_lock. Raises OSError where it is not there or
+    has changed since its verdict — hear21passt would fetch a file of its
+    own, unchecked."""
+    path = _passt_checkpoint()
+    verdict = _passt_verdict(path)
+    if not (path.exists() and verdict.exists()
+            and verdict.read_text(encoding="ascii") == _passt_stamp(path)):
+        raise OSError(f"The pinned PaSST checkpoint is not at {path} (fetch it first)")
     return path
 
 
@@ -188,6 +211,15 @@ class InstrumentEnsembleTagger:
         self.id2label: Dict[int, str] = {}
         # Map original AudioSet label -> lowercase key used in DB
         self._label_lower: Dict[str, str] = {}
+
+    @classmethod
+    def fetch(cls) -> None:
+        """What load() reads, on the disk: AST's pinned snapshot and the
+        pinned PaSST checkpoint, fetched where missing — outside
+        model_cache._factory_lock, which load() runs under."""
+        import model_cache
+        model_cache.fetch(cls.AST_MODEL_NAME)
+        model_cache.one_at_a_time("PaSST", pinned_passt_checkpoint)
 
     def load(self):
         if self.ast is not None and self.passt is not None:
@@ -241,7 +273,7 @@ class InstrumentEnsembleTagger:
         # frontend stays fp32 — torch.stft has no half kernels and bf16 mel
         # would shift scores vs the fp32-computed library baseline anyway.
         logger.info("Loading PaSST model (hear21passt, logits mode)")
-        pinned_passt_checkpoint()
+        held_passt_checkpoint()
         with contextlib.redirect_stdout(io.StringIO()):
             self.passt = _passt_get_basic_model(mode="logits")
         if dtype in (torch.float16, torch.bfloat16):

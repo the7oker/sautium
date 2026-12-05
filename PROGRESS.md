@@ -627,7 +627,22 @@ implementation details live in the code, DB and git history.
   the run that held it is no success. Nothing marks a
   row as tried: each pass selects what is still unembedded, so what a
   stopped pass left comes back at the next one, and a stopped pass holds
-  `failed`, which `_wants_more` reads as waiting out the interval.
+  `failed`, which `_wants_more` reads as waiting out the interval. The two
+  audio passes do the same since 2026-12-05 (ANALYSIS-LANE-1, B-17; before
+  it a full device failed every track left in the queue, one decode each): a
+  CLAP forward or a tagging out of the device's memory goes one window at a
+  time — the same vectors and scores to the kernels' rounding, each window
+  being its own in the eval forward — and where a window does not fit
+  alone, one window of silence is asked. That fitting, the track fails
+  alone (the sonic pass keeps its features, which are not CLAP's; the
+  tagger's whole-track resample is what a track holds beyond a window); not
+  fitting, the pass stops at that track, which keeps nothing, with the rest
+  of its queue for the next run, `stopped` in its stats and said in the
+  run's words beside the text passes'. A sonic pass so stopped ends the
+  audio half — the order rule: no instruments before every track's sonic
+  pass. A stream's analysis is one job: a full device costs it its
+  embedding alone. No ledger of failed tracks: each pass's own "what is
+  missing" query is the retry, and a person's run bounds what it costs.
 - **MPS keeps something for every shape it has run — 8 bytes a score on the
   Metal side, ~7 MB of graphs on the host; one heavy pass at a time, and a
   closed set of shapes (2026-10-25; the host side 2026-10-26).** On a
@@ -658,12 +673,15 @@ implementation details live in the code, DB and git history.
   800), and that was the Metal side only: see the last paragraph. A forward
   is faster, and the encoder gives PyTorch's cache back after each forward.
   A forward's texts still fit 1/8 of the working set (at ~40 bytes a score:
-  a larger share made a pass slower), and a text over it alone, or one MPS
-  refuses, goes to a CPU copy of the encoder, loaded for the pass (under the
-  factory lock every load of the process takes) and given back at its end
-  (parted from its model card, which refers back to it, or nothing frees it
-  until a full collection); a CPU that cannot take a text of a few tokens
-  still stops the pass. And the heavy passes take turns
+  a larger share made a pass slower). A text over it alone, or one MPS
+  refused, went to a CPU copy of the encoder loaded for the pass — 2.3 GB more
+  RAM until its end. Since 2026-12-05 (ANALYSIS-LANE-1, B-25) there is no
+  copy: a pass's text is a chunk of at most 2,000 of the encoder's own tokens
+  (`text_embedder.chunked`, a word-count estimate before, which let a text of
+  an unspaced script through whole), and a text alone is charged eager's own
+  cost with a margin, 10 bytes a score — a chunk alone fits the share of an
+  8 GB Mac's working set (2,113 tokens there). A device that cannot take a
+  text of a few tokens stops the pass. And the heavy passes take turns
   (`device.heavy_pass`), since each sizes its work to the whole device: the
   analysis run's two halves, which give way at their batch seams; the
   background text half, which gives way and is woken when the accelerator is
@@ -687,9 +705,11 @@ implementation details live in the code, DB and git history.
   and the encoder takes at all, the texts of a rung in forwards of a power
   of two (a remainder split, 11 = 8 + 2 + 1, no padded row), and every
   caller goes through `text_embedder.encode` — the search queries too
-  (`encode_query`, which never takes the CPU copy: a search is no pass to
-  give it back). At most 39 shapes at a 24 GB Mac's working set and a batch
-  of 16 (62 on a 64 GB Mac), ~0.3 GB for good, and a pass 10 % FASTER than
+  (`encode_query`; since 2026-12-05 a query is cut to the 2,000 tokens of the
+  chunks of the index it searches, B-18). At most 39 shapes at a 24 GB Mac's
+  working set and a batch of 16 (62 on a 64 GB Mac), ~0.3 GB for good — 51
+  and 82 since 2026-12-05, the rungs a text alone reaches, met only by a text
+  that long — and a pass 10 % FASTER than
   before (55 s against 61 s for 500 bios): a rung's texts are of one length,
   where a forward used to pack a short text after a long one. The padding is
   done after the tokenizer, which keeps its default settings for every
@@ -5144,6 +5164,19 @@ machine, a laptop with an RTX 4090).
   load/give-back cycles left nothing behind (expandable_segments): the old
   fear of fragmentation that kept every model for the process's life no
   longer held.
+- **The load lock is a construction's alone** (since 2026-12-05,
+  ANALYSIS-LANE-1, B-22). `model_cache._factory_lock` keeps two
+  transformers loads from running together; it was held for a search
+  wrapper's whole factory — MADLAD's 3 GB download on a node's first
+  search, its conversion as the fallback, its warm-up at every start — and
+  a pass whose load came meanwhile waited for all of it holding the
+  accelerator's lane. What a load reads is now fetched first —
+  `model_cache.fetch` and the PaSST checkpoint one fetch of a name at a time
+  (a second caller waits for its event), `translation.ensure_ct2_model`
+  inside the translator's own single-flight load —, the translator warms up
+  after, and the lock is held around the construction alone (in a
+  conversion, around the source's load). A wrapper's load holds
+  its model instead, so no give-back meets it before its wrapper is in.
 - **The default is the profile's**: kept on full and standard, whose card is
   the models'; when needed on lite. The choice applies at once and removes
   nothing stored. A warming Discovery search runs again by itself when its
@@ -5718,8 +5751,7 @@ shared the card HQPlayer's CUDA offload uses.
   run's (it is a turn, not memory). The next batch that uses a model loads
   it — 0.4–1.3 s warm, up to 3.8 s cold on the development machine
   (MODELS-ON-DEMAND-1's cycles) — and that load is no part of the batch's
-  pace. On MPS the pass's CPU copy of BGE-M3 goes with the encoder's
-  give-back. That batch's load is the pass's first too (since 2026-12-01,
+  pace. That batch's load is the pass's first too (since 2026-12-01,
   PASSES-FIXES-1, RELEASE-READ-1 L2): a pass loaded its model at its start,
   so one begun while the music played loaded it only to give it back at its
   first seam's wait.

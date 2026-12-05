@@ -451,8 +451,8 @@ min and 7 h 2 min.
 6. ✅ Prewarm list is profile-driven (full = all 4; standard leaves the
    translator lazy — since §6.17 it loads on the first non-ASCII Sound
    query, not on a Cyrillic trigger; lite warms nothing).
-7. ✅ `torch.set_num_threads` on CPU device (MPS too since 2026-10-25: the text
-   encoder's CPU copy) + I/O pool (was hardcoded 16) and analysis prefetch sized
+7. ✅ `torch.set_num_threads` on CPU device (MPS too since 2026-10-25, for the text
+   encoder's CPU copy then — gone 2026-12-05, B-25) + I/O pool (was hardcoded 16) and analysis prefetch sized
    from profile × cores.
 8. ✅ `release_instrument_tagger()` after bulk runs on standard/lite.
 8a. ✅ Two passes on every profile, the instruments behind a switch

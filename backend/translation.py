@@ -76,6 +76,9 @@ def ensure_ct2_model() -> Path:
        load asks again. Loads the source as fp16 (≈6GB transient RAM
        instead of 12GB fp32), writes to a tmp dir and renames — a crashed
        conversion never leaves a half-model that loads.
+
+    Runs outside model_cache._factory_lock: of all this, only the source's
+    load in a conversion takes it.
     """
     import model_cache
     from huggingface_hub import hf_hub_download, snapshot_download
@@ -115,7 +118,14 @@ def ensure_ct2_model() -> Path:
     # and asks the Hub nothing
     source = snapshot_download(MODEL_ID, revision=model_cache.HUB_REVISIONS[MODEL_ID],
                                allow_patterns=[*model_cache.HUB_FILES[MODEL_ID], *SOURCE_FILES])
-    converter = ctranslate2.converters.TransformersConverter(source, load_as_float16=True)
+    class Converter(ctranslate2.converters.TransformersConverter):
+        # The source's load alone holds the models' lock (a transformers
+        # load), the conversion's minutes do not (B-22)
+        def load_model(self, model_class, model_name_or_path, **kwargs):
+            with model_cache._factory_lock:
+                return super().load_model(model_class, model_name_or_path, **kwargs)
+
+    converter = Converter(source, load_as_float16=True)
     converter.convert(str(tmp), quantization="int8", force=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
@@ -141,23 +151,32 @@ class QueryTranslator:
 
     def load_model(self):
         import ctranslate2
+        import model_cache
+        # What it reads made whole first, and its warm-up after: outside
+        # model_cache._factory_lock, which only the construction holds — the
+        # 3 GB download, the conversion and a cold warm-up take minutes, and
+        # a pass's load waited for them holding the accelerator's lane (B-22)
         model_dir = ensure_ct2_model()
-        logger.info(f"Loading translation model {MODEL_ID} (ct2 int8, cpu)")
         # The prebuilt artifact bundles the tokenizer (fresh nodes never
         # touch the 12GB source repo; CT2_FILES holds it whole); a locally
         # converted dir doesn't — those nodes have the source cached anyway.
-        if model_dir == _ct2_model_dir():
-            import model_cache
-            self.tokenizer = model_cache.from_hub(AutoTokenizer.from_pretrained, MODEL_ID)
-        else:
-            self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
+        converted = model_dir == _ct2_model_dir()
+        if converted:
+            model_cache.fetch(MODEL_ID)
         from desktop.machine_tier import usable_cores
         cores = usable_cores()
-        self.translator = ctranslate2.Translator(
-            str(model_dir), device="cpu", compute_type="int8",
-            inter_threads=1,
-            intra_threads=min(cores, max(2, min(8, cores // 2))),
-        )
+        logger.info(f"Loading translation model {MODEL_ID} (ct2 int8, cpu)")
+        with model_cache._factory_lock:
+            if converted:
+                self.tokenizer = model_cache.from_hub(AutoTokenizer.from_pretrained, MODEL_ID)
+            else:
+                self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir),
+                                                               local_files_only=True)
+            self.translator = ctranslate2.Translator(
+                str(model_dir), device="cpu", compute_type="int8",
+                inter_threads=1,
+                intra_threads=min(cores, max(2, min(8, cores // 2))),
+            )
         # ct2 mmaps model.bin lazily; on slow storage (NTFS/drvfs) the
         # first real translation page-faults the whole 3GB in (~60s
         # measured cold). One warm-up call moves that cost into the
@@ -169,7 +188,6 @@ class QueryTranslator:
                     f"{time.monotonic() - warm:.1f}s)")
         # Its load leaves ~2.3 GiB of freed heap in the process: 6.2 GB held
         # before the trim, 3.9 after (2026-11-28)
-        import model_cache
         model_cache.after_load("translate")
 
     def to_english(self, text: str) -> str:

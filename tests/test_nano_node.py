@@ -308,10 +308,9 @@ def test_the_analysis_routes_refuse_where_no_model_runs(monkeypatch):
     from fastapi import HTTPException
     for models, words in (("off", "switched off"), ("absent", "no AI models installed")):
         monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(models))
-        for call in (main.generate_embeddings_endpoint, main.enrich_tracks_endpoint):
-            with pytest.raises(HTTPException) as refused:
-                asyncio.run(call())
-            assert refused.value.status_code == 400 and words in refused.value.detail
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(main.enrich_start())
+        assert refused.value.status_code == 400 and words in refused.value.detail
         with pytest.raises(HTTPException) as refused:
             main._require_models()
         assert "arrives from other Sautium nodes" in refused.value.detail

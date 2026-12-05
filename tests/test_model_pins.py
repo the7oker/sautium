@@ -1,6 +1,7 @@
-"""Every model loads at a pinned commit, from the cache alone once every
-file its loaders read at that commit is there (backend/model_cache.py
-from_hub, HUB_FILES). The name of a model is its identity in the database and
+"""Every model loads at a pinned commit, from the cache alone: what its
+loaders read at that commit is fetched first (backend/model_cache.py fetch,
+HUB_FILES), outside the load lock, and the load reads the cache alone
+(from_hub). The name of a model is its identity in the database and
 on the network, so the commit is what that identity means; a model with no
 pinned commit is not loaded. PaSST's checkpoint, fetched by URL outside the
 Hub, is checked by its SHA-256 before anything reads it, where hear21passt
@@ -10,6 +11,7 @@ folder."""
 
 import hashlib
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -54,9 +56,9 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(hf, "snapshot_download", download)
     ns = types.SimpleNamespace(cache=cache, asked=asked, snapshot=snapshot)
 
-    def go_offline():
+    def go_offline(offline=True):
         nonlocal online
-        online = False
+        online = not offline
 
     ns.go_offline = go_offline
     return ns
@@ -79,12 +81,19 @@ def test_a_cached_commit_is_read_from_its_snapshot_folder_alone(hub):
 
 def test_a_cache_without_one_file_of_the_commit_fetches_its_files_then_reads_the_cache(hub):
     """BGE-M3 with its weights but not modules.json loads, as a model
-    sentence-transformers makes up; the files come first."""
+    sentence-transformers makes up; the files come first. The load itself
+    fetches nothing: it runs under the models' lock (B-22)."""
     calls = []
     hub.cache(BGE, [f for f in model_cache.HUB_FILES[BGE] if f != "modules.json"])
-    assert model_cache.from_hub(lambda name, **kw: calls.append(name) or "model", BGE) == "model"
+    with pytest.raises(OSError, match="modules.json"):
+        model_cache.from_hub(lambda name, **kw: calls.append(name), BGE)
+    assert hub.asked == [] and calls == []
+    model_cache.fetch(BGE)
     revision = model_cache.HUB_REVISIONS[BGE]
     assert hub.asked == [(BGE, revision, sorted(model_cache.HUB_FILES[BGE]))]
+    model_cache.fetch(BGE)                          # whole: asked nothing again
+    assert len(hub.asked) == 1
+    assert model_cache.from_hub(lambda name, **kw: calls.append(name) or "model", BGE) == "model"
     assert calls == [str(hub.snapshot(BGE))]
 
 
@@ -94,11 +103,51 @@ def test_a_partial_cache_that_cannot_be_fetched_is_never_loaded(hub):
     hub.cache(BGE, [f for f in model_cache.HUB_FILES[BGE] if f != "modules.json"])
     hub.go_offline()
     with pytest.raises(OSError, match="modules.json"):
+        model_cache.fetch(BGE)
+    with pytest.raises(OSError, match="modules.json"):
         model_cache.from_hub(lambda name, **kw: calls.append(name), BGE)
     assert calls == []
 
 
+def test_one_fetch_of_a_model_at_a_time_and_a_failed_one_is_tried_again(hub, monkeypatch):
+    """Two loads that need one model's files: the second waits for the
+    first's fetch, its event, and finds them whole. A fetch that failed
+    leaves nothing behind: the next caller tries again."""
+    import huggingface_hub
+    inner = huggingface_hub.snapshot_download
+    entered, go = threading.Event(), threading.Event()
+
+    def slow(name, **kw):
+        if not kw.get("local_files_only"):
+            entered.set()
+            assert go.wait(10)
+        return inner(name, **kw)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", slow)
+    first = threading.Thread(target=model_cache.fetch, args=(BGE,), daemon=True)
+    first.start()
+    assert entered.wait(10)
+    second = threading.Thread(target=model_cache.fetch, args=(BGE,), daemon=True)
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()                        # waiting for the first's end
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert not first.is_alive() and not second.is_alive()
+    assert [name for name, _, _ in hub.asked] == [BGE]
+    hub.go_offline()
+    with pytest.raises(OSError):
+        model_cache.fetch(CLAP)
+    assert model_cache._fetches == {}
+    hub.go_offline(False)
+    model_cache.fetch(CLAP)
+    assert [name for name, _, _ in hub.asked] == [BGE, CLAP, CLAP]
+
+
 def test_a_model_with_no_pinned_commit_is_not_loaded():
+    with pytest.raises(KeyError):
+        model_cache.fetch("someone/else")
     with pytest.raises(KeyError):
         model_cache.from_hub(lambda name, **kw: "model", "someone/else")
 
@@ -192,6 +241,23 @@ def test_the_pinned_passt_checkpoint_is_the_file_hear21passt_loads(passt, monkey
     assert passt.served["count"] == 0
 
 
+def test_the_pairs_load_reads_the_verified_checkpoint_alone(passt):
+    """The pair's load runs under the models' lock: it fetches and hashes
+    nothing, and refuses a checkpoint with no verdict or changed since it —
+    hear21passt would fetch one of its own, unchecked."""
+    with pytest.raises(OSError, match="fetch it first"):
+        passt.ei.held_passt_checkpoint()
+    passt.path.write_bytes(passt.good)
+    with pytest.raises(OSError):                    # there, never checked
+        passt.ei.held_passt_checkpoint()
+    passt.ei.pinned_passt_checkpoint()
+    assert passt.ei.held_passt_checkpoint() == passt.path and passt.served["count"] == 0
+    passt.path.write_bytes(b"swapped since its verdict")
+    with pytest.raises(OSError):
+        passt.ei.held_passt_checkpoint()
+    assert passt.served["count"] == 0
+
+
 def test_a_verified_passt_checkpoint_is_not_hashed_again(passt, monkeypatch):
     passt.path.write_bytes(passt.good)
     passt.ei.pinned_passt_checkpoint()
@@ -210,13 +276,18 @@ def madlad(tmp_path, monkeypatch):
     import huggingface_hub
     import translation
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
-    converted = []
+    converted, locked = [], []
 
     class Converter:
         def __init__(self, name, **kwargs):
             converted.append((name, kwargs.get("revision")))
 
+        def load_model(self, model_class, name, **kwargs):
+            locked.append(("load", _held(model_cache._factory_lock)))
+
         def convert(self, out, **kwargs):
+            locked.append(("convert", _held(model_cache._factory_lock)))
+            self.load_model(object, "source")
             Path(out).mkdir(parents=True)
             (Path(out) / "model.bin").write_bytes(b"")
 
@@ -225,7 +296,22 @@ def madlad(tmp_path, monkeypatch):
                         types.SimpleNamespace(TransformersConverter=Converter))
     sys.modules["ctranslate2"].converters = sys.modules["ctranslate2.converters"]
     return types.SimpleNamespace(translation=translation, hub=huggingface_hub, tmp=tmp_path,
-                                 converted=converted)
+                                 converted=converted, locked=locked)
+
+
+def _held(lock) -> bool:
+    """Whether a thread holds `lock`: another cannot take it."""
+    free = []
+
+    def probe():
+        if lock.acquire(blocking=False):
+            lock.release()
+            free.append(True)
+
+    t = threading.Thread(target=probe)
+    t.start()
+    t.join()
+    return not free
 
 
 def test_the_prebuilt_translator_is_read_from_the_cache_alone_once_whole(madlad, monkeypatch):
@@ -303,6 +389,8 @@ def test_a_prebuilt_translator_that_is_gone_is_converted_from_the_pinned_source(
     out = madlad.translation.ensure_ct2_model()
     assert (out / "model.bin").exists()
     assert madlad.converted == [(str(source), None)]
+    # the source's load alone holds the models' lock, not the conversion's minutes (B-22)
+    assert madlad.locked == [("convert", False), ("load", True)]
 
 
 @pytest.mark.parametrize("which", ["prebuilt", "converted"])
@@ -316,8 +404,9 @@ def test_the_translators_tokenizer_comes_from_the_model_it_runs(madlad, monkeypa
     monkeypatch.setattr(t.AutoTokenizer, "from_pretrained",
                         lambda name, **kw: loaded.append((str(name), kw)) or object())
     monkeypatch.setattr(model_cache, "from_hub", lambda load, name, **kw: loaded.append(name))
+    monkeypatch.setattr(model_cache, "fetch", lambda name: loaded.append(("fetched", name)))
     sys.modules["ctranslate2"].Translator = lambda *a, **kw: object()
     monkeypatch.setattr(t.QueryTranslator, "to_english", lambda self, text: text)
     t.QueryTranslator().load_model()
-    assert loaded == ([t.MODEL_ID] if which == "converted"
+    assert loaded == ([("fetched", t.MODEL_ID), t.MODEL_ID] if which == "converted"
                       else [(str(model_dir), {"local_files_only": True})])

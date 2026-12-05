@@ -160,6 +160,16 @@ def out_of_memory(exc: Optional[BaseException]) -> Optional[str]:
     return None
 
 
+class DeviceFull(RuntimeError):
+    """The device is full for an audio pass: a track's forward (CLAP's, the
+    tagger's) ran out of its memory, one window at a time too, and one window
+    of silence did not fit either. The pass stops at that track, which stays missing for the next
+    run, as a text pass stops at text_embedder.OutOfMemory (C1B1(k); B-17) —
+    a full device would fail every track after it, one decode each. Its words
+    only (out_of_memory), raised outside the handler: the error it replaces
+    keeps the failed try's frames and tensors."""
+
+
 def available_accel_memory_gb() -> float:
     """Memory actually usable for a batch, in GB.
 
@@ -274,14 +284,6 @@ class _Lane:
 
 
 _lane = _Lane()
-_at_end: List[Callable[[], None]] = []
-
-
-def at_pass_end(fn: Callable[[], None]) -> None:
-    """fn() at the end of every heavy pass and at every seam where it gives
-    way, before the next one goes: what a pass takes for itself alone is given
-    back there."""
-    _at_end.append(fn)
 
 
 @contextlib.contextmanager
@@ -292,9 +294,9 @@ def heavy_pass(name: str, *, wait: bool = True,
     While a pass holds it or waits for it, the next one waits its turn — or,
     with `wait=False`, does not hold it and is False inside at once. Once the
     node stops (close_heavy_passes) every pass is False inside. The end gives
-    back what the pass took (at_pass_end, the allocator's free blocks), then
-    frees the accelerator. `on_wait(True)` runs before a wait for its turn
-    and `on_wait(False)` after it, outside the lane's lock: what the pass
+    back the allocator's free blocks, then frees the accelerator.
+    `on_wait(True)` runs before a wait for its turn and `on_wait(False)`
+    after it, outside the lane's lock: what the pass
     holds is not held through another's turn — the one before it may wait for
     the music as long as a listening (MODELS-RUN-1). A waiter whose `stop()`
     is set leaves the queue at interrupt_waits(), False inside."""
@@ -366,8 +368,7 @@ def _leave(lane: _Lane) -> None:
 
 
 def _give_back() -> None:
-    for fn in (*_at_end, empty_cache):
-        _call(fn)
+    _call(empty_cache)
 
 
 def _call(fn: Callable[[], None]) -> None:

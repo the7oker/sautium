@@ -2,7 +2,8 @@
 Enrichment embedding generation for artist bios and genre descriptions.
 
 Generates 1024-dimensional text embeddings at entity level (not track level).
-Long texts are chunked to MAX_TOKENS_PER_CHUNK, well within the model's 8192 tokens.
+Long texts are chunked to MAX_TOKENS_PER_CHUNK of the encoder's own tokens
+(text_embedder.chunked), well within the model's 8192.
 
 Pipeline:
   1. Fetch text from artist_bios / genre_descriptions
@@ -14,7 +15,6 @@ Pipeline:
 """
 
 import logging
-import math
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -33,7 +33,10 @@ from uuid_utils import embedding_model_uuid
 logger = logging.getLogger(__name__)
 
 # Max tokens per chunk. BGE-M3 supports 8192 tokens, use 2000 for good
-# retrieval granularity (enough context per chunk, minimal chunking).
+# retrieval granularity (enough context per chunk, minimal chunking). Counted
+# by the encoder itself (text_embedder.chunked) — under what any device takes
+# alone — and the bound of a query of these indexes too
+# (search._encode_enrichment_query, B-18).
 MAX_TOKENS_PER_CHUNK = 2000
 
 # The rule of the text a bio's chunks were made from
@@ -43,31 +46,6 @@ MAX_TOKENS_PER_CHUNK = 2000
 # A bio whose chunks are of an older rule is embedded again by the pass, its
 # old chunks searched until the new ones are written.
 BIO_TEXT_RULE = 2
-
-
-def split_into_chunks(text: str, max_tokens: int = MAX_TOKENS_PER_CHUNK) -> List[str]:
-    """
-    Split text into balanced chunks fitting within max_tokens.
-
-    Uses rough estimate: 1 token ~ 0.75 words for multilingual text.
-    """
-    words = text.split()
-    if not words:
-        return []
-
-    estimated_tokens = len(words) / 0.75
-    if estimated_tokens <= max_tokens:
-        return [text]
-
-    n_chunks = math.ceil(estimated_tokens / max_tokens)
-    chunk_size = math.ceil(len(words) / n_chunks)
-
-    chunks = []
-    for i in range(0, len(words), chunk_size):
-        chunk = " ".join(words[i:i + chunk_size])
-        if chunk:
-            chunks.append(chunk)
-    return chunks
 
 
 class _BaseEnrichmentGenerator:
@@ -100,8 +78,7 @@ class _BaseEnrichmentGenerator:
 
     def encode(self, texts: List[str]) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
         from text_embedder import encode
-        return encode(self.model, texts, batch_size=self.batch_size, device=self.device,
-                      name=self.model_name)
+        return encode(self.model, texts, batch_size=self.batch_size, device=self.device)
 
     def _get_or_create_model_record(self, db: Session) -> EmbeddingModel:
         mid = embedding_model_uuid(self.model_name)
@@ -173,7 +150,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory
+        from text_embedder import OutOfMemory, chunked
         stopped = None
         # Process in batches
         for batch_start in tqdm(
@@ -201,7 +178,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
 
                 # Prepend context
                 text_with_context = f"Artist: {row.name}. {cleaned}"
-                chunks = split_into_chunks(text_with_context)
+                chunks = chunked(self.model, text_with_context, MAX_TOKENS_PER_CHUNK)
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.artist_id, ci, chunk))
 
@@ -316,7 +293,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory
+        from text_embedder import OutOfMemory, chunked
         stopped = None
         for batch_start in tqdm(
             range(0, len(rows), self.batch_size),
@@ -343,7 +320,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                     continue
 
                 text_with_context = f"Genre: {row.name}. {cleaned}"
-                chunks = split_into_chunks(text_with_context)
+                chunks = chunked(self.model, text_with_context, MAX_TOKENS_PER_CHUNK)
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.genre_id, ci, chunk))
 

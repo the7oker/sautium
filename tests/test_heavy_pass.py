@@ -35,11 +35,9 @@ TEXT = "the analysis run's text half"
 
 @pytest.fixture(autouse=True)
 def lane(monkeypatch):
-    """A lane of the test's own and no subscriber of another module's; the
-    allocator's cache is counted, never asked of torch: the pass that held
-    the accelerator at each return of it."""
+    """A lane of the test's own; the allocator's cache is counted, never
+    asked of torch: the pass that held the accelerator at each return of it."""
     monkeypatch.setattr(device, "_lane", device._Lane())
-    monkeypatch.setattr(device, "_at_end", [])
     freed = []
     monkeypatch.setattr(device, "empty_cache", lambda dev=None: freed.append(_holder()))
     return freed
@@ -184,14 +182,12 @@ def test_a_subscriber_that_fails_is_said_and_keeps_neither_the_pass_nor_the_othe
     def fails():
         raise ValueError("a subscriber's own failure")
 
-    device.at_pass_end(fails)
-    device.at_pass_end(lambda: calls.append("at the end"))
     with device.heavy_pass("a pass"):
         device.call_when_idle(fails)
         device.call_when_idle(lambda: calls.append("idle"))
-    assert calls == ["at the end", "idle"] and _holder() is None
+    assert calls == ["idle"] and _holder() is None
     said = [r for r in caplog.records if r.name == "device"]
-    assert len(said) == 2 and all(r.exc_info for r in said)
+    assert len(said) == 1 and said[0].exc_info
 
 
 def test_a_pass_with_nothing_waiting_gives_nothing_at_its_seam(lane):
