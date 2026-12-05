@@ -414,6 +414,45 @@ def test_a_row_of_several_chunks_fails_whole_when_one_does_not_fit(db, caplog):
     assert not _lines(caplog, "artist bios", logging.ERROR)
 
 
+def test_a_bio_is_embedded_without_lastfms_tail_and_an_older_rules_chunks_are_made_again(
+        db, monkeypatch):
+    """A bio's text is what a person reads, without Last.fm's link and
+    licence (B-27: the same ~25 words at the end of every bio pulled every
+    vector together). A bio whose chunks are of the older rule is embedded
+    again — after the bios never embedded, its old chunks searched until the
+    new ones replace them in one transaction."""
+    from sqlalchemy import text
+    from enrichment_embeddings import BIO_TEXT_RULE
+    from uuid_utils import embedding_model_uuid
+    tail = (' <a href="https://www.last.fm/music/x">Read more on Last.fm</a>. User-contributed '
+            "text is available under the Creative Commons By-SA License; additional terms may apply.")
+    _bios(db, [f"A synthetic bio, number {i}.{tail}" for i in range(3)])
+    gen = _bio_pass(db)
+    _encoder(monkeypatch, gen, Encoder())
+    model = embedding_model_uuid(gen.model_name)
+    db.execute(text("INSERT INTO embedding_models (id, name, dimension) VALUES (:id, :n, 1024)"),
+               {"id": model, "n": gen.model_name})
+    old = "Artist: demo-artist-0. A synthetic bio, number 0. Read more on Last.fm. User-contributed"
+    db.execute(text("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, "
+                    "chunk_text, text_rule) VALUES (:a, :m, CAST(:v AS vector), 0, :t, 1)"),
+               {"a": _id(0), "m": model, "t": old,
+                "v": "[" + ",".join(str(x) for x in _vector(_mark(old))) + "]"})
+    db.commit()
+
+    def rows():
+        return sorted(db.execute(text("SELECT artist_id, chunk_text, text_rule "
+                                      "FROM artist_bio_embeddings")).fetchall())
+
+    assert gen.generate_all(db, limit=2)["success"] == 2
+    assert [(r[0], r[2]) for r in rows()] == [(_id(0), 1), (_id(1), BIO_TEXT_RULE),
+                                              (_id(2), BIO_TEXT_RULE)]
+    assert gen.generate_all(db)["success"] == 1
+    assert rows() == [(_id(i), f"Artist: demo-artist-{i}. A synthetic bio, number {i}.",
+                       BIO_TEXT_RULE) for i in range(3)]
+    assert _embedded(db, "artist bios") == {0, 1, 2}
+    assert gen.generate_all(db)["processed"] == 0
+
+
 def test_a_batch_of_one_text_that_does_not_fit_is_tried_alone_once():
     import text_embedder
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))

@@ -783,7 +783,7 @@ def record_unreachable(message: str, context: dict) -> bool:
                            "item": None, "context": context})
 
 
-_NO_RATE_LINE = re.compile(r"No suitable output rate for (\d+)")
+_NO_RATE_LINE = re.compile(r"No suitable output rate for (\d+)[^\n]*")
 
 
 def other_reason(log: Optional[dict]) -> Optional[str]:
@@ -1317,7 +1317,8 @@ def _rate_refused(f: dict, log: Optional[dict]) -> Optional[dict]:
     converted it to, never its DSD rate: none named, and only the line
     speaks."""
     cause = (log or {}).get("cause") or {}
-    line = _REFUSAL.search(cause.get("line") or "") if cause.get("code") == "rate_filter" else None
+    line = {"rate_filter": _REFUSAL, "no_output_rate": _NO_RATE_LINE}.get(cause.get("code"))
+    line = line.search(cause.get("line") or "") if line else None
     rate = f.get("rate") or {}
     of_dsd = rate.get("source") if rate.get("dsd") else None
     rate_in = cause.get("rate_in") if line else None
@@ -1326,10 +1327,11 @@ def _rate_refused(f: dict, log: Optional[dict]) -> Optional[dict]:
     if check is None:
         mode = rc.mode_kind(next((t["mode"] for t in reversed(f.get("ticks") or []) if t.get("mode")), None))
         check = rc.check(rc.Inputs(mode, 0, None, None, None), rc.Sources({}))
-    words = rc.verdict(check, source, line.group(0) if line else None, dsd=of_dsd)
+    said = line.group(0) if line else None
+    words = rc.verdict(check, source, said, dsd=of_dsd)
     if words is None:
         return None
-    return {**words, "cause": check.groups[0].cause if check.groups else "line"}
+    return {**words, "cause": rc.verdict_cause(check, said)}
 
 
 def dsp_line(f: dict) -> str:

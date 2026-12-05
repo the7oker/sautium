@@ -410,7 +410,7 @@ def _check(read: Read, n: Named) -> List[str]:
                                    engine=_engine(read), published=True)
     check = hqp_rate_check.check(inputs, read.sources)
     said = hqp_rate_check.lines(check, read.heard(check.key) if read.heard else frozenset())
-    lines = [plain(p) for cause in ("modulator", "filter") for p in said.get(cause, ())]
+    lines = [plain(p) for cause in ("modulator", "filter", "rate") for p in said.get(cause, ())]
     return [CHECK[n.kind].format(name=n.name)] + [INDENT + line for line in lines] if lines else []
 
 

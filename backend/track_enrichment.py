@@ -28,7 +28,7 @@ from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
 from desktop.p2p import load_meter
-from sql_queries import ARTIST_ENGAGED
+from sql_queries import ARTIST_BIO_DUE, ARTIST_ENGAGED
 from models import (
     Track, MediaFile, Album, Artist, TrackArtist,
     AudioFeature, Embedding, SimilarArtist, ArtistBio,
@@ -342,19 +342,7 @@ def run_parallel_enrichment(
             artist_sql = f"""
                 SELECT a.id, a.name
                 FROM artists a
-                WHERE {ARTIST_ENGAGED}
-                AND NOT EXISTS (
-                    SELECT 1 FROM artist_bios ab
-                    WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
-                )
-                AND NOT EXISTS (
-                    SELECT 1 FROM external_metadata em
-                    WHERE em.entity_type = 'artist'
-                    AND em.entity_id = a.id::text
-                    AND em.source = 'lastfm'
-                    AND em.metadata_type = 'bio'
-                    AND em.fetch_status = 'not_found'
-                )
+                WHERE {ARTIST_ENGAGED} AND {ARTIST_BIO_DUE}
                 ORDER BY a.name
             """
             artists = db.execute(text(artist_sql)).fetchall()
