@@ -518,7 +518,9 @@ def _walk_follows_sharing(loop: asyncio.AbstractEventLoop, walk):
     """A Docker node's walk turned back on with the switch: it asks the network
     now, not at its next interval (its run wakes both slice cycles) — asked
     for after the read that saw the switch on, on the loop the walk runs on,
-    as the launcher's is (p2p_manager._sharing_changed)."""
+    as the launcher's is (p2p_manager._sharing_changed). A read that failed
+    closed the switch as an "off" does, so the read that opens it again asks
+    too: the run that close cut short is made again."""
     def follow(before, after) -> None:
         if after[0] and not before[0]:
             loop.call_soon_threadsafe(walk.request, "sharing")
@@ -1146,9 +1148,9 @@ async def lifespan(app: FastAPI):
             try:
                 await _lan_discovery.start()
                 # The beacon names this node only while it passes on. The
-                # switch moves in a thread — a request's, the chat lane's —
-                # and the beacon lives on this loop, where the value is read;
-                # told first, then set: a move meanwhile is not missed
+                # switch moves on the chat lane (its listener's read) and the
+                # beacon lives on this loop, where the value is read; told
+                # first, then set: a move meanwhile is not missed
                 loop = asyncio.get_running_loop()
                 sharing_hooks.append(lambda before, after: loop.call_soon_threadsafe(
                     lambda: _lan_discovery.set_beaconing(serving_enabled())))

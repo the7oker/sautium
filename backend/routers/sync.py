@@ -67,8 +67,12 @@ SYNC_CAPABILITIES = ["segments"]
 # alone, on the chat lane: at every NOTIFY sautium_sharing — which every
 # writer of a switch sends in the transaction of its write (the settings
 # route; a merge of the owner's backup, in another process) — and at every
-# connect of the listener. Closed until the first read, and by a read that
-# fails until the listener's next one holds.
+# connect of the listener. Closed until the first read (the start's: one that
+# fails fails the start), and by a read that fails until the listener's next
+# one holds. A move reaches serving when its NOTIFY is heard: at once — or,
+# where the listener's connection was lost without a word (the database's
+# host gone mid-flight), once its keepalives find that out (db_pool.Listener:
+# within about a minute) and its connect reads the switch.
 _switches_read: Optional[tuple[bool, bool]] = None    # (sync.p2p_enabled, sync.pass_on)
 # One read at a time, each applied before the next begins: a read that saw
 # the switch before a move never lands after one that saw the move
