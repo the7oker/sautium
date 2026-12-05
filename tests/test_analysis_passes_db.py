@@ -1764,6 +1764,34 @@ def test_a_full_device_stops_the_sonic_pass_at_its_track(cur, prints, models, mo
     assert all(set(_records(cur, t)) == {"embeddings", "features"} for t in tracks.values())
 
 
+def test_a_pass_stopped_with_a_batch_decoding_ahead_ends(cur, prints, models, monkeypatch):
+    """The lab's full run of 2026-12-05 (al1-full): the stop at the first
+    batch's forward found the next batch decoding ahead — one track begun,
+    one waiting in the I/O pool — and the pools' shutdown cancelled the
+    waiting one under _load_batch's as_completed, which never hears of a
+    future cancelled so: the pass never ended. The decode ahead now ends by
+    its own abandon before the pools do."""
+    import threading
+    import device
+    import hardware_profile
+    monkeypatch.setattr(hardware_profile.HardwareProfile, "io_workers", property(lambda self: 1))
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 300.0)
+    for i, (n, seconds) in enumerate((("a", 400), ("b", 100), ("c", 100)), 1):
+        track = f"00000000-0000-4000-8000-00000000000{i}"
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, n))
+        _file(cur, track, f"/music/{n}.flac", duration=seconds)
+        prints[f"/music/{n}.flac"] = encode(noise(950, ord(n) + 7 * i))
+    models.decode_seconds = 0.5
+    models.clap_full.add(1)
+    ended = []
+    worker = threading.Thread(target=lambda: ended.append(models.sonic()), daemon=True)
+    worker.start()
+    worker.join(30)
+    assert ended and "out of memory" in ended[0]["stopped"]
+    assert ("sonic decode", "b.flac") in models.calls          # the batch ahead was under way
+    assert ("sonic decode", "c.flac") not in models.calls      # and what had not begun did not
+
+
 class _Clap:
     """CLAP's processor and model on a device with room for `room` windows
     a forward, where a window of `too_big` (its first sample) fits in no
@@ -2199,11 +2227,20 @@ def test_a_track_past_reach_is_counted_once_in_a_run_that_gave_way(cur, prints, 
     assert gpu["sonic"]["too_long"] == 1 and gpu["instruments"]["too_long"] == 1
 
 
-def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):
-    """R3.L9: the CLI's sample was caught and ignored."""
-    from click.testing import CliRunner
+@pytest.fixture
+def cli(monkeypatch):
+    """The CLI's module, imported before the test's own phase: its first
+    import applies the backend's logging (config.LOGGING_CONFIG), which takes
+    the root logger's handlers — caplog's of the phase it happens in among
+    them (the lab's file split into chunks ran this test first)."""
     monkeypatch.chdir(BACKEND)
     import cli
+    return cli
+
+
+def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog, cli):
+    """R3.L9: the CLI's sample was caught and ignored."""
+    from click.testing import CliRunner
 
     def unreadable():
         raise RuntimeError("the database went away")

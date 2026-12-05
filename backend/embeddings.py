@@ -855,8 +855,16 @@ class AudioEmbeddingGenerator:
                     from device import empty_cache
                     empty_cache(self.device)
             finally:
-                io_pool.shutdown(wait=True, cancel_futures=True)
+                # A pass that leaves with a batch decoding ahead — a stop, a
+                # cancel, the time limit, an error — ends that decode by its
+                # own abandon, then the pools in that order: a decode the I/O
+                # pool's shutdown cancelled would never reach _load_batch's
+                # as_completed (a future cancelled so is never notified), and
+                # the prefetch pool's shutdown would wait for it for good
+                if prefetch_future is not None:
+                    prefetch_abandon.set()
                 prefetch_pool.shutdown(wait=True, cancel_futures=True)
+                io_pool.shutdown(wait=True, cancel_futures=True)
 
             if "stopped" in stats:
                 logger.error(f"Sonic pass stopped, the rest left for the next run — "
