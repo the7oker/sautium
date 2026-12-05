@@ -166,7 +166,7 @@ def release(target: str) -> Optional[dict]:
     """A release as MusicBrainz answered it: title, status, barcode, date, its
     group (with the group's credit when the answer carried it), its credit,
     its Bandcamp pages and its tracklist — each track with its title, length,
-    recording and credit."""
+    recording (its gid and the name the answer gave it) and credit."""
     row = db_query_one("""SELECT mbid::text AS mbid, title, status, barcode,
                                  release_group::text AS release_group, date
                             FROM mbws_releases WHERE mbid = %(m)s::uuid""", {"m": target})
@@ -175,10 +175,12 @@ def release(target: str) -> Optional[dict]:
     row["credit"] = _credits("release", [target]).get(target, [])
     row["urls"] = [r["url"] for r in db_query(
         "SELECT url FROM mbws_release_urls WHERE release = %(m)s::uuid ORDER BY url", {"m": target})]
-    tracks = db_query("""SELECT disc, position, mbid::text AS mbid, title, length_ms,
-                                recording::text AS recording, media_format, is_data
-                           FROM mbws_tracks WHERE release = %(m)s::uuid
-                          ORDER BY disc, position""", {"m": target})
+    tracks = db_query("""SELECT t.disc, t.position, t.mbid::text AS mbid, t.title, t.length_ms,
+                                t.recording::text AS recording, rc.title AS recording_title,
+                                t.media_format, t.is_data
+                           FROM mbws_tracks t LEFT JOIN mbws_recordings rc ON rc.mbid = t.recording
+                          WHERE t.release = %(m)s::uuid
+                          ORDER BY t.disc, t.position""", {"m": target})
     credits = _credits("track", [t["mbid"] for t in tracks if t["mbid"]])
     for t in tracks:
         t["credit"] = credits.get(t["mbid"], [])

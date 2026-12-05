@@ -277,11 +277,12 @@ def _single(cur, mb, library, slice_name):
 
 def test_on_a_node_fed_by_slices_the_recordings_name_is_musicbrainzs_answer_the_copy_waiting_for_it(
         cur, mb, library, monkeypatch):
-    """The slice names the recording "Senorita", MusicBrainz "Señorita": the
-    copy stays on its tag's track, the recording asked, until the answer is
-    here — then the title is MusicBrainz's spelling, not the slice's."""
+    """The slice names the recording "SENORITA" — the tag's words, spelt
+    otherwise —, MusicBrainz "Señorita": the copy stays on its tag's track,
+    the recording asked, until the answer is here — then the title is
+    MusicBrainz's spelling, not the slice's."""
     from tests.mb_fakes import credit
-    artist_gid, rec = _single(cur, mb, library, "Senorita")
+    artist_gid, rec = _single(cur, mb, library, "SENORITA")
     fake = _slice_fed(monkeypatch)
     fake.artist(artist_gid, "Camila Cabello")
     fake.recording(rec, "Señorita", 191_000, credit(("Camila Cabello", artist_gid)))
@@ -291,6 +292,22 @@ def test_on_a_node_fed_by_slices_the_recordings_name_is_musicbrainzs_answer_the_
     assert [r["k"] for r in cur.fetchall()] == ["recording"]
     _settle_answered()
     assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Camila Cabello"))]
+
+
+def test_on_a_node_fed_by_slices_a_name_that_is_the_tags_word_for_word_is_asked_nothing(
+        cur, mb, library, monkeypatch):
+    """L-b (CANON-SYNC-1C): the slice names the recording "Senorita", the
+    tag's own words: nothing is asked and the title is the tag's — though
+    MusicBrainz has renamed it "Señorita" since (the staleness every slice
+    has; a falsified slice could decide nothing here)."""
+    from tests.mb_fakes import credit
+    artist_gid, rec = _single(cur, mb, library, "Senorita")
+    fake = _slice_fed(monkeypatch)
+    fake.artist(artist_gid, "Camila Cabello")
+    fake.recording(rec, "Señorita", 191_000, credit(("Camila Cabello", artist_gid)))
+    _settle_answered()
+    assert ("recording", rec) not in fake.asked
+    assert _on(cur, "Senorita") == [str(track_uuid("Senorita", "Camila Cabello"))]
 
 
 def test_on_a_node_fed_by_slices_a_name_musicbrainz_does_not_bear_out_is_not_the_title(

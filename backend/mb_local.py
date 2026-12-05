@@ -190,8 +190,8 @@ def fetch_release_tracklists(rg_mbid: str) -> List[dict]:
     (track normalization). Tens of releases × ~10-15 tracks; one indexed join.
 
     Returns ``[{release_mbid, name, status, release_date, tracks: [{title,
-    length_ms, recording_mbid, disc, position, credit, credit_artist_mbid,
-    credit_names}, …]}, …]``, releases best-tracklist-first is the caller's
+    length_ms, recording_mbid, recording_name, disc, position, credit,
+    credit_artist_mbid, credit_names}, …]}, …]``, releases best-tracklist-first is the caller's
     job (``status`` 1 = Official — the canonical-release pick prefers it).
     ``release_date`` is the earliest date MB records for the release, as
     ``[year, month, day]`` with the unknown parts None, or None when MB has
@@ -222,7 +222,8 @@ def fetch_release_tracklists(rg_mbid: str) -> List[dict]:
                 ) d WHERE d.y IS NOT NULL
                 ORDER BY d.y, d.m NULLS LAST, d.d NULLS LAST LIMIT 1) AS release_date,
                t.name AS title, COALESCE(t.length, rec.length) AS length_ms,
-               rec.gid::text AS recording_mbid, m.position AS disc, t.position AS pos,
+               rec.gid::text AS recording_mbid, rec.name AS recording_name,
+               m.position AS disc, t.position AS pos,
                ac.name AS credit,
                CASE WHEN ac.artist_count = 1 THEN ca.gid::text END AS credit_artist_mbid,
                (SELECT json_agg(json_build_object(
@@ -254,6 +255,7 @@ def fetch_release_tracklists(rg_mbid: str) -> List[dict]:
             "title": r["title"] or "",
             "length_ms": r["length_ms"],
             "recording_mbid": r["recording_mbid"],
+            "recording_name": r["recording_name"],
             "disc": r["disc"],
             "position": r["pos"],
             "credit": r["credit"] or "",

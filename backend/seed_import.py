@@ -40,6 +40,7 @@ from pathlib import Path
 
 import psycopg2
 import psycopg2.extras
+import sqlalchemy.exc
 
 from canon.occurrence import settle_slots
 from config import settings
@@ -187,7 +188,58 @@ def phantom_layer_off(conn) -> bool:
     return row is not None and row[0] is False
 
 
-def insert_structural(conn, structural: dict) -> None:
+# The node's own phantom mint (not imported, no copy) of a release group an
+# imported phantom row holds alone — no row of the group has a copy (editions
+# are the folder rule's), and no second imported row stands beside it (two
+# sealed rows: neither moves without shedding a seal). `:ids` narrows to the
+# imported rows given, NULL is every one.
+_MINT_PAIRS_SQL = """
+    SELECT m.id::text AS mint, i.id::text AS imported
+      FROM albums i
+      JOIN albums m ON m.musicbrainz_id = i.musicbrainz_id AND NOT m.imported
+     WHERE i.imported
+       AND (CAST(:ids AS uuid[]) IS NULL OR i.id = ANY(CAST(:ids AS uuid[])))
+       AND NOT EXISTS (SELECT 1 FROM albums g JOIN album_variants av ON av.album_id = g.id
+                        WHERE g.musicbrainz_id = i.musicbrainz_id)
+       AND NOT EXISTS (SELECT 1 FROM albums o
+                        WHERE o.musicbrainz_id = i.musicbrainz_id AND o.imported AND o.id <> i.id)
+     ORDER BY i.id, m.id
+"""
+
+
+def fold_phantom_mints(db, album_ids=None) -> dict:
+    """B-262: an imported phantom album takes the place of this node's own
+    mint of the same release group — the mint folded into it by the canon's
+    album merge (`_update_album_uuid`: what the imported row lacks moves, the
+    mint's row goes), then the mint's tracks nothing refers to any more
+    (ORPHAN_TRACK_SQL: a heard, analysed or queued one stays). The imported
+    row keeps because its author's seals bind its uuid; the mint is this
+    node's own derivation, made again and signed again by its notary. The
+    result is the state of a node whose seed landed before its first mint.
+    On `db`'s transaction; the caller commits."""
+    from sqlalchemy import text
+    from canon.identity import ORPHAN_TRACK_SQL, _update_album_uuid
+    st = {"pairs": 0, "tracks_removed": 0}
+    ids = None if album_ids is None else sorted({str(a) for a in album_ids})
+    if ids == []:
+        return st
+    pairs = db.execute(text(_MINT_PAIRS_SQL), {"ids": ids}).mappings().all()
+    if not pairs:
+        return st
+    tracks = [r[0] for r in db.execute(text(
+        "SELECT DISTINCT track_id::text FROM album_tracks WHERE album_id = ANY(CAST(:m AS uuid[]))"),
+        {"m": [p["mint"] for p in pairs]})]
+    for p in pairs:
+        _update_album_uuid(db, p["mint"], p["imported"])
+    st["pairs"] = len(pairs)
+    st["tracks_removed"] = db.execute(text(
+        f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
+        {"t": tracks}).rowcount
+    logger.info("phantom mints folded into the imported rows of their groups: %s", st)
+    return st
+
+
+def insert_structural(conn, structural: dict, fold: bool = True) -> None:
     """Structural rows in FK order, batches first; every statement is
     ON CONFLICT DO NOTHING (a node that holds a row keeps its own). Shared
     with the share import (backend/share.py), which feeds it one section
@@ -199,7 +251,16 @@ def insert_structural(conn, structural: dict) -> None:
     The tracklists it lands take the mint's rule (canon.occurrence): a
     bundle made before it carries the slots of one release titled alike on
     one track, and those are split as the node's own were — the slot's seal
-    shed, for it no longer says what its author signed."""
+    shed, for it no longer says what its author signed.
+
+    Before the slots are settled, this node's own mint of a group whose
+    imported row's tracklist lands here is folded into that row
+    (fold_phantom_mints) — once the whole tracklist is in, so the author's
+    slots hold their positions. A caller that gives the rows in pieces (the
+    share import: a section at a time, a section in lines of 500 rows, one
+    album's slots across two) passes `fold=False` and folds once after the
+    last (land_tracklists)."""
+    slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
     from desktop.sync_client import SyncClient
     with conn.cursor() as cur:
         batches = structural.get("batches") or {}
@@ -217,9 +278,29 @@ def insert_structural(conn, structural: dict) -> None:
             if rows:
                 psycopg2.extras.execute_values(cur, sql, rows, template=template,
                                                page_size=500)
-        settle_slots(conn, {s["album_id"] for s in structural.get("album_tracks") or []})
         cur.execute("NOTIFY sautium_library")
-    conn.commit()
+    if fold:
+        land_tracklists(conn, slotted)
+    else:
+        settle_slots(conn, slotted)
+        conn.commit()
+
+
+def land_tracklists(conn, album_ids) -> None:
+    """The imported tracklists of `album_ids` landed: this node's own mint of
+    each one's group folded in (fold_phantom_mints, through a Session over
+    `conn`), the slots settled, and `conn` committed — what the caller's
+    cursors wrote in the same transaction."""
+    from database import session_on
+    db = session_on(conn)
+    try:
+        if fold_phantom_mints(db, album_ids)["pairs"]:
+            with conn.cursor() as cur:
+                cur.execute("NOTIFY sautium_library")
+        settle_slots(conn, album_ids)
+        conn.commit()
+    finally:
+        db.close()
 
 
 def _count_present(conn, sql: str, ids: list[str]) -> int:
@@ -302,7 +383,7 @@ def apply_seed(conn, db_dsn: str, info: dict) -> dict:
     out: dict = {"complete": False}
     try:
         insert_structural(conn, bundle["structural"])
-    except psycopg2.Error as e:
+    except (psycopg2.Error, sqlalchemy.exc.DBAPIError) as e:
         conn.rollback()
         logger.error("seed: structural import failed, will retry next start: %s", e)
         out["error"] = str(e)[:500]

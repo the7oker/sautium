@@ -9,6 +9,7 @@ from typing import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import StaticPool
 
 from config import settings
 
@@ -38,6 +39,19 @@ SessionLocal = sessionmaker(
     autoflush=False,
     bind=engine
 )
+
+
+def session_on(conn) -> Session:
+    """A session over an open psycopg2 connection, on its transaction: what
+    the canon's merges (written against a Session) do lands beside what the
+    caller's cursors did, and commits or rolls back with it. The caller
+    commits the connection — a session that never executed holds none, and
+    its commit commits nothing — and closes the session after (its close
+    rolls the connection back). The pool never resets or closes the
+    connection, which stays the caller's; the global engine's dialect is
+    borrowed, so no first-connect probe (and its rollback) runs on it."""
+    pool = StaticPool(lambda: conn, reset_on_return=None)
+    return Session(bind=Engine(pool, engine.dialect, engine.url), autoflush=False)
 
 
 def get_db() -> Generator[Session, None, None]:

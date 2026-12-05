@@ -199,6 +199,12 @@ that fits none; `stream_off_length_v1` deletes the own records of a stream
 whose declared length fits none of the lengths its track is listed at.
 `file_identity_v1` (the same day) puts every owned file on the track its
 identity names — the file and MusicBrainz alone — and wakes the owned canon.
+Two more of CANON-SYNC-1C (2026-12-05) follow it, before the seed:
+`phantom_group_fold_v1` folds this node's own phantom mint of a release group
+into the imported row (a seed's, a share's) that holds the group alone
+(B-262), and `phantom_slot_names_v1` puts the phantom slots minted before the
+mint took its recording's name on the track that name keys, from names the
+node holds (L-c).
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -1254,6 +1260,22 @@ def apply_pending() -> dict:
                         out["file_identity"])
             _mark(conn, "file_identity_v1")
 
+        # After the files' identities, before the seed (whose import folds
+        # its own groups): the pairs a seed or a share left beside this
+        # node's own mint, then the phantom slots on their recording's name
+        # (CANON-SYNC-1C).
+        if not _marked(conn, "phantom_group_fold_v1"):
+            out["phantom_group_fold"] = _fold_phantom_groups()
+            logger.info("phantom mints folded into the imported rows of their groups, once: %s",
+                        out["phantom_group_fold"])
+            _mark(conn, "phantom_group_fold_v1")
+
+        if not _marked(conn, "phantom_slot_names_v1"):
+            out["phantom_slot_names"] = _restate_slot_names()
+            logger.info("phantom slots on their recording's name, once: %s",
+                        out["phantom_slot_names"])
+            _mark(conn, "phantom_slot_names_v1")
+
         if not _marked(conn, "tracklist_leftovers_v1"):
             out["tracklist_leftovers"] = _remove_tracklist_leftovers(conn)
             logger.info("tracklist leftovers (albums with no copy, no release group and no "
@@ -1332,6 +1354,30 @@ def _replay_identities(conn) -> dict:
         out["copies"] = settle_copies(db, complete=True)
         db.commit()
     out["canon_woken"] = _wake_owned_canon(conn)
+    return out
+
+
+def _fold_phantom_groups() -> dict:
+    """phantom_group_fold_v1 (B-262): every imported phantom row with this
+    node's own mint of its group beside it — a seed or a share that landed
+    after the mint — takes the mint's place (seed_import.fold_phantom_mints)."""
+    from database import get_db_context
+    from seed_import import fold_phantom_mints
+    with get_db_context() as db:
+        out = fold_phantom_mints(db)
+        db.commit()
+    return out
+
+
+def _restate_slot_names() -> dict:
+    """phantom_slot_names_v1 (CANON-SYNC-1C, L-c): the phantom slots minted
+    before the mint took its recording's name, on the track that name keys
+    (discography.restate_slot_names) — names held, none asked."""
+    from database import get_db_context
+    from discography import restate_slot_names
+    with get_db_context() as db:
+        out = restate_slot_names(db)
+        db.commit()
     return out
 
 

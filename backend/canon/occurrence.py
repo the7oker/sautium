@@ -160,6 +160,19 @@ def bound_title(tag: str, printed: Sequence[Tuple[str, str]], recording: Optiona
     return min(votes, key=lambda t: (-len(votes[t]), min(votes[t])))
 
 
+def minted_title(printed: str, recording: Optional[str]) -> str:
+    """A minted slot's title: the print it mints from, spelt as its recording
+    is named where that name says what the print says less its remaster
+    notes, folded — bound_title's rule with the print for the tag, so a
+    phantom slot and the owned file of one recording key alike, and two
+    nodes whose picks print one recording apart by an accent mint one slot
+    (CANON-SYNC-1C, L-c). A print the name does not bear out stays as
+    printed, its notes included."""
+    if recording and folded(recording) == folded(without_remaster(printed)):
+        return recording
+    return printed
+
+
 class _Wait(Exception):
     """A decision of a node fed by slices rests on an answer of MusicBrainz's
     that is not here yet: the name read waits as its tag spells it."""
@@ -272,12 +285,17 @@ class _ArtistReading:
         file's tag says (folded, the remaster notes off): bound_title takes
         it before any print (M4). On a node fed by slices, as MusicBrainz
         answers the recording — a name the slice holds only nominates it,
-        and the copy waits while the answer is not here."""
+        and the copy waits while the answer is not here. A slice's name that
+        is the tag's word for word is asked nothing (CANON-SYNC-1C, L-b): the
+        title is then the tag's whatever MusicBrainz answers, so the slice
+        decides nothing; what goes unseen is a rename in MusicBrainz since the
+        slice was made, every slice's staleness."""
         import mb_answers
-        own = folded(without_remaster(f["title"] or ""))
+        tag = without_remaster(f["title"] or "")
+        own = folded(tag)
         if not f["rec_name"] or folded(f["rec_name"]) != own:
             return None
-        if not self.checked:
+        if not self.checked or f["rec_name"] == tag:
             return f["rec_name"]
         a = self._answer("recording", f["rec"])
         data = mb_answers.recording(a.target) if a is not None and a.known else None
