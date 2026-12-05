@@ -168,27 +168,30 @@ def test_a_failed_tls_setup_opens_no_listener(monkeypatch):
         raise OSError("the identity folder cannot be written")
 
     monkeypatch.setattr(node_identity, "get_server_ssl_context", broken)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = SyncServer("postgresql://unused", port=port)
-    _quiet(server, monkeypatch)
-    started = []
-    monkeypatch.setattr(server._contact_log, "start", lambda: started.append("contact log"))
-    with pytest.raises(sync_server.NoListener, match="TLS setup failed, so it opens no listener: "
-                                                     "the identity folder cannot be written"):
-        asyncio.run(server.start())
-    assert server._site is None and server._runner is None and started == []
-    with pytest.raises(ConnectionRefusedError):
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    with socket.socket() as held:          # bound, never listening: the port stays ours to ask
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        server = SyncServer("postgresql://unused", port=port)
+        _quiet(server, monkeypatch)
+        started = []
+        monkeypatch.setattr(server._contact_log, "start", lambda: started.append("contact log"))
+        with pytest.raises(sync_server.NoListener, match="TLS setup failed, so it opens no listener: "
+                                                         "the identity folder cannot be written"):
+            asyncio.run(server.start())
+        assert server._site is None and server._runner is None and started == []
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
     asyncio.run(server.stop())
 
 
 def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog):
     """At a health restart as at the start: one error line, no listener, and
-    no restart asked by the health check after it — the rest of P2P goes on.
-    The stop before a restart leaves no stopped site behind (a stale one
-    wedged every later restart)."""
+    no restart asked by the health check after it — the rest of P2P goes on,
+    naming the port nowhere: the router's mapping removed, the DHT's
+    announces and the LAN beacon off, and a reachability verdict that comes
+    later does not turn the announces back on. The stop before a restart
+    leaves no stopped site behind (a stale one wedged every later
+    restart)."""
     import logging
     import socket
 
@@ -207,6 +210,15 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog):
     manager._no_listener = False
     manager._health_fail_count = 0
     _quiet(manager._sync_server, monkeypatch)
+    said = []
+    manager._dht_service = SimpleNamespace(set_announces_enabled=lambda on: said.append(("announces", on)))
+    manager._lan_discovery = SimpleNamespace(set_beaconing=lambda on: said.append(("beacon", on)))
+    manager._upnp = SimpleNamespace(close_ports=lambda: said.append(("mapping", "removed")))
+
+    async def relay_role(status):
+        said.append(("relay role", status))
+
+    manager._apply_relay_role = relay_role
 
     def broken():
         raise OSError("the identity folder cannot be written")
@@ -217,18 +229,21 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog):
         await manager._sync_server.stop()
         assert manager._sync_server._site is None and manager._sync_server._runner is None
         assert await manager._check_sync_server_health() == "no site"
+        assert said == []
         tls["context"] = broken
         with caplog.at_level(logging.ERROR, logger=p2p_manager.__name__):
             assert await manager._open_listener() is False
+        assert manager._sync_server._site is None
         assert await manager._check_sync_server_health() is None
+        await manager._apply_reachability("reachable", "")
         await manager._sync_server.stop()
 
     asyncio.run(go())
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == [
         "the peer surface's TLS setup failed, so it opens no listener: the identity folder "
         "cannot be written — P2P goes on without it until the launcher's next start"]
-    with pytest.raises(ConnectionRefusedError):
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    assert said == [("announces", False), ("beacon", False), ("mapping", "removed"),
+                    ("announces", False), ("relay role", "reachable")]
 
 
 def test_a_stored_reply_wakes_that_friends_stream():

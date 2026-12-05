@@ -205,8 +205,8 @@ class P2PManager:
         # ports here — the backend has no app-level auth (see CLAUDE.md
         # "Security Posture"). docker_ports above is for LAN-discovery
         # probing of localhost only.
-        self._upnp = UPnPService(ports=[http_port], leads_here=leads_here(
-            lambda: (account_info or {}).get("public_key_hex")))
+        self._upnp = UPnPService(ports=[http_port], gate=lambda: not self._no_listener,
+                                 leads_here=leads_here(lambda: (account_info or {}).get("public_key_hex")))
         self._sync_server.own_addresses = lambda: public_addresses(self._upnp, self._dht_service)
         # The pull side, shared with the Docker backend: this runtime's
         # services go in as dependencies (desktop/p2p/sync_walk.py).
@@ -561,13 +561,20 @@ class P2PManager:
         at all (SECURITY-PRE-RELEASE §8 Q5, B-108). A TLS setup that fails is
         said once, at error level, and leaves the port without a listener
         until the launcher's next start: the rest of P2P goes on, as on a
-        node nobody can reach, and the health check asks no restart."""
+        node nobody can reach, and the health check asks no restart. Nothing
+        names a port no one holds — a router's mapping of it would reach
+        whatever process binds it next: the UPnP gate refuses it and a
+        mapping made before goes now, the DHT announces nothing, the LAN
+        beacon is off (each switch's other reasons read _no_listener too)."""
         try:
             await self._sync_server.start()
             return True
         except NoListener as e:
             self._no_listener = True
             logger.error(f"{e} — P2P goes on without it until the launcher's next start")
+            self._dht_service.set_announces_enabled(False)
+            self._lan_discovery.set_beaconing(False)
+            await asyncio.get_running_loop().run_in_executor(None, self._upnp.close_ports)
             return False
 
     async def _check_sync_server_health(self) -> bool:
@@ -936,7 +943,7 @@ class P2PManager:
         it): the DHT's own announces and the relay role."""
         if self._dht_service:
             self._dht_service.set_announces_enabled(
-                status not in ("cgnat", "unreachable"))
+                status not in ("cgnat", "unreachable") and not self._no_listener)
         await self._apply_relay_role(status)
 
     async def _relay_cap_loop(self) -> None:
@@ -1249,7 +1256,7 @@ class P2PManager:
         async with self._sharing_lock:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)
-            self._lan_discovery.set_beaconing(passing_on)
+            self._lan_discovery.set_beaconing(passing_on and not self._no_listener)
             if on and self._sharing_read is False:
                 self._walk.request("sharing")
             self._sharing_read = on
