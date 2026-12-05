@@ -323,9 +323,10 @@ def test_a_docker_node_says_in_its_health_whether_its_owner_shares(scratch_dsn, 
     try:
         http = TestClient(p2p_app.app)
         for on in (False, True, False):
-            # As the owner moves it: the peer surface says so at once, its
-            # cache of the switch dropped by the same write
+            # As the owner moves it: the peer surface says so at the move's
+            # event, read by the switch's listener (tests/test_sharing_switch_db.py)
             settings_router.put_sync_prefs(settings_router.SyncPrefs(p2p_enabled=on))
+            sync.sharing_changed()
             assert http.get("/health").json()["sharing"] is on
     finally:
         pool.closeall()

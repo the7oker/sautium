@@ -3450,29 +3450,20 @@ class SyncPrefs(BaseModel):
 @router.put("/sync")
 def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
     if req.p2p_enabled is not None or req.pass_on is not None:
-        # The launcher's LAN beacon and its serving follow the switch now
-        # (desktop/p2p/p2p_manager._sharing_changed), not at a cache's expiry,
-        # and so does this process's peer surface — and every requester of
-        # both runtimes, which reads the same switch: the Discovery chip
-        # follows it live, and a node turned back on asks the network now,
-        # not at the walk's next interval (its run wakes both slice cycles).
-        # The writes and their event commit together: a move is never kept
-        # that the followers of the switch do not hear (routers/sync reads it
-        # again at the event, whatever happens to this route's own read).
+        # The writes and their event commit together, and the event is all
+        # the move says: each runtime's serving and requesters follow it from
+        # their own read of it — this process's peer surface, its Discovery
+        # chip and guidance trail, a Docker node's walk and LAN beacon
+        # (routers/sync's listener and sharing_hooks), and the launcher's
+        # (desktop/p2p/p2p_manager._sharing_changed): not at a cache's expiry,
+        # and a node turned back on asks the network now, not at the walk's
+        # next interval. A move is never kept that they do not hear.
         with transaction() as cur:
             if req.pass_on is not None:
                 cur.execute(_WRITE, ("sync.pass_on", json.dumps(bool(req.pass_on))))
             if req.p2p_enabled is not None:
                 cur.execute(_WRITE, ("sync.p2p_enabled", json.dumps(bool(req.p2p_enabled))))
             cur.execute("NOTIFY sautium_sharing")
-        from routers import sync as sync_router
-        sync_router.sharing_changed()
-        db_execute("NOTIFY sautium_mb_sources")
-        if req.p2p_enabled:
-            db_execute("NOTIFY sautium_sync_request")
-        # The guidance trail reads the switch (_synced_since_scan: with
-        # sharing off there is no sync to wait for before the analysis)
-        notify_library_subscribers()
     if req.auto_interval_min is not None:
         # None gets coerced to null serverside via _write — explicit
         # 0 here means "every 0 min" (disabled in the UI). We store

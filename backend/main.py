@@ -502,6 +502,29 @@ _IDENTITY_FOLLOWERS = (_peer_surface_follows_identity, _announce_user, _gate_fol
                        _requesters_follow_identity, _notary_follows_identity)
 
 
+def _drawn_from_sharing(before, after) -> None:
+    """The sharing switch moved, whoever moved it (the owner's switch, a merge
+    of their backup): what this process draws from it is computed again — the
+    Discovery chip (mb_discovery asks no one while sharing is off) and the
+    guidance trail (with it off, no sync is waited for). A follower of
+    routers/sync, registered at start: told on the reader's thread."""
+    from routers.discovery import wake_mb_clients
+    from routers.settings import notify_library_subscribers
+    wake_mb_clients()
+    notify_library_subscribers()
+
+
+def _walk_follows_sharing(loop: asyncio.AbstractEventLoop, walk):
+    """A Docker node's walk turned back on with the switch: it asks the network
+    now, not at its next interval (its run wakes both slice cycles) — asked
+    for after the read that saw the switch on, on the loop the walk runs on,
+    as the launcher's is (p2p_manager._sharing_changed)."""
+    def follow(before, after) -> None:
+        if after[0] and not before[0]:
+            loop.call_soon_threadsafe(walk.request, "sharing")
+    return follow
+
+
 def _upnp_heuristic():
     from desktop.p2p.chat_client import upnp_heuristic
     return upnp_heuristic(_upnp, _dht_service)
@@ -930,7 +953,9 @@ async def lifespan(app: FastAPI):
     # The sharing switches as the database holds them, before anything serves
     # a peer or asks the network; then moved by their event (routers/sync) —
     # no reader of them reads the database
-    from routers.sync import sharing_changed, start_sharing_listener, stop_sharing_listener
+    from routers.sync import (sharing_changed, sharing_hooks, start_sharing_listener,
+                              stop_sharing_listener)
+    sharing_hooks.append(_drawn_from_sharing)
     await asyncio.to_thread(sharing_changed)
     start_sharing_listener()
 
@@ -1062,7 +1087,8 @@ async def lifespan(app: FastAPI):
     # 2026-09-08 a Docker node only served pulls and accepted carry; now it
     # walks the network like any launcher: the Worker directory and the DHT
     # tiers, on the same triggers (NOTIFY sautium_sync_request, the
-    # sync.auto_interval_min timer, first run at the first source).
+    # sync.auto_interval_min timer, first run at the first source, the
+    # sharing switch turned back on).
     global _sync_walk, _sync_walk_tasks
     if settings.serves_peer_surface:
         from desktop.p2p import sync_walk
@@ -1076,6 +1102,8 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(_sync_walk.dispatch_loop()),
             asyncio.create_task(_sync_walk.interval_loop()),
         ]
+        from routers.sync import sharing_hooks
+        sharing_hooks.append(_walk_follows_sharing(asyncio.get_running_loop(), _sync_walk))
         logger.info("P2P sync walk armed")
 
         # The ListenBrainz slice cycle rides the same triggers as on the
@@ -1122,7 +1150,7 @@ async def lifespan(app: FastAPI):
                 # and the beacon lives on this loop, where the value is read;
                 # told first, then set: a move meanwhile is not missed
                 loop = asyncio.get_running_loop()
-                sharing_hooks.append(lambda: loop.call_soon_threadsafe(
+                sharing_hooks.append(lambda before, after: loop.call_soon_threadsafe(
                     lambda: _lan_discovery.set_beaconing(serving_enabled())))
                 _lan_discovery.set_beaconing(serving_enabled())
                 logger.info("LAN discovery on the host's network (peer port %d)", announce_port)

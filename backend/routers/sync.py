@@ -63,11 +63,12 @@ SYNC_CAPABILITIES = ["segments"]
 # Both are read from memory, never from the database: the peer routes and
 # /health run on the loop the Web UI shares, and a read there stalled it on
 # a slow database and failed closed whenever a Web UI burst held the pool
-# (B-44). The pair in memory is read at the start, again at every move of a
-# switch (the settings route, in its own thread, after the commit that also
-# sends the event), and at every NOTIFY sautium_sharing and every reconnect
-# of its listener, on the chat lane — a writer in another process (a merge)
-# says so there. Closed until the first read.
+# (B-44). The pair in memory is read at the start and then by its listener
+# alone, on the chat lane: at every NOTIFY sautium_sharing — which every
+# writer of a switch sends in the transaction of its write (the settings
+# route; a merge of the owner's backup, in another process) — and at every
+# connect of the listener. Closed until the first read, and by a read that
+# fails until the listener's next one holds.
 _switches_read: Optional[tuple[bool, bool]] = None    # (sync.p2p_enabled, sync.pass_on)
 # One read at a time, each applied before the next begins: a read that saw
 # the switch before a move never lands after one that saw the move
@@ -93,9 +94,11 @@ def serving_enabled() -> bool:
     return _switches()[1]
 
 
-# Told when the switch moves (main.py: a host-networked node's LAN beacon,
-# which names this node on the LAN only while it shares) — under the read's
-# lock, in the order of the reads: a hook hands its work on, never waits.
+# Told when the pair moves, whoever moved it, with the pair before and the
+# pair after — (taking, passing on) each — (main.py: the Discovery chip and
+# the guidance trail, a Docker node's walk and its LAN beacon) — under the
+# read's lock, in the order of the reads: a hook hands its work on, never
+# waits.
 sharing_hooks: list = []
 
 
@@ -112,17 +115,36 @@ def _read_switches() -> tuple[bool, bool]:
 def sharing_changed() -> None:
     """Both switches read now, and serving — and what /health says of it —
     follows at once (blocking: a thread's call, never the loop's). The start
-    reads them, the owner's move of one (routers/settings.put_sync_prefs),
-    and every NOTIFY sautium_sharing. A read that fails raises and moves
-    nothing: every committed move is read again by the listener, whose read
-    is made again until it holds (db_pool.Listener's notify_sweeps)."""
+    reads them, then the listener: every NOTIFY sautium_sharing and every
+    connect. A read that fails closes both and raises — an owner's "off" is
+    never left open by a read that did not see it — and the listener's read
+    is made again, on a connection made again, until it holds
+    (db_pool.Listener's notify_sweeps)."""
     global _switches_read
     with _switches_lock:
         before = _switches()
-        _switches_read = _read_switches()
-        if _switches() != before:
-            for hook in sharing_hooks:
-                hook()
+        try:
+            read = _read_switches()
+        except Exception:
+            _switches_read = None
+            _tell(before)
+            raise
+        _switches_read = read
+        _tell(before)
+
+
+def _tell(before: tuple[bool, bool]) -> None:
+    after = _switches()
+    if after == before:
+        return
+    for hook in sharing_hooks:
+        # A follower that fails is its own error, never the read's: the read
+        # stands — made again, it would find nothing moved and tell no one —
+        # and the other followers are told
+        try:
+            hook(before, after)
+        except Exception:
+            logger.exception("a follower of the sharing switch failed (%r)", hook)
 
 
 def _heard(_notifies=None) -> None:

@@ -3,17 +3,21 @@ asks it — the peer routes and /health, the walk, the slice cycles, the DHT,
 the LAN beacon — never from the database (B-44): the peer routes and /health
 run on the loop the Web UI shares, where a read stalled the loop on a slow
 database and failed closed whenever a Web UI burst held the pool. The pair in
-memory is read at the start, by the settings route after the commit that
-writes a switch and sends its event, and at every NOTIFY sautium_sharing and
-every (re)connect of its listener, on the chat lane — a read there that fails
-is made again on a connection made again (db_pool.Listener's notify_sweeps);
-a merge of the owner's own backup sends that NOTIFY at its commit. Closed
-until the first read; both keys in one statement; one read at a time, so a
-read that saw the switch before a move never lands after one that saw it; a
-read that fails moves nothing. On a real PostgreSQL built from the
-migrations where the database is read; skipped without one."""
+memory is read at the start and then by its listener, on the chat lane: at
+every NOTIFY sautium_sharing — which the settings route and a merge of the
+owner's own backup send in the transaction of their write — and at every
+(re)connect; a read there that fails is made again on a connection made
+again (db_pool.Listener's notify_sweeps). Closed until the first read and by
+a read that fails; both keys in one statement; one read at a time, so a
+read that saw the switch before a move never lands after one that saw it. A
+move tells its followers, whoever made it: main's — the Discovery chip, the
+guidance trail and, turned back on, a Docker node's walk —, each failure its
+own. On a real PostgreSQL built from the migrations where the database is
+read; skipped without one."""
 
 import asyncio
+import logging
+import queue
 import sys
 import threading
 from contextlib import contextmanager
@@ -87,8 +91,9 @@ class _Witnessed:
 
 
 def test_a_read_that_saw_the_switch_before_a_move_never_lands_after_one_that_saw_it(monkeypatch):
-    """The listener's read begun before the owner's move, the route's after
-    it: the second waits for the first to be applied, and the move stays."""
+    """Two reads at once — a caller's beside the listener's —, the first
+    begun before the owner's move, the second after it: the second waits for
+    the first to be applied, and the move stays."""
     first_in, second_came, release = threading.Event(), threading.Event(), threading.Event()
     seen = []
 
@@ -106,7 +111,7 @@ def test_a_read_that_saw_the_switch_before_a_move_never_lands_after_one_that_saw
     monkeypatch.setattr(sync, "_switches_lock", _Witnessed(second_came))
     monkeypatch.setattr(sync, "_read_switches", read)
     told = []
-    sync.sharing_hooks.append(lambda: told.append(sync.serving_enabled()))
+    sync.sharing_hooks.append(lambda before, after: told.append(after[1]))
     first = threading.Thread(target=sync.sharing_changed, name="first-reader")
     second = threading.Thread(target=sync.sharing_changed, name="second-reader")
     first.start()
@@ -121,32 +126,60 @@ def test_a_read_that_saw_the_switch_before_a_move_never_lands_after_one_that_saw
     assert told == [True, False]
 
 
-def test_a_read_that_fails_moves_nothing_and_is_said(monkeypatch):
+def test_a_read_that_fails_closes_the_switch_until_one_holds(monkeypatch):
+    """An owner's "off" is never left open by a read that did not see it."""
     import psycopg2
     monkeypatch.setattr(sync, "_read_switches", lambda: (True, True))
     sync.sharing_changed()
     told = []
-    sync.sharing_hooks.append(lambda: told.append(sync.serving_enabled()))
+    sync.sharing_hooks.append(lambda before, after: told.append((before, after)))
 
     def stale():
         raise psycopg2.OperationalError("server closed the connection unexpectedly")
     monkeypatch.setattr(sync, "_read_switches", stale)
     with pytest.raises(psycopg2.OperationalError):
         sync.sharing_changed()
+    assert (sync.sharing_enabled(), sync.serving_enabled()) == (False, False)
+    with pytest.raises(HTTPException):
+        sync._require_sharing()
+    monkeypatch.setattr(sync, "_read_switches", lambda: (True, True))
+    sync.sharing_changed()
     assert (sync.sharing_enabled(), sync.serving_enabled()) == (True, True)
-    assert told == []
+    assert told == [((True, True), (False, False)), ((False, False), (True, True))]
 
 
-def test_a_move_tells_the_hooks_once(monkeypatch):
+def test_a_move_tells_the_hooks_once_with_the_pair_before_and_after(monkeypatch):
     held = {"sync.p2p_enabled": True, "sync.pass_on": True}
     monkeypatch.setattr(sync, "_read_switches", lambda: (held["sync.p2p_enabled"], held["sync.pass_on"]))
     told = []
-    sync.sharing_hooks.append(lambda: told.append(sync.serving_enabled()))
+    sync.sharing_hooks.append(lambda before, after: told.append((before, after)))
     sync.sharing_changed()
     sync.sharing_changed()                              # read again, nothing moved
     held["sync.pass_on"] = False
     sync.sharing_changed()
-    assert told == [True, False]
+    held["sync.pass_on"] = True
+    held["sync.p2p_enabled"] = False
+    sync.sharing_changed()                              # off: passing on goes with it
+    assert told == [((False, False), (True, True)), ((True, True), (True, False)),
+                    ((True, False), (False, False))]
+
+
+def test_a_follower_that_fails_is_its_own_error(monkeypatch, caplog):
+    """The read stands and the other followers are told — made again, the
+    read would find nothing moved and tell no one —, the failure an error in
+    the log with its traceback."""
+    monkeypatch.setattr(sync, "_read_switches", lambda: (True, True))
+    told = []
+
+    def broken(before, after):
+        raise RuntimeError("a follower's bug")
+    sync.sharing_hooks.extend([broken, lambda before, after: told.append(after)])
+    with caplog.at_level(logging.ERROR, logger="routers.sync"):
+        sync.sharing_changed()
+    assert (sync.sharing_enabled(), sync.serving_enabled()) == (True, True)
+    assert told == [(True, True)]
+    [record] = [r for r in caplog.records if r.name == "routers.sync"]
+    assert record.levelno == logging.ERROR and record.exc_info[0] is RuntimeError
 
 
 @pytest.fixture
@@ -191,7 +224,7 @@ def test_the_listener_reads_the_switch_on_the_chat_lane_at_its_connect_and_at_ev
     moved = threading.Event()
     lanes = []
 
-    def told():
+    def told(before, after):
         lanes.append(threading.current_thread().name)
         moved.set()
     sync.sharing_changed()                              # the start's read: on
@@ -214,9 +247,10 @@ def test_the_listener_reads_the_switch_on_the_chat_lane_at_its_connect_and_at_ev
     assert len(lanes) == 2 and all(name.startswith("chat-lane") for name in lanes), lanes
 
 
-def test_a_notify_s_read_that_fails_is_made_again(node, monkeypatch):
+def test_a_notify_s_read_that_fails_closes_the_switch_and_is_made_again(node, monkeypatch):
     """The chat lane's connection stale when the NOTIFY comes: the read
-    fails, and the listener's connection made again reads the move."""
+    fails and closes the switch, and the listener's connection made again
+    reads the move."""
     import psycopg2
 
     import db_pool
@@ -230,30 +264,61 @@ def test_a_notify_s_read_that_fails_is_made_again(node, monkeypatch):
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
         return read()
     monkeypatch.setattr(sync, "_read_switches", once_stale)
-    told = threading.Event()
-    sync.sharing_hooks.append(told.set)
+    with node.cursor() as cur:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('sync.pass_on', 'false')")
+    told = queue.Queue()
+    sync.sharing_hooks.append(lambda before, after: told.put(after))
     sync.start_sharing_listener()
     try:
-        assert told.wait(10), "the connect's read never came"
-        told.clear()
+        assert told.get(timeout=10) == (True, False)    # the connect's read
         armed.set()
         with node.cursor() as cur:
-            cur.execute("INSERT INTO user_settings (key, value) VALUES ('sync.p2p_enabled', 'false')")
+            cur.execute("UPDATE user_settings SET value = 'true' WHERE key = 'sync.pass_on'")
             cur.execute("NOTIFY sautium_sharing")
-        assert told.wait(10), "the move was not read again"
+        assert told.get(timeout=10) == (False, False)   # the read that failed
+        assert told.get(timeout=10) == (True, True)     # the read made again
     finally:
         sync.stop_sharing_listener()
     assert failed == [True]
-    assert (sync.sharing_enabled(), sync.serving_enabled()) == (False, False)
 
 
-def test_the_route_reads_the_move_before_it_answers(node):
-    settings_router.put_sync_prefs(settings_router.SyncPrefs(p2p_enabled=True))
-    assert sync.serving_enabled()
-    settings_router.put_sync_prefs(settings_router.SyncPrefs(pass_on=False))
-    assert sync.sharing_enabled() and not sync.serving_enabled()
-    settings_router.put_sync_prefs(settings_router.SyncPrefs(p2p_enabled=False))
-    assert (sync.sharing_enabled(), sync.serving_enabled()) == (False, False)
+def test_the_owners_move_reaches_its_followers_by_its_event(node, monkeypatch):
+    """The route writes the switch and says its event, nothing else; the
+    listener's read tells main's followers: the Discovery chip and the
+    guidance trail at every move, and the walk when taking turns on — after
+    the read that saw it, on the walk's loop. A merge of the owner's backup
+    says the same event (tests/test_life_merge.py)."""
+    monkeypatch.chdir(BACKEND)                          # main mounts static/ relative to it
+    import main
+    from routers import discovery
+    woken = []
+    monkeypatch.setattr(discovery, "wake_mb_clients", lambda: woken.append("chip"))
+    monkeypatch.setattr(settings_router, "notify_library_subscribers",
+                        lambda: woken.append("guidance"))
+    sync.sharing_changed()                              # the start's read: on
+
+    async def scenario():
+        asked, reads = [], queue.Queue()
+        walk = SimpleNamespace(request=asked.append)
+        sync.sharing_hooks.extend([main._drawn_from_sharing,
+                                   main._walk_follows_sharing(asyncio.get_running_loop(), walk),
+                                   lambda before, after: reads.put(after)])
+        sync.start_sharing_listener()
+        try:
+            for move, pair, walked in ((dict(p2p_enabled=False), (False, False), []),
+                                       (dict(p2p_enabled=True), (True, True), ["sharing"]),
+                                       (dict(pass_on=False), (True, False), ["sharing"])):
+                woken.clear()
+                await asyncio.to_thread(settings_router.put_sync_prefs,
+                                        settings_router.SyncPrefs(**move))
+                assert await asyncio.to_thread(reads.get, timeout=10) == pair
+                # the walk's request, made on this loop before the read was
+                # told here, has run by now
+                assert (woken, asked) == (["chip", "guidance"], walked), move
+                assert (sync.sharing_enabled(), sync.serving_enabled()) == pair
+        finally:
+            sync.stop_sharing_listener()
+    asyncio.run(scenario())
 
 
 def test_the_route_keeps_no_write_of_a_switch_without_its_event(node, monkeypatch):

@@ -112,7 +112,8 @@ class DockerSurface:
         if app is None:
             import p2p_app
             app = p2p_app.app
-            for window in (p2p_app._hits, p2p_app._health_hits, p2p_app._search_hits):
+            for window in (p2p_app._hits, p2p_app._health_hits, p2p_app._search_hits,
+                           p2p_app._search_global, *p2p_app._slice_global.values()):
                 window.clear()
         http = serving.peer_protocol(AutoHTTPProtocol, tls=ssl_ctx, **{**BOUNDS, **bounds})
         self.census = http.census

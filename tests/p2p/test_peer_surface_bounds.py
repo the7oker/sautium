@@ -876,8 +876,14 @@ def test_a_tls_close_the_peer_starts_is_watched_as_ours_is(base, closer, tmp_pat
 
     async def scene():
         protocol, census, wire, client, sent = await _answered_over_tls(base, tmp_path, stall_s)
+        looks, watch = [], type(protocol)._watch
+
+        def counted(self):
+            looks.append(True)
+            watch(self)
+        # this connection's class alone: peer_protocol makes one a call
+        type(protocol)._watch = counted
         wire.stuck = True                    # the peer reads nothing from here on
-        began = time.monotonic()
         if closer == "ours":
             protocol.transport.close()
         else:
@@ -888,12 +894,13 @@ def test_a_tls_close_the_peer_starts_is_watched_as_ours_is(base, closer, tmp_pat
                 protocol.transport.close()
         assert wire.held, "the TLS layer's close_notify is not held for the peer"
         await asyncio.wait_for(wire.aborted.wait(), 10 * stall_s)
-        took = time.monotonic() - began
+        at_abort = len(looks)
         await wire.gone.wait()
-        return took, census.open
+        return at_abort, census.open
 
-    took, still_open = asyncio.run(scene())
-    assert took < 2 * stall_s
+    # counted, not timed: a loaded machine may run the first look late
+    looks, still_open = asyncio.run(scene())
+    assert looks == 1
     assert still_open == 0
 
 
