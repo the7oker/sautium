@@ -551,6 +551,7 @@ def pinned(monkeypatch):
     the test expects."""
     import model_cache
     monkeypatch.setitem(model_cache.HUB_REVISIONS, NAME, "0" * 40)
+    monkeypatch.setattr(model_cache, "fetch", lambda name: None)
     monkeypatch.setattr(model_cache, "_snapshot", lambda name, revision: f"{name}@{revision}")
     return "0" * 40
 
@@ -1140,7 +1141,7 @@ def test_ast_is_loaded_with_its_devices_attention(monkeypatch, device_name, atte
     monkeypatch.setattr(transformers, "ASTFeatureExtractor",
                         types.SimpleNamespace(from_pretrained=lambda name, **kw: object()))
     monkeypatch.setattr(hear21passt.base, "get_basic_model", lambda mode: Passt())
-    monkeypatch.setattr(ensemble_instruments, "pinned_passt_checkpoint", lambda: None)
+    monkeypatch.setattr(ensemble_instruments, "held_passt_checkpoint", lambda: None)
     ensemble_instruments.InstrumentEnsembleTagger(device=device_name).load()
     assert len(seen) == 1 and seen[0]["attn_implementation"] == attention
 
@@ -1174,11 +1175,12 @@ def factory_lock(monkeypatch):
 
 def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, factory_lock,
                                                                    pinned):
-    """transformers' loading patches process-wide state: the encoder's loads
-    take the search models' lock (model_cache._factory_lock), and a pass asking
-    for the model a search's factory is loading waits on that lock and finds it
-    loaded, where a single-flight event of its own had left the two waiting on
-    each other."""
+    """transformers' loading patches process-wide state: the encoder's
+    construction takes the models' lock (model_cache._factory_lock), and a
+    pass asking for the model while another load holds it waits on that lock
+    and finds it loaded, where a single-flight event of its own had left the
+    two waiting on each other. Re-entrant: a caller that holds it already
+    takes it again."""
     import text_embedder
     seen = []
 
@@ -1189,7 +1191,7 @@ def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, 
     monkeypatch.setattr(text_embedder, "SentenceTransformer", Loaded)
     monkeypatch.setattr(text_embedder, "_cache", {})
 
-    # a search's factory holds the lock while it loads; a pass asks meanwhile
+    # a load holds the lock while it constructs; a pass asks meanwhile
     passes, searched = [], []
     asking = threading.Thread(target=lambda: passes.append(
         text_embedder.get_text_embedder(NAME, "cpu")), daemon=True)
@@ -1212,14 +1214,15 @@ def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, 
 
 @pytest.mark.parametrize("which", ["clap", "instruments"])
 def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, factory_lock, which):
-    """Loaded from a pass (a stream's analysis, the run) beside a search's
-    load, they would race it as the text encoder would: a pass's load holds
-    the lock, and a search's factory, which holds it already, takes it
-    again."""
+    """Loaded from a pass (a stream's analysis, the run) beside another load,
+    they would race it as the text encoder would: the construction holds the
+    lock (re-entrant: a caller holding it takes it again), and what it reads
+    is fetched before it, the lock not held (B-22)."""
     import model_cache
     monkeypatch.setitem(model_cache.HUB_REVISIONS, "clap", "0" * 40)
     monkeypatch.setattr(model_cache, "_snapshot", lambda name, revision: f"{name}@{revision}")
-    held = []
+    held, fetched = [], []
+    monkeypatch.setattr(model_cache, "fetch", lambda name: fetched.append(_held(factory_lock)))
 
     def loading():
         held.append(_held(factory_lock))
@@ -1243,6 +1246,10 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
             def __init__(self, device):
                 pass
 
+            @staticmethod
+            def fetch():
+                model_cache.fetch("AST")
+
             def load(self):
                 loading()
 
@@ -1255,7 +1262,7 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
     searched = []
 
     def search():
-        with factory_lock:                          # the search's factory
+        with factory_lock:                          # a caller holding it already
             searched.append(get())
 
     t = threading.Thread(target=search, daemon=True)
@@ -1263,6 +1270,85 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
     t.join(10)
     assert not t.is_alive() and len(searched) == 1
     assert held == [True, True]                     # a load each, the lock held
+    assert fetched[0] is False                      # the pass's fetch, outside it
+
+
+@pytest.fixture
+def models_kept(monkeypatch):
+    """model_cache's registries of the test's own, the models kept: nothing
+    is given back meanwhile."""
+    import model_cache
+    for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}),
+                        ("_owed", set()), ("_holds", {m: [] for m in model_cache.MODELS}),
+                        ("_kept", True), ("_listeners", [])):
+        monkeypatch.setattr(model_cache, name, value)
+    return model_cache
+
+
+def test_a_pass_loads_its_encoder_while_a_search_load_downloads_and_warms_up(
+        monkeypatch, factory_lock, pinned, models_kept):
+    """B-22: a search's MADLAD load fetched its 3 GB and warmed up holding
+    the models' lock, and a pass whose load came meanwhile waited for all of
+    it, holding the accelerator's lane. The lock is the construction's alone:
+    the pass loads beside the slow fetch and the slow warm-up, and nobody is
+    handed the translator before it is warm."""
+    pytest.importorskip("transformers")
+    import text_embedder
+    mc = models_kept
+    translation = mc.model_module("translation")
+    fetching, fetched = threading.Event(), threading.Event()
+    warming, warmed = threading.Event(), threading.Event()
+    seen = []
+
+    def ensure():
+        seen.append(("fetch", _held(factory_lock)))
+        fetching.set()
+        assert fetched.wait(10)
+        return "/a/prebuilt/snapshot"
+
+    def to_english(self, text):
+        seen.append(("warm-up", _held(factory_lock)))
+        warming.set()
+        assert warmed.wait(10)
+        return text
+
+    monkeypatch.setattr(translation, "ensure_ct2_model", ensure)
+    monkeypatch.setattr(translation, "AutoTokenizer", types.SimpleNamespace(
+        from_pretrained=lambda *a, **kw: seen.append(("construction", _held(factory_lock)))))
+    monkeypatch.setitem(sys.modules, "ctranslate2",
+                        types.SimpleNamespace(Translator=lambda *a, **kw: object()))
+    monkeypatch.setattr(translation.QueryTranslator, "to_english", to_english)
+
+    class Loaded:
+        def __init__(self, name, device, **kw):
+            seen.append(("the pass's encoder", _held(factory_lock)))
+
+    monkeypatch.setattr(text_embedder, "SentenceTransformer", Loaded)
+    monkeypatch.setattr(text_embedder, "_cache", {})
+
+    def a_pass():
+        got = []
+        t = threading.Thread(target=lambda: got.append(
+            text_embedder.get_text_embedder(NAME, "cpu")), daemon=True)
+        t.start()
+        t.join(5)
+        return got
+
+    search = threading.Thread(target=lambda: mc.get_model("translate", mc.LOADERS["translate"]),
+                              daemon=True)
+    search.start()
+    assert fetching.wait(10)                        # the search's load fetches its files
+    assert a_pass()                                 # the pass loads meanwhile
+    fetched.set()
+    assert warming.wait(10)                         # constructed, warming up
+    text_embedder._cache.clear()
+    assert a_pass()                                 # beside the warm-up too
+    assert mc.is_loading("translate") and not mc.is_loaded("translate")
+    warmed.set()
+    search.join(10)
+    assert not search.is_alive() and mc.is_loaded("translate")
+    assert seen == [("fetch", False), ("the pass's encoder", True), ("construction", True),
+                    ("warm-up", False), ("the pass's encoder", True)]
 
 
 def _a_bin_load_refused(tmp_path, monkeypatch):

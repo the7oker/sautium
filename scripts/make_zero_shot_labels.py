@@ -55,6 +55,7 @@ def build(threads: int) -> dict:
     from record_sig import vector_to_bytes
 
     torch.set_num_threads(threads)
+    model_cache.fetch(MODEL)
     processor = model_cache.from_hub(ClapProcessor.from_pretrained, MODEL)
     model = model_cache.from_hub(ClapModel.from_pretrained, MODEL,
                                  torch_dtype=torch.float32).eval()

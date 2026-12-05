@@ -44,16 +44,22 @@ _cache: dict[str, object] = {}
 # Per-key Event so concurrent get_model callers wait on a single load
 # without holding `_lock` for the entire 30-180s factory call.
 _load_events: dict[str, threading.Event] = {}
-# ALL factory() calls serialize on this lock: HuggingFace loading machinery
-# (accelerate's init_empty_weights meta-device context under the default
-# low_cpu_mem_usage path) mutates process-global state and is not
+# The same for what a load reads from the disk, where it is to be fetched or
+# made first (one_at_a_time): a fetch under way, by the name of its files
+_fetches: dict[str, threading.Event] = {}
+# Every construction of a model serializes on this lock: HuggingFace loading
+# machinery (accelerate's init_empty_weights meta-device context under the
+# default low_cpu_mem_usage path) mutates process-global state and is not
 # thread-safe — two concurrent from_pretrained calls can hand one loader
-# meta tensors ("Cannot copy out of meta tensor" on .to(device)). The
-# passes' loads take it too — the text encoder's (a pass's CPU copy among
-# them), CLAP's, the instrument pair's — and a factory that loads one of
-# them takes it again: re-entrant. A give-back takes it too, so no load
-# runs beside one; and the model modules are first imported under it
-# (model_module): transformers' lazy module loader is not thread-safe.
+# meta tensors ("Cannot copy out of meta tensor" on .to(device)). Each loader
+# takes it around its construction alone — the text encoder's, CLAP's, the
+# instrument pair's, the translator's, the translator's conversion's load of
+# its source —, never around what the load reads from the network, converts
+# or warms up (fetch, one_at_a_time): those take minutes, and a pass whose
+# load waited for them held the accelerator's lane (B-22). Re-entrant. A
+# give-back takes it too, so no load runs beside one; and the model modules
+# are first imported under it (model_module): transformers' lazy module
+# loader is not thread-safe.
 _factory_lock = threading.RLock()
 # The pre-warm chains under way (prewarm: the start's, a change to "kept"),
 # each from its first load to its last — the gaps between two loads included.
@@ -101,27 +107,68 @@ def _missing_from_cache(name: str, revision: str) -> list:
             if not isinstance(try_to_load_from_cache(name, f, revision=revision), str)]
 
 
-def _snapshot(name: str, revision: str) -> str:
-    """The folder of the model's pinned snapshot, every file HUB_FILES names
-    in it: those files are fetched at that commit first when the cache lacks
-    one (a first start, a download that broke off). Raises OSError naming
-    what is still missing — offline, snapshot_download hands back whatever
-    folder it has, unchecked."""
-    from huggingface_hub import snapshot_download
-    if _missing_from_cache(name, revision):
+def one_at_a_time(name: str, bring) -> None:
+    """`bring()` — what a load of `name` reads, made whole on the disk: a
+    download, a conversion; it finds what is missing itself — run by one
+    thread of the process at a time, outside _factory_lock: it takes minutes
+    where a construction takes seconds, and the loads of other models go on
+    beside it (B-22). A caller that meets one under way waits for its end,
+    its event, and then runs `bring()` itself: what that one brought is
+    found whole, what it failed at is tried again."""
+    while True:
+        with _lock:
+            evt = _fetches.get(name)
+            if evt is None:
+                evt = _fetches[name] = threading.Event()
+                break
+        evt.wait()
+    try:
+        bring()
+    finally:
+        with _lock:
+            del _fetches[name]
+        evt.set()
+
+
+def fetch(name: str) -> None:
+    """The pinned snapshot of the Hub model `name` in the cache, every file
+    HUB_FILES names (one_at_a_time): those files fetched at that commit where
+    the cache lacks one — a first start, a download that broke off. Raises
+    OSError naming what is still missing — offline, snapshot_download hands
+    back whatever folder it has, unchecked. A model with no pinned commit or
+    no file list is refused (KeyError)."""
+    revision = HUB_REVISIONS[name]
+
+    def bring():
+        if not _missing_from_cache(name, revision):
+            return
+        from huggingface_hub import snapshot_download
         logger.info("%s at %s is not in the cache whole: fetching it", name, revision[:8])
         snapshot_download(name, revision=revision, allow_patterns=list(HUB_FILES[name]))
         missing = _missing_from_cache(name, revision)
         if missing:
             raise OSError(f"{name} at {revision[:8]} is not in the cache whole and could "
                           f"not be fetched: {', '.join(missing)}")
+
+    one_at_a_time(name, bring)
+
+
+def _snapshot(name: str, revision: str) -> str:
+    """The folder of the model's pinned snapshot, read from the cache alone:
+    its loader runs under _factory_lock, and fetch() brought the files before
+    it. Raises OSError naming what the cache lacks."""
+    missing = _missing_from_cache(name, revision)
+    if missing:
+        raise OSError(f"{name} at {revision[:8]} is not in the cache whole (fetch it first): "
+                      f"{', '.join(missing)}")
+    from huggingface_hub import snapshot_download
     return snapshot_download(name, revision=revision, local_files_only=True)
 
 
 def from_hub(load, name: str, **kwargs):
     """`load(folder, …)` — a from_pretrained, or a constructor that takes
     `local_files_only` — on the folder of the model's pinned snapshot, whole
-    (_snapshot). A folder, not the name: sentence-transformers' processor
+    in the cache (_snapshot; fetch brings it). A folder, not the name: sentence-transformers' processor
     lookups drop the revision and the cache-only flag they are given, and
     would ask the Hub for the files at `main` on every load. A model with no
     pinned commit or no file list is refused (KeyError)."""
@@ -165,8 +212,7 @@ def _lyrics_loader():
 
 
 def _translate_loader():
-    from translation import QueryTranslator
-    gen = QueryTranslator()
+    gen = model_module("translation").QueryTranslator()
     gen.load_model()
     return gen
 
@@ -274,9 +320,7 @@ def get_model(key: str, factory):
     `is_loaded()` and other lock-protected operations stay non-
     blocking for the entire model-load duration (30-180s for ML
     models). Coordination uses a per-key Event registered under
-    `_load_events` while the load is in flight. The wrapper is cached
-    before _factory_lock is let go, so a give-back never meets a model
-    whose wrapper is still on its way into the cache.
+    `_load_events` while the load is in flight (_load).
 
     Args:
         key: Cache key (e.g., "clap", "lyrics", "enrichment")
@@ -299,24 +343,29 @@ def get_model(key: str, factory):
 
 def _load(key: str, factory, evt: threading.Event):
     """The load of the wrapper `key`, its `evt` registered in _load_events by
-    the caller: the factory under _factory_lock, the wrapper cached before
-    that lock is let go."""
+    the caller. The factory runs outside _factory_lock: the construction in
+    it takes that lock itself, and what it fetches or warms up goes on beside
+    other loads (B-22). The load holds its model from its start until its
+    wrapper is in the cache, so a give-back never meets a model whose wrapper
+    is still on its way there; its end, as any hold's, owes back what nothing
+    else holds."""
     _changed()
     logger.info(f"Loading model '{key}' into cache")
+    hold = Hold(MODEL_OF[key], f"the load of '{key}'")
     try:
-        with _factory_lock:
-            instance = factory()
-            with _lock:
-                _cache[key] = instance
-                _load_events.pop(key, None)
+        instance = factory()
+        with _lock:
+            _cache[key] = instance
+            _load_events.pop(key, None)
     except BaseException:
         with _lock:
             _load_events.pop(key, None)
         evt.set()
+        hold.end()
         _changed()
         raise
     evt.set()
-    _owe_if_unheld(MODEL_OF[key])
+    hold.end()
     _changed()
     return instance
 
@@ -432,9 +481,9 @@ def holders(model: str) -> list:
 
 
 def after_load(model: str) -> None:
-    """A module's load of `model` is done (its caller holds _factory_lock):
-    the heap its loading freed goes back to the system — MADLAD's load leaves
-    ~2.3 GiB of it, in either mode — and a model nothing holds is owed back."""
+    """A module's load of `model` is done: the heap its loading freed goes
+    back to the system — MADLAD's load leaves ~2.3 GiB of it, in either
+    mode — and a model nothing holds is owed back."""
     trim()
     _owe_if_unheld(model)
 

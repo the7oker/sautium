@@ -47,7 +47,7 @@ MIB = 2 ** 20
 def mc(monkeypatch):
     """model_cache with state of the test's own, "when needed"; `mc.changed`
     is set at every change of the models' state."""
-    for name, value in (("_cache", {}), ("_load_events", {}), ("_owed", set()),
+    for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}), ("_owed", set()),
                         ("_holds", {m: [] for m in model_cache.MODELS}),
                         ("_kept", False), ("_listeners", [])):
         monkeypatch.setattr(model_cache, name, value)
@@ -87,7 +87,12 @@ class Big:
 
 
 def _load(mc, key, device="cpu"):
-    return mc.get_model(key, lambda: Big(device))
+    """A wrapper's load whose construction holds the models' lock, as the
+    modules' loads do."""
+    def build():
+        with mc._factory_lock:
+            return Big(device)
+    return mc.get_model(key, build)
 
 
 # -- holds and the give-back ---------------------------------------------------------------
@@ -211,6 +216,27 @@ def test_a_model_loaded_with_nothing_holding_it_is_given_back_once_loaded(mc):
     assert _until(lambda: not mc.resident("translate"))
 
 
+def test_a_load_holds_its_model_until_its_wrapper_is_in(mc):
+    """The factory runs outside the models' lock (B-22): the load's own hold
+    keeps a give-back — owed by the module's load inside it — from meeting
+    the model before its wrapper is in the cache; its end owes back what
+    nothing else holds."""
+    during = []
+
+    def build():
+        with mc._factory_lock:
+            model = Big()
+        mc.after_load("clap")                       # a module's load: owed, nothing else holds it
+        during.append(mc.holders("clap"))
+        return model
+
+    alive = weakref.ref(mc.get_model("clap", build))
+    assert during == [["the load of 'clap'"]]
+    assert _until(lambda: not mc.resident("clap"))
+    gc.collect()
+    assert alive() is None
+
+
 def test_a_reference_the_design_missed_is_said_as_an_error(mc, caplog):
     """The translator's weights are its wrapper's own (no module keeps them)."""
     with mc.held("translate", "a search"):
@@ -285,6 +311,7 @@ def test_each_modules_load_trims_the_heap_and_owes_an_unheld_model(mc, monkeypat
 
         def eval(self):
             return self
+    monkeypatch.setattr(mc, "fetch", lambda name: None)
     monkeypatch.setattr(mc, "from_hub", lambda load, name, **kw: Loaded())
     monkeypatch.setattr(clap_model, "_cache", {})
     monkeypatch.setattr(text_embedder, "_cache", {})
@@ -595,6 +622,10 @@ def weights(mc, monkeypatch):
         def __init__(self, device):
             self.weights = None
 
+        @staticmethod
+        def fetch():
+            pass
+
         def load(self):
             self.weights = Weights("tagger")
 
@@ -603,6 +634,7 @@ def weights(mc, monkeypatch):
 
     ensemble_instruments = pytest.importorskip("ensemble_instruments")
     monkeypatch.setattr(ensemble_instruments, "InstrumentEnsembleTagger", Pair)
+    monkeypatch.setattr(mc, "fetch", lambda name: None)
     monkeypatch.setattr(mc, "from_hub", from_hub)
     for module in (clap_model, text_embedder, instrument_tagger):
         monkeypatch.setattr(module, "_cache", {})

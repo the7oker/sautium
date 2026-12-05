@@ -41,12 +41,12 @@ _cache: dict[Tuple[str, str], object] = {}
 def get_text_embedder(model_name: str, device: str):
     """Acquire process-wide singleton SentenceTransformer.
 
-    Loads on first call; subsequent calls return the same instance. A load
-    holds model_cache._factory_lock: transformers' loading patches
-    process-wide state, so no other load of the process runs beside it — a
-    search's factory, which loads this model holding that lock already,
-    takes it again — and a caller for the same key waits on it and finds
-    the model loaded.
+    Loads on first call; subsequent calls return the same instance. Its
+    files are fetched first where the cache lacks them, outside
+    model_cache._factory_lock (model_cache.fetch); the construction holds that
+    lock: transformers' loading patches process-wide state, so no other load
+    of the process runs beside it — and a caller for the same key waits on it
+    and finds the model loaded.
     """
     import model_cache
     key = (model_name, device)
@@ -54,6 +54,7 @@ def get_text_embedder(model_name: str, device: str):
         model = _cache.get(key)
     if model is not None:
         return model
+    model_cache.fetch(model_name)
     with model_cache._factory_lock:
         with _lock:
             model = _cache.get(key)

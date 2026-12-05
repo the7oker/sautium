@@ -20,22 +20,25 @@ _cache: dict[str, object] = {}
 def get_instrument_tagger(device: str):
     """Acquire process-wide singleton InstrumentEnsembleTagger on device.
 
-    Loads on first call; subsequent calls return the same instance. A load
-    holds model_cache._factory_lock: transformers' loading patches
-    process-wide state, so no other load of the process runs beside it — and
-    a caller for the same device waits on it and finds the pair loaded.
+    Loads on first call; subsequent calls return the same instance. Its
+    files are fetched first where they are missing, outside
+    model_cache._factory_lock (InstrumentEnsembleTagger.fetch); the
+    construction holds that lock: transformers' loading patches process-wide
+    state, so no other load of the process runs beside it — and a caller for
+    the same device waits on it and finds the pair loaded.
     """
     import model_cache
     with _lock:
         entry = _cache.get(device)
     if entry is not None:
         return entry
+    from ensemble_instruments import InstrumentEnsembleTagger
+    InstrumentEnsembleTagger.fetch()
     with model_cache._factory_lock:
         with _lock:
             entry = _cache.get(device)
         if entry is not None:
             return entry
-        from ensemble_instruments import InstrumentEnsembleTagger
         tagger = InstrumentEnsembleTagger(device=device)
         tagger.load()
         with _lock:
