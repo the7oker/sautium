@@ -206,7 +206,11 @@ into the imported row (a seed's, a share's) that holds the group alone
 mint took its recording's name on the track that name keys, from names the
 node holds (L-c). Since CANON-SYNC-1D the fold drops the mint's slots where
 the imported row holds a tracklist, and `folded_mint_slots_v1` (2026-12-05)
-drops the ones an earlier fold had moved (B-267 (a)).
+drops the ones an earlier fold had moved (B-267 (a)). `slots_off_owned_v1`
+(CANON-SYNC-1E, 2026-12-05), after the slot names, sends every phantom slot
+of another recording off the owned track it sits on to its own key — what
+0.3.4's identity replay carried along, and what no file move ever reached
+(B-267 (d) as a state): a node reaches one state from 0.3.3 and from 0.3.4.
 
 The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
 the text of the Last.fm bios that were none — an artist Last.fm knows and no
@@ -1333,6 +1337,16 @@ def apply_pending() -> dict:
                         out["phantom_slot_names"])
             _mark(conn, "phantom_slot_names_v1")
 
+        # After the slot names, whose keys may land a slot on an owned track:
+        # the (d) rule over the whole state, so a node that ran 0.3.4's replay
+        # (it carried other recordings' slots along) ends where one that came
+        # from 0.3.3 does (CANON-SYNC-1E).
+        if not _marked(conn, "slots_off_owned_v1"):
+            out["slots_off_owned"] = _slots_off_owned()
+            logger.info("phantom slots of other recordings off owned tracks, once: %s",
+                        out["slots_off_owned"])
+            _mark(conn, "slots_off_owned_v1")
+
         if not _marked(conn, "tracklist_leftovers_v1"):
             out["tracklist_leftovers"] = _remove_tracklist_leftovers(conn)
             logger.info("tracklist leftovers (albums with no copy, no release group and no "
@@ -1452,6 +1466,18 @@ def _restate_slot_names() -> dict:
     from discography import restate_slot_names
     with get_db_context() as db:
         out = restate_slot_names(db)
+        db.commit()
+    return out
+
+
+def _slots_off_owned() -> dict:
+    """slots_off_owned_v1 (CANON-SYNC-1E): every owned track's phantom slots
+    of other recordings to their own keys (canon.occurrence.slots_off_owned)
+    — names held, none asked."""
+    from canon.occurrence import slots_off_owned
+    from database import get_db_context
+    with get_db_context() as db:
+        out = slots_off_owned(db)
         db.commit()
     return out
 
