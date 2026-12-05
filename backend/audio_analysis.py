@@ -815,8 +815,8 @@ class AudioAnalyzer:
         was read again since its decode: that version is pending) or
         failed. Out of device memory, as the text encoder does
         (text_embedder._encode_on), the cache is freed and the track is tagged
-        again one window a forward — the same scores, each window being its own
-        in the tagger's eval forward. Not fitting so either, one window of
+        again one window a forward — the same scores to the kernels' rounding,
+        each window being its own in the tagger's eval forward. Not fitting so either, one window of
         silence is tagged alone: that fitting, the track fails alone (its
         whole-track resample is what it holds beyond a window) and the pass
         goes on; not fitting, the device is full, which every later track would

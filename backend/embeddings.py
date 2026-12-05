@@ -307,8 +307,8 @@ class AudioEmbeddingGenerator:
         """L2-normalized embeddings of one track's windows, or None when the
         forward fails. One forward for them all; out of device memory, as the
         text encoder does (text_embedder._encode_on), the cache is freed and
-        the windows go one at a time — the same vectors, each window being
-        its own in CLAP's eval forward. A window that does not fit alone is
+        the windows go one at a time — the same vectors to the kernels'
+        rounding, each window being its own in CLAP's eval forward. A window that does not fit alone is
         asked again as one window of silence: that fitting, the track fails
         alone (None) and the pass goes on; not fitting, the device is full,
         which every later track would meet the same: DeviceFull, and the

@@ -631,14 +631,14 @@ implementation details live in the code, DB and git history.
   audio passes do the same since 2026-12-05 (ANALYSIS-LANE-1, B-17; before
   it a full device failed every track left in the queue, one decode each): a
   CLAP forward or a tagging out of the device's memory goes one window at a
-  time — the same vectors and scores, each window being its own in the eval
-  forward — and where a window does not fit alone, one window of silence is
-  asked. That fitting, the track fails alone (the sonic pass keeps its
-  features, which are not CLAP's; the tagger's whole-track resample is what
-  a track holds beyond a window); not fitting, the pass stops at that track,
-  which keeps nothing, with the rest of its queue for the next run,
-  `stopped` in its stats and said in the run's words beside the text
-  passes'. A sonic pass so stopped ends the
+  time — the same vectors and scores to the kernels' rounding, each window
+  being its own in the eval forward — and where a window does not fit
+  alone, one window of silence is asked. That fitting, the track fails
+  alone (the sonic pass keeps its features, which are not CLAP's; the
+  tagger's whole-track resample is what a track holds beyond a window); not
+  fitting, the pass stops at that track, which keeps nothing, with the rest
+  of its queue for the next run, `stopped` in its stats and said in the
+  run's words beside the text passes'. A sonic pass so stopped ends the
   audio half — the order rule: no instruments before every track's sonic
   pass. A stream's analysis is one job: a full device costs it its
   embedding alone. No ledger of failed tracks: each pass's own "what is
