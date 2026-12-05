@@ -166,7 +166,7 @@ def test_the_launcher_beacons_as_the_switch_says_and_asks_for_the_walk_turned_ba
     from desktop.p2p.p2p_manager import P2PManager
     lan = LANDiscovery(sync_port=24001, node_id=NODE)
     asked = []
-    node = types.SimpleNamespace(_lan_discovery=lan, _sharing_read=None,
+    node = types.SimpleNamespace(_lan_discovery=lan, _sharing_read=None, _no_listener=False,
                                  _walk=types.SimpleNamespace(request=asked.append))
     for sharing in (True, False, True, True):
         node._sharing_lock = asyncio.Lock()
@@ -215,7 +215,7 @@ def test_reads_of_the_switch_apply_in_the_order_they_began():
 
     async def run():
         node = types.SimpleNamespace(_lan_discovery=lan, _sync_server=reads,
-                                     _sharing_lock=asyncio.Lock(), _sharing_read=None,
+                                     _sharing_lock=asyncio.Lock(), _sharing_read=None, _no_listener=False,
                                      _walk=types.SimpleNamespace(request=lambda reason: None))
         loop = asyncio.get_running_loop()
         first = asyncio.create_task(P2PManager._sharing_changed(node))

@@ -100,17 +100,12 @@ def _valid_shape(cert: dict, trusted: list) -> bool:
 def verify_certificate(cert: dict,
                        trusted: Optional[list] = None) -> bool:
     """Offline check that a certificate was signed by a trusted authority."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
     try:
         if not _valid_shape(cert, trusted or TRUSTED_AUTHORITIES):
             return False
-        raw = bytes.fromhex(cert["pubkey"])
-        if len(raw) != 32:
+        if len(bytes.fromhex(cert["pubkey"])) != 32:
             return False
-        Ed25519PublicKey.from_public_bytes(raw)
-        authority = Ed25519PublicKey.from_public_bytes(bytes.fromhex(cert["issuer"]))
-        authority.verify(bytes.fromhex(cert["sig"]), canonical_payload(cert))
-        return True
-    except (InvalidSignature, KeyError, ValueError, TypeError):
+        return verify_signature(canonical_payload(cert), bytes.fromhex(cert["sig"]), cert["issuer"])
+    except (KeyError, ValueError, TypeError):
         return False

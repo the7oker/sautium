@@ -315,15 +315,18 @@ class MbSliceCycle:
         asking those first spreads the load off the few dump nodes; misses
         fall through to a dump holder. A newly probed set is persisted for
         the backend's request-time consumers (remote MB search,
-        click-to-mint); desktop/p2p/slice_sources.py keeps it between runs."""
+        click-to-mint), each with the node key its channel pinned — what they
+        pin it to again; desktop/p2p/slice_sources.py keeps it between runs."""
         sources, probed = await self._sources.find()
         replicas = [(api, node) for api, node, health in sources if not health.get("mb_dump")]
         dumps = [(api, node) for api, node, health in sources if health.get("mb_dump")]
         if probed:
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, write_settings, self.db_dsn, {
-                SOURCES_KEY: [{"url": api.base_url, "kind": "replica"} for api, _ in replicas]
-                             + [{"url": api.base_url, "kind": "dump"} for api, _ in dumps]})
+                SOURCES_KEY: [{"url": api.base_url, "kind": "replica", "node": api.peer_pubkey}
+                              for api, _ in replicas]
+                             + [{"url": api.base_url, "kind": "dump", "node": api.peer_pubkey}
+                                for api, _ in dumps]})
             # The backend's mb-sources listener → {"t": "mb"} → the Discovery
             # chip flips live (searching → online/disabled).
             await loop.run_in_executor(None, notify, self.db_dsn, "sautium_mb_sources")

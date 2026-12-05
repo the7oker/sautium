@@ -139,13 +139,10 @@ class ExportWriter:
 
 
 def _verify_signature(pubkey_hex: str, digest: bytes, signature_hex: str) -> bool:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
     try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(
-            bytes.fromhex(signature_hex), SIGN_PREFIX + digest)
-        return True
-    except (InvalidSignature, ValueError):
+        return verify_signature(SIGN_PREFIX + digest, bytes.fromhex(signature_hex), pubkey_hex)
+    except (ValueError, TypeError):
         return False
 
 

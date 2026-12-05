@@ -1828,6 +1828,14 @@ class ChatClient:
     # Reachability
     # ------------------------------------------------------------------
 
+    async def note_unreachable(self, detail: str) -> None:
+        """A local fact that nobody can reach this node: its runtime's peer
+        surface has no listener. Said at once, on the running client's loop
+        — a probe within the master's cooldown would keep the verdict it
+        replaces — and the runtime's local tells (`heuristic`) say it at
+        every probe after."""
+        await self._apply_reachability("unreachable", detail)
+
     def note_inbound_reachable(self) -> None:
         """Passive proof from the peer surface (on the client's loop): a
         non-LAN peer just reached us — definitive 'reachable', overrides
