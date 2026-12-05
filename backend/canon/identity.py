@@ -129,6 +129,13 @@ def elect_analysis_source(db: Session, track_id) -> None:
 
 _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL"
 
+# An album row another author sealed (a seed's, a share's): its payload
+# columns (seal_guard_albums: the group, its confidence, the title, the year)
+# stay as signed — no derivation of this node's writes one, or the guard sheds
+# the author's seal over a value the author never gave (B-267 (b)). Formatted
+# with the row's alias.
+SEALED_ELSEWHERE = "({a}.imported AND {a}.signature IS NOT NULL)"
+
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:
     """Best provenance rank among a track's rows of one analysis kind; -2 =
@@ -559,7 +566,8 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         # siblings), then everything else the target lacks — tracklist slots
         # (a slot the target already fills is the target's), artist links,
         # genres, descriptions, streaming mints, session origins and slots;
-        # fill blank canon fields from the old row — then delete old.
+        # fill blank canon fields from the old row — none of a target another
+        # author sealed (SEALED_ELSEWHERE) — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -589,11 +597,15 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                         "WHERE origin_album_id = :old"), p)
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
-        db.execute(text("""
+        sealed = SEALED_ELSEWHERE.format(a="n")
+        db.execute(text(f"""
             UPDATE albums n SET
-                musicbrainz_id = COALESCE(n.musicbrainz_id, o.musicbrainz_id),
-                mb_match_confidence = COALESCE(n.mb_match_confidence, o.mb_match_confidence),
-                release_year = COALESCE(n.release_year, o.release_year),
+                musicbrainz_id = CASE WHEN {sealed} THEN n.musicbrainz_id
+                                      ELSE COALESCE(n.musicbrainz_id, o.musicbrainz_id) END,
+                mb_match_confidence = CASE WHEN {sealed} THEN n.mb_match_confidence
+                                           ELSE COALESCE(n.mb_match_confidence, o.mb_match_confidence) END,
+                release_year = CASE WHEN {sealed} THEN n.release_year
+                                    ELSE COALESCE(n.release_year, o.release_year) END,
                 cover_url = COALESCE(n.cover_url, o.cover_url)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
