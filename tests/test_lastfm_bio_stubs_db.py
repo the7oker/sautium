@@ -240,3 +240,23 @@ def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothi
     background_enrichment._step_missing_artists(30)
 
     assert _asked_info(sent) == ["121569", "[data]"]
+
+
+def test_delta_087_widens_an_older_databases_bio_check_and_is_a_no_op_on_001s(cur):
+    """A database made before 2026-03-24 holds the check "summary OR content"
+    (001 widened it with no delta); the store of a no-bio answer and the
+    data step write a row of counts alone. 087 widens it, idempotently."""
+    import psycopg2
+    delta = (Path(__file__).resolve().parent.parent / "desktop" / "migrations"
+             / "087_bio_text_rule.sql").read_text(encoding="utf-8")
+    artist = _owned_artist(cur, "Tia London")
+    cur.execute("ALTER TABLE artist_bios DROP CONSTRAINT chk_has_bio")
+    cur.execute("ALTER TABLE artist_bios ADD CONSTRAINT chk_has_bio "
+                "CHECK (summary IS NOT NULL OR content IS NOT NULL)")
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        cur.execute("INSERT INTO artist_bios (artist_id, source, listeners) VALUES (%s, 'lastfm', 6)", (artist,))
+    for _ in range(2):
+        cur.execute(delta)
+    cur.execute("INSERT INTO artist_bios (artist_id, source, listeners) VALUES (%s, 'lastfm', 6)", (artist,))
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        cur.execute("INSERT INTO artist_bios (artist_id, source) VALUES (%s, 'lastfm')", (str(uuid.uuid4()),))

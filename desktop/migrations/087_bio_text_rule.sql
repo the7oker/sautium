@@ -10,3 +10,12 @@
 ALTER TABLE artist_bio_embeddings ADD COLUMN IF NOT EXISTS text_rule SMALLINT;
 UPDATE artist_bio_embeddings SET text_rule = 1 WHERE text_rule IS NULL;
 ALTER TABLE artist_bio_embeddings ALTER COLUMN text_rule SET NOT NULL;
+
+-- A Last.fm row may hold its page and counts with no text: an artist Last.fm
+-- knows and has no bio for (lastfm.bio_text). 001 has allowed that since
+-- 2026-03-24 with no delta of its own, so a database made before keeps the
+-- narrower check, which the store of such an answer and the data step
+-- lastfm_bio_stubs_v1 would break. Widened here; the same check either way.
+ALTER TABLE artist_bios DROP CONSTRAINT IF EXISTS chk_has_bio;
+ALTER TABLE artist_bios ADD CONSTRAINT chk_has_bio
+    CHECK (summary IS NOT NULL OR content IS NOT NULL OR listeners IS NOT NULL OR playcount IS NOT NULL);
