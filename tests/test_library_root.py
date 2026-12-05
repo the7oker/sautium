@@ -797,8 +797,8 @@ def test_the_watch_is_armed_at_the_start_only_where_the_folder_is(tree, monkeypa
     started = []
     monkeypatch.setattr(mount_watch.threading, "Thread", lambda **kw: started.append(kw) or type(
         "T", (), {"start": lambda self: None})())
-    with caplog.at_level(logging.INFO, logger="mount_watch"):
-        assert mount_watch.start() is True
+    caplog.set_level(logging.INFO, logger="mount_watch")
+    assert mount_watch.start() is True
     # the disks plugged in before the start are counted once, on a thread of their own
     assert [kw["name"] for kw in started] == ["new-disks", "mount-watch"]
     (tree.disks / ".unread").mkdir()

@@ -215,6 +215,9 @@ import master_node
 from desktop.p2p import master_node as role
 for module in (master_node, role):
     module.MASTER_PUBKEY_HEX, module.MASTER_INVITE_CODE = pin, code
+import logging.config
+from config import LOGGING_CONFIG
+logging.config.dictConfig(LOGGING_CONFIG)       # as a start does (entrypoint.py, backend_serve)
 import main
 
 async def start():
