@@ -11,6 +11,7 @@ throwaway databases built from the migrations), skipped where there is none.
 
 import io
 import os
+import select
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -281,6 +282,14 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
     with pytest.raises(nb.Refused, match="holds no key of it"):
         life_merge.merge_backup(file_b, target=a, seeds=[OTHER_SEED], previous=[PUB])
 
+    # The backend's sharing switch follows a merge by its NOTIFY, sent in
+    # the merge's transaction: at the commit, never at a dry run's rollback
+    heard = a.connect()
+    heard.autocommit = True
+    with heard.cursor() as cur:
+        cur.execute("LISTEN sautium_sharing")
+        cur.execute("LISTEN sautium_merge_test_end")
+
     # A dry run reports the merge and leaves the database as it was.
     plan = _merge(file_b, a, dry_run=True)
     assert plan["dry_run"] and _rows(a, "SELECT count(*) FROM listening_history")[0][0] == 3
@@ -288,6 +297,17 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
 
     events = []
     got = _merge(file_b, a, progress=lambda phase, **f: events.append(phase))
+    _exec(a, [("NOTIFY sautium_merge_test_end", None)])
+    try:
+        said = []
+        while "sautium_merge_test_end" not in said:     # delivered in commit order
+            assert select.select([heard], [], [], 10)[0], "no NOTIFY within 10 s"
+            heard.poll()
+            said += [n.channel for n in heard.notifies]
+            heard.notifies.clear()
+    finally:
+        heard.close()
+    assert said == ["sautium_sharing", "sautium_merge_test_end"]
     assert {e for e in events} >= {"unlocking", "reading", "loading", "merging"}
     assert got["merged"] == plan["merged"]
     m = got["merged"]

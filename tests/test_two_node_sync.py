@@ -280,6 +280,11 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
         for n in ("D", "G"):
             _wanted(cur, tracks[n], recordings[n])
 
+    # The sharing switch as the backend's start reads it (main.lifespan)
+    from routers import sync as sync_router
+    monkeypatch.setattr(sync_router, "_switches_read", None)
+    sync_router.sharing_changed()
+
     import ssl
     import tls_gen
     cert, key = tls_gen.ensure_cert(tmp_path / "tls", binding=(D.pub, D.key.sign))

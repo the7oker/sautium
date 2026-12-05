@@ -23,6 +23,7 @@ serves too — one copy of what the two surfaces answer.
 
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +32,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from config import settings
-from db_pool import get_conn, in_peer_lane
+from db_pool import Listener, get_conn, in_peer_lane, on_chat_lane
 from desktop.p2p import wire
 
 logger = logging.getLogger(__name__)
@@ -48,8 +49,6 @@ SYNC_CAPABILITIES = ["segments"]
 # sharing off. These endpoints are unauthenticated by design (the peer
 # protocol has no login), which makes the switch the ONLY thing standing
 # between "off" and a full inventory dump — it has to actually work.
-# Cached briefly: a sync run fires many pulls and each would otherwise cost
-# a settings query.
 #
 # The switch has two sides, and a second switch splits them (since
 # 2026-11-19, PI-NODE-2B): `sharing_enabled` is the TAKING side — the walk,
@@ -60,31 +59,30 @@ SYNC_CAPABILITIES = ["segments"]
 # node whose owner turned that off takes without passing on (no birth preset
 # does since 2026-11-22); it tells the network less, never more: asking is
 # unchanged, and what it holds is told to nobody.
-_SHARING_TTL = 10.0
-_sharing_cache: tuple[float, tuple[bool, bool]] = (0.0, (True, True))
-# Moved on by every change of a switch: a read begun before one is not kept
-_sharing_generation = 0
+#
+# Both are read from memory, never from the database: the peer routes and
+# /health run on the loop the Web UI shares, and a read there stalled it on
+# a slow database and failed closed whenever a Web UI burst held the pool
+# (B-44). The pair in memory is read at the start, again at every move of a
+# switch (the settings route, in its own thread), and at every NOTIFY
+# sautium_sharing and every reconnect of its listener, on the chat lane —
+# a writer in another process (a merge) says so there. Closed until the
+# first read.
+_switches_read: Optional[tuple[bool, bool]] = None    # (sync.p2p_enabled, sync.pass_on)
+_switches_lock = threading.Lock()
+# The reads in the order they began, and the latest one kept: a read begun
+# before another that is kept already never puts back what it saw — and one
+# that fails stops no other from being kept
+_switches_begun = _switches_kept = 0
 
 
 def _switches() -> tuple[bool, bool]:
-    """(taking, passing on), read together."""
-    import time as _time
-    global _sharing_cache
-    now = _time.monotonic()
-    ts, val = _sharing_cache
-    if now - ts < _SHARING_TTL:
-        return val
-    generation = _sharing_generation
-    try:
-        from routers.settings import _read
-        sharing = bool(_read("sync.p2p_enabled"))
-        val = (sharing, sharing and bool(_read("sync.pass_on")))
-    except Exception as e:                       # settings unreadable: fail closed
-        logger.warning(f"sharing flag unreadable ({e}) — refusing to serve")
-        val = (False, False)
-    if generation == _sharing_generation:
-        _sharing_cache = (now, val)
-    return val
+    """(taking, passing on)."""
+    read = _switches_read
+    if read is None:
+        return False, False
+    sharing, pass_on = read
+    return sharing, sharing and pass_on
 
 
 def sharing_enabled() -> bool:
@@ -103,13 +101,42 @@ sharing_hooks: list = []
 
 
 def sharing_changed() -> None:
-    """The owner moved a switch (routers/settings.put_sync_prefs): serving,
-    and what /health says of it, follow at once — not at the cache's expiry."""
-    global _sharing_cache, _sharing_generation
-    _sharing_generation += 1
-    _sharing_cache = (0.0, (True, True))
-    for hook in sharing_hooks:
-        hook()
+    """Both switches read now, and serving — and what /health says of it —
+    follows at once (blocking: a thread's call, never the loop's). The owner
+    moved one (routers/settings.put_sync_prefs), the start reads them, and
+    so does every NOTIFY sautium_sharing."""
+    global _switches_read, _switches_begun, _switches_kept
+    from routers.settings import _read
+    with _switches_lock:
+        _switches_begun += 1
+        mine = _switches_begun
+    read = (bool(_read("sync.p2p_enabled")), bool(_read("sync.pass_on")))
+    with _switches_lock:
+        if mine < _switches_kept:
+            return
+        _switches_kept = mine
+        before = _switches()
+        _switches_read = read
+        moved = _switches() != before
+    if moved:
+        for hook in sharing_hooks:
+            hook()
+
+
+def _heard(_notifies=None) -> None:
+    on_chat_lane(sharing_changed)
+
+
+_sharing_listener = Listener("sharing-listener", ("sautium_sharing",), _heard, on_connect=_heard,
+                             notify_sweeps=True)
+
+
+def start_sharing_listener() -> None:
+    _sharing_listener.start()
+
+
+def stop_sharing_listener() -> None:
+    _sharing_listener.stop()
 
 
 def _require_sharing() -> None:
@@ -273,7 +300,7 @@ async def carry_push(category: str, request: Request) -> dict:
     _require_sharing()
     if carry_importer is None:
         raise HTTPException(status_code=404, detail="carry not supported")
-    budget = _carry_budget()
+    budget = await in_peer_lane(_carry_budget)
     if budget <= 0:
         raise HTTPException(status_code=403, detail="not carrying")
 

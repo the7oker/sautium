@@ -684,6 +684,10 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
             SELECT s.key, s.value, s.updated_at FROM _S_.user_settings s
              WHERE s.key = ANY(%(allow)s)
             ON CONFLICT DO NOTHING""", {"allow": sorted(SETTINGS_ALLOWLIST)})
+        # A backend's sharing switch is moved by this event alone
+        # (routers/sync), a launcher's at once by it: sent at the commit, a
+        # rollback sends none
+        run("NOTIFY sautium_sharing")
     return {"merged": merged, "waiting": waiting}
 
 

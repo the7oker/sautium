@@ -903,6 +903,13 @@ async def lifespan(app: FastAPI):
     from routers.settings import start_sync_listener, stop_sync_listener
     start_sync_listener()
 
+    # The sharing switches as the database holds them, before anything serves
+    # a peer or asks the network; then moved by their event (routers/sync) —
+    # no reader of them reads the database
+    from routers.sync import sharing_changed, start_sharing_listener, stop_sharing_listener
+    await asyncio.to_thread(sharing_changed)
+    start_sharing_listener()
+
     # Start gear research worker (drains queued gear_models, wakes on NOTIFY)
     from gear_research_worker import start_gear_research_worker, stop_gear_research_worker
     start_gear_research_worker()
@@ -1096,11 +1103,12 @@ async def lifespan(app: FastAPI):
                 await _lan_discovery.start()
                 # The beacon names this node only while it passes on
                 _lan_discovery.set_beaconing(serving_enabled())
-                # The switch moves in a request's worker thread; the beacon
-                # lives on this loop.
+                # The switch moves in a thread — a request's, the chat
+                # lane's — and the beacon lives on this loop: the value is
+                # read there, so two moves told out of order end on the last
                 loop = asyncio.get_running_loop()
                 sharing_hooks.append(lambda: loop.call_soon_threadsafe(
-                    _lan_discovery.set_beaconing, serving_enabled()))
+                    lambda: _lan_discovery.set_beaconing(serving_enabled())))
                 logger.info("LAN discovery on the host's network (peer port %d)", announce_port)
             except OSError as e:
                 logger.warning(f"LAN discovery could not start: {e}")
@@ -1353,7 +1361,7 @@ async def lifespan(app: FastAPI):
 
     waits = [asyncio.create_task(asyncio.to_thread(stop)) for stop in (
         _stop_playback, _stop_load_meter, notary.stop, stop_gear_research_worker,
-        stop_files_listener, stop_chat_listener, stop_sync_listener,
+        stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
         notary.stop_witness_listener, device_auth.stop_born_listener)]
     if _mailbox_stop:
