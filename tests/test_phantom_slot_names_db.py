@@ -488,3 +488,29 @@ def test_a_slot_minted_before_its_recording_was_merged_finds_its_release(cur, li
     assert (st["slots"], st["albums_unheld"]) == (1, 0)
     assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
     assert _slot(cur, album, 2) == (kept, "Havana")
+
+
+def test_a_place_musicbrainz_gave_another_recording_since_the_mint_stays_and_the_others_move(
+        cur, library, monkeypatch):
+    """The held release now holds another recording at the album's third
+    place (MusicBrainz edited it since the mint): the release is still the
+    album's, the re-titled slots move, the third keeps its track; one whose
+    places mostly changed is not the album's."""
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
+    album, (_, _, third) = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita")),
+                                                  ("Havana", str(uuid.uuid4())),
+                                                  ("Senorita (Live)", _named(cur, "Señorita (Live)"))])
+    cur.execute("UPDATE mbws_tracks SET recording = %s WHERE position = 3 AND release IN ("
+                "SELECT mbid FROM mbws_releases WHERE release_group = (SELECT musicbrainz_id FROM albums "
+                "WHERE id = %s))", (str(uuid.uuid4()), album))
+    elsewhere, _ = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita")), ("Havana", str(uuid.uuid4()))])
+    cur.execute("UPDATE mbws_tracks SET recording = gen_random_uuid() WHERE release IN ("
+                "SELECT mbid FROM mbws_releases WHERE release_group = (SELECT musicbrainz_id FROM albums "
+                "WHERE id = %s))", (elsewhere,))
+    st = _restate()
+    assert st["albums_unheld"] == 1
+    assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
+    assert _slot(cur, album, 3) == (third, "Senorita (Live)")

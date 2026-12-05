@@ -818,14 +818,17 @@ def held_slot_keys(album_id: str, db=None) -> Optional[Dict[Tuple[int, int], dic
     they were minted from among the MusicBrainz rows this node holds — none
     asked: a dump node's catalogue (mb_local's tracklists of the album's
     group), on a node fed by slices the release answers it holds of that
-    group. The release is the one whose titled tracks are the album's slots,
-    each the slot's recording at the slot's position. Pressings of one group
-    often are and print them apart (a national edition's translated titles,
-    a credit printed otherwise): of several, the one minted from is the one
-    whose keys the slots' tracks bear most — its keys before the mint took
-    its recordings' names first (every slot of a node that never ran L-c's
-    step bears them), then its keys now — the first in the held order on a
-    tie. The syncing artist is the album's first primary by id (as
+    group. The release is one whose titled tracks are the album's places,
+    more than half of them the slot's recording at the slot's position (a
+    recording MusicBrainz moved or merged since the mint leaves its place
+    keyless: that slot stays as it is); of several such, the one with the
+    most, then — pressings of one group often hold the same recordings and
+    print them apart (a national edition's translated titles, a credit
+    printed otherwise) — the one whose keys the slots' tracks bear most:
+    its keys before the mint took its recordings' names first (every slot
+    of a node that never ran L-c's step bears them), then its keys now; the
+    first in the held order on a tie. The keys are those of the places whose
+    recording is the slot's. The syncing artist is the album's first primary by id (as
     remint_tracklists takes it). The album's slots are read on `db` (a
     session whose transaction may have moved them already) where given. None
     when the node holds no such release (a dump reloaded since the mint, an
@@ -873,14 +876,19 @@ def held_slot_keys(album_id: str, db=None) -> Optional[Dict[Tuple[int, int], dic
     for rel in releases:
         titled = {(t["disc"] or 1, t["position"]): t["recording_mbid"]
                   for t in rel["tracks"] if (t["title"] or "").strip()}
-        if titled != slots:
+        if titled.keys() != slots.keys():
+            continue
+        same = {p for p, rec in slots.items() if rec and titled[p] == rec}
+        if 2 * len(same) <= len(slots):
             continue
         keys = slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], album_rows=artists)
-        score = (bears(slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], named=False,
+        score = (len(same),
+                 bears(slot_keys(album_id, al["artist_id"], al["artist_name"], rel["tracks"], named=False,
                                  album_rows=artists)),
                  bears(keys))
         if best_score is None or score > best_score:
-            best, best_score = {(k["disc"], k["position"]): k for k in keys}, score
+            best = {(k["disc"], k["position"]): k for k in keys if (k["disc"], k["position"]) in same}
+            best_score = score
     return best
 
 
@@ -935,8 +943,8 @@ def restate_slot_names(db) -> Dict[str, int]:
                 SELECT atr.disc, atr.position, atr.track_id::text AS track_id, t.title
                   FROM album_tracks atr JOIN tracks t ON t.id = atr.track_id
                  WHERE atr.album_id = :al ORDER BY atr.disc, atr.position"""), {"al": album}).mappings():
-            k = keys[(r["disc"], r["position"])]
-            if k["track_id"] != r["track_id"] and (normalize(k["title"]) in titles[album]
+            k = keys.get((r["disc"], r["position"]))
+            if k and k["track_id"] != r["track_id"] and (normalize(k["title"]) in titles[album]
                                                    or normalize(r["title"]) in titles[album]):
                 moves.append((r["track_id"], album, r["disc"], r["position"], k))
     st.update(move_slots(db, moves))
