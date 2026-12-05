@@ -364,14 +364,12 @@ def open_envelope(plaintext: bytes) -> dict:
 
 
 def verify(pubkey_hex: str, message: bytes, sig_hex: str) -> bool:
-    """An Ed25519 signature checked by libsodium, which refuses a
-    small-order key — a key anyone can sign for."""
-    from nacl.exceptions import BadSignatureError
-    from nacl.signing import VerifyKey
+    """A hex signature, through the node's one verify
+    (node_identity.verify_signature, which refuses a small-order key)."""
+    from desktop.node_identity import verify_signature
     try:
-        VerifyKey(bytes.fromhex(pubkey_hex)).verify(message, bytes.fromhex(sig_hex))
-        return True
-    except (BadSignatureError, ValueError, TypeError):
+        return verify_signature(message, bytes.fromhex(sig_hex), pubkey_hex)
+    except (ValueError, TypeError):
         return False
 
 

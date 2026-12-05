@@ -260,7 +260,7 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
   the current mode's list, and the list moves between modes and builds); a
   filter both slots already hold (State's `filterNx` and `filter1x`, as
   HQPlayer reports them) is taken as it stands, no SetFilter sent —
-  HQPlayer would only build it again. `/filter` (since 2026-12-05, B-264)
+  HQPlayer would only build it again. `/filter` (since 2026-12-05)
   sets one slot or both: HQPlayer has no command for one slot, so the
   change sends the other's filter as State reports it in its own command
   sequence, and with the 1x slot unset (`filter1x="-1"`) an Nx pick is sent
@@ -519,7 +519,7 @@ neither answers nor closes keeps it owed: the diagnostics
 the entry and since when.
 
 **What the node keeps open at an HQPlayer it does not play to** (since
-2026-12-02, HQP-HERE-1). Switched away from, the link sends the Stop it owes
+2026-12-02). Switched away from, the link sends the Stop it owes
 and then lets its request connection go: the master had held its connection
 open a whole evening after its output moved to a phone. The one connection
 that stays is to the HQPlayer the node drives **on this machine**: a watch
@@ -564,8 +564,8 @@ comes after the control port answers again — so neither can end the wait.
   it lasts (since 2026-11-14; a line on Now Playing before). Silent past
   this host's usual build — the longest start its Benchmark measured within
   a rate family on this engine and CUDA state, 20 s at least
-  (`hqp_load.build_facts`) — the build is long here (since 2026-11-25,
-  BENCH-GUARD-1): the poller, which waits on the watch, wakes once at that
+  (`hqp_load.build_facts`) — the build is long here (since 2026-11-25):
+  the poller, which waits on the watch, wakes once at that
   moment (a deadline of its own wait, never a page timer) and the status's
   `building` carries `long` — the usual build, what the Benchmark measured
   across rate families (the longest start, how long a slow start took once
@@ -1291,12 +1291,12 @@ wish undid is spent as the session opens, never read as the stream's end
 (since 2026-10-13). While the socket is open
 no DSP sample is written (`hqp_load`): metering costs HQPlayer work.
 
-### Comparing by ear (AB-1, 2026-11-17)
+### Comparing by ear (since 2026-11-17)
 
 `playback/hqp_ab.py` (the engine) and `playback/hqp_ab_search.py` (who is
 compared, in what order, when it stops), behind `/api/hqplayer/ab*` and a
-sheet over the HQPlayer screen ("Compare by ear"). The owner's design is
-ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
+sheet over the HQPlayer screen ("Compare by ear"): the minimal version of
+the owner's design.
 
 - **Two forms.** *Find my filter*: the person's filter (the slot the track's source
   runs) against one candidate a step — Better / No difference / Worse —
@@ -1310,15 +1310,15 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
   stopped by two "no difference", a clear pick (a flat Beta prior,
   P > 95 %) or ten rounds. Filters only, in PCM and in SDM mode; never PCM
   against DSD; never a pair at two output rates. A list with no filter to
-  compare says why, by the reason that left out the most (since 2026-11-22,
-  B-120): none speed-tested on this computer for that mode and engine ("run
+  compare says why, by the reason that left out the most (since 2026-11-22):
+  none speed-tested on this computer for that mode and engine ("run
   the Benchmark, then compare", the Benchmark's row as the way), every other
   one too slow here, and so on; only when the answers emptied it does it say
   every kind of difference was heard as none. A filter that stopped HQPlayer
   here within a minute (`slow_start`) is left out as that.
 - **The fragment** is a FLAC cut of the track's own file — the passage the
   person chose on the sheet, 20 ms fades, after a lead that carries a mark
-  (since 2026-11-23, AB-2: the 24-bit pattern 0, +4, 0, −4, a tone at
+  (since 2026-11-23: the 24-bit pattern 0, +4, 0, −4, a tone at
   −126 dBFS under every DAC's own noise; the cut is 24-bit whatever the
   source; `transcode.flac_fragment_path_for_file`) — handed to HQPlayer
   through the media proxy. Owned PCM files here only: a track at the HQPlayer's own
@@ -1331,8 +1331,8 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
   fragment is played into its lead, paused at once (nothing is heard), and
   resumed so its sound leaves the output its step's silence after the
   sound before it, or after the person's tap.
-- **The pause holds at the lead's start** (since 2026-11-24, AB-2, F12 of
-  HQP-BENCH-63): the Pause goes out at Play's answer, not at the meter's
+- **The pause holds at the lead's start** (since 2026-11-24, a finding of
+  the benchmark's runs): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
   its meter — 32 of 32 pauses sent so in PCM and SDM on the same HQPlayer
   (2026-11-23; the 32 sent at the first frame on an idle host held there
@@ -1358,7 +1358,7 @@ ATLAS-INTEGRATION-DESIGN §13 (private); this is its minimal version.
   long after its sound its end shows (HQPlayer
   sends all-zero frames through its output delay after an entry's end, and
   sinc-M's ran 2 s longer in PCM). The silence is per step (since
-  2026-11-23, AB-2, B-131): what plays between two taps — a pair's round,
+  2026-11-23): what plays between two taps — a pair's round,
   the chain's first step, or one fragment with the one heard before it —
   waits for its own slowest end, start and resume plus 0.5 s, so a slow
   filter lengthens only the steps it is in (in the chain, whose sides are
@@ -1481,7 +1481,7 @@ extra setup on the HQPlayer side, so it went with its setting
 (`hqplayer.file_access` / `library_root`, migration 031). It returns only
 if Sautium ever scans files over the network itself.
 
-**Streams go under the stream contract (since 2026-11-29, B-191), and its
+**Streams go under the stream contract (since 2026-11-29), and its
 length rule (since 2026-12-01).** Every URL of the media proxy HQPlayer is
 handed — an owned file to an HQPlayer on another machine, a CUE slice, a
 track with no file here, the benchmark's and a comparison's signals — carries
@@ -1503,13 +1503,13 @@ plays a longer stream whole, and does not open a shorter one at all
 (`corrupted metadata block` and the track skipped; or `Skip(): not seekable!`
 and a reset). The two are exact complements at every size read: 0.75–1.22 of
 the buffer, both ways, at 16/44.1, 24/44.1 and 24/96, and for an opening from
-a second (2026-12-01, HQP-STREAM-END-1 §22). The buffer is what HQPlayer's log
+a second (measured 2026-12-01). The buffer is what HQPlayer's log
 states at every opening, `Stream buffer <bytes>/<read size>`: its FLAC reader
 5 s of the decoded PCM (rate × channels × bytes a sample — 882 000 bytes at
 16/44.1), its WAV reader 10 s, its DSF reader 10 s of the DSD bytes (DSD64
 read), its MP3 reader 400 000 bytes whatever the stream; a format whose
 buffer was not read is told no length. The line itself was read to the byte at
-16/44.1 (2026-12-01, §27): 873 180, 882 000 — exactly the buffer — and 890 820
+16/44.1 (measured 2026-12-01): 873 180, 882 000 — exactly the buffer — and 890 820
 bytes; the first two play only told their length, the last only told none, so
 a stream of exactly the buffer is told it. A DSF told its length is read with
 a range for its ID3 tag at the end first, and HQPlayer retries near the end
@@ -1622,8 +1622,8 @@ known) — for a FLAC file, a CUE slice's cut or a FLAC cut of all of a file
 whose kind this backend knows; any other take found so (a DSF's or a WAV
 cut's — HQPlayer's length of them is the entry's from its add —, or a FLAC
 cut's whose kind a restarted backend learns only when the lane asks again) is
-read from its top. Two more limits are known and kept
-(B-237): a CUE slice of a lossy source is still a 24-bit FLAC cut, a peak above
+read from its top. Two more limits are known and kept:
+a CUE slice of a lossy source is still a 24-bit FLAC cut, a peak above
 full scale clipped (the slices keep the road DLNA and the browser share); and
 the same file queued at two slots, HQPlayer's probe of the new entry in the
 moment between a start from a second and its first reading ends that take's
@@ -2065,7 +2065,7 @@ Inside a folded album, two track rows whose titles differ only by a
 featuring credit — "Eyesdown (feat. Andreya Triana)" here, "Eyesdown ft.
 Andreya Triana" as HQPlayer read the copy — are two tracks: a file's title
 is its tag's, less a remaster note alone (`canon.occurrence.file_identity`,
-since 2026-12-02, CANON-SYNC-1), and "feat." is a distinction, not litter.
+since 2026-12-02), and "feat." is a distinction, not litter.
 The fold that joined them by reading both rows (`fold_credit_duplicates`)
 is retired, as a node holding one copy could not make the same decision. An
 HQPlayer's file moves between tracks by its row as a rip does, the last
@@ -2130,7 +2130,7 @@ checked in this order — positive evidence before any absence of it:
 | `proxy_error` | the media proxy answered 404 (token not registered — the restart race), 500 (file gone, CUE cut failed), 502/504 (provider), 401/403 (a bug) | play again / check the music folder |
 | `no_fetch` | an http hand-over HQPlayer never requested (none from the hand-over to 5 s after Play) | same LAN, the firewall for the media port, the Docker forward — host and port named |
 | `rejected` | PlaylistAdd or Play refused (HQPlayer's words quoted; "Empty transport" = nothing was taken), or the expected entry missing from its playlist | the file must be readable here; a copy in HQPlayer's library: Rescan it |
-| `rate_refused` | taken, then stopped at its start without moving, where the rate check (`backend/hqp_rate_check.py`) names why — the filter HQPlayer ran, by the ratio class HQPlayer describes it with and, on an engine of 6.2.4's major, the rule drawn from what was measured there: a filter described "up" under the track's rate (sinc-M aside; one HQPlayer stopped will stop, one not tried may — sinc-Mx too, since 2026-10-23), FFT or FIR at 1:1; a DSD track by the PCM rate HQPlayer's log names it converted the track to, never by its own (PCM mode only, since 2026-10-21); in SDM first the modulator, at a rate the atlas as published (the shipped file, its release dated) measured it refused for the track's family — or HQPlayer's log names a refused rate combination (its line quoted, attributed to nothing); judged at HQPlayer's first stop when the check names a cause without a hedge — a hedged one, the adaptive output rate not known, an "up" filter not tried, and a DSD track's, at the window; HQPlayer's own advance at its deadline, or at once on its log line here | a filter HQPlayer describes as Any, the adaptive output rate in HQPlayer's own settings, a rate of HQPlayer's list every track still to play reaches (named only when every one is refused, all of one family); after an "up" filter's stop, a filter described without "up", or the track's own rate or a power-of-two multiple of it (a DSD track: twice the rate HQPlayer converted it to, or a higher power-of-two multiple); after a 1:1 refusal, another filter or rate; another modulator or rate |
+| `rate_refused` | taken, then stopped at its start without moving, where the rate check (`backend/hqp_rate_check.py`) names why — the filter HQPlayer ran, by the ratio class HQPlayer describes it with and, on an engine of 6.2.4's major, the rule drawn from what was measured there: a filter described "up" under the track's rate (sinc-M aside; one HQPlayer stopped will stop, one not tried may — sinc-Mx too, since 2026-10-23), FFT or FIR at 1:1; a DSD track by the PCM rate HQPlayer's log names it converted the track to, never by its own (PCM mode only, since 2026-10-21); in SDM first the modulator, at a rate the atlas as published (the shipped file, its release dated) measured it refused for the track's family; with the adaptive output rate on, the cause HQPlayer finds no output rate for (no rate of the track's family listed, the family's rate above the chosen one, the modulator refused at all under it; since 2026-12-05, HQPlayer's "No suitable output rate" line quoted) — or HQPlayer's log names a refused rate combination (its line quoted, attributed to nothing); judged at HQPlayer's first stop when the check names a cause without a hedge — a hedged one, the adaptive output rate not known, an "up" filter not tried, and a DSD track's, at the window; HQPlayer's own advance at its deadline, or at once on its log line here | a filter HQPlayer describes as Any, the adaptive output rate in HQPlayer's own settings, a rate of HQPlayer's list every track still to play reaches (named only when every one is refused, all of one family); after an "up" filter's stop, a filter described without "up", or the track's own rate or a power-of-two multiple of it (a DSD track: twice the rate HQPlayer converted it to, or a higher power-of-two multiple); after a 1:1 refusal, another filter or rate; another modulator or rate; with the adaptive output rate on, “48k DSD” turned on, the family's rate as the output rate, another output rate or modulator |
 | `not_played` | taken (bytes served, or a path) but never `playing`, or it stopped again | HQPlayer's log, the DSP line |
 | `unknown` / `interrupted` | nothing explains it / another action took over first (not counted) | HQPlayer's log |
 
@@ -2145,7 +2145,7 @@ screen until its close or until the status offers the diagnosis no more
 that track before) — and a sheet with the sentence, the next step and the raw
 trace; the HQPlayer screen lists the recent attempts that did not play — one
 line when none failed — with every one folded under "All plays" (since
-2026-11-22, B-125: a good play's trace is what a failed one is compared
+2026-11-22: a good play's trace is what a failed one is compared
 against). A refused rate
 combination's toast carries one action, "HQPlayer settings", which opens
 that screen with the picker that needs changing (the diagnosis's `cause`:
@@ -2337,8 +2337,25 @@ from its `settings.xml`: the three-state box is two values of `<engine>`,
 grayed, `"1"`/`"1"` checked (Desktop 6.2.4, observed 2026-10-18) — named as
 the manual names them. Grayed or checked, HQPlayer picks the rate as it plays
 (grayed took 705.6 kHz for a 44.1 kHz track under a 768 kHz default and a 2^x
-filter), so the check says nothing; another pair, or an HQPlayer elsewhere,
-reads as not known.
+filter), so the fixed rate's rule says nothing; another pair, or an HQPlayer
+elsewhere, reads as not known.
+
+Since 2026-12-05 the check also says where HQPlayer picking the rate itself
+finds none (its log: "No suitable output rate for 48000, stop"). Up to the
+chosen rate — the ceiling — the rates of HQPlayer's list the filter's class
+reaches and the modulator was not refused at are its candidates: those of
+the source's family alone when checked, any when grayed or not known; a rate
+under the source takes unless an "up" filter was measured to stop there.
+None left, the check names the first of three causes that holds: the list
+holds no rate of the family (in SDM for 48k sources: "48k DSD" off for the
+output, read from the list), the family's rate is above the ceiling (that
+rate named, the fix), or the modulator was refused at every rate of the
+family under it. A 44.1k or 48k source alone: which family HQPlayer takes
+32 kHz to is not measured. Not known, it is judged as grayed and hedged ("If
+HQPlayer picks the output rate itself…"). HQPlayer's no-rate line, read at a
+stop, lets these causes speak alone; where the check names none of them, the
+line speaks alone. The rate lists are asked again at the check's next event
+once HQPlayer here saved its `settings.xml` anew.
 
 Since 2026-10-21 the check also says what Sautium measured of HQPlayer's
 "up" on engine 6.2.4 (Desktop, PCM mode, each filter in both slots, the
@@ -2399,7 +2416,8 @@ or one bit a sample).
 
 Before a play the check speaks on the HQPlayer screen (since 2026-10-18):
 `GET /api/hqplayer/state?dsp=1` carries `rate_check`, `{"filter": […],
-"modulator": […]}` — its phrases under the row each names — for the queue
+"modulator": […], "rate": […]}` (the adaptive output rate's, under the
+output rate's row, since 2026-12-05) — its phrases under the row each names — for the queue
 from the slot HQPlayer reads (the first while nothing has played) to the
 end, judged on that read's State and lists; there the node's own atlas copy
 speaks too, the screen being the node's own. The key is absent with nothing
@@ -2668,7 +2686,7 @@ cooling — so Sautium measures it instead of predicting it
   within 90 days a benchmark sample or three listens of the key, or an
   earlier run's point that ASKED for it and ended in an answer
   (`hqp_benchmark_points`: measured, unsettled, dropped out); for as long as
-  the engine build is the same (since 2026-11-25, BENCH-GUARD-1: a build
+  the engine build is the same (since 2026-11-25: a build
   that took past the limit does not get faster with time, and a refusal is
   the engine's own rule) one HQPlayer refused, never started on this host,
   or did not start within the build limit (`slow_start`, since 2026-11-22;
@@ -2859,7 +2877,7 @@ cooling — so Sautium measures it instead of predicting it
   rate families some filters take long to prepare. Restarted out of a
   silence past those 20 s, or gone past the reconnect pauses, HQPlayer did
   not come out of the build: the point is a slow start that ended
-  (`build_end = 'ended'`, since 2026-11-25, BENCH-GUARD-1 — the kernel
+  (`build_end = 'ended'`, since 2026-11-25 — the kernel
   ending it for memory and a person's restart out of the build look alike
   from here; until then it failed and was asked again), shown as "Ended
   HQPlayer here" and never asked again on that engine; the run ends there
@@ -2884,7 +2902,7 @@ cooling — so Sautium measures it instead of predicting it
   rate of another family than their source's (only the owner's rate makes
   one — a fixed rate, or Auto playing across families where HQPlayer's
   Auto rate family is off) are planned only when the owner asks for them
-  (since 2026-11-25, BENCH-GUARD-1: the sheet's "Measure across rate
+  (since 2026-11-25: the sheet's "Measure across rate
   families…", its question saying what they may cost and that Auto rate
   family avoids the build; `{"across": true}`): every slow build and both
   ten-minute silences were that conversion, and on a 16 GB Raspberry Pi
@@ -3050,8 +3068,8 @@ families is the one setting that ran a 16 GB Pi out of memory (engine
 6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a family
 HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
 
-**Started, stopped and set from the Web UI** (since 2026-12-01,
-HQP-SERVICE-1). On a Linux node with the host agent, `./sautium hqplayer`
+**Started, stopped and set from the Web UI** (since 2026-12-01).
+On a Linux node with the host agent, `./sautium hqplayer`
 — run once HQPlayer Desktop's package is installed, before or after
 Sautium — records the unit the node may act on: your own user unit that
 runs HQPlayer is adopted by its name and never changed; with none, it makes

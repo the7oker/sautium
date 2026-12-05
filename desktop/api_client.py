@@ -129,8 +129,9 @@ class _Exchange:
     original, so the handshake is inside the deadline too; shutdown() on the
     duplicate ends the connection for every descriptor of it."""
 
-    def __init__(self, seconds: float):
+    def __init__(self, seconds: float, connect_s: Optional[float] = None):
         self.deadline = time.monotonic() + seconds
+        self.connect_s = connect_s
         self._held: list = []
 
     def watched(self, sock: socket.socket) -> socket.socket:
@@ -148,6 +149,21 @@ class _Exchange:
         if left <= 0:
             raise TimeoutError("peer exchange past its deadline")
         return min(timeout, left)
+
+    def connect(self, address, timeout: float, *rest) -> socket.socket:
+        """A connection inside the deadline and, where the client set one,
+        its connect bound: an address that drops the connection's first
+        packet costs that bound, not the whole exchange. The socket's reads
+        keep `timeout` (create_connection leaves its own on the socket)."""
+        if self.connect_s is None:
+            return socket.create_connection(address, self.within(timeout), *rest)
+        sock = socket.create_connection(address, self.within(min(timeout, self.connect_s)), *rest)
+        try:
+            sock.settimeout(self.within(timeout))
+        except TimeoutError:
+            sock.close()
+            raise
+        return sock
 
     def close(self) -> None:
         for dup, token in self._held:
@@ -168,7 +184,7 @@ def _peer_opener(ssl_ctx, exchange: _Exchange) -> urllib.request.OpenerDirector:
                 super().__init__(*args, **kwargs)
                 self._create_connection = (
                     lambda address, timeout, *rest: exchange.watched(
-                        socket.create_connection(address, exchange.within(timeout), *rest)))
+                        exchange.connect(address, timeout, *rest)))
         return _Connection
 
     class _HTTP(urllib.request.HTTPHandler):
@@ -359,6 +375,10 @@ class BackendAPIClient:
         # started: one peer's whole session (a sync, a slice run) is
         # bounded, not only each exchange in it.
         self.session_deadline: Optional[float] = None
+        # Seconds a peer connection may take to be made (None: the request's
+        # own timeout): a caller a person waits on gives up on an address
+        # that answers nothing sooner than on one that answers slowly.
+        self.connect_timeout: Optional[float] = None
 
     def _auth_headers(self, method: str, path: str, data: bytes) -> dict:
         if not self._remote:
@@ -443,7 +463,7 @@ class BackendAPIClient:
             seconds = min(seconds, self.session_deadline - time.monotonic())
             if seconds <= 0:
                 raise TimeoutError("peer session past its deadline")
-        return limit, _Exchange(seconds)
+        return limit, _Exchange(seconds, self.connect_timeout)
 
     def _open(self, req, timeout: int, exchange: Optional[_Exchange]):
         if exchange is None:
@@ -541,6 +561,13 @@ class BackendAPIClient:
         """The node key the TLS channel pinned on the last /health — what a
         cache of this peer's published state is keyed by."""
         return self._server_pubkey
+
+    @property
+    def seen_pubkey(self) -> Optional[str]:
+        """The node whose bound certificate the channel's last handshake met —
+        the pinned one, or the one a pinned handshake refused (another node
+        answers at this address); None while none was met."""
+        return peer_auth.seen_pubkey(self._ssl_ctx) if self._ssl_ctx is not None else None
 
     def get_health(self) -> Optional[dict]:
         """Fetch health status from GET /health. For a peer this is also
@@ -771,6 +798,10 @@ class BackendAPIClient:
                 breaker.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass   # that stream ended in between and its reader closed the breaker
+
+    def mb_search(self, q: str) -> Optional[dict]:
+        """Artist candidates for `q` from a peer that holds the full MB dump."""
+        return self._get_json("/api/mb/search?" + urllib.parse.urlencode({"q": q}))
 
     def mb_slice(self, names: list[str]) -> Optional[dict]:
         """Fetch raw mb_* rows for artist names from a dump-holding peer.

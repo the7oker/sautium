@@ -896,7 +896,7 @@ class LyricsEmbedding(Base):
 
 
 class ArtistBioEmbedding(Base):
-    """Artist bio embeddings (384-dimensional, chunked). One or more per artist."""
+    """Artist bio embeddings (1024-dimensional, chunked). One or more per artist."""
     __tablename__ = "artist_bio_embeddings"
 
     id = Column(Integer, primary_key=True)
@@ -905,6 +905,7 @@ class ArtistBioEmbedding(Base):
     vector = Column(Vector(1024), nullable=False)
     chunk_index = Column(Integer, nullable=False, default=0)
     chunk_text = Column(Text)
+    text_rule = Column(SmallInteger, nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
