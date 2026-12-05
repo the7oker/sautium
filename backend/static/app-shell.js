@@ -10304,13 +10304,13 @@
   // HQPlayer) follows, from the player's status: playing or paused, the
   // rate of the source HQPlayer decodes (`src_rate`) — the slot is the
   // rate's, whoever queued the track —; stopped, the slot the queue rests
-  // on, its file and the queue's version. The screen reads HQPlayer again
-  // when it moves; a status that says nothing of it — disconnected, none
-  // yet, a play whose rate HQPlayer has not said yet — moves nothing.
+  // on and its file (a copy of another rate is another file). The screen
+  // reads HQPlayer again when it moves; a status that says nothing of it —
+  // disconnected, a play whose rate HQPlayer has not said yet — is null.
   function hqpHeardKey(st) {
     if (!st || st.state === 'disconnected') return null;
     if (st.state === 'playing' || st.state === 'paused') return st.src_rate ? `on ${st.src_rate}` : null;
-    return `off ${st.track_index} ${st.media_file_id} ${st.track_id} ${st.playlist_version}`;
+    return `off ${st.track_index} ${st.media_file_id} ${st.track_id}`;
   }
   function hqpFilterSlots(st, filters, inUse, slotWord) {
     if (!st.slots_reported) {
@@ -11433,8 +11433,11 @@
     // every start) waits for nothing: its line changes in place.
     const buildKey = (b) => (!b ? '' : b.unfinished ? 'unfinished' : b.silent ? 'silent' : '');
     let shownBuilding = buildKey(window.currentStatus && window.currentStatus.building);
-    // The filter slot in use follows what is heard (hqpHeardKey)
-    let shownHeard = hqpHeardKey(window.currentStatus);
+    // The filter slot in use follows what is heard (hqpHeardKey): the key
+    // the screen was drawn at — null, a status that did not say it (a play
+    // whose rate is not said yet: its rate, when it comes, is read), or
+    // undefined, no status yet (the first one only says where things are)
+    let shownHeard = window.currentStatus ? hqpHeardKey(window.currentStatus) : undefined;
     const detachDiag = () => {
       document.removeEventListener('np-update', onDiagnosis);
       window.removeEventListener('sautium:route', onRoute);
@@ -11456,8 +11459,10 @@
       if (!!hold !== shownHold) { shownHold = !!hold; reload = true; }
       const heard = hqpHeardKey(e.detail);
       if (heard !== null) {
-        if (shownHeard !== null && heard !== shownHeard) reload = true;
+        if (shownHeard !== undefined && heard !== shownHeard) reload = true;
         shownHeard = heard;
+      } else if (shownHeard === undefined) {
+        shownHeard = null;
       }
       const building = e.detail && e.detail.building;
       if (buildKey(building) !== shownBuilding) {
@@ -12169,7 +12174,9 @@
     const favs = new Set(filter ? state.favorite_filters || [] : []);
     const st = state.state || {};
     const currentIdx = (slot === '1x' ? st.filter1x : (filter ? st.filterNx : st.shaper)) ?? -1;
-    const hr = state.headroom || {};
+    // The marks are read for the source heard: the sheet of the other slot,
+    // which does not run it, shows none — nor offers to measure for it
+    const hr = (slot && state.in_use && state.in_use.slot !== slot ? null : state.headroom) || {};
     const measured = hr[filter ? 'filters' : 'shapers'] || {};
     // Asked here and refused, never got going, or over a minute to start:
     // measured, with no speed

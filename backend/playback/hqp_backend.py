@@ -258,8 +258,9 @@ class _DspChange:
             if slot is not None:
                 # One slot: HQPlayer has no command for one, so the other goes
                 # with it as State reports it here, in this sequence — one its
-                # own window set a moment ago stays. An unset 1x stays as it is
-                # sent: `value` alone, as HQPlayer's SDK sends it.
+                # own window set a moment ago stays. An unset 1x is sent as
+                # HQPlayer's SDK sends it, `value` alone; what HQPlayer makes
+                # of that has not been measured (EVENING-FIX-1 §3.3 item 7).
                 if state is None or not state["slots_reported"]:
                     self.failed[knob] = (
                         f"HQPlayer did not report its state ({hqp.refusal()})" if state is None

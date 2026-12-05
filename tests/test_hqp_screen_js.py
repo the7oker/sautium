@@ -179,7 +179,7 @@ def test_the_filter_rows_are_hqplayers_two_slots_and_a_favourite_is_lit_only_in_
     is read again when the rate HQPlayer decodes moves — another track of
     the same rate, or paused, keeps its slot; a play whose rate is not said
     yet moves nothing; another controller's track is read by its rate —
-    and, stopped, when the slot the queue rests on or the queue changes."""
+    and, stopped, when the slot the queue rests on or its file changes."""
     out = _run(SLOTS_DRIVER % {"set": _function("hqpFilterSet(st, filters)"),
                                "hint": _const("HQP_SLOT_HINT"),
                                "slots": _function("hqpFilterSlots(st, filters, inUse, slotWord)"),
@@ -197,4 +197,4 @@ def test_the_filter_rows_are_hqplayers_two_slots_and_a_favourite_is_lit_only_in_
                  ["nx", "PCM filter · Nx", "sinc-M", "88.2 kHz and above", ""]],
         "lit": None, "line": ""}
     assert out["five"] == {"rows": [["both", "Filter", "sinc-M", "", ""]], "lit": "sinc-M", "line": ""}
-    assert out["heard"] == [None, None, "on 44100", "on 44100", None, "on 96000", "off 1 55 t1 5"]
+    assert out["heard"] == [None, None, "on 44100", "on 44100", None, "on 96000", "off 1 55 t1"]
