@@ -16,8 +16,6 @@ from api_cooldown import cooling_down
 from ensemble_instruments import present_instruments
 from track_filter import get_filtered_track_ids, describe_filters, track_filter_options
 
-# Configure logging
-logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
 
 
@@ -1740,4 +1738,5 @@ def bench(tracks):
 
 
 if __name__ == "__main__":
+    logging.config.dictConfig(LOGGING_CONFIG)
     cli()

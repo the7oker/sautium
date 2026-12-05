@@ -54,6 +54,41 @@ def test_the_access_line_keeps_no_query_and_no_client_names_a_lookup():
     assert "Private" not in out and "track.scrobble" not in out
 
 
+_LOGGING_SETUP = {"basicConfig", "dictConfig", "fileConfig"}
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    return (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+            and test.left.id == "__name__" and len(test.comparators) == 1
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value == "__main__")
+
+
+def _set_up_at_import(node: ast.AST) -> list:
+    """The lines under `node` that configure logging as its module is
+    imported: a call outside every function and `__main__` block."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return []
+    if isinstance(node, ast.If) and _is_main_guard(node.test):
+        return [line for n in node.orelse for line in _set_up_at_import(n)]
+    here = ([node.lineno] if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", None)) in _LOGGING_SETUP else [])
+    return here + [line for child in ast.iter_child_nodes(node) for line in _set_up_at_import(child)]
+
+
+def test_no_module_configures_logging_when_it_is_imported():
+    """B-277: cli.py's dictConfig at its import took pytest's log capture
+    from the first test that imported it, as any import that configures
+    logging sets the handlers and levels of whatever process imported it.
+    A process's entry point configures it: entrypoint.py and
+    desktop.backend_serve for the backend, a script's `main` or `__main__`."""
+    found = [f"{f.relative_to(REPO_ROOT).as_posix()}:{line}"
+             for part in ("backend", "desktop", "mcp", "scripts", "tests")
+             for f in sorted((REPO_ROOT / part).rglob("*.py"))
+             for line in _set_up_at_import(ast.parse(f.read_text(encoding="utf-8")))]
+    assert found == []
+
+
 def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):
     from playback import tracker
     from playback.queue import QueueItem

@@ -15,7 +15,6 @@ if hasattr(signal, "SIGUSR1"):
 
 import asyncio
 import logging
-import logging.config
 import secrets
 import sys
 import threading
@@ -73,8 +72,6 @@ def _get_index_html() -> str:
         _INDEX_HTML_CACHE = _INDEX_HTML_PATH.read_text(encoding="utf-8")
     return _INDEX_HTML_CACHE
 
-# Configure logging
-logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
 
 # Global DHT service reference (set during lifespan)
