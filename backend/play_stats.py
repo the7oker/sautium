@@ -62,9 +62,12 @@ def track_now_sql(uuid_expr: str) -> str:
     """SQL expression: the track the uuid `uuid_expr` names now, or NULL —
     itself while it is a track, else where the canon's rewrites
     (track_rewrites) took it, hop by hop to the first that is one: a uuid
-    that is a track again, its key minted anew, is its own. A streamed slot
-    keeps the uuid its outputs know its stream by, and its listen is written
-    here (B-146). UNION ends a chain that comes back on itself."""
+    that is a track again is its own — its key minted anew, or passed on in
+    a ring of one transaction (discography.move_slots: two tracks taking
+    each other's keys), where it names the other recording, as before the
+    map. A streamed slot keeps the uuid its outputs know its stream by, and
+    its listen is written here (B-146). UNION ends a chain that comes back
+    on itself."""
     return f"""(WITH RECURSIVE hop(id) AS (
                     SELECT {uuid_expr}
                     UNION

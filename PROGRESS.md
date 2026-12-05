@@ -5232,10 +5232,12 @@ nothing (B-222, OUTPUT-SCAN-1).
   DHT stop's save each held it — now each ends with the stop (a wake of its
   own, `api_client.end_peer_exchanges`, a daemon thread), and the mailbox's
   close waits for no answer. A stop with nothing in flight takes 1.3 s from
-  SIGTERM (2.6–2.9 s before, on a lab node); the bounds sum to twelve — the
-  lifespan's longest wait a router that never answers the removal of the
-  node's mapping (miniupnpc's own 3 s connect and 5 s answer), beside the
-  DHT's save and the other stops — and the compose files give fifteen.
+  SIGTERM (2.6–2.9 s before, on a lab node); the bounds sum to about
+  thirteen — the lifespan's longest wait a router that never answers the
+  removal of the node's mapping (miniupnpc's own 3 s connect and 5 s
+  answer), beside the DHT's save and the other stops, after steps that end
+  within a second — and the compose files give fifteen. A LAN warm-up probe
+  is a peer exchange the stop ends too.
 - **A signal is said before the end** (2026-10-21). The launcher had no
   handler at all, so SIGTERM and SIGHUP ended it at Python's default —
   nothing in launcher.log, the backend and PostgreSQL left running — and

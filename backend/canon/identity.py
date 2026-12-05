@@ -271,7 +271,8 @@ def _join_target_group(db: Session, sid: int, track: str) -> None:
 def lock_listens(db: Session, *track_ids) -> None:
     """Lock the row of each track that exists until this transaction ends,
     against a listen of it being written (play_stats.TRACK_LISTEN_SHARE_SQL)
-    — in one order, so two rewrites never wait for each other's."""
+    — the tracks of one call in one order; a transaction of many rewrites
+    takes them call by call, as it changes them."""
     db.execute(text("SELECT 1 FROM tracks WHERE id = ANY(CAST(:ids AS uuid[])) "
                     "ORDER BY id FOR NO KEY UPDATE"),
                {"ids": sorted({str(t) for t in track_ids})})

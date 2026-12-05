@@ -627,6 +627,88 @@ def test_a_transaction_that_rewrites_many_tracks_holds_no_lock_entry_a_track(nod
     engine.dispose()
 
 
+def test_a_save_lets_go_of_the_row_of_a_track_its_read_left(node, lastfm, scratch_dsn, monkeypatch):
+    """B-146: the save shares its track's row, and the read moves on while
+    that track stays — the file moved to another track that exists (a
+    retag of a file whose track keeps other copies). A rewrite that locks
+    the second track and then the first meets the save: holding the first
+    while it waits for the second, the save and the rewrite waited on each
+    other until PostgreSQL ended one — the listen, or the rewrite. The save
+    lets the first row go before it asks for the second."""
+    import psycopg2
+    from play_stats import TRACK_LISTEN_SHARE_SQL
+    from playback import tracker
+    it = _queue(node)[0]
+    first, second = it.track_id, node["tracks"][1]
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    both, go, failed = threading.Event(), threading.Event(), []
+
+    def rewrite():
+        conn = psycopg2.connect(scratch_dsn)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM tracks WHERE id = %s FOR NO KEY UPDATE", (second,))
+                cur.execute("SELECT 1 FROM tracks WHERE id = %s FOR NO KEY UPDATE", (first,))
+                both.set()
+                go.wait(20)
+            conn.commit()
+        except psycopg2.Error as e:
+            failed.append(e)
+        finally:
+            conn.close()
+
+    rewriting = threading.Thread(target=rewrite)
+
+    class _Hopping:
+        """The save's cursor: the file moves on before its first lock, the
+        rewrite begins before its second."""
+
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, sql, params=None):
+            if sql == TRACK_LISTEN_SHARE_SQL and params["t"] == first:
+                node["cur"].execute("UPDATE media_files SET track_id = %s WHERE id = %s",
+                                    (second, node["files"][0]))
+            elif sql == TRACK_LISTEN_SHARE_SQL and params["t"] == second:
+                rewriting.start()
+                look = psycopg2.connect(scratch_dsn)
+                look.autocommit = True
+                with look.cursor() as cur:
+                    end = time.monotonic() + 10
+                    while not both.is_set() and time.monotonic() < end:
+                        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = "
+                                    "current_database() AND wait_event_type = 'Lock'")
+                        if cur.fetchone()[0]:
+                            break           # the rewrite waits on the row the save holds
+                        time.sleep(0.02)
+                look.close()
+            return self._cur.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+    real = tracker._transaction
+
+    @contextlib.contextmanager
+    def hopping(**kwargs):
+        with real(**kwargs) as cur:
+            yield _Hopping(cur)
+
+    monkeypatch.setattr(tracker, "_transaction", hopping)
+    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+    end.start()
+    assert both.wait(10)                            # the first row was let go
+    assert _waiting_on_a_lock(node)                 # the save waits on the rewrite's second
+    go.set()
+    rewriting.join(10)
+    end.join(10)
+    assert not end.is_alive() and not rewriting.is_alive() and failed == []
+    assert _listens(node) == [(second, started, 150.0, True, False, node["files"][0])]
+
+
 @pytest.mark.parametrize("how", ["rename", "merge"])
 def test_a_streamed_listen_follows_the_canons_rewrite_and_its_slot_keeps_its_uuid(
         node, lastfm, scratch_dsn, how):
