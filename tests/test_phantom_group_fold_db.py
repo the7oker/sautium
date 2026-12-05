@@ -87,19 +87,25 @@ def _insert(dsn, structural):
         conn.close()
 
 
-def _share(dsn, chunks):
-    """What share.apply_import does: each chunk on its own, unfolded, and
-    the landing once at the end."""
-    import seed_import
-    conn = psycopg2.connect(dsn)
-    try:
-        slotted = set()
-        for chunk in chunks:
-            seed_import.insert_structural(conn, chunk, fold=False)
-            slotted.update(s["album_id"] for s in chunk.get("album_tracks") or [])
-        seed_import.land_tracklists(conn, slotted)
-    finally:
-        conn.close()
+def _share(dsn, monkeypatch, objects, cancel=None):
+    """share.apply_import over `objects` as read_export would give them (the
+    verify pass's plan stood in: what it reads is the file's signature)."""
+    import share
+    monkeypatch.setattr(share, "plan_import", lambda path, db_dsn, progress=None: {
+        "phantom_layer_off": False, "needs_confirm": False, "summary": {"tracks": 0}, "have": {}})
+    monkeypatch.setattr(share, "read_export", lambda path: iter(objects))
+    return share.apply_import(Path("share.sautium-share"), dsn, cancel=cancel)
+
+
+def _sections(s, split_slots_at=None):
+    """A share's structural sections in FK order, the slots in two lines."""
+    slots = s["album_tracks"]
+    lines = [slots[:split_slots_at], slots[split_slots_at:]] if split_slots_at else [slots]
+    return ([{"section": "artists", "rows": s["artists"]}, {"section": "albums", "rows": s["albums"]},
+             {"section": "tracks", "rows": s["tracks"]}]
+            + [{"section": "album_tracks", "rows": line} for line in lines]
+            + [{"section": "track_artists", "rows": s["track_artists"]},
+               {"section": "album_artists", "rows": s["album_artists"]}])
 
 
 def _group_rows(cur, group):
@@ -172,7 +178,7 @@ def test_the_group_lookup_takes_the_imported_row_before_a_mint(cur, library, scr
     assert album == seed
 
 
-def test_a_share_import_folds_once_every_slot_of_the_album_is_in(cur, library, scratch_dsn):
+def test_a_share_import_folds_once_every_slot_of_the_album_is_in(cur, library, scratch_dsn, monkeypatch):
     """The share import gives each section on its own, in FK order, a
     section in lines of 500 rows — one album's slots may straddle two. The
     fold waits for the last: the author's slots hold every position, the
@@ -181,12 +187,31 @@ def test_a_share_import_folds_once_every_slot_of_the_album_is_in(cur, library, s
     group = str(uuid.uuid4())
     mint, _ = _mint(cur, group)
     shared, shared_tracks, s = _structural(group, picked=False)
-    slots = s["album_tracks"]
-    _share(scratch_dsn, [{"artists": s["artists"]}, {"albums": s["albums"]}, {"tracks": s["tracks"]},
-                         {"album_tracks": slots[:2]}, {"album_tracks": slots[2:]},
-                         {"track_artists": s["track_artists"]}, {"album_artists": s["album_artists"]}])
+    _share(scratch_dsn, monkeypatch, _sections(s, split_slots_at=2))
     assert [r["id"] for r in _group_rows(cur, group)] == [shared]
     assert _slots(cur, shared) == [(n, t, SIG) for n, t in enumerate(shared_tracks, 1)]
+
+
+def test_a_share_import_cut_short_in_its_analysis_has_folded_already(cur, library, scratch_dsn,
+                                                                    monkeypatch):
+    """The structural sections end where the envelopes begin: the fold is
+    made there, so a cancel during the long analysis import leaves one row,
+    as nothing would fold the pair later (the step runs once a database)."""
+    import threading
+    import share
+    group = str(uuid.uuid4())
+    _mint(cur, group)
+    shared, _, s = _structural(group, picked=False)
+    cancel = threading.Event()
+
+    def objects():
+        yield from _sections(s)
+        yield {"envelope": "segments", "data": {"items": []}}
+        cancel.set()
+        yield {"envelope": "segments", "data": {"items": []}}
+    with pytest.raises(share.ShareError):
+        _share(scratch_dsn, monkeypatch, objects(), cancel=cancel)
+    assert [r["id"] for r in _group_rows(cur, group)] == [shared]
 
 
 def test_a_group_with_a_copy_is_left_as_it_is(cur, library, scratch_dsn):

@@ -164,7 +164,19 @@ def test_on_a_node_with_the_dump_the_names_are_its_catalogues(cur, library, monk
     assert cur.fetchone() is None
 
 
-def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, library, monkeypatch):
+def _artist_reading_first(accented_first: bool) -> str:
+    """An artist name under which the step (ordered by track id) reads the
+    "Aïda" track before the "Aida" one, or after it."""
+    for n in range(200):
+        name = f"Miles Davis {n}"
+        if (str(track_uuid("Aïda", name)) < str(track_uuid("Aida", name))) == accented_first:
+            return name
+    raise AssertionError("no such name in 200")
+
+
+@pytest.mark.parametrize("accented_first", [True, False])
+def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, library, monkeypatch,
+                                                                           accented_first):
     """"Aida" holds a slot of the recording MusicBrainz names "Aïda" and one
     of the recording it names "Aida"; "Aïda" holds a slot of the latter.
     Each old track is the other's new one: whichever the step reads first,
@@ -172,13 +184,14 @@ def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, 
     (the master's copy had six such slots)."""
     import mb_answers
     monkeypatch.setattr(mb_answers, "required", lambda: True)
+    name = _artist_reading_first(accented_first)
     artist = str(uuid.uuid4())
-    cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Miles Davis')", (artist,))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, name))
     accented, plain = _named(cur, "Aïda"), _named(cur, "Aida")
-    aida, aida_accent = str(track_uuid("Aida", "Miles Davis")), str(track_uuid("Aïda", "Miles Davis"))
-    one = _one_slot(cur, artist, "Aida", accented)
-    two = _one_slot(cur, artist, "Aida", plain)
-    three = _one_slot(cur, artist, "Aïda", plain)
+    aida, aida_accent = str(track_uuid("Aida", name)), str(track_uuid("Aïda", name))
+    one = _one_slot(cur, artist, name, "Aida", accented)
+    two = _one_slot(cur, artist, name, "Aida", plain)
+    three = _one_slot(cur, artist, name, "Aïda", plain)
     _restate()
     assert _slot(cur, one, 1) == (aida_accent, "Aïda")
     assert _slot(cur, two, 1) == (aida, "Aida")
@@ -186,10 +199,10 @@ def test_two_recordings_whose_spellings_swap_end_on_their_names_in_one_run(cur, 
     assert _restate()["slots"] == 0
 
 
-def _one_slot(cur, artist, title, rec):
-    """A phantom album of one slot, keyed under Miles Davis."""
+def _one_slot(cur, artist, name, title, rec):
+    """A phantom album of one slot, keyed under the artist's name."""
     album = str(uuid.uuid4())
-    tid = str(track_uuid(title, "Miles Davis"))
+    tid = str(track_uuid(title, name))
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Sorcerer')", (album,))
     cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING", (tid, title))
     cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary') "

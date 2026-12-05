@@ -294,7 +294,9 @@ def land_tracklists(conn, album_ids) -> None:
     from database import session_on
     db = session_on(conn)
     try:
-        fold_phantom_mints(db, album_ids)
+        if fold_phantom_mints(db, album_ids)["pairs"]:
+            with conn.cursor() as cur:
+                cur.execute("NOTIFY sautium_library")
         settle_slots(conn, album_ids)
         conn.commit()
     finally:

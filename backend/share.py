@@ -510,6 +510,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
     try:
         done = 0
         slotted: set = set()
+        landed: set = set()
         for obj in read_export(path):
             if cancel.is_set():
                 raise ShareError("import cancelled")
@@ -523,6 +524,12 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
             elif "envelope" in obj:
+                # the structural sections end where the envelopes begin: the
+                # tracklists land before the long analysis import, which a
+                # cancel or a failure may cut short
+                if slotted - landed:
+                    seed_import.land_tracklists(conn, slotted - landed)
+                    landed |= slotted
                 category, data = obj["envelope"], obj["data"]
                 if existing_only:
                     data = {**data, "items": keep_existing(_ITEM_REFS[category], data["items"], have)}
@@ -535,8 +542,10 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         # credits are in (a section is a chunk; insert_structural's own pass
         # saw the slots before the credits): canon.occurrence; and this
         # node's own mints of their groups folded in, once every slot of an
-        # album is (a line of 500 rows can end inside one: B-262)
-        seed_import.land_tracklists(conn, slotted)
+        # album is (a line of 500 rows can end inside one: B-262) — at the
+        # first envelope, or here for a file that carries none
+        if slotted - landed:
+            seed_import.land_tracklists(conn, slotted - landed)
     finally:
         client._close_conn()
         conn.close()

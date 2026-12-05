@@ -789,6 +789,7 @@ _SLOT_NAMES_SQL = """
       JOIN {names} rn ON rn.gid = atr.recording_mbid
      WHERE rn.name <> t.title
        AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = atr.album_id)
+     ORDER BY atr.track_id, atr.album_id, atr.disc, atr.position
 """
 
 
