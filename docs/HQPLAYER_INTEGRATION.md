@@ -2571,8 +2571,8 @@ build, CUDA offload (filters can run on the GPU, modulators never do), memory,
 cooling — so Sautium measures it instead of predicting it
 (`backend/playback/hqp_load.py`, `hqp_benchmark.py`):
 
-- **process_speed: observed** on Desktop 6.2.3 (a high-end laptop: a 24-core
-  mobile CPU, full CUDA offload to its GPU) playing a 44.1 kHz FLAC at DSD256 with poly-sinc-gauss-xla and
+- **process_speed: observed** on Desktop 6.2.3 (a laptop with full CUDA
+  offload to its GPU) playing a 44.1 kHz FLAC at DSD256 with poly-sinc-gauss-xla and
   ASDM7ECv3: 2.50–2.64 from one second to the next (±3 % of jitter on a steady
   setting), `output_fill` 0.99–1.0, `input_fill` -1. What it means at the
   boundary is measured per host: the benchmark records the speed at which a

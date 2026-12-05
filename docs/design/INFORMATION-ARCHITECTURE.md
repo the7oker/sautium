@@ -988,7 +988,7 @@ All Genre blocks roll up into a single `(new endpoint)` GET
 |-------|------------|-----------|
 | Identity (avatar, name, login, invite, city, bio) | `user_profile` columns (`display_name`, `city`, `bio`, `avatar_cover_id`; the table, one row, is `user_profile` — corrected 2026-12-05) **(new)** + `(new endpoint)` GET/PUT `/api/profile` | + avatar upload via existing covers pipeline |
 | Account (email, password, Last.fm, scrobbling) | existing flows (email-verify worker, Argon2id password, Last.fm OAuth) | — |
-| Hardware profile | `/api/settings/hardware` — auto-detected tier, read-only | — |
+| Hardware profile | `/api/settings/hardware` — auto-detected tier, read-only (as of 2026-12-05 the tier stays read-only; `PUT /hardware/models` and `/hardware/models/kept` set the owner's model switches) | — |
 | Audio chain (gear list) | `user_gear` table **(new)** joined to `gear_models` **(new)** + `(new endpoint)` GET/POST/DELETE `/api/profile/gear` | + per-item privacy granularity |
 | ~~Sociability placeholder~~ | removed from the screen; `user_profile.open_to_meet` kept for Phase 2 | + Phase 2 active feature, when discovery exists |
 

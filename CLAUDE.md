@@ -3,7 +3,7 @@
 AI-powered management system for a personal FLAC library: audio analysis,
 semantic search, recommendations, HQPlayer integration, a serverless P2P
 network between collectors. Python 3.11+, FastAPI, PostgreSQL 18 + pgvector
-(keep the major: the volume is a PG18 datadir), CLAP and BGE-M3, libtorrent's
+(keep the major: a PG18 datadir), CLAP and BGE-M3, libtorrent's
 DHT (never pure-Python `kademlia`: no BT DHT). What changed when: `git log`.
 
 **This file holds rules and pointers only.** Dated facts, mechanisms and
@@ -13,12 +13,12 @@ design records live in their area's doc:
 |---|---|
 | Decisions, gotchas | `PROGRESS.md` |
 | Data model, identity, canon, enrichment, external APIs | `docs/DATABASE_ARCHITECTURE.md` |
-| Stack, Docker, host agent, library roots, identity files, agent CLIs | `docs/design/NODE-RUNTIME.md` |
-| P2P: sync, DHT, slices, relays, chat, diagnostics, settings, accounts | `P2P_NETWORK.md`, `docs/design/P2P-SYNC-INTEGRITY.md` |
+| Stack, Docker, host agent, roots, identity, agent CLIs | `docs/design/NODE-RUNTIME.md` |
+| P2P, its settings, accounts | `P2P_NETWORK.md`, `docs/design/P2P-SYNC-INTEGRITY.md` |
 | Profiles, model switches, background work, night dumps | `docs/design/HARDWARE-TIERS.md` |
 | Streaming, the demo channel | `docs/design/PHANTOM-DISCOVERY.md` § Streaming |
 | Backup, share, life-data merge | `docs/design/BACKUP.md` |
-| Releases, the node's images, the seed | `docs/RELEASING.md` |
+| Releases, images, the seed | `docs/RELEASING.md` |
 | HQPlayer | `docs/HQPLAYER_INTEGRATION.md`, `docs/HQPLAYER_KNOWLEDGE_BASE.md` |
 | UI | `backend/static/CLAUDE.md`, `docs/design/` |
 | Key modules, path → doc | `docs/README.md` § Code map |
@@ -82,8 +82,9 @@ design records live in their area's doc:
   removes them needs his yes for that named step (HARDWARE-TIERS § 7).
 - **What the launcher and the Docker node must agree on exactly** (the seal
   gate, the carry SQL, the DHT announce query, the walk) lives in `desktop/`
-  and the backend imports it, never a copy. The mirrored `master_node.py` and
-  `invite_tokens.py` (`backend/`, `desktop/p2p/`) are edited in both.
+  and the backend imports it, never a copy. The mirrored `master_node.py`,
+  `invite_tokens.py` and `record_sig.py` (`backend/`, `desktop/p2p/`; the
+  import gate reads the desktop copy) are edited in both.
 
 ---
 
@@ -221,9 +222,10 @@ The records, with mechanics and dates: `docs/DATABASE_ARCHITECTURE.md`.
 
 ## Docker & Runtime Layout
 
-Records (each compose file's ports among them): `docs/design/NODE-RUNTIME.md`;
-images: `docs/RELEASING.md`.
+Records: `docs/design/NODE-RUNTIME.md`; images: `docs/RELEASING.md`.
 
+- **The LAN-only ports publish on IPv4 alone** (`0.0.0.0:8800:8000`, 8830,
+  8831), but in `docker-compose.yml`: the Windows host's forward holds them.
 - `sautium-backend` owns **play tracking**; no separate tracker daemon.
 - **The code is read-only to the node** (`./backend`, `./mcp` `:ro`); what it
   writes has its own bind and is untrusted to RUN; a NEW mount never goes

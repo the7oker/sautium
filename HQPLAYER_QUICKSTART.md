@@ -2,8 +2,8 @@
 
 Sautium plays through HQPlayer Desktop 5 or 6 and HQPlayer Embedded 6: it
 keeps the queue, mirrors it into HQPlayer's playlist, and sets the filter,
-modulator, rate and matrix profile from its HQPlayer screen and its
-assistant. HQPlayer itself — its licence, and its output device on Windows
+modulator, mode and rate and the matrix profile from its HQPlayer screen (its
+assistant sets the filter, the modulator and the matrix profile). HQPlayer itself — its licence, and its output device on Windows
 and macOS — is set in HQPlayer's own window. (Checked against the code on
 2026-12-05.)
 
@@ -37,14 +37,18 @@ HQPlayer and change the settings its control protocol does not reach.
    several). Otherwise it makes `sautium-hqplayer.service` — HQPlayer with no
    display, its memory capped by this machine's — and asks once whether
    HQPlayer starts with the computer (`--at-boot` / `--no-at-boot` answer
-   ahead). A machine with less than 8 GB of memory gets no service made.
-3. Follow the root lines it prints, if any: lingering, so that HQPlayer keeps
-   running after you sign out; on a Raspberry Pi, the memory controller the
-   cap needs.
+   ahead). Under 6 GiB of memory (a 4 GB board) no service is made.
+3. Follow the root line it prints, if any: on a Raspberry Pi, the memory
+   controller the cap needs. HQPlayer keeps running after you sign out only
+   with lingering on, whose root line `./sautium` prints.
 4. Register HQPlayer's licence in its own window.
-5. Pick HQPlayer in **More → Audio output**. Its screen then shows **HQPlayer
-   on this computer**: Start, Stop and Restart; the DAC it plays to; DAC
-   bits, Auto rate family, Direct SDM, its log and Control from network.
+5. Pick HQPlayer in **More → Audio output**. If the scan does not list it,
+   turn on **Allow control from network** in HQPlayer and press **Rescan
+   network**, or use **Add device by address** with `localhost`.
+6. With the host agent installed (`./sautium` does it), HQPlayer's screen
+   shows **HQPlayer on this computer** — Start, Stop and Restart — and
+   **HQPlayer's own settings**: Output (the DAC it plays to), DAC bits, Auto
+   rate family, Direct SDM, Log, and Control from network while it is off.
    HQPlayer restarts to take a change.
 
 `./sautium hqplayer --forget` hands HQPlayer back: a service Sautium made is
@@ -99,8 +103,8 @@ the LAN behind unguessable links and is not meant for anything beyond it.
 
 ## 5. When HQPlayer is not found or does not play
 
-- **Not in the list:** turn on Allow control from network and press Rescan,
-  or add it by address. Check that its firewall lets UDP and TCP 4321 in.
+- **Not in the list:** turn on Allow control from network and press Rescan
+  network, or add it by address. Check that its firewall lets UDP and TCP 4321 in.
 - **"Not answering":** HQPlayer is closed, or its control port is blocked.
   An Embedded box in its trial mode stops answering after half an hour while
   the scan still sees it; restart it or register it.

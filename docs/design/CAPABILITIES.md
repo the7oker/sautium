@@ -276,12 +276,12 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 |---|---|---|
 | Transfer of audio or files between nodes | "Not a capability of this project and not a planned one" — `PHANTOM-DISCOVERY.md` § Out of scope | `grep -rnE 'add_torrent\|create_torrent\|add_magnet' desktop backend` → 0; libtorrent serves the DHT only |
 | Logins to streaming services, decryption, bulk retrieval of a catalogue | a capability that must stay out of the tree — `CLAUDE.md` § Public repository rules | core registers two providers — `streaming/service.py: init` |
-| Unlimited streaming of music not owned | the demo ledger is "the product's legal posture, not a preference" — `CLAUDE.md` § Enrichment Pipeline Conventions | no setting reads or bypasses `demo_plays` |
+| Unlimited streaming of music not owned | the demo ledger is "the product's legal posture, not a preference" — `PHANTOM-DISCOVERY.md` § Streaming: the switch and the demo channel (the rule: `CLAUDE.md` § Enrichment Pipeline Conventions) | no setting reads or bypasses `demo_plays` |
 | Several users or profiles on one node | "one node, one account" — `SECURITY.md` | `user_profile` is one row (`CHECK (id = 1)`); `grep -E '\buser_id\b\|\baccount_id\b'` over the schema and Python → 0 |
 | Last.fm data and lyrics over the network | Last.fm's API terms; lyrics are copyrighted text — `P2P_NETWORK.md` § Last.fm data is node-local, `BACKUP.md` § Data classes | no pull handler for either — `desktop/p2p/sync_queries.py: PULL_HANDLERS` |
 | TLS on the Web UI | a certificate a phone trusts cannot exist for a LAN address — `SECURITY.md` | `entrypoint.py` serves plain HTTP |
 | A sync button | the sync runs itself — `P2P_NETWORK.md` § Layered sync flow | `grep -rniE 'sync now\|trigger_sync'` → 0 |
-| A hardware-tier picker | detection must be good enough on its own — `HARDWARE-TIERS.md` § 4 | `GET /api/settings/hardware` reads the tier; its two PUTs (`/hardware/models`, `/hardware/models/kept`) set the owner's model switches, never the tier |
+| A hardware-tier picker | detection must be good enough on its own — `HARDWARE-TIERS.md` § 4 | `GET /api/settings/hardware` reads the tier; its PUTs (`/hardware/models`, `/hardware/models/kept`) set the owner's model switches and `DELETE /hardware/models/cache` removes the downloaded models, never the tier |
 | HQPlayer connection form, mount mode, path mapping | the address says how files reach it — `docs/HQPLAYER_INTEGRATION.md` | `desktop/migrations/031_hqp_no_mount_mode.sql` |
 | Auto-resume after an HQPlayer restart | "deliberately not done" — `docs/HQPLAYER_INTEGRATION.md` | HQPlayer, back and stopped, gets the queue at its first answer; the play press starts it |
 | Social feed, gamification | anti-patterns — `POSITIONING.md` | — |

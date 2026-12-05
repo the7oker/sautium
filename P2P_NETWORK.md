@@ -2013,7 +2013,7 @@ answers, so all of that stopped at once:
   classifiers went with the bios they read.
 - **Files**: the share export is format v2 (a v1 file carried the layer and
   is refused); the seed bundle went to v3 (`seed-v3` release,
-  `backend/seed/bundle.json`; v4 since — 2026-12-05) with the analysis half only — a fresh node's own
+  `backend/seed/bundle.json`; v4 as of 2026-12-05) with the analysis half only — a fresh node's own
   enrichment fetches the picks' bios and tags on its first background pass,
   as for any artist.
 - **What stays local and keeps working**: the Last.fm `listeners` count as

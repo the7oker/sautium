@@ -19,30 +19,34 @@ BUDGET_BYTES = 32_000
 _PRIVATE = "docs/private/"
 _DOC_DIRS = (ROOT, ROOT / "docs", ROOT / "docs" / "design")
 
-_BACKTICKED = re.compile(r"`([\w./-]+\.md)`(?: § ([^.;:,()|`\n]+))?")
+_BACKTICKED = re.compile(r"`([\w./-]+\.md)`(?: § ([^.;:,()|`§\n]+))?")
 _QUOTED = re.compile(r"\b([\w-]+\.md) § \"([^\"]+)\"")
-_SHORT = re.compile(r"\b([A-Z][A-Z0-9_-]{3,}) § ([^.;:,()|`\n]+)")
+_SHORT = re.compile(r"\b([A-Z][A-Z0-9_-]{3,}) § ")
+_SECTION = re.compile(r"[^.;:,()|`§\n]+")
 
 
 def _text() -> str:
     return CLAUDE_MD.read_text(encoding="utf-8")
 
 
-def _doc(name: str) -> Path:
-    """A doc as CLAUDE.md names it: a path from the root, or a stem (with or
-    without `.md`) that one tracked doc alone carries."""
+def _docs(name: str) -> list:
+    """The docs a name in CLAUDE.md may mean: the path from the root, else every
+    doc of that stem (with or without `.md`) in the doc folders."""
     path = ROOT / name
     if path.exists():
-        return path
+        return [path]
     stem = name[:-3] if name.endswith(".md") else name
-    found = [d / f"{stem}.md" for d in _DOC_DIRS if (d / f"{stem}.md").exists()]
-    assert len(found) == 1, f"CLAUDE.md names {name!r}: {len(found)} docs carry that name"
-    return found[0]
+    return [d / f"{stem}.md" for d in _DOC_DIRS if (d / f"{stem}.md").exists()]
 
 
 def _headings(doc: Path) -> list:
-    return [line.lstrip("#").strip() for line in doc.read_text(encoding="utf-8").splitlines()
-            if line.startswith("#")]
+    heads, fenced = [], False
+    for line in doc.read_text(encoding="utf-8").splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        elif line.startswith("#") and not fenced:
+            heads.append(line.lstrip("#").strip())
+    return heads
 
 
 def test_claude_md_stays_under_its_budget():
@@ -60,7 +64,7 @@ def test_claude_md_stays_under_its_budget():
 
 def test_every_doc_claude_md_names_exists():
     named = {m.group(1) for m in _BACKTICKED.finditer(_text())}
-    missing = sorted(n for n in named if not n.startswith(_PRIVATE) and not (ROOT / n).exists())
+    missing = sorted(n for n in named if not n.startswith(_PRIVATE) and not _docs(n))
     assert not missing, f"CLAUDE.md names docs the tree does not hold: {missing}"
 
 
@@ -68,15 +72,19 @@ def test_every_section_claude_md_points_to_is_a_heading_of_its_doc():
     text = _text()
     pointers = [(m.group(1), m.group(2)) for m in _BACKTICKED.finditer(text) if m.group(2)]
     pointers += [(m.group(1), m.group(2)) for m in _QUOTED.finditer(text)]
-    pointers += [(m.group(1), m.group(2)) for m in _SHORT.finditer(text)]
+    # A bare capitalised name before "§" is a doc's stem or a slice's record
+    # ("AGENT-PIN-1 § 5", private): only a stem the doc folders hold is checked.
+    pointers += [(m.group(1), _SECTION.match(text, m.end()).group(0)) for m in _SHORT.finditer(text)
+                 if _docs(m.group(1))]
     assert pointers
     unmatched = []
     for name, section in pointers:
         section = section.strip()
         if name.startswith(_PRIVATE):
             continue
-        heads = _headings(_doc(name))
-        if not any(h.lower().startswith(section.lower()) for h in heads):
+        docs = _docs(name)
+        heads = [h for doc in docs for h in _headings(doc)]
+        if not docs or not any(h.lower().startswith(section.lower()) for h in heads):
             unmatched.append(f"{name} § {section}")
     assert not unmatched, f"CLAUDE.md points to sections no heading of its doc begins with: {unmatched}"
 

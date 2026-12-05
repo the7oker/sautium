@@ -10,7 +10,7 @@ implementation details live in the code, DB and git history.
 | Phase | Scope | Status |
 |-------|-------|--------|
 | **P1** | Docker env, scanner, CLAP embeddings, audio similarity search, Claude integration | DONE |
-| **P2** | Last.fm enrichment (bios, tags, similar; the album wiki fetch was removed 2026-06-09), text embeddings (BGE-M3), enhanced RAG | DONE |
+| **P2** | Last.fm enrichment (bios, tags, similar; the album wiki fetch was removed 2026-06-09), text embeddings (BGE-M3), enhanced RAG (the RAG assistant later removed) | DONE |
 | **P3.1** | Audio feature extraction (librosa + CLAP zero-shot, no essentia) | DONE |
 | **P3.2** | HQPlayer control via XML protocol (port 4321) | DONE |
 | **P3.3** | MCP server for HQPlayer + PostgreSQL + search + gear (48 tools) | DONE |
@@ -611,7 +611,7 @@ implementation details live in the code, DB and git history.
   `backend/codex_runner.py` + `codex_cli.py`, provider id `codex`). Mirrors
   the Claude runner (watchdog, stderr drain, non-root demote, the same
   StreamEvent contract) with every difference forced by the CLI — the
-  current settings are listed in CLAUDE.md's Tech Stack; the reasons:
+  current settings are listed in `docs/design/NODE-RUNTIME.md` § The stack; the reasons:
   - The assistant prompt is a file passed as `model_instructions_file`,
     which REPLACES codex's built-in coding-agent prompt and is re-read on
     every spawn, `exec resume` included (measured 2026-08-25). As
@@ -1810,6 +1810,10 @@ listening.
   backend thread rebuilds the ranking (a burst folded), and Home reads the
   stored ids, 13 ms. Per visit, eight HNSW walks had run, and a background
   pass evicted the vector index between visits (~1 s of cold reads).
+- **"It never rebuilds" was the ranking, not a cache.** There was none; the
+  shelf changed with every completed listen. A day of one artist's records
+  filled five of the eight seed slots, and 45 minutes of another record
+  then moved 1 of the 20 tiles.
 - **Index drift.** The master lacked an index 001 had declared since the
   canonical-tracks schema (its database is older than the unified 001):
   migration 024.
@@ -2986,6 +2990,6 @@ sharing the card HQPlayer's CUDA offload uses.
 
 ## References
 
-- `CLAUDE.md` — project spec, tech stack, phase definitions
+- `CLAUDE.md` — the rules and the pointers; `docs/README.md` — every document
 - `P2P_NETWORK.md` — P2P design decisions and architecture
 - `git log` — what was done, when, by whom
