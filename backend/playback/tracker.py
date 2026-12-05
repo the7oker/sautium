@@ -25,7 +25,7 @@ from psycopg2.extras import RealDictCursor
 from api_cooldown import cooling_down
 from config import settings
 from db_pool import transaction as _transaction
-from play_stats import PLAY_STATS_SQL, TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL, track_now_sql
+from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_SHARE_SQL, track_now_sql
 
 logger = logging.getLogger(__name__)
 
@@ -311,10 +311,10 @@ _INSERT_LISTEN = (
 
 def _write_listen(p: dict) -> None:
     """A finished listen's row and its track's stats, in one transaction
-    that first waits out a rewrite of that track in flight
-    (play_stats.TRACK_LISTENS_LOCK, B-146): the row is written before the
-    canon's rewrite, which then carries it, or after it — the track read
-    again once the lock is held, against what the rewrite left."""
+    that first waits out a rewrite of that track in flight — its row shared
+    (play_stats.TRACK_LISTEN_SHARE_SQL, B-146): the row is written before
+    the canon's rewrite, which then carries it, or after it — the track read
+    again once the row is held, against what the rewrite left."""
     with _transaction(cursor_factory=RealDictCursor) as cur:
         held = None
         while True:
@@ -322,10 +322,11 @@ def _write_listen(p: dict) -> None:
             track = cur.fetchone()["t"]
             if track == held:
                 break
-            # A rewrite that committed between the read and its key moved the
-            # listen on, to a track whose next rewrite only that track's key
-            # holds off: its key too, until the read stands under the key held
-            cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": track})
+            # A rewrite that committed between the read and the lock moved the
+            # listen on (a row renamed or merged away is no longer there to
+            # share), to a track whose next rewrite only that track's row
+            # holds off: its row too, until the read stands under the row held
+            cur.execute(TRACK_LISTEN_SHARE_SQL, {"t": track})
             held = track
         cur.execute(_INSERT_LISTEN, p)
         row = cur.fetchone()

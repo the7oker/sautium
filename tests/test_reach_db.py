@@ -465,10 +465,11 @@ class _Rewriting:
 
 
 def _waiting_on_a_lock(node) -> bool:
-    """Some statement of this cluster waits for a lock another holds."""
+    """A statement on this database waits for a lock another holds."""
     end = time.monotonic() + 10
     while time.monotonic() < end:
-        node["cur"].execute("SELECT count(*) FROM pg_locks WHERE NOT granted")
+        node["cur"].execute("SELECT count(*) FROM pg_stat_activity "
+                            "WHERE datname = current_database() AND wait_event_type = 'Lock'")
         if node["cur"].fetchone()[0]:
             return True
         time.sleep(0.02)
@@ -551,13 +552,13 @@ def test_a_listen_saved_before_the_canons_rewrite_is_carried_by_it(node, lastfm,
 def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_written_on_the_last(
         node, lastfm, scratch_dsn, monkeypatch):
     """B-146: the save read its track, and a rewrite of it committed before
-    the save held that track's key — the file now on a second uuid, whose
-    own rewrite begins right after. The key of the first track holds off
-    none of the second's rewrites: the save reads its track again under the
-    key it holds, takes the next one's key, and writes once the read stands
-    — on the uuid the last rewrite leaves, never against a row a rewrite
-    has locked and then moved."""
-    from play_stats import TRACK_LISTENS_LOCK_SQL
+    the save shared that track's row — the file now on a second uuid, whose
+    own rewrite begins right after. The first track's row (gone) holds off
+    none of the second's rewrites: the save reads its track again, shares
+    the next one's row, and writes once the read stands — on the uuid the
+    last rewrite leaves, never against a row a rewrite has locked and then
+    moved."""
+    from play_stats import TRACK_LISTEN_SHARE_SQL
     from playback import tracker
     it = _queue(node)[0]
     first, second, last = it.track_id, str(uuid.uuid4()), str(uuid.uuid4())
@@ -567,15 +568,15 @@ def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_writ
     in_flight = []
 
     class _Keyed:
-        """The save's cursor, the two rewrites made around its first key."""
+        """The save's cursor, the two rewrites made around its first lock."""
 
         def __init__(self, cur):
             self._cur = cur
 
         def execute(self, sql, params=None):
-            if sql != TRACK_LISTENS_LOCK_SQL or in_flight:
+            if sql != TRACK_LISTEN_SHARE_SQL or in_flight:
                 return self._cur.execute(sql, params)
-            _Rewriting(scratch_dsn, first, second).commit()        # before the key
+            _Rewriting(scratch_dsn, first, second).commit()        # before the lock
             self._cur.execute(sql, params)
             in_flight.append(_Rewriting(scratch_dsn, second, last))  # after it
 
@@ -599,6 +600,31 @@ def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_writ
     assert _listens(node) == [(last, started, 150.0, True, False, node["files"][0])]
     node["cur"].execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats")
     assert node["cur"].fetchall() == [(last, 1, 0)]
+
+
+def test_a_transaction_that_rewrites_many_tracks_holds_no_lock_entry_a_track(node, scratch_dsn):
+    """B-146's lock is each track's own row: one transaction of the canon
+    rewrites every track of an artist (recanonicalize_artist) — thousands on
+    a phantom discography — and an entry a track in PostgreSQL's lock table
+    (max_locks_per_transaction a connection) would run it out. What the
+    rewriting transaction holds there does not grow with what it rewrites."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    olds = [str(uuid.uuid4()) for _ in range(100)]
+    node["cur"].execute("INSERT INTO tracks (id, title) SELECT unnest(%s::uuid[]), 'Take'", (olds,))
+    engine = create_engine(scratch_dsn)
+    with Session(engine) as db:
+        def held() -> int:
+            return db.execute(text("SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid()")).scalar()
+        for old in olds[:10]:
+            _update_track_uuid(db, old, str(uuid.uuid4()))
+        after_ten = held()
+        for old in olds[10:]:
+            _update_track_uuid(db, old, str(uuid.uuid4()))
+        assert held() == after_ten
+        db.rollback()
+    engine.dispose()
 
 
 @pytest.mark.parametrize("how", ["rename", "merge"])

@@ -527,8 +527,8 @@ See:
   (its outputs know its stream by it), and its listen is written on the
   track that uuid is now — the rewrite keeps its word in its own
   transaction (`track_rewrites`, read by `play_stats.track_now_sql`), and
-  the save takes the per-track key the rewrite holds
-  (`play_stats.TRACK_LISTENS_LOCK`) — since 2026-12-05 (B-146); the stored
+  the save shares the track's row the rewrite locks
+  (`play_stats.TRACK_LISTEN_SHARE_SQL`) — since 2026-12-05 (B-146); the stored
   queue is moved through the map at the backend's start, which drops what
   it read: the map lives one process's life. A slot that is a file is read by its `media_file_id`, never by
   the track uuid its enqueue saw (the canon rewrites it). How an owned file reaches HQPlayer is read off its

@@ -1401,13 +1401,18 @@ async def lifespan(app: FastAPI):
     await p2p_chat.stop_client()
     if _lan_discovery is not None:
         await _lan_discovery.stop()
+    # The router's mapping removed (miniupnpc's own bounds: a connect of 3 s,
+    # an answer of 5) beside the DHT's stop (its save, 5 s at most), and
+    # both beside the waits above: the stop takes the longest
+    stops = []
     if _upnp is not None:
-        await asyncio.to_thread(_upnp.close_ports)
-        _upnp = None
-    _peer_tls = None
+        stops.append(asyncio.to_thread(_upnp.close_ports))
     if _dht_service:
-        await _dht_service.stop()
-        _dht_service = None
+        stops.append(_dht_service.stop())
+    await asyncio.gather(*stops)
+    _upnp = None
+    _peer_tls = None
+    _dht_service = None
     await asyncio.gather(*waits)
 
     try:

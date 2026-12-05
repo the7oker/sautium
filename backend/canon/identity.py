@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from desktop.p2p import material
 from uuid_utils import artist_uuid, track_uuid, album_uuid
-from play_stats import TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL, refresh_play_stats
+from play_stats import refresh_play_stats
 from provenance import ANALYSIS_KINDS, MATERIAL_RANK_SQL
 
 logger = logging.getLogger(__name__)
@@ -269,12 +269,12 @@ def _join_target_group(db: Session, sid: int, track: str) -> None:
 
 
 def lock_listens(db: Session, *track_ids) -> None:
-    """Hold the listens' key of each track (play_stats.TRACK_LISTENS_LOCK)
-    until this transaction ends — taken in one order, so two rewrites never
-    wait for each other's."""
-    with db.connection().connection.cursor() as cur:
-        for track_id in sorted({str(t) for t in track_ids}):
-            cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": track_id})
+    """Lock the row of each track that exists until this transaction ends,
+    against a listen of it being written (play_stats.TRACK_LISTEN_SHARE_SQL)
+    — in one order, so two rewrites never wait for each other's."""
+    db.execute(text("SELECT 1 FROM tracks WHERE id = ANY(CAST(:ids AS uuid[])) "
+                    "ORDER BY id FOR NO KEY UPDATE"),
+               {"ids": sorted({str(t) for t in track_ids})})
 
 
 def _update_track_uuid(db: Session, old_id, new_id) -> str:
@@ -297,7 +297,7 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         return new_str
 
     # A listen of either track being written waits for this change, or this
-    # change for it (play_stats.TRACK_LISTENS_LOCK)
+    # change for it (play_stats.TRACK_LISTEN_SHARE_SQL)
     lock_listens(db, old_str, new_str)
     # The queue holds track uuids of its own, and so does the listen in
     # progress (play tracking keys on them): told at this transaction's

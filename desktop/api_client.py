@@ -193,6 +193,7 @@ class _Exchange:
         error = None
         for family, kind, proto, _, at in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
             sock = socket.socket(family, kind, proto)
+            held = len(self._held)
             try:
                 self.watched(sock)
                 sock.settimeout(self.within(timeout if self.connect_s is None
@@ -204,6 +205,12 @@ class _Exchange:
                 return sock
             except OSError as e:
                 error = e
+                # the watch's duplicate kept the address's socket open (its SYN
+                # still sent) until the exchange's close
+                for dup, token in self._held[held:]:
+                    _WATCHDOG.disarm(token)
+                    dup.close()
+                del self._held[held:]
                 sock.close()
         raise error if error is not None else OSError(f"no address for {host}")
 

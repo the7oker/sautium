@@ -211,11 +211,24 @@ class _Arming(api_client._Watchdog):
     def __init__(self):
         super().__init__()
         self.holds = threading.Event()
+        self.socks = []
 
     def arm(self, sock, deadline):
         token = super().arm(sock, deadline)
+        self.socks.append(sock)
         self.holds.set()
         return token
+
+    def connecting(self) -> bool:
+        """The socket it holds has sent its SYN and waits for an answer
+        (Linux's TCP_INFO: its state SYN_SENT): a connect is in progress."""
+        import socket
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if self.socks and self.socks[-1].getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == 2:
+                return True
+            time.sleep(0.01)
+        return False
 
 
 def test_the_nodes_stop_ends_a_connect_nobody_answers_and_refuses_the_next(silent, monkeypatch):
@@ -227,7 +240,7 @@ def test_the_nodes_stop_ends_a_connect_nobody_answers_and_refuses_the_next(silen
     out = {}
     asking = threading.Thread(target=lambda: out.setdefault("v", _remote(silent).get_health()))
     asking.start()
-    assert watchdog.holds.wait(5)
+    assert watchdog.holds.wait(5) and watchdog.connecting()
     started = time.monotonic()
     api_client.end_peer_exchanges("the node is stopping")
     asking.join(15)
@@ -236,6 +249,28 @@ def test_the_nodes_stop_ends_a_connect_nobody_answers_and_refuses_the_next(silen
     started = time.monotonic()
     assert _remote(silent).get_health() is None
     assert time.monotonic() - started < 0.5
+
+
+def test_an_address_that_fails_its_connect_lets_its_socket_go_at_once(peer, silent, monkeypatch):
+    """A name of two addresses, the first answering nothing: its socket is
+    closed when its connect bound ends — the watch's duplicate with it —
+    and the exchange holds only the one it reads from."""
+    import socket
+    watchdog = _Arming()
+    monkeypatch.setattr(api_client, "_WATCHDOG", watchdog)
+    there = tuple(peer.server_address[:2])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", silent),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", there)])
+    exchange = api_client._Exchange(30, connect_s=0.3)
+    sock = exchange.connect(("peer.invalid", 0), 5)
+    try:
+        assert sock.getpeername() == there
+        assert [dup for dup, _ in exchange._held] == [watchdog.socks[1]]
+        assert watchdog.socks[0].fileno() == -1 and list(watchdog._armed) == [exchange._held[0][1]]
+    finally:
+        sock.close()
+        exchange.close()
 
 
 def test_the_nodes_stop_ends_a_read_a_peer_never_answers(peer, monkeypatch):

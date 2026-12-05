@@ -219,7 +219,8 @@ def test_a_removal_waits_for_the_sync_batch_that_adds_a_copy_of_its_track(db, mo
     removal.start()
     # the removal waits on the batch: on its lock, or (without it) on a row the batch locked
     end = time.monotonic() + 20
-    while not _one(db, "SELECT count(*) FROM pg_locks WHERE NOT granted") and time.monotonic() < end:
+    while not _one(db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                       "AND wait_event_type = 'Lock'") and time.monotonic() < end:
         time.sleep(0.02)
     assert removal.is_alive()
     go.set()
@@ -231,7 +232,7 @@ def test_a_removal_waits_for_the_sync_batch_that_adds_a_copy_of_its_track(db, mo
     assert _one(db, "SELECT count(*) FROM tracks WHERE id = %s", track) == 1
 
 
-CREDITS ="""<?xml version="1.0" encoding="utf-8"?><LibraryGet>\
+CREDITS = """<?xml version="1.0" encoding="utf-8"?><LibraryGet>\
 <LibraryDirectory album="Black Sands" artist="Bonobo" bitrate="1411" bits="16" channels="2" date="2010" \
 genre="Downtempo" hash="d3" path="/media/FLASH/Bonobo/Black Sands" rate="44100">\
 <LibraryFile hash="f5" length="327" name="04 - Eyesdown ft. Andreya Triana.flac" number="4" song="Eyesdown ft. Andreya Triana"/>\

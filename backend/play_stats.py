@@ -43,16 +43,19 @@ SAME_LISTEN_S = 10
 LISTENS_LOCK_KEY = 0x6C73746E  # "lstn"
 
 # A track's new listen and a rewrite of its uuid never interleave (B-146): the
-# canon holds this key of each track it rewrites (canon.identity.lock_listens:
-# a rename, a merge, a file moved to another track) from the start of that
-# change to its commit, and the play tracker's save holds the key of the track
-# it writes against. The listen is written before the rewrite — which carries
-# it, like every listen of the track — or after it, against what it left;
-# written inside it, a rename broke the row's foreign key at its commit, and a
-# merge's cascade took a row written after the history had moved. The
-# two-number form: a space of its own beside the one-number keys.
-TRACK_LISTENS_LOCK = 0x6C737472  # "lstr"
-TRACK_LISTENS_LOCK_SQL = "SELECT pg_advisory_xact_lock(%(k)s, hashtext(CAST(%(t)s AS uuid)::text))"
+# canon locks the row of each track it rewrites (canon.identity.lock_listens:
+# a rename, a merge, a file moved to another track — FOR NO KEY UPDATE, which
+# leaves other writers' foreign keys to the row alone) from the start of that
+# change to its commit, the identity migration's bulk rename each row it
+# renames, and the play tracker's save shares the row of the track it writes
+# against. The listen is written before the rewrite — which carries it, like
+# every listen of the track — or after it, against what it left; written
+# inside it, a rename broke the row's foreign key at its commit, and a merge's
+# cascade took a row written after the history had moved. The row's own lock,
+# never an advisory key a track: one transaction of the canon rewrites every
+# track of an artist — thousands on a phantom discography — and a key each
+# outgrew PostgreSQL's lock table, where a granted row lock takes no place.
+TRACK_LISTEN_SHARE_SQL = "SELECT 1 FROM tracks WHERE id = CAST(%(t)s AS uuid) FOR SHARE"
 
 
 def track_now_sql(uuid_expr: str) -> str:
