@@ -271,6 +271,10 @@ def decode_report(raw: bytes) -> list:
 # Log scrubbing — logs are collected as text and MAY have caught a secret
 # ---------------------------------------------------------------------------
 
+def _secret_setting(key: str) -> bool:
+    return key.lower().endswith(("token", "session_key", "api_key"))
+
+
 _SECRET_PATTERNS = (
     (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "[redacted]"),
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer [redacted]"),
@@ -280,12 +284,14 @@ _SECRET_PATTERNS = (
     (re.compile(r"\b[0-9a-f]{128}\b"), "[redacted]"),          # signatures, key material
     # ListenBrainz's scheme (Authorization: Token <token>)
     (re.compile(r"(?i)\b(authorization\W{0,8}token\s+)[^\s\"',;&\\]+"), r"\1[redacted]"),
-    # PostgreSQL's DETAIL of a failing row: (listenbrainz.token, "<token>", ...)
-    (re.compile(r"(?i)(\b[\w.]*(?:\.token|session_key|api_key),\s*\"?)[^\s\",)]+"), r"\1[redacted]"),
-    # A setting row's value as PostgreSQL's log quotes a failed statement:
-    # ... VALUES ('listenbrainz.token', '"<token>"'::jsonb)
-    (re.compile(r"(?i)('(?:[\w.]*token|[\w.]*session_key|[\w.]*api_key)',\s*')[^']*'"),
-     r"\1[redacted]'"),
+    # A secret setting's value where PostgreSQL's log quotes it — a failed
+    # statement's text, ... VALUES ('listenbrainz.token', '"<token>"'::jsonb),
+    # and a failing row's DETAIL, (listenbrainz.token, "<token>", ...). The key
+    # is bounded and judged by _secret_setting: no scan runs ahead unbounded
+    (re.compile(r"('([\w.]{1,64})',\s*')([^']*)'"),
+     lambda m: f"{m.group(1)}[redacted]'" if _secret_setting(m.group(2)) else m.group(0)),
+    (re.compile(r"([(,]\s*([\w.]{1,64}),\s*\"?)([^\s\",)]+)"),
+     lambda m: f"{m.group(1)}[redacted]" if _secret_setting(m.group(2)) else m.group(0)),
 )
 
 
