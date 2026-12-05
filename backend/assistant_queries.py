@@ -164,7 +164,7 @@ def hqp_pick(kind: str, items, name: str, why: str, key=lambda x: x) -> tuple:
 
 def hqp_change_text(outcome: dict, what: str, done: str) -> str:
     """A DSP change's outcome (playback.hqp_backend.change_dsp, the one path
-    behind /api/hqplayer/config) as the assistant tells it: refused in
+    behind /api/hqplayer/config and /filter) as the assistant tells it: refused in
     HQPlayer's words; taken and still building — HQPlayer answers nothing
     until a build is done —; building before it answered at all (the knob
     still `pending`: whether it took it shows once it does); or `done`,
@@ -178,6 +178,41 @@ def hqp_change_text(outcome: dict, what: str, done: str) -> str:
         return (f"HQPlayer took {what} and is building it — it answers nothing until the "
                 "build is done, then plays on with it.")
     return done
+
+
+# HQPlayer's two filter slots as the assistant names them — by the sources
+# each runs, the HQPlayer screen's own hint lines — and why a filter it was
+# not told the slot of went where it went (routers.hqplayer.set_filter's `by`)
+_HQP_SLOTS = {"1x": "the 1x slot (44.1 and 48 kHz sources)",
+              "nx": "the Nx slot (88.2 kHz and above)",
+              "both": "both slots, 1x and Nx"}
+_HQP_SLOT_BY = {"playing": "the one this track uses",
+                "next": "the one the next track uses",
+                "nothing": "nothing plays or waits in the queue"}
+
+
+def hqp_slot(slot: str) -> tuple:
+    """The slot hqplayer_set_filter was asked for, on both surfaces:
+    ("1x" | "nx" | "both" | None — the slot in use —, None), or (None, what
+    the assistant says: not one of HQPlayer's)."""
+    wanted = (slot or "").strip().lower()
+    if wanted in ("", *_HQP_SLOTS):
+        return wanted or None, None
+    return None, f"Slot '{slot}' is not one of HQPlayer's: 1x, nx or both — nothing was changed."
+
+
+def hqp_filter_text(outcome: dict, name: str, desc: str) -> str:
+    """hqplayer_set_filter's answer on both surfaces: the change's outcome
+    (hqp_change_text) and, unless HQPlayer refused it, the slot it went to,
+    with why that one when the assistant named none (routers.hqplayer.
+    set_filter's `slot` and `by`). Nothing of slots for an HQPlayer that
+    reports none."""
+    said = hqp_change_text(outcome, f"the filter {name}",
+                           f"Filter set to: {name}" + (f" — {desc}" if desc else ""))
+    if outcome.get("failed") or outcome["by"] == "unreported":
+        return said
+    why = _HQP_SLOT_BY.get(outcome["by"])
+    return f"{said}\nIn {_HQP_SLOTS[outcome['slot']]}" + (f" — {why}" if why else "") + "."
 
 
 # The assistant's HQPlayer transport (/api/player/<command>): what failed,

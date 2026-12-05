@@ -1205,29 +1205,34 @@ def hqplayer_get_settings() -> str:
 
 
 @mcp.tool()
-def hqplayer_set_filter(filter_name: str) -> str:
-    """Set HQPlayer upsampling filter by name.
+def hqplayer_set_filter(filter_name: str, slot: str = "") -> str:
+    """Set HQPlayer upsampling filter by name, in the filter slot the track
+    playing uses unless a slot is asked; the answer says which slot it set.
 
     Use hqplayer_get_settings first to see available filter names.
 
     Args:
         filter_name: Name of the filter to set (e.g. 'poly-sinc-gauss-xla')
+        slot: HQPlayer's filter slot: '1x' (44.1 and 48 kHz sources), 'nx'
+            (88.2 kHz and above) or 'both'; omitted, the slot the track
+            playing uses — the next track's while nothing plays, both with an
+            empty queue
     """
     try:
+        aimed, said = aq.hqp_slot(slot)
+        if said is not None:
+            return said
         state = _hqp_state(commands=True)
         match, said = aq.hqp_pick("filter", state.get("filters"), filter_name,
                                   (state.get("refused") or {}).get("filters", ""),
                                   key=lambda f: f["name"])
         if match is None:
             return said
-        # The backend's one DSP change path — the build it may set off is
-        # watched there — with both slots, as the HQPlayer screen sends it: a
-        # 44.1/48 kHz source plays through the 1x slot
-        outcome = _backend_post("/api/hqplayer/config",
-                                {"filter": match["name"], "filter1x": match["name"]})
-        desc = match.get("description", "")
-        return aq.hqp_change_text(outcome, f"the filter {match['name']}",
-                                  f"Filter set to: {match['name']}" + (f" — {desc}" if desc else ""))
+        # The HQPlayer screen's own path — the slot asked, else the one in
+        # use, the other slot sent as HQPlayer reports it; the build it may
+        # set off is watched there
+        outcome = _backend_post("/api/hqplayer/filter", {"name": match["name"], "slot": aimed})
+        return aq.hqp_filter_text(outcome, match["name"], match.get("description", ""))
     except Exception as e:
         return f"Error setting filter: {e}"
 
@@ -1366,7 +1371,7 @@ def hqplayer_get_dsp_state() -> str:
             if active_filter.get("description"):
                 filter_line += f" — {active_filter['description']}"
         if filters is not None and state["filter1x"] not in (-1, state["filterNx"]):
-            # Set apart in HQPlayer's own window: a 44.1/48 kHz source plays the 1x slot
+            # The two slots apart: a 44.1/48 kHz source plays the 1x slot
             one_x = next((f["name"] for f in filters if f["index"] == state["filter1x"]), "?")
             filter_line += f"; 1x slot (44.1/48 kHz sources): {state['filter1x']} ({one_x})"
 

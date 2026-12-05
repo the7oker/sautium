@@ -140,3 +140,56 @@ def test_a_mark_shows_its_range_where_the_readings_swung_and_a_word_where_a_neig
     assert out["steady"].endswith("10.5×</span>")
     assert out["near"].endswith("~1.1–1.7×</span>")
     assert "too slow</span>" in out["implied"] and "slower than at 352.8 kHz" in out["implied"]
+
+
+SLOTS_DRIVER = r"""
+'use strict';
+%(set)s
+%(hint)s
+%(slots)s
+%(heard)s
+const filters = [{ index: 0, name: 'poly-sinc-gauss-long' }, { index: 2, name: 'sinc-M' }];
+const shown = (out) => ({ rows: out.rows.map(r => [r.slot, r.label, r.filter && r.filter.name, r.hint, r.badge]),
+                          lit: out.lit, line: out.line });
+process.stdout.write(JSON.stringify({
+  apart: shown(hqpFilterSlots({ slots_reported: true, filter1x: 0, filterNx: 2 }, filters,
+                              { slot: '1x', by: 'playing' }, 'PCM filter')),
+  alike: shown(hqpFilterSlots({ slots_reported: true, filter1x: 2, filterNx: 2 }, filters,
+                              { slot: 'nx', by: 'next' }, 'SDM filter')),
+  idle: shown(hqpFilterSlots({ slots_reported: true, filter1x: -1, filterNx: 2 }, filters, null, 'PCM filter')),
+  five: shown(hqpFilterSlots({ slots_reported: false, filter1x: 2, filterNx: 2 }, filters, null, 'PCM filter')),
+  heard: [hqpHeardKey(undefined), hqpHeardKey({ state: 'disconnected', track_id: 't1' }),
+          hqpHeardKey({ state: 'playing', track_id: 't1', playlist_version: 4 }),
+          hqpHeardKey({ state: 'paused', track_id: 't1', playlist_version: 5 }),
+          hqpHeardKey({ state: 'stopped', track_id: 't1', playlist_version: 5 })],
+}));
+"""
+
+
+def test_the_filter_rows_are_hqplayers_two_slots_and_a_favourite_is_lit_only_in_both():
+    """B-264 as the owner drew it (EVENING-FIX-1 §3.3, §3.5): both rows
+    wherever HQPlayer reports its slots, each with its hint line, the one in
+    use badged "playing" or "next"; a favourite's chip lit only while both
+    slots hold its filter; the line under the favourites names the slot a
+    tap sets — none while nothing plays or waits (a tap sets both). An
+    HQPlayer that reports no slots has one row, "Filter". The slot in use
+    is read again when a play starts or stops, the track moves, or —
+    stopped — the queue changes; paused is playing."""
+    out = _run(SLOTS_DRIVER % {"set": _function("hqpFilterSet(st, filters)"),
+                               "hint": _const("HQP_SLOT_HINT"),
+                               "slots": _function("hqpFilterSlots(st, filters, inUse, slotWord)"),
+                               "heard": _function("hqpHeardKey(st)")})
+    assert out["apart"] == {
+        "rows": [["1x", "PCM filter · 1x", "poly-sinc-gauss-long", "44.1 and 48 kHz sources", "playing"],
+                 ["nx", "PCM filter · Nx", "sinc-M", "88.2 kHz and above", ""]],
+        "lit": None, "line": "a tap sets the 1x filter — the one this track uses"}
+    assert out["alike"]["rows"][0][1:] == ["SDM filter · 1x", "sinc-M", "44.1 and 48 kHz sources", ""]
+    assert out["alike"]["rows"][1][4] == "next"
+    assert out["alike"]["lit"] == "sinc-M"
+    assert out["alike"]["line"] == "a tap sets the Nx filter — the one the next track uses"
+    assert out["idle"] == {
+        "rows": [["1x", "PCM filter · 1x", None, "44.1 and 48 kHz sources", ""],
+                 ["nx", "PCM filter · Nx", "sinc-M", "88.2 kHz and above", ""]],
+        "lit": None, "line": ""}
+    assert out["five"] == {"rows": [["both", "Filter", "sinc-M", "", ""]], "lit": "sinc-M", "line": ""}
+    assert out["heard"] == [None, None, "on t1", "on t1", "off t1 5"]

@@ -256,7 +256,15 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
   a place in the current mode's list, and the list moves between modes and
   builds); a filter both slots already hold (State's `filterNx` and
   `filter1x`, as HQPlayer reports them) is taken as it stands, no SetFilter
-  sent — HQPlayer would only build it again
+  sent — HQPlayer would only build it again. A filter goes through `POST
+  /api/hqplayer/filter` (since 2026-12-05, B-264) into one slot or both:
+  HQPlayer has no command for one slot, so the route sends the other's
+  filter as State reports it right before the change, and an unset 1x
+  (`filter1x="-1"`) stays unset — `value` alone, as HQPlayer's SDK sends
+  it. With no slot named (a favourite, the assistant told none) it is the
+  slot in use — the one the source HQPlayer plays runs, else the one of the
+  file the queue rests on, both with nothing there — and the answer says
+  which (`slot`, `by`)
 - `get_state()` - the selection as indices into the current mode's lists, plus
   `filterNx` (the Nx slot `SetFilter value` sets) and `filter1x` (its 1x
   slot), both reported at once after the SetFilter's answer; `filter` is the

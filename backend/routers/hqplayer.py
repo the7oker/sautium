@@ -8,23 +8,26 @@ from the user_settings key/value store; with `dsp=1` (the screen itself)
 also how each picker entry runs on this HQPlayer (`headroom`,
 playback.hqp_load), the benchmark's block (playback.hqp_benchmark), each
 filter and shaper row's `facts` (hqp_atlas), and what the queue meets at
-this setting (`rate_check`, hqp_rate_check); a name's card comes from
-/facts. Writes go through /config (any subset of filter / mode / rate /
-shaper / matrix_profile / convolution — the last the assistant's switch, no
-control on the screen), /favorites (add/remove a filter name from the
+this setting (`rate_check`, hqp_rate_check), and the filter slot in use
+(`in_use`); a name's card comes from /facts. Writes go through /config
+(any subset of mode / rate / shaper / matrix_profile / convolution — the
+last the assistant's switch, no control on the screen), /filter (a filter
+into one of HQPlayer's two slots, or both: the screen's rows and
+favourites and the assistant's hqplayer_set_filter), /favorites (add/remove a filter name from the
 favourites list), /benchmark and /cuda; /meter records a page's peak-meter
 interest (its readings ride the page's /api/events stream). The assistant's
 six filter and modulator tools read through /assistant/{tool}
 (hqp_assistant), the one path of both its tool surfaces.
 
-The screen reads state on mount only — no polling. If the user
-changes settings via HQP Desktop, a manual refresh in the UI picks
-up the new values.
+The screen reads state on mount and at the player status's events (a
+build, a hold, a diagnosis, another track or its start or stop) — no
+polling. If the user changes settings via HQP Desktop, a manual refresh
+in the UI picks up the new values.
 """
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -35,8 +38,8 @@ logger = logging.getLogger(__name__)
 import hqp_assistant
 import hqp_atlas
 from db_pool import db_execute, db_query_one
-from hqp_rate_check import mode_kind
-from hqplayer_client import VOLUME_FIXED
+from hqp_rate_check import mode_kind, running_slot
+from hqplayer_client import VOLUME_FIXED, PlaybackState
 from playback import hqp_link
 from playback.hqp_backend import change_dsp
 from playback.hqp_link import Building, Dropped, NotAnswering, NotChosen
@@ -84,17 +87,23 @@ def _save_favorites(favs: List[str]) -> None:
 # -- Request models -----------------------------------------------------------
 
 class ConfigRequest(BaseModel):
-    # A filter and a shaper by the name HQPlayer lists them under: the DSP
-    # change sends the index its list gives the name at that moment
+    # A shaper by the name HQPlayer lists it under, as a filter (/filter):
+    # the DSP change sends the index its list gives the name at that moment
     # (hqp_backend._DspChange._knob) — an index read when the screen was
-    # drawn may name another filter by the time it is sent
-    filter: Optional[str] = Field(None, max_length=128)
-    filter1x: Optional[str] = Field(None, max_length=128)     # the 1x slot; paired with `filter`
+    # drawn may name another by the time it is sent
     shaper: Optional[str] = Field(None, max_length=128)
     mode: Optional[int] = None
     rate: Optional[int] = None
     matrix_profile: Optional[str] = None
     convolution: Optional[bool] = None     # the assistant's switch: no control on the screen
+
+
+class FilterRequest(BaseModel):
+    name: str = Field(..., max_length=128)      # as HQPlayer lists it
+    # HQPlayer's slot it goes to — 1x (a source under 50 kHz), Nx (every
+    # other) or both; none named: the slot in use (_in_use), both while
+    # nothing plays or waits in the queue
+    slot: Optional[Literal["1x", "nx", "both"]] = None
 
 
 class FavoriteRequest(BaseModel):
@@ -238,7 +247,9 @@ def get_state(dsp: bool = False) -> Dict[str, Any]:
     if ep is not None and info:
         hqp_library.note_info(ep["id"], info, here=not _stream_mode())
         ep = hqp_library.driven_endpoint()
-    response["headroom"] = _headroom(ep, state, status, lists)
+    heard = _source_heard(status)
+    response["in_use"] = _in_use(state, heard)
+    response["headroom"] = _headroom(ep, state, status, lists, heard)
     response["ab"] = _ab_block(ep, state, response["headroom"], lists)
     response["benchmark"] = _benchmark_block(ep, state, lists, volume_range)
     response["volume_range"] = volume_range
@@ -370,36 +381,69 @@ def _mode_of(state: dict, modes: List[dict]) -> Optional[str]:
     return name
 
 
-def _headroom(ep: Optional[dict], state: Optional[dict], status, lists: dict) -> Dict[str, Any]:
+class _Heard(NamedTuple):
+    """The source the owner hears (_source_heard)."""
+    rate: int
+    channels: int
+    playing: bool       # HQPlayer plays it or holds it paused; else it is the one Play starts
+    said: bool          # its format is HQPlayer's Status's — what it decodes — not the queue's file row
+
+
+def _source_heard(status) -> Optional[_Heard]:
+    """The source the owner hears — the one the headroom marks and the
+    filter slot in use are read for: the one HQPlayer plays or holds
+    paused, its format as HQPlayer's Status says it, else (a start not
+    decoding yet) the queue slot's file — or, with nothing playing, the file
+    the queue rests on, the one Play would start. None for an empty queue or
+    a slot whose format is not known yet (a stream, until it plays)."""
+    from playback import hqp_load
+    playing = status is not None and status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
+    if playing and status.src_rate and status.src_channels:
+        return _Heard(status.src_rate, status.src_channels, True, True)
+    item = manager.queue.item_at(manager.latest_status.get("track_index") or 1)
+    src = hqp_load.file_source(item.opener()) if item is not None else None
+    return _Heard(src[0], src[1], playing, False) if src is not None else None
+
+
+def _in_use(state: Optional[dict], heard: Optional[_Heard]) -> Optional[Dict[str, str]]:
+    """The filter slot in use (B-264): the one the source heard runs — 1x
+    under 50 kHz while HQPlayer has a 1x filter set, else Nx
+    (hqp_rate_check.running_slot) — and whether that source plays
+    (`by`: "playing", paused included) or is the one Play would start
+    ("next"). None while HQPlayer reports no slots (HQPlayer 5) or nothing
+    plays or waits in the queue: a favourite goes to both then."""
+    if not state or not state["slots_reported"] or heard is None:
+        return None
+    return {"slot": running_slot("nx", "1x" if state["filter1x"] >= 0 else None, heard.rate),
+            "by": "playing" if heard.playing else "next"}
+
+
+def _headroom(ep: Optional[dict], state: Optional[dict], status, lists: dict,
+              heard: Optional[_Heard]) -> Dict[str, Any]:
     """How each picker entry runs on this HQPlayer, for the source the owner
-    hears: the playing one (what HQPlayer decodes), else the file the queue
-    plays next — and the setting the marks are read at (`setting`: the
-    output rate, the filter and the shaper). Empty without a measured build
-    or a known source — or, for the queued file, a list HQPlayer did not
-    give."""
-    from hqplayer_client import PlaybackState
+    hears (`heard`, _source_heard of `status`) — and the setting the marks
+    are read at (`setting`: the output rate, the filter and the shaper).
+    Empty without a measured build or a known source — or, for a source
+    HQPlayer's Status does not say, a list HQPlayer did not give."""
     from playback import hqp_load
     from playback.hqp_benchmark import measurable, running_filter
-    if not ep or not ep.get("hqp_engine") or not state:
+    if not ep or not ep.get("hqp_engine") or not state or heard is None:
         return {}
-    if (status is not None and status.src_rate and status.src_channels
-            and status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED)):
+    if heard.said:
         mode, rate_out = status.active_mode, status.active_rate
         filt, shaper = status.active_filter, status.active_shaper
-        src = (status.src_rate, status.src_channels)
     else:
         if any(lists[k] is None for k in ("modes", "rates", "filters", "shapers")):
             return {}
-        item = manager.queue.item_at(manager.latest_status.get("track_index") or 1)
-        src = hqp_load.file_source(item.opener()) if item is not None else None
         mode = _mode_of(state, lists["modes"])
-        if src is None or mode is None:
+        if mode is None:
             return {}
         hz = {r["index"]: r["rate"] for r in lists["rates"]}
         rate_out = hz.get(state["rate"]) or state.get("active_rate") or 0
         filt = running_filter({f["index"]: f["name"] for f in lists["filters"]},
-                               state["filterNx"], state["filter1x"], src[0])
+                               state["filterNx"], state["filter1x"], heard.rate)
         shaper = next((sh["name"] for sh in lists["shapers"] if sh["index"] == state["shaper"]), "")
+    src = (heard.rate, heard.channels)
     ctx = hqp_load.context(ep, mode=mode, state=state)
     # The rate a benchmark point at the owner's setting asked: the rate slot's,
     # 0 at an automatic one — what its refusals are keyed by
@@ -578,7 +622,7 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
         # endpoint's last one while it reports none — as host_fit reads them
         live = ({**ep, "hqp_engine": info.get("engine") or ep["hqp_engine"]}
                 if ep and ep.get("hqp_engine") else ep)
-        read = read._replace(endpoint=ep, headroom=_headroom(live, state, status, lists))
+        read = read._replace(endpoint=ep, headroom=_headroom(live, state, status, lists, _source_heard(status)))
     return read
 
 
@@ -627,6 +671,73 @@ def set_config(req: ConfigRequest) -> Dict[str, Any]:
         raise _busy(e)
     except (BrokenPipeError, ConnectionError, OSError) as e:
         raise HTTPException(status_code=503, detail=f"HQPlayer not reachable: {e}")
+
+
+@router.post("/filter")
+def set_filter(req: FilterRequest) -> Dict[str, Any]:
+    """A filter by name into one of HQPlayer's two slots, or both (B-264) —
+    the HQPlayer screen's rows and favourites, and the assistant's
+    hqplayer_set_filter on both its surfaces. HQPlayer takes the two in one
+    SetFilter (`value` the Nx slot, `value1x` the 1x) and has no command for
+    one: a slot is changed by sending the other's filter as HQPlayer reports
+    it now, read here right before the change — its own window may have
+    changed it since a screen was drawn — and an unset 1x slot stays unset
+    (no `value1x`, as HQPlayer's control SDK sends it). No slot named: the
+    slot in use (_in_use), both while nothing plays or waits in the queue.
+    The change is change_dsp's, and its answer is too, with `slot` — the one
+    set — and `by`, why that one: "asked", "playing", "next", "nothing"
+    (nothing plays or waits) or "unreported" (an HQPlayer that reports no
+    slots — 5 — has one filter row, set in both). One slot alone of such an
+    HQPlayer, or one whose other slot holds a filter its list does not name
+    now, is refused in `failed` and nothing is sent. 409 and 503 as /config."""
+    link = _chosen_link()
+    try:
+        if req.slot == "both":
+            return {**change_dsp({"filter": req.name, "filter1x": req.name}), "slot": "both", "by": "asked"}
+        if manager.held is not None:
+            raise OutputHeld(manager.held)
+        link.refuse()
+        with link.asking() as hqp:
+            state = hqp.get_state()
+            if state is None:
+                raise HTTPException(status_code=503, detail=f"HQPlayer did not report its state ({hqp.refusal()})")
+            filters = hqp.get_filters()
+            unlisted = None if filters is not None else hqp.refusal()
+            status = hqp.get_status() if req.slot is None else None
+        in_use = _in_use(state, _source_heard(status)) if req.slot is None else None
+        if req.slot is not None:
+            slot, by = req.slot, "asked"
+        elif in_use is not None:
+            slot, by = in_use["slot"], in_use["by"]
+        else:
+            slot, by = "both", "nothing" if state["slots_reported"] else "unreported"
+        aimed = {"slot": slot, "by": by}
+        if slot == "both":
+            return {**change_dsp({"filter": req.name, "filter1x": req.name}), **aimed}
+        if not state["slots_reported"]:
+            return {**_not_sent("HQPlayer does not report its 1x and Nx filters apart, "
+                                "so one cannot be set alone"), **aimed}
+        nx, x1 = state["filterNx"], state["filter1x"]
+        if slot == "nx" and x1 < 0:
+            return {**change_dsp({"filter": req.name}), **aimed}
+        if filters is None:
+            return {**_not_sent(f"HQPlayer did not list its filters ({unlisted})"), **aimed}
+        kept = next((f["name"] for f in filters if f["index"] == (nx if slot == "1x" else x1)), None)
+        if kept is None:
+            return {**_not_sent(f"HQPlayer does not list the filter its {'Nx' if slot == '1x' else '1x'} "
+                                "slot holds now"), **aimed}
+        return {**change_dsp({"filter": kept, "filter1x": req.name} if slot == "1x"
+                             else {"filter": req.name, "filter1x": kept}), **aimed}
+    except (OutputHeld, Building, Dropped, NotAnswering) as e:
+        raise _busy(e)
+    except (BrokenPipeError, ConnectionError, OSError) as e:
+        raise HTTPException(status_code=503, detail=f"HQPlayer not reachable: {e}")
+
+
+def _not_sent(why: str) -> Dict[str, Any]:
+    """/filter's answer for a filter it sends nothing for, as change_dsp
+    answers a knob HQPlayer does not list."""
+    return {"ok": False, "applied": {}, "failed": {"filter": why}, "building": None, "pending": []}
 
 
 # -- Volume -------------------------------------------------------------------
