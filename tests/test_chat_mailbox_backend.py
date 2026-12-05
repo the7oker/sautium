@@ -43,7 +43,8 @@ import p2p_identity  # noqa: E402
 from config import settings  # noqa: E402
 from desktop.p2p import chat_client as cc, mailbox_client, master_hint, master_node  # noqa: E402
 from desktop.p2p.chat_service import ChatService  # noqa: E402
-from tests.test_two_node_sync import _Docker, _Node  # noqa: E402
+from tests.p2p.pinned_peer import DockerSurface, tls_context  # noqa: E402
+from tests.test_two_node_sync import _Node  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "p2p" / "worker_harness.mjs"
 MASTER, ME = _Node("Sautium"), _Node("me")
@@ -137,7 +138,7 @@ def world(worker, scratch_dsn, sender_dsn, monkeypatch, tmp_path):
     served = []
 
     def master_up():
-        served.append(_Docker(MASTER, tmp_path / "tls"))
+        served.append(DockerSurface(tls_context(MASTER)))
         host, port = urlparse(served[-1].url).hostname, urlparse(served[-1].url).port
         where["master"] = (host, port)
         return host, port

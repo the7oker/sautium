@@ -33,7 +33,7 @@ from desktop.p2p import addrs, chat_client as cc, relay_admit  # noqa: E402
 from desktop.p2p.chat_wire import voucher_payload  # noqa: E402
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
 from desktop.p2p.wake_registry import WakeRegistry  # noqa: E402
-from tests.p2p.test_witness_launcher import Node, _tls_context  # noqa: E402
+from tests.p2p.pinned_peer import Node, tls_context  # noqa: E402
 
 HOST, CLIENT = Node("host"), Node("client")
 
@@ -69,7 +69,7 @@ class Surface:
     async def __aenter__(self):
         self.runner = web.AppRunner(self.app)
         await self.runner.setup()
-        site = web.TCPSite(self.runner, self.host, 0, ssl_context=_tls_context(self.node))
+        site = web.TCPSite(self.runner, self.host, 0, ssl_context=tls_context(self.node))
         await site.start()
         self.port = site._server.sockets[0].getsockname()[1]
         return self
@@ -192,7 +192,7 @@ class TlsListener:
 
     async def __aenter__(self):
         self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0,
-                                                 ssl=_tls_context(self.node))
+                                                 ssl=tls_context(self.node))
         self.port = self.server.sockets[0].getsockname()[1]
         return self
 
@@ -750,6 +750,53 @@ def test_an_older_relays_bare_409_is_a_failed_dial_as_before(monkeypatch):
         return None, ("192.0.2.9", 1)
     asyncio.run(asyncio.wait_for(client._relay_subscription_loop(HOST.pub, resolve, False), 10))
     assert client._relay_refused_until == {}
+
+
+@pytest.mark.parametrize("runtime", ["launcher", "docker"])
+def test_a_friends_relay_that_is_not_relaying_says_off_and_the_client_lets_it_go(runtime, monkeypatch,
+                                                                                  caplog):
+    """B-43: a peer relay that is this client's friend and is not relaying
+    answers the voucher's dial with the friend's chat stream, said `off`
+    (X-Sautium-Relay) — on the wire, each surface served over TLS bound to
+    the relay's key and dialled by the client's own pinned channel: the
+    client lets that relay go for an hour, holds no stream on it, and says
+    so."""
+    import logging
+
+    from tests.p2p.pinned_peer import DockerSurface
+
+    async def dial(port: int):
+        client = _client(8801)
+
+        async def resolve():
+            return None, ("127.0.0.1", port)
+        await asyncio.wait_for(client._relay_subscription_loop(HOST.pub, resolve, False), 20)
+        return client
+
+    caplog.set_level(logging.INFO, logger=cc.__name__)
+    if runtime == "launcher":
+        relay = LauncherRelay(monkeypatch, friend=True)
+        relay.srv._relay_enabled = lambda: False
+
+        async def scene():
+            async with relay:
+                return await dial(relay.port)
+        client = asyncio.run(scene())
+    else:
+        import p2p_app
+        import routers.settings as settings_router
+        DockerRelay(monkeypatch, friend=True)
+        monkeypatch.setattr(settings_router, "_read", lambda key: False)     # p2p.relay_enabled off
+        monkeypatch.setattr(p2p_app, "_log", SimpleNamespace(record=lambda **_k: None))
+        surface = DockerSurface(tls_context(HOST))
+        try:
+            client = asyncio.run(dial(surface.port))
+        finally:
+            surface.close()
+    assert time.time() + 3500 < client._relay_refused_until[HOST.pub] < time.time() + 3700
+    assert any(f"Peer relay {HOST.pub[:8]}… refused us (HTTP 200) — released" in r.getMessage()
+               for r in caplog.records)
+    assert not any("wake stream connected" in r.getMessage() for r in caplog.records)
 
 
 def test_the_relay_manager_wakes_on_a_verdict_that_changed():

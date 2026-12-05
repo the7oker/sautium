@@ -240,7 +240,8 @@ as a GIN-index retrieve branch only). A much higher score (0.3+) = high-confiden
 
 **listening_history** (media_file_id INT, track_id UUID NOT NULL, started_at, ended_at, duration_listened, \
 percent_listened, completed BOOLEAN, skipped BOOLEAN, source listen_source ('sautium' = played on this node, \
-'lastfm' = imported from the owner's Last.fm history; duration_listened of an imported row is the track length))
+'lastfm' / 'listenbrainz' = imported from the owner's Last.fm / ListenBrainz history; duration_listened of an \
+imported row is the track length))
 **local_play_stats** (track_id UUID PRIMARY KEY, play_count, skip_count, total_listen_time, \
 avg_percent_listened, last_played_at) - aggregated local listening stats per track
 **demo_plays** (track_id UUID PRIMARY KEY, provider, played_at) - not-owned tracks whose ONE full demo \
@@ -688,7 +689,9 @@ HQPlayer is the selected output.
 active output, get_player_state answers on every output.
 - **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls.
 - **hqplayer_get_settings**: Get DSP settings (filters, dither/shapers, output modes, sample rates).
-- **hqplayer_set_filter(filter_name)**: Set upsampling filter.
+- **hqplayer_set_filter(filter_name, slot)**: Set upsampling filter — in the slot the track playing \
+uses (1x for 44.1/48 kHz sources, Nx for 88.2 kHz and above) unless the user names one: \
+slot '1x', 'nx' or 'both'. Say which slot it set.
 - **hqplayer_set_shaper(shaper_name)**: Set dither/noise shaper.
 - **hqplayer_get_dsp_state**: Get current active DSP state (which filter/shaper/mode is active, convolution on/off, matrix profile).
 - **hqplayer_set_convolution(enabled)**: Enable/disable simple Convolution engine (WAV impulse responses only). \

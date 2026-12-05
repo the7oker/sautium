@@ -8,6 +8,7 @@ raw ASGI events: a test client always sends a whole body at once."""
 import asyncio
 import collections
 import hashlib
+import logging
 import secrets
 import sys
 import time
@@ -140,10 +141,14 @@ def test_a_body_dropped_unread_is_read_no_further_than_the_cap():
     assert len(receive.asked) == 2
 
 
-def test_a_client_that_leaves_mid_body_is_answered_400_and_the_app_never_runs():
+def test_a_client_that_leaves_mid_body_is_answered_400_and_the_app_never_runs(caplog):
+    """Anyone on the LAN can cause it, unsigned: a line at debug (B-23)."""
+    caplog.set_level(logging.DEBUG, logger="serving")
     app, budget = App(), BodyBudget(cap=100, budget=1000, deadline=5)
     sent = _run(_gate(budget, app), _scope(), _feed(b"ab", then_disconnect=True))
     assert _status(sent) == 400 and not app.calls and budget.held == 0
+    assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "serving"] == [
+        (logging.DEBUG, "POST /api/x: the client left mid-body")]
 
 
 def test_the_bodies_in_flight_share_the_budget():

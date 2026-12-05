@@ -327,6 +327,17 @@ class SyncServer:
         except web.HTTPException as e:
             response = e
             raise
+        except OSError as e:
+            # The connection's loss the request's payload was ended with
+            # (aiohttp's RequestHandler.connection_lost): the client left
+            # mid-body. Anyone who can reach the port can cause it, unsigned:
+            # a line at debug, and an answer nobody reads.
+            if e is not request.content.exception():
+                raise
+            logger.debug("%s %s from %s: the client left mid-body", request.method, route_path,
+                         request.remote)
+            response = self._json_response(request, {"error": "request body not received"}, status=400)
+            return response
         finally:
             wall_ms, cpu_ms = timer.elapsed_ms()
             self._contact_log.record(

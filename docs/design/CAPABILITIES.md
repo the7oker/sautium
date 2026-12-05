@@ -1,7 +1,7 @@
 # Sautium — Capabilities
 
 _2026-09-29 · derived from the code at commit `c5613ce`, brought current by
-hand in the commits since (last 2026-11-18) · regenerate by running
+hand in the commits since (last 2026-12-05) · regenerate by running
 `CAPABILITIES-DOC-PROMPT.md` (private) against a newer commit._
 
 What Sautium does, what it deliberately does not do, and what is planned.
@@ -61,7 +61,9 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] Gender and vocalist classified from the bio — `lastfm.py: _update_artist_gender`, `_update_artist_is_vocalist`
 - [UI] An album page shows a description where one exists; today they come with the cold-start picks and travel in a share file — nothing fetches or writes a new one — `routers/albums.py: _album_description`; `seed_import.py: apply_seed`
 - [UI] Last.fm listening history import: walk, resume, sync, remove imported — `lastfm_history.py: start`, `remove_imported`; `POST /api/profile/lastfm/history/sync`, `/remove`
-- [auto] Imported scrobbles are placed on canonical tracks and become listens (`source = 'lastfm'`) — `canon/scrobbles.py: run_pass`
+- [UI] ListenBrainz account (since 2026-12-05): connect by the user token (pasted through the credential box, checked with ListenBrainz), replace it, disconnect; each said as a change report — `PUT`/`DELETE /api/profile/listenbrainz`; `listenbrainz_auth.py`
+- [UI] ListenBrainz listening history import: the whole history once through ListenBrainz's export (its status asked on ListenBrainz's schedule, a restart resuming the same export), later listens by `/listens`, sync, remove imported — `listenbrainz_history.py: start`, `remove_imported`; `POST /api/profile/listenbrainz/history/sync`, `/remove`
+- [auto] Imported scrobbles and listens are placed on canonical tracks and become listens (`source = 'lastfm'` or `'listenbrainz'`); a ListenBrainz recording MBID places one only on a track here that carries it — `canon/scrobbles.py: run_pass`, `_bind_by_recording`
 - [auto] ListenBrainz listen counts rank popular tracks and the popularity sort — `routers/artists.py: get_artist`
 - [UI] Background enrichment loop: lyrics → bios → genre descriptions → similars → text, lyrics, bio embeddings → canon → discography; one switch — `background_enrichment.py: _NETWORK_STEPS`, `_LOCAL_MODEL_STEPS`; `PUT /api/settings/sync`
 - [UI][AI] Offline databases: MusicBrainz dump (7.5 GB archive, 21 GB of tables) and ListenBrainz statistics (22 GB archive, 2 GB of tables); download, update, delete, automatic update — `POST /api/settings/{musicbrainz|listenbrainz}/update`, `/delete`; `mb_dump_load.py: TABLES_GB`; `lb_dump_load.py`
@@ -119,6 +121,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] A queued file that leaves the library (a rescan's prune, a superseded CUE image) moves its slot to a live copy of the track, else to the track itself, streamed; a queued file of a copy that is away moves to a present copy of the track, else keeps its file as its origin and streams (since 2026-11-09; a stream since 2026-11-24, before it the slot opened the missing file); a queued file under a music folder that does not answer — its disk pulled, its root not mounted — streams likewise, or waits where this node streams nothing, and is its file again when the folder is back (since 2026-11-24: `scanner.gone_prefixes`, `PlaybackManager.reach_changed`, the routes' 409 `not_here`); the persisted queue is re-bound on restore — `playback/manager.py: rebind_files`, woken by the `media_files` delete trigger (`032_files_removed_notify.sql`), a Rescan that sets a copy aside and an import while copies are away; `playback/queue.py: rebind_origins`
 - [auto] Status reaches every tab over one event stream — `GET /api/events`
 - [auto] Listens are recorded per track identity; Last.fm scrobble after half the track or 4 minutes — `playback/tracker.py: _SCROBBLE_MIN_SECONDS`
+- [UI] ListenBrainz submission at the same point, with now-playing at a listen's start, behind the person's switch (off by default): an outbox sent on events, MBIDs and the length with it — `listenbrainz_submit.py: queue`, `drain`; `PUT /api/profile/listenbrainz/submit`
 - [auto] Lock-screen metadata and play, pause, previous, next — browser output only — `static/player.js: _mediaSession`
 
 | Output | Gapless | Seek | Volume | Exclusive mode | Formats and transcoding | How it is found |
@@ -138,10 +141,11 @@ code disagree, the code is what this file records and § 14 names the doc.
 Controlled:
 
 - [UI][AI] Transport, through the mirrored queue — the assistants' too, through the backend's routes — `playback/hqp_backend.py: HqpBackend`; `hqplayer_client.py: play`, `pause`, `stop`, `next`, `previous`, `seek`, `select_track`; `routers/player.py: _transport`
-- [UI] Mode (PCM / SDM), rate, filter with its 1x filter, dither / modulator, matrix profile — `POST /api/hqplayer/config` (`ConfigRequest`)
-- [AI] Filter (both slots), shaper, matrix profile by name, by the screen's own path — `mcp/assistant_server.py: hqplayer_set_filter`, `hqplayer_set_shaper`, `hqplayer_set_matrix_profile` → `POST /api/hqplayer/config`
+- [UI] Mode (PCM / SDM), rate, dither / modulator, matrix profile — `POST /api/hqplayer/config` (`ConfigRequest`)
+- [UI][AI] The filter of HQPlayer's 1x slot (44.1 and 48 kHz sources), of its Nx slot (88.2 kHz and above) or of both; a favourite, and the assistant told no slot, set the slot in use — the playing track's, else the one Play would start, both with an empty queue — and the assistant says which slot it set (since 2026-12-05, B-264) — `POST /api/hqplayer/filter` (`FilterRequest`, `routers/hqplayer.py: set_filter`); `hqplayer_set_filter(filter_name, slot)`
+- [AI] Shaper and matrix profile by name, by the screen's own path — `mcp/assistant_server.py: hqplayer_set_shaper`, `hqplayer_set_matrix_profile` → `POST /api/hqplayer/config`
 - [UI][AI] Volume: ±1 dB steps in the Web UI within HQPlayer's `VolumeRange`, steps and an exact level for the assistant; a volume HQPlayer holds fixed (Direct SDM) rests the buttons with the reason, and a step it refuses is told under the row in its words — `POST /api/hqplayer/volume`; `hqplayer_set_volume`
-- [UI] Favourite filters: starred in the filter picker, one tap to switch — `POST /api/hqplayer/favorites/filter`
+- [UI] Favourite filters: starred in the filter picker, one tap to set the slot in use, the chip lit while both slots hold its filter — `POST /api/hqplayer/favorites/filter`
 - [AI] Convolution on and off — the assistant only, no control in the Web UI — `hqplayer_set_convolution` → `POST /api/hqplayer/config`
 - [AI] Parametric-EQ preset written as a Room EQ Wizard file the owner loads into the Matrix Processor — `generate_eq_preset`; `eq_generator.py: save_eq_preset`; `GET /api/eq/presets`, `/download/{filename}`
 - [auto] A DSP change waits out the build HQPlayer answers nothing in, refusing what someone sends meanwhile (409) while background work (a stream's landing at the horizon, a re-bind, an output switch's Stop, a start that met the build) waits for its end — a person's queue edit meanwhile is refused as busy, and resumes the entry of the queue it played only if HQPlayer came back stopped (another controller's entry gets nothing; on a playlist that is no mirror the resume is a start of a play press) — `playback/hqp_backend.py: change_dsp`; `playback/hqp_link.py: BuildWatch`, `through`
@@ -321,7 +325,6 @@ any doc.
 | CD ripping | `cdparanoia\|cd.?rip\|libcdio` | 0 (the matches are the words "CD rip") |
 | AirPlay, Chromecast, Bluetooth outputs | `airplay\|chromecast\|googlecast\|raop\|bluetooth` | 0 |
 | Multi-room grouping | `multi.?room\|party.?mode\|group.?play` | 0 |
-| ListenBrainz listen submission | `submit-listens\|submit_listens` | 0 — scrobbling goes to Last.fm only |
 | Offline downloads to the phone; a service worker | `offline.?download\|serviceWorker` | 0 |
 | CarPlay, Android Auto | `carplay\|android.?auto` | 0 |
 | Podcasts, internet radio | `podcast\|internet.?radio\|icecast\|shoutcast` | 0 (one comment) |

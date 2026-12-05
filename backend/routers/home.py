@@ -917,6 +917,12 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
         from config import settings
         user = settings.lastfm_username
         session["lastfm_url"] = f"https://www.last.fm/user/{quote(user)}/library" if user else None
+    elif session["source"] == "listenbrainz":
+        # ... and one from the ListenBrainz history its account's listens
+        from urllib.parse import quote
+        import listenbrainz_auth
+        user = listenbrainz_auth.user()
+        session["listenbrainz_url"] = f"https://listenbrainz.org/user/{quote(user)}/" if user else None
 
     return session
 

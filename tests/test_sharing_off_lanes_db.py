@@ -3,9 +3,9 @@ Discovery's MusicBrainz search and its mint, the assistant's resolve
 and an artist page's ListenBrainz request — the person's own acts, which a
 node that does not give does not make of others. The MusicBrainz chip says
 `off`, Discovery's routes say why, mb_resolve answers `network_off`, an
-opened page records no request that would ask later, and the switch's move
-wakes the walk (back on) and the chip. On a real PostgreSQL built from the
-migrations; skipped without a cluster."""
+opened page records no request that would ask later (the switch's move
+wakes the walk and the chip: tests/test_sharing_switch_db.py). On a real
+PostgreSQL built from the migrations; skipped without a cluster."""
 
 import importlib.util
 import json
@@ -120,7 +120,7 @@ def test_the_assistant_s_resolve_says_the_network_is_off(monkeypatch):
     assert out["status"] == "network_off"
 
 
-def _listening(dsn, channels=("sautium_sync_request", "sautium_mb_sources")):
+def _listening(dsn, channels):
     import psycopg2
     conn = psycopg2.connect(dsn)
     conn.autocommit = True
@@ -137,18 +137,6 @@ def _heard(conn, timeout: float = 2.0) -> set:
         conn.notifies.clear()
         timeout = 0.2
     return got
-
-
-def test_the_switch_wakes_the_chip_and_turned_on_the_walk(node, scratch_dsn):
-    from routers import settings
-    listener = _listening(scratch_dsn)
-    try:
-        settings.put_sync_prefs(settings.SyncPrefs(p2p_enabled=False))
-        assert _heard(listener) == {"sautium_mb_sources"}
-        settings.put_sync_prefs(settings.SyncPrefs(p2p_enabled=True))
-        assert _heard(listener) == {"sautium_mb_sources", "sautium_sync_request"}
-    finally:
-        listener.close()
 
 
 def test_an_opened_artist_wakes_the_statistics_cycle_for_its_new_request_alone(node, scratch_dsn):

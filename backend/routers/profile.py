@@ -19,6 +19,7 @@ from sqlalchemy import text
 from covers import ingest_cover
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one
+from routers.auth import boxed
 from uuid_utils import gear_brand_uuid, gear_model_uuid
 
 
@@ -321,6 +322,132 @@ def remove_lastfm_history() -> Dict[str, Any]:
     import lastfm_history
     removed = lastfm_history.remove_imported()
     return {"removed": removed, **lastfm_history.status()}
+
+
+# ============================================================
+# ListenBrainz: the person's account (backend/listenbrainz_auth.py), its
+# history imported (listenbrainz_history.py) and Sautium's listens submitted
+# (listenbrainz_submit.py)
+# ============================================================
+
+# `act`: the page's own name for the change, carried into its report
+# (routers/settings.report_change)
+class ListenBrainzConnect(BaseModel):
+    # Printable ASCII and nothing else (around it, the spaces a paste
+    # brings): what can ride an HTTP header as it is
+    token: str = Field(min_length=1, max_length=200, pattern=r"^\s*[\x21-\x7e]+\s*$")
+    submit: bool = False
+    act: str = Field(default="", max_length=64)
+
+
+class ListenBrainzSubmit(BaseModel):
+    enabled: bool
+
+
+def _listenbrainz_state() -> Dict[str, Any]:
+    import listenbrainz_auth
+    import listenbrainz_history
+    return {**listenbrainz_auth.status(), "history": listenbrainz_history.status()}
+
+
+@router.get("/listenbrainz")
+def get_listenbrainz() -> Dict[str, Any]:
+    """The account as a page may know it — the name, the token's verdict,
+    the switch — and the import's state. Never the token."""
+    return _listenbrainz_state()
+
+
+@router.put("/listenbrainz")
+async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnect)) -> Dict[str, Any]:
+    """Connect the person's ListenBrainz account by its user token, which
+    rides the credential box (the Web UI is plain HTTP on the LAN): checked
+    with ListenBrainz first, then kept; the import starts and waiting
+    listens go out. The connection reads the account's listens and, with
+    the switch on, writes to it — a change outside the node, said on every
+    page (report_change), disconnected in Profile."""
+    import asyncio
+    import listenbrainz_api as api
+    import listenbrainz_auth
+    import listenbrainz_history
+    import listenbrainz_submit
+    from routers.settings import _said_address, report_change
+    req, reply = opened
+    token = req.token.strip()
+    try:
+        name = await asyncio.to_thread(api.validate_token, token)
+    except api.Unavailable:
+        # 502, not 503: the box says a 503 is this node being busy
+        raise HTTPException(status_code=502, detail="ListenBrainz did not answer — try again in a moment")
+    except (api.Unauthorized, api.NotFound, api.Refused):
+        name = None
+    if name is None:
+        raise HTTPException(status_code=422, detail="ListenBrainz does not accept this token")
+    listenbrainz_history.stop()
+    await asyncio.to_thread(listenbrainz_auth.connect, token, name, req.submit)
+    await asyncio.to_thread(report_change, "change.listenbrainz", _said_address(request), act=req.act,
+                            change="connected", user=name, submit=req.submit)
+    await asyncio.to_thread(listenbrainz_history.start, "connected")
+    listenbrainz_submit.wake()
+    return reply(await asyncio.to_thread(_listenbrainz_state))
+
+
+@router.delete("/listenbrainz")
+def disconnect_listenbrainz(request: Request, act: str = "") -> Dict[str, Any]:
+    """Forget the account: the token, the listens waiting to go to it, the
+    import's cursor. The imported listens stay (Remove imported is their
+    own act). Said on every page, as the connection is."""
+    import listenbrainz_auth
+    import listenbrainz_history
+    from routers.settings import _said_address, report_change
+    name = listenbrainz_auth.user()
+    if name is None:
+        return _listenbrainz_state()
+    listenbrainz_history.stop()
+    listenbrainz_auth.disconnect()
+    report_change("change.listenbrainz", _said_address(request), act=act[:64],
+                  change="disconnected", user=name)
+    return _listenbrainz_state()
+
+
+@router.put("/listenbrainz/submit")
+def set_listenbrainz_submit(req: ListenBrainzSubmit) -> Dict[str, Any]:
+    """The person's switch for sending Sautium's listens to the account —
+    on only with an account connected whose token ListenBrainz accepts."""
+    import listenbrainz_auth
+    import listenbrainz_submit
+    state = listenbrainz_auth.status()
+    if req.enabled and (not state["connected"] or state["refused"]):
+        raise HTTPException(status_code=409, detail="Connect ListenBrainz with a valid token first")
+    listenbrainz_auth.set_submit(req.enabled)
+    if req.enabled:
+        listenbrainz_submit.wake()
+    return _listenbrainz_state()
+
+
+@router.get("/listenbrainz/history")
+def get_listenbrainz_history() -> Dict[str, Any]:
+    import listenbrainz_history
+    return listenbrainz_history.status()
+
+
+@router.post("/listenbrainz/history/sync")
+def sync_listenbrainz_history() -> Dict[str, Any]:
+    """Read what ListenBrainz gained since the last sync — the whole history
+    through its export the first time. Idempotent: a session already running
+    (or waiting for its export) is left to finish."""
+    import listenbrainz_history
+    started = listenbrainz_history.start("sync")
+    return {"started": started, **listenbrainz_history.status()}
+
+
+@router.post("/listenbrainz/history/remove")
+def remove_listenbrainz_history() -> Dict[str, Any]:
+    """The owner's explicit, confirmed removal of everything the
+    ListenBrainz import brought in (listens, the waiting room, the cursor);
+    the generated cards are rebuilt from what stays."""
+    import listenbrainz_history
+    removed = listenbrainz_history.remove_imported()
+    return {"removed": removed, **listenbrainz_history.status()}
 
 
 # ============================================================

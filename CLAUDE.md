@@ -190,8 +190,20 @@ See:
   which the dump archives do not carry), an item of the same queue
   (`mb_answers.GENRE_LIST`, since 2026-12-01 — asked again after a pause or a
   failure, and the one item a node with the dump asks): queued at every dump
-  load, and on a slice-fed node while it has none. Query translation: ASCII
-  queries bypass MT entirely.
+  load, and on a slice-fed node while it has none. ListenBrainz's API for the
+  person's own account (`listenbrainz_api`, since 2026-12-05): one pace per
+  process (1.05 s — its "one call a second" per client) and its own word on
+  the rest (`X-RateLimit-Reset-In` after a spent window or a 429 pauses every
+  call). Its export of a history is **the one stated exception to the ban on
+  polling**: ListenBrainz offers a client no event for an export it builds
+  (it mails the person) and prescribes the schedule its status is asked on —
+  30 s growing to 120 s, jittered (`listenbrainz_history._ask_delay`). The ban
+  is about our own state, whose mutating party can send us an event; this is
+  no precedent for it. One waiter per pending export, persisted
+  (`listenbrainz_import.export_*`: a restart resumes it and never asks for a
+  second), ended by completed, failed, expired or Disconnect, holding no model
+  and no transaction while it waits. Query translation: ASCII queries bypass
+  MT entirely.
 
 ---
 
@@ -212,26 +224,41 @@ See:
   LOCALLY as the rarity proxy (announce tail, carry order).
   `album_descriptions` and `album_genres` are local for a different
   reason: albums never sync by UUID.
-- **The owner's Last.fm history is imported, LOCAL-ONLY, and born
-  canonical** (since 2026-09-24). Connecting Last.fm — and the Sync
-  button — walks `user.getRecentTracks` (`backend/lastfm_history.py`) into
-  a waiting room of raw strings (`pending_scrobbles` /
-  `pending_scrobble_artists`, kept only until placed); the canon
+- **The owner's imported histories — Last.fm's and ListenBrainz's — are
+  LOCAL-ONLY and born canonical** (Last.fm's since 2026-09-24,
+  ListenBrainz's since 2026-12-05). Connecting Last.fm — and its Sync
+  button — walks `user.getRecentTracks` (`backend/lastfm_history.py`);
+  connecting ListenBrainz by the person's user token reads the whole
+  history once through its export API, then later listens by `/listens`
+  down to the watermark (`backend/listenbrainz_history.py`). Both enter
+  one waiting room of raw strings (`pending_scrobbles` /
+  `pending_scrobble_artists`, a `source` column, kept only until placed;
+  `canon.scrobbles.enter_waiting_room`); the canon
   (`backend/canon/scrobbles.py`) places a scrobble only on a canonical
   track — owned, a minted MB slot, or for a recording no album here
   carries (a single, a compilation or live cut, a bonus track) the
   recording's own track, MB's name and length, never its album — after
   resolving its artist from the heard titles and albums (compared by a
   folded key: accents, typography, a store's annotation), and only then
-  writes a `listening_history` row with `source = 'lastfm'` (the track's
-  length as the seconds listened).
-  No entity is ever named after Last.fm's strings; its MBIDs are hints.
-  Sautium's own plays come back from Last.fm: "the same listen" is
-  `play_stats.same_listen` (the start within 10 s, time only — autocorrect
-  renames), and the native record always wins. Imported listens count as
-  engagement like any completed listen; their Listening-history cards are
-  generated (`listening_sessions.source = 'lastfm'`) and rebuilt with
-  them. Nothing of it leaves the node but the owner's own `.sbk`.
+  writes a `listening_history` row with its source, `'lastfm'` or
+  `'listenbrainz'` (the track's length as the seconds listened); a reader
+  that means "imported" reads `source <> 'sautium'`. No entity is ever named
+  after a service's strings or MBIDs, which are hints: a ListenBrainz
+  recording MBID places a listen only on a track here that already carries
+  that recording and whose title is the listen's (stage A′), and ranks first
+  only inside the resolved artist's catalogue. Sautium's own plays come back
+  from both (it scrobbles to Last.fm and, with the person's switch, submits
+  to ListenBrainz — `backend/listenbrainz_submit.py`, an outbox sent on
+  events): "the same listen" is `play_stats.same_listen` (the start within
+  10 s, time only — autocorrect renames), and the native record always
+  wins; one listen in both histories is one row, under the source placed
+  first. Removing one source's history clears the other's watermark and
+  reads it again (its copy of a shared listen was left out). Imported
+  listens count as engagement like any completed listen; their
+  Listening-history cards are generated (`listening_sessions.source`, the
+  first listen's) and rebuilt with them. Nothing of it leaves the node but
+  the owner's own `.sbk`; the ListenBrainz token is the account's
+  (`user_settings`, restored by a `.sbk`, never merged, served by no route).
 - **Listening statistics come from ListenBrainz and DO travel.** Track
   popularity left Last.fm on 2026-09-20 (migration 020 dropped
   `track_stats`): `lb_recording` / `lb_artist` hold per-MBID listen and
@@ -606,8 +633,8 @@ See:
   similar-stub only becomes a seed via a new human listen — no transitive
   expansion. Last.fm similars (`lastfm.backfill_similar`, the background
   `similar` step) and the sync's core pull (`sync_queries.split_engaged`)
-  carry this gate — an imported Last.fm scrobble placed on a canonical
-  track is such a listen; the DHT announce tail is gated differently — on
+  carry this gate — an imported Last.fm scrobble or ListenBrainz listen
+  placed on a canonical track is such a listen; the DHT announce tail is gated differently — on
   held analysis ("serveability", `ANNOUNCE_TAIL_SQL`), which name-only
   stubs never enter, and on the SIZE of the network (`desktop/p2p/network_size.py`:
   per-artist keys are announced AND searched only past ~1000 reachable

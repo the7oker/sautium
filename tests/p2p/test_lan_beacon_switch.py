@@ -304,26 +304,6 @@ def _answer_with(body: dict):
     return do_GET
 
 
-def test_a_read_of_the_switch_begun_before_it_moved_is_not_kept(monkeypatch):
-    from routers import settings as settings_router
-    from routers import sync
-    reads = []
-
-    def read(key):
-        reads.append(key)
-        if len(reads) == 1:
-            sync.sharing_changed()              # the owner's write lands meanwhile
-            return True                         # what the switch said before it
-        return False
-
-    monkeypatch.setattr(settings_router, "_read", read)
-    monkeypatch.setattr(sync, "_sharing_cache", (0.0, True))
-    assert sync.sharing_enabled() is True       # the read in flight answers its own question
-    assert sync.sharing_enabled() is False      # and is not kept: the next one reads again
-    # the taking side read twice; the first read went on to the serving side, the second had no need
-    assert reads == ["sync.p2p_enabled", "sync.pass_on", "sync.p2p_enabled"]
-
-
 def test_a_docker_node_says_in_its_health_whether_its_owner_shares(scratch_dsn, monkeypatch,
                                                                     tmp_path):
     pytest.importorskip("psycopg2")
@@ -343,9 +323,10 @@ def test_a_docker_node_says_in_its_health_whether_its_owner_shares(scratch_dsn, 
     try:
         http = TestClient(p2p_app.app)
         for on in (False, True, False):
-            # As the owner moves it: the peer surface says so at once, its
-            # cache of the switch dropped by the same write
+            # As the owner moves it: the peer surface says so at the move's
+            # event, read by the switch's listener (tests/test_sharing_switch_db.py)
             settings_router.put_sync_prefs(settings_router.SyncPrefs(p2p_enabled=on))
+            sync.sharing_changed()
             assert http.get("/health").json()["sharing"] is on
     finally:
         pool.closeall()

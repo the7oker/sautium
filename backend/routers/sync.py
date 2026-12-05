@@ -23,6 +23,7 @@ serves too — one copy of what the two surfaces answer.
 
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +32,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from config import settings
-from db_pool import get_conn, in_peer_lane
+from db_pool import Listener, db_query, get_conn, in_peer_lane, on_chat_lane
 from desktop.p2p import wire
 
 logger = logging.getLogger(__name__)
@@ -48,8 +49,6 @@ SYNC_CAPABILITIES = ["segments"]
 # sharing off. These endpoints are unauthenticated by design (the peer
 # protocol has no login), which makes the switch the ONLY thing standing
 # between "off" and a full inventory dump — it has to actually work.
-# Cached briefly: a sync run fires many pulls and each would otherwise cost
-# a settings query.
 #
 # The switch has two sides, and a second switch splits them (since
 # 2026-11-19, PI-NODE-2B): `sharing_enabled` is the TAKING side — the walk,
@@ -60,31 +59,33 @@ SYNC_CAPABILITIES = ["segments"]
 # node whose owner turned that off takes without passing on (no birth preset
 # does since 2026-11-22); it tells the network less, never more: asking is
 # unchanged, and what it holds is told to nobody.
-_SHARING_TTL = 10.0
-_sharing_cache: tuple[float, tuple[bool, bool]] = (0.0, (True, True))
-# Moved on by every change of a switch: a read begun before one is not kept
-_sharing_generation = 0
+#
+# Both are read from memory, never from the database: the peer routes and
+# /health run on the loop the Web UI shares, and a read there stalled it on
+# a slow database and failed closed whenever a Web UI burst held the pool
+# (B-44). The pair in memory is read at the start and then by its listener
+# alone, on the chat lane: at every NOTIFY sautium_sharing — which every
+# writer of a switch sends in the transaction of its write (the settings
+# route; a merge of the owner's backup, in another process) — and at every
+# connect of the listener. Closed until the first read (the start's: one that
+# fails fails the start), and by a read that fails until the listener's next
+# one holds. A move reaches serving when its NOTIFY is heard: at once — or,
+# where the listener's connection was lost without a word (the database's
+# host gone mid-flight), once its keepalives find that out (db_pool.Listener:
+# within about a minute) and its connect reads the switch.
+_switches_read: Optional[tuple[bool, bool]] = None    # (sync.p2p_enabled, sync.pass_on)
+# One read at a time, each applied before the next begins: a read that saw
+# the switch before a move never lands after one that saw the move
+_switches_lock = threading.Lock()
 
 
 def _switches() -> tuple[bool, bool]:
-    """(taking, passing on), read together."""
-    import time as _time
-    global _sharing_cache
-    now = _time.monotonic()
-    ts, val = _sharing_cache
-    if now - ts < _SHARING_TTL:
-        return val
-    generation = _sharing_generation
-    try:
-        from routers.settings import _read
-        sharing = bool(_read("sync.p2p_enabled"))
-        val = (sharing, sharing and bool(_read("sync.pass_on")))
-    except Exception as e:                       # settings unreadable: fail closed
-        logger.warning(f"sharing flag unreadable ({e}) — refusing to serve")
-        val = (False, False)
-    if generation == _sharing_generation:
-        _sharing_cache = (now, val)
-    return val
+    """(taking, passing on)."""
+    read = _switches_read
+    if read is None:
+        return False, False
+    sharing, pass_on = read
+    return sharing, sharing and pass_on
 
 
 def sharing_enabled() -> bool:
@@ -97,19 +98,73 @@ def serving_enabled() -> bool:
     return _switches()[1]
 
 
-# Told when the switch moves (main.py: a host-networked node's LAN beacon,
-# which names this node on the LAN only while it shares).
+# Told when the pair moves, whoever moved it, with the pair before and the
+# pair after — (taking, passing on) each — (main.py: the Discovery chip and
+# the guidance trail, a Docker node's walk and its LAN beacon) — under the
+# read's lock, in the order of the reads: a hook hands its work on, never
+# waits.
 sharing_hooks: list = []
 
 
+def _read_switches() -> tuple[bool, bool]:
+    """(sync.p2p_enabled, sync.pass_on) in one statement — never one side
+    before a write and the other after it — each its default where unset."""
+    from routers.settings import _DEFAULTS
+    held = {row["key"]: row["value"] for row in db_query(
+        "SELECT key, value FROM user_settings WHERE key IN ('sync.p2p_enabled', 'sync.pass_on')")}
+    return (bool(held.get("sync.p2p_enabled", _DEFAULTS["sync.p2p_enabled"])),
+            bool(held.get("sync.pass_on", _DEFAULTS["sync.pass_on"])))
+
+
 def sharing_changed() -> None:
-    """The owner moved a switch (routers/settings.put_sync_prefs): serving,
-    and what /health says of it, follow at once — not at the cache's expiry."""
-    global _sharing_cache, _sharing_generation
-    _sharing_generation += 1
-    _sharing_cache = (0.0, (True, True))
+    """Both switches read now, and serving — and what /health says of it —
+    follows at once (blocking: a thread's call, never the loop's). The start
+    reads them, then the listener: every NOTIFY sautium_sharing and every
+    connect. A read that fails closes both and raises — an owner's "off" is
+    never left open by a read that did not see it — and the listener's read
+    is made again, on a connection made again, until it holds
+    (db_pool.Listener's notify_sweeps)."""
+    global _switches_read
+    with _switches_lock:
+        before = _switches()
+        try:
+            read = _read_switches()
+        except Exception:
+            _switches_read = None
+            _tell(before)
+            raise
+        _switches_read = read
+        _tell(before)
+
+
+def _tell(before: tuple[bool, bool]) -> None:
+    after = _switches()
+    if after == before:
+        return
     for hook in sharing_hooks:
-        hook()
+        # A follower that fails is its own error, never the read's: the read
+        # stands — made again, it would find nothing moved and tell no one —
+        # and the other followers are told
+        try:
+            hook(before, after)
+        except Exception:
+            logger.exception("a follower of the sharing switch failed (%r)", hook)
+
+
+def _heard(_notifies=None) -> None:
+    on_chat_lane(sharing_changed)
+
+
+_sharing_listener = Listener("sharing-listener", ("sautium_sharing",), _heard, on_connect=_heard,
+                             notify_sweeps=True)
+
+
+def start_sharing_listener() -> None:
+    _sharing_listener.start()
+
+
+def stop_sharing_listener() -> None:
+    _sharing_listener.stop()
 
 
 def _require_sharing() -> None:
@@ -273,7 +328,7 @@ async def carry_push(category: str, request: Request) -> dict:
     _require_sharing()
     if carry_importer is None:
         raise HTTPException(status_code=404, detail="carry not supported")
-    budget = _carry_budget()
+    budget = await in_peer_lane(_carry_budget)
     if budget <= 0:
         raise HTTPException(status_code=403, detail="not carrying")
 

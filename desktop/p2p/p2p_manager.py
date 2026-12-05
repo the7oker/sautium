@@ -1273,9 +1273,9 @@ class P2PManager:
         on (LANDiscovery.set_beaconing). One read at a time, each applied
         before the next starts: an earlier read finishing later would put
         back what the switch said before. Turned back on, the walk is asked
-        for here: the one the owner's move requested (NOTIFY
-        sautium_sync_request) may have read this process's cached "off"
-        before this read refreshed it."""
+        for here, after the read that saw it: the owner's move says only
+        the switch's event (routers/settings.put_sync_prefs), and a walk
+        asked for before this read would find this process's cached "off"."""
         async with self._sharing_lock:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)

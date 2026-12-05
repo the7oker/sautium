@@ -126,6 +126,8 @@ process.stdout.write(JSON.stringify({
   made: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message', 'can_search'] }),
   widened: say('change.invite_link', { change: 'widened', label: '', rights: [] }),
   several: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message'], count: 3 }),
+  lbOn: say('change.listenbrainz', { change: 'connected', user: 'x<y', submit: true }),
+  lbOff: say('change.listenbrainz', { change: 'disconnected', user: 'z' }),
   went,
 }));
 """
@@ -150,17 +152,22 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
     assert "the latest, “club”, made: whoever joins with it can message you." in out["several"]["text"]
     assert [out[k]["label"] for k in ("key", "claude", "email", "made")] == [
         "AI assistant", "AI assistant", "Profile", "Invite links"]
+    assert out["lbOn"]["title"] == "ListenBrainz connected" and "<b>x&lt;y</b>" in out["lbOn"]["text"]
+    assert "what you play is submitted to it" in out["lbOn"]["text"] and when in out["lbOn"]["text"]
+    assert out["lbOff"]["title"] == "ListenBrainz disconnected" and out["lbOff"]["label"] == "Profile"
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
-                           "invite-links", "invite-links", "invite-links"]
+                           "invite-links", "invite-links", "invite-links", "more/profile", "more/profile"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():
-    """The four changes' requests name the act their report brings back."""
+    """The changes' requests name the act their report brings back."""
     js = APP_SHELL.read_text(encoding="utf-8")
     for call in ("boxed('/api/settings/ai/key', { api_key: key, act: notices.ownChange() }",
                  "boxed('/api/p2p/account/email', { email, act: notices.ownChange() }",
                  "boxed(`/api/settings/ai/${agent}/signin`, { ...payload, act: notices.ownChange() })",
-                 "act: notices.ownChange(),\n      };"):                      # the invite link's body
+                 "act: notices.ownChange(),\n      };",                       # the invite link's body
+                 "boxed('/api/profile/listenbrainz', {\n          token, act: notices.ownChange(),",
+                 "'/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange())"):
         assert call in js, call
     for gone in ("askStepUp", "stepUpField", "_signinGrants", "code_elsewhere", "email_grant"):
         assert gone not in js, gone

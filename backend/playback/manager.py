@@ -1215,6 +1215,10 @@ class PlaybackManager:
         # the selected one may be [source]; the peak meter marks SDM's room.
         if s.extra.get("active_mode"):
             new_data["active_mode"] = s.extra["active_mode"]
+        # The rate of the source HQPlayer decodes, once it says it: which of
+        # its filter slots runs it (the HQPlayer screen's slot in use)
+        if s.extra.get("src_rate"):
+            new_data["src_rate"] = s.extra["src_rate"]
         # What the published atlas says of the modulator and rate playing near
         # full scale, for that mark (hqp_atlas.near_full_scale)
         if s.extra.get("sdm_room"):

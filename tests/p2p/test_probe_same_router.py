@@ -37,7 +37,7 @@ for p in (REPO, REPO / "backend"):
 
 from desktop.p2p import addrs  # noqa: E402
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
-from tests.p2p.test_witness_launcher import Node, Served, _tls_context  # noqa: E402
+from tests.p2p.pinned_peer import Node, Served, tls_context  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,7 @@ def _answering(node: Node, says: str = None) -> Served:
         return web.json_response({"node_id": says or node.pub, "type": "sautium-peer"})
     app = web.Application()
     app.router.add_get("/health", health)
-    server = Served(app, _tls_context(node))
+    server = Served(app, tls_context(node))
     server.port = int(server.url.rsplit(":", 1)[1])
     server.counter = served
     return server
@@ -78,7 +78,7 @@ class Launcher:
         app = web.Application()
         app.router.add_get("/health", self._health)
         app.router.add_post("/api/relay/probe-connect", self.srv.handle_probe_connect)
-        self.served = Served(app, _tls_context(node))
+        self.served = Served(app, tls_context(node))
         self.port = int(self.served.url.rsplit(":", 1)[1])
 
     async def _health(self, _request):

@@ -3749,8 +3749,9 @@
       ? `<span class="album-tile-editions">${Number(item.album_count)}</span>` : '';
     const repeat = (item.repeat_count > 1)
       ? `<span class="album-tile-repeat">×${Number(item.repeat_count)}</span>` : '';
-    // A card generated from the imported Last.fm history says so, quietly.
-    const source = item.source === 'lastfm' ? ' <span class="tile-source">· last.fm</span>' : '';
+    // A card generated from an imported history says so, quietly.
+    const source = item.source === 'lastfm' ? ' <span class="tile-source">· last.fm</span>'
+      : item.source === 'listenbrainz' ? ' <span class="tile-source">· listenbrainz</span>' : '';
     // A card of one album none of whose files opens here now: the album
     // tile's mark (B-152), set again in place by its album id (homeShelf)
     const out = item.not_here
@@ -7013,6 +7014,8 @@
           ${kind ? `<span class="am-kind">${kind}</span>` : ''}
           ${d.source === 'lastfm' && d.lastfm_url ? `<a class="am-kind" href="${escapeHtml(d.lastfm_url)}"
                target="_blank" rel="noopener">last.fm</a>` : ''}
+          ${d.source === 'listenbrainz' && d.listenbrainz_url ? `<a class="am-kind" href="${escapeHtml(d.listenbrainz_url)}"
+               target="_blank" rel="noopener">listenbrainz</a>` : ''}
         </div>
       </div>
       <div class="album-actions${singleAlbumId ? ' has-album' : ''}">
@@ -10289,6 +10292,45 @@
     return (filters || []).find(f => f.index === st.filterNx) || null;
   }
 
+  // HQPlayer's two filter slots (B-264, the owner's layout and words of
+  // EVENING-FIX-1 §3.3): 1x runs a source under 50 kHz, Nx every other. Both
+  // rows wherever HQPlayer reports its slots, the one in use (the state's
+  // `in_use`) badged "playing", or "next" for the track Play would start;
+  // one row, "Filter", where it reports none (HQPlayer 5, whose `filterNx` is
+  // the filter it runs). A favourite's chip is lit (`lit`) only while both
+  // slots hold its filter; `line`, under the favourites, says the slot a tap
+  // sets — none while nothing plays or waits in the queue: a tap sets both.
+  const HQP_SLOT_HINT = { '1x': '44.1 and 48 kHz sources', nx: '88.2 kHz and above' };
+  // What the slot in use (the state's `in_use`, read where the screen reads
+  // HQPlayer) follows, from the player's status: playing or paused, the
+  // rate of the source HQPlayer decodes (`src_rate`) — the slot is the
+  // rate's, whoever queued the track —; stopped, the slot the queue rests
+  // on and its file (a copy of another rate is another file). The screen
+  // reads HQPlayer again when it moves; a status that says nothing of it —
+  // disconnected, a play whose rate HQPlayer has not said yet — is null.
+  function hqpHeardKey(st) {
+    if (!st || st.state === 'disconnected') return null;
+    if (st.state === 'playing' || st.state === 'paused') return st.src_rate ? `on ${st.src_rate}` : null;
+    return `off ${st.track_index} ${st.media_file_id} ${st.track_id}`;
+  }
+  function hqpFilterSlots(st, filters, inUse, slotWord) {
+    if (!st.slots_reported) {
+      const f = hqpFilterSet(st, filters);
+      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }],
+               lit: f ? f.name : null, line: '' };
+    }
+    const x1 = (filters || []).find(f => f.index === st.filter1x) || null;
+    const nx = hqpFilterSet(st, filters);
+    const row = (slot, word, f) => ({ slot, label: `${slotWord} · ${word}`, filter: f, hint: HQP_SLOT_HINT[slot],
+                                      badge: inUse && inUse.slot === slot ? inUse.by : '' });
+    return {
+      rows: [row('1x', '1x', x1), row('nx', 'Nx', nx)],
+      lit: x1 && nx && x1.index === nx.index ? nx.name : null,
+      line: inUse ? `a tap sets the ${inUse.slot === '1x' ? '1x' : 'Nx'} filter — the one ${
+        inUse.by === 'playing' ? 'this track' : 'the next track'} uses` : '',
+    };
+  }
+
   function filterNameFromIndex(idx, filters) {
     if (!filters) return '—';
     const f = filters.find(x => x.index === idx);
@@ -11088,15 +11130,17 @@
     el.querySelector('[data-close]').focus();
   }
 
-  // Every DSP change from the HQPlayer screen goes through here. HQPlayer
+  // Every DSP change from the HQPlayer screen goes through here — a filter
+  // into a slot through /filter, every other knob through /config. HQPlayer
   // can refuse one (a filter its current mode cannot run, a profile that is
   // gone) and says why: the route returns `failed` in its words, toasted —
-  // the screen used to drop it in the console.
-  async function postHqpConfig(payload) {
+  // the screen used to drop it in the console. The route's answer, or null
+  // when it gave none.
+  async function postHqpChange(path, payload) {
     const title = 'HQPlayer did not take the change';
     let r, out;
     try {
-      r = await fetch('/api/hqplayer/config', {
+      r = await fetch(path, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(payload),
@@ -11105,13 +11149,23 @@
     } catch (err) {
       notices.toast({ kind: 'error', key: 'hqp.config', title,
                       text: 'The node is not answering right now.' });
-      return;
+      return null;
     }
     const reasons = r.ok ? Object.values(out.failed || {}) : [out.detail || `HTTP ${r.status}`];
     if (reasons.length) {
       notices.toast({ kind: 'error', key: 'hqp.config', title,
                       text: escapeProfileHtml(reasons.join(' · ')) });
     }
+    return r.ok ? out : null;
+  }
+  function postHqpConfig(payload) {
+    return postHqpChange('/api/hqplayer/config', payload);
+  }
+  // A filter by name into HQPlayer's slot '1x', 'nx' or 'both' — null: the
+  // slot in use, which the route reads at the change (routers/hqplayer.py
+  // set_filter, its `slot` and `by` in the answer)
+  function postHqpFilter(name, slot) {
+    return postHqpChange('/api/hqplayer/filter', { name, slot });
   }
 
   /* HQPlayer on this computer (HQP-SERVICE-1, backend/hqp_here.py): started,
@@ -11380,6 +11434,11 @@
     // every start) waits for nothing: its line changes in place.
     const buildKey = (b) => (!b ? '' : b.unfinished ? 'unfinished' : b.silent ? 'silent' : '');
     let shownBuilding = buildKey(window.currentStatus && window.currentStatus.building);
+    // The filter slot in use follows what is heard (hqpHeardKey): the key
+    // the screen was drawn at — null, a status that did not say it (a play
+    // whose rate is not said yet: its rate, when it comes, is read), or
+    // undefined, no status yet (the first one only says where things are)
+    let shownHeard = window.currentStatus ? hqpHeardKey(window.currentStatus) : undefined;
     const detachDiag = () => {
       document.removeEventListener('np-update', onDiagnosis);
       window.removeEventListener('sautium:route', onRoute);
@@ -11387,20 +11446,29 @@
       hereReconnect.abort();
       if (hqpScreenMounted && hqpScreenMounted.screen === screen) hqpScreenMounted = null;
     };
+    // One status may move several of these at once: the screen is read once
     const onDiagnosis = (e) => {
       if (!document.contains(screen)) return detachDiag();
+      let reload = false;
       const d = e.detail && e.detail.diagnosis;
-      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; load(); }
+      if (d && d.id !== shownDiagnosis) { shownDiagnosis = d.id; reload = true; }
       const hold = e.detail && e.detail.hold;
       if (hold && hold.by === 'benchmark') {
         const hint = screen.querySelector('[data-hqp-bench-hint]');
         if (hint) hint.textContent = hqpBenchProgress(hold);
       }
-      if (!!hold !== shownHold) { shownHold = !!hold; load(); }
+      if (!!hold !== shownHold) { shownHold = !!hold; reload = true; }
+      const heard = hqpHeardKey(e.detail);
+      if (heard !== null) {
+        if (shownHeard !== undefined && heard !== shownHeard) reload = true;
+        shownHeard = heard;
+      } else if (shownHeard === undefined) {
+        shownHeard = null;
+      }
       const building = e.detail && e.detail.building;
       if (buildKey(building) !== shownBuilding) {
         shownBuilding = buildKey(building);
-        load();
+        reload = true;
       } else {
         const note = screen.querySelector('[data-hqp-build-note]');
         if (note) {
@@ -11408,6 +11476,7 @@
           note.hidden = !note.textContent;
         }
       }
+      if (reload) load();
     };
     const onRoute = () => { if (!document.contains(screen)) detachDiag(); };
     document.addEventListener('np-update', onDiagnosis);
@@ -11569,8 +11638,6 @@
       const st = s.state || {};
       const modeName = modeNameFromState(st, s.modes);
       const rateName = rateNameFromState(st, s.rates);
-      const activeFilter = hqpFilterSet(st, s.filters);
-      const filterName = activeFilter ? activeFilter.name : '—';
       // When the queue meets a rate HQPlayer cannot reach, or may not: the
       // server's phrases (hqp_rate_check), each under the row it names — the
       // filter's after its facts, the modulator's under its row, the adaptive
@@ -11598,7 +11665,6 @@
       const shortMark = {
         shaper: hqpHeadroomMark((hr.shapers || {})[shaperName], { onlyShort: true }),
         rate: hqpHeadroomMark((hr.rates || {})[String(currentRateHz)], { onlyShort: true }),
-        filter: hqpHeadroomMark((hr.filters || {})[filterName], { onlyShort: true }),
       };
       const profiles = s.matrix_profiles || [];
       const favourites = s.favorite_filters || [];
@@ -11717,30 +11783,30 @@
       // the strip only waits, like the Filter row above it.
       const filtersMissing = missing.has('filters');
       const availableNames = new Set((s.filters || []).map(f => f.name));
-      // HQPlayer's two filter slots, 1x and Nx (§14.5 of AB-1): one row while
-      // they hold the same filter, two when they differ — the one the track
-      // runs marked "playing" — each opening the picker for its slot.
-      const filter1x = (s.filters || []).find(f => f.index === st.filter1x) || null;
-      const twoSlots = !!(activeFilter && filter1x) && st.filter1x !== st.filterNx;
-      const playingSlot = s.ab && s.ab.context ? s.ab.context.slot : null;
-      const filterRow = (slot, f, label) => {
-        const name = f ? f.name : '—';
+      // HQPlayer's two filter slots (hqpFilterSlots), each row opening the
+      // picker for its slot
+      const inUse = s.in_use || null;
+      const slots = hqpFilterSlots(st, s.filters, inUse, isSdm ? 'SDM filter' : 'PCM filter');
+      // A name too long for the row beside its badge breaks where HQPlayer's
+      // names do, at a hyphen — never inside a word
+      const filterRow = (row) => {
+        const name = row.filter ? row.filter.name : '—';
         // Its facts: none for a filter HQPlayer does not describe (HQPlayer 5)
         // while the node holds no atlas
-        const facts = f ? hqpFactsHtml(f.facts, { twin: false }) : '';
-        const mark = slot ? hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true }) : shortMark.filter;
+        const facts = row.filter ? hqpFactsHtml(row.filter.facts, { twin: false }) : '';
+        // The marks are read for the source heard: the slot that runs it
+        const mark = !inUse || inUse.slot === row.slot
+          ? hqpHeadroomMark((hr.filters || {})[name], { onlyShort: true }) : '';
         return `
-          <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter"${slot ? ` data-slot="${slot}"` : ''}${waits || filtersMissing ? ' disabled' : ''}>
-            <span class="hqp-row-label">${label} ${mark}${slot && slot === playingSlot ? '<span class="ab-badge is-row">playing</span>' : ''}</span>
-            <span class="hqp-row-value">${escapeHtml(name)}</span>
+          <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter" data-slot="${row.slot}"${waits || filtersMissing ? ' disabled' : ''}>
+            <span class="hqp-row-label">${row.label} ${mark}${row.badge ? `<span class="ab-badge is-row">${row.badge}</span>` : ''}</span>
+            <span class="hqp-row-value is-words">${escapeHtml(name)}</span>
             ${HQP_CHEVRON}
           </button>
+          ${row.hint ? `<p class="hqp-row-hint is-left">${row.hint}</p>` : ''}
           ${facts ? `<p class="hqp-row-hint hqp-row-facts">${facts}</p>` : ''}`;
       };
-      const slotWord = isSdm ? 'SDM filter' : 'PCM filter';
-      const filterRows = twoSlots
-        ? filterRow('1x', filter1x, `${slotWord} · 1x`) + filterRow('nx', activeFilter, `${slotWord} · Nx`)
-        : filterRow(null, activeFilter, 'Active');
+      const filterRows = slots.rows.map(filterRow).join('');
       // The comparison's door (AB-1 §7.1): while HQPlayer is the output and
       // no benchmark run has it — a sitting already going on is joined.
       const otherHold = window.currentStatus && window.currentStatus.hold
@@ -11755,7 +11821,7 @@
       const hasUnavailableFav = !filtersMissing && favourites.some(name => !availableNames.has(name));
       const favouritesStrip = favourites.length
         ? `<div class="hqp-fav-strip">${favourites.map(name => {
-            const isCurrent = name === filterName;
+            const isCurrent = name === slots.lit;
             const available = filtersMissing || availableNames.has(name);
             return `<button type="button" class="hqp-fav-chip${
               isCurrent ? ' is-current' : ''}${available ? '' : ' is-unavailable'}"${
@@ -11765,6 +11831,7 @@
               <span class="hqp-fav-name">${escapeHtml(name)}</span>
             </button>`;
           }).join('')}</div>${
+            slots.line ? `<p class="hqp-fav-note">${slots.line}</p>` : ''}${
             hasUnavailableFav
               ? `<p class="hqp-fav-note">Dimmed filters aren't available in the current output mode/rate.</p>`
               : ''}`
@@ -11927,8 +11994,14 @@
           const name = btn.dataset.fav;
           const filt = (s.filters || []).find(f => f.name === name);
           if (!filt) return;
+          // To the slot in use, read by the route at the tap; to both while
+          // none is known — nothing plays or waits in the queue, or a stream
+          // not played yet — said, as no row is marked
           serialized('hqp.config', async () => {
-            await postHqpConfig({filter: name, filter1x: name});
+            const out = await postHqpFilter(name, null);
+            if (out && (out.by === 'nothing' || out.by === 'unknown') && !Object.keys(out.failed).length) {
+              notices.toast({ kind: 'info', key: 'hqp.slots', title: 'Set for 1x and Nx' });
+            }
             await load();
           });
         });
@@ -11987,16 +12060,15 @@
 
       body.querySelectorAll('[data-action="open-filter"]').forEach(row => row.addEventListener('click', (e) => {
         if (e.detail > 1) return;        // the second click of a double-click
-        // A pick of the filter both slots hold sends no SetFilter: the DSP
-        // change finds it held (hqp_backend._DspChange._knob). With the two
-        // slots apart a pick changes its row's slot, the other as it is.
-        const slot = row.dataset.slot || null;
+        // A pick changes its row's slot, the other sent as HQPlayer reports
+        // it at the pick (the route reads it); a pick both slots then hold
+        // sends no SetFilter: the DSP change finds it held
+        // (hqp_backend._DspChange._knob). HQPlayer 5's one row sets both.
+        const slot = row.dataset.slot;
         openHqpSheet(s, 'filter', (chosen) => serialized('hqp.config', async () => {
-          await postHqpConfig(slot === '1x' ? {filter: activeFilter.name, filter1x: chosen.name}
-            : slot === 'nx' ? {filter: chosen.name, filter1x: filter1x.name}
-            : {filter: chosen.name, filter1x: chosen.name});
+          await postHqpFilter(chosen.name, slot);
           await load();
-        }), { slot });
+        }), { slot: slot === 'both' ? null : slot });
       }));
       const abDoorEl = body.querySelector('[data-action="ab-open"]');
       if (abDoorEl) abDoorEl.addEventListener('click', () => onceInFlight(abDoorEl, () => openCompareByEar({ form: 'chain' })));
@@ -12039,15 +12111,15 @@
 
       // ...opened as the person's own tap on its row opens it; a control
       // that waits (a build, a list HQPlayer did not give) opens nothing
-      // With the two filter rows apart, the one of the slot the track plays in
+      // The filter's, the row of the slot in use
       // A failing run's toast asks for the Diagnostics block: brought into view
       if (pickerWanted === 'diagnostics') {
         const diag = body.querySelector('[data-hqp-diag]');
         if (diag) diag.scrollIntoView({ block: 'start' });
         return;
       }
-      const opener = pickerWanted && ((pickerWanted === 'filter' && playingSlot
-        && body.querySelector(`${HQP_PICKER_OPENERS.filter}[data-slot="${playingSlot}"]`))
+      const opener = pickerWanted && ((pickerWanted === 'filter' && inUse
+        && body.querySelector(`${HQP_PICKER_OPENERS.filter}[data-slot="${inUse.slot}"]`))
         || body.querySelector(HQP_PICKER_OPENERS[pickerWanted]));
       if (opener && !opener.disabled) opener.click();
     }
@@ -12105,7 +12177,9 @@
     const favs = new Set(filter ? state.favorite_filters || [] : []);
     const st = state.state || {};
     const currentIdx = (slot === '1x' ? st.filter1x : (filter ? st.filterNx : st.shaper)) ?? -1;
-    const hr = state.headroom || {};
+    // The marks are read for the source heard: the sheet of the other slot,
+    // which does not run it, shows none — nor offers to measure for it
+    const hr = (slot && state.in_use && state.in_use.slot !== slot ? null : state.headroom) || {};
     const measured = hr[filter ? 'filters' : 'shapers'] || {};
     // Asked here and refused, never got going, or over a minute to start:
     // measured, with no speed
@@ -14100,7 +14174,7 @@
         <h1>Profile</h1>
         <button class="icon-btn" aria-label="edit" data-edit-toggle disabled>${PROFILE_ICONS.edit}</button>
       </div>` });
-    let profile = null, account = null, config = null, scrobbling = null;
+    let profile = null, account = null, config = null, scrobbling = null, lb = null;
     // emailStatus stays null at first paint — fetched in background
     // after render so a slow Worker can't hang the page. The verify
     // status seldom changes, so checking-in-the-background is the
@@ -14108,11 +14182,12 @@
     const emailStatus = null;
     let authStatus = null;
     try {
-      const [pr, ar, cr, sr, au] = await Promise.all([
+      const [pr, ar, cr, sr, lr, au] = await Promise.all([
         fetch('/api/profile'),
         fetch('/api/p2p/account'),
         fetch('/config'),
         fetch('/api/profile/scrobbling'),
+        fetch('/api/profile/listenbrainz'),
         // Through auth.js: it keeps what the status says of the node (its
         // host, its key) for the boxes and the password field's words
         window.Sautium.auth.status().catch(() => null),
@@ -14121,6 +14196,7 @@
       if (ar.ok) account = await ar.json();
       if (cr.ok) config = await cr.json();
       if (sr.ok) scrobbling = await sr.json();
+      if (lr.ok) lb = await lr.json();
       authStatus = au;
     } catch (_) { /* fall through */ }
 
@@ -14264,9 +14340,33 @@
                 <button class="toggle disabled" disabled><span class="knob"></span></button>
               </div>`;
           })()}
+          ${(() => {
+            // The person's ListenBrainz account (routers/profile.py): its
+            // name, the token's verdict and the switch — never the token
+            const on = !!(lb && lb.connected);
+            const value = !on ? '<span class="form-value muted">Not connected</span>'
+              : lb.refused ? '<span class="form-value muted">Token no longer accepted</span>'
+              : `<span class="form-value"><a class="form-value-link" target="_blank" rel="noopener"
+                    href="https://listenbrainz.org/user/${encodeURIComponent(lb.user)}/"
+                 >${escapeProfileHtml(lb.user)}</a></span>
+                 <span class="verified">${PROFILE_ICONS.check}connected</span>`;
+            const submitOk = on && !lb.refused;
+            return `
+              <div class="form-row is-clickable" data-action="listenbrainz">
+                <span class="form-label">ListenBrainz</span>
+                <span class="form-actions">${value}<span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+              </div>
+              <div class="form-row">
+                <span class="form-label">Submit listens</span>
+                <button class="toggle ${submitOk && lb.submit ? 'on' : ''}${submitOk ? '' : ' disabled'}"
+                        ${submitOk ? 'data-action="lb-submit-toggle"' : 'disabled'}><span class="knob"></span></button>
+              </div>`;
+          })()}
         </div>
 
-        ${(config && config.lastfm_authorized) ? '<div data-lfm-history></div>' : ''}
+        <div class="profile-group-label" data-history-label hidden>Listening history</div>
+        ${(config && config.lastfm_authorized) ? '<div data-history="lastfm"></div>' : ''}
+        <div data-history="listenbrainz"></div>
 
         <div data-hw-block></div>
 
@@ -14294,7 +14394,7 @@
     `);
 
     _loadHwBlock(root);
-    _loadLfmHistoryBlock(root);
+    _loadHistoryBlocks(root);
     wireIdentityCopy(root);
 
     root.querySelectorAll('[data-gear-id]').forEach(btn => {
@@ -14322,6 +14422,8 @@
 
     const lfmRow = root.querySelector('[data-action="lastfm"]');
     if (lfmRow) lfmRow.addEventListener('click', () => openLastfmAuthFlow());
+    const lbRow = root.querySelector('[data-action="listenbrainz"]');
+    if (lbRow) lbRow.addEventListener('click', () => openListenBrainzSheet(lb));
 
     const identityRow = root.querySelector('[data-action="change-identity"]');
     if (identityRow) identityRow.addEventListener('click', () => openChangeIdentityFlow(account, authStatus));
@@ -14365,6 +14467,26 @@
             if (!r.ok) scrobBtn.classList.toggle('on', !next); // rollback
           } catch (_) {
             scrobBtn.classList.toggle('on', !next);
+          }
+        });
+      });
+    }
+
+    const lbSubmit = root.querySelector('[data-action="lb-submit-toggle"]');
+    if (lbSubmit) {
+      lbSubmit.addEventListener('click', () => {
+        const next = !lbSubmit.classList.contains('on');
+        lbSubmit.classList.toggle('on', next); // optimistic
+        serialized('profile.listenbrainz.submit', async () => {
+          try {
+            const r = await fetch('/api/profile/listenbrainz/submit', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: next }),
+            });
+            if (!r.ok) lbSubmit.classList.toggle('on', !next); // rollback
+          } catch (_) {
+            lbSubmit.classList.toggle('on', !next);
           }
         });
       });
@@ -14913,6 +15035,22 @@
             'Invites and friends\' adds are mailed there. Not you? Change it back in Profile.',
       action: { label: 'Profile', run: () => navigate('more/profile') },
     };
+  };
+  // The person's ListenBrainz account connected (its token kept, its
+  // history read, and with the switch on what is played here submitted to
+  // it) or disconnected (routers/profile.py)
+  NOTICE_COPY['change.listenbrainz'] = n => {
+    const d = n.data || {};
+    const user = `<b>${escapeHtml(d.user || '')}</b>`;
+    return d.change === 'disconnected'
+      ? { title: 'ListenBrainz disconnected',
+          text: `The ListenBrainz account ${user} was disconnected ${changeWhen(d)}. Not you? Connect it ` +
+                'again in Profile.',
+          action: { label: 'Profile', run: () => navigate('more/profile') } }
+      : { title: 'ListenBrainz connected',
+          text: `The ListenBrainz account ${user} was connected ${changeWhen(d)}: its history is read here` +
+                `${d.submit ? ', and what you play is submitted to it' : ''}. Not you? Disconnect it in Profile.`,
+          action: { label: 'Profile', run: () => navigate('more/profile') } };
   };
   const RIGHT_WORDS = { can_message: 'can message you', can_search: 'can search your library' };
   NOTICE_COPY['change.invite_link'] = n => {
@@ -15997,6 +16135,95 @@
       } catch (err) {
         say(String(err), 'var(--color-negative)');
       }
+    }));
+  }
+
+  /* ListenBrainz (routers/profile.py): the person's user token, pasted and
+     sent through the credential box (auth.js boxed; the Web UI is plain
+     HTTP), checked with ListenBrainz before it is kept; the switch for
+     submitting listens set here, at the connection. A connected account's
+     sheet takes a new token or disconnects. Draft words for the owner's
+     words review. */
+  function openListenBrainzSheet(state) {
+    const on = !!(state && state.connected);
+    const overlay = document.createElement('div');
+    overlay.className = 'add-gear-overlay';
+    overlay.innerHTML = `
+      <div class="add-gear-sheet">
+        <div class="sheet-handle"></div>
+        <div class="add-gear-head">
+          <h2 class="add-gear-title">${on ? 'ListenBrainz' : 'Connect ListenBrainz'}</h2>
+          <button class="icon-btn" data-cancel aria-label="close">${PROFILE_ICONS.close}</button>
+        </div>
+        <div class="add-gear-row">
+          <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
+            ${on && !state.refused
+              ? `Connected as <b>${escapeProfileHtml(state.user)}</b>. Paste a new token to replace this one.`
+              : on ? `ListenBrainz no longer accepts the token of <b>${escapeProfileHtml(state.user)}</b> — paste the one your settings page shows now.`
+              : 'Sautium imports your ListenBrainz listening history — kept on this node only — so Home knows your taste, and can submit what you play here to your ListenBrainz profile. Both need your user token.'}
+            Copy it from <a href="https://listenbrainz.org/settings/" target="_blank" rel="noopener" style="color:var(--color-amber);">listenbrainz.org/settings</a>; it stays on this node and is sent only to ListenBrainz.
+          </p>
+          <input class="add-gear-input" id="lbToken" type="password" placeholder="User token" maxlength="200" autocomplete="off" spellcheck="false">
+          ${on ? '' : `
+          <div class="form-row">
+            <span class="form-label">Submit what I play</span>
+            <button class="toggle" data-lb-submit><span class="knob"></span></button>
+          </div>
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.45;">
+            Submitted listens are public on your ListenBrainz profile. You can change this in Profile at any time.
+          </p>`}
+          <div id="lbMsg" style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
+          <button class="btn btn-primary" data-save>${on ? 'Replace token' : 'Connect'}</button>
+          ${on ? '<button class="btn btn-secondary" data-disconnect>Disconnect</button>' : ''}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('#lbToken');
+    const msg = overlay.querySelector('#lbMsg');
+    const submitToggle = overlay.querySelector('[data-lb-submit]');
+    if (submitToggle) submitToggle.addEventListener('click', () => submitToggle.classList.toggle('on'));
+    setTimeout(() => input.focus(), 50);
+    const close = () => overlay.remove();
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    overlay.querySelector('[data-cancel]').addEventListener('click', close);
+    const say = (text, tone) => { msg.style.color = tone; msg.textContent = text; };
+
+    const save = overlay.querySelector('[data-save]');
+    const submit = () => onceInFlight(save, async () => {
+      const token = input.value.trim();
+      if (!token) { say('Paste the token first.', 'var(--color-negative)'); return; }
+      say('Checking the token with ListenBrainz…', 'var(--color-text-muted)');
+      try {
+        const r = await window.Sautium.auth.boxed('/api/profile/listenbrainz', {
+          token, act: notices.ownChange(),
+          submit: on ? !!state.submit : !!(submitToggle && submitToggle.classList.contains('on')),
+        }, { method: 'PUT' });
+        if (!r.ok) { say(r.error || 'Not connected.', 'var(--color-negative)'); return; }
+        input.value = '';
+        close();
+        render();
+      } catch (err) {
+        say(String(err), 'var(--color-negative)');
+      }
+    });
+    save.addEventListener('click', submit);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+
+    const disconnect = overlay.querySelector('[data-disconnect]');
+    if (disconnect) disconnect.addEventListener('click', () => onceInFlight(disconnect, async () => {
+      const ok = await confirmDestructive({
+        title: 'Disconnect ListenBrainz?',
+        message: 'This node forgets the token, and listens waiting to be submitted are not sent. '
+               + 'The history already imported stays — Remove imported takes it away.',
+        confirmText: 'Disconnect',
+      });
+      if (!ok) return;
+      const r = await fetch('/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange()),
+                            { method: 'DELETE' });
+      if (!r.ok) { say('The node did not take it. Try again.', 'var(--color-negative)'); return; }
+      close();
+      render();
     }));
   }
 
@@ -19972,22 +20199,56 @@
     }
   }
 
-  /* Last.fm listening history (Profile screen, when Last.fm is connected).
-     The connection starts the import; Sync reads what Last.fm gained since —
-     other players and services too. Loads itself after render and follows
-     the walk over the Library's shared wake, in place: the counts, the
-     progress line and the bar change; the block re-renders only when a walk
-     ends. Remove is the owner's explicit, confirmed removal of everything
-     the import brought in. */
-  let _lfmHistoryCtrl = null;
+  /* The imported listening histories (Profile screen, one block per
+     connected source: Last.fm, ListenBrainz). The connection starts each
+     import; Sync reads what the source gained since — other players and
+     services too. Each block loads itself after render and follows its
+     import over the Library's shared wake, in place: the counts, the
+     progress line and the bar change; a block re-renders only when an
+     import starts or ends. Remove is the owner's explicit, confirmed
+     removal of everything that source brought in. Draft words for
+     ListenBrainz's for the owner's words review. */
+  const HISTORY_SOURCES = {
+    lastfm: {
+      name: 'Last.fm',
+      api: '/api/profile/lastfm/history',
+      page: user => `https://www.last.fm/user/${encodeURIComponent(user)}/library`,
+      user: async () => {
+        try { const r = await fetch('/lastfm/auth/status'); return r.ok ? (await r.json()).username : ''; }
+        catch (_) { return ''; }
+      },
+      reading: 'Reading your scrobbles…',
+      about: 'Your scrobbles become listens on the tracks they name, so Home knows your taste. They stay on this node.',
+      removal: 'Every listen and Listening-history card brought in from Last.fm is removed from '
+             + 'this node, with the scrobbles still waiting. Plays on this node stay. '
+             + 'Sync brings the history back.',
+    },
+    listenbrainz: {
+      name: 'ListenBrainz',
+      api: '/api/profile/listenbrainz/history',
+      page: user => `https://listenbrainz.org/user/${encodeURIComponent(user)}/`,
+      user: async () => {
+        try { const r = await fetch('/api/profile/listenbrainz'); return r.ok ? (await r.json()).user : ''; }
+        catch (_) { return ''; }
+      },
+      reading: 'Reading your listens…',
+      about: 'Your listens become listens on the tracks they name, so Home knows your taste. They stay on '
+           + 'this node. The first sync asks ListenBrainz for your whole history, which it prepares in its '
+           + 'own time.',
+      removal: 'Every listen brought in from ListenBrainz is removed from this node, with the listens '
+             + 'still waiting, and the Listening-history cards are made again from what stays. Plays on '
+             + 'this node stay. Sync brings the history back.',
+    },
+  };
+  let _historyCtrl = null;
 
-  function _lfmHistoryCounts(h) {
+  function _historyCounts(h) {
     return `${fmtNum(h.imported)} imported${h.waiting ? ` · ${fmtNum(h.waiting)} waiting` : ''}`;
   }
 
-  // What the waiting scrobbles wait for: the resolver's queue, then what it
+  // What the waiting listens wait for: the resolver's queue, then what it
   // has tried and cannot place — the two are never summed into one number.
-  function _lfmWaitingText(h) {
+  function _historyWaitingText(h) {
     const why = h.waiting_why;
     const parts = why ? [
       why.queue ? `${fmtNum(why.queue)} still being placed` : '',
@@ -19997,110 +20258,115 @@
     return parts.length ? `Waiting: ${parts.join(' · ')}.` : '';
   }
 
-  function _lfmHistoryHTML(h, user) {
+  function _historyHTML(src, h, user) {
     const running = !!h.running;
     const pct = typeof h.pct === 'number' ? h.pct : null;
-    const waitingText = _lfmWaitingText(h);
+    const waitingText = _historyWaitingText(h);
     const note = h.error || h.paused || '';
-    const lastfm = user
-      ? `<a class="form-value-link" target="_blank" rel="noopener"
-            href="https://www.last.fm/user/${encodeURIComponent(user)}/library">Last.fm</a>`
-      : 'Last.fm';
+    const name = user
+      ? `<a class="form-value-link" target="_blank" rel="noopener" href="${src.page(user)}">${src.name}</a>`
+      : src.name;
     const actions = running ? `
-      <div class="action-progress" data-lfm-progress>${escapeProfileHtml(h.progress || 'Reading your scrobbles…')}</div>
-      <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-lfm-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
+      <div class="action-progress" data-hist-progress>${escapeProfileHtml(h.progress || src.reading)}</div>
+      <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-hist-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${note ? `<div class="action-progress${h.error ? ' failed' : ''}">${escapeProfileHtml(note)}</div>` : ''}
       <div class="btn-row">
-        <button class="btn btn-secondary" data-action="lfm-sync">Sync</button>
-        ${h.imported || h.waiting ? '<button class="btn btn-secondary" data-action="lfm-remove">Remove imported</button>' : ''}
+        ${h.connected ? '<button class="btn btn-secondary" data-action="hist-sync">Sync</button>' : ''}
+        ${h.imported || h.waiting ? '<button class="btn btn-secondary" data-action="hist-remove">Remove imported</button>' : ''}
       </div>`;
     return `
-      <div class="profile-group-label">Listening history</div>
       <div class="form-group">
-        <div class="form-row"><span class="form-label">From ${lastfm}</span><span class="form-value" data-lfm-counts>${_lfmHistoryCounts(h)}</span></div>
-        <div class="form-row stacked"><div class="row-stack-sub">Your scrobbles become listens on the tracks they name, so Home knows your taste. They stay on this node.${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
-        <div class="form-row stacked" data-lfm-waiting${waitingText ? '' : ' hidden'}><div class="row-stack-sub">${waitingText}</div></div>
+        <div class="form-row"><span class="form-label">From ${name}</span><span class="form-value" data-hist-counts>${_historyCounts(h)}</span></div>
+        <div class="form-row stacked"><div class="row-stack-sub">${src.about}${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
+        <div class="form-row stacked" data-hist-waiting${waitingText ? '' : ' hidden'}><div class="row-stack-sub">${waitingText}</div></div>
       </div>
-      <div data-lfm-actions>${actions}</div>`;
+      <div data-hist-actions>${actions}</div>`;
   }
 
-  async function _fetchLfmHistory() {
+  async function _fetchHistory(src) {
     try {
-      const r = await fetch('/api/profile/lastfm/history');
+      const r = await fetch(src.api);
       return r.ok ? await r.json() : null;
     } catch (_) { return null; }
   }
 
-  function _paintLfmHistory(root, holder, h, user) {
-    holder.innerHTML = _lfmHistoryHTML(h, user);
-    const sync = holder.querySelector('[data-action="lfm-sync"]');
+  function _paintHistory(holder, src, h, user) {
+    holder.innerHTML = _historyHTML(src, h, user);
+    const sync = holder.querySelector('[data-action="hist-sync"]');
     if (sync) sync.addEventListener('click', () => onceInFlight(sync, async () => {
-      const r = await fetch('/api/profile/lastfm/history/sync', { method: 'POST' });
-      if (r.ok) _paintLfmHistory(root, holder, await r.json(), user);
+      const r = await fetch(src.api + '/sync', { method: 'POST' });
+      if (r.ok) _paintHistory(holder, src, await r.json(), user);
     }));
-    const remove = holder.querySelector('[data-action="lfm-remove"]');
+    const remove = holder.querySelector('[data-action="hist-remove"]');
     if (remove) remove.addEventListener('click', () => onceInFlight(remove, async () => {
       const ok = await confirmDestructive({
         title: 'Remove the imported history?',
-        message: 'Every listen and Listening-history card brought in from Last.fm is removed from '
-               + 'this node, with the scrobbles still waiting. Plays on this node stay. '
-               + 'Sync brings the history back.',
+        message: src.removal,
         confirmText: 'Remove',
       });
       if (!ok) return;
-      const r = await fetch('/api/profile/lastfm/history/remove', { method: 'POST' });
-      if (r.ok) _paintLfmHistory(root, holder, await r.json(), user);
+      const r = await fetch(src.api + '/remove', { method: 'POST' });
+      if (r.ok) _paintHistory(holder, src, await r.json(), user);
       else notices.toast({ kind: 'error', title: 'Not removed', text: 'The node refused the removal.' });
     }));
   }
 
-  async function _loadLfmHistoryBlock(root) {
-    const holder = root.querySelector('[data-lfm-history]');
-    if (!holder) return;
-    const user = (await (async () => {
-      try { const r = await fetch('/lastfm/auth/status'); return r.ok ? (await r.json()).username : ''; }
-      catch (_) { return ''; }
-    })()) || '';
-    const h = await _fetchLfmHistory();
-    if (!h || !h.connected) { holder.innerHTML = ''; return; }
-    _paintLfmHistory(root, holder, h, user);
+  // One block in place: progress and bar while its import runs, the
+  // buttons after — so only an import starting or ending repaints it; the
+  // counts and the waiting line change in place.
+  function _refreshHistory(holder, src, h, user) {
+    const line = holder.querySelector('[data-hist-progress]');
+    const counts = holder.querySelector('[data-hist-counts]');
+    const waiting = holder.querySelector('[data-hist-waiting]');
+    if (!!h.running !== !!line || !counts || !waiting) {
+      _paintHistory(holder, src, h, user);
+      return;
+    }
+    if (h.running) {
+      if (line.textContent !== h.progress && h.progress) line.textContent = h.progress;
+      const bar = holder.querySelector('[data-hist-bar]');
+      const fill = bar && bar.querySelector('.fill');
+      if (bar && typeof h.pct === 'number') {
+        bar.classList.remove('indeterminate');
+        if (fill) fill.style.width = h.pct + '%';
+      }
+    }
+    const text = _historyCounts(h);
+    if (counts.textContent !== text) counts.textContent = text;
+    const waitingText = _historyWaitingText(h);
+    const sub = waiting.firstElementChild;
+    if (sub.textContent !== waitingText) sub.textContent = waitingText;
+    waiting.hidden = !waitingText;
+  }
 
-    if (_lfmHistoryCtrl) _lfmHistoryCtrl.abort();
-    _lfmHistoryCtrl = libraryWake.on(async () => {
-      if (!parseHash().startsWith('more/profile') || !holder.isConnected) {
-        _lfmHistoryCtrl && _lfmHistoryCtrl.abort();
-        _lfmHistoryCtrl = null;
+  async function _loadHistoryBlocks(root) {
+    const blocks = await Promise.all([...root.querySelectorAll('[data-history]')].map(async holder => {
+      const src = HISTORY_SOURCES[holder.dataset.history];
+      const [user, h] = await Promise.all([src.user(), _fetchHistory(src)]);
+      // ListenBrainz's block stays while its imported history does, connected
+      // or not: Disconnect keeps the history, and Remove is its own act
+      if (!h || !(h.connected || h.imported || h.waiting)) { holder.innerHTML = ''; return null; }
+      _paintHistory(holder, src, h, user || '');
+      return { holder, src, user: user || '' };
+    }));
+    const live = blocks.filter(Boolean);
+    const label = root.querySelector('[data-history-label]');
+    if (label) label.hidden = !live.length;
+    if (_historyCtrl) _historyCtrl.abort();
+    _historyCtrl = null;
+    if (!live.length) return;
+    _historyCtrl = libraryWake.on(async () => {
+      if (!parseHash().startsWith('more/profile') || !live[0].holder.isConnected) {
+        _historyCtrl && _historyCtrl.abort();
+        _historyCtrl = null;
         return;
       }
-      const isFresh = claimFresh('lfm.history');
-      const next = await _fetchLfmHistory();
-      if (!next || !isFresh()) return;
-      const line = holder.querySelector('[data-lfm-progress]');
-      const counts = holder.querySelector('[data-lfm-counts]');
-      const waiting = holder.querySelector('[data-lfm-waiting]');
-      // The block's shape follows the walk — progress and bar while it runs,
-      // the buttons after — so only a walk starting or ending repaints it;
-      // the counts and the waiting line change in place.
-      if (!!next.running !== !!line || !counts || !waiting) {
-        _paintLfmHistory(root, holder, next, user);
-        return;
+      for (const b of live) {
+        const isFresh = claimFresh('history.' + b.holder.dataset.history);
+        const next = await _fetchHistory(b.src);
+        if (next && isFresh()) _refreshHistory(b.holder, b.src, next, b.user);
       }
-      if (next.running) {
-        if (line.textContent !== next.progress && next.progress) line.textContent = next.progress;
-        const bar = holder.querySelector('[data-lfm-bar]');
-        const fill = bar && bar.querySelector('.fill');
-        if (bar && typeof next.pct === 'number') {
-          bar.classList.remove('indeterminate');
-          if (fill) fill.style.width = next.pct + '%';
-        }
-      }
-      const text = _lfmHistoryCounts(next);
-      if (counts.textContent !== text) counts.textContent = text;
-      const waitingText = _lfmWaitingText(next);
-      const sub = waiting.firstElementChild;
-      if (sub.textContent !== waitingText) sub.textContent = waitingText;
-      waiting.hidden = !waitingText;
     });
   }
 

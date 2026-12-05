@@ -1,5 +1,6 @@
 """
-Play-event tracking: listening_history + local_play_stats + Last.fm.
+Play-event tracking: listening_history + local_play_stats + Last.fm +
+ListenBrainz.
 
 Consolidated into the status poller (was a separate playback_tracker.py
 daemon resolving the playing track by file_path → media_files.id, which
@@ -73,6 +74,10 @@ class _PlaySession:
         # from past 30 s of it is a play from the top
         self.reached = 0.0
         self.scrobbled = False
+        # Handed to the ListenBrainz outbox (listenbrainz_submit) — at the
+        # same point as the scrobble, apart from it: Last.fm's switch and
+        # cooldown are not ListenBrainz's
+        self.submitted = False
         # The queue item this listen is of, as its latest playing tick named
         # it: the listen follows that very item when its track's uuid is
         # rewritten under it (follow)
@@ -169,6 +174,22 @@ def _scrobble_async(method: str, **kwargs) -> bool:
 
     threading.Thread(target=_work, daemon=True, name="lastfm").start()
     return True
+
+
+def _submit(s: "_PlaySession") -> None:
+    """The listen to the ListenBrainz outbox, once — where an account is
+    connected (no database read where none is) and the person's switch is on
+    (listenbrainz_submit.queue reads it)."""
+    import listenbrainz_auth
+    if s.submitted or not listenbrainz_auth.held():
+        return
+    try:
+        import listenbrainz_submit
+        s.submitted = listenbrainz_submit.queue(
+            track_id=s.track_id, media_file_id=s.media_file_id, started_at=s.started_at,
+            artist=s.artist, title=s.title, album=s.album, duration=s.duration)
+    except Exception as e:
+        logger.error("ListenBrainz: the listen was not queued: %s", e)
 
 
 def _scrobbling_enabled() -> bool:
@@ -277,6 +298,7 @@ def _save_play_session(s: "_PlaySession") -> None:
                        "dur": s.max_position, "pct": s.percent_listened,
                        "comp": completed, "skip": skipped})
         if completed:
+            _submit(s)
             if not s.scrobbled and _scrobble_async(
                     "scrobble", artist=s.artist, title=s.title,
                     timestamp=int(s.started_at.timestamp()), album=s.album,
@@ -473,9 +495,18 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
             "update_now_playing", artist=ident["artist"] or "",
             title=ident["title"] or "", album=ident.get("album"),
             duration=int(ident["duration"]) if ident.get("duration") else None)
+        try:
+            import listenbrainz_submit
+            listenbrainz_submit.playing_now(artist=ident["artist"] or "", title=ident["title"] or "",
+                                            album=ident.get("album"), duration=ident.get("duration"))
+        except Exception as e:
+            # Never the status push's end: the listen goes on being tracked
+            logger.error("ListenBrainz: now-playing not sent: %s", e)
 
     _play_session.item = item
     _play_session.update(position, length)
+    if _play_session.scrobble_ready:
+        _submit(_play_session)
     if (not _play_session.scrobbled and _play_session.scrobble_ready
             and _scrobble_async(
                 "scrobble", artist=_play_session.artist, title=_play_session.title,
