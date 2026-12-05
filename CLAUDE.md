@@ -133,8 +133,8 @@ See:
   removals he had confirmed — the albums they left with no copy, no release
   group and no imported row or slot (never one the seed picked), their
   slots, and those slots' tracks nothing else refers to.
-  A second, `lastfm_bio_stubs_v1` (since 2026-12-05, B-27, the step his
-  P2-CODE-1 ordered), clears what was never a bio — Last.fm's link and
+  A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
+  that named step, clears what was never a bio — Last.fm's link and
   licence stored as one — and its embeddings, a row of no counts with them:
   the node's own copy of Last.fm, asked again by the bio step.
 - **No mocking the database or external enrichment APIs in tests** that are
