@@ -181,7 +181,57 @@ def test_sync_lands_on_the_local_scan_and_is_idempotent(db, monkeypatch):
     assert _one(db, "SELECT count(*) FROM hqp_library_files") == 2
 
 
-CREDITS = """<?xml version="1.0" encoding="utf-8"?><LibraryGet>\
+def test_a_removal_waits_for_the_sync_batch_that_adds_a_copy_of_its_track(db, monkeypatch):
+    """B-67: a Rescan's yes removes the last local file of a track while an
+    HQPlayer sync's batch is adding that library's copy of it, not yet
+    committed. The removal judges orphans only between batches (one
+    transaction-scoped advisory lock, the scanner's and the sync's import
+    alike: credits.lock_credits): it waits for the batch, sees the copy, and
+    the track stays with it. Judged before the commit, the track went and
+    its cascade took the copy just imported, which the stored library hash
+    then kept away."""
+    import threading
+    import scanner
+    from scanner import LOCAL_FILES, import_metadata
+    local_dir = f"E:/Music/{PRODIGY_DIR}"
+    import_metadata([(local_dir, _local_scan("Intro", 1))], sink=LOCAL_FILES, stats={})
+    local = _one(db, "SELECT id FROM media_files")
+    track = _one(db, "SELECT track_id::text FROM media_files")
+    written, go = threading.Event(), threading.Event()
+    settle = scanner.settle_copies
+
+    def held_before_its_commit(*args, **kw):
+        written.set()
+        assert go.wait(20)
+        return settle(*args, **kw)
+
+    monkeypatch.setattr(scanner, "settle_copies", held_before_its_commit)
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: PRODIGY_ONLY)
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    synced: list = []
+    sync = threading.Thread(target=lambda: synced.append(hqp_library.sync(*PI)))
+    sync.start()
+    assert written.wait(20)                        # the batch's rows are in, uncommitted
+    removed: list = []
+    removal = threading.Thread(target=lambda: removed.append(scanner._prune_files(
+        [local], scanner._prune_stats(), dry_run=False, progress_cb=None, cancel_check=None)))
+    removal.start()
+    # the removal waits on the batch: on its lock, or (without it) on a row the batch locked
+    end = time.monotonic() + 20
+    while not _one(db, "SELECT count(*) FROM pg_locks WHERE NOT granted") and time.monotonic() < end:
+        time.sleep(0.02)
+    assert removal.is_alive()
+    go.set()
+    sync.join(20)
+    removal.join(20)
+    assert synced and synced[0]["added"] == 2 and removed and removed[0]["orphan_tracks"] == 0
+    assert _one(db, "SELECT count(*) FROM media_files") == 0
+    assert _one(db, "SELECT count(*) FROM hqp_library_files WHERE track_id = %s", track) == 1
+    assert _one(db, "SELECT count(*) FROM tracks WHERE id = %s", track) == 1
+
+
+CREDITS ="""<?xml version="1.0" encoding="utf-8"?><LibraryGet>\
 <LibraryDirectory album="Black Sands" artist="Bonobo" bitrate="1411" bits="16" channels="2" date="2010" \
 genre="Downtempo" hash="d3" path="/media/FLASH/Bonobo/Black Sands" rate="44100">\
 <LibraryFile hash="f5" length="327" name="04 - Eyesdown ft. Andreya Triana.flac" number="4" song="Eyesdown ft. Andreya Triana"/>\
