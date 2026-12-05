@@ -688,7 +688,9 @@ HQPlayer is the selected output.
 active output, get_player_state answers on every output.
 - **hqplayer_volume_up/down, hqplayer_set_volume(level)**: Volume controls.
 - **hqplayer_get_settings**: Get DSP settings (filters, dither/shapers, output modes, sample rates).
-- **hqplayer_set_filter(filter_name)**: Set upsampling filter.
+- **hqplayer_set_filter(filter_name, slot)**: Set upsampling filter — in the slot the track playing \
+uses (1x for 44.1/48 kHz sources, Nx for 88.2 kHz and above) unless the user names one: \
+slot '1x', 'nx' or 'both'. Say which slot it set.
 - **hqplayer_set_shaper(shaper_name)**: Set dither/noise shaper.
 - **hqplayer_get_dsp_state**: Get current active DSP state (which filter/shaper/mode is active, convolution on/off, matrix profile).
 - **hqplayer_set_convolution(enabled)**: Enable/disable simple Convolution engine (WAV impulse responses only). \

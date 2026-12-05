@@ -137,7 +137,9 @@ no internet access ("not authenticated and no internet access").
   - The SOURCE HQPlayer decodes, from the `<metadata>` child while something
     plays (`samplerate`, `bits`, `channels`, `sdm`; it also carries `float`,
     `bitrate`, `uri`, `gain`): `src_rate`, `src_bits`, `src_channels`,
-    `src_sdm`, None while stopped. `active_rate`, `active_bits` and
+    `src_sdm`, None while stopped — `src_rate` rides the player status
+    since 2026-12-05, for the HQPlayer screen's filter slot in use.
+    `active_rate`, `active_bits` and
     `active_channels` are the OUTPUT — 11 289 600 Hz, 1 bit, 2 channels at
     DSD256 (read 2026-10-02)
   - `process_speed` - processing speed over playback speed (since 5.17.0;
@@ -248,15 +250,27 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
 - `apply_settings(mode, rate, filter, filter1x, shaper, matrix_profile, convolution)` - any
   subset, one Set* command each, in the order HQPlayer needs (`DSP_KNOBS`: the
   mode decides which lists the indices after it point into); returns what was
-  applied and each refusal in HQPlayer's words — the benchmark's. `POST
-  /api/hqplayer/config` sends the same knobs in the same order through
-  `hqp_backend.change_dsp`, which waits out each knob's build (below); it
-  takes a filter and a shaper by name and sends the index HQPlayer's list
-  gives that name right before the Set* (since 2026-11-08: an index is
-  a place in the current mode's list, and the list moves between modes and
-  builds); a filter both slots already hold (State's `filterNx` and
-  `filter1x`, as HQPlayer reports them) is taken as it stands, no SetFilter
-  sent — HQPlayer would only build it again
+  applied and each refusal in HQPlayer's words — the benchmark's.
+  `hqp_backend.change_dsp` sends the same knobs in the same order and waits
+  out each knob's build (below) — `POST /api/hqplayer/config` its mode,
+  rate, shaper, matrix profile and convolution (a filter there is refused
+  since 2026-12-05), `POST /api/hqplayer/filter` its filter; it takes a
+  filter and a shaper by name and sends the index HQPlayer's list gives
+  that name right before the Set* (since 2026-11-08: an index is a place in
+  the current mode's list, and the list moves between modes and builds); a
+  filter both slots already hold (State's `filterNx` and `filter1x`, as
+  HQPlayer reports them) is taken as it stands, no SetFilter sent —
+  HQPlayer would only build it again. `/filter` (since 2026-12-05)
+  sets one slot or both: HQPlayer has no command for one slot, so the
+  change sends the other's filter as State reports it in its own command
+  sequence, and with the 1x slot unset (`filter1x="-1"`) an Nx pick is sent
+  as `value` alone, as HQPlayer's SDK sends it — what HQPlayer then does to
+  the 1x slot has not been measured (the benchmark's put-back sends the
+  unset 1x as `value1x="-1"` instead). With no slot named (a favourite, the
+  assistant told none) it is the slot in use — the one the source HQPlayer
+  plays runs, else the one of the file the queue rests on; both when
+  nothing plays or waits, or what does says its rate only once it plays (a
+  stream) — and the answer says which (`slot`, `by`)
 - `get_state()` - the selection as indices into the current mode's lists, plus
   `filterNx` (the Nx slot `SetFilter value` sets) and `filter1x` (its 1x
   slot), both reported at once after the SetFilter's answer; `filter` is the
@@ -380,7 +394,10 @@ a silence or a build HQPlayer did not finish does not stop, and reads the
 atlas as the site published it — the shipped file alone, never the node's own
 copy, and of it only the releases that have a date. Before publication a tool
 gives HQPlayer's own facts and this host's speeds, and says that nothing is
-published.
+published. `hqplayer_filter_facts` and `hqplayer_compare` check a filter's
+rates where `hqplayer_set_filter` would set it told no slot (since
+2026-12-05): the slot in use, the other as State reports it — both when none
+is — and name that slot as its answer does.
 
 The module also holds the node's one rate namer (since 2026-10-17):
 `hqp_atlas.rate_name` names a rate HQPlayer reports as the screen's
