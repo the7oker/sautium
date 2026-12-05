@@ -140,8 +140,7 @@ def verify_warrant(warrant: dict, expected_target: str, now: Optional[float] = N
     """(True, None) for a warrant this node must act on; (False, reason)
     otherwise. `issuer` is the pinned master in production — a parameter
     only so tests can sign with a throwaway key."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
 
     now = time.time() if now is None else now
     if not isinstance(warrant, dict) or warrant.get("v") != PROTOCOL_VERSION:
@@ -166,11 +165,8 @@ def verify_warrant(warrant: dict, expected_target: str, now: Optional[float] = N
         return False, "issued in the future"
     if now >= expires_at:
         return False, "expired"
-    try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(issuer)).verify(
-            sig, warrant_payload(warrant_id, issuer, expected_target, issued_at,
-                                 expires_at, scopes, since))
-    except (InvalidSignature, ValueError):
+    if not verify_signature(warrant_payload(warrant_id, issuer, expected_target, issued_at,
+                                            expires_at, scopes, since), sig, issuer):
         return False, "bad signature"
     return True, None
 

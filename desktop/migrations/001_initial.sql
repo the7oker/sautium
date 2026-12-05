@@ -2214,6 +2214,10 @@ CREATE TABLE IF NOT EXISTS artist_bio_embeddings (
     vector vector(1024) NOT NULL,
     chunk_index INTEGER NOT NULL DEFAULT 0,
     chunk_text TEXT,
+    -- The rule of the text the chunk was made from
+    -- (enrichment_embeddings.BIO_TEXT_RULE; 088): a bio whose chunks are of
+    -- an older rule is embedded again by the background pass
+    text_rule SMALLINT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (artist_id, model_id, chunk_index)
@@ -3641,6 +3645,16 @@ CREATE TABLE IF NOT EXISTS mb_recording (
     video         BOOLEAN
 );
 
+-- MusicBrainz's word that a recording MBID was merged into another recording
+-- (the dump's recording_gid_redirect, one hop: MusicBrainz re-points the
+-- older redirects at a merge). A file stamped with a gid since merged reads
+-- its recording through it (canon.occurrence._FILES_SQL, B-265).
+CREATE TABLE IF NOT EXISTS mb_recording_gid_redirect (
+    gid     UUID,
+    new_id  INTEGER,
+    created TIMESTAMPTZ
+);
+
 CREATE TABLE IF NOT EXISTS mb_track (
     id            INTEGER,
     gid           UUID,
@@ -3808,6 +3822,7 @@ CREATE INDEX IF NOT EXISTS idx_mb_recording_ac          ON mb_recording(artist_c
 -- (the credit-head canon, the content path's credit, the fold's keeper, the
 -- occurrence completion): one MBID is one row (BACKGROUND-COST-1).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid      ON mb_recording(gid);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mb_recording_gid_redirect ON mb_recording_gid_redirect(gid);
 CREATE INDEX IF NOT EXISTS idx_mb_track_recording       ON mb_track(recording);
 CREATE INDEX IF NOT EXISTS idx_mb_artist_tag_artist     ON mb_artist_tag(artist);
 CREATE INDEX IF NOT EXISTS idx_mb_tag_id                ON mb_tag(id);

@@ -104,13 +104,10 @@ def _ts_ok(ts) -> bool:
 
 
 def _verify_ed25519(pubkey_hex: str, message: str, sig_hex: str) -> bool:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
     try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex)).verify(
-            bytes.fromhex(sig_hex), message.encode("utf-8"))
-        return True
-    except (InvalidSignature, ValueError, TypeError):
+        return verify_signature(message.encode("utf-8"), bytes.fromhex(sig_hex), pubkey_hex)
+    except (ValueError, TypeError):
         return False
 
 

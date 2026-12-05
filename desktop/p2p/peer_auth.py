@@ -15,7 +15,8 @@ the server only records it (verification is lazy — identity_registry.py).
 
 Shared by the launcher and the Docker backend; both peer surfaces verify
 with the same function, both peer clients sign with the same function.
-Depends on `cryptography` only.
+Signatures verify through the node's one verify
+(node_identity.verify_signature, libsodium's).
 """
 
 import base64
@@ -109,12 +110,9 @@ def verify_request(headers: Mapping[str, str], server_pubkey: str, method: str,
         return None, "identity signature malformed"
     if abs((now if now is not None else time.time()) - ts_int) > TS_WINDOW:
         return None, "identity signature stale"
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    try:
-        Ed25519PublicKey.from_public_bytes(raw).verify(
-            sig_bytes, canonical_message(server_pubkey, method, request_target, ts_int, body))
-    except (InvalidSignature, ValueError):
+    from desktop.node_identity import verify_signature
+    if not verify_signature(canonical_message(server_pubkey, method, request_target, ts_int, body),
+                            sig_bytes, raw.hex()):
         return None, "identity signature invalid"
     return raw.hex(), None
 
@@ -177,10 +175,10 @@ def tls_bound_pubkey(cert_der: bytes) -> Optional[str]:
     verified against the certificate's actual SPKI — or None when the cert
     carries no binding or a wrong one."""
     from cryptography import x509
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.serialization import (
         Encoding, PublicFormat)
+
+    from desktop.node_identity import verify_signature
     try:
         cert = x509.load_der_x509_certificate(cert_der)
         ext = cert.extensions.get_extension_for_oid(
@@ -193,10 +191,8 @@ def tls_bound_pubkey(cert_der: bytes) -> Optional[str]:
     node_pub, sig = blob[1:33], blob[33:]
     spki = cert.public_key().public_bytes(
         Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    try:
-        Ed25519PublicKey.from_public_bytes(node_pub).verify(
-            sig, _TLS_BINDING_CONTEXT + hashlib.sha256(spki).digest())
-    except (InvalidSignature, ValueError):
+    if not verify_signature(_TLS_BINDING_CONTEXT + hashlib.sha256(spki).digest(), sig,
+                            node_pub.hex()):
         return None
     return node_pub.hex()
 

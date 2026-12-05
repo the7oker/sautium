@@ -472,12 +472,10 @@ def sign(payload: bytes, private_key) -> str:
 
 def verify(payload: bytes, signature_hex: str, author_pubkey_hex: str) -> bool:
     """Cryptographic check that `payload` was signed by author_pubkey. Proves
-    authorship only — the key's trust/weight is a separate layer."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    authorship only — the key's trust/weight is a separate layer. The node's
+    one verify (node_identity.verify_signature: no small-order key)."""
+    from desktop.node_identity import verify_signature
     try:
-        pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(author_pubkey_hex))
-        pub.verify(bytes.fromhex(signature_hex), payload)
-        return True
-    except (InvalidSignature, ValueError, TypeError):
+        return verify_signature(payload, bytes.fromhex(signature_hex), author_pubkey_hex)
+    except (ValueError, TypeError):
         return False

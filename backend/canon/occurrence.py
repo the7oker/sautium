@@ -714,7 +714,11 @@ _FILES_SQL = """
                             WHERE am.artist_id = a.id) AS mbids
              FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
             WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) pa ON true
-      LEFT JOIN mb_recording r ON r.gid = CAST(f.rec AS uuid)
+      -- a gid MusicBrainz merged since the file was stamped reads the
+      -- recording it went into: a dump holds the target alone (B-265)
+      LEFT JOIN mb_recording r ON r.id = coalesce(
+           (SELECT r0.id FROM mb_recording r0 WHERE r0.gid = CAST(f.rec AS uuid)),
+           (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = CAST(f.rec AS uuid)))
      WHERE CAST(:v AS int[]) IS NULL OR av.album_id IN (
            SELECT album_id FROM album_variants WHERE id = ANY(CAST(:v AS int[])))
 """
@@ -802,9 +806,12 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
         return {}
     on = defaultdict(set)   # recording gid → {(medium, position, credit)}
     for r in db.execute(text("""
-            SELECT r.gid::text AS gid, mt.medium, mt.position, mt.artist_credit
-              FROM mb_recording r JOIN mb_track mt ON mt.recording = r.id
-             WHERE r.gid = ANY(CAST(:g AS uuid[]))"""), {"g": gids}):
+            SELECT x.gid::text AS gid, mt.medium, mt.position, mt.artist_credit
+              FROM unnest(CAST(:g AS uuid[])) x(gid)
+              JOIN mb_track mt ON mt.recording = coalesce(
+                   (SELECT r.id FROM mb_recording r WHERE r.gid = x.gid),
+                   (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = x.gid))"""),
+            {"g": gids}):
         on[r.gid].add((r.medium, r.position, r.artist_credit))
     picked: Dict[tuple, int] = {}
     for _copy, files in partial:
@@ -866,7 +873,9 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     and the canon binds each on its own evidence (as the re-read's split
     does). A file whose place alone changed takes this node's binding of its
     recording along where no other file of the old track carries it (a
-    peer's is its author's: the node's own binding replaces it)."""
+    peer's is its author's: the node's own binding replaces it). The phantom
+    slots of other recordings a whole move carries are the settle's to send
+    on (slots_off_owned), once every file is in its place."""
     from canon.identity import _ensure_artist, _update_track_uuid, rehome_file_track
     from credits import derive_composers, lock_credits
     # the credits' lock before any row: the order every writer of credits
@@ -931,6 +940,106 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     st["moved"] += 1
 
 
+# The phantom slots (an album with no copy) of a recording on a track every
+# owned file of which is bound to another: a slot of a recording spelt
+# otherwise keyed on the track of one title ("Azure‐té" / "Azure‐te"), or
+# carried along when a file took its track whole. A file bound to no
+# recording tells no slot apart, and a slot with none is told from nothing.
+_OFF_OWNED_SQL = """
+    SELECT atr.track_id::text AS track_id, atr.album_id::text AS album_id, atr.disc, atr.position,
+           rn.name AS recording
+      FROM album_tracks atr
+      LEFT JOIN {names} rn ON rn.gid = atr.recording_mbid
+     WHERE atr.track_id IN (SELECT o.track_id FROM owned_files o {scope})
+       AND atr.recording_mbid IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = atr.album_id)
+       AND NOT EXISTS (SELECT 1 FROM owned_files o WHERE o.track_id = atr.track_id
+                        AND (o.recording_mbid IS NULL OR NOT {same_not}))
+     ORDER BY 1, 2, 3, 4"""
+
+
+def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict[str, int]:
+    """The phantom slots of other recordings on owned tracks (all, or those of
+    `tracks`), each to its own key (B-267 (d)): the mint's
+    (discography.slot_keys) off the release the node holds for its album,
+    else the track's credit and place under the title the mint takes from the
+    slot's recording's name. A state, not a move: the settle sends on what its
+    moves carried, the start (`slots_off_owned_v1`) what any earlier release
+    left, and both read the track as it stands, so a node reaches one state
+    whichever way it came. A track with no primary credit keeps such a slot
+    where its release is not held. Idempotent: a slot on its key is not one."""
+    from canon import confirm
+    from credits import lock_credits
+    from discography import held_slot_keys, move_slots
+    if tracks is not None and not tracks:
+        return {**move_slots(db, []), "fallback": 0}
+    # the credits' lock before the read: the order every writer of credits
+    # takes, and no import lays an unbound file on a track between the read
+    # and the move
+    lock_credits(db)
+    names = ("(SELECT mbid AS gid, title AS name FROM mbws_recordings)" if confirm.required()
+             else "mb_recording")
+    rows = db.execute(text(_OFF_OWNED_SQL.format(
+        names=names,
+        scope="WHERE o.track_id = ANY(CAST(:tracks AS uuid[]))" if tracks is not None else "",
+        same_not=_SAME_RECORDING_NOT.format(a="atr.recording_mbid", b="o.recording_mbid"))),
+        {"tracks": sorted(tracks or [])}).mappings().all()
+    held: Dict[str, object] = {}
+    parts: Dict[str, Optional[dict]] = {}
+    moves = []
+    fallback = 0
+    for r in rows:
+        t = r["track_id"]
+        if t not in parts:
+            parts[t] = _key_parts(db, t)
+        if r["album_id"] not in held:
+            held[r["album_id"]] = held_slot_keys(r["album_id"], db)
+        keys = held[r["album_id"]]
+        key = keys.get((r["disc"], r["position"])) if keys else None
+        if key is None and parts[t] is not None:
+            # the slot's own key where its release is not held: the track it
+            # is on, its title as the mint takes it (its recording's name
+            # where that says what the title says)
+            pt = parts[t]
+            title = minted_title(pt["title"], r["recording"])[:500]
+            key = {"track_id": str(track_uuid(title, pt["head"]["name"], pt["occurrence"])),
+                   "title": title, "occurrence": pt["occurrence"], "head_id": pt["head"]["id"],
+                   "head": pt["head"]["name"], "featured": pt["featured"]}
+            fallback += key["track_id"] != t
+        if key is not None and key["track_id"] != t:
+            moves.append((t, r["album_id"], r["disc"], r["position"], key))
+    return {**move_slots(db, moves), "fallback": fallback}
+
+
+def _key_parts(db: Session, track: str) -> Optional[dict]:
+    """A track's title, place and credit, as a slot's key reads them (None
+    without a primary credit)."""
+    t = db.execute(text("SELECT title, occurrence FROM tracks WHERE id = :t"), {"t": track}).mappings().one()
+    credits = db.execute(text("""
+        SELECT ta.role::text AS role, a.id::text AS id, a.name FROM track_artists ta
+          JOIN artists a ON a.id = ta.artist_id
+         WHERE ta.track_id = :t ORDER BY ta.role, a.id"""), {"t": track}).mappings().all()
+    head = next((dict(c) for c in credits if c["role"] == "primary"), None)
+    if head is None:
+        return None
+    return {"title": t["title"], "occurrence": t["occurrence"], "head": head,
+            "featured": [(c["id"], c["name"]) for c in credits if c["role"] == "featured"]}
+
+
+# Two MBIDs that are not one recording: neither merged into the other nor
+# both into a third — by the dump's redirect (B-265), or on a node fed by
+# slices by MusicBrainz's forward it answered (mbws_answers).
+_SAME_RECORDING_NOT = """NOT (
+    coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = {a}),
+             (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = {a}), -1)
+    = coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = {b}),
+               (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = {b}), -2)
+    OR coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording' AND w.mbid = {a}
+                    AND w.status = 'forwarded'), {a})
+       = coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording' AND w.mbid = {b}
+                      AND w.status = 'forwarded'), {b}))"""
+
+
 def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                   complete: bool = False, fresh: frozenset = frozenset()) -> dict:
     """Every file of each copy (all, or those holding `variant_ids`) on the
@@ -952,6 +1061,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     st = {"copies": 0, "moved": 0}
     read = _ArtistReading()
     left: Dict[str, set] = defaultdict(set)     # an artist its files left → the artists they went to
+    moved_on: set = set()                       # the tracks files left or reached
     vs = None if variant_ids is None else sorted({int(v) for v in variant_ids})
     if vs == []:
         return st
@@ -1028,6 +1138,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                 shared = len(on[t]) > 1 and f["pos"] != min(on[t])
                 _move(db, f, new, f["k"], *f["to"], shared and len(older[t]) > 1,
                       len(dest[t]) > 1, st)
+                moved_on |= {t, new}
                 on[t].discard(f["pos"])
                 on[new].add(f["pos"])
                 touched = True
@@ -1037,6 +1148,15 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     _ask_musicbrainz(read.asks, waiting)
     _hand_on_facts(db, left)
     _album_credit_follows(db, copies)
+    # every track of the settled copies, and those their files left: a stamp
+    # the pass before this settle wrote tells a slot apart only now, and the
+    # artists' facts the hand-on moved are what a key's head is read by
+    if vs is None:
+        slots_off_owned(db)
+    else:
+        # the copies' own files (a copy is its album's folders and their
+        # sibling discs, not only the variants named)
+        slots_off_owned(db, sorted(moved_on | {str(f["track_id"]) for fs in copies.values() for f in fs}))
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st

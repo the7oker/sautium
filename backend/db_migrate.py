@@ -204,7 +204,18 @@ Two more of CANON-SYNC-1C (2026-12-05) follow it, before the seed:
 into the imported row (a seed's, a share's) that holds the group alone
 (B-262), and `phantom_slot_names_v1` puts the phantom slots minted before the
 mint took its recording's name on the track that name keys, from names the
-node holds (L-c).
+node holds (L-c). Since CANON-SYNC-1D the fold drops the mint's slots where
+the imported row holds a tracklist, and `folded_mint_slots_v1` (2026-12-05)
+drops the ones an earlier fold had moved (B-267 (a)). `slots_off_owned_v1`
+(CANON-SYNC-1E, 2026-12-05), after the slot names, sends every phantom slot
+of another recording off the owned track it sits on to its own key — what
+0.3.4's identity replay carried along, and what no file move ever reached
+(B-267 (d) as a state): a node reaches one state from 0.3.3 and from 0.3.4.
+
+The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
+the text of the Last.fm bios that were none — an artist Last.fm knows and no
+one wrote about is answered with its link line alone, which was stored and
+embedded as a bio — and their chunks (_clear_bio_stubs).
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -503,6 +514,47 @@ def _remove_tracklist_leftovers(conn) -> dict:
         counts["albums"] = cur.rowcount
     conn.commit()
     return {k: counts[k] for k in ("albums", "slots", "tracks")}
+
+
+def _clear_bio_stubs(conn) -> dict:
+    """The Last.fm bios that are none (B-27): until 2026-12-05 an artist
+    Last.fm knows and no one wrote about was stored with its answer's summary
+    — `Read more on Last.fm`, the link line alone — as a bio, the artist page
+    showed that line as one, and the embedding pass made it a chunk
+    (`Artist: X. Read more on Last.fm`) near every query's top. Such a text
+    is a misreading of Last.fm's answer, not a row the owner made: the layer
+    is this node's own copy of Last.fm (local only, fetched again by name),
+    and the retention rule's "explicit, confirmed user action" guards what
+    the owner holds, which loses nothing here — the row keeps Last.fm's page
+    and counts where it has them (the credit link, the rarity proxy); a row
+    with no counts goes whole, its page link with it (chk_has_bio counts no
+    link — the rows of an older store, 5 on the master's copy), written again
+    at the bio step's next ask. Each artist is then due again by the bio
+    step's own precondition (sql_queries.ARTIST_BIO_DUE) and its answer
+    stored as it now is. The one predicate is lastfm.bio_text. Returns the
+    counts."""
+    from lastfm import bio_text
+    stubs = []
+    with conn.cursor(name="bio_stubs") as cur:
+        cur.itersize = 2000
+        cur.execute("SELECT id, summary, content FROM artist_bios WHERE source = 'lastfm' "
+                    "AND (summary IS NOT NULL OR content IS NOT NULL)")
+        for bio_id, summary, content in cur:
+            if not bio_text(summary, content):
+                stubs.append(bio_id)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM artist_bio_embeddings e USING artist_bios b "
+                    "WHERE b.id = ANY(%s) AND e.artist_id = b.artist_id", (stubs,))
+        chunks = cur.rowcount
+        cur.execute("DELETE FROM artist_bios WHERE id = ANY(%s) "
+                    "AND listeners IS NULL AND playcount IS NULL", (stubs,))
+        removed = cur.rowcount
+        cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL WHERE id = ANY(%s)",
+                    (stubs,))
+        cleared = cur.rowcount
+    conn.commit()
+    return {"stubs": len(stubs), "texts_cleared": cleared, "rows_removed": removed,
+            "chunks_removed": chunks}
 
 
 def _repair_naive_listen_times(conn) -> int:
@@ -1270,11 +1322,30 @@ def apply_pending() -> dict:
                         out["phantom_group_fold"])
             _mark(conn, "phantom_group_fold_v1")
 
+        # The pairs that fold made before it dropped the mint's slots where the
+        # imported row holds a tracklist (B-267 (a), CANON-SYNC-1D): the slots
+        # it had moved go by the same rule.
+        if not _marked(conn, "folded_mint_slots_v1"):
+            out["folded_mint_slots"] = _drop_folded_mint_slots()
+            logger.info("the mint's slots an earlier fold moved into imported rows, dropped, once: %s",
+                        out["folded_mint_slots"])
+            _mark(conn, "folded_mint_slots_v1")
+
         if not _marked(conn, "phantom_slot_names_v1"):
             out["phantom_slot_names"] = _restate_slot_names()
             logger.info("phantom slots on their recording's name, once: %s",
                         out["phantom_slot_names"])
             _mark(conn, "phantom_slot_names_v1")
+
+        # After the slot names, whose keys may land a slot on an owned track:
+        # the (d) rule over the whole state, so a node that ran 0.3.4's replay
+        # (it carried other recordings' slots along) ends where one that came
+        # from 0.3.3 does (CANON-SYNC-1E).
+        if not _marked(conn, "slots_off_owned_v1"):
+            out["slots_off_owned"] = _slots_off_owned()
+            logger.info("phantom slots of other recordings off owned tracks, once: %s",
+                        out["slots_off_owned"])
+            _mark(conn, "slots_off_owned_v1")
 
         if not _marked(conn, "tracklist_leftovers_v1"):
             out["tracklist_leftovers"] = _remove_tracklist_leftovers(conn)
@@ -1286,6 +1357,12 @@ def apply_pending() -> dict:
             out["library_folders"] = _library_folders(conn)
             logger.info("the library's folders, from the one folder of before: %s", out["library_folders"])
             _mark(conn, "library_folders_v1")
+
+        if not _marked(conn, "lastfm_bio_stubs_v1"):
+            out["lastfm_bio_stubs"] = _clear_bio_stubs(conn)
+            logger.info("Last.fm bios that were its link line alone, their text and chunks "
+                        "taken once: %s", out["lastfm_bio_stubs"])
+            _mark(conn, "lastfm_bio_stubs_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
@@ -1369,6 +1446,18 @@ def _fold_phantom_groups() -> dict:
     return out
 
 
+def _drop_folded_mint_slots() -> dict:
+    """folded_mint_slots_v1 (B-267 (a)): the mint's slots phantom_group_fold_v1
+    moved into an imported row that holds its author's tracklist, dropped
+    (seed_import.drop_folded_mint_slots)."""
+    from database import get_db_context
+    from seed_import import drop_folded_mint_slots
+    with get_db_context() as db:
+        out = drop_folded_mint_slots(db)
+        db.commit()
+    return out
+
+
 def _restate_slot_names() -> dict:
     """phantom_slot_names_v1 (CANON-SYNC-1C, L-c): the phantom slots minted
     before the mint took its recording's name, on the track that name keys
@@ -1377,6 +1466,18 @@ def _restate_slot_names() -> dict:
     from discography import restate_slot_names
     with get_db_context() as db:
         out = restate_slot_names(db)
+        db.commit()
+    return out
+
+
+def _slots_off_owned() -> dict:
+    """slots_off_owned_v1 (CANON-SYNC-1E): every owned track's phantom slots
+    of other recordings to their own keys (canon.occurrence.slots_off_owned)
+    — names held, none asked."""
+    from canon.occurrence import slots_off_owned
+    from database import get_db_context
+    with get_db_context() as db:
+        out = slots_off_owned(db)
         db.commit()
     return out
 

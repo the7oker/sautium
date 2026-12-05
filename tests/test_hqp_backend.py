@@ -254,10 +254,14 @@ class FakeHqp:
         # Its log, appended as it acts (a path), in Desktop's line form
         self.log_path = None
         self._refusing = None
-        # (time.time(), command) as each command ARRIVES — `commands` logs
+        # (monotonic, command) as each command ARRIVES — `commands` logs
         # them as they are carried out, after any silence, in the order they
         # arrived on whichever connection: HQPlayer's one control thread
-        # works through what it was sent meanwhile.
+        # works through what it was sent meanwhile. An assertion reads their
+        # ORDER — `len(arrivals)` taken at the event it means. Stamped on the
+        # clock `wire` and `silences` are, which no time sync steps: read
+        # against a time taken before the lab VM's step back (B-261), a wall
+        # stamp put an arrival up to the step after it before it (TEST-STEADY-1)
         self.arrivals: list[tuple] = []
         self._tickets = itertools.count()
         self._served = 0
@@ -323,7 +327,7 @@ class FakeHqp:
                     for m in _CMD_RE.finditer(buf):
                         attrs = dict(_ATTR_RE.findall(m.group(2)))
                         with fake._lock:
-                            fake.arrivals.append((fake.clock.time(), m.group(1)))
+                            fake.arrivals.append((fake.clock.monotonic(), m.group(1)))
                             if fake.clock.monotonic() < fake._silent_until:
                                 fake.into_silence.append(m.group(1))
                             fake._log_wire(conn, "in", m.group(1))
@@ -1002,6 +1006,35 @@ def fake(monkeypatch):
     with hqp_meter.meter._cond:
         hqp_meter.meter._sessions.clear()
         hqp_meter.meter._runs.clear()
+
+
+# How far wall_step sets the wall clock back: past every window its tests
+# judge (the longest, a six-second watch) — the lab VM's own step was 1.3 s
+# every 32 s, which meets a window of up to a few seconds the same way
+WALL_STEP_S = 10.0
+
+
+@pytest.fixture(params=["steady", "stepped"])
+def wall_step(request, monkeypatch):
+    """The lab VM's time sync (B-261, 2026-12-04): CLOCK_REALTIME set back
+    1.3 s every 32 s, CLOCK_MONOTONIC never. Called inside the window an
+    assertion judges, "stepped" sets `time.time` back by WALL_STEP_S there
+    — the test's own reading and every clock that reads it through the
+    module at each call: the jump clock's `time()`, so the build's start,
+    the client's send stamp and the product's own wall-clock deadlines; no
+    `from time import time` binding, `datetime.now()` or PostgreSQL —
+    "steady" leaves it. A mark taken by order reads the same either way,
+    where a filter of wall stamps against a time taken before the step
+    lost what came after it. Where the assertion is that something was NOT
+    sent, "stepped" proves the mark only beside a command injected into
+    the window (the old filter passed there blind); and a "stepped" run red
+    where its "steady" twin is green is the product's own reading of the
+    wall clock in that window, not the mark's (TEST-STEADY-1)."""
+    if request.param == "steady":
+        return lambda: None
+    real, back = time.time, []
+    monkeypatch.setattr(time, "time", lambda: real() - sum(back))
+    return lambda: back.append(WALL_STEP_S)
 
 
 def _fresh_trace() -> None:
@@ -2486,12 +2519,13 @@ _RATE_SDM = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2" shap
 
 
 def _refusing(backend, fake, monkeypatch, tmp_path, *, sdm=False, filter="demo-sinc-a", line=None,
-              adaptive=("0", "0"), shipped=None, refused="A [TR24]/01.flac"):
+              adaptive=("0", "0"), shipped=None, refused="A [TR24]/01.flac", lists=None):
     """HQPlayer on this machine at a fixed rate — PCM 705.6 kHz, or SDM at
     DSD256 (48k) with DMX7 512+fs — refusing the queue's first file at Play
     (`refused`: another, or None);
     `adaptive`: its settings.xml's adaptive_rate and auto_family (not
-    checked); `line`: what its log says then; the synthetic atlas as the
+    checked); `line`: what its log says then; `lists`: its State and
+    GetRates answers and the rate it plays at, in place of the mode's; the synthetic atlas as the
     node's own copy, and with `shipped` (dates for its releases, every one
     null in the file) at the shipped path too."""
     import hqp_atlas
@@ -2514,12 +2548,13 @@ def _refusing(backend, fake, monkeypatch, tmp_path, *, sdm=False, filter="demo-s
     fake.replies["GetInfo"] = ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" version="9" '
                                'platform="Linux" engine="9.4.1"/>')
     fake.replies["GetModes"] = _ATLAS_MODES
-    fake.replies["State"], fake.replies["GetRates"] = _RATE_SDM if sdm else _RATE_PCM
+    fake.replies["State"], fake.replies["GetRates"] = (lists or (_RATE_SDM if sdm else _RATE_PCM))[:2]
     fake.replies["GetFilters"] = _ATLAS_SDM if sdm else _ATLAS_PCM
     fake.replies["GetShapers"] = ("<GetShapers>" + _items("ShapersItem", [(0, "DMX5", "Gen1"), (4, "DMX7 512+fs", "Gen5")])
                                   + "</GetShapers>") if sdm else _ATLAS_DITHERS
     fake.active.update(mode="SDM (DSD)" if sdm else "PCM", filter=filter,
-                       shaper="DMX7 512+fs" if sdm else "DEMO-TPDF", rate=12288000 if sdm else 705600)
+                       shaper="DMX7 512+fs" if sdm else "DEMO-TPDF",
+                       rate=lists[2] if lists else 12288000 if sdm else 705600)
     if refused:
         fake.refuse_play.add(refused)
     backend._info_due = True            # what HQPlayer says of itself, asked again at the next tick
@@ -2571,12 +2606,39 @@ def test_a_stop_the_rate_check_does_not_explain_is_watched_to_the_window(traced,
     assert a.end == "window" and a.verdict["code"] == "not_played", a.verdict
     assert a.facts["rate"]["inputs"]["filter"] == {"name": "demo-gauss-x", "ratio": "Any", "up": False}
     assert a.facts["rate"]["inputs"]["adaptive"] == "not checked"
-    # the adaptive output rate grayed: HQPlayer picks the rate, nothing to judge by either
-    _refusing(traced, fake, monkeypatch, tmp_path, adaptive=("1", "0"))
+    # the adaptive output rate grayed with an Any filter: HQPlayer picks a rate it reaches, nothing to say
+    _refusing(traced, fake, monkeypatch, tmp_path, filter="demo-gauss-x", adaptive=("1", "0"))
     assert traced.select(1)
     assert _wait(lambda: len(diag.attempts()) == 2)
     assert diag.attempts()[0].end == "window" and diag.attempts()[0].verdict["code"] == "not_played"
     assert diag.attempts()[0].facts["rate"]["inputs"]["adaptive"] == "grayed"
+
+
+def test_with_the_adaptive_output_rate_on_a_family_hqplayer_lists_no_rate_of_is_named(traced, fake, monkeypatch,
+                                                                                      tmp_path):
+    """B-32: HQPlayer picking the output rate (checked) up to DSD256, its
+    list holding no rate of the 48k family — "48k DSD" off for the output —
+    stops on a 48 kHz track ("No suitable output rate"). The rate check
+    names it at the first stop, the rate picker its action, and the log's
+    line, once read, quoted."""
+    lists = ('<State mode="2" rate="3" filter="2" filter1x="2" filterNx="2" shaper="4" volume="-3"/>',
+             "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in
+                                    enumerate((0, 2822400, 5644800, 11289600))) + "</GetRates>", 11289600)
+    line = "E 2001/05/06 10:00:01 No suitable output rate for 48000, stop"
+    _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, line=line, adaptive=("1", "1"), lists=lists)
+    monkeypatch.setattr(diag, "OBSERVE_S", 60.0)        # closed at the first stopped tick, not the window
+    assert traced.select(1)
+    a = _closed(timeout=8.0)
+    assert a.end == "refused" and a.facts["rate"]["inputs"]["adaptive"] == "checked"
+    v = a.verdict
+    assert (v["code"], v["cause"]) == ("rate_refused", "rate")
+    assert v["sentence"].startswith(
+        "HQPlayer picks the output rate itself, up to DSD256 (adaptive output rate): it lists no rate of the 48k "
+        "family (“48k DSD” is off for this output), and it stopped on this 48 kHz track.")
+    assert v["next"] == "Turn on “48k DSD” for this output in HQPlayer's own settings (Output)."
+    assert _wait(lambda: a.hqp_log is not None and "HQPlayer's log" in a.verdict["sentence"], 5.0)
+    assert a.verdict["sentence"].endswith("HQPlayer's log: “No suitable output rate for 48000, stop”.")
+    assert a.verdict["cause"] == "rate"
 
 
 @pytest.mark.parametrize("shipped", [None, {}], ids=["the node's own copy", "shipped before its release"])
@@ -6296,10 +6358,15 @@ def test_the_screen_says_which_tracks_in_the_queue_hqplayer_cannot_reach_at_its_
              "HQPlayer will stop on the 48 kHz tracks in the queue")
     fix = "Pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own settings (Output)"
     assert _rate_said(hqp_router.get_state(dsp=True)) == {"filter": [claim + ".", fix + "."]}
-    # grayed or checked: HQPlayer picks the rate as it plays, nothing to say
-    for version, adaptive in enumerate((("1", "0"), ("1", "1")), start=2):
-        _settings_xml(tmp_path, adaptive, version)
-        assert "rate_check" not in hqp_router.get_state(dsp=True)
+    # grayed: HQPlayer picks the rate as it plays, 44.1 kHz among those it may — nothing to say
+    _settings_xml(tmp_path, ("1", "0"), 2)
+    assert "rate_check" not in hqp_router.get_state(dsp=True)
+    # checked: a rate of the source's family alone, and the list's one 48k rate is above 705.6 kHz (B-32)
+    _settings_xml(tmp_path, ("1", "1"), 3)
+    assert _rate_said(hqp_router.get_state(dsp=True)) == {"rate": [
+        "HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): the 48k family's rate it "
+        "can play the 48 kHz tracks in the queue at is 768 kHz, above it, so it will stop on them.",
+        "Pick 768 kHz as the output rate: HQPlayer then picks every family's rate up to it."]}
     # a pair never seen: not known, every claim hedged
     _settings_xml(tmp_path, ("0", "1"), 4)
     assert _rate_said(hqp_router.get_state(dsp=True)) == {
@@ -6695,6 +6762,26 @@ def test_a_list_hqplayer_refuses_is_asked_again_only_after_an_event_that_can_cha
     assert _wait(lambda: not b._rate_refused and b._rate_check is not None and not b._rate_check.groups, 5.0)
 
 
+def test_the_held_rate_check_reads_the_lists_again_after_hqplayer_saved_its_settings(fake, output, monkeypatch,
+                                                                                    tmp_path):
+    """B-32: an output setting changed in HQPlayer's own window ("48k DSD")
+    changes the rates it lists with no mode moved and no return; its saved
+    settings.xml is the sign, read at the check's next event."""
+    from hqp_rate_check import Sources
+    mgr, b = _rate_queue(fake, output, monkeypatch, tmp_path, Sources({44100: 2, 48000: 1}, first=44100))
+    assert _wait(lambda: b.rate_notice() is not None, 5.0)
+    rates = lambda mark: [c for _, c in fake.arrivals[mark:]].count("GetRates")      # noqa: E731
+    mark = len(fake.arrivals)
+    b._rate_event()                                         # as the slot read moving asks
+    _polls(fake, 3)
+    assert rates(mark) == 0
+    _settings_xml(tmp_path, ("0", "0"), 2)                  # HQPlayer saved its settings anew
+    b._rate_event()
+    assert _wait(lambda: rates(mark) == 1, 5.0)
+    _polls(fake, 3)
+    assert rates(mark) == 1
+
+
 def _parked(fake, output, monkeypatch, tmp_path):
     """The held check parked on a refused rate list while HQPlayer stands
     still, its output device gone: (manager, backend, HQPlayer's playing
@@ -6714,6 +6801,20 @@ def _parked(fake, output, monkeypatch, tmp_path):
     _polls(fake, 3)
     assert rates(mark) == 1
     return mgr, b, playing, rates
+
+
+def test_a_parked_rate_check_asks_again_after_hqplayer_saved_its_settings(fake, output, monkeypatch, tmp_path):
+    """The output device set again in HQPlayer's own window is a save of its
+    settings.xml: the park's lists are asked at the next event, once."""
+    mgr, b, playing, rates = _parked(fake, output, monkeypatch, tmp_path)
+    fake.replies["GetRates"] = _RATE_PCM[1]
+    _settings_xml(tmp_path, ("0", "0"), 2)
+    mark = len(fake.arrivals)
+    b._rate_event("state")                                  # as a new queue asks
+    assert _wait(lambda: rates(mark) == 1, 5.0)
+    assert _wait(lambda: not b._rate_refused, 5.0)
+    _polls(fake, 3)
+    assert rates(mark) == 1
 
 
 def test_a_parked_rate_check_asks_again_once_when_hqplayer_plays_a_slot_of_ours(fake, output, monkeypatch,
@@ -8468,12 +8569,14 @@ def test_localhost_is_dialled_as_the_ipv4_loopback():
 
 
 def test_an_output_switch_during_a_build_is_at_once_and_stops_hqplayer_once_it_is_done(
-        fake, output, monkeypatch):
+        fake, output, monkeypatch, wall_step):
     from routers import settings as settings_router
     mgr, b = output
     monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "browser"}.get(key))
     fake.build("SetFilter", 3.0)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    began = len(fake.arrivals)                       # the change answers as the build begins
+    wall_step()
     t0 = time.monotonic()
     mgr.activate(None)                               # the switch away, as the picker makes it
     assert time.monotonic() - t0 < 1.5
@@ -8481,7 +8584,7 @@ def test_an_output_switch_during_a_build_is_at_once_and_stops_hqplayer_once_it_i
     assert _wait(lambda: fake.state == int(PlaybackState.STOPPED), timeout=10), \
         "HQPlayer played on, undriven, beside the new output"
     assert fake.sent_into_silence() == []
-    assert [c for ts, c in fake.arrivals if ts >= began and c != "Status"] == ["Stop"]
+    assert [c for _, c in fake.arrivals[began:] if c != "Status"] == ["Stop"]
 
 
 def _long_facts(monkeypatch, usual_s=0.4, **kw):
@@ -8590,12 +8693,15 @@ def test_hqplayer_gone_in_a_long_build_is_said_once(fake, output, monkeypatch):
     assert len(said) == 1 and said[0]["usual_s"] == 0.4 and said[0]["since"]
 
 
-def test_hqplayer_picked_again_before_its_build_ends_plays_on_unstopped(fake, output, monkeypatch):
+def test_hqplayer_picked_again_before_its_build_ends_plays_on_unstopped(fake, output, monkeypatch,
+                                                                       wall_step):
     from routers import settings as settings_router
     mgr, b = output
     monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "hqplayer"}.get(key))
     fake.build("SetFilter", 3.0)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    came = len(fake.arrivals)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    wall_step()
     mgr.activate(None)
     mgr.activate("hqplayer")                         # back before the build ends
     live = mgr.active
@@ -8605,14 +8711,14 @@ def test_hqplayer_picked_again_before_its_build_ends_plays_on_unstopped(fake, ou
         assert _wait(lambda: _link().build.state is None)
         n = len(fake.commands)
         assert _read_on(fake, lambda: _statuses_after(fake, n))
-        assert "Stop" not in [c for ts, c in fake.arrivals if ts >= began]
+        assert "Stop" not in [c for _, c in fake.arrivals[came:]]
         assert fake.state == int(PlaybackState.PLAYING) and len(fake.playlist) == 3
         assert fake.sent_into_silence() == []
     finally:
         live.shutdown()
 
 
-def test_a_session_queued_while_hqplayer_builds_is_refused_as_busy(fake, output, monkeypatch):
+def test_a_session_queued_while_hqplayer_builds_is_refused_as_busy(fake, output, monkeypatch, wall_step):
     from fastapi import HTTPException
     from routers import player as player_router
     mgr, b = output
@@ -8622,17 +8728,19 @@ def test_a_session_queued_while_hqplayer_builds_is_refused_as_busy(fake, output,
     monkeypatch.setattr(queue_mod, "items_for_owned_rows",
                         lambda rows: [_item("E:/Music/B/09.flac", 9)])
     fake.build("SetFilter", 2.0)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    came = len(fake.arrivals)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    wall_step()
     with pytest.raises(HTTPException) as e:
         player_router.queue_session(player_router.QueueSessionRequest(session_id="s"))
     assert e.value.status_code == 409 and "building the filter" in e.value.detail
     assert len(mgr.queue) == 3                       # the queue as it was
     assert _wait(lambda: _link().build.state is None)
-    assert "PlaylistAdd" not in [c for ts, c in fake.arrivals if ts >= began]
+    assert "PlaylistAdd" not in [c for _, c in fake.arrivals[came:]]
 
 
 def test_the_convolver_goes_by_the_dsp_path_and_never_into_a_builds_silence(
-        fake, output, monkeypatch):
+        fake, output, monkeypatch, wall_step):
     from fastapi import HTTPException
     from routers import hqplayer as hqp_router
     from routers import settings as settings_router
@@ -8644,14 +8752,16 @@ def test_the_convolver_goes_by_the_dsp_path_and_never_into_a_builds_silence(
     i = sent.index("SetConvolution")
     assert fake.commands[i] == ("SetConvolution", {"value": "1"}) and sent[i + 1] == "Status"
     fake.build("SetFilter", 2.0)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    came = len(fake.arrivals)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    wall_step()
     assert definitions._h_hqplayer_set_convolution(False).startswith(
         "Error: HQPlayer is building the filter")
     with pytest.raises(HTTPException) as e:
         hqp_router.set_config(hqp_router.ConfigRequest(convolution=False))
     assert e.value.status_code == 409
     assert _wait(lambda: _link().build.state is None)
-    assert "SetConvolution" not in [c for ts, c in fake.arrivals if ts >= began]
+    assert "SetConvolution" not in [c for _, c in fake.arrivals[came:]]
 
 
 # -- background work meets a build (hqp_link.through); the spot; the takeover -------------
@@ -9114,7 +9224,7 @@ def test_one_request_at_a_time_reaches_hqplayer_whoever_asks(fake, listens, monk
 
 @pytest.mark.parametrize("plays_on", [True, False])
 def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, output, monkeypatch,
-                                                              plays_on):
+                                                              plays_on, wall_step):
     """I2: HQPlayer B is picked while A builds a DSP change. A hears nothing
     after the pick but the Stop it is owed — and the Status that decides it:
     it stops only an entry of ours that plays on — and B nothing made for A:
@@ -9128,14 +9238,15 @@ def test_what_was_made_for_one_hqplayer_never_reaches_the_next(fake, fake_b, out
     hb.change_dsp({"filter": "f57", "filter1x": "f57", "shaper": "s2"})
     # A's change — its knobs and, once its build stops A, its resume — runs here
     change = [t for t in threading.enumerate() if t.name == "hqp-dsp-change"]
-    picked = time.time()
+    picked = len(fake.arrivals)
+    wall_step()
     _pick(settings_router, type="hqplayer", hqplayer={"host": "127.0.0.1", "port": fake_b.port})
     live = mgr.active
     try:
         assert live is not b
         # A's link closes once what it owed went
         assert _wait(lambda: link_a.state == "closed", timeout=10)
-        after = [c for ts, c in fake.arrivals if ts >= picked]
+        after = [c for _, c in fake.arrivals[picked:]]
         assert set(after) <= {"Status", "Stop"}
         assert ("Stop" in after) == plays_on
         assert fake.state == int(PlaybackState.STOPPED)
@@ -9166,23 +9277,26 @@ def test_an_item_is_superseded_by_exactly_the_kinds_the_design_names(kind):
         assert (link.superseded(item) is not None) == (newer in design[kind]), (kind, newer)
 
 
-def _build_after_the_commit(monkeypatch, b, seconds):
+def _build_after_the_commit(monkeypatch, b, fake):
     """Someone else's build begins between a replace's mirror and its start:
-    a DSP change set off as the manager commits the replace."""
+    a DSP change set off as the manager commits the replace. Filled then:
+    the change's answer, and where the fake's arrivals stood at it — the
+    build's begin, by their order."""
     changed = b.queue_changed
 
     def commit(kind, *, play=False, start=None):
         changed(kind, play=play, start=start)
         if kind == "replace":
-            fake_build_once.append(hb.change_dsp({"filter": "f57", "filter1x": "f57"}))
-    fake_build_once: list = []
+            began.append((hb.change_dsp({"filter": "f57", "filter1x": "f57"}), len(fake.arrivals)))
+    began: list = []
     monkeypatch.setattr(b, "queue_changed", commit)
-    return fake_build_once
+    return began
 
 
 @pytest.mark.parametrize("switched", [False, True])
 def test_a_start_that_meets_someone_elses_build_waits_and_a_switch_drops_it(fake, output,
-                                                                           monkeypatch, switched):
+                                                                           monkeypatch, switched,
+                                                                           wall_step):
     """I3: a committed replace whose start meets a build is
     answered at once, never 409 — the start waits on the link and goes once
     the build is done; a switch away before that supersedes it, and it is
@@ -9190,16 +9304,17 @@ def test_a_start_that_meets_someone_elses_build_waits_and_a_switch_drops_it(fake
     mgr, b = output
     _picker(monkeypatch, fake)
     fake.build("SetFilter", 1.5)
-    began = _build_after_the_commit(monkeypatch, b, 1.5)
+    began = _build_after_the_commit(monkeypatch, b, fake)
     t0 = time.monotonic()
     added, _ = mgr.replace_queue([_item("E:/Music/B/01.flac", 11), _item("E:/Music/B/02.flac", 12)],
                                  play=True)
     assert added == 2 and time.monotonic() - t0 < 1.4
-    assert began and began[0]["building"] is not None
+    assert began and began[0][0]["building"] is not None
+    wall_step()
     if switched:
         mgr.activate(None)
     playback_clocks.passes(2.5)
-    played = [c for ts, c in fake.arrivals if ts >= began[0]["building"]["since"]]
+    played = [c for _, c in fake.arrivals[began[0][1]:]]
     if switched:
         assert "Play" not in played and fake.state != int(PlaybackState.PLAYING)
     else:
@@ -9401,7 +9516,7 @@ def test_picking_the_hqplayer_already_driven_leaves_it_playing(fake, listens, mo
 
 
 def test_a_stop_owed_since_a_switch_away_is_superseded_by_picking_hqplayer_again(fake, output,
-                                                                                monkeypatch):
+                                                                                monkeypatch, wall_step):
     """Switched away while HQPlayer builds, then picked again — and
     the build ends while the output it switched to is still let go. The pick
     registered its attach first: the Stop it owed is never sent."""
@@ -9409,7 +9524,9 @@ def test_a_stop_owed_since_a_switch_away_is_superseded_by_picking_hqplayer_again
     mgr, b = output
     settings_router = _picker(monkeypatch, fake)
     fake.build("SetFilter", 1.0)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    came = len(fake.arrivals)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    wall_step()
     _pick(settings_router, type="browser")
     assert _wait(lambda: any(t.name == "hqp-late-stop" for t in threading.enumerate()))
     let_go = browser_backend.BrowserBackend.shutdown
@@ -9421,7 +9538,7 @@ def test_a_stop_owed_since_a_switch_away_is_superseded_by_picking_hqplayer_again
     monkeypatch.setattr(browser_backend.BrowserBackend, "shutdown", slow_shutdown)
     _pick(settings_router, type="hqplayer", hqplayer={"host": "127.0.0.1", "port": fake.port})
     try:
-        assert "Stop" not in [c for ts, c in fake.arrivals if ts >= began]
+        assert "Stop" not in [c for _, c in fake.arrivals[came:]]
         assert fake.state == int(PlaybackState.PLAYING)
     finally:
         mgr.active.shutdown()
@@ -9521,7 +9638,7 @@ def test_an_output_switch_keeps_the_slot_as_a_spot_only_for_a_stopped_hqplayer(f
         mgr.active.shutdown()
 
 
-def test_past_the_limit_a_silent_hqplayer_is_asked_less_and_less(fake, output, monkeypatch):
+def test_past_the_limit_a_silent_hqplayer_is_asked_less_and_less(fake, output, monkeypatch, wall_step):
     """A build HQPlayer did not finish is asked again — with the back-off of
     an HQPlayer away, not a new connection every few seconds."""
     mgr, b = output
@@ -9532,9 +9649,10 @@ def test_past_the_limit_a_silent_hqplayer_is_asked_less_and_less(fake, output, m
     fake.build("SetFilter", 60.0)
     hb.change_dsp({"filter": "f57", "filter1x": "f57"})
     assert _wait(lambda: (_link().build.state or {}).get("unfinished"), timeout=5)
-    t0 = fake.clock.time()                  # the arrivals' own clock
+    came = len(fake.arrivals)
+    wall_step()
     playback_clocks.passes(6.0)
-    asks = [ts for ts, c in fake.arrivals if c == "Status" and ts >= t0]
+    asks = [c for _, c in fake.arrivals[came:] if c == "Status"]
     # 0.3 s silent each, then 1, 2, 4 s apart: four or five in six seconds, not twenty
     assert len(asks) <= 6, len(asks)
 
@@ -9951,10 +10069,25 @@ def test_a_silence_ends_the_sequence_that_met_it(fake, monkeypatch):
     assert [c for _, c in fake.arrivals] == ["PlaylistAdd"]
 
 
-def test_a_question_is_stamped_when_its_bytes_go_not_while_it_waits_for_the_connection(fake):
+def test_a_question_is_stamped_when_its_bytes_go_not_while_it_waits_for_the_connection(
+        fake, monkeypatch, wall_step):
     """A status asked while another thread's request holds the connection is
     stamped as it is sent, after that request — the moment HQPlayer was
-    asked, which orders it exactly against a command another thread sends."""
+    asked, which orders it exactly against a command another thread sends.
+    The client's stamp is read here on the clock the fake's wire is stamped
+    on, its monotonic one: what is judged is the moment it is taken, and the
+    lab VM's time sync steps the wall clock (B-261) — so "stepped" here steps
+    only the wall clock of the rest of the product."""
+    import hqplayer_client
+    jumped = hqplayer_client.time
+
+    class Monotonic:
+        def __getattr__(self, name):
+            return getattr(jumped, name)
+
+        def time(self):
+            return jumped.monotonic()
+    monkeypatch.setattr(hqplayer_client, "time", Monotonic())
     link = _link()
     fake.service["State"] = 0.6
 
@@ -9965,14 +10098,15 @@ def test_a_question_is_stamped_when_its_bytes_go_not_while_it_waits_for_the_conn
     other = threading.Thread(target=hold)
     other.start()
     assert _wait(lambda: "State" in [c for _, c in fake.arrivals], 2.0)
+    wall_step()
     with link.asking() as c:
         assert c.get_status() is not None
         sent = c.sent_at
     other.join(2.0)
-    # on the fake's own clock: after the State it waited behind was served, before the fake had it
-    state = next(ts for ts, c in fake.arrivals if c == "State")
-    status = next(ts for ts, c in fake.arrivals if c == "Status" and ts > state)
-    assert state + 0.5 <= sent <= status
+    # on the fake's wire: after the State it waited behind was answered, before the fake had the Status
+    answered = next(t for t, _, what, c in fake.wire if what == "out" and c == "State")
+    arrived = next(t for t, _, what, c in fake.wire if what == "in" and c == "Status" and t > answered)
+    assert answered <= sent <= arrived
 
 
 def test_the_hqplayer_screen_stops_at_its_first_silence(fake, monkeypatch):
@@ -13001,7 +13135,7 @@ def test_a_switch_right_after_a_stop_never_waits_out_its_teardown(fake, output, 
 
 
 def test_an_address_set_back_to_a_building_hqplayer_supersedes_its_owed_stop(
-        fake, fake_b, output, monkeypatch):
+        fake, fake_b, output, monkeypatch, wall_step):
     """PUT /api/settings/hqplayer back to the HQPlayer the output left while
     it built: the attach is registered before anything is let go, as the
     picker does — the Stop that switch owed it never goes, even if its build
@@ -13009,7 +13143,9 @@ def test_an_address_set_back_to_a_building_hqplayer_supersedes_its_owed_stop(
     mgr, b = output
     settings_router = _picker(monkeypatch, fake)
     fake.build("SetFilter", 1.5)
-    began = hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"]["since"]
+    came = len(fake.arrivals)
+    assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
+    wall_step()
     _pick(settings_router, type="hqplayer", hqplayer={"host": "127.0.0.1", "port": fake_b.port})
     assert mgr.active is not b and mgr.active.link.port == fake_b.port
     let_go = HqpBackend.shutdown
@@ -13026,7 +13162,7 @@ def test_an_address_set_back_to_a_building_hqplayer_supersedes_its_owed_stop(
     try:
         assert mgr.active.link is link_a
         playback_clocks.passes(0.5)
-        assert [c for ts, c in fake.arrivals if ts >= began and c == "Stop"] == []
+        assert "Stop" not in [c for _, c in fake.arrivals[came:]]
     finally:
         mgr.active.shutdown()
 

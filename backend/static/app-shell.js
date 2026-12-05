@@ -5563,17 +5563,15 @@
   /** Trim Last.fm boilerplate after the user-facing prose. */
   function trimLastFmTail(text) {
     if (!text) return '';
-    // Cut at common Last.fm tail markers.
+    // Cut at the earliest of Last.fm's tail markers, as the backend's
+    // lastfm.bio_text does: a text that is the tail alone is no bio.
     const markers = [
       'Read more on Last.fm',
       'User-contributed text is available',
       'This article uses material from the Wikipedia article',
     ];
-    for (const m of markers) {
-      const idx = text.indexOf(m);
-      if (idx > 0) return text.slice(0, idx).trim();
-    }
-    return text.trim();
+    const cuts = markers.map(m => text.indexOf(m)).filter(i => i >= 0);
+    return (cuts.length ? text.slice(0, Math.min(...cuts)) : text).trim();
   }
 
   /* Clause 2.7 of the Last.fm API terms: where Last.fm data is displayed,
@@ -11575,8 +11573,9 @@
       const filterName = activeFilter ? activeFilter.name : '—';
       // When the queue meets a rate HQPlayer cannot reach, or may not: the
       // server's phrases (hqp_rate_check), each under the row it names — the
-      // filter's after its facts, the modulator's under its row; sinc-M's
-      // note, which names no stop, is drawn there too
+      // filter's after its facts, the modulator's under its row, the adaptive
+      // output rate's under the rate's; sinc-M's note, which names no stop, is
+      // drawn there too
       const rateCheck = s.rate_check || {};
       const rateLine = (row) => (rateCheck[row] || []).length
         ? `<p class="hqp-row-hint is-left is-refused" data-hqp-rate-check="${row}">${
@@ -11831,6 +11830,7 @@
               ? knobTrigger('rate', 'hqpRate')
               : `<span class="hqp-row-value mono">${escapeHtml(activeRateLabel)}</span>`}
           </div>
+          ${rateLine('rate')}
           <div class="hqp-row hqp-volume-row">
             <span class="hqp-row-label">Volume<button class="hqp-meter-chip" type="button" data-action="open-meter" aria-label="Open the peak meter">${SVG_METER}<span>Meter</span></button></span>
             <div class="hqp-volume-ctrl">

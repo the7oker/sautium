@@ -8,7 +8,8 @@ Supports two modes:
 
 Identity files are stored in %APPDATA%/Sautium/node_identity/.
 
-Requires: `cryptography`, `argon2-cffi` (for accounts), `PyNaCl` (for chat encryption).
+Requires: `cryptography`, `argon2-cffi` (for accounts), `PyNaCl` (every signature check —
+`verify_signature`, the one verify — and chat encryption).
 """
 
 import base64
@@ -35,12 +36,8 @@ except ImportError:                  # Windows: os.fsync is its sync
 logger = logging.getLogger(__name__)
 
 try:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-        Ed25519PrivateKey,
-        Ed25519PublicKey,
-    )
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives import serialization
-    from cryptography.exceptions import InvalidSignature
     HAS_CRYPTO = True
 except ImportError:
     HAS_CRYPTO = False
@@ -1117,15 +1114,29 @@ def sign_message(message: bytes) -> bytes:
 
 
 def verify_signature(message: bytes, signature: bytes, pubkey_hex: str) -> bool:
-    """Verify a signature against a public key (hex-encoded raw bytes)."""
-    if not HAS_CRYPTO:
-        raise RuntimeError("cryptography package required")
-    pub_raw = bytes.fromhex(pubkey_hex)
-    public_key = Ed25519PublicKey.from_public_bytes(pub_raw)
+    """Whether `signature` is the Ed25519 signature of `pubkey_hex` over
+    `message` — the one verify of every node path: records, grants,
+    rotation notices, handshakes, receipts, vouchers, the peer surface's
+    request signatures and its TLS binding, certificates, warrants, quotes.
+
+    libsodium's, which refuses a small-order key and one not in its
+    canonical form: OpenSSL (and WebCrypto) take the identity point's key
+    with the signature 01 00…00 | 00…00 for ANY message — a key anyone can
+    sign for (SEC-P2P3 B-B10, BACKLOG B-56). False, never a raise, for a
+    key or a signature that is not one."""
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+    # Without a signature PyNaCl reads the message's first 64 bytes as one.
+    if not isinstance(signature, (bytes, bytearray, memoryview)) or len(signature) != 64:
+        return False
     try:
-        public_key.verify(signature, message)
+        key = VerifyKey(bytes.fromhex(pubkey_hex))
+    except (ValueError, TypeError):
+        return False
+    try:
+        key.verify(message, bytes(signature))
         return True
-    except InvalidSignature:
+    except BadSignatureError:
         return False
 
 

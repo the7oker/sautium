@@ -22,7 +22,7 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_COMPOSER_ONLY, HERE, album_away, best_rip_order, owned_rank
+from sql_queries import ARTIST_BIO_DUE, ARTIST_COMPOSER_ONLY, HERE, album_away, best_rip_order, owned_rank
 
 logger = logging.getLogger(__name__)
 
@@ -68,22 +68,14 @@ def _wake_artist_clients() -> None:
 
 def _composer_bio_due(artist_id: str) -> bool:
     """Whether an opened page fetches this artist's bio: one who only
-    composes here, with no Last.fm bio and no recent not-found or error —
-    the background step's own preconditions — and Last.fm not cooling down."""
+    composes here, a bio due from Last.fm (the background step's own
+    precondition), and Last.fm not cooling down."""
     from api_cooldown import cooling_down
-    from background_enrichment import _NEGATIVE_CACHE_WINDOW
     if cooling_down("lastfm"):
         return False
     return db_query_one(f"""
         SELECT 1 AS x FROM artists a
-         WHERE a.id = %(id)s::uuid AND {ARTIST_COMPOSER_ONLY}
-           AND NOT EXISTS (SELECT 1 FROM artist_bios ab
-                            WHERE ab.artist_id = a.id AND ab.source = 'lastfm')
-           AND NOT EXISTS (SELECT 1 FROM external_metadata em
-                            WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
-                              AND em.source = 'lastfm' AND em.metadata_type = 'bio'
-                              AND em.fetch_status IN ('not_found', 'error')
-                              {_NEGATIVE_CACHE_WINDOW})
+         WHERE a.id = %(id)s::uuid AND {ARTIST_COMPOSER_ONLY} AND {ARTIST_BIO_DUE}
     """, {"id": artist_id}) is not None
 
 

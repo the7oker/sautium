@@ -234,11 +234,14 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
     (ORPHAN_TRACK_SQL: a heard, analysed or queued one stays). The imported
     row keeps because its author's seals bind its uuid; the mint is this
     node's own derivation, made again and signed again by its notary. The
-    result is the state of a node whose seed landed before its first mint.
-    On `db`'s transaction; the caller commits."""
+    result is the state of a node whose seed landed before its first mint:
+    where the imported row holds a tracklist the mint's slots are dropped,
+    not moved — the mint may have picked another release of the group, and
+    its slots would fill the positions the author's release lacks (B-267
+    (a)). On `db`'s transaction; the caller commits."""
     from sqlalchemy import text
     from canon.identity import ORPHAN_TRACK_SQL, _update_album_uuid
-    st = {"pairs": 0, "tracks_removed": 0}
+    st = {"pairs": 0, "slots_dropped": 0, "tracks_removed": 0}
     ids = None if album_ids is None else sorted({str(a) for a in album_ids})
     if ids == []:
         return st
@@ -249,12 +252,59 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
         "SELECT DISTINCT track_id::text FROM album_tracks WHERE album_id = ANY(CAST(:m AS uuid[]))"),
         {"m": [p["mint"] for p in pairs]})]
     for p in pairs:
+        st["slots_dropped"] += db.execute(text("""
+            DELETE FROM album_tracks m WHERE m.album_id = :mint
+               AND EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = :imported)"""),
+            p).rowcount
         _update_album_uuid(db, p["mint"], p["imported"])
     st["pairs"] = len(pairs)
     st["tracks_removed"] = db.execute(text(
         f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
         {"t": tracks}).rowcount
     logger.info("phantom mints folded into the imported rows of their groups: %s", st)
+    return st
+
+
+# The slots a fold before B-267 (a) moved into an imported phantom row, by the
+# fold's own rule: this node's own MusicBrainz slots ('mb', not imported)
+# beside its author's imported ones, on an album with no copy (a copy's files
+# make 'tag' slots), where the author's tracklist stands whole — every disc
+# from the first, every position of each from the first (or a pregap's 0),
+# imported: the fold
+# moved the mint's slots only into the places the author's release lacks. A
+# node's own tracklist minted on an imported row before its author's slots
+# arrived kept its places (theirs land ON CONFLICT DO NOTHING), so the
+# author's has holes there, and it stays. A hand-run remint over the
+# author's whole tracklist is dropped alike: the author's tracklist wins.
+_FOLDED_MINT_SLOTS_SQL = """
+    DELETE FROM album_tracks m USING albums al
+     WHERE al.id = m.album_id AND al.imported AND NOT m.imported AND m.source = 'mb'
+       AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
+       AND (SELECT count(DISTINCT i.disc) = max(i.disc) FROM album_tracks i
+             WHERE i.album_id = al.id AND i.imported)
+       AND NOT EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = al.id AND i.imported
+                        GROUP BY i.disc
+                       HAVING min(i.position) > 1 OR max(i.position) < 1
+                           OR count(*) <> max(i.position) - min(i.position) + 1)
+    RETURNING m.track_id::text
+"""
+
+
+def drop_folded_mint_slots(db) -> dict:
+    """The pairs a fold of before B-267 (a) made (0.3.4's
+    phantom_group_fold_v1): the mint's slots it moved into the imported row
+    dropped by the fold's own rule — the author's tracklist alone — then
+    their tracks nothing refers to any more (a heard, analysed or queued one
+    stays). On `db`'s transaction; the caller commits."""
+    from sqlalchemy import text
+    from canon.identity import ORPHAN_TRACK_SQL
+    dropped = [r[0] for r in db.execute(text(_FOLDED_MINT_SLOTS_SQL))]
+    st = {"slots_dropped": len(dropped), "tracks_removed": 0}
+    if dropped:
+        st["tracks_removed"] = db.execute(text(
+            f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
+            {"t": sorted(set(dropped))}).rowcount
+    logger.info("the mint's slots an earlier fold moved into imported rows, dropped: %s", st)
     return st
 
 
