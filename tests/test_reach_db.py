@@ -442,6 +442,205 @@ def test_the_canons_word_for_a_streamed_slots_uuid_changes_nothing_on_that_slot(
     assert [m for m, _kw in lastfm] == ["update_now_playing"]
 
 
+# -- B-146: the interleavings that lost a listen to the canon's rewrite ----------------
+
+
+class _Rewriting:
+    """The canon's rewrite of a track's uuid made and not yet committed: what
+    runs in the block runs while the rewrite is in flight; commit() ends it."""
+
+    def __init__(self, scratch_dsn, old: str, new: str):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        from canon.identity import _update_track_uuid
+        self._engine = create_engine(scratch_dsn)
+        self._db = Session(self._engine)
+        _update_track_uuid(self._db, old, new)
+
+    def commit(self) -> None:
+        self._db.commit()
+        self._db.close()
+        self._engine.dispose()
+
+
+def _waiting_on_a_lock(node) -> bool:
+    """Some statement of this cluster waits for a lock another holds."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        node["cur"].execute("SELECT count(*) FROM pg_locks WHERE NOT granted")
+        if node["cur"].fetchone()[0]:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _words(scratch_dsn):
+    """A connection that hears the files listener's channel, as it does."""
+    heard = psycopg2.connect(scratch_dsn)
+    heard.autocommit = True
+    heard.cursor().execute("LISTEN sautium_files_removed")
+    return heard
+
+
+def _said(heard) -> None:
+    """What the files listener heard, handed on as it hands it on."""
+    from playback import manager as manager_mod
+    assert _wait(lambda: (heard.poll(), bool(heard.notifies))[1])
+    manager_mod._files_changed(list(heard.notifies))
+    heard.notifies.clear()
+
+
+def _streamed(node, *phantoms: int) -> list:
+    """The not-owned tracks `phantoms` queued as streams, their streams named."""
+    mgr, player = node["mgr"], node["player"]
+    tids = [node["phantoms"][i] for i in phantoms]
+    queries = player._phantom_track_queries(tids)
+    mgr.replace_queue(player.queue_mod.items_for_streamed([queries[t] for t in tids]), play=False)
+    items = mgr.queue.snapshot()
+    assert _wait(lambda: all((it.play or {}).get("token") for it in items))
+    return items
+
+
+@pytest.mark.parametrize("how", ["rename", "merge"])
+def test_a_file_listen_that_ends_inside_the_canons_rewrite_is_written_where_the_rewrite_leaves_it(
+        node, lastfm, scratch_dsn, how):
+    """B-146: the listen of a file slot ends while the canon's transaction
+    that rewrites its track's uuid is still open. Its row was lost: written
+    against the uuid of the snapshot, it waited on the rewrite's lock and
+    then broke the foreign key (a rename), or was cascaded away with the
+    old track (a merge). The save waits for the rewrite of its own track
+    and writes after it, against the uuid the file belongs to then — or
+    before it, and the rewrite carries the row."""
+    from playback import tracker
+    it = _queue(node)[0]
+    old = it.track_id
+    new = str(uuid.uuid4()) if how == "rename" else node["phantoms"][0]
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    rewrite = _Rewriting(scratch_dsn, old, new)
+    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+    end.start()
+    assert _waiting_on_a_lock(node)                 # the save waits on the rewrite
+    rewrite.commit()
+    end.join(10)
+    assert not end.is_alive() and tracker._play_session is None
+    assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
+    node["cur"].execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats")
+    assert node["cur"].fetchall() == [(new, 1, 0)]
+    assert [m for m, _kw in lastfm] == ["update_now_playing", "scrobble"]
+
+
+def test_a_listen_saved_before_the_canons_rewrite_is_carried_by_it(node, lastfm, scratch_dsn):
+    """The other order: the listen's row is written first, and the merge
+    that comes after carries it to the track that stays — the rewrite
+    waits for the save of its own track, never takes a row the save is
+    writing."""
+    from playback import tracker
+    it = _queue(node)[0]
+    old, new = it.track_id, node["phantoms"][0]
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    _tick(node, "stopped", 150.0)
+    _Rewriting(scratch_dsn, old, new).commit()
+    assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
+
+
+_STREAMED = pytest.mark.xfail(strict=True, reason=(
+    "B-146: a streamed listen follows the canon's word — who owns the old → new map, and how long, "
+    "is the design session's question (DATA-RACES-1-PROPOSAL §3)"))
+
+
+@_STREAMED
+@pytest.mark.parametrize("how", ["rename", "merge"])
+def test_a_streamed_listen_follows_the_canons_word_and_its_slot_keeps_its_uuid(
+        node, lastfm, scratch_dsn, how):
+    """B-146: the canon rewrites the uuid of a track that plays as a stream,
+    its word coming while the listen goes on. The slot keeps the uuid its
+    outputs know its stream by; the listen follows the word — one row at
+    its end against the uuid that exists, one now-playing, one scrobble."""
+    from playback import tracker
+    stream, = _streamed(node, 0)
+    old = stream.track_id
+    new = str(uuid.uuid4()) if how == "rename" else node["phantoms"][1]
+    way_in = stream.play
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    heard = _words(scratch_dsn)
+    _Rewriting(scratch_dsn, old, new).commit()
+    _said(heard)
+    heard.close()
+    assert stream.track_id == old and stream.play is way_in
+    _tick(node, "playing", 150.0)
+    _tick(node, "stopped", 150.0)
+    assert _listens(node) == [(new, started, 150.0, True, False, None)]
+    assert [m for m, _kw in lastfm] == ["update_now_playing", "scrobble"]
+
+
+@_STREAMED
+@pytest.mark.parametrize("how", ["rename", "merge"])
+def test_a_streamed_listen_that_ends_inside_the_canons_rewrite_is_written_at_its_word(
+        node, lastfm, scratch_dsn, how):
+    """B-146: a streamed listen ends while the rewrite of its track is in
+    flight. Nothing in the database says where the old uuid went: the
+    listen is written once the canon's word comes."""
+    from playback import tracker
+    stream, = _streamed(node, 0)
+    old = stream.track_id
+    new = str(uuid.uuid4()) if how == "rename" else node["phantoms"][1]
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    heard = _words(scratch_dsn)
+    rewrite = _Rewriting(scratch_dsn, old, new)
+    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+    end.start()
+    assert _waiting_on_a_lock(node)
+    rewrite.commit()
+    end.join(10)
+    _said(heard)
+    heard.close()
+    assert _listens(node) == [(new, started, 150.0, True, False, None)]
+
+
+@_STREAMED
+def test_a_streamed_listen_that_ends_before_the_canons_word_comes_is_written_at_it(
+        node, lastfm, scratch_dsn):
+    """B-146: the rewrite has committed, its word is on its way to the
+    queue, and the streamed listen ends in between."""
+    from playback import tracker
+    stream, = _streamed(node, 0)
+    old, new = stream.track_id, node["phantoms"][1]
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    heard = _words(scratch_dsn)
+    _Rewriting(scratch_dsn, old, new).commit()
+    _tick(node, "stopped", 150.0)
+    _said(heard)
+    heard.close()
+    assert _listens(node) == [(new, started, 150.0, True, False, None)]
+
+
+@_STREAMED
+def test_a_stream_queued_before_the_canons_rewrite_and_heard_after_it_is_written(
+        node, lastfm, scratch_dsn):
+    """B-146: the word comes while the streamed slot waits its turn; it is
+    heard later, under the uuid its outputs know."""
+    stream, = _streamed(node, 0)
+    old, new = stream.track_id, node["phantoms"][1]
+    heard = _words(scratch_dsn)
+    _Rewriting(scratch_dsn, old, new).commit()
+    _said(heard)
+    heard.close()
+    assert stream.track_id == old
+    _tick(node, "playing", 2.0)
+    _tick(node, "playing", 150.0)
+    _tick(node, "stopped", 150.0)
+    assert [r[0] for r in _listens(node)] == [new]
+
+
 def test_the_canons_words_are_read_once_each_and_a_slot_ends_where_they_end():
     """A chain of rewrites in one wake — A is B, then B is C — leaves a file
     slot of A at C, one of B at C, and a rename there and back where it

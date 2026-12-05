@@ -20,10 +20,12 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
+from psycopg2.extras import RealDictCursor
+
 from api_cooldown import cooling_down
 from config import settings
-from db_pool import db_execute as _db_execute
-from play_stats import PLAY_STATS_SQL
+from db_pool import transaction as _transaction
+from play_stats import PLAY_STATS_SQL, TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -185,17 +187,23 @@ def carry_listen(carried: bool) -> None:
     — `resume`), or loads it, ends nothing; its first word playing goes on
     with the listen (the same track at its second) or ends it (any other),
     and any other word ends it — a Stop on the new output among them. A
-    switch with nowhere to resume carries nothing."""
+    switch with nowhere to resume carries nothing. Under the lock a tick
+    holds: the listen it reads is the one a tick ending it leaves — never a
+    listen a tick closed meanwhile, its carry then landing on the next."""
     global _carried
-    _carried = carried and _play_session is not None
+    with _lock:
+        _carried = carried and _play_session is not None
 
 
 def open_listen_started_at() -> Optional[datetime]:
     """When the listen in progress began, or None. Its scrobble may already be
     on Last.fm (scrobbled mid-listen) while its history row is written only
-    when it ends — an import of the Last.fm history stops short of it."""
-    s = _play_session
-    return s.started_at if s is not None else None
+    when it ends — an import of the Last.fm history stops short of it. Under
+    the lock a tick holds: a listen being saved is either open still or its
+    row is written."""
+    with _lock:
+        s = _play_session
+        return s.started_at if s is not None else None
 
 
 def follow(item, track_id: str) -> None:
@@ -260,28 +268,10 @@ def _save_play_session(s: "_PlaySession") -> None:
         skipped = not s.scrobble_ready
         # Both ends from the one clock the start came from: an end stamped by
         # PostgreSQL's now() landed up to ~2 s before its own start on the master.
-        # The references as their foreign keys keep them — the row is written
-        # when the listen ends, after the fact: a file that left the library
-        # meanwhile is NULL (ON DELETE SET NULL), a track that did takes the
-        # listen with it (ON DELETE CASCADE). The track is the one the
-        # listen's file belongs to as it ends — the canon may have rewritten
-        # the uuid moments ago, its word (follow) still on its way — else
-        # the listen's own.
-        row = _db_execute(
-            "INSERT INTO listening_history "
-            "(media_file_id, track_id, started_at, ended_at, "
-            " duration_listened, percent_listened, completed, skipped) "
-            "SELECT (SELECT mf.id FROM media_files mf WHERE mf.id = %(mf)s), t.id, "
-            "       %(start)s, %(end)s, %(dur)s, %(pct)s, %(comp)s, %(skip)s "
-            "FROM tracks t WHERE t.id = COALESCE("
-            "    (SELECT mf.track_id FROM media_files mf WHERE mf.id = %(mf)s), %(tid)s::uuid) "
-            "RETURNING track_id::text AS track_id",
-            {"mf": s.media_file_id, "tid": s.track_id, "start": s.started_at,
-             "end": datetime.now(timezone.utc),
-             "dur": s.max_position, "pct": s.percent_listened,
-             "comp": completed, "skip": skipped},
-        )
-        _db_execute(PLAY_STATS_SQL, {"ids": [row["track_id"] if row else s.track_id]})
+        _write_listen({"mf": s.media_file_id, "tid": s.track_id, "start": s.started_at,
+                       "end": datetime.now(timezone.utc),
+                       "dur": s.max_position, "pct": s.percent_listened,
+                       "comp": completed, "skip": skipped})
         if completed:
             if not s.scrobbled and _scrobble_async(
                     "scrobble", artist=s.artist, title=s.title,
@@ -295,6 +285,39 @@ def _save_play_session(s: "_PlaySession") -> None:
                          s.artist, s.title, s.percent_listened, s.track_id)
     except Exception as e:
         logger.error("save play session failed: %s", e)
+
+
+# The track a listen goes against: the one its file belongs to as it ends —
+# the canon may have rewritten the uuid moments ago, its word (follow) still on
+# its way — else the listen's own
+_LISTEN_TRACK = "COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = %(mf)s), %(tid)s::uuid)"
+
+# The references as their foreign keys keep them — the row is written when the
+# listen ends, after the fact: a file that left the library meanwhile is NULL
+# (ON DELETE SET NULL), a track that did takes the listen with it (ON DELETE
+# CASCADE)
+_INSERT_LISTEN = (
+    "INSERT INTO listening_history "
+    "(media_file_id, track_id, started_at, ended_at, "
+    " duration_listened, percent_listened, completed, skipped) "
+    "SELECT (SELECT mf.id FROM media_files mf WHERE mf.id = %(mf)s), t.id, "
+    "       %(start)s, %(end)s, %(dur)s, %(pct)s, %(comp)s, %(skip)s "
+    f"FROM tracks t WHERE t.id = {_LISTEN_TRACK} "
+    "RETURNING track_id::text AS track_id")
+
+
+def _write_listen(p: dict) -> None:
+    """A finished listen's row and its track's stats, in one transaction
+    that first waits out a rewrite of that track in flight
+    (play_stats.TRACK_LISTENS_LOCK, B-146): the row is written before the
+    canon's rewrite, which then carries it, or after it — the track read
+    again once the lock is held, against what the rewrite left."""
+    with _transaction(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"SELECT {_LISTEN_TRACK}::text AS t", p)
+        cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": cur.fetchone()["t"]})
+        cur.execute(_INSERT_LISTEN, p)
+        row = cur.fetchone()
+        cur.execute(PLAY_STATS_SQL, {"ids": [row["track_id"] if row else p["tid"]]})
 
 
 def track_play_event(state_name: str, position: float, length: float,

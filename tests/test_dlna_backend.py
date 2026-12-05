@@ -1687,8 +1687,7 @@ def heard(monkeypatch):
     monkeypatch.setattr(tracker, "track_play_event", _TRACK_PLAY_EVENT)
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_carried", False)
-    monkeypatch.setattr(tracker, "_db_execute", lambda sql, p=None: listened.append(
-        (p["tid"], round(p["pct"]))) if "INSERT INTO listening_history" in sql else None)
+    monkeypatch.setattr(tracker, "_write_listen", lambda p: listened.append((p["tid"], round(p["pct"]))))
     # The report goes: the Scrobbling switch, read inside _scrobble_async, is on.
     monkeypatch.setattr(tracker, "_scrobble_async",
                         lambda method, **kw: lastfm.append((method, kw.get("title"))) or True)

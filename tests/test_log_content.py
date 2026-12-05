@@ -57,7 +57,7 @@ def test_the_access_line_keeps_no_query_and_no_client_names_a_lookup():
 def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):
     from playback import tracker
     from playback.queue import QueueItem
-    monkeypatch.setattr(tracker, "_db_execute", lambda sql, params=None: None)
+    monkeypatch.setattr(tracker, "_write_listen", lambda p: None)
     monkeypatch.setattr(tracker, "_scrobble_async", lambda method, **kw: True)
     monkeypatch.setattr(tracker, "_play_session", None)
     item = QueueItem(track_id="0f0e0d0c-0b0a-4908-8706-050403020100", media_file_id=None,

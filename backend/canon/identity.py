@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from desktop.p2p import material
 from uuid_utils import artist_uuid, track_uuid, album_uuid
-from play_stats import refresh_play_stats
+from play_stats import TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL, refresh_play_stats
 from provenance import ANALYSIS_KINDS, MATERIAL_RANK_SQL
 
 logger = logging.getLogger(__name__)
@@ -268,6 +268,15 @@ def _join_target_group(db: Session, sid: int, track: str) -> None:
                         "WHERE id = :sid OR material_of = :sid"), {"root": root, "sid": sid})
 
 
+def lock_listens(db: Session, *track_ids) -> None:
+    """Hold the listens' key of each track (play_stats.TRACK_LISTENS_LOCK)
+    until this transaction ends — taken in one order, so two rewrites never
+    wait for each other's."""
+    with db.connection().connection.cursor() as cur:
+        for track_id in sorted({str(t) for t in track_ids}):
+            cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": track_id})
+
+
 def _update_track_uuid(db: Session, old_id, new_id) -> str:
     """
     Update track UUID via ON UPDATE CASCADE, or merge if target exists.
@@ -287,6 +296,9 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
     if old_str == new_str:
         return new_str
 
+    # A listen of either track being written waits for this change, or this
+    # change for it (play_stats.TRACK_LISTENS_LOCK)
+    lock_listens(db, old_str, new_str)
     # The queue holds track uuids of its own, and so does the listen in
     # progress (play tracking keys on them): told at this transaction's
     # commit, on the channel of the file layer's other changes, in the
@@ -449,6 +461,9 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     new = str(track_uuid(title, artist_name, occurrence))
     if new == old_track:
         return new
+    # the file's listen being written goes against its track before the move
+    # or after it, never inside it
+    lock_listens(db, old_track, new)
     artist = str(_ensure_artist(db, artist_name))
     keeps_others = split or db.execute(text("""
         SELECT EXISTS (SELECT 1 FROM media_files WHERE track_id = :t AND id <> :mf)
