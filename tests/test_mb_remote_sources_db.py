@@ -144,18 +144,24 @@ def test_a_search_is_signed_for_and_pinned_to_the_listed_key(node, peer):
     assert peer.searches == [(q, ASKER.pub, None) for q in (asked, "klaus schulze", "ash ra tempel")]
 
 
-def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch):
+def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch, caplog):
     """Listed under STRANGER's key: the peer at that address is DUMP, so the
-    pin refuses the handshake, no search is sent, and the sources are asked
-    for again."""
+    pin refuses the handshake, no search is sent, the log says which node
+    answered, and the sources are asked for again."""
+    import logging
+
     import mb_discovery
     peer.searches.clear()
     asked = []
     monkeypatch.setattr(mb_discovery, "db_execute", lambda sql, *a: asked.append(sql))
     _list(node, [{"url": peer.url, "kind": "dump", "node": STRANGER.pub}])
-    assert mb_discovery.remote_search("tangerine dream") == {"status": "no_peers"}
+    with caplog.at_level(logging.INFO, logger=mb_discovery.__name__):
+        assert mb_discovery.remote_search("tangerine dream") == {"status": "no_peers"}
     assert peer.searches == [] and asked == ["NOTIFY sautium_mb_sources_request"]
     assert mb_discovery._remote_clients == {}
+    assert [r.getMessage() for r in caplog.records if r.name == mb_discovery.__name__] == [
+        f"MB remote search via {peer.url} failed: another node answers there "
+        f"({DUMP.pub[:16]}…, listed {STRANGER.pub[:16]}…)"]
 
 
 def test_a_click_to_mints_slice_read_is_pinned_to_the_listed_key(node, peer, monkeypatch):

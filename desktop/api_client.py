@@ -542,6 +542,13 @@ class BackendAPIClient:
         cache of this peer's published state is keyed by."""
         return self._server_pubkey
 
+    @property
+    def seen_pubkey(self) -> Optional[str]:
+        """The node whose bound certificate the channel's last handshake met —
+        the pinned one, or the one a pinned handshake refused (another node
+        answers at this address); None while none was met."""
+        return peer_auth.seen_pubkey(self._ssl_ctx) if self._ssl_ctx is not None else None
+
     def get_health(self) -> Optional[dict]:
         """Fetch health status from GET /health. For a peer this is also
         where its pubkey is learned — every later request is signed for

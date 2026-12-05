@@ -62,13 +62,14 @@ _remote_rr = 0                   # round-robin cursor
 # checked against the key the source was found under, and the key a signed
 # request names — is asked once, and a search is then one exchange (urllib
 # makes a TLS handshake a request; the httpx pool this replaced spared it, a
-# measured ~0.2 s). A stale source must cost a beat, not five seconds: a
-# client's first /health is where a dead peer hangs, and a client that fails
-# is dropped, so the next search asks its /health again. A search beside one
-# in flight on the same source takes a client of its own rather than wait
-# behind it (a client is one exchange at a time: it keeps the last one's
-# status and deadline).
-REMOTE_PROBE_S = 2.0
+# measured ~0.2 s). A search on a source, its first /health included, has
+# the five seconds the read had: a live source slow to say its /health (its
+# counts read again on a busy node) is still a source, a dead one costs that
+# once a search — counted against its burst — and its client is dropped, so
+# the next search asks its /health again. A search beside one in flight on
+# the same source takes a client of its own rather than wait behind it (a
+# client is one exchange at a time: it keeps the last one's status and
+# deadline).
 REMOTE_SEARCH_S = 5.0
 _remote_clients: dict = {}       # (url, node key, signer's key) -> (client, its lock)
 
@@ -97,7 +98,7 @@ def _ask_for_sources() -> None:
     try:
         db_execute("NOTIFY sautium_mb_sources_request")
     except Exception as e:
-        logger.debug(f"mb sources re-probe notify failed: {e}")
+        logger.warning(f"mb sources re-probe not asked: {e}")
 
 
 def remote_sources(kind: Optional[str] = None) -> list:
@@ -186,8 +187,8 @@ def remote_search(q: str, limit: int = 10) -> dict:
     identity = peer_identity(app_settings)
     signer = identity.pubkey if identity is not None else None
     with _remote_lock:
-        listed = {(u, keys[u], signer) for u in dumps}
-        for gone in [k for k in _remote_clients if k not in listed]:
+        current = {(u, keys[u], signer) for u in dumps}
+        for gone in [k for k in _remote_clients if k not in current]:
             del _remote_clients[gone]
     for url in ready:
         source = (url, keys[url], signer)
@@ -203,13 +204,12 @@ def remote_search(q: str, limit: int = 10) -> dict:
             api = BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url])
         try:
             found = None
+            api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
             if api.peer_pubkey is None:
-                api.session_deadline = time.monotonic() + REMOTE_PROBE_S
                 api.get_health()
             if api.peer_pubkey is not None:
-                api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
                 found = api.mb_search(q)
-            refused = api.last_http_error
+            refused, seen = api.last_http_error, api.seen_pubkey
         finally:
             if kept:
                 in_use.release()
@@ -217,9 +217,14 @@ def remote_search(q: str, limit: int = 10) -> dict:
             return {"status": "ok", "artists": found["artists"][:limit], "node": url}
         if refused == 429:
             continue
-        with _remote_lock:
-            _remote_clients.pop(source, None)
-        logger.info(f"MB remote search via {url} failed ({f'HTTP {refused}' if refused else 'no answer'})")
+        if kept:
+            with _remote_lock:
+                _remote_clients.pop(source, None)
+        if seen is not None and seen != keys[url]:
+            why = f"another node answers there ({seen[:16]}…, listed {keys[url][:16]}…)"
+        else:
+            why = f"HTTP {refused}" if refused else "no answer"
+        logger.info(f"MB remote search via {url} failed: {why}")
     # Every known source failed — the "dump node disappeared" moment: the
     # fresh map is likely [], and the chip goes to disabled.
     _ask_for_sources()
