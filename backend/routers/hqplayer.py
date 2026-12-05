@@ -597,7 +597,7 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
                 lists[name] = getattr(hqp, _LIST_READS[name])()
                 if lists[name] is None:
                     refused[name] = hqp.refusal()
-            status = hqp.get_status() if tool == "compare" else None
+            status = hqp.get_status() if tool in ("filter_facts", "compare") else None
     except (Building, Dropped, NotAnswering) as e:
         # Lent while it read: the hold's words, as before it
         hold = manager.held
@@ -616,7 +616,7 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
         if queue is not None:
             active = manager.active
             heard = active.rate_heard if active is not None and active.id == "hqplayer" else None
-            read = read._replace(adaptive=queue[0], sources=queue[1], heard=heard)
+            read = read._replace(adaptive=queue[0], sources=queue[1], heard=heard, slot=_slot_for(state, status))
     if tool == "compare":
         import hqp_library
         ep = hqp_library.driven_endpoint()

@@ -182,11 +182,12 @@ def hqp_change_text(outcome: dict, what: str, done: str) -> str:
 
 # HQPlayer's two filter slots as the assistant names them — by the sources
 # each runs, the HQPlayer screen's own hint lines — and why a filter it was
-# not told the slot of went where it went (routers.hqplayer.set_filter's `by`)
-_HQP_SLOTS = {"1x": "the 1x slot (44.1 and 48 kHz sources)",
+# not told the slot of went where it went (routers.hqplayer.set_filter's `by`);
+# hqp_assistant's rate check names the slot it checks in with them
+HQP_SLOTS = {"1x": "the 1x slot (44.1 and 48 kHz sources)",
               "nx": "the Nx slot (88.2 kHz and above)",
               "both": "both slots, 1x and Nx"}
-_HQP_SLOT_BY = {"playing": "the one this track uses",
+HQP_SLOT_BY = {"playing": "the one this track uses",
                 "next": "the one the next track uses",
                 "nothing": "nothing plays or waits in the queue",
                 "unknown": "the track's rate is known only once HQPlayer plays it"}
@@ -197,7 +198,7 @@ def hqp_slot(slot: str) -> tuple:
     ("1x" | "nx" | "both" | None — the slot in use —, None), or (None, what
     the assistant says: not one of HQPlayer's)."""
     wanted = (slot or "").strip().lower()
-    if wanted in ("", *_HQP_SLOTS):
+    if wanted in ("", *HQP_SLOTS):
         return wanted or None, None
     return None, f"Slot '{slot}' is not one of HQPlayer's: 1x, nx or both — nothing was changed."
 
@@ -212,8 +213,8 @@ def hqp_filter_text(outcome: dict, name: str, desc: str) -> str:
                            f"Filter set to: {name}" + (f" — {desc}" if desc else ""))
     if outcome.get("failed") or outcome["by"] == "unreported":
         return said
-    why = _HQP_SLOT_BY.get(outcome["by"])
-    return f"{said}\nIn {_HQP_SLOTS[outcome['slot']]}" + (f" — {why}" if why else "") + "."
+    why = HQP_SLOT_BY.get(outcome["by"])
+    return f"{said}\nIn {HQP_SLOTS[outcome['slot']]}" + (f" — {why}" if why else "") + "."
 
 
 # The assistant's HQPlayer transport (/api/player/<command>): what failed,

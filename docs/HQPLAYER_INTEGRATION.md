@@ -394,7 +394,10 @@ a silence or a build HQPlayer did not finish does not stop, and reads the
 atlas as the site published it — the shipped file alone, never the node's own
 copy, and of it only the releases that have a date. Before publication a tool
 gives HQPlayer's own facts and this host's speeds, and says that nothing is
-published.
+published. `hqplayer_filter_facts` and `hqplayer_compare` check a filter's
+rates where `hqplayer_set_filter` would set it told no slot (since
+2026-12-05): the slot in use, the other as State reports it — both when none
+is — and name that slot as its answer does.
 
 The module also holds the node's one rate namer (since 2026-10-17):
 `hqp_atlas.rate_name` names a rate HQPlayer reports as the screen's
