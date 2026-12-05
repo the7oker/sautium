@@ -150,38 +150,143 @@ def test_a_reply_that_is_no_object_is_refused(peer):
     assert client._get_json("/api/gate/quote") is None
 
 
-def test_the_connect_is_inside_the_exchange_deadline(peer, monkeypatch):
+@pytest.fixture
+def silent():
+    """An address whose connects nobody answers: a listener whose accept
+    queue is full drops every connection's first packet."""
     import socket
-    asked = []
-    real = socket.create_connection
-    monkeypatch.setattr(socket, "create_connection",
-                        lambda address, timeout, *rest: asked.append(timeout) or
-                        real(address, timeout, *rest))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(0)
+    held = []
+    while True:
+        sock = socket.socket()
+        sock.settimeout(0.2)
+        try:
+            sock.connect(listener.getsockname())
+        except TimeoutError:
+            sock.close()
+            break
+        held.append(sock)
+    yield listener.getsockname()
+    for sock in held:
+        sock.close()
+    listener.close()
+
+
+def _remote(address) -> BackendAPIClient:
+    """A peer client of a node with no identity yet: unsigned, so nothing is
+    asked before the request itself."""
+    return BackendAPIClient(f"http://{address[0]}:{address[1]}", remote=True)
+
+
+def test_the_connect_is_inside_the_exchange_deadline(silent, monkeypatch):
     monkeypatch.setitem(api_client._PEER_BOUNDS, "gate.quote", (256 * 1024, 2))
-    peer.answers["/api/gate/quote"] = lambda h: _send(h, b"{}")
-    _client(peer)._get_json("/api/gate/quote", timeout=600)
-    assert asked and asked[-1] <= 2                    # the quote's connect: its 2 s, not the 600
+    started = time.monotonic()
+    assert _within(15, lambda: _remote(silent)._get_json("/api/gate/quote", timeout=600)) is None
+    assert time.monotonic() - started < 6               # the quote's 2 s, not the 600
 
 
-def test_a_connect_bound_cuts_the_connect_and_not_the_reads(peer, monkeypatch):
+def test_a_connect_bound_cuts_the_connect_and_not_the_reads(peer, silent):
     """A client's connect bound (a search a person waits on): an address that
     answers nothing costs it, a peer slow to answer is still read."""
-    import socket
-    asked = []
-    real = socket.create_connection
-    monkeypatch.setattr(socket, "create_connection",
-                        lambda address, timeout, *rest: asked.append(timeout) or
-                        real(address, timeout, *rest))
-
     def slow(h):
         time.sleep(0.6)
         _send(h, b"{}")
 
+    away = _remote(silent)
+    away.connect_timeout = 0.3
+    started = time.monotonic()
+    assert _within(15, lambda: away._get_json("/api/gate/quote", timeout=5)) is None
+    assert time.monotonic() - started < 2               # its 0.3 s, not the read's 5
     peer.answers["/api/gate/quote"] = slow
     client = _client(peer)
     client.connect_timeout = 0.3
     assert client._get_json("/api/gate/quote", timeout=5) == {}
-    assert asked and set(asked) == {0.3}               # its /health's connect, then the quote's
+
+
+class _Arming(api_client._Watchdog):
+    """The process's watchdog, saying when it holds an exchange's socket."""
+
+    def __init__(self):
+        super().__init__()
+        self.holds = threading.Event()
+        self.socks = []
+
+    def arm(self, sock, deadline):
+        token = super().arm(sock, deadline)
+        self.socks.append(sock)
+        self.holds.set()
+        return token
+
+    def connecting(self) -> bool:
+        """The socket it holds has sent its SYN and waits for an answer
+        (Linux's TCP_INFO: its state SYN_SENT): a connect is in progress."""
+        import socket
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if self.socks and self.socks[-1].getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == 2:
+                return True
+            time.sleep(0.01)
+        return False
+
+
+def test_the_nodes_stop_ends_a_connect_nobody_answers_and_refuses_the_next(silent, monkeypatch):
+    """B-155: a peer exchange is a worker thread the backend's exit waits
+    for; the stop ends its connect at once — the socket is the watchdog's
+    from before it — and no exchange begins after it."""
+    watchdog = _Arming()
+    monkeypatch.setattr(api_client, "_WATCHDOG", watchdog)
+    out = {}
+    asking = threading.Thread(target=lambda: out.setdefault("v", _remote(silent).get_health()))
+    asking.start()
+    assert watchdog.holds.wait(5) and watchdog.connecting()
+    started = time.monotonic()
+    api_client.end_peer_exchanges("the node is stopping")
+    asking.join(15)
+    assert not asking.is_alive() and out["v"] is None
+    assert time.monotonic() - started < 2               # not /health's 15 s
+    started = time.monotonic()
+    assert _remote(silent).get_health() is None
+    assert time.monotonic() - started < 0.5
+
+
+def test_an_address_that_fails_its_connect_lets_its_socket_go_at_once(peer, silent, monkeypatch):
+    """A name of two addresses, the first answering nothing: its socket is
+    closed when its connect bound ends — the watch's duplicate with it —
+    and the exchange holds only the one it reads from."""
+    import socket
+    watchdog = _Arming()
+    monkeypatch.setattr(api_client, "_WATCHDOG", watchdog)
+    there = tuple(peer.server_address[:2])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", silent),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", there)])
+    exchange = api_client._Exchange(30, connect_s=0.3)
+    sock = exchange.connect(("peer.invalid", 0), 5)
+    try:
+        assert sock.getpeername() == there
+        assert [dup for dup, _ in exchange._held] == [watchdog.socks[1]]
+        assert watchdog.socks[0].fileno() == -1 and list(watchdog._armed) == [exchange._held[0][1]]
+    finally:
+        sock.close()
+        exchange.close()
+
+
+def test_the_nodes_stop_ends_a_read_a_peer_never_answers(peer, monkeypatch):
+    monkeypatch.setattr(api_client, "_WATCHDOG", _Arming())
+    asked = threading.Event()
+    peer.answers["/api/gate/quote"] = lambda h: (asked.set(), peer.gone.wait())
+    out = {}
+    asking = threading.Thread(target=lambda: out.setdefault(
+        "v", _client(peer)._get_json("/api/gate/quote", timeout=600)))
+    asking.start()
+    assert asked.wait(10)
+    started = time.monotonic()
+    api_client.end_peer_exchanges("the node is stopping")
+    asking.join(15)
+    assert not asking.is_alive() and out["v"] is None
+    assert time.monotonic() - started < 2
 
 
 def test_a_tls_handshake_that_never_ends_ends_at_the_exchange_deadline(monkeypatch):

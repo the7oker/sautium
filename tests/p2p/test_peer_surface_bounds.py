@@ -725,6 +725,30 @@ def test_a_tls_peer_reading_slowly_but_steadily_gets_its_whole_answer(tls_server
     assert len(answer.split(b"\r\n\r\n", 1)[-1]) == BIG
 
 
+def test_a_cancelled_listen_leaves_no_wait_to_the_exit(scratch_dsn):
+    """B-155: the walk's and the slice cycles' LISTENs wait in a worker
+    thread, and the backend's stop cancels them; asyncio.run's close then
+    joins every thread of the loop's executor. The wait ends with the
+    cancel: a select repeated every 5 s to look at a flag held each stop up
+    to those 5 s."""
+    from desktop.p2p import sync_walk
+
+    async def scene():
+        loop = asyncio.get_running_loop()
+        listening = asyncio.Event()
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            scratch_dsn, {"sautium_sync_request": lambda: None}, lambda: True,
+            on_listening=listening.set))
+        await asyncio.wait_for(listening.wait(), 10)    # set as the task went on into its wait
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        started = loop.time()
+        await loop.shutdown_default_executor()
+        return loop.time() - started
+
+    assert asyncio.run(scene()) < 1
+
+
 class _Wire:
     """The TCP under a TLS connection, in memory: what the server's TLS layer
     writes reaches the client's BIO while the peer reads; once it is
@@ -925,9 +949,9 @@ def test_a_tls_close_the_peer_starts_and_reads_to_its_end_is_never_aborted(base,
 
 
 def test_a_wait_on_a_descriptor_past_1023_holds():
-    """The LISTEN loops wait through selectors (sync_walk.readable): with the
-    descriptor limit raised, a database connection opened late is past
-    select()'s 1024."""
+    """The LISTEN loops wait through selectors (sync_walk.wait_readable):
+    with the descriptor limit raised, a database connection opened late is
+    past select()'s 1024."""
     import os
     import resource
     from desktop.p2p import sync_walk
@@ -938,10 +962,16 @@ def test_a_wait_on_a_descriptor_past_1023_holds():
     a, b = socket.socketpair()
     high = os.dup2(a.fileno(), 1500)
     late = socket.socket(fileno=high)
-    try:
-        assert sync_walk.readable(late, 0.05) is False
+
+    async def waits():
+        waiting = asyncio.ensure_future(sync_walk.wait_readable(late))
+        done, _ = await asyncio.wait({waiting}, timeout=0.05)
+        assert not done
         b.sendall(b"!")
-        assert sync_walk.readable(late, 1) is True
+        await asyncio.wait_for(waiting, 5)
+
+    try:
+        asyncio.run(waits())
     finally:
         late.close()
         a.close()

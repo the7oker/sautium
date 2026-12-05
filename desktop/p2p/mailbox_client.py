@@ -169,8 +169,14 @@ class MasterMailbox:
                                            str(self._peer_port) if self._peer_port else None)
                     if self._peer_port:
                         q += f"&peer_port={self._peer_port}"
+                    # Its close is said and its answer not waited for: the
+                    # node's stop cancels this task, and cancelled outside a
+                    # receive (a drain under way) the close waited up to
+                    # aiohttp's ws_close, ten seconds, for an answer a mapping
+                    # dropped under the socket never brings (B-155)
                     async with session.ws_connect(f"{self._worker_url}/mailbox/wake?{q}",
-                                                  heartbeat=WS_HEARTBEAT_S) as ws:
+                                                  heartbeat=WS_HEARTBEAT_S,
+                                                  timeout=aiohttp.ClientWSTimeout(ws_close=0)) as ws:
                         self.connected = True
                         backoff = RECONNECT_MIN_S
                         logger.info("mailbox wake socket connected")

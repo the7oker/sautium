@@ -22,7 +22,7 @@ def _item(track_id, *, excerpt=False):
 @pytest.fixture
 def recorder(monkeypatch):
     writes, lastfm = [], []
-    monkeypatch.setattr(tracker, "_db_execute", lambda sql, params=None: writes.append(sql))
+    monkeypatch.setattr(tracker, "_write_listen", lambda p: writes.append("INSERT INTO listening_history"))
     # The report goes: the Scrobbling switch, read inside _scrobble_async, is on
     # (tests/test_scrobble_switch.py holds the switch itself).
     monkeypatch.setattr(tracker, "_scrobble_async",
@@ -178,3 +178,52 @@ def test_a_correction_on_a_tick_with_no_identity_is_still_the_listens(recorder):
     tracker.track_play_event("paused", 3.0, 200.0, None, corrected=True)
     tracker.track_play_event("playing", 3.5, 200.0, _item("t1"))
     assert _history_rows(writes) == [] and lastfm == ["update_now_playing"]
+
+
+class _Watched:
+    """The tracker's lock, saying when a caller had to wait for it."""
+
+    def __init__(self, lock, on_wait):
+        self._lock, self._on_wait = lock, on_wait
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._on_wait()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+@pytest.mark.parametrize("read", ["carry", "start"])
+def test_a_carry_and_the_open_listens_start_never_wait_on_the_write_of_a_listen(recorder, monkeypatch, read):
+    """B-146: what a switch carries (carry_listen) and where an import of the
+    Last.fm history stops (open_listen_started_at) are read under the lock a
+    tick holds, and never wait on the write of the listen the tick ended —
+    taken off the open listen under that lock, written after it (a write may
+    wait out a rewrite of its track). Read while its row is being written:
+    the carry finds no listen to carry, and the start is that listen's until
+    its row is written."""
+    import threading
+    monkeypatch.setattr(tracker, "_carried", False)
+    tracker.track_play_event("playing", 10.0, 200.0, _item("t1"))
+    tracker.track_play_event("playing", 150.0, 200.0, _item("t1"))
+    started = tracker._play_session.started_at
+    waited, seen = [], []
+    monkeypatch.setattr(tracker, "_lock", _Watched(tracker._lock, lambda: waited.append(True)))
+    save = tracker._save_play_session
+
+    def read_as_it_is_written(s):
+        reader = threading.Thread(target=lambda: seen.append(
+            tracker.carry_listen(True) if read == "carry" else tracker.open_listen_started_at()))
+        reader.start()
+        reader.join(5)
+        assert not reader.is_alive()
+        save(s)
+
+    monkeypatch.setattr(tracker, "_save_play_session", read_as_it_is_written)
+    tracker.track_play_event("stopped", 150.0, 200.0, _item("t1"))
+    assert tracker._play_session is None and tracker._saving == [] and waited == []
+    assert (tracker._carried, seen) == (False, [None if read == "carry" else started])
+    assert tracker.open_listen_started_at() is None and len(_history_rows(recorder[0])) == 1

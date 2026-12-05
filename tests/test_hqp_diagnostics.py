@@ -239,6 +239,62 @@ def test_the_log_read_after_the_close_judges_the_attempt_again(fresh):
     assert played.verdict["code"] == "played"
 
 
+class _Watched:
+    """The module's lock, saying when a caller had to wait for it."""
+
+    def __init__(self, lock):
+        self._lock, self.waited = lock, threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.waited.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_a_late_start_while_the_log_is_judged_stays_played(fresh, monkeypatch):
+    """B-9: HQPlayer starts an advance's entry after its deadline judged it
+    (late_start: `played`, cleared) while the log read after the close is
+    being judged again. The log's verdict never goes back over `played`: the
+    read, the judgment and the write are one moment under the lock, and the
+    late start is judged after it. A cleared attempt is not judged again."""
+    case = _case("rate_refused_line_only")
+    facts = {**case["facts"], "generation": 3}
+    a = diag.advance(0, 7, 1.0, facts["t0"])
+    diag.close(a, facts)
+    assert a.verdict["code"] == "not_played"
+    watched = _Watched(diag._lock)
+    monkeypatch.setattr(diag, "_lock", watched)
+    judge, starts = diag.verdict, []
+    tick = {"state": "playing", "serial": 7, "position": 3.0, "ts": facts["t0"] + 5.0}
+
+    def judged_as_it_starts(f, log=None):
+        # the start lands now: done, or waiting for the lock the judgment holds
+        start = threading.Thread(target=diag.late_start, args=(tick, 3))
+        starts.append(start)
+        start.start()
+        assert _wait(lambda: not start.is_alive() or watched.waited.is_set())
+        return judge(f, log)
+
+    monkeypatch.setattr(diag, "verdict", judged_as_it_starts)
+    diag.attach_log(a, case["hqp_log"])
+    starts[0].join(5)
+    assert not starts[0].is_alive()
+    assert (a.verdict["code"], a.cleared) == ("played", True)
+    assert a.hqp_log is case["hqp_log"]
+    # a failure HQPlayer has since played past: its log is the sheet's alone
+    monkeypatch.setattr(diag, "verdict", judge)
+    b = diag.Attempt(intent="replace", slot=1)
+    diag.close(b, case["facts"])
+    diag.note_playing(1, case["facts"]["generation"])
+    assert (b.verdict["code"], b.cleared) == ("not_played", True)
+    assert diag.attach_log(b, case["hqp_log"]) is False
+    assert b.verdict["code"] == "not_played" and b.hqp_log is case["hqp_log"]
+
+
 def test_the_logs_cause_names_neither_the_filter_nor_the_modulator():
     line = "E 2001/05/06 10:00:01 Requested filter not possible with this rate combination 48000/12288000, stop"
     assert diag.classify([line])["sentence"] == "HQPlayer refused this rate combination."

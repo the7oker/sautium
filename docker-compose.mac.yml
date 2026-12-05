@@ -340,9 +340,15 @@ services:
     restart: unless-stopped
     logging: *bounded-log
     # Docker kills a container ~3 s after SIGTERM unless told otherwise
-    # (Docker 29, measured 2026-10-03); the backend's shutdown needs more —
-    # a benchmark run puts the owner's HQPlayer back (entrypoint.py).
-    stop_grace_period: 10s
+    # (Docker 29, measured 2026-10-03); the backend's stop is bounded at
+    # about thirteen: the peer surface's 1 s and the open requests' 2
+    # (entrypoint.py), the lifespan's steps that end at once (an identity
+    # attempt's one Argon2 pass under a second) and its longest wait — a
+    # benchmark run putting the owner's HQPlayer back, 6, or where the node
+    # maps its port a router that never answers its removal, 8 (main.py) —
+    # and the exit's 1. One with nothing in flight takes under 2 (measured
+    # 2026-12-05, B-155); the rest is the margin.
+    stop_grace_period: 15s
     command: python entrypoint.py
 
 networks:

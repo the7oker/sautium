@@ -78,7 +78,14 @@ CREDITS_LOCK_KEY = 0x636D7073  # "cmps"
 def lock_credits(db: Session) -> None:
     """Take the derives' lock for the rest of this transaction (re-entrant
     in a session); call it at the start of every transaction that will
-    derive."""
+    derive.
+
+    It is also what keeps a removal of files (the prune, the cue supersede,
+    an HQPlayer library's forget) from judging a track an orphan while an
+    import batch of either sink holds a copy of it uncommitted: each batch
+    and each removal holds it, so a removal judges only between batches —
+    judged before a batch's commit, the track's cascade took the copy the
+    batch had just added (B-67)."""
     db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": CREDITS_LOCK_KEY})
 
 

@@ -176,6 +176,43 @@ def test_wake_socket_drains_on_connect_and_on_mail():
     asyncio.run(run())
 
 
+def test_the_nodes_stop_during_a_drain_waits_for_no_answer_to_the_close():
+    """B-155: the backend's stop cancels the wake socket's task. Cancelled
+    while it drains, the socket's close waited for the Worker's answer —
+    up to aiohttp's ws_close, ten seconds — and a Worker that never answers
+    (a mapping dropped under the socket) held the stop that long."""
+    async def run():
+        draining, wedged = asyncio.Event(), asyncio.Event()
+
+        async def stalled_drain(request):
+            draining.set()
+            await wedged.wait()
+            return web.json_response({"messages": []})
+
+        async def deaf_wake(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await wedged.wait()                       # reads nothing: no close is answered
+            return ws
+
+        worker = web.Application()
+        worker.router.add_get("/mailbox", stalled_drain)
+        worker.router.add_get("/mailbox/wake", deaf_wake)
+        async with TestServer(worker) as server:
+            url = str(server.make_url("")).rstrip("/")
+            box = mc.MasterMailbox(MASTER_PUB, MASTER.sign, lambda m: None, worker_url=url)
+            task = asyncio.create_task(box.run(lambda: True))
+            await asyncio.wait_for(draining.wait(), 5)
+            started = asyncio.get_running_loop().time()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            took = asyncio.get_running_loop().time() - started
+            wedged.set()
+        return took
+
+    assert asyncio.run(run()) < 2
+
+
 def test_wake_query_declares_the_peer_port_inside_the_signature():
     box = mc.MasterMailbox(MASTER_PUB, MASTER.sign, lambda m: None, peer_port=8801,
                            clock=lambda: 1_800_000_000)

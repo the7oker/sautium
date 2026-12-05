@@ -42,6 +42,41 @@ SAME_LISTEN_S = 10
 # on a history the other is still changing.
 LISTENS_LOCK_KEY = 0x6C73746E  # "lstn"
 
+# A track's new listen and a rewrite of its uuid never interleave (B-146): the
+# canon locks the row of each track it rewrites (canon.identity.lock_listens:
+# a rename, a merge, a file moved to another track) from the start of that
+# change to its commit, the identity migration's bulk rename each row it
+# renames, and the play tracker's save locks the row of the track it writes
+# against — FOR NO KEY UPDATE both, which leaves other writers' foreign keys
+# to the row alone, and keeps two saves of one track one after the other (the
+# second's stats read with the first's listen in them). The listen is written
+# before the rewrite — which carries it, like every listen of the track — or
+# after it, against what it left; written inside it, a rename broke the row's
+# foreign key at its commit, and a merge's cascade took a row written after
+# the history had moved. The row's own lock, never an advisory key a track:
+# one transaction of the canon rewrites every track of an artist — thousands
+# on a phantom discography — and a key each outgrew PostgreSQL's lock table,
+# where a granted row lock takes no place.
+TRACK_LISTEN_LOCK_SQL = "SELECT 1 FROM tracks WHERE id = CAST(%(t)s AS uuid) FOR NO KEY UPDATE"
+
+
+def track_now_sql(uuid_expr: str) -> str:
+    """SQL expression: the track the uuid `uuid_expr` names now, or NULL —
+    itself while it is a track, else where the canon's rewrites
+    (track_rewrites) took it, hop by hop to the first that is one: a uuid
+    that is a track again is its own — its key minted anew, or passed on in
+    a ring of one transaction (discography.move_slots: two tracks taking
+    each other's keys), where it names the other recording, as before the
+    map. A streamed slot keeps the uuid its outputs know its stream by, and
+    its listen is written here (B-146). UNION ends a chain that comes back
+    on itself."""
+    return f"""(WITH RECURSIVE hop(id) AS (
+                    SELECT {uuid_expr}
+                    UNION
+                    SELECT r.new_id FROM hop JOIN track_rewrites r ON r.old_id = hop.id
+                     WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = hop.id))
+                SELECT hop.id FROM hop WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.id = hop.id))"""
+
 
 def same_listen(h: str, at: str) -> str:
     """SQL condition: the listening_history row aliased `h` is a completed

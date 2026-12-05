@@ -192,7 +192,9 @@ def test_the_services_stop_never_holds_the_loop_on_a_save_that_does_not_return(s
     """A periodic save caught on a peer that vanished holds the store's lock.
     The stop's own save ran on the event loop and waited behind it: the whole
     node's stop stood still until compose's kill. It runs off the loop now,
-    and the stop waits for it only so long."""
+    and the stop waits for it only so long — and so does the exit, which
+    waits for every thread of the loop's executor (B-155): the save is a
+    daemon thread's own."""
     module = importlib.import_module("desktop.p2p.dht_service")
     monkeypatch.setattr(module, "lt", SimpleNamespace(
         save_state_flags_t=SimpleNamespace(save_dht_state=1),
@@ -223,11 +225,16 @@ def test_the_services_stop_never_holds_the_loop_on_a_save_that_does_not_return(s
         await svc.stop()
         took = time.monotonic() - began
         ticking.cancel()
+        # what asyncio.run's close does next: every thread of the executor joined
+        joined = time.monotonic()
+        await asyncio.get_running_loop().shutdown_default_executor()
+        exits = time.monotonic() - joined
         let_go()                                               # the stuck save returns; the stop's, behind it, runs
-        return took, began
+        return took, began, exits
     with caplog.at_level("WARNING"):
-        took, began = asyncio.run(stop())
+        took, began, exits = asyncio.run(stop())
     late.cancel()
     assert took < 2.5, f"the stop waited {took:.1f} s behind a save that did not return"
+    assert exits < 1, f"the exit waited {exits:.1f} s for the stop's save"
     assert len([t for t in ticks if t > began]) >= 5           # the loop went on turning meanwhile
     assert "DHT: state not saved at the stop: the database did not answer in 0.5 s" in caplog.text

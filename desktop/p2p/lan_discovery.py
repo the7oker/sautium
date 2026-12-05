@@ -374,19 +374,24 @@ class LANDiscovery:
         if self._warming >= _THREADS - 1:
             return
         import ssl
-        import urllib.request
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
 
         def _probe():
+            # Watched like every peer exchange: the node's stop ends it
+            # (api_client.end_peer_exchanges) — a pool thread the
+            # interpreter's exit joins, held by a peer that answers nothing
+            from desktop.api_client import _Exchange, _peer_opener
+            exchange = _Exchange(5)
             try:
-                urllib.request.urlopen(
-                    f"https://{fmt_addr(ip, port)}/health",
-                    timeout=5, context=ctx,
-                )
+                _peer_opener(ctx, exchange).open(
+                    f"https://{fmt_addr(ip, port)}/health", timeout=5,
+                ).close()
             except Exception:
                 pass
+            finally:
+                exchange.close()
 
         self._warming += 1
         try:

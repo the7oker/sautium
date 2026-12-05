@@ -1379,6 +1379,12 @@ async def lifespan(app: FastAPI):
     # thread closes its socket, an idle socket is closed by the close.
     from playback import hqp_link
     hqp_link.close_all("the node is stopping")
+    # Every peer exchange in flight ends now and none begins (the walk's, the
+    # slice cycles', a remote search's): each holds a worker thread, which
+    # asyncio.run's close and the interpreter's exit wait for, at most the
+    # exchange's own bound — a pull's five minutes
+    from desktop.api_client import end_peer_exchanges
+    end_peer_exchanges("the node is stopping")
     # The accelerator's heavy passes as well (device.heavy_pass): none goes
     # from now on, a stream's analysis waiting for the run is told so, the
     # run ends at its next batch, and the queued streams go with the process.
@@ -1394,8 +1400,8 @@ async def lifespan(app: FastAPI):
     # takes the longest of them, never their sum. The longest is a benchmark
     # run's, which drives HQPlayer on its own connection: cancelled, and
     # given the seconds to put HQPlayer back (its volume, its settings)
-    # before the output is let go — the launcher and the compose files give
-    # a stop ten in all, the first two to open requests (backend_serve.py,
+    # before the output is let go — the launcher gives a stop ten in all, the
+    # compose files fifteen, the first two to open requests (backend_serve.py,
     # entrypoint.py). Beside it: the notary's stamp in flight, a gear
     # research call, the load meter; the listeners end at once
     # (db_pool.Listener). Run one after another, the listeners' joins alone
@@ -1459,13 +1465,18 @@ async def lifespan(app: FastAPI):
     await p2p_chat.stop_client()
     if _lan_discovery is not None:
         await _lan_discovery.stop()
+    # The router's mapping removed (miniupnpc's own bounds: a connect of 3 s,
+    # an answer of 5) beside the DHT's stop (its save, 5 s at most), and
+    # both beside the waits above: the stop takes the longest
+    stops = []
     if _upnp is not None:
-        await asyncio.to_thread(_upnp.close_ports)
-        _upnp = None
-    _peer_tls = None
+        stops.append(asyncio.to_thread(_upnp.close_ports))
     if _dht_service:
-        await _dht_service.stop()
-        _dht_service = None
+        stops.append(_dht_service.stop())
+    await asyncio.gather(*stops)
+    _upnp = None
+    _peer_tls = None
+    _dht_service = None
     await asyncio.gather(*waits)
 
     try:

@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import selectors
+import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -344,14 +345,34 @@ def core_and_bulk(dsn: str, artist_uuids: list[str]) -> tuple[list[str], list[st
             tracks_for_artists(dsn, rest) if phantoms else [])
 
 
-def readable(conn, timeout: float) -> bool:
-    """`conn` (a socket, a psycopg2 connection) has something to read within
-    `timeout` — through selectors' default, epoll or kqueue (select() only
-    on Windows): select.select refuses a descriptor past 1023, and a peer
-    surface holds thousands of connections."""
-    with selectors.DefaultSelector() as sel:
-        sel.register(conn, selectors.EVENT_READ)
-        return bool(sel.select(timeout))
+def _readable_or_woken(conn, heard) -> None:
+    """Block until `conn` (a psycopg2 connection) has something to read or
+    `heard`'s other end is closed. Through selectors' default, epoll or
+    kqueue (select() only on Windows): select.select refuses a descriptor
+    past 1023, and a peer surface holds thousands of connections. `heard`
+    is this thread's to close: closed under another thread's wait, the
+    descriptor would leave the wait with nothing to end it."""
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(conn, selectors.EVENT_READ)
+            sel.register(heard, selectors.EVENT_READ)
+            sel.select()
+    finally:
+        heard.close()
+
+
+async def wait_readable(conn) -> None:
+    """Return once `conn` has something to read. The wait is a worker
+    thread's, on the connection and on a wake socket, never on a timeout:
+    cancelled, this closes the wake's other end and the thread ends with the
+    cancel. A select repeated every 5 s to look at a flag kept the backend's
+    stop waiting for each such thread — asyncio.run's close joins them —
+    up to the 5 s (B-155)."""
+    wake, heard = socket.socketpair()
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, _readable_or_woken, conn, heard)
+    finally:
+        wake.close()
 
 
 async def listen_notifications(db_dsn: str,
@@ -360,8 +381,9 @@ async def listen_notifications(db_dsn: str,
                                on_listening: Optional[Callable[[], None]] = None) -> None:
     """LISTEN on every channel in `handlers` and call a channel's handler
     once per poll in which it fired, however many notifies arrived.
-    Waits on the socket with a 5 s timeout so cancellation stays responsive;
-    a dropped connection is reopened after 5 s. Handlers run on the event
+    Waits on the socket until it has something to read (wait_readable), so
+    the task's cancel ends the wait at once; a dropped connection is
+    reopened after 5 s. Handlers run on the event
     loop — schedule anything long as a task. `on_listening` runs each time
     the LISTENs are in place, the first time and after every reconnect: a
     state whose change is announced by a notify is read again then, so a
@@ -378,9 +400,7 @@ async def listen_notifications(db_dsn: str,
             if on_listening:
                 on_listening()
             while running():
-                if not await asyncio.get_event_loop().run_in_executor(
-                        None, readable, conn, 5):
-                    continue
+                await wait_readable(conn)
                 conn.poll()
                 fired = set()
                 while conn.notifies:

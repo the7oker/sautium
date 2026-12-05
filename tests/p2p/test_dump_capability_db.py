@@ -166,7 +166,8 @@ def test_a_launcher_serves_a_dump_loaded_while_it_runs_and_withdraws_one_deleted
         deleted = await node.said()
         gone = await server.handle_health(None)
         manager._running = False
-        await listening
+        listening.cancel()          # as the launcher's stop ends it: the wait ends with the cancel
+        await asyncio.gather(listening, return_exceptions=True)
         return first, before, loaded, after, announced, deleted, gone
 
     first, before, loaded, after, announced, deleted, gone = asyncio.run(scene())
@@ -235,7 +236,8 @@ def test_a_docker_node_serves_a_dump_loaded_while_it_runs_and_withdraws_one_dele
         deleted = await node.said()
         gone = await health()
         running[0] = False
-        await listening
+        listening.cancel()          # as the backend's stop ends it: the wait ends with the cancel
+        await asyncio.gather(listening, return_exceptions=True)
         return first, before, loaded, after, announced, deleted, gone
 
     first, before, loaded, after, announced, deleted, gone = asyncio.run(scene())
