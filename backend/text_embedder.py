@@ -9,19 +9,18 @@ The model is loaded once on first acquire and shared; how long it stays is
 model_cache's residency (kept, or given back when no work holds it —
 release()).
 
-On MPS the model loads with eager attention (device.attn_implementation), and
-a pass also takes a copy of the model on the CPU for the texts whose attention
-the device should not materialize or that it refuses (encode), and gives it
-back at the pass's end (device.at_pass_end). Every forward there runs a shape
-of a closed set — a rung of lengths, a power of two of texts (_rungs), and every
-caller, the search queries too, goes through encode.
+On MPS the model loads with eager attention (device.attn_implementation).
+Every forward there runs a shape of a closed set — a rung of lengths, a power
+of two of texts (_rungs), and every caller, the search queries too, goes
+through encode. One model, the lane's: no copy of it is loaded elsewhere for a
+text the device should not take (B-25) — a pass's text is at most a chunk of
+the encoder's own count (chunked), which the device takes alone, and a query
+at most a chunk of the index it searches (encode_query, B-18).
 """
 
-import gc
 import logging
 import math
 import threading
-import weakref
 from bisect import bisect_left
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -32,8 +31,6 @@ import numpy as np
 # with sibling CLAP pre-warm (`from transformers import ClapProcessor`) and
 # intermittently fail with ImportError.
 from sentence_transformers import SentenceTransformer
-
-from device import at_pass_end
 
 logger = logging.getLogger(__name__)
 
@@ -69,19 +66,11 @@ def get_text_embedder(model_name: str, device: str):
 
 
 def release() -> list:
-    """Every loaded copy dropped from the cache — a pass's CPU copy too (on
-    MPS: a pass whose hold lapsed while it waits for the music gives it back
-    with the device's) — handed to model_cache's give-back, which frees
-    them. Its caller holds model_cache._factory_lock, which a load of the CPU
-    copy takes before _cpu_lock."""
-    global _cpu
+    """Every loaded copy dropped from the cache, handed to model_cache's
+    give-back, which frees them."""
     with _lock:
         dropped = list(_cache.values())
         _cache.clear()
-    with _cpu_lock:
-        if _cpu is not None:
-            dropped.append(_cpu[1])
-            _cpu = None
     for model in dropped:
         _part_from_card(model)
     return dropped
@@ -129,8 +118,8 @@ def _model_kwargs(device: str, dtype) -> dict:
 
 class OutOfMemory(RuntimeError):
     """The device is full for the text encoder: a text of a few tokens did not
-    fit either. The pass stops there — on MPS only when the CPU is full too —
-    and what it did not embed is selected again by the next one."""
+    fit either. The pass stops there, and what it did not embed is selected
+    again by the next one."""
 
 
 # Tried alone after a text that did not fit alone: whether the device can take
@@ -144,15 +133,19 @@ _CANARY = "a"
 # the implementation's). Eager they are PyTorch tensors, ~8 bytes a score while
 # the forward runs (7.3 to 8.6 measured at 268M to 806M scores), and they stay
 # in PyTorch's cache until empty_cache (a tensor of 512 MiB or more in a heap
-# of its own). A forward is cut to a share of the device's working set, and a
-# text whose attention exceeds it alone goes to the CPU, whose attention
-# streams (flash). The cost charged a score is the generous 40 it has always
-# been, not the 8: at 10 a pass was slower (its bigger groups pad more: 0.13 ->
-# 0.21 s a chunk) and, without the empty_cache after each forward, the cache
-# grew to 12 GiB inside one pass.
+# of its own). A forward is cut to a share of the device's working set. The
+# cost charged a score of a forward of several texts is the generous 40 it has
+# always been, not the 8: at 10 a pass was slower (its bigger groups pad more:
+# 0.13 -> 0.21 s a chunk) and, without the empty_cache after each forward, the
+# cache grew to 12 GiB inside one pass. A text past what several may take
+# goes alone, charged eager's own cost with a margin, 10 a score: a chunk of
+# 2,000 tokens alone is ~0.6 GB, within the share of an 8 GB Mac's working set
+# (2,113 tokens alone). Such a text went to a copy of the encoder on the CPU
+# until 2026-12-05, 2.3 GB more RAM for the rest of the pass (B-25).
 _MATERIALIZES_ATTENTION = {"mps"}
 _ATTENTION_SHARE = 1 / 8        # of the device's working set, for one forward
 _BYTES_PER_SCORE = 40
+_BYTES_PER_SCORE_ALONE = 10
 
 # MPS also keeps, for every (batch, length) a forward has had, the graphs of
 # its ops on the HOST heap: 4 to 7 MB and some 60,000 allocations a shape for
@@ -164,99 +157,156 @@ _BYTES_PER_SCORE = 40
 # padded up to the first rung at or above its own, and the attention mask
 # leaves its vector as it was, to bf16), its batch a power of two. The ladder
 # ends at the lesser of the longest text the share admits alone, which the
-# machine decides, and the longest the encoder takes at all: at most 39 shapes
-# at the working set of a 24 GB Mac and a batch of 16, ~0.3 GB for good (62 on
-# a 64 GB Mac). A rung's texts are of one length, where a forward used to pack
-# a short text after a long one, so a pass is no slower for it: 10 % faster (a
-# pass of 500 bios: 55 s against 61). Steps of 128 tokens were no faster, and
-# steps of 192, a ladder fitted to a node's lengths in ten rungs, and one of
-# nine coarse rungs were 8, 11 and 19 % slower (measured).
+# machine decides, and the longest the encoder takes at all: at most 51 shapes
+# at the working set of a 24 GB Mac and a batch of 16 (82 on a 64 GB Mac) — 12
+# of them rungs past what several texts may take, a text alone each, met only
+# by a text that long — ~0.3 GB for good. A rung's texts are of one length,
+# where a forward used to pack a short text after a long one, so a pass is no
+# slower for it: 10 % faster (a pass of 500 bios: 55 s against 61). Steps of
+# 128 tokens were no faster, and steps of 192, a ladder fitted to a node's
+# lengths in ten rungs, and one of nine coarse rungs were 8, 11 and 19 % slower
+# (measured).
 _FIRST_RUNGS = (64, 128, 256)
 _RUNG_STEP = 160                # tokens, from the last of those up to the top
 
 
-def encode(model, texts: List[str], *, batch_size: int, device: str, name: str,
-           cpu_copy: bool = True) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
+def encode(model, texts: List[str], *, batch_size: int,
+           device: str) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
     """`texts` embedded and normalized, as every pass of the text encoder
-    asks, and the indices of the texts left out (None in their place). On a
-    device that materializes its attention (MPS), the texts go in forwards
-    of the closed set of shapes (_rungs) within its share and each
-    forward's cache is given back, and to `name` on the CPU go a text over the
-    share alone, a text the device cannot take alone, and every text after it
-    refused a text of a few tokens. Out of memory, a forward's texts go one at
-    a time (_encode_on). Without `cpu_copy` what would go to the CPU is
-    OutOfMemory instead: a pass gives the copy back at its end, a search is no
-    pass."""
+    asks, and the indices of the texts left out (None in their place): a text
+    the device cannot take alone fails its own row, the rest are written. On a
+    device that materializes its attention (MPS), the texts go in forwards of
+    the closed set of shapes (_rungs) within its share, each forward's cache
+    given back after it, and a text over what the share admits alone is left
+    out. Out of memory, a forward's texts go one at a time (_encode_on); a
+    device that does not take a text of a few tokens either is OutOfMemory."""
     from device import empty_cache
     if device not in _MATERIALIZES_ATTENTION:
         return _encode_on(model, texts, batch_size, device)
     out: List[Optional[np.ndarray]] = [None] * len(texts)
-    forwards, cpu = _forwards(model, texts, batch_size)
-    for n, (rung, group) in enumerate(forwards):
-        try:
-            vectors, left = _encode_on(model, [texts[i] for i in group], len(group), device, rung)
-        except OutOfMemory as e:
-            if not cpu_copy:
-                raise
-            # its words: a log handler that keeps its records would keep the
-            # error, and through its frames the CPU copy this call loads below
-            _refused(device, str(e))
-            cpu += [i for _, later in forwards[n:] for i in later]
-            break
+    forwards, too_long = _forwards(model, texts, batch_size)
+    left_out = set(too_long)
+    for i in too_long:
+        logger.debug("A text of %d characters is over what %s takes alone", len(texts[i]), device)
+    for rung, group in forwards:
+        vectors, left = _encode_on(model, [texts[i] for i in group], len(group), device, rung)
         # The forward's scores are in PyTorch's cache now, none in use: across
         # forwards of different sizes that cache grew to 12 GiB inside one pass
         # at a relaxed share. Given back where the forward ends
         empty_cache(device)
-        _took_now.add(device)
         for j, i in enumerate(group):
             out[i] = vectors[j]
-        cpu += [group[j] for j in sorted(left)]
-    if not cpu:
-        return out, set()
-    if not cpu_copy:
-        raise OutOfMemory(f"{len(cpu)} of {len(texts)} texts are over what {device} takes alone")
-    logger.debug("%d of %d texts on the CPU: over %s's share alone, or refused by it", len(cpu),
-                 len(texts), device)
-    # One at a time, each its own try: these are the call's longest texts — a
-    # padded batch of them builds its mask at texts x length² (XLM-R's
-    # attention path) — and one the CPU cannot take costs none before it
-    model = _cpu_copy(name)
-    left_out: Set[int] = set()
-    for i in cpu:
-        vectors, left = _encode_on(model, [texts[i]], 1, "cpu")
-        out[i] = vectors[0]
-        if left:
-            left_out.add(i)
+        left_out.update(group[j] for j in left)
     return out, left_out
 
 
-def encode_query(model, text: str, *, device: str, name: str) -> np.ndarray:
-    """A search query's normalized vector, through the forwards of a pass's
-    texts: on MPS a query is a shape of the closed set like any other, not one
-    more for the host to keep until the process ends. Never through the CPU copy
-    — a search runs between passes, and what it loaded would stay, 2.3 GB, until
-    the next pass ends: a query the device cannot take fails, as it did."""
-    vectors, left_out = encode(model, [text], batch_size=1, device=device, name=name,
-                               cpu_copy=False)
+def encode_query(model, text: str, *, device: str, max_tokens: int) -> np.ndarray:
+    """A search query's normalized vector, its text cut to `max_tokens` of the
+    encoder's own tokens (_start), the bound of the chunks of the index it
+    searches: a query is never a text the device would not take as it takes
+    theirs, whoever asks (B-18). Discovery's binder cuts a query at 255
+    characters, which bounds no tokens: 70 of English, 162 of Chinese, 1,022
+    of U+FDFA, whose NFKC is 18 characters (measured 2026-12-05). Through the
+    forwards of a pass's texts: on MPS a query is a shape of the closed set
+    like any other, not one more for the host to keep until the process ends.
+    A query the device cannot take fails."""
+    vectors, left_out = encode(model, [_start(model, text, max_tokens)], batch_size=1,
+                               device=device)
     if left_out:
         raise OutOfMemory(f"a query of {len(text)} characters does not fit on {device} alone")
     return vectors[0]
 
 
-# The devices whose refusal was said, until a pass encodes on them without
-# one: a device that stays full refuses every pass, and one line says so
-_refusing: set = set()
-# The devices the pass under way encoded on, and those that refused it
-_took_now: set = set()
-_refused_now: set = set()
+# Texts counted a group at a time: a group is padded to its longest, and a word
+# of a script written without spaces may be the encoder's whole 8,192 tokens
+_COUNT_GROUP = 256
 
 
-def _refused(device: str, why: str) -> None:
-    _refused_now.add(device)
-    if device not in _refusing:
-        _refusing.add(device)
-        logger.warning("Text encoder: %s refused a text of a few tokens (%s) — what it refuses "
-                       "is encoded on the CPU", device, why)
+def _counts(model, texts: List[str]) -> List[int]:
+    """Each text's tokens, its two ends included, as the encoder counts them:
+    model.preprocess, sentence-transformers' own tokenization at the settings
+    every text of the index was made with — a call of the tokenizer with
+    settings of its own would change them under another thread's search
+    ("Already borrowed"). A text past the encoder's max_seq_length reads at
+    it: the tokenizer cuts it there."""
+    out: List[int] = []
+    for i in range(0, len(texts), _COUNT_GROUP):
+        mask = model.preprocess(texts[i:i + _COUNT_GROUP])["attention_mask"]
+        out += [int(n) for n in mask.sum(1)]
+    return out
+
+
+def chunked(model, text: str, max_tokens: int) -> List[str]:
+    """`text` in chunks of at most `max_tokens` tokens by the encoder's own
+    count (_counts) — under what every device takes alone, so no text of a
+    pass is over it on any machine, whatever its script — as even as its words
+    allow: the text itself when it fits; else its words over about the fewest
+    chunks that hold them, joined by one space (whitespace collapsed, as it
+    always was), a word longer than what is left of a chunk (a script written
+    without spaces) cut there, its rest going on in the next. The encoder's
+    tokens never cross a space, so a chunk's tokens are its words' and its two
+    ends: each word is counted alone."""
+    words = text.split()
+    if not words:
+        return []
+    whole, ends = _counts(model, [text, ""])
+    if whole <= max_tokens:
+        return [text]
+    budget = max_tokens - ends
+    sizes = [n - ends for n in _counts(model, words)]
+    per_chunk = math.ceil(sum(sizes) / math.ceil(sum(sizes) / budget))
+    chunks: List[str] = []
+    held: List[str] = []
+    tokens = 0
+    for word, size in zip(words, sizes):
+        if held and size <= budget and tokens + size > per_chunk:
+            chunks.append(" ".join(held))
+            held, tokens = [], 0
+        while tokens + size > budget:
+            head, word = _cut(model, word, budget - tokens + ends)
+            chunks.append(" ".join(held + [head] if head else held))
+            held, tokens = [], 0
+            size = _counts(model, [word])[0] - ends
+        held.append(word)
+        tokens += size
+    if held:
+        chunks.append(" ".join(held))
+    return chunks
+
+
+def _start(model, text: str, max_tokens: int) -> str:
+    """The longest start of `text` the encoder counts within `max_tokens`:
+    the text itself, else its first words joined by one space and as much of
+    the next as fits."""
+    whole, ends = _counts(model, [text, ""])
+    if whole <= max_tokens:
+        return text
+    budget = max_tokens - ends
+    # a word is a token at the least: no more of them than that are counted
+    words = text.split()[:budget]
+    kept: List[str] = []
+    tokens = 0
+    for word, n in zip(words, _counts(model, words)):
+        if tokens + n - ends > budget:
+            head, _ = _cut(model, word, budget - tokens + ends)
+            return " ".join(kept + [head] if head else kept)
+        kept.append(word)
+        tokens += n - ends
+    return " ".join(kept)
+
+
+def _cut(model, word: str, limit: int) -> Tuple[str, str]:
+    """`word`, which the encoder counts over `limit` tokens with its two ends,
+    at the longest start of it within them ("" where its first character is
+    over), found by halves: (that start, the rest)."""
+    fits, over = 0, len(word)
+    while over - fits > 1:
+        mid = (fits + over) // 2
+        if _counts(model, [word[:mid]])[0] <= limit:
+            fits = mid
+        else:
+            over = mid
+    return word[:fits], word[fits:]
 
 
 def _rungs(share: float, longest: int) -> Tuple[int, ...]:
@@ -280,18 +330,18 @@ def _forwards(model, texts: List[str],
               batch_size: int) -> Tuple[List[Tuple[int, List[int]]], List[int]]:
     """The texts' forwards on a device that materializes its attention —
     (rung, indices), the longest rung first: the texts of a rung in forwards of
-    a power of two of them, as many as the batch size and the share allow, a
-    remainder split (11 = 8 + 2 + 1) so that no forward needs a row of nothing —
-    and the texts whose attention alone exceeds the share."""
+    a power of two of them, as many as the batch size and the share allow — of
+    one text, on a rung over what the share admits for several — a remainder
+    split (11 = 8 + 2 + 1) so that no forward needs a row of nothing — and the
+    texts whose attention exceeds the share even alone."""
     from device import available_accel_memory_gb
-    # Tokenized as sentence-transformers does it: a call with other settings
-    # would change the tokenizer's, which another thread's search may be
-    # using that moment ("Already borrowed")
-    lengths = [int(n) for n in model.preprocess(texts)["attention_mask"].sum(1)]
+    lengths = _counts(model, texts)
     heads = model[0].auto_model.config.num_attention_heads
-    # a forward's texts times its padded length squared
-    share = available_accel_memory_gb() * 1e9 * _ATTENTION_SHARE / (_BYTES_PER_SCORE * heads)
-    rungs = _rungs(share, model.max_seq_length)
+    # a forward's texts times its padded length squared: for several texts,
+    # and for one alone at eager's own cost
+    share = available_accel_memory_gb() * 1e9 * _ATTENTION_SHARE / heads
+    several = share / _BYTES_PER_SCORE
+    rungs = _rungs(share / _BYTES_PER_SCORE_ALONE, model.max_seq_length)
     by_rung: Dict[int, List[int]] = {}
     too_long: List[int] = []
     for i in sorted(range(len(texts)), key=lambda i: -lengths[i]):
@@ -302,7 +352,7 @@ def _forwards(model, texts: List[str],
     forwards: List[Tuple[int, List[int]]] = []
     for rung in sorted(by_rung, reverse=True):
         left = by_rung[rung]
-        cap = _power_of_two_within(min(batch_size, int(share // rung ** 2)))
+        cap = _power_of_two_within(max(1, min(batch_size, int(several // rung ** 2))))
         while left:
             size = min(cap, _power_of_two_within(len(left)))
             forwards.append((rung, left[:size]))
@@ -398,58 +448,3 @@ def _padded(model, texts: List[str], rung: int) -> np.ndarray:
 # The devices whose fall-back to one text at a time was said: once a process,
 # every batch of a pass may need it
 _one_at_a_time: set = set()
-
-_cpu_lock = threading.Lock()
-_cpu: Optional[Tuple[str, object]] = None     # (model name, the model on the CPU)
-
-
-def _cpu_copy(name: str):
-    """The encoder `name` on the CPU for what the accelerator should not hold:
-    loaded at the pass's first such text, given back at its end. A CPU with no
-    memory for it is a full device: OutOfMemory, not a load tried every batch."""
-    import model_cache
-    from device import out_of_memory
-    global _cpu
-    with _cpu_lock:
-        if _cpu is not None and _cpu[0] == name:
-            return _cpu[1]
-    # The device's model's own snapshot (from_hub reads it from the cache),
-    # loaded as every load of the process: one at a time, _factory_lock
-    # before _cpu_lock — the order of a give-back, which releases this copy
-    with model_cache._factory_lock, _cpu_lock:
-        if _cpu is None or _cpu[0] != name:
-            try:
-                _cpu = (name, _load(name, "cpu"))
-                model_cache.trim()
-            except Exception as e:
-                said = out_of_memory(e)
-                if said is None:
-                    raise
-                raise OutOfMemory(f"out of memory loading {name} on the cpu: {said}") from None
-        return _cpu[1]
-
-
-def _end_pass() -> None:
-    """A heavy pass ends or gives way: the CPU copy is given back, and the
-    refusal of a device the pass encoded on without one is forgotten."""
-    global _cpu
-    with _cpu_lock:
-        dropped, _cpu = _cpu, None
-    _refusing.difference_update(_took_now - _refused_now)
-    _took_now.clear()
-    _refused_now.clear()
-    if dropped is None:
-        return
-    name, model = dropped
-    del dropped
-    _part_from_card(model)
-    gone = weakref.ref(model)
-    del model
-    if gone() is not None:
-        gc.collect()
-    import model_cache
-    model_cache.trim()
-    logger.info("Text embedding model on the CPU released: %s", name)
-
-
-at_pass_end(_end_pass)

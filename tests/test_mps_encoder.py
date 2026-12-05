@@ -15,9 +15,9 @@ reading is of `driver - current` once PyTorch's cache is given back
 (mps_probe.floor), set against the same process earlier in the test: what
 other tests left on the device does not count. A pass that grows by a GiB is
 stopped there, which keeps these tests cheap, and safe, on a build whose
-attention keeps what it takes. What they load they give back (mps_probe.Held,
-text_embedder._end_pass): the models are gigabytes, and the module's globals
-are the rest of the session's.
+attention keeps what it takes. What they load they give back (mps_probe.Held):
+the models are gigabytes, and the module's globals are the rest of the
+session's.
 """
 
 import json
@@ -65,8 +65,8 @@ def test_the_encoder_runs_eager_attention_on_mps(encoder):
 
 
 def test_a_text_is_as_many_tokens_as_it_says(encoder):
-    """The lengths of these tests, and what a machine sends to the CPU copy,
-    are in tokens of this encoder."""
+    """The lengths of these tests, and what a machine takes alone, are in
+    tokens of this encoder."""
     rng = random.Random(1)
     for tokens in (3, 20, 100, 700, 1730):
         text = mps_probe.text(tokens, rng)
@@ -78,20 +78,23 @@ SHARE_GB = "2"          # a machine's working set whose share makes the forwards
 
 def _closed_set(share_gb: float, longest: int) -> set:
     """The shapes the encoder, which takes `longest` tokens at the most, may have
-    at a working set of `share_gb`: a rung of its ladder, a power of two of texts
-    of up to 16 that the share admits."""
+    at a working set of `share_gb`: a rung of its ladder, which the share of a
+    text alone ends, and a power of two of texts of up to 16 that the share of
+    several admits — one at the least."""
     import text_embedder
-    share = share_gb * 1e9 * text_embedder._ATTENTION_SHARE / (text_embedder._BYTES_PER_SCORE * 16)
-    return {(rows, rung) for rung in text_embedder._rungs(share, longest)
-            for rows in (1, 2, 4, 8, 16) if rows * rung ** 2 <= share}
+    share = share_gb * 1e9 * text_embedder._ATTENTION_SHARE / 16
+    several = share / text_embedder._BYTES_PER_SCORE
+    alone = share / text_embedder._BYTES_PER_SCORE_ALONE
+    return {(rows, rung) for rung in text_embedder._rungs(alone, longest)
+            for rows in (1, 2, 4, 8, 16) if rows == 1 or rows * rung ** 2 <= several}
 
 
 @pytest.fixture(scope="module")
 def a_run_of_fresh_lengths(encoder):
     """A pass's kind of work at a machine of 2 GB's share (the forwards are a
     few texts, as on a smaller Mac): 40 calls of 16 texts of lengths nobody has
-    met, 20 tokens up to what the encoder takes alone there, so none goes to
-    the CPU copy. What it read: every forward's shape (a hook); after each call
+    met, 20 tokens up to what the encoder takes alone there, so none is left
+    out. What it read: every forward's shape (a hook); after each call
     the Metal memory beyond tensors in use, as the call left it and once the
     cache is given back, against the start; and at four calls the live malloc
     of the process — the host's share of what MPS keeps."""
@@ -102,13 +105,12 @@ def a_run_of_fresh_lengths(encoder):
     left, floors, host, at_ten, stopped = [], [], [], None, None
     try:
         patch.setenv("SAUTIUM_ACCEL_MEMORY_GB", SHARE_GB)
-        copies = mps_probe.count_cpu_copies(patch)
         longest = int(0.95 * mps_probe.single_text_limit(encoder.model))
         start = mps_probe.floor()
         rng = random.Random(3)
         for call in range(40):
             texts = [mps_probe.text(rng.randint(20, longest), rng) for _ in range(16)]
-            text_embedder.encode(encoder.model, texts, batch_size=16, device="mps", name=MODEL)
+            text_embedder.encode(encoder.model, texts, batch_size=16, device="mps")
             left.append(torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory()
                         - start)
             floors.append(mps_probe.floor() - start)
@@ -122,20 +124,18 @@ def a_run_of_fresh_lengths(encoder):
     finally:
         shapes.remove()
         patch.undo()
-        text_embedder._end_pass()
     return types.SimpleNamespace(shapes=set(shapes.seen), left=left, floors=floors, at_ten=at_ten,
-                                 stopped=stopped, cpu_copies=len(copies), host=host)
+                                 stopped=stopped, host=host)
 
 
 def test_the_forwards_of_a_run_of_fresh_lengths_are_the_closed_set(a_run_of_fresh_lengths, encoder):
     """Every forward is a rung of the ladder by a power of two of texts, and the
-    run met most of them: fresh lengths are not fresh shapes. There are 17 at this
+    run met most of them: fresh lengths are not fresh shapes. There are 21 at this
     share, by count and not by the ladder under test."""
     p = a_run_of_fresh_lengths
     assert p.stopped is None, p.stopped
-    assert p.cpu_copies == 0
     reachable = _closed_set(float(SHARE_GB), encoder.model.max_seq_length)
-    assert len(reachable) == 17
+    assert len(reachable) == 21
     assert p.shapes <= reachable, sorted(p.shapes - reachable)
     assert len(p.shapes) >= 10, (len(p.shapes), len(reachable))
 
@@ -144,14 +144,14 @@ def test_the_host_keeps_nothing_more_once_the_set_is_warm(a_run_of_fresh_lengths
     """Between two checkpoints the live malloc grows by no more than the graphs
     of the shapes first met in between (12 MB each is above the 7 measured) and a
     little else; and from the first checkpoint to the last by no more than the
-    graphs of all 17 there are. The second is the invariant, the first its
+    graphs of all 21 there are. The second is the invariant, the first its
     steps: forwards of lengths that make shapes of their own grow the host by some
     37 MB a call here, and 1.4 GB over the run (measured on the unfixed encoder)."""
     p = a_run_of_fresh_lengths
     assert p.stopped is None, p.stopped
     for (_, met, before), (_, then, after) in zip(p.host, p.host[1:]):
         assert after - before <= 12 * len(then - met) + 20, (before, after, len(then - met))
-    assert p.host[-1][2] - p.host[0][2] <= 12 * 17 + 20, p.host
+    assert p.host[-1][2] - p.host[0][2] <= 12 * 21 + 20, p.host
 
 
 def test_the_metal_side_keeps_nothing_per_shape_either(a_run_of_fresh_lengths):
@@ -159,7 +159,6 @@ def test_the_metal_side_keeps_nothing_per_shape_either(a_run_of_fresh_lengths):
     held after 10."""
     p = a_run_of_fresh_lengths
     assert p.stopped is None, p.stopped
-    assert p.cpu_copies == 0
     assert len(p.shapes) >= 10, len(p.shapes)
     assert p.floors[-1] - p.at_ten <= 64 * MIB, (p.floors[-1] - p.at_ten) / MIB
     assert max(p.floors) <= 256 * MIB, max(p.floors) / MIB
@@ -190,7 +189,7 @@ def test_queries_of_every_length_are_one_shape_and_the_callers_meet_the_set(enco
         before = mps_probe.live_malloc()["mb"]
         for tokens in range(1, 65):
             query = mps_probe.text(max(tokens, 3), rng)     # a text is 3 tokens at the least
-            vector = text_embedder.encode_query(encoder.model, query, device="mps", name=MODEL)
+            vector = text_embedder.encode_query(encoder.model, query, device="mps", max_tokens=2000)
             assert vector.shape == (1024,) and abs(float(np.linalg.norm(vector)) - 1) < 0.01
         assert set(shapes.seen) == {(1, 64)}
         search._encode_enrichment_query(mps_probe.text(30, rng))
@@ -201,7 +200,6 @@ def test_queries_of_every_length_are_one_shape_and_the_callers_meet_the_set(enco
         assert mps_probe.live_malloc()["mb"] - before <= 12 + 20       # that shape's graphs, if new
     finally:
         shapes.remove()
-        text_embedder._end_pass()
 
 
 @pytest.fixture(scope="module")
@@ -253,7 +251,7 @@ def test_clap_queries_of_every_length_are_a_few_shapes_and_the_same_vectors(clap
 
 
 def test_the_vectors_are_the_cpus_to_within_bf16(encoder, monkeypatch):
-    """CPU fp32 is the reference: the node's CPU copy encodes in it. Texts of
+    """CPU fp32 is the reference: a CPU node encodes in it. Texts of
     49 to 1730 tokens, those this machine's encoder takes alone, each in its
     forward; and six of up to 393 in one padded forward. Cosine 0.997 and over:
     the worst of 48 texts of 3 to 1,900 tokens was 0.9975 (the unpadded path's
@@ -265,7 +263,6 @@ def test_the_vectors_are_the_cpus_to_within_bf16(encoder, monkeypatch):
     texts = [mps_probe.text(n, rng) for n in (49, 142, 193, 267, 325, 393, 650, 954, 1414, 1730)
              if n <= limit]
     assert len(texts) >= 8, limit
-    copies = mps_probe.count_cpu_copies(monkeypatch)
     cpu = None
     try:
         cpu = mps_probe.Held(SentenceTransformer(MODEL, device="cpu", local_files_only=True))
@@ -277,17 +274,14 @@ def test_the_vectors_are_the_cpus_to_within_bf16(encoder, monkeypatch):
             return (got * reference[rows]).sum(1) / (np.linalg.norm(got, axis=1)
                                                      * np.linalg.norm(reference[rows], axis=1))
 
-        alone, left_out = text_embedder.encode(encoder.model, texts, batch_size=1, device="mps",
-                                               name=MODEL)
+        alone, left_out = text_embedder.encode(encoder.model, texts, batch_size=1, device="mps")
         assert left_out == set()
         assert cosines(alone, slice(None)).min() >= 0.997
         padded, left_out = text_embedder.encode(encoder.model, texts[:6], batch_size=16,
-                                                device="mps", name=MODEL)
+                                                device="mps")
         assert left_out == set()
         assert cosines(padded, slice(0, 6)).min() >= 0.997
-        assert copies == []         # else some of this compared the CPU with itself
     finally:
-        text_embedder._end_pass()
         if cpu is not None:
             cpu.release()
 
@@ -306,16 +300,8 @@ def test_padding_to_a_rung_changes_the_vectors_by_no_more_than_bf16(encoder):
     texts = [mps_probe.text(n, rng) for n in lengths]
     exact = np.concatenate([encoder.model.encode([t], batch_size=1, normalize_embeddings=True,
                                                  show_progress_bar=False) for t in texts])
-    patch = pytest.MonkeyPatch()
-    copies = mps_probe.count_cpu_copies(patch)
-    try:
-        padded, left_out = text_embedder.encode(encoder.model, texts, batch_size=16, device="mps",
-                                                name=MODEL)
-    finally:
-        patch.undo()
-        text_embedder._end_pass()
+    padded, left_out = text_embedder.encode(encoder.model, texts, batch_size=16, device="mps")
     assert left_out == set()
-    assert copies == []         # else some of this compared the CPU with itself
     got = np.stack(padded)
     cosine = (got * exact).sum(1) / (np.linalg.norm(got, axis=1) * np.linalg.norm(exact, axis=1))
     assert cosine.min() >= 0.997, dict(zip(lengths, cosine))
@@ -393,8 +379,9 @@ def test_a_pass_of_bio_chunks_under_the_allocators_limit_lowered_is_not_refused(
     working set, or 8.88 GiB where that is less (the allocator reads it when it
     starts, hence a child; mps_probe.lowered_limit), where SDPA was refused on a
     24 GB Mac in the 23rd shape — 256 bytes too — and the encoder went to its
-    CPU copy for good. The chunks are within what the machine's encoder takes alone, so the
-    copy taken at all is a refusal."""
+    CPU copy for good (a refusal stops the pass since 2026-12-05). The chunks are
+    within what the machine's encoder takes alone, so a text left out or a stop is
+    a refusal."""
     if not mps_probe.cached(MODEL):
         pytest.skip(f"{MODEL} is not in the hub's cache")
     env = {**os.environ, **mps_probe.lowered_limit(), "HF_HUB_OFFLINE": "1"}
@@ -405,4 +392,4 @@ def test_a_pass_of_bio_chunks_under_the_allocators_limit_lowered_is_not_refused(
     got = json.loads(done.stdout.strip().splitlines()[-1])
     assert got["limit_in_force"], got       # else this passes for want of a limit
     assert got["attention"] == "eager"
-    assert (got["refusals"], got["cpu_copies"], got["left_out"]) == (0, 0, 0), got
+    assert (got["refusals"], got["left_out"]) == (0, 0), got

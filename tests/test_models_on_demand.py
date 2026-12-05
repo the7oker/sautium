@@ -534,7 +534,6 @@ def test_a_stream_job_waiting_for_the_accelerator_holds_no_model(mc, monkeypatch
     import provenance
     from streaming import enrichment
     monkeypatch.setattr(device, "_lane", device._Lane())
-    monkeypatch.setattr(device, "_at_end", [])
     monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
     enricher = enrichment.PreviewEnricher(tmp_path)
     turn, run_done, seen = threading.Event(), threading.Event(), []
@@ -607,7 +606,6 @@ def weights(mc, monkeypatch):
     monkeypatch.setattr(mc, "from_hub", from_hub)
     for module in (clap_model, text_embedder, instrument_tagger):
         monkeypatch.setattr(module, "_cache", {})
-    monkeypatch.setattr(text_embedder, "_cpu", None)
     ns.cached = lambda: {"clap": next(iter(clap_model._cache.values()), (None, None))[1],
                          "text": next(iter(text_embedder._cache.values()), None),
                          "tagger": next(iter(instrument_tagger._cache.values()), None)}
@@ -653,23 +651,6 @@ def test_no_generator_keeps_a_model_of_its_own(mc, weights):
         gc.collect()
         assert gone() is None, f"the {key} wrapper kept {model}"
         del wrapper
-
-
-def test_a_runs_wait_gives_the_cpu_copy_of_the_encoder_back_with_it(mc, weights, monkeypatch):
-    """On MPS a pass also holds BGE-M3 on the CPU (text_embedder._cpu): the
-    give-back of a hold that lapsed takes it too (D4)."""
-    import text_embedder
-    with mc.held("text", "the analysis run's text half") as hold:
-        text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
-        copy = text_embedder._cpu_copy("BAAI/bge-m3")
-        gone = weakref.ref(copy)
-        del copy
-        hold.let_go()
-        assert _until(lambda: not mc.resident("text"))
-        gc.collect()
-        assert gone() is None and text_embedder._cpu is None
-        hold.take_again()
-        assert mc.holders("text") == ["the analysis run's text half"]
 
 
 def test_a_lapsed_hold_counts_out_and_in_and_ends_once(mc):

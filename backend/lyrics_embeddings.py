@@ -12,7 +12,6 @@ Pipeline:
 """
 
 import logging
-import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -36,6 +35,11 @@ MAX_LYRICS_CHARS = 5000
 # Max chunks per track. Even if text is at the limit, cap embedding chunks
 # to keep GPU memory bounded and avoid runaway processing.
 MAX_CHUNKS_PER_TRACK = 3
+
+# Tokens per chunk (BGE-M3 takes 8192; 2000 for retrieval granularity), by the
+# encoder's own count (text_embedder.chunked): under what any device takes
+# alone. The bound of a lyrics query too (query_to_embedding, B-18).
+MAX_TOKENS_PER_CHUNK = 2000
 
 # Standard English stop words (~170 words).
 # These carry no semantic meaning for lyrics content search.
@@ -94,43 +98,6 @@ def prepare_lyrics_text(plain_lyrics: str) -> str:
     return " ".join(words)
 
 
-def split_into_balanced_chunks(text: str, max_tokens: int = 2000) -> List[str]:
-    """
-    Split text into approximately equal chunks that fit within max_tokens.
-
-    Uses rough estimate: 1 token ~ 0.75 words for English text.
-
-    Args:
-        text: Input text.
-        max_tokens: Max tokens per chunk (BGE-M3 limit is 8192, use 2000 for retrieval granularity).
-
-    Returns:
-        List of text chunks (1 element if fits in single chunk).
-    """
-    words = text.split()
-    if not words:
-        return []
-
-    # Rough estimate: 1 token ≈ 0.75 words for English
-    estimated_tokens = len(words) / 0.75
-
-    if estimated_tokens <= max_tokens:
-        return [text]
-
-    # Calculate number of chunks needed
-    n_chunks = math.ceil(estimated_tokens / max_tokens)
-    # Split words into n equal parts
-    chunk_size = math.ceil(len(words) / n_chunks)
-
-    chunks = []
-    for i in range(0, len(words), chunk_size):
-        chunk = " ".join(words[i : i + chunk_size])
-        if chunk:
-            chunks.append(chunk)
-
-    return chunks
-
-
 class LyricsEmbeddingGenerator:
     """Generate embeddings from track lyrics using sentence-transformers."""
 
@@ -163,13 +130,13 @@ class LyricsEmbeddingGenerator:
     def encode(self, texts: List[str]) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
         """Encode a list of texts into embeddings."""
         from text_embedder import encode
-        return encode(self.model, texts, batch_size=self.batch_size, device=self.device,
-                      name=self.model_name)
+        return encode(self.model, texts, batch_size=self.batch_size, device=self.device)
 
     def query_to_embedding(self, query: str) -> np.ndarray:
         """Encode a search query into a 1024d embedding vector."""
         from text_embedder import encode_query
-        return encode_query(self.model, query, device=self.device, name=self.model_name)
+        return encode_query(self.model, query, device=self.device,
+                            max_tokens=MAX_TOKENS_PER_CHUNK)
 
     def _get_or_create_model_record(self, db: Session) -> EmbeddingModel:
         """Get or create the embedding model record in DB (deterministic UUID PK)."""
@@ -310,7 +277,7 @@ class LyricsEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory
+        from text_embedder import OutOfMemory, chunked
         stopped = None
         # Process in batches
         batch_size = self.batch_size
@@ -332,7 +299,7 @@ class LyricsEmbeddingGenerator:
             # The encoder loads here, after the seam's wait — the pass's
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
-            self.load_model()
+            model = self.load_model()
 
             # Check time limit before starting new batch
             if max_duration_seconds:
@@ -366,7 +333,7 @@ class LyricsEmbeddingGenerator:
                     stats["skipped"] += 1
                     continue
 
-                chunks = split_into_balanced_chunks(prepared)[:MAX_CHUNKS_PER_TRACK]
+                chunks = chunked(model, prepared, MAX_TOKENS_PER_CHUNK)[:MAX_CHUNKS_PER_TRACK]
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.track_id, ci, chunk))
 

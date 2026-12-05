@@ -770,8 +770,8 @@ async def lifespan(app: FastAPI):
     elif _profile.device == "cpu":
         logger.warning("No GPU detected. Audio embedding will be slow.")
     # Without a cap torch claims every core for intra-op parallelism and
-    # starves the decode pool + event loop: CPU-only machines, and an MPS
-    # node's CPU copy of the text encoder.
+    # starves the decode pool + event loop: CPU-only machines, and what an
+    # MPS node runs on its CPU.
     capped = hardware_profile.cap_torch_threads(_profile)
     if capped:
         logger.info(f"torch CPU threads capped at {capped}")

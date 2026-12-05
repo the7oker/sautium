@@ -112,8 +112,7 @@ class TextEmbeddingGenerator:
             take, and the indices of those (text_embedder.encode).
         """
         from text_embedder import encode
-        return encode(self.model, texts, batch_size=self.batch_size, device=self.device,
-                      name=self.model_name)
+        return encode(self.model, texts, batch_size=self.batch_size, device=self.device)
 
     def compose_tracks_text_batch(
         self, db: Session, track_ids: list

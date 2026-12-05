@@ -658,12 +658,15 @@ implementation details live in the code, DB and git history.
   800), and that was the Metal side only: see the last paragraph. A forward
   is faster, and the encoder gives PyTorch's cache back after each forward.
   A forward's texts still fit 1/8 of the working set (at ~40 bytes a score:
-  a larger share made a pass slower), and a text over it alone, or one MPS
-  refuses, goes to a CPU copy of the encoder, loaded for the pass (under the
-  factory lock every load of the process takes) and given back at its end
-  (parted from its model card, which refers back to it, or nothing frees it
-  until a full collection); a CPU that cannot take a text of a few tokens
-  still stops the pass. And the heavy passes take turns
+  a larger share made a pass slower). A text over it alone, or one MPS
+  refused, went to a CPU copy of the encoder loaded for the pass — 2.3 GB more
+  RAM until its end. Since 2026-12-05 (ANALYSIS-LANE-1, B-25) there is no
+  copy: a pass's text is a chunk of at most 2,000 of the encoder's own tokens
+  (`text_embedder.chunked`, a word-count estimate before, which let a text of
+  an unspaced script through whole), and a text alone is charged eager's own
+  cost with a margin, 10 bytes a score — a chunk alone fits the share of an
+  8 GB Mac's working set (2,113 tokens there). A device that cannot take a
+  text of a few tokens stops the pass. And the heavy passes take turns
   (`device.heavy_pass`), since each sizes its work to the whole device: the
   analysis run's two halves, which give way at their batch seams; the
   background text half, which gives way and is woken when the accelerator is
@@ -687,9 +690,11 @@ implementation details live in the code, DB and git history.
   and the encoder takes at all, the texts of a rung in forwards of a power
   of two (a remainder split, 11 = 8 + 2 + 1, no padded row), and every
   caller goes through `text_embedder.encode` — the search queries too
-  (`encode_query`, which never takes the CPU copy: a search is no pass to
-  give it back). At most 39 shapes at a 24 GB Mac's working set and a batch
-  of 16 (62 on a 64 GB Mac), ~0.3 GB for good, and a pass 10 % FASTER than
+  (`encode_query`; since 2026-12-05 a query is cut to the 2,000 tokens of the
+  chunks of the index it searches, B-18). At most 39 shapes at a 24 GB Mac's
+  working set and a batch of 16 (62 on a 64 GB Mac), ~0.3 GB for good — 51
+  and 82 since 2026-12-05, the rungs a text alone reaches, met only by a text
+  that long — and a pass 10 % FASTER than
   before (55 s against 61 s for 500 bios): a rung's texts are of one length,
   where a forward used to pack a short text after a long one. The padding is
   done after the tokenizer, which keeps its default settings for every
@@ -5706,8 +5711,7 @@ shared the card HQPlayer's CUDA offload uses.
   run's (it is a turn, not memory). The next batch that uses a model loads
   it — 0.4–1.3 s warm, up to 3.8 s cold on the development machine
   (MODELS-ON-DEMAND-1's cycles) — and that load is no part of the batch's
-  pace. On MPS the pass's CPU copy of BGE-M3 goes with the encoder's
-  give-back. That batch's load is the pass's first too (since 2026-12-01,
+  pace. That batch's load is the pass's first too (since 2026-12-01,
   PASSES-FIXES-1, RELEASE-READ-1 L2): a pass loaded its model at its start,
   so one begun while the music played loaded it only to give it back at its
   first seam's wait.
