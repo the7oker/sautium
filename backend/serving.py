@@ -392,7 +392,11 @@ class _Transport:
             self.write(data)
 
     def close(self) -> None:
-        self._t.close()
+        # Once: asyncio's TLS transport closed again — after the peer's
+        # close_notify closed it, by a stop of the server's — lets go of its
+        # layer, and its buffer and its abort can no longer be asked.
+        if not self._t.is_closing():
+            self._t.close()
         self._owner._wrote(0)
 
     def __getattr__(self, name):
@@ -413,7 +417,8 @@ def peer_protocol(base: type, *, head_s: float, head_max: int, stall_s: float,
       over any `stall_s`, has its connection aborted and the answer held for
       it freed; one reading slowly but steadily gets the whole of it — a
       close waits for it, under TLS too (no shutdown timeout of its own
-      cuts it) —, and a close whose answer is out ends within `stall_s`;
+      cuts it) —, and a close whose answer is out ends within `stall_s`,
+      whichever side began it;
       what all of them owe together is owed_bytes();
     - at most `max_connections` at once and `per_address` from any one
       address (None behind a trusted front, where every connection is the
@@ -442,6 +447,7 @@ def peer_protocol(base: type, *, head_s: float, head_max: int, stall_s: float,
         _early: Optional[list] = None
         _lost = False
         _raw = None                       # the TCP transport under TLS
+        _peer_closed = False
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -518,11 +524,14 @@ def peer_protocol(base: type, *, head_s: float, head_max: int, stall_s: float,
             n = self._app.get_write_buffer_size()
             return n + (self._raw.get_write_buffer_size() if self._raw is not self._app else 0)
 
+        def _closing(self) -> bool:
+            return self._peer_closed or self._app.is_closing()
+
         def _wrote(self, n: int) -> None:
             self._written += n
             if self._gone:
                 return
-            if self._watch_timer is None and (self._unsent() or self._app.is_closing()):
+            if self._watch_timer is None and (self._unsent() or self._closing()):
                 self._owed, self._written, self._out = self._unsent(), 0, False
                 self._watch_timer = self.loop.call_later(stall_s, self._watch)
                 _OWING.add(self)
@@ -540,17 +549,30 @@ def peer_protocol(base: type, *, head_s: float, head_max: int, stall_s: float,
                 _OWING.discard(self)
                 self._app.abort()
                 return
-            if not left and self._app.is_closing():
+            if not left and self._closing():
                 if self._out:
                     _OWING.discard(self)
                     self._app.abort()
                     return
                 self._out = True
-            if left or self._app.is_closing():
+            if left or self._closing():
                 self._owed, self._written = left, 0
                 self._watch_timer = self.loop.call_later(stall_s, self._watch)
             else:
                 _OWING.discard(self)
+
+        def eof_received(self):
+            """The peer's own close — its FIN, its close_notify under TLS —
+            closes the connection by the transport's hand, never this
+            protocol's: watched as a close of ours is. Under TLS the layer
+            answers with a close_notify of its own, written behind this
+            protocol's back, and the raw transport's close then waits for
+            a peer that may read nothing, with no bound of its own."""
+            keep_open = super().eof_received()
+            if self.transport is not None:
+                self._peer_closed = True
+                self._wrote(0)
+            return keep_open
 
         def connection_lost(self, exc) -> None:
             if self.transport is None:

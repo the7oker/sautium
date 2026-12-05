@@ -9,8 +9,9 @@ time, answering from the last ones meanwhile; a 500 says nothing of its
 cause; a nested document is a 400; the diag routes answer on the master
 only, and refuse a stranger before reading its body; a connection that
 sends no request head, or too large a one, is closed, its TLS handshake
-included; one that reads nothing of its answer is let go; one address
-holds a few connections at most.
+included; one that reads nothing of its answer is let go, and so is one
+that reads nothing of a close, whichever side began it; one address holds
+a few connections at most.
 
 The full ASGI app is driven in-process; nothing here needs a database."""
 
@@ -722,6 +723,198 @@ def test_a_tls_peer_reading_slowly_but_steadily_gets_its_whole_answer(tls_server
         slow.sendall(b"GET /big HTTP/1.1\r\nHost: peer\r\nConnection: close\r\n\r\n")
         answer = _read_slowly(slow)
     assert len(answer.split(b"\r\n\r\n", 1)[-1]) == BIG
+
+
+class _Wire:
+    """The TCP under a TLS connection, in memory: what the server's TLS layer
+    writes reaches the client's BIO while the peer reads; once it is
+    `stuck` — the peer reads nothing more, and the kernel takes nothing
+    more — it stays here, as in a transport's own buffer."""
+
+    def __init__(self, loop, client_in):
+        self.loop, self.client_in = loop, client_in
+        self.held = bytearray()
+        self.stuck = self.closing = self.lost = False
+        self.aborted = asyncio.Event()
+        self.gone = asyncio.Event()
+        self.protocol = None
+
+    def write(self, data) -> None:
+        if self.stuck or self.held:
+            self.held += data
+        else:
+            self.client_in.write(bytes(data))
+
+    def writelines(self, lines) -> None:
+        for data in lines:
+            self.write(data)
+
+    def get_write_buffer_size(self) -> int:
+        return len(self.held)
+
+    def is_closing(self) -> bool:
+        return self.closing
+
+    def close(self) -> None:
+        self.closing = True
+        if not self.held:                    # else: once the peer has taken it
+            self._lose()
+
+    def abort(self) -> None:
+        self.closing = True
+        self.held.clear()
+        self.aborted.set()
+        self._lose()
+
+    def _force_close(self, exc) -> None:       # the TLS layer's own abort
+        self.abort()
+
+    def _lose(self) -> None:
+        if not self.lost:
+            self.lost = True
+            self.loop.call_soon(self.protocol.connection_lost, None)
+            self.loop.call_soon(self.gone.set)
+
+    def get_extra_info(self, name, default=None):
+        return {"peername": ("198.51.100.7", 40000), "sockname": ("127.0.0.1", 8801)}.get(name, default)
+
+    def pause_reading(self) -> None:
+        pass
+
+    def resume_reading(self) -> None:
+        pass
+
+    def is_reading(self) -> bool:
+        return True
+
+    def set_write_buffer_limits(self, high=None, low=None) -> None:
+        pass
+
+
+async def _answered_over_tls(base, tmp_path, stall_s):
+    """A connection of the peer protocol (`base`) under asyncio's own TLS
+    layer, as _TLSAcceptor hands it over, and a client of it in memory; one
+    request answered whole and taken by the client — nothing owed, no watch
+    running. Returns the protocol, its census, the wire, the client's TLS
+    object and a function that sends what the client wrote."""
+    import ssl
+    from asyncio import sslproto
+
+    import tls_gen
+    import uvicorn
+    from uvicorn.server import ServerState
+    loop = asyncio.get_running_loop()
+    answered = asyncio.Event()
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-length", b"2")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+        answered.set()
+
+    cert, key = tls_gen.ensure_cert(tmp_path)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(str(cert), str(key))
+    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx.check_hostname, client_ctx.verify_mode = False, ssl.CERT_NONE
+    client_in, client_out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_ctx.wrap_bio(client_in, client_out)
+
+    config = uvicorn.Config(app, http=base, lifespan="off", log_config=None, timeout_keep_alive=30)
+    config.load()
+    bounded = serving.peer_protocol(base, **{**BOUNDS, "stall_s": stall_s})
+    protocol = bounded(config=config, server_state=ServerState(), app_state={})
+    handshake = loop.create_future()
+    tls_layer = sslproto.SSLProtocol(loop, protocol, server_ctx, handshake, server_side=True,
+                                     call_connection_made=False,
+                                     ssl_shutdown_timeout=serving._TLS_SHUTDOWN_BACKSTOP_S)
+    wire = _Wire(loop, client_in)
+    wire.protocol = tls_layer
+    tls_layer.connection_made(wire)
+
+    def sent() -> None:
+        data = client_out.read()
+        if data:
+            serving._feed(tls_layer, data)
+
+    while not handshake.done():
+        with contextlib.suppress(ssl.SSLWantReadError):
+            client.do_handshake()
+        sent()
+        await asyncio.sleep(0)               # the layer's own steps, scheduled
+    await handshake
+    assert bounded.census.admit("198.51.100.7")
+    protocol._addr, protocol._raw = "198.51.100.7", wire
+    protocol.connection_made(tls_layer._app_transport)
+    client.write(b"GET / HTTP/1.1\r\nHost: peer\r\n\r\n")
+    sent()
+    await answered.wait()
+    taken = b""
+    with contextlib.suppress(ssl.SSLWantReadError):
+        while chunk := client.read(65536):
+            taken += chunk
+    assert taken.startswith(b"HTTP/1.1 200") and taken.endswith(b"\r\n\r\nok")
+    assert protocol._unsent() == 0 and protocol._watch_timer is None
+    return protocol, bounded.census, wire, client, sent
+
+
+@pytest.mark.parametrize("closer", ["ours", "the peer's", "the peer's, then ours"])
+@pytest.mark.parametrize("base", _protocols(), ids=lambda c: c.__name__)
+def test_a_tls_close_the_peer_starts_is_watched_as_ours_is(base, closer, tmp_path):
+    """B-42: the peer's close_notify reaches the protocol as an EOF, and the
+    TLS layer answers with its own close_notify behind the protocol's back;
+    a peer that reads nothing more leaves it unsent, and the raw transport's
+    close waits for it with no bound of its own (start_tls's shutdown
+    timeout ends when the exchange does). The drain watch takes that close
+    as it takes ours: the connection is aborted at the watch's first look,
+    stall_s on, and its census place given back — a close of ours after the
+    peer's included (a server's stop), which leaves asyncio's TLS transport
+    with no layer to abort. Asyncio's own TLS layer, the connection's bytes
+    in memory, so the stuck write is certain."""
+    import ssl
+    stall_s = 0.3
+
+    async def scene():
+        protocol, census, wire, client, sent = await _answered_over_tls(base, tmp_path, stall_s)
+        wire.stuck = True                    # the peer reads nothing from here on
+        began = time.monotonic()
+        if closer == "ours":
+            protocol.transport.close()
+        else:
+            with pytest.raises(ssl.SSLWantReadError):
+                client.unwrap()              # its close_notify sent, ours awaited
+            sent()
+            if closer == "the peer's, then ours":
+                protocol.transport.close()
+        assert wire.held, "the TLS layer's close_notify is not held for the peer"
+        await asyncio.wait_for(wire.aborted.wait(), 10 * stall_s)
+        took = time.monotonic() - began
+        await wire.gone.wait()
+        return took, census.open
+
+    took, still_open = asyncio.run(scene())
+    assert took < 2 * stall_s
+    assert still_open == 0
+
+
+@pytest.mark.parametrize("base", _protocols(), ids=lambda c: c.__name__)
+def test_a_tls_close_the_peer_starts_and_reads_to_its_end_is_never_aborted(base, tmp_path):
+    """The watch a peer's close arms ends with the connection: a peer that
+    takes the layer's close_notify sees the connection close in order."""
+    import ssl
+    stall_s = 0.3
+
+    async def scene():
+        protocol, census, wire, client, sent = await _answered_over_tls(base, tmp_path, stall_s)
+        with pytest.raises(ssl.SSLWantReadError):
+            client.unwrap()
+        sent()
+        await asyncio.wait_for(wire.gone.wait(), 10 * stall_s)
+        client.unwrap()                      # the server's close_notify came through
+        return protocol, census.open, wire.aborted.is_set()
+
+    protocol, still_open, aborted = asyncio.run(scene())
+    assert still_open == 0 and not aborted and protocol._watch_timer is None
 
 
 def test_a_wait_on_a_descriptor_past_1023_holds():
