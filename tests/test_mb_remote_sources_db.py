@@ -27,7 +27,7 @@ from aiohttp import web  # noqa: E402
 
 import mb_fakes  # noqa: E402
 from desktop.p2p import peer_auth  # noqa: E402
-from tests.p2p.test_witness_launcher import Node, _tls_context  # noqa: E402
+from tests.p2p.pinned_peer import Node, tls_context  # noqa: E402
 
 DUMP, ASKER, STRANGER = Node("dump"), Node("asker"), Node("stranger")
 
@@ -70,7 +70,7 @@ class Peer:
         app.router.add_get("/api/mb/search", self._search)
         self.runner = web.AppRunner(app)
         self.loop.run_until_complete(self.runner.setup())
-        site = web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=_tls_context(DUMP))
+        site = web.TCPSite(self.runner, "127.0.0.1", 0, ssl_context=tls_context(DUMP))
         self.loop.run_until_complete(site.start())
         self.port = site._server.sockets[0].getsockname()[1]
         ready.set()

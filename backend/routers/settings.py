@@ -38,7 +38,7 @@ import library_watch
 import model_cache
 from config import settings as app_settings
 from database import get_db_context
-from db_pool import Listener, db_execute, db_query, db_query_one, get_conn
+from db_pool import Listener, db_execute, db_query, db_query_one, get_conn, transaction
 from desktop.p2p import load_meter
 from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED
@@ -688,21 +688,21 @@ def models_kept() -> bool:
     return bool(value)
 
 
+_WRITE = """
+    INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+    ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE user_settings.value IS DISTINCT FROM EXCLUDED.value
+"""
+
+
 def _write(key: str, value: Any) -> None:
     """A setting's value; `updated_at` moves only when the value does — it is
     when the owner last changed it (the support switch's rule reads it,
     desktop/p2p/diag_events.SWITCH_ALLOWS), and a tab re-sending a value
     changes nothing."""
-    db_execute(
-        """
-        INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
-        ON CONFLICT (key) DO UPDATE
-            SET value = EXCLUDED.value,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE user_settings.value IS DISTINCT FROM EXCLUDED.value
-        """,
-        (key, json.dumps(value)),
-    )
+    db_execute(_WRITE, (key, json.dumps(value)))
 
 
 # ============================================================
@@ -3453,26 +3453,21 @@ class SyncPrefs(BaseModel):
 
 @router.put("/sync")
 def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
-    if req.pass_on is not None:
-        _write("sync.pass_on", bool(req.pass_on))
     if req.p2p_enabled is not None or req.pass_on is not None:
-        if req.p2p_enabled is not None:
-            _write("sync.p2p_enabled", bool(req.p2p_enabled))
-        # The launcher's LAN beacon and its serving follow the switch now
-        # (desktop/p2p/p2p_manager._sharing_changed), not at a cache's expiry,
-        # and so does this process's peer surface — and every requester of
-        # both runtimes, which reads the same switch: the Discovery chip
-        # follows it live, and a node turned back on asks the network now,
-        # not at the walk's next interval (its run wakes both slice cycles).
-        db_execute("NOTIFY sautium_sharing")
-        from routers import sync as sync_router
-        sync_router.sharing_changed()
-        db_execute("NOTIFY sautium_mb_sources")
-        if req.p2p_enabled:
-            db_execute("NOTIFY sautium_sync_request")
-        # The guidance trail reads the switch (_synced_since_scan: with
-        # sharing off there is no sync to wait for before the analysis)
-        notify_library_subscribers()
+        # The writes and their event commit together, and the event is all
+        # the move says: each runtime's serving and requesters follow it from
+        # their own read of it — this process's peer surface, its Discovery
+        # chip and guidance trail, a Docker node's walk and LAN beacon
+        # (routers/sync's listener and sharing_hooks), and the launcher's
+        # (desktop/p2p/p2p_manager._sharing_changed): not at a cache's expiry,
+        # and a node turned back on asks the network now, not at the walk's
+        # next interval. A move is never kept that they do not hear.
+        with transaction() as cur:
+            if req.pass_on is not None:
+                cur.execute(_WRITE, ("sync.pass_on", json.dumps(bool(req.pass_on))))
+            if req.p2p_enabled is not None:
+                cur.execute(_WRITE, ("sync.p2p_enabled", json.dumps(bool(req.p2p_enabled))))
+            cur.execute("NOTIFY sautium_sharing")
     if req.auto_interval_min is not None:
         # None gets coerced to null serverside via _write — explicit
         # 0 here means "every 0 min" (disabled in the UI). We store

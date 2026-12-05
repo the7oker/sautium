@@ -528,6 +528,7 @@ def test_the_sync_route_moves_the_second_switch_and_wakes_serving(db, sync_route
     assert sync_router.serving_enabled()
     settings_router.put_sync_prefs(settings_router.SyncPrefs(pass_on=False))
     assert _settings(db) == {"sync.pass_on": False}
+    sync_router.sharing_changed()        # the listener's read at its event (test_sharing_switch_db)
     assert sync_router.sharing_enabled() and not sync_router.serving_enabled()
 
 

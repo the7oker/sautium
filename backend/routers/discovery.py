@@ -56,7 +56,7 @@ def mb_sse_unregister(evt, loop) -> None:
             pass
 
 
-def _wake_mb_clients() -> None:
+def wake_mb_clients() -> None:
     with _mb_sse_lock:
         clients = list(_mb_sse_clients)
     for evt, loop in clients:
@@ -92,7 +92,7 @@ def _wake_lb_clients() -> None:
 def _on_mb_notify(notifies: list) -> None:
     fired = {note.channel for note in notifies}
     if "sautium_mb_sources" in fired:
-        _wake_mb_clients()
+        wake_mb_clients()
     if "sautium_lb_done" in fired:
         _wake_lb_clients()
 

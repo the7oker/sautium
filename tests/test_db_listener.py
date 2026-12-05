@@ -332,6 +332,36 @@ def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, c
     assert _messages(caplog, logging.ERROR) == []
 
 
+def test_a_notify_s_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog):
+    """With notify_sweeps the notify's handler reads the whole state, as
+    the connect's sweep does: one that failed — its own connection stale —
+    is the connect's sweep on a connection made again, or the move it
+    answered would wait for the next NOTIFY of its kind."""
+    heard = Heard()
+
+    def on_notify(notifies):
+        heard.on_notify(notifies)
+        if len(heard.calls) == 1:
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+    listener = Listener("test-listener", (channel,), on_notify, heard.on_connect, notify_sweeps=True)
+    with caplog.at_level(logging.INFO, logger="db_pool"):
+        listener.start()
+        try:
+            _until(lambda: heard.connects == 1)
+            notify("moved")
+            _until(lambda: heard.connects == 2)        # swept again on a new connection
+            _until(lambda: len(_listening(channel)) == 1)
+            notify("after")
+            _until(lambda: heard.payloads == ["moved", "after"])
+        finally:
+            listener.stop()
+    assert heard.connects == 2                       # a notify's sweep that held: no reconnect
+    assert _messages(caplog, logging.WARNING) == [
+        "test-listener: its sweep failed — swept again on a connection made in 0.1 s: "
+        "server closed the connection unexpectedly"]
+    assert _messages(caplog, logging.ERROR) == []
+
+
 @pytest.mark.parametrize("raised", [psycopg2.OperationalError("the database is going away"),
                                     ValueError("not psycopg2's")], ids=["psycopg2", "other"])
 def test_a_stop_during_a_connect_that_fails_says_nothing_after_it(channel, monkeypatch, caplog, raised):

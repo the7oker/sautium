@@ -202,6 +202,19 @@ def _library_folders_as_read(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sharing_unread(monkeypatch):
+    """The sharing switch as a process holds it (routers/sync: read at the
+    backend's start, then moved by its event): a test starts in a process
+    that has not read it — closed, no hook to tell —, and what one test read
+    is not the next one's. Read off the modules loaded: a test that never
+    loaded the peer routes holds none."""
+    sync = sys.modules.get("routers.sync")
+    if sync is not None:
+        monkeypatch.setattr(sync, "_switches_read", None)
+        monkeypatch.setattr(sync, "sharing_hooks", [])
+
+
+@pytest.fixture(autouse=True)
 def _no_look_left_over():
     """What the play path's latest look observed of single files is process
     state (playback.substitute.observe), as a node's is: a test starts with

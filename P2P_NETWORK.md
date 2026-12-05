@@ -254,7 +254,8 @@ whatever either switch says), the
 diag sink, the post-run hook (both runtimes request the MB and LB slice cycles; before
 2026-09-24 only the launcher fetched MB slices). Triggers are the same on both:
 `NOTIFY sautium_sync_request`, the `sync.auto_interval_min` timer, the first
-source after start. The master's first run (2026-09-08, 297k artists with a
+source after start, and the sharing switch turned back on — asked for after the
+read that saw it (a Docker node's since 2026-12-05, PEER-SURFACE-LOWS-1). The master's first run (2026-09-08, 297k artists with a
 gap → 479k core + 2.65M bulk tracks) took 6 min 50 s against one peer and
 exposed two costs fixed the same day: the core was asked in full (48 exact
 inventory requests — now priced through the holdings filter like the bulk)
