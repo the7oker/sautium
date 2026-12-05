@@ -1130,9 +1130,13 @@ def verify_signature(message: bytes, signature: bytes, pubkey_hex: str) -> bool:
     if not isinstance(signature, (bytes, bytearray, memoryview)) or len(signature) != 64:
         return False
     try:
-        VerifyKey(bytes.fromhex(pubkey_hex)).verify(message, bytes(signature))
+        key = VerifyKey(bytes.fromhex(pubkey_hex))
+    except (ValueError, TypeError):
+        return False
+    try:
+        key.verify(message, bytes(signature))
         return True
-    except (BadSignatureError, ValueError, TypeError):
+    except BadSignatureError:
         return False
 
 

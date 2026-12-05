@@ -89,6 +89,9 @@ def test_the_one_verify_says_no_to_what_is_not_a_key_or_a_signature():
     # No signature is not the message's first 64 bytes read as one (PyNaCl's
     # combined form).
     assert node_identity.verify_signature(sig + b"m", None, REAL.pub) is False
+    # A message that is not bytes is its caller's bug, said loudly.
+    with pytest.raises(TypeError):
+        node_identity.verify_signature("m", sig, REAL.pub)
 
 
 def test_the_one_verify_takes_any_bytes_like_signature():
