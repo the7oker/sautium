@@ -409,8 +409,11 @@ def _check(read: Read, n: Named) -> List[str]:
     the modulator — at the current rate, mode and queue; its modulator half
     from the published atlas alone, and a "may" HQPlayer disproved at that
     setting not said (read.heard). A filter set in one slot speaks of the
-    tracks that slot runs alone: the other slot's filter is not the name
-    asked of, so its tracks are said in one line, unchecked. The head line
+    tracks that slot runs alone — by the slots the check itself ran
+    (running_slot of its inputs) —: the other slot's filter is not the name
+    asked of, so its tracks are said in one line, unchecked, whether or not
+    the slot checked has a finding — a silence would read as "the queue
+    plays". The head line
     names the slot and why as set_filter's answer does (assistant_queries.
     hqp_filter_text): no slot for an HQPlayer that reports none."""
     lists = read.lists
@@ -430,7 +433,7 @@ def _check(read: Read, n: Named) -> List[str]:
     other = []
     if slot != "both":
         def own(s: int) -> bool:
-            return hqp_rate_check.running_slot("nx", "1x" if state["filter1x"] >= 0 else None, s) == slot
+            return hqp_rate_check.running_slot("nx", "1x" if inputs.x1 is not None else None, s) == slot
 
         def kept(groups: Tuple[hqp_rate_check.Group, ...]) -> Tuple[hqp_rate_check.Group, ...]:
             return tuple(g._replace(sources=tuple(s for s in g.sources if own(s))) for g in groups
@@ -440,7 +443,7 @@ def _check(read: Read, n: Named) -> List[str]:
             other = [OTHER_SLOT.format(slot=HQP_SLOTS["nx" if slot == "1x" else "1x"])]
     said = hqp_rate_check.lines(check, read.heard(check.key) if read.heard else frozenset())
     lines = [plain(p) for cause in ("modulator", "filter", "rate") for p in said.get(cause, ())]
-    if not lines:
+    if not lines and not other:
         return []
     if n.kind != "filter":
         head = CHECK[n.kind].format(name=n.name)

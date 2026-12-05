@@ -611,10 +611,10 @@ def _assistant_read(tool: str, args: Dict[str, str]) -> hqp_assistant.Read:
     if tool == "host_fit":
         return read._replace(host=_host_records(args, read))
     read = read._replace(atlas=hqp_atlas.read(hqp_atlas.SHIPPED, None))
-    # the source heard, read once: the slot a filter would go to and compare's marks are of one source
-    source = _source_heard(status) if tool in ("filter_facts", "compare") else None
     if tool in ("filter_facts", "compare"):
         queue = _rate_queue(state, lists)
+        # the source heard, read once: the slot a filter would go to and compare's marks are of one source
+        source = _source_heard(status) if queue is not None or tool == "compare" else None
         if queue is not None:
             active = manager.active
             heard = active.rate_heard if active is not None and active.id == "hqplayer" else None
