@@ -344,8 +344,11 @@ def _dotted(node, aliases) -> str:
 
 
 def _client_kind(name: str) -> str:
+    # _peer_opener: the opener whose connections the stop's watch ends
+    # (api_client._Exchange), taken by a module beside api_client's own client
     if name in ("urllib.request.urlopen", "urllib.request.build_opener",
-                "urllib.request.HTTPSHandler", "http.client.HTTPSConnection"):
+                "urllib.request.HTTPSHandler", "http.client.HTTPSConnection",
+                "desktop.api_client._peer_opener"):
         return "urllib"
     head, _, last = name.rpartition(".")
     if head == "httpx" and last in _HTTPX | {"HTTPTransport", "AsyncHTTPTransport"}:

@@ -1151,9 +1151,7 @@ class P2PManager:
                     # Notices a query on this connection collected wait in
                     # conn.notifies with nothing more to read on the socket.
                     if not conn.notifies:
-                        if not await asyncio.get_event_loop().run_in_executor(
-                                None, sync_walk.readable, conn, 5):
-                            continue
+                        await sync_walk.wait_readable(conn)
                         conn.poll()
                     notes = []
                     while conn.notifies:

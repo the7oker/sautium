@@ -2054,6 +2054,22 @@ CREATE TABLE IF NOT EXISTS local_play_stats (
     CONSTRAINT chk_lps_avg_pct CHECK (avg_percent_listened >= 0 AND avg_percent_listened <= 100)
 );
 
+-- The canon's word that a track's uuid became another's, kept in the
+-- rewrite's own transaction (canon.identity._update_track_uuid, the identity
+-- migration's bulk rename). What holds a track's uuid of its own reads
+-- through it: a streamed slot keeps the uuid its outputs know its stream by,
+-- and its listen is written on the track that uuid is now (playback.tracker,
+-- B-146); the stored queue is re-pointed at the backend's start, which drops
+-- every row that re-point read — the map lives one process's life, no age
+-- and no timer (playback.manager.repoint_stored_queue). No foreign key: the
+-- old uuid is gone, and the new one may be rewritten in its turn — the next
+-- row of the chain.
+CREATE TABLE IF NOT EXISTS track_rewrites (
+    old_id UUID PRIMARY KEY,
+    new_id UUID NOT NULL,
+    rewritten_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- The demo channel (YouTube) streams a track in full at most ONCE: the row is
 -- written the moment a listen passes 90 %, and from then on the track streams
 -- only as a 30 s excerpt. One row per track; on a life-data merge the earliest

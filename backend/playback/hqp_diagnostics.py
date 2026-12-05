@@ -843,20 +843,23 @@ def attach_log(attempt: Attempt, log: dict) -> bool:
     by the file's add, which a queue handed over at once logged before every
     play. The new verdict replaces the old in place — the Diagnostics list,
     the sheet, Now Playing's offer; no new toast. Returns whether the failing
-    run changed."""
+    run changed.
+
+    The verdict read, the judgment and the write are one moment under the
+    lock (B-9): a late start (late_start) or a slot heard playing
+    (note_playing) that comes meanwhile is judged after it, never written
+    over — `played` stays, and a cleared attempt is not judged again."""
     with _lock:
-        code = (attempt.verdict or {}).get("code")
         facts = attempt.facts
-    heard = _refusal_heard((facts or {}).get("advance"))
-    if heard:
-        log = {**log, "cause": heard}
-    with _lock:
+        heard = _refusal_heard((facts or {}).get("advance"))
+        if heard:
+            log = {**log, "cause": heard}
         attempt.hqp_log = log
-    if facts is None or code not in ("not_played", "unknown", "rate_refused", "other_stopped"):
-        return False
-    v = verdict(facts, log)
-    with _lock:
-        attempt.verdict = v
+        code = (attempt.verdict or {}).get("code")
+        if (facts is None or attempt.cleared
+                or code not in ("not_played", "unknown", "rate_refused", "other_stopped")):
+            return False
+        attempt.verdict = verdict(facts, log)
     return _run_changed()
 
 

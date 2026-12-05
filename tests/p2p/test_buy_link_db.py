@@ -30,6 +30,11 @@ def albums(scratch_dsn, monkeypatch):
                            postgres_db=url.path.lstrip("/")).items():
         monkeypatch.setattr(settings, key, value)
     db_pool.close_pool()
+    # A node that decides without MusicBrainz's answers (mb_answers.required):
+    # the flag is the process's, set at mb_backend's first import or its last
+    # refresh — by whichever file of a block ran first, and its catalogue
+    import mb_backend
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", False)
     c = psycopg2.connect(scratch_dsn)
     c.autocommit = True
     with c.cursor() as cur:

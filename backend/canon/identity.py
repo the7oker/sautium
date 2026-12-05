@@ -268,6 +268,16 @@ def _join_target_group(db: Session, sid: int, track: str) -> None:
                         "WHERE id = :sid OR material_of = :sid"), {"root": root, "sid": sid})
 
 
+def lock_listens(db: Session, *track_ids) -> None:
+    """Lock the row of each track that exists until this transaction ends,
+    against a listen of it being written (play_stats.TRACK_LISTEN_LOCK_SQL)
+    — the tracks of one call in one order; a transaction of many rewrites
+    takes them call by call, as it changes them."""
+    db.execute(text("SELECT 1 FROM tracks WHERE id = ANY(CAST(:ids AS uuid[])) "
+                    "ORDER BY id FOR NO KEY UPDATE"),
+               {"ids": sorted({str(t) for t in track_ids})})
+
+
 def _update_track_uuid(db: Session, old_id, new_id) -> str:
     """
     Update track UUID via ON UPDATE CASCADE, or merge if target exists.
@@ -287,15 +297,25 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
     if old_str == new_str:
         return new_str
 
+    # A listen of either track being written waits for this change, or this
+    # change for it (play_stats.TRACK_LISTEN_LOCK_SQL)
+    lock_listens(db, old_str, new_str)
     # The queue holds track uuids of its own, and so does the listen in
     # progress (play tracking keys on them): told at this transaction's
     # commit, on the channel of the file layer's other changes, in the
     # canon's own word — "this track is now that one" — which every slot
     # bound to a file of the old uuid, and the open listen of such a slot,
     # follow in one step (PlaybackManager.rebind_files,
-    # playback.tracker.follow). A streamed slot keeps its uuid.
+    # playback.tracker.follow). A streamed slot keeps its uuid: its listen,
+    # and the stored queue at the next start, read where it went from the
+    # word kept in this transaction (track_rewrites, B-146) — whenever they
+    # come to it, with no listener up at the word.
     db.execute(text("SELECT pg_notify('sautium_files_removed', :word)"),
                {"word": f"track {old_str} {new_str}"})
+    db.execute(text("INSERT INTO track_rewrites (old_id, new_id) VALUES (:old, :new) "
+                    "ON CONFLICT (old_id) DO UPDATE "
+                    "SET new_id = EXCLUDED.new_id, rewritten_at = EXCLUDED.rewritten_at"),
+               {"old": old_str, "new": new_str})
 
     exists = db.execute(
         text("SELECT 1 FROM tracks WHERE id = :id"), {"id": new_str}
@@ -449,6 +469,9 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     new = str(track_uuid(title, artist_name, occurrence))
     if new == old_track:
         return new
+    # the file's listen being written goes against its track before the move
+    # or after it, never inside it
+    lock_listens(db, old_track, new)
     artist = str(_ensure_artist(db, artist_name))
     keeps_others = split or db.execute(text("""
         SELECT EXISTS (SELECT 1 FROM media_files WHERE track_id = :t AND id <> :mf)
