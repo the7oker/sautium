@@ -1818,13 +1818,55 @@ def test_a_point_at_auto_playing_across_families_off_hqplayers_list_waits_for_th
 def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch):
     """BENCH-GUARD-1 Gap 2: the run ended at the bound, HQPlayer built on and
     answered the playback link by itself: the slow start's end is
-    'answered', with the seconds from its Play to that answer."""
+    'answered', with the seconds from its Play to that answer as the run
+    reckons them — its row, written once the bound ran out, stands for the
+    Play plus the bound, and the answer is the one its put-back reads
+    before it puts anything back, after the build the fake states: the
+    row's lateness is not counted and the read's is. Never a floor a loaded
+    block falls under (B-266): the run's moments are held to the fake's on
+    the monotonic clock, and its seconds to its own wall readings — the
+    clock the lab VM's time sync steps back (TEST-STEADY-1)."""
+    rows, reads = [], []
+    ledger, now = bench._ledger, bench._now
+
+    def ledger_seen(run_id, p, result, *args, **kwargs):
+        if result != "slow_start":
+            return ledger(run_id, p, result, *args, **kwargs)
+        before = time.monotonic(), time.time()
+        try:
+            return ledger(run_id, p, result, *args, **kwargs)
+        finally:
+            rows.append((before, (time.monotonic(), time.time())))
+
+    def now_seen():
+        before = time.monotonic()
+        reading = now()
+        reads.append((before, time.monotonic(), reading.timestamp()))
+        return reading
+    monkeypatch.setattr(bench, "_ledger", ledger_seen)
+    monkeypatch.setattr(bench, "_now", now_seen)
     _silent_past_the_bound(run, monkeypatch, seconds=3.0)
     note = _closed_by_its_answer(run)
     (end, took), = run.q("SELECT build_end::text, build_s FROM hqp_benchmark_points "
                          "WHERE result = 'slow_start'")
-    assert end == "answered" and 2.0 <= took <= 15.0, (end, took)
-    assert "HQPlayer took " in note and "to prepare sinc-L" in note, note
+    assert end == "answered", end
+    # The fake's word: its build, from the Play that set it off; its first
+    # answer after it; the put-back's first setting
+    played, built = run.fake.silences[-1]
+    answered = next(t for t, _, what, _ in run.fake.wire if what == "out" and t >= built)
+    put_back = next(t for t, _, what, c in run.fake.wire if what == "in" and t >= built and c.startswith("Set"))
+    (row, row_wall), (written, written_wall) = rows[-1]
+    before_read, after_read, read_wall = reads[-1]
+    assert row >= played + bench.BUILD_LIMIT_S                  # the row stands for that Play, the bound run out
+    assert answered <= before_read and after_read <= put_back   # the end read: after the build, before the put-back
+    # Its seconds: the bound, and from the row's `at` — PostgreSQL's wall
+    # time while the row was written, a step inside that write counted
+    # either way — to the wall time the read took
+    offsets = [row_wall - row, written_wall - written]
+    low = bench.BUILD_LIMIT_S + read_wall - written - max(offsets)
+    high = bench.BUILD_LIMIT_S + read_wall - row - min(offsets)
+    assert low - 0.05 <= took <= high + 0.05, (took, low, high, built - played)    # build_s is kept to a tenth
+    assert f"HQPlayer took {took:.0f} s to prepare sinc-L" in note, note
 
 
 def test_a_slow_start_hqplayer_is_restarted_out_of_after_the_run_is_too_heavy_here(run, monkeypatch):
