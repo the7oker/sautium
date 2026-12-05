@@ -27,12 +27,12 @@ _cache: dict[Tuple[str, str], Tuple] = {}
 def get_clap_model(model_name: str, device: str):
     """Acquire process-wide singleton (ClapProcessor, ClapModel) on device.
 
-    Loads on first call; subsequent calls return the same instance. A load
-    holds model_cache._factory_lock: transformers' loading patches
-    process-wide state, so no other load of the process runs beside it — the
-    search's CLAP factory, which loads this model holding that lock already,
-    takes it again — and a caller for the same key waits on it and finds the
-    model loaded.
+    Loads on first call; subsequent calls return the same instance. Its
+    files are fetched first where the cache lacks them, outside
+    model_cache._factory_lock (model_cache.fetch); the construction holds that
+    lock: transformers' loading patches process-wide state, so no other load
+    of the process runs beside it — and a caller for the same key waits on it
+    and finds the model loaded.
     """
     import model_cache
     key = (model_name, device)
@@ -40,6 +40,7 @@ def get_clap_model(model_name: str, device: str):
         entry = _cache.get(key)
     if entry is not None:
         return entry
+    model_cache.fetch(model_name)
     with model_cache._factory_lock:
         with _lock:
             entry = _cache.get(key)

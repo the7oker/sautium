@@ -379,8 +379,9 @@ def _encode_enrichment_query(query_text: str) -> "np.ndarray":
     """Encode a text query using the cached enrichment embedding model (BGE-M3)."""
     import model_cache
     gen = model_cache.get_model("enrichment", model_cache.LOADERS["enrichment"])
+    from enrichment_embeddings import MAX_TOKENS_PER_CHUNK
     from text_embedder import encode_query
-    return encode_query(gen.model, query_text, device=gen.device, name=gen.model_name)
+    return encode_query(gen.model, query_text, device=gen.device, max_tokens=MAX_TOKENS_PER_CHUNK)
 
 
 def _to_vector_param(vector) -> str:

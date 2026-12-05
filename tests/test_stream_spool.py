@@ -229,7 +229,6 @@ def test_the_node_stopping_before_the_analysis_began_keeps_the_pair(spool, monke
     analysis did not begin, and the spool keeps it."""
     import device
     monkeypatch.setattr(device, "_lane", device._Lane())
-    monkeypatch.setattr(device, "_at_end", [])
     device.close_heavy_passes()
     enricher = spool.make()
     track = _track()

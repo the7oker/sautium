@@ -106,11 +106,14 @@ def prints(monkeypatch):
 
 
 class _Tagger:
-    def __init__(self, scores, on_tag=None):
-        self.scores, self.on_tag, self.calls = scores, on_tag, 0
+    WINDOW_SECONDS = 10
 
-    def tag_full_track(self, audio):
+    def __init__(self, scores, on_tag=None):
+        self.scores, self.on_tag, self.calls, self.forwards = scores, on_tag, 0, []
+
+    def tag_full_track(self, audio, batch_size=12):
         self.calls += 1
+        self.forwards.append((len(audio) / 48000, batch_size))
         if self.on_tag:
             self.on_tag(self.calls)
         return dict(self.scores)
@@ -121,14 +124,16 @@ def models(monkeypatch):
     """The passes' models stood in for, each call said in `calls`: every
     decode twenty seconds of silence (by pass and file name), CLAP one unit
     vector, librosa a fixed map, the tagger `models.tagger`. Loading CLAP or
-    the tagger is said too; the notary's wakes are kept."""
+    the tagger is said too; the notary's wakes are kept. CLAP's calls by
+    their number: `clap_fails` answer None (a failed forward), `clap_full`
+    find the device full."""
     calls = []
     silence = np.zeros(48000 * 20, dtype=np.float32)
     gen = embeddings.AudioEmbeddingGenerator
     ns = types.SimpleNamespace(calls=calls, wakes=[], tagger=_Tagger({"piano": 0.62}),
                                on_clap=None, tagger_load_seconds=0.0, clap_load_seconds=0.0,
                                unreadable=set(),
-                               decode_seconds=0.0, clap_fails=set())
+                               decode_seconds=0.0, clap_fails=set(), clap_full=set())
 
     def decoded(kind):
         def load(*args):
@@ -163,8 +168,12 @@ def models(monkeypatch):
         calls.append(("CLAP", None))
         if ns.on_clap:
             ns.on_clap()
-        if len([c for c in calls if c[0] == "CLAP"]) in ns.clap_fails:
-            return None                             # what an out-of-memory forward answers
+        call = len([c for c in calls if c[0] == "CLAP"])
+        if call in ns.clap_full:
+            import device
+            raise device.DeviceFull("CLAP out of memory on cpu: not enough memory")
+        if call in ns.clap_fails:
+            return None
         return [0], np.stack([UNIT]), UNIT
     monkeypatch.setattr(gen, "_compute_segments", clap)
     monkeypatch.setattr(audio_analysis.AudioAnalyzer, "features_from_array",
@@ -1106,10 +1115,13 @@ def test_a_stream_whose_vectors_are_not_unit_keeps_its_other_records_and_no_embe
     assert [r[0] for r in cur.fetchall()] == registered
 
 
-def test_a_stream_whose_forward_fails_keeps_its_other_records_the_same_way(cur, models, stream):
-    """What the refusal is counted as: CLAP answering nothing."""
+@pytest.mark.parametrize("why", ["clap_fails", "clap_full"])
+def test_a_stream_whose_forward_fails_keeps_its_other_records_the_same_way(cur, models, stream,
+                                                                           why):
+    """What the refusal is counted as: CLAP answering nothing — or finding
+    the device full, which stops a pass and is one job's alone here (B-17)."""
     track = _track(cur)
-    models.clap_fails = {1}
+    getattr(models, why).add(1)
     stream.run(track)
     assert set(_records(cur, track)) == {"features", "instruments"}
     assert models.wakes == ["preview analysis"]
@@ -1228,28 +1240,6 @@ def test_the_cli_says_how_many_tracks_had_their_new_embedding_refused(cur, monke
     assert track_enrichment.refused_said({"not_unit": 0}) == "" == track_enrichment.refused_said({})
 
 
-# -- The per-track pipeline ------------------------------------------------------
-
-@pytest.mark.parametrize("switch", [True, False])
-def test_the_per_track_pipeline_runs_the_sonic_pass_then_the_instruments(
-        cur, prints, models, monkeypatch, switch):
-    import track_enrichment
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: switch)
-    _on_cpu(monkeypatch)
-    track = _track(cur)
-    _file(cur, track, "/music/a.flac")
-    prints["/music/a.flac"] = FP
-    _track(cur, "a phantom, no file")
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 1               # the file's track alone, never a phantom
-    assert (stats["sonic_success"], stats["instruments_success"]) == (1, int(switch))
-    decodes = _decodes(models)
-    assert decodes == [("sonic", "a.flac")] + ([("instrument", "a.flac")] if switch else [])
-    assert models.wakes == ["sonic pass"] + (["instrument pass"] if switch else [])
-    assert set(_records(cur, track)) == ({"embeddings", "features", "instruments"} if switch
-                                         else {"embeddings", "features"})
-
-
 # -- Review round 1 -------------------------------------------------------------
 
 def _three(cur, prints, names=("a", "b", "c"), fixed=False):
@@ -1348,22 +1338,6 @@ def test_a_forced_instrument_pass_is_the_owners_whatever_the_switch_says(cur, pr
     run.switch["on"] = False
     result = run.go(force_instruments=True)
     assert result["gpu"]["instruments"]["success"] == 3
-
-
-def test_the_per_track_pipeline_reads_the_switch_for_every_track(cur, prints, models,
-                                                                 monkeypatch):
-    import track_enrichment
-    switch = {"on": True}
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: switch["on"])
-    _on_cpu(monkeypatch)
-    tracks = _three(cur, prints)
-
-    def the_owner_switches_off(call):
-        switch["on"] = False
-    models.tagger.on_tag = the_owner_switches_off
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert (stats["sonic_success"], stats["instruments_success"]) == (3, 1)
-    assert sum("instruments" in _records(cur, t) for t in tracks.values()) == 1
 
 
 def test_a_legacy_mean_of_a_better_copy_is_replaced_once(cur, prints, models):
@@ -1691,20 +1665,6 @@ def _analysed(cur, prints, n):
         _sonic(cur, t, _source(cur, t, fp, media_file=mf))
 
 
-@pytest.mark.parametrize("skip_sonic", [False, True])
-def test_switched_off_the_per_track_pipeline_selects_no_track_for_its_instruments(
-        cur, prints, models, monkeypatch, skip_sonic):
-    """Round 2's Q1: with the switch off every owned track lacking
-    instruments was selected and given a scoped sonic pass for nothing."""
-    import track_enrichment
-    _analysed(cur, prints, 6)
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: False)
-    _on_cpu(monkeypatch)
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_sonic=skip_sonic,
-                                                     skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 0 and models.calls == []
-
-
 def test_with_the_sonic_pass_skipped_and_the_switch_off_the_run_takes_no_lane(
         cur, prints, models, run, monkeypatch):
     import device
@@ -1763,10 +1723,11 @@ def test_a_batch_whose_tagging_failed_records_no_instruments_pace(cur, prints, m
     assert cur.fetchone() == (0,)
 
 
-def test_a_forward_out_of_memory_fails_its_track_alone(cur, prints, models, one_a_batch):
-    """A refused CLAP forward answers None (embeddings._generate_batch_
-    embeddings catches the out-of-memory): that track fails, its features
-    stand, the others go on, and its batch is no pace."""
+def test_a_failed_forward_fails_its_track_alone(cur, prints, models, one_a_batch):
+    """A CLAP forward that answers None (it failed, or the track's windows do
+    not fit where one window does: embeddings._generate_batch_embeddings):
+    that track fails, its features stand, the others go on, and its batch is
+    no pace."""
     tracks = _three(cur, prints, fixed=True)
     models.clap_fails.add(2)
     stats = models.sonic()
@@ -1774,6 +1735,185 @@ def test_a_forward_out_of_memory_fails_its_track_alone(cur, prints, models, one_
     assert "embeddings" not in _records(cur, tracks["b"])
     cur.execute("SELECT batches FROM analysis_pace WHERE pass = 'sonic'")
     assert cur.fetchone() == (2,)
+
+
+@pytest.mark.parametrize("batches", ["one a batch", "one batch"])
+def test_a_full_device_stops_the_sonic_pass_at_its_track(cur, prints, models, monkeypatch,
+                                                        batches):
+    """B-17: the second track's forward finds the device full. The pass
+    stops there: that track and the one after it keep nothing, their
+    features neither, and are the next pass's; what came before is saved and
+    sealed, the stopped batch is no pace, and the pass says why."""
+    import device
+    monkeypatch.setattr(device, "audio_batch_budget_seconds",
+                        lambda **kw: 1.0 if batches == "one a batch" else 100000.0)
+    tracks = _three(cur, prints, fixed=True)
+    models.clap_full.add(2)
+    stats = models.sonic()
+    assert "out of memory" in stats["stopped"]
+    assert (stats["processed"], stats["success"], stats["failed"], stats["embeddings"]) == (
+        1, 1, 0, 1)
+    # a batch's tracks are worked in the order their decodes end: one of three
+    saved = [n for n in tracks if _records(cur, tracks[n])]
+    assert (saved == ["a"]) if batches == "one a batch" else (len(saved) == 1)
+    assert models.wakes == ["sonic pass"]
+    cur.execute("SELECT coalesce(sum(batches), 0) FROM analysis_pace WHERE pass = 'sonic'")
+    assert cur.fetchone() == ((1,) if batches == "one a batch" else (0,))
+    again = models.sonic()
+    assert "stopped" not in again and again["success"] == 2
+    assert all(set(_records(cur, t)) == {"embeddings", "features"} for t in tracks.values())
+
+
+def test_a_pass_stopped_with_a_batch_decoding_ahead_ends(cur, prints, models, monkeypatch):
+    """The lab's full run of 2026-12-05 (al1-full): the stop at the first
+    batch's forward found the next batch decoding ahead — one track begun,
+    one waiting in the I/O pool — and the pools' shutdown cancelled the
+    waiting one under _load_batch's as_completed, which never hears of a
+    future cancelled so: the pass never ended. The decode ahead now ends by
+    its own abandon before the pools do."""
+    import threading
+    import device
+    import hardware_profile
+    monkeypatch.setattr(hardware_profile.HardwareProfile, "io_workers", property(lambda self: 1))
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 300.0)
+    for i, (n, seconds) in enumerate((("a", 400), ("b", 100), ("c", 100)), 1):
+        track = f"00000000-0000-4000-8000-00000000000{i}"
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, n))
+        _file(cur, track, f"/music/{n}.flac", duration=seconds)
+        prints[f"/music/{n}.flac"] = encode(noise(950, ord(n) + 7 * i))
+    models.decode_seconds = 0.5
+    models.clap_full.add(1)
+    ended = []
+    worker = threading.Thread(target=lambda: ended.append(models.sonic()), daemon=True)
+    worker.start()
+    worker.join(30)
+    assert ended and "out of memory" in ended[0]["stopped"]
+    assert ("sonic decode", "b.flac") in models.calls          # the batch ahead was under way
+    assert ("sonic decode", "c.flac") not in models.calls      # and what had not begun did not
+
+
+class _Clap:
+    """CLAP's processor and model on a device with room for `room` windows
+    a forward, where a window of `too_big` (its first sample) fits in no
+    forward; `error` raised by every forward instead, when it is set."""
+
+    def __init__(self, room, too_big=float("nan"), error=None):
+        import torch
+        self.room, self.too_big, self.error, self.batches = room, too_big, error, []
+        self.dtype = torch.float32
+
+    def __call__(self, audio, **kw):
+        import torch
+        return {"input_features": torch.tensor([[float(w[0])] for w in audio])}
+
+    def get_audio_features(self, input_features):
+        import torch
+        self.batches.append(len(input_features))
+        if self.error is not None:
+            raise self.error
+        if len(input_features) > self.room or (input_features == self.too_big).any():
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 96.00 MiB")
+        return input_features.repeat(1, 512) + 1.0
+
+
+@pytest.mark.parametrize("room, too_big, outcome", [
+    (24, float("nan"), "one forward"), (4, float("nan"), "one window a forward"),
+    (4, 0.5, "the track fails alone"), (0, float("nan"), "a full device")])
+def test_a_forward_out_of_memory_goes_one_window_at_a_time_before_the_device_is_full(
+        monkeypatch, room, too_big, outcome):
+    """B-17, as the text encoder (C1B1(k)): a track's twelve windows that do
+    not fit go one at a time, the same vectors; a window that does not fit
+    alone is asked again as one window of silence — that fitting, the track
+    fails alone (None); not fitting, the device is full."""
+    clap = _Clap(room, too_big)
+    generator = embeddings.AudioEmbeddingGenerator(model_name="clap", device="cpu")
+    monkeypatch.setattr(generator, "clap", lambda: (clap, clap))
+    windows = [np.full(48000 * 10, 0.5 if i == 2 else 0.0, dtype=np.float32) for i in range(12)]
+    if outcome == "a full device":
+        with pytest.raises(embeddings.DeviceFull, match="CLAP out of memory on cpu: CUDA out of"):
+            generator._generate_batch_embeddings(windows)
+        assert clap.batches == [12, 1, 1]
+        return
+    vectors = generator._generate_batch_embeddings(windows)
+    if outcome == "the track fails alone":
+        assert vectors is None and clap.batches == [12, 1, 1, 1, 1]
+        return
+    assert vectors.shape == (12, 512)
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0)
+    assert clap.batches == [12] + ([1] * 12 if outcome == "one window a forward" else [])
+
+
+def test_a_forward_that_fails_otherwise_is_tried_once(monkeypatch):
+    clap = _Clap(24, error=ValueError("the processor broke"))
+    generator = embeddings.AudioEmbeddingGenerator(model_name="clap", device="cpu")
+    monkeypatch.setattr(generator, "clap", lambda: (clap, clap))
+    assert generator._generate_batch_embeddings([np.zeros(48000 * 10, dtype=np.float32)] * 3) is None
+    assert clap.batches == [3]
+
+
+@pytest.mark.parametrize("refused", [{2}, {2, 3}, {2, 3, 4}],
+                         ids=["one window a forward fits", "one track too big", "a full device"])
+def test_the_instrument_pass_stops_only_where_one_window_does_not_fit(cur, prints, models,
+                                                                     one_a_batch, refused):
+    """B-17: the second track's tagging runs out of the device's memory; it
+    is tagged again one window a forward, and where that does not fit either,
+    one window of silence is tagged alone. Then: tagged all the same; or the
+    second fails alone and the third is tagged; or, that not fitting either,
+    the pass stops there — the second and third tracks are the next pass's."""
+    tracks = _three(cur, prints, fixed=True)
+    models.sonic()
+
+    def out_of_memory(call):
+        if call in refused:
+            raise RuntimeError("MPS backend out of memory (MPS allocated: 17.95 GB)")
+    models.tagger.on_tag = out_of_memory
+    stats = models.instruments()
+    tagged = [n for n in tracks if "instruments" in _records(cur, tracks[n])]
+    whole, one_a_forward, silence = (20.0, 12), (20.0, 1), (10.0, 1)
+    if len(refused) == 1:
+        assert "stopped" not in stats
+        assert (stats["success"], stats["failed"], tagged) == (3, 0, ["a", "b", "c"])
+        assert models.tagger.forwards == [whole, whole, one_a_forward, whole]
+    elif len(refused) == 2:
+        assert "stopped" not in stats
+        assert (stats["success"], stats["failed"], tagged) == (2, 1, ["a", "c"])
+        assert models.tagger.forwards == [whole, whole, one_a_forward, silence, whole]
+    else:
+        assert "MPS backend out of memory" in stats["stopped"]
+        assert (stats["processed"], stats["success"], stats["failed"], tagged) == (1, 1, 0, ["a"])
+        assert models.tagger.forwards == [whole, whole, one_a_forward, silence]
+        models.tagger.on_tag = None
+        again = models.instruments()
+        assert "stopped" not in again and again["success"] == 2
+
+
+def test_a_sonic_pass_the_device_stopped_leaves_the_instruments_for_the_next_run(
+        cur, prints, models, run):
+    """The order rule: the sonic pass of any track goes before the
+    instruments of any track, so a sonic pass a full device stopped ends the
+    audio half."""
+    _three(cur, prints, fixed=True)
+    models.clap_full.add(2)
+    result = run.go()
+    assert "out of memory" in result["gpu"]["sonic"]["stopped"]
+    assert "instruments" not in result["gpu"]
+    assert not [d for d in _decodes(models) if d[0] == "instrument"]
+
+
+@pytest.mark.parametrize("part", ["sonic", "instruments"])
+def test_an_audio_pass_the_device_stopped_is_said_beside_the_text_passes(monkeypatch, part):
+    monkeypatch.chdir(BACKEND)
+    import main
+    import track_enrichment
+    monkeypatch.setattr(track_enrichment, "run_parallel_enrichment", lambda **kw: {
+        "gpu": {"sonic": {"success": 3}, part: {"success": 1, "stopped": "out of memory on mps"}},
+        "text_embeddings": {"success": 2, "stopped": "out of memory on mps"}})
+    monkeypatch.setattr(main, "_notify_library_subs_safe", lambda: None)
+    monkeypatch.setattr(main, "_enrich_state", {**main._enrich_state, "running": True})
+    main._enrich_worker(None, True)
+    assert main._enrich_state["result"]["success"] is False
+    assert main._enrich_state["progress"].endswith(
+        f"not finished: {part} stopped (out of memory), text stopped (out of memory)")
 
 
 def test_the_sonic_pace_keeps_the_decode_under_way_beside_a_seam(cur, prints, models, one_a_batch):
@@ -2087,24 +2227,20 @@ def test_a_track_past_reach_is_counted_once_in_a_run_that_gave_way(cur, prints, 
     assert gpu["sonic"]["too_long"] == 1 and gpu["instruments"]["too_long"] == 1
 
 
-def test_the_per_track_pipeline_leaves_out_a_track_past_reach(cur, prints, models, monkeypatch):
-    """R3.L6: the pipeline's pre-filter selected a track the passes then
-    left out, so it ran a scoped pass for nothing."""
-    import track_enrichment
-    monkeypatch.setattr(analysis_pace, "longest_track_seconds", lambda kinds: 600.0)
-    monkeypatch.setattr(settings_router, "instruments_on", lambda: True)
-    _on_cpu(monkeypatch)
-    _file(cur, _track(cur, "long"), "/music/long.flac", duration=2700)
-    prints["/music/long.flac"] = OTHER
-    stats = track_enrichment.TrackEnrichmentPipeline(skip_lastfm=True).enrich_tracks()
-    assert stats["processed"] == 0 and models.calls == []
-
-
-def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):
-    """R3.L9: the CLI's sample was caught and ignored."""
-    from click.testing import CliRunner
+@pytest.fixture
+def cli(monkeypatch):
+    """The CLI's module, imported before the test's own phase: its first
+    import applies the backend's logging (config.LOGGING_CONFIG), which takes
+    the root logger's handlers — caplog's of the phase it happens in among
+    them (the lab's file split into chunks ran this test first)."""
     monkeypatch.chdir(BACKEND)
     import cli
+    return cli
+
+
+def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog, cli):
+    """R3.L9: the CLI's sample was caught and ignored."""
+    from click.testing import CliRunner
 
     def unreadable():
         raise RuntimeError("the database went away")

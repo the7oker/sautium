@@ -47,7 +47,7 @@ MIB = 2 ** 20
 def mc(monkeypatch):
     """model_cache with state of the test's own, "when needed"; `mc.changed`
     is set at every change of the models' state."""
-    for name, value in (("_cache", {}), ("_load_events", {}), ("_owed", set()),
+    for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}), ("_owed", set()),
                         ("_holds", {m: [] for m in model_cache.MODELS}),
                         ("_kept", False), ("_listeners", [])):
         monkeypatch.setattr(model_cache, name, value)
@@ -87,7 +87,12 @@ class Big:
 
 
 def _load(mc, key, device="cpu"):
-    return mc.get_model(key, lambda: Big(device))
+    """A wrapper's load whose construction holds the models' lock, as the
+    modules' loads do."""
+    def build():
+        with mc._factory_lock:
+            return Big(device)
+    return mc.get_model(key, build)
 
 
 # -- holds and the give-back ---------------------------------------------------------------
@@ -211,6 +216,27 @@ def test_a_model_loaded_with_nothing_holding_it_is_given_back_once_loaded(mc):
     assert _until(lambda: not mc.resident("translate"))
 
 
+def test_a_load_holds_its_model_until_its_wrapper_is_in(mc):
+    """The factory runs outside the models' lock (B-22): the load's own hold
+    keeps a give-back — owed by the module's load inside it — from meeting
+    the model before its wrapper is in the cache; its end owes back what
+    nothing else holds."""
+    during = []
+
+    def build():
+        with mc._factory_lock:
+            model = Big()
+        mc.after_load("clap")                       # a module's load: owed, nothing else holds it
+        during.append(mc.holders("clap"))
+        return model
+
+    alive = weakref.ref(mc.get_model("clap", build))
+    assert during == [["the load of 'clap'"]]
+    assert _until(lambda: not mc.resident("clap"))
+    gc.collect()
+    assert alive() is None
+
+
 def test_a_reference_the_design_missed_is_said_as_an_error(mc, caplog):
     """The translator's weights are its wrapper's own (no module keeps them)."""
     with mc.held("translate", "a search"):
@@ -285,6 +311,7 @@ def test_each_modules_load_trims_the_heap_and_owes_an_unheld_model(mc, monkeypat
 
         def eval(self):
             return self
+    monkeypatch.setattr(mc, "fetch", lambda name: None)
     monkeypatch.setattr(mc, "from_hub", lambda load, name, **kw: Loaded())
     monkeypatch.setattr(clap_model, "_cache", {})
     monkeypatch.setattr(text_embedder, "_cache", {})
@@ -534,7 +561,6 @@ def test_a_stream_job_waiting_for_the_accelerator_holds_no_model(mc, monkeypatch
     import provenance
     from streaming import enrichment
     monkeypatch.setattr(device, "_lane", device._Lane())
-    monkeypatch.setattr(device, "_at_end", [])
     monkeypatch.setattr(provenance, "fingerprinter", lambda: types.SimpleNamespace(ok=True))
     enricher = enrichment.PreviewEnricher(tmp_path)
     turn, run_done, seen = threading.Event(), threading.Event(), []
@@ -596,6 +622,10 @@ def weights(mc, monkeypatch):
         def __init__(self, device):
             self.weights = None
 
+        @staticmethod
+        def fetch():
+            pass
+
         def load(self):
             self.weights = Weights("tagger")
 
@@ -604,10 +634,10 @@ def weights(mc, monkeypatch):
 
     ensemble_instruments = pytest.importorskip("ensemble_instruments")
     monkeypatch.setattr(ensemble_instruments, "InstrumentEnsembleTagger", Pair)
+    monkeypatch.setattr(mc, "fetch", lambda name: None)
     monkeypatch.setattr(mc, "from_hub", from_hub)
     for module in (clap_model, text_embedder, instrument_tagger):
         monkeypatch.setattr(module, "_cache", {})
-    monkeypatch.setattr(text_embedder, "_cpu", None)
     ns.cached = lambda: {"clap": next(iter(clap_model._cache.values()), (None, None))[1],
                          "text": next(iter(text_embedder._cache.values()), None),
                          "tagger": next(iter(instrument_tagger._cache.values()), None)}
@@ -653,23 +683,6 @@ def test_no_generator_keeps_a_model_of_its_own(mc, weights):
         gc.collect()
         assert gone() is None, f"the {key} wrapper kept {model}"
         del wrapper
-
-
-def test_a_runs_wait_gives_the_cpu_copy_of_the_encoder_back_with_it(mc, weights, monkeypatch):
-    """On MPS a pass also holds BGE-M3 on the CPU (text_embedder._cpu): the
-    give-back of a hold that lapsed takes it too (D4)."""
-    import text_embedder
-    with mc.held("text", "the analysis run's text half") as hold:
-        text_embedder.get_text_embedder("BAAI/bge-m3", "cpu")
-        copy = text_embedder._cpu_copy("BAAI/bge-m3")
-        gone = weakref.ref(copy)
-        del copy
-        hold.let_go()
-        assert _until(lambda: not mc.resident("text"))
-        gc.collect()
-        assert gone() is None and text_embedder._cpu is None
-        hold.take_again()
-        assert mc.holders("text") == ["the analysis run's text half"]
 
 
 def test_a_lapsed_hold_counts_out_and_in_and_ends_once(mc):
@@ -898,13 +911,6 @@ def test_a_load_that_fails_is_said_not_waited_for_again(mc, db, on_node, monkeyp
     assert answer["failed"] and not answer["warming"]
     assert "could not be loaded" in aq.search_note(answer)
     assert "did not load for a search" in caplog.text
-
-
-def test_every_sonic_pass_route_holds_its_model():
-    """The old synchronous routes of main.py hold what they load, as the run does."""
-    source = (BACKEND / "main.py").read_text(encoding="utf-8")
-    route = source[source.index('@app.post("/embeddings/generate")'):source.index('@app.post("/embeddings/generate")') + 1200]
-    assert 'model_cache.held("clap", "POST /embeddings/generate")' in route
 
 
 def test_the_assistants_tools_wait_for_their_load():

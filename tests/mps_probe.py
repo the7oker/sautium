@@ -44,13 +44,13 @@ def text(tokens: int, rng: random.Random) -> str:
 
 def single_text_limit(model) -> int:
     """The longest text, in tokens, that `model` takes alone in a forward on
-    this machine: a longer one goes to the CPU copy by design, which is no
-    refusal (text_embedder._forwards)."""
+    this machine: a longer one is left out by design, which is no refusal
+    (text_embedder._forwards)."""
     import device
     import text_embedder
     heads = model[0].auto_model.config.num_attention_heads
     share = (device.available_accel_memory_gb() * 1e9 * text_embedder._ATTENTION_SHARE
-             / (text_embedder._BYTES_PER_SCORE * heads))
+             / (text_embedder._BYTES_PER_SCORE_ALONE * heads))
     return min(math.isqrt(int(share)), model.max_seq_length)
 
 
@@ -111,20 +111,11 @@ def cached(repo: str, filename: str = "config.json") -> bool:
         repo, filename, revision=model_cache.HUB_REVISIONS[repo]), str)
 
 
-def count_cpu_copies(patch) -> list:
-    """The names the encoder asks its CPU copy for, from here on: text_embedder's
-    _cpu_copy, counted through the pytest.MonkeyPatch given, the real one called."""
-    import text_embedder
-    taken, taken_by = [], text_embedder._cpu_copy
-    patch.setattr(text_embedder, "_cpu_copy", lambda name: taken.append(name) or taken_by(name))
-    return taken
-
-
 class Held:
     """A model whose only reference is this one. A fixture's value stays
     referenced until its teardown has run, and a sentence-transformers model
     and its model card refer to each other, a cycle only a full collection
-    frees (text_embedder._end_pass parts them for the CPU copy): `release`
+    frees (text_embedder.release parts them for the node's give-back): `release`
     parts them, drops the model, collects what is left of it and gives
     PyTorch's cache back."""
 
@@ -162,10 +153,11 @@ def refusal() -> dict:
     """A pass of bio-sized chunks under the allocator's limit lowered
     (lowered_limit, in this process's environment): on a 24 GB Mac SDPA took it
     past the limit in 23 shapes (2026-10-26), every allocation was refused from
-    then on — 256 bytes included — and the encoder went to its CPU copy. The chunks are kept
-    within what this machine's encoder takes alone, so the CPU copy taken at
-    all is a refusal, not a text over the share. What the pass meets: how often
-    the device refused, and how many times the CPU copy was taken."""
+    then on — 256 bytes included — and the encoder went to its CPU copy (gone
+    since 2026-12-05: a refusal stops the pass). The chunks are kept within
+    what this machine's encoder takes alone, so a text left out or a stop is a
+    refusal, not a text over the share. What the pass meets: how often the
+    device refused, and how many texts it left out."""
     import torch
     import text_embedder
 
@@ -183,10 +175,7 @@ def refusal() -> dict:
     held.clear()
     torch.mps.empty_cache()
 
-    refused, copies = [], []
-    refused_by, copy_by = text_embedder._refused, text_embedder._cpu_copy
-    text_embedder._refused = lambda device, why: refused.append(why) or refused_by(device, why)
-    text_embedder._cpu_copy = lambda name: copies.append(name) or copy_by(name)
+    refused = []
     model = text_embedder._load(MODEL, "mps")
     longest = min(1730, int(0.9 * single_text_limit(model)))
     rng = random.Random(0)
@@ -195,11 +184,14 @@ def refusal() -> dict:
     for _ in range(12):             # a call of the pass: 16 chunks, 49 tokens up
         texts = [text(min(longest, max(49, int(rng.lognormvariate(math.log(470), 0.8)))), rng)
                  for _ in range(16)]
-        left += len(text_embedder.encode(model, texts, batch_size=16, device="mps", name=MODEL)[1])
+        try:
+            left += len(text_embedder.encode(model, texts, batch_size=16, device="mps")[1])
+        except text_embedder.OutOfMemory as e:
+            refused.append(str(e))
     seen = set(shapes.seen)
     return {"limit_in_force": in_force, "attention": model[0].auto_model.config._attn_implementation,
-            "shapes": len(seen), "refusals": len(refused), "cpu_copies": len(copies),
-            "left_out": left, "floor_gib": round(floor() / GIB, 2)}
+            "shapes": len(seen), "refusals": len(refused), "left_out": left,
+            "floor_gib": round(floor() / GIB, 2)}
 
 
 if __name__ == "__main__":

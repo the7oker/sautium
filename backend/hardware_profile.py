@@ -159,9 +159,9 @@ class HardwareProfile:
     def torch_cpu_threads(self) -> int | None:
         """Intra-op thread cap for CPU inference; None = leave torch alone.
         Without it torch grabs every core and starves the decode pool +
-        the event loop on small machines. An MPS node infers on the CPU
-        too: the text encoder's copy there takes what MPS should not hold
-        (text_embedder.encode)."""
+        the event loop on small machines. An MPS node has it too: since
+        2026-10-25, for the text encoder's copy on its CPU then (gone since
+        2026-12-05, B-25), and for what torch still runs there."""
         if self.device == "cuda":
             return None
         if self.name == "lite":

@@ -240,6 +240,9 @@ def sonic_pass(limit, batch_size, newest_first, max_duration,
         click.echo(f"   • Success: {stats['success']} tracks "
                    f"({stats['embeddings']} embeddings, {stats['features']} features)")
         click.echo(f"   • Failed: {stats['failed']} tracks")
+        if stats.get("stopped"):
+            click.echo(f"   • Stopped (out of memory), the rest left for the next run: "
+                       f"{stats['stopped']}")
         if stats.get("not_unit"):
             click.echo(f"   • New embedding not saved: {stats['not_unit']} tracks — this node's own "
                        "analysis made vectors that are not unit vectors; the log has the details")
@@ -799,6 +802,9 @@ def instrument_pass(limit, force, newest_first, max_duration,
         click.echo(f"   • Processed: {stats['processed']} tracks")
         click.echo(f"   • Success: {stats['success']}")
         click.echo(f"   • Failed: {stats['failed']}")
+        if stats.get("stopped"):
+            click.echo(f"   • Stopped (out of memory), the rest left for the next run: "
+                       f"{stats['stopped']}")
         if stats.get("too_long"):
             click.echo(f"   • Too long for this machine now: {stats['too_long']}")
 
@@ -958,11 +964,15 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
                        + (f"{refused_said(sonic)} (this node's own analysis made vectors that "
                           "are not unit vectors; the log has the details)"
                           if sonic.get("not_unit") else "")
-                       + (f", {sonic['too_long']} too long for this machine now" if sonic.get("too_long") else ""))
+                       + (f", {sonic['too_long']} too long for this machine now" if sonic.get("too_long") else "")
+                       + (", stopped (out of memory), the rest left for the next run"
+                          if sonic.get("stopped") else ""))
         if instruments is not None:
             click.echo(f"   • Instruments: {instruments.get('success', 0)} success, {instruments.get('failed', 0)} failed"
                        + (f", {instruments['too_long']} too long for this machine now"
-                          if instruments.get("too_long") else ""))
+                          if instruments.get("too_long") else "")
+                       + (", stopped (out of memory), the rest left for the next run"
+                          if instruments.get("stopped") else ""))
 
         # Last.fm stats
         lastfm = result.get("lastfm", {})

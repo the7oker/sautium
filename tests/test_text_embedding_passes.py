@@ -12,8 +12,12 @@ On MPS the encoder's attention is eager, its scores PyTorch tensors (SDPA
 there kept 8 bytes a score for every shape until the process ended: a 24 GB
 Mac held 32 GiB after four batches of bios on 2026-10-25): a forward's texts
 fit a share of the device's working set and its cache is given back after
-it, and a text over the share alone goes to a copy of the encoder on the
-CPU, given back at the end of the pass.
+it. One model, the lane's (B-25): a text past what several may take goes
+alone, a text over what the device takes alone is left out, and a device that
+refuses a text of a few tokens stops the pass — a copy of the encoder on the
+CPU took them until 2026-12-05. No text of a pass is over that: a pass chunks
+its texts by the encoder's own count (text_embedder.chunked), and a query is
+cut to its index's chunk (encode_query, B-18).
 
 The encoder is a fake that fails as MPS fails; the database is real. What
 the real MPS keeps is tests/test_mps_encoder.py's.
@@ -41,26 +45,42 @@ FULL = ("MPS backend out of memory (MPS allocated: 18.13 GB, other allocations: 
 LONG = "zylophant"
 NAME = "a/text-encoder"
 # The working set, in GB, whose share (1/8, 40 bytes a score, 16 heads) is
-# 10,000 for a forward's texts times its padded length squared: one text of 100
-# tokens, four of 50, sixteen of 25
+# 10,000 for a forward's texts times its padded length squared: four texts of
+# 50 tokens, sixteen of 25 — and 40,000 for a text alone (10 bytes a score),
+# up to 200 tokens
 SHARE_GB = "0.0512"
+# An 8 GB Mac's working set: a chunk of 2,000 tokens alone is within its share
+SMALL_MAC_GB = "5.72"
+# A character of a script written without spaces: a token each, a word of
+# them as many tokens as characters
+CJK = "字"
+PAD = 1
 
 
 class Encoder:
     """sentence-transformers' encode, as the passes call it; out of memory
-    whenever `full(texts, batch_size)` says so."""
+    whenever `full(texts, batch_size)` says so. Its preprocess tokenizes a
+    word a token — a character of CJK one each — and two for the ends, as
+    sentence-transformers' does."""
 
     def __init__(self, full=lambda texts, batch_size: False):
-        self.full, self.calls = full, []
+        self.full, self.calls, self.texts = full, [], []
+
+    def preprocess(self, texts):
+        longest = max(map(_tokens, texts), default=0)
+        ids = torch.full((len(texts), longest), PAD)
+        mask = torch.zeros(len(texts), longest, dtype=torch.long)
+        for row, text in enumerate(texts):
+            mask[row, :_tokens(text)] = 1
+            ids[row, :_tokens(text)] = zlib.crc32(text.encode()) % 1000 + 2      # its mark, not PAD
+        return {"input_ids": ids, "attention_mask": mask}
 
     def encode(self, texts, batch_size, show_progress_bar, normalize_embeddings):
         self.calls.append((len(texts), batch_size))
+        self.texts += texts
         if self.full(texts, batch_size):
             raise RuntimeError(FULL)
         return np.stack([_vector(_mark(t)) for t in texts])
-
-
-PAD = 1
 
 
 class Tokenized(Encoder):
@@ -84,13 +104,7 @@ class Tokenized(Encoder):
 
     def preprocess(self, texts):
         self._texts = list(texts)
-        longest = max(map(_tokens, texts), default=0)
-        ids = torch.full((len(texts), longest), PAD)
-        mask = torch.zeros(len(texts), longest, dtype=torch.long)
-        for row, text in enumerate(texts):
-            mask[row, :_tokens(text)] = 1
-            ids[row, :_tokens(text)] = zlib.crc32(text.encode()) % 1000 + 2      # its mark, not PAD
-        return {"input_ids": ids, "attention_mask": mask}
+        return super().preprocess(texts)
 
     def eval(self):
         return self
@@ -105,6 +119,7 @@ class Tokenized(Encoder):
         self.forwards.append((rows, length))
         assert features["attention_mask"].sum(1).tolist() == [_tokens(t) for t in self._texts], \
             "a text was cropped or lost its mask"
+        self.texts += self._texts
         if self.full(self._texts, rows):
             raise RuntimeError(FULL)
         marks = (features["input_ids"][:, 0].double() - 1) / 1000
@@ -124,7 +139,7 @@ def _vector(mark: float) -> np.ndarray:
 
 
 def _tokens(text: str) -> int:
-    return len(text.split()) + 2
+    return sum(len(w) if w.startswith(CJK) else 1 for w in text.split()) + 2
 
 
 def _words(n: int, i: int = 0) -> str:
@@ -296,9 +311,6 @@ def _lines(caplog, kind, level):
 def said_afresh(monkeypatch):
     import text_embedder
     monkeypatch.setattr(text_embedder, "_one_at_a_time", set())
-    monkeypatch.setattr(text_embedder, "_refusing", set())
-    monkeypatch.setattr(text_embedder, "_took_now", set())
-    monkeypatch.setattr(text_embedder, "_refused_now", set())
 
 
 @pytest.mark.parametrize("kind", PASSES)
@@ -361,6 +373,33 @@ def test_a_pass_begun_while_hqplayer_plays_loads_its_encoder_only_after_the_stop
 
 
 @pytest.mark.parametrize("kind", PASSES)
+def test_a_pass_keeps_no_encoder_of_its_own_across_its_seams(db, kind, monkeypatch):
+    """MODELS-RUN-1's rule (B-195), the chunking passes' too: at a seam —
+    where a wait for the music gives the encoder back — nothing of the
+    pass's frame holds the encoder its batches used, so a give-back frees
+    it. The module's cache is its one owner."""
+    import gc
+    import weakref
+    import text_embedder
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    gen = PASSES[kind][1](db)
+    key = (gen.model_name, gen.device)
+    monkeypatch.setitem(text_embedder._cache, key, Encoder())
+    kept = []
+
+    def a_give_back():
+        used = weakref.ref(text_embedder._cache.pop(key))
+        gc.collect()
+        kept.append(used() is not None)
+        text_embedder._cache[key] = Encoder()
+        return False
+    stats = gen.generate_all(db, cancel_flag=a_give_back)
+    assert len(kept) >= 3 and not any(kept)
+    assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
+
+
+@pytest.mark.parametrize("kind", PASSES)
 def test_a_text_that_does_not_fit_alone_fails_its_row_and_the_rest_are_written(db, caplog, kind):
     PASSES[kind][0](db, _texts(0))
     db.commit()
@@ -400,7 +439,7 @@ def test_a_row_of_several_chunks_fails_whole_when_one_does_not_fit(db, caplog):
     """A bio long enough for two chunks, the second too long for what the
     device has free: the artist is written with neither — a row with a chunk
     is a row embedded, never selected again — and the others are written."""
-    words = [f"w{i}" for i in range(1600)] + [LONG]
+    words = [f"w{i}" for i in range(2100)] + [LONG]
     texts = _texts()
     texts[2] = " ".join(words)
     _bios(db, texts)
@@ -457,7 +496,7 @@ def test_a_batch_of_one_text_that_does_not_fit_is_tried_alone_once():
     import text_embedder
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
     vectors, left_out = text_embedder.encode(tight, [" ".join([LONG] * 40)], batch_size=4,
-                                             device="cpu", name=NAME)
+                                             device="cpu")
     assert (vectors, left_out) == ([None], {0})
     assert tight.calls == [(1, 4), (1, 1)]          # the text, then a text of a few tokens
 
@@ -477,7 +516,7 @@ def test_a_batch_of_one_text_on_a_full_device_stops_in_the_few_tokens_own_words(
             raise RuntimeError(f"{FULL} [{texts[0]}]")
 
     with pytest.raises(text_embedder.OutOfMemory) as stop:
-        text_embedder.encode(Naming(), ["A short one."], batch_size=4, device="cpu", name=NAME)
+        text_embedder.encode(Naming(), ["A short one."], batch_size=4, device="cpu")
     assert events == ["A short one.", "freed", text_embedder._CANARY, "freed"]
     assert str(stop.value).endswith(f"[{text_embedder._CANARY}]"), stop.value
 
@@ -495,7 +534,7 @@ def test_the_devices_cache_is_freed_before_every_try_after_a_failed_one(monkeypa
 
     tight = Logged(lambda texts, batch_size: any(LONG in t for t in texts))
     text_embedder.encode(tight, [" ".join([LONG] * 40), "A short one."], batch_size=2,
-                         device="cpu", name=NAME)
+                         device="cpu")
     assert events == [2, "freed", 1, "freed", 1, 1]
 
 
@@ -505,7 +544,7 @@ def test_the_fall_back_to_one_text_at_a_time_is_said_once_a_process(caplog):
     tight = Encoder(lambda texts, batch_size: len(texts) > 1)     # every text fits alone
     for _ in range(2):
         vectors, left_out = text_embedder.encode(tight, ["A first.", "A second."], batch_size=2,
-                                                 device="cpu", name=NAME)
+                                                 device="cpu")
         assert left_out == set() and [float(v[0]) for v in vectors] == pytest.approx(
             [_mark("A first."), _mark("A second.")])
     said = [r.levelno for r in caplog.records if r.name == "text_embedder"]
@@ -539,132 +578,144 @@ def pinned(monkeypatch):
     the test expects."""
     import model_cache
     monkeypatch.setitem(model_cache.HUB_REVISIONS, NAME, "0" * 40)
+    monkeypatch.setattr(model_cache, "fetch", lambda name: None)
     monkeypatch.setattr(model_cache, "_snapshot", lambda name, revision: f"{name}@{revision}")
     return "0" * 40
 
 
 @pytest.fixture
-def cpu_copy(monkeypatch):
-    """A working set whose share is 10,000 (SHARE_GB), and the encoder's copy
-    on the CPU a fake that says what it took and how often it was loaded. No
-    MPS here to free a cache of."""
+def mps_share(monkeypatch):
+    """A working set whose share is 10,000 for several texts and 40,000 for a
+    text alone (SHARE_GB), no MPS here to free a cache of — and no load of
+    the encoder at all: one model, the lane's, which the test hands over
+    (B-25: a copy of it on the CPU took what MPS should not, 2.3 GB more)."""
     import device
     import text_embedder
     monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", SHARE_GB)
     monkeypatch.setattr(device, "empty_cache", lambda dev=None: None)
-    cpu = Tokenized()
-    cpu.loads = []
-    monkeypatch.setattr(text_embedder, "_load", lambda name, device: cpu.loads.append(
-        (name, device)) or cpu)
-    monkeypatch.setattr(text_embedder, "_cpu", None)
-    return cpu
+
+    def a_second_copy(name, device):
+        raise AssertionError(f"{name} loaded on {device}: a second copy of the encoder")
+
+    monkeypatch.setattr(text_embedder, "_load", a_second_copy)
 
 
-def test_on_mps_a_forward_takes_no_more_attention_than_its_share(cpu_copy):
+def test_on_mps_a_forward_takes_no_more_attention_than_its_share(mps_share):
     import text_embedder
     mps = Tokenized()
     texts = ([_words(50, i) for i in range(5)] + [_words(100)] + [_words(20, i) for i in range(6)]
-             + [_words(101)])
-    vectors, left_out = text_embedder.encode(mps, texts, batch_size=4, device="mps", name=NAME)
-    # the rungs of this share are 64 and 100 (_rungs), the longest first, each forward's texts
-    # times its rung squared within 10,000: 1 × 100², then the eleven of 64 or less, two at a time
-    # (2 × 64² = 8,192) with the one left over alone
-    assert mps.forwards == [(1, 100)] + [(2, 64)] * 5 + [(1, 64)]
-    # the one over the share alone went to the CPU
-    assert cpu_copy.forwards == [(1, 101)] and cpu_copy.loads == [(NAME, "cpu")]
-    assert left_out == set()
-    assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
+             + [_words(101), _words(201)])
+    vectors, left_out = text_embedder.encode(mps, texts, batch_size=4, device="mps")
+    # the rungs of this share are 64, 128 and 200 (_rungs at 40,000), the longest first: the two
+    # of 128 alone — no forward of several within 10,000 holds one — then the eleven of 64 or
+    # less two at a time (2 × 64² = 8,192), the one left over alone
+    assert mps.forwards == [(1, 128), (1, 128)] + [(2, 64)] * 5 + [(1, 64)]
+    # the one over what the device takes alone is left out, on the device's word alone
+    assert left_out == {13} and vectors[13] is None
+    assert [float(v[0]) for v in vectors[:13]] == pytest.approx([_mark(t) for t in texts[:13]])
 
 
-def test_the_cpu_copy_is_loaded_once_a_pass_and_given_back_at_its_end(cpu_copy, caplog):
-    import device
-    import text_embedder
-    caplog.set_level(logging.INFO, logger="text_embedder")
-    mps = Tokenized()
-    with device.heavy_pass("a text pass"):
-        for i in range(2):
-            text_embedder.encode(mps, [_words(101, i), _words(10, i)], batch_size=4, device="mps",
-                                 name=NAME)
-        assert cpu_copy.loads == [(NAME, "cpu")]
-    assert text_embedder._cpu is None
-    assert [r.getMessage() for r in caplog.records if r.name == "text_embedder"] == [
-        f"Text embedding model on the CPU released: {NAME}"]
-    with device.heavy_pass("the next text pass"):
-        text_embedder.encode(mps, [_words(101)], batch_size=4, device="mps", name=NAME)
-    assert cpu_copy.loads == [(NAME, "cpu"), (NAME, "cpu")]
-
-
-def test_a_bio_pass_on_mps_writes_the_bio_over_the_share_from_the_cpu(db, cpu_copy, monkeypatch):
+def test_a_bio_pass_on_mps_writes_the_bio_over_the_share_alone_on_the_device(db, mps_share,
+                                                                            monkeypatch):
     from enrichment_embeddings import ArtistBioEmbeddingGenerator
     texts = _texts()
     texts[3] = _words(150, 3)
     _bios(db, texts)
     db.commit()
     gen = ArtistBioEmbeddingGenerator(batch_size=4, device="mps")
-    _encoder(monkeypatch, gen, Tokenized())
+    mps = Tokenized()
+    _encoder(monkeypatch, gen, mps)
     stats = gen.generate_all(db)
     assert (stats["success"], stats["failed"], "stopped" in stats) == (10, 0, False), stats
     assert _embedded(db, "artist bios") == set(range(10))
-    assert cpu_copy.forwards == [(1, 152)]      # that bio alone, with its "Artist: …." words
+    assert mps.forwards.count((1, 200)) == 1    # that bio alone, with its "Artist: …." words
 
 
-def _refusals(caplog):
-    return [r for r in caplog.records
-            if r.name == "text_embedder" and r.getMessage().startswith("Text encoder: mps refused")]
-
-
-def test_what_mps_refuses_goes_to_the_cpu_said_once_until_a_pass_goes_by_without(cpu_copy,
-                                                                                  caplog):
-    import device
+def test_a_text_is_chunked_by_the_encoders_own_count():
+    """A chunk is at most its tokens as the encoder counts them, where the old
+    estimate (a word three quarters of a token) let a text of an unspaced
+    script through whole: one word, up to the encoder's 8,192. The chunks are
+    as even as the words allow, and a word longer than a chunk is cut where
+    the chunk is full, its rest going on in the next."""
     import text_embedder
-    caplog.set_level(logging.DEBUG, logger="text_embedder")
-    refusing = Tokenized(lambda texts, batch_size: True)      # not a text of a few tokens either
-    taking = Tokenized()
-    texts = [_words(10, i) for i in range(3)]
-
-    def a_pass(*models):
-        with device.heavy_pass("a text pass"):
-            for model in models:
-                vectors, left_out = text_embedder.encode(model, texts, batch_size=4,
-                                                         device="mps", name=NAME)
-                assert left_out == set()
-                assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
-
-    a_pass(refusing, refusing)
-    said = _refusals(caplog)
-    assert [r.levelno for r in said] == [logging.WARNING]
-    assert said[0].getMessage().startswith(
-        "Text encoder: mps refused a text of a few tokens (out of memory on mps: MPS backend out "
-        "of memory")
-    a_pass(refusing, taking, refusing)      # the same episode, however it alternates
-    assert len(_refusals(caplog)) == 1
-    a_pass()                                # a pass that encodes no text (a stream's analysis)
-    a_pass(refusing)
-    assert len(_refusals(caplog)) == 1
-    a_pass(taking)                          # a pass that encodes without a refusal ends it
-    a_pass(refusing)
-    assert len(_refusals(caplog)) == 2
+    model = Encoder()
+    assert text_embedder.chunked(model, "A  short\ntext.", 2000) == ["A  short\ntext."]
+    assert text_embedder.chunked(model, "  ", 2000) == []
+    words = [f"w{i}" for i in range(5000)]
+    chunks = text_embedder.chunked(model, " ".join(words), 2000)
+    assert [_tokens(c) for c in chunks] == [1669, 1669, 1668]
+    assert " ".join(chunks) == " ".join(words)
+    bio = "Artist: demo-artist-0. " + CJK * 5000 + " and after it"
+    chunks = text_embedder.chunked(model, bio, 2000)
+    assert [_tokens(c) for c in chunks] == [2000, 2000, 1011]
+    assert chunks[0] == "Artist: demo-artist-0. " + CJK * 1996
+    assert " ".join(chunks).replace(CJK + " " + CJK, CJK * 2) == bio
 
 
-def test_a_text_the_cpu_leaves_out_is_the_one_left_out(cpu_copy):
+def test_a_bio_of_an_unspaced_script_is_embedded_on_a_small_mac_with_no_copy_of_the_encoder(
+        db, mps_share, monkeypatch):
+    """B-25: such a bio was one chunk of up to 8,192 tokens, over the share of
+    a text alone on every Mac but the largest, and a pass of 500 bios loaded the
+    CPU copy at its third batch. Chunked by the encoder's count, each chunk is
+    a forward of one text on an 8 GB Mac's share."""
     import text_embedder
-    cpu_copy.full = lambda texts, batch_size: any(LONG in t for t in texts)
+    from sqlalchemy import text
+    monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", SMALL_MAC_GB)
+    texts = _texts()
+    texts[1] = CJK * 5000
+    _bios(db, texts)
+    db.commit()
+    gen = _bio_pass(db)
+    gen.device = "mps"
+    mps = Tokenized()
+    _encoder(monkeypatch, gen, mps)
+    stats = gen.generate_all(db)
+    assert (stats["success"], stats["failed"], "stopped" in stats) == (10, 0, False), stats
+    # by the rows alone: a chunk's text is kept to 500 characters, the fake's vector is of it whole
+    written = dict(db.execute(text("SELECT artist_id, count(*) FROM artist_bio_embeddings "
+                                   "GROUP BY artist_id")).fetchall())
+    assert written == {_id(i): 3 if i == 1 else 1 for i in range(10)}
+    longest = text_embedder._rungs(5.72e9 * text_embedder._ATTENTION_SHARE
+                                   / (text_embedder._BYTES_PER_SCORE_ALONE * 16), 8192)
+    assert max(rung for _, rung in mps.forwards) == 2016 < longest[-1]
+    assert max(map(_tokens, mps.texts)) == 2000
+
+
+def test_a_text_mps_cannot_take_alone_is_left_out(mps_share):
+    import text_embedder
+    tight = Tokenized(lambda texts, batch_size: any(LONG in t for t in texts))
     texts = ["A short one.", " ".join([LONG] * 8), "Another short one."]
-    vectors, left_out = text_embedder.encode(Tokenized(lambda texts, batch_size: True), texts,
-                                             batch_size=4, device="mps", name=NAME)
+    vectors, left_out = text_embedder.encode(tight, texts, batch_size=4, device="mps")
     assert left_out == {1} and vectors[1] is None
     assert [float(vectors[i][0]) for i in (0, 2)] == pytest.approx([_mark(texts[0]),
                                                                     _mark(texts[2])])
 
 
-@pytest.mark.parametrize("cycle, collected", [("model_card_data", 0), ("another", 1)])
-def test_the_cpu_copy_given_back_at_the_end_of_a_pass_is_freed_then(cpu_copy, monkeypatch,
-                                                                    cycle, collected):
+@pytest.mark.parametrize("kind", PASSES)
+def test_a_pass_on_a_refusing_mps_stops_as_on_any_device(db, caplog, mps_share, kind, monkeypatch):
+    """The Mac's case: every allocation on MPS refused, a text of a few tokens
+    too. The pass stops with one line, as on a full card, and what it did not
+    embed is selected again by the next — where the encoder's copy on the CPU
+    took it all, 2.3 GB more of the memory MPS had just found full."""
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    gen = PASSES[kind][1](db)
+    gen.device = "mps"
+    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
+    stats = gen.generate_all(db)
+    assert stats["stopped"].startswith("out of memory on mps: MPS backend out of memory")
+    assert (stats["success"], stats["failed"], _embedded(db, kind)) == (0, 4, set())
+    errors = _lines(caplog, kind, logging.ERROR)
+    assert len(errors) == 1 and errors[0].startswith(PASSES[kind][5]), errors
+
+
+@pytest.mark.parametrize("cycle, parted", [("model_card_data", True), ("another", False)])
+def test_the_encoder_given_back_is_parted_from_its_model_card(monkeypatch, no_collection, cycle,
+                                                               parted):
     """sentence-transformers' model and its model card refer to each other:
-    parted, the copy goes with its last reference; another cycle is collected."""
-    import gc
+    parted, the model goes with its last reference; another cycle waits for
+    model_cache's give-back, which collects what is still referenced."""
     import weakref
-    import device
     import text_embedder
 
     class Cyclic(Tokenized):
@@ -672,63 +723,11 @@ def test_the_cpu_copy_given_back_at_the_end_of_a_pass_is_freed_then(cpu_copy, mo
             super().__init__()
             setattr(self, cycle, types.SimpleNamespace(model=self))
 
-    loaded, collections = [], []
-
-    def load(name, device, **kw):
-        model = Cyclic()
-        loaded.append(weakref.ref(model))
-        return model
-
-    monkeypatch.setattr(text_embedder, "_load", load)
-    real_collect = gc.collect
-    monkeypatch.setattr(gc, "collect", lambda *a: collections.append(1) or real_collect(*a))
-    with device.heavy_pass("a text pass"):
-        text_embedder.encode(Tokenized(), [_words(101)], batch_size=4, device="mps", name=NAME)
-        assert loaded[0]() is not None
-    assert loaded[0]() is None and len(collections) == collected
-
-
-def _a_bin_load_refused(tmp_path, monkeypatch):
-    """The CPU copy's load as BGE-M3 ships it, a .bin read by transformers'
-    load_state_dict, whose torch.load the system refuses the mmap of its
-    2.27 GB (ENOMEM): what reaches the loader is transformers' own OSError."""
-    import torch
-    from transformers.modeling_utils import load_state_dict
-    path = tmp_path / "pytorch_model.bin"
-    torch.save({"w": torch.zeros(1)}, path)
-
-    def refused(*a, **kw):
-        raise RuntimeError(f"unable to mmap 2271064456 bytes from file <{path}>: "
-                           "Cannot allocate memory (12)")
-
-    monkeypatch.setattr(torch, "load", refused)
-    return lambda name, device, **kw: load_state_dict(str(path))
-
-
-@pytest.mark.parametrize("load", ["the allocator", "a .bin's mmap"])
-def test_a_cpu_with_no_memory_for_the_copy_stops_the_pass(db, caplog, cpu_copy, monkeypatch,
-                                                          tmp_path, load):
-    import text_embedder
-    _bios(db, _texts())
-    db.commit()
-
-    def no_room(name, device, **kw):
-        raise RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate "
-                           "1048576 bytes.")
-
-    monkeypatch.setattr(text_embedder, "_load", no_room if load == "the allocator"
-                        else _a_bin_load_refused(tmp_path, monkeypatch))
-    gen = PASSES["artist bios"][1](db)
-    gen.device = "mps"
-    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
-    stats = gen.generate_all(db)
-    # in the words of the error that says so, not transformers' of a checkpoint
-    said = {"the allocator": "DefaultCPUAllocator: not enough memory",
-            "a .bin's mmap": "unable to mmap 2271064456 bytes"}[load]
-    assert stats["stopped"].startswith(f"out of memory loading {gen.model_name} on the cpu: {said}")
-    assert (stats["success"], _embedded(db, "artist bios")) == (0, set())
-    # one stop, not an error and a new load for every batch
-    assert len(_lines(caplog, "artist bios", logging.ERROR)) == 1
+    monkeypatch.setattr(text_embedder, "_cache", {(NAME, "mps"): Cyclic()})
+    dropped = text_embedder.release()
+    gone = weakref.ref(dropped[0])
+    del dropped
+    assert (gone() is None) == parted and text_embedder._cache == {}
 
 
 def test_an_mps_node_caps_the_threads_of_its_cpu_inference():
@@ -743,68 +742,12 @@ def test_an_mps_node_caps_the_threads_of_its_cpu_inference():
         8, 5, 8, None)
 
 
-def test_a_text_mps_cannot_take_alone_goes_to_the_cpu(cpu_copy):
-    import text_embedder
-    tight = Tokenized(lambda texts, batch_size: any(LONG in t for t in texts))
-    texts = ["A short one.", " ".join([LONG] * 8), "Another short one."]
-    vectors, left_out = text_embedder.encode(tight, texts, batch_size=4, device="mps", name=NAME)
-    assert left_out == set()
-    assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
-    assert cpu_copy.forwards == [(1, 10)]       # that one alone; MPS still took a few tokens
-
-
-@pytest.mark.parametrize("kind", PASSES)
-def test_a_pass_on_a_refusing_mps_is_done_on_the_cpu(db, caplog, cpu_copy, kind, monkeypatch):
-    """The Mac's case: every allocation on MPS refused. The pass is done, not
-    stopped every half hour."""
-    PASSES[kind][0](db, _texts())
-    db.commit()
-    caplog.set_level(logging.DEBUG)
-    gen = PASSES[kind][1](db)
-    gen.device = "mps"
-    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
-    stats = gen.generate_all(db)
-    assert (stats["success"], stats["failed"], "stopped" in stats, _embedded(db, kind)) == (
-        10, 0, False, set(range(10)))
-    assert not _lines(caplog, kind, logging.ERROR)
-    done = [m for m in _lines(caplog, kind, logging.INFO) if m.startswith(PASSES[kind][6])]
-    assert len(done) == 1 and done[0].startswith(PASSES[kind][7]), done
-    assert len(_refusals(caplog)) == 1
-
-
-def test_a_pass_whose_cpu_cannot_take_a_few_tokens_either_stops(db, caplog, cpu_copy, monkeypatch):
-    _bios(db, _texts())
-    db.commit()
-    cpu_copy.full = lambda texts, batch_size: True
-    gen = PASSES["artist bios"][1](db)
-    gen.device = "mps"
-    _encoder(monkeypatch, gen, Tokenized(lambda texts, batch_size: True))
-    stats = gen.generate_all(db)
-    assert stats["stopped"].startswith("out of memory on cpu: MPS backend out of memory")
-    assert (stats["success"], stats["failed"], _embedded(db, "artist bios")) == (0, 4, set())
-
-
-def test_on_mps_the_cpu_takes_its_texts_one_at_a_time(cpu_copy):
-    """They are the call's longest: padded together they would build their
-    mask at texts x length². And one the CPU cannot take costs none of those
-    before it: each is its own try."""
-    import text_embedder
-    texts = [_words(101 + i, i) for i in range(3)] + ["A short one.", _words(104, 9) + " " + LONG]
-    cpu_copy.full = lambda texts, batch_size: any(LONG in t for t in texts)
-    vectors, left_out = text_embedder.encode(Tokenized(), texts, batch_size=4, device="mps",
-                                             name=NAME)
-    assert left_out == {4} and vectors[4] is None
-    assert [float(v[0]) for v in vectors[:4]] == pytest.approx([_mark(t) for t in texts[:4]])
-    # the longest first, each alone; the one that failed tried once, then a text of a few tokens
-    assert cpu_copy.forwards == [(1, 105), (1, 3), (1, 103), (1, 102), (1, 101)]
-
-
-def test_on_mps_the_cache_is_given_back_where_each_forward_ends_and_only_there(cpu_copy,
+def test_on_mps_the_cache_is_given_back_where_each_forward_ends_and_only_there(mps_share,
                                                                                 monkeypatch):
     """A forward's scores are PyTorch tensors there and its cache grew across
     forwards of different sizes (12 GiB inside one pass at a relaxed share): it
-    is given back where the forward ends. The CPU copy's forwards and the other
-    devices' leave the cache alone."""
+    is given back where the forward ends. The other devices' forwards leave
+    the cache alone."""
     import device
     import text_embedder
     events = []
@@ -821,41 +764,50 @@ def test_on_mps_the_cache_is_given_back_where_each_forward_ends_and_only_there(c
 
     texts = ([_words(50, i) for i in range(5)] + [_words(100)] + [_words(20, i) for i in range(6)]
              + [_words(101)])
-    text_embedder.encode(Logged(), texts, batch_size=4, device="mps", name=NAME)
-    # the forwards of test_on_mps_a_forward_takes_no_more_attention_than_its_share, each then
-    # freed; the one text over the share went to the CPU copy, which frees nothing
-    shapes = [(1, 100)] + [(2, 64)] * 5 + [(1, 64)]
+    text_embedder.encode(Logged(), texts, batch_size=4, device="mps")
+    # the forwards of test_on_mps_a_forward_takes_no_more_attention_than_its_share, each then freed
+    shapes = [(1, 128), (1, 128)] + [(2, 64)] * 5 + [(1, 64)]
     assert events == [e for shape in shapes for e in (("forward", *shape), ("freed", "mps"))]
-    assert cpu_copy.forwards == [(1, 101)]
     events.clear()
-    text_embedder.encode(Logged(), [_words(10)], batch_size=4, device="cuda", name=NAME)
+    text_embedder.encode(Logged(), [_words(10)], batch_size=4, device="cuda")
     assert events == [("forward", 1, 10)]
 
 
-def _reachable(share: float, batch_size: int) -> set:
-    """Every shape a forward may have at this share: a rung of its ladder, a
-    power of two of texts the batch size and the share allow of it."""
+def _shares(working_set_gb: float):
+    """The share of a forward of several texts and of a text alone at this
+    working set, as texts times padded length squared (Tokenized's 16 heads)."""
     import text_embedder
-    return {(rows, rung) for rung in text_embedder._rungs(share, Tokenized.max_seq_length)
-            for rows in (1, 2, 4, 8, 16, 32) if rows <= batch_size and rows * rung ** 2 <= share}
+    share = working_set_gb * 1e9 * text_embedder._ATTENTION_SHARE / 16
+    return share / text_embedder._BYTES_PER_SCORE, share / text_embedder._BYTES_PER_SCORE_ALONE
+
+
+def _reachable(working_set_gb: float, batch_size: int) -> set:
+    """Every shape a forward may have at this working set: a rung of its
+    ladder, which the share of a text alone ends, and a power of two of texts
+    the batch size and the share of several allow of it — one at the least."""
+    import text_embedder
+    several, alone = _shares(working_set_gb)
+    return {(rows, rung) for rung in text_embedder._rungs(alone, Tokenized.max_seq_length)
+            for rows in (1, 2, 4, 8, 16, 32)
+            if rows <= batch_size and (rows == 1 or rows * rung ** 2 <= several)}
 
 
 def test_a_forward_on_mps_is_a_shape_of_the_closed_set_within_its_share(monkeypatch):
     """Whatever the lengths, the batch size and the number of texts: every
-    text is in one forward or sent to the CPU, a forward is a rung of the ladder
-    and a power of two of texts, its texts are whole in the rung, its texts times
-    its rung squared fit the share (at the cost charged a score), and a text sent
-    to the CPU would not have fit alone."""
+    text is in one forward or left out, a forward is a rung of the ladder and a
+    power of two of texts, its texts are whole in the rung, a forward of
+    several texts times its rung squared fits the share of several and a text
+    alone the share of one (at the costs charged a score), and a text left out
+    would not have fit alone."""
     import random
     import text_embedder
     monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", "1.5")
-    share = 1.5e9 * text_embedder._ATTENTION_SHARE
-    heads = 16                                      # Tokenized's
-    ladder = text_embedder._rungs(share / (text_embedder._BYTES_PER_SCORE * heads), Tokenized.max_seq_length)
+    several, alone = _shares(1.5)
+    ladder = text_embedder._rungs(alone, Tokenized.max_seq_length)
     top = ladder[-1]
     rng = random.Random(7)
     for _ in range(40):
-        texts = [_words(rng.randint(3, 600), i) for i in range(rng.randint(1, 40))]
+        texts = [_words(rng.randint(3, 1200), i) for i in range(rng.randint(1, 40))]
         batch_size = rng.choice([1, 4, 16])
         forwards, too_long = text_embedder._forwards(Tokenized(), texts, batch_size)
         tokens = [_tokens(t) for t in texts]
@@ -865,15 +817,9 @@ def test_a_forward_on_mps_is_a_shape_of_the_closed_set_within_its_share(monkeypa
             assert len(group) <= batch_size and len(group) & (len(group) - 1) == 0
             assert all(tokens[i] <= rung for i in group)
             assert all(tokens[i] > ladder[ladder.index(rung) - 1] for i in group if rung != ladder[0])
-            assert len(group) * heads * rung ** 2 * text_embedder._BYTES_PER_SCORE <= share
+            assert rung ** 2 <= alone and (len(group) == 1 or len(group) * rung ** 2 <= several)
         for i in too_long:
-            assert tokens[i] > top
-            assert heads * tokens[i] ** 2 * text_embedder._BYTES_PER_SCORE > share
-
-
-def _share(working_set_gb: float) -> float:
-    import text_embedder
-    return working_set_gb * 1e9 * text_embedder._ATTENTION_SHARE / (text_embedder._BYTES_PER_SCORE * 16)
+            assert tokens[i] > top and tokens[i] ** 2 > alone
 
 
 def test_the_shapes_of_a_process_are_a_closed_set_whatever_the_lengths(monkeypatch):
@@ -886,29 +832,33 @@ def test_the_shapes_of_a_process_are_a_closed_set_whatever_the_lengths(monkeypat
     rng = random.Random(11)
     seen = set()
     for _ in range(300):
-        top = rng.choice([100, 400, 1500])
+        top = rng.choice([100, 400, 1500, 2200])
         texts = [_words(rng.randint(3, top), i) for i in range(rng.randint(1, 60))]
         forwards, _ = text_embedder._forwards(Tokenized(), texts, 16)
         seen |= {(len(group), rung) for rung, group in forwards}
-    reachable = _reachable(_share(6), 16)
+    reachable = _reachable(6, 16)
     assert seen <= reachable, sorted(seen - reachable)
-    assert len(reachable) == 25
-    assert len(seen) >= 22                          # the test did meet the set, not a corner of it
+    assert len(reachable) == SHAPES_AT_6_GB
+    assert len(seen) >= SHAPES_AT_6_GB - 3          # the test did meet the set, not a corner of it
 
 
 # The shapes a machine's forwards can ever have, at a batch of 16, by its working
-# set in GB — 39 at a 24 GB Mac's (19.07), which at the 4 to 7 MB the host keeps a
-# shape is ~0.3 GB for good; 62 at a 64 GB Mac's (51.54), 159 at a 512 GB Mac's
+# set in GB — 51 at a 24 GB Mac's (19.07), which at the 4 to 7 MB the host keeps a
+# shape is ~0.3 GB for good; 82 at a 64 GB Mac's (51.54), 159 at a 512 GB Mac's
 # (412.32), where the encoder's own limit ends the ladder at 8,192. Not derived
 # from the ladder, so that a finer one (270 shapes: 1.9 GB) cannot pass: changing
-# it is a measurement, then this table.
-SHAPES_BY_WORKING_SET = {2: 17, 4: 21, 8: 28, 12: 32, 16: 37, 19.07: 39, 24: 43, 32: 50, 48: 59,
-                         51.54: 62, 64: 68, 96: 81, 128: 94, 192: 112, 256: 130, 412.32: 159}
+# it is a measurement, then this table. Since 2026-12-05 (B-25) the ladder goes
+# on past what several texts may take up to what a text alone may, at eager's
+# measured cost with a margin (_BYTES_PER_SCORE_ALONE): a text alone each, met
+# only by a text that long — 39 and 62 shapes before.
+SHAPES_BY_WORKING_SET = {2: 21, 4: 27, 8: 36, 12: 42, 16: 48, 19.07: 51, 24: 57, 32: 65, 48: 78,
+                         51.54: 82, 64: 90, 96: 105, 128: 114, 192: 125, 256: 137, 412.32: 159}
+SHAPES_AT_6_GB = 31
 
 
 @pytest.mark.parametrize("working_set_gb, shapes", SHAPES_BY_WORKING_SET.items())
 def test_the_shapes_a_machine_can_ever_have_are_few_and_pinned(working_set_gb, shapes):
-    assert len(_reachable(_share(working_set_gb), 16)) == shapes
+    assert len(_reachable(working_set_gb, 16)) == shapes
 
 
 def test_the_ladder_is_64_128_256_then_steps_of_160_up_to_the_longest_text_the_share_and_the_encoder_admit():
@@ -919,12 +869,13 @@ def test_the_ladder_is_64_128_256_then_steps_of_160_up_to_the_longest_text_the_s
     import math
     import text_embedder
     longest = Tokenized.max_seq_length
-    assert text_embedder._rungs(_share(19.07), longest) == (
-        64, 128, 256, 416, 576, 736, 896, 1056, 1216, 1376, 1536, 1696, 1856, 1929)
-    assert text_embedder._rungs(10_000, longest) == (64, 100)       # the share of these tests
+    assert text_embedder._rungs(_shares(19.07)[1], longest) == (
+        64, 128, 256, 416, 576, 736, 896, 1056, 1216, 1376, 1536, 1696, 1856, 2016, 2176, 2336,
+        2496, 2656, 2816, 2976, 3136, 3296, 3456, 3616, 3776, 3859)
+    assert text_embedder._rungs(40_000, longest) == (64, 128, 200)  # the share of these tests
     assert text_embedder._rungs(2_000, longest) == (44,)            # nothing below the top
     for working_set_gb in SHAPES_BY_WORKING_SET:
-        share = _share(working_set_gb)
+        share = _shares(working_set_gb)[1]
         rungs = text_embedder._rungs(share, longest)
         assert rungs[-1] == min(math.isqrt(int(share)), longest)
         assert list(rungs) == sorted(set(rungs))
@@ -933,28 +884,29 @@ def test_the_ladder_is_64_128_256_then_steps_of_160_up_to_the_longest_text_the_s
         assert rungs[-1] - rungs[-2] <= 160 or rungs[-2] < 256
 
 
-def test_the_ladder_never_goes_past_what_the_encoder_takes(cpu_copy, monkeypatch):
+def test_the_ladder_never_goes_past_what_the_encoder_takes(mps_share, monkeypatch):
     """BGE-M3's position table ends at 8,194 and its tokenizer cuts every text at
     8,192: a text padded past the table is a RuntimeError in the embeddings, not a
-    shape. From a working set of 344 GB the share alone would put the top at
-    8,195 and more (a 512 GB Mac's is 412): the ladder ends at the encoder's own
-    limit, and the longest text the tokenizer leaves is a forward of that rung."""
+    shape. From a working set of 86 GB the share of a text alone would put the top
+    at 8,195 and more (a 512 GB Mac's is 412): the ladder ends at the encoder's
+    own limit, and the longest text the tokenizer leaves is a forward of that
+    rung."""
     import text_embedder
     monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", "412.32")
     mps = Tokenized()
-    rungs = text_embedder._rungs(_share(412.32), mps.max_seq_length)
+    rungs = text_embedder._rungs(_shares(412.32)[1], mps.max_seq_length)
     assert rungs[-3:] == (7936, 8096, 8192)
     texts = [_words(8192, 1), _words(8097, 2), _words(4000, 3)]
     forwards, too_long = text_embedder._forwards(mps, texts, 16)
     assert too_long == []
     # the share admits one text of that length at a time; the third is in the rung of 4,096
     assert forwards == [(8192, [0]), (8192, [1]), (4096, [2])]
-    vectors, left_out = text_embedder.encode(mps, texts, batch_size=16, device="mps", name=NAME)
+    vectors, left_out = text_embedder.encode(mps, texts, batch_size=16, device="mps")
     assert left_out == set() and mps.forwards == [(1, 8192), (1, 8192), (1, 4096)]
     assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
 
 
-def test_the_share_is_mpss_whatever_attention_it_is_loaded_with(cpu_copy, monkeypatch):
+def test_the_share_is_mpss_whatever_attention_it_is_loaded_with(mps_share, monkeypatch):
     """MPS builds a forward's attention scores in device memory either way —
     eager's are PyTorch tensors, SDPA's the graph's — so the share belongs to
     the device and does not go with the policy that picks the implementation."""
@@ -963,88 +915,111 @@ def test_the_share_is_mpss_whatever_attention_it_is_loaded_with(cpu_copy, monkey
     monkeypatch.setattr(device, "attn_implementation", lambda d: None)
     mps = Tokenized()
     text_embedder.encode(mps, [_words(50, i) for i in range(5)] + [_words(100)], batch_size=4,
-                         device="mps", name=NAME)
-    assert mps.forwards == [(1, 100), (2, 64), (2, 64), (1, 64)]
+                         device="mps")
+    assert mps.forwards == [(1, 128), (2, 64), (2, 64), (1, 64)]
 
 
-def test_a_query_on_mps_is_a_forward_of_the_closed_set_like_a_pass_texts(cpu_copy):
+def test_a_query_on_mps_is_a_forward_of_the_closed_set_like_a_pass_texts(mps_share):
     """A search query makes no shape of its own: one text, in the rung of its
     length — the first, 64 tokens, for every query up to it."""
     import text_embedder
     mps = Tokenized()
     for n in (3, 10, 40, 64, 70, 99):
-        vector = text_embedder.encode_query(mps, _words(n), device="mps", name=NAME)
+        vector = text_embedder.encode_query(mps, _words(n), device="mps", max_tokens=2000)
         assert vector.shape == (1024,) and float(vector[0]) == pytest.approx(_mark(_words(n)))
-    # this share's rungs are 64 and 100
-    assert mps.forwards == [(1, 64)] * 4 + [(1, 100)] * 2
+    # this share's rungs are 64, 128 and 200
+    assert mps.forwards == [(1, 64)] * 4 + [(1, 128)] * 2
 
 
-def test_a_query_the_device_cannot_take_fails_and_never_loads_the_cpu_copy(cpu_copy):
-    """A pass gives the CPU copy back at its end and a search is no pass: what
-    a query loaded would stay, 2.3 GB, until the next pass ends. The device
-    refusing it, or the query over what the share admits alone, is what it
-    was before the closed set: no vector."""
+def test_a_query_the_device_cannot_take_fails(mps_share):
+    """A query over what the device takes alone, or one a device that refuses
+    a text of a few tokens meets: no vector — and no copy of the encoder
+    loaded for it (mps_share)."""
     import text_embedder
     with pytest.raises(text_embedder.OutOfMemory):
-        text_embedder.encode_query(Tokenized(), _words(150), device="mps", name=NAME)
+        text_embedder.encode_query(Tokenized(), _words(250), device="mps", max_tokens=2000)
     with pytest.raises(text_embedder.OutOfMemory):
         text_embedder.encode_query(Tokenized(lambda texts, batch_size: True), _words(10),
-                                   device="mps", name=NAME)
-    assert cpu_copy.loads == [] and text_embedder._cpu is None
-    assert text_embedder._refusing == set()         # a failed search is no refusing episode
+                                   device="mps", max_tokens=2000)
 
 
-def test_a_query_off_mps_is_the_encoders_vector_and_fails_when_the_device_cannot_take_it(cpu_copy):
+@pytest.mark.parametrize("device_name", ["cuda", "mps"])
+@pytest.mark.parametrize("query, kept", [
+    (_words(20_000), _words(2000)),                                   # ten times the chunk
+    (CJK * 20_000, CJK * 1998),                                       # one word of an unspaced script
+    (_words(1999) + " " + CJK * 20_000, _words(1999) + " " + CJK)])   # as much of the next as fits
+def test_a_query_ten_times_too_long_reaches_the_encoder_cut_to_its_indexs_chunk(
+        mps_share, monkeypatch, device_name, query, kept):
+    """B-18: a query reaches the accelerator at most as long as the chunks of
+    the index it searches, by the encoder's own count — a forward of one text
+    on an 8 GB Mac's share, like a chunk's."""
+    import text_embedder
+    monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", SMALL_MAC_GB)
+    model = Tokenized() if device_name == "mps" else Encoder()
+    vector = text_embedder.encode_query(model, query, device=device_name, max_tokens=2000)
+    assert model.texts == [kept] and _tokens(kept) <= 2000
+    assert float(vector[0]) == pytest.approx(_mark(kept))
+    if device_name == "mps":
+        assert model.forwards == [(1, 2016)]
+
+
+def test_a_query_off_mps_is_the_encoders_vector_and_fails_when_the_device_cannot_take_it():
     """CUDA and the CPU keep nothing per shape: the query goes through
     sentence-transformers' encode as it always did — one text, a vector — and
     out of memory only when a text of a few tokens does not fit either, or when
     this text does not fit alone and that one does."""
     import text_embedder
-    vector = text_embedder.encode_query(Encoder(), _words(10), device="cuda", name=NAME)
+    vector = text_embedder.encode_query(Encoder(), _words(10), device="cuda", max_tokens=2000)
     assert vector.shape == (1024,) and float(vector[0]) == pytest.approx(_mark(_words(10)))
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
     with pytest.raises(text_embedder.OutOfMemory, match="does not fit on cuda alone"):
-        text_embedder.encode_query(tight, " ".join([LONG] * 8), device="cuda", name=NAME)
+        text_embedder.encode_query(tight, " ".join([LONG] * 8), device="cuda", max_tokens=2000)
     with pytest.raises(text_embedder.OutOfMemory, match="out of memory on cuda"):
         text_embedder.encode_query(Encoder(lambda texts, batch_size: True), _words(10),
-                                   device="cuda", name=NAME)
-    assert cpu_copy.loads == [] and text_embedder._cpu is None
+                                   device="cuda", max_tokens=2000)
 
 
-def test_the_search_queries_go_through_the_closed_set(cpu_copy, monkeypatch):
+def test_the_search_queries_go_through_the_closed_set(mps_share, monkeypatch):
     """Discovery's bio and lyrics queries meet the encoder the passes meet, in
-    the same forwards."""
+    the same forwards — and a query ten times their indexes' chunk reaches it
+    cut to that chunk (B-18)."""
+    import enrichment_embeddings
+    import lyrics_embeddings
     import model_cache
     import search
-    from lyrics_embeddings import LyricsEmbeddingGenerator
     model = Tokenized()
     monkeypatch.setattr(model_cache, "get_model", lambda key, factory: types.SimpleNamespace(
         model=model, device="mps", model_name=NAME))
     assert float(search._encode_enrichment_query(_words(10))[0]) == pytest.approx(_mark(_words(10)))
-    gen = LyricsEmbeddingGenerator(device="mps")
+    gen = lyrics_embeddings.LyricsEmbeddingGenerator(device="mps")
     _encoder(monkeypatch, gen, model)
     assert float(gen.query_to_embedding(_words(20))[0]) == pytest.approx(_mark(_words(20)))
     assert model.forwards == [(1, 64)] * 2
+    monkeypatch.setenv("SAUTIUM_ACCEL_MEMORY_GB", SMALL_MAC_GB)
+    model.texts.clear()
+    search._encode_enrichment_query(_words(20_000))
+    gen.query_to_embedding(_words(20_000))
+    assert enrichment_embeddings.MAX_TOKENS_PER_CHUNK == lyrics_embeddings.MAX_TOKENS_PER_CHUNK == 2000
+    assert model.texts == [_words(2000)] * 2
 
 
-def test_the_fall_back_to_one_text_at_a_time_stays_on_the_closed_set(cpu_copy):
+def test_the_fall_back_to_one_text_at_a_time_stays_on_the_closed_set(mps_share):
     """Out of memory, a forward's texts go one at a time, and a text of a few
     tokens tells a full device from a text too long for it: all are shapes of
-    the set (this share's rungs are 64 and 100)."""
+    the set (this share's rungs are 64, 128 and 200)."""
     import text_embedder
     texts = [_words(30, i) for i in range(4)] + [_words(90, 9)]
     crowded = Tokenized(lambda texts, batch_size: len(texts) > 1)
-    vectors, left_out = text_embedder.encode(crowded, texts, batch_size=16, device="mps", name=NAME)
+    vectors, left_out = text_embedder.encode(crowded, texts, batch_size=16, device="mps")
     assert left_out == set()
     assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
-    assert crowded.forwards == [(1, 100), (2, 64), (1, 64), (1, 64), (2, 64), (1, 64), (1, 64)]
+    assert crowded.forwards == [(1, 128), (2, 64), (1, 64), (1, 64), (2, 64), (1, 64), (1, 64)]
     texts = ["A short one.", " ".join([LONG] * 8)]
     tight = Tokenized(lambda texts, batch_size: any(LONG in t for t in texts))
-    vectors, left_out = text_embedder.encode(tight, texts, batch_size=16, device="mps", name=NAME)
-    assert left_out == set()            # the CPU copy took the one MPS could not
+    vectors, left_out = text_embedder.encode(tight, texts, batch_size=16, device="mps")
+    assert left_out == {1} and vectors[1] is None
     # both together, that one alone, the text of a few tokens (the canary), the short one's own
     assert tight.forwards == [(2, 64), (1, 64), (1, 64), (1, 64)]
-    assert cpu_copy.forwards == [(1, 10)]
 
 
 def test_a_text_over_its_rung_is_refused_and_never_cropped():
@@ -1145,7 +1120,7 @@ def test_the_encoder_is_loaded_with_its_devices_kwargs(monkeypatch, pinned):
     monkeypatch.setattr(text_embedder, "SentenceTransformer",
                         lambda name, device, **kw: seen.append((name, device, kw)) or object())
     text_embedder._load(NAME, "mps")
-    text_embedder._load(NAME, "cpu")        # the pass's CPU copy
+    text_embedder._load(NAME, "cpu")        # a CPU node's
     assert seen == [
         (f"{NAME}@{pinned}", "mps", {"model_kwargs": {"torch_dtype": torch.bfloat16,
                                                       "attn_implementation": "eager"},
@@ -1193,7 +1168,7 @@ def test_ast_is_loaded_with_its_devices_attention(monkeypatch, device_name, atte
     monkeypatch.setattr(transformers, "ASTFeatureExtractor",
                         types.SimpleNamespace(from_pretrained=lambda name, **kw: object()))
     monkeypatch.setattr(hear21passt.base, "get_basic_model", lambda mode: Passt())
-    monkeypatch.setattr(ensemble_instruments, "pinned_passt_checkpoint", lambda: None)
+    monkeypatch.setattr(ensemble_instruments, "held_passt_checkpoint", lambda: None)
     ensemble_instruments.InstrumentEnsembleTagger(device=device_name).load()
     assert len(seen) == 1 and seen[0]["attn_implementation"] == attention
 
@@ -1227,11 +1202,12 @@ def factory_lock(monkeypatch):
 
 def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, factory_lock,
                                                                    pinned):
-    """transformers' loading patches process-wide state: the encoder's loads
-    take the search models' lock (model_cache._factory_lock) — the CPU copy,
-    loaded every pass, without a hub check — and a pass asking for the model a
-    search's factory is loading waits on that lock and finds it loaded, where
-    a single-flight event of its own had left the two waiting on each other."""
+    """transformers' loading patches process-wide state: the encoder's
+    construction takes the models' lock (model_cache._factory_lock), and a
+    pass asking for the model while another load holds it waits on that lock
+    and finds it loaded, where a single-flight event of its own had left the
+    two waiting on each other. Re-entrant: a caller that holds it already
+    takes it again."""
     import text_embedder
     seen = []
 
@@ -1240,13 +1216,9 @@ def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, 
             seen.append((name, device, kw.get("local_files_only"), _held(factory_lock)))
 
     monkeypatch.setattr(text_embedder, "SentenceTransformer", Loaded)
-    monkeypatch.setattr(text_embedder, "_cpu", None)
     monkeypatch.setattr(text_embedder, "_cache", {})
-    text_embedder._cpu_copy(NAME)
-    text_embedder._end_pass()
-    assert seen == [(f"{NAME}@{pinned}", "cpu", True, True)]
 
-    # a search's factory holds the lock while it loads; a pass asks meanwhile
+    # a load holds the lock while it constructs; a pass asks meanwhile
     passes, searched = [], []
     asking = threading.Thread(target=lambda: passes.append(
         text_embedder.get_text_embedder(NAME, "cpu")), daemon=True)
@@ -1264,19 +1236,20 @@ def test_the_encoders_loads_wait_for_any_other_load_of_the_process(monkeypatch, 
     # neither waits for the other: the pass waited on the lock, holding nothing
     assert not loading.is_alive() and not asking.is_alive()
     assert searched[0][0] and passes == [searched[0][1]]
-    assert seen[1:] == [(f"{NAME}@{pinned}", "cpu", True, True)]    # one load, the lock held
+    assert seen == [(f"{NAME}@{pinned}", "cpu", True, True)]        # one load, the lock held
 
 
 @pytest.mark.parametrize("which", ["clap", "instruments"])
 def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, factory_lock, which):
-    """Loaded from a pass (a stream's analysis, the run) beside a search's
-    load, they would race it as the text encoder would: a pass's load holds
-    the lock, and a search's factory, which holds it already, takes it
-    again."""
+    """Loaded from a pass (a stream's analysis, the run) beside another load,
+    they would race it as the text encoder would: the construction holds the
+    lock (re-entrant: a caller holding it takes it again), and what it reads
+    is fetched before it, the lock not held (B-22)."""
     import model_cache
     monkeypatch.setitem(model_cache.HUB_REVISIONS, "clap", "0" * 40)
     monkeypatch.setattr(model_cache, "_snapshot", lambda name, revision: f"{name}@{revision}")
-    held = []
+    held, fetched = [], []
+    monkeypatch.setattr(model_cache, "fetch", lambda name: fetched.append(_held(factory_lock)))
 
     def loading():
         held.append(_held(factory_lock))
@@ -1300,6 +1273,10 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
             def __init__(self, device):
                 pass
 
+            @staticmethod
+            def fetch():
+                model_cache.fetch("AST")
+
             def load(self):
                 loading()
 
@@ -1312,7 +1289,7 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
     searched = []
 
     def search():
-        with factory_lock:                          # the search's factory
+        with factory_lock:                          # a caller holding it already
             searched.append(get())
 
     t = threading.Thread(target=search, daemon=True)
@@ -1320,12 +1297,108 @@ def test_clap_and_the_instrument_pair_load_under_the_same_lock(monkeypatch, fact
     t.join(10)
     assert not t.is_alive() and len(searched) == 1
     assert held == [True, True]                     # a load each, the lock held
+    assert fetched[0] is False                      # the pass's fetch, outside it
+
+
+@pytest.fixture
+def models_kept(monkeypatch):
+    """model_cache's registries of the test's own, the models kept: nothing
+    is given back meanwhile."""
+    import model_cache
+    for name, value in (("_cache", {}), ("_load_events", {}), ("_fetches", {}),
+                        ("_owed", set()), ("_holds", {m: [] for m in model_cache.MODELS}),
+                        ("_kept", True), ("_listeners", [])):
+        monkeypatch.setattr(model_cache, name, value)
+    return model_cache
+
+
+def test_a_pass_loads_its_encoder_while_a_search_load_downloads_and_warms_up(
+        monkeypatch, factory_lock, pinned, models_kept):
+    """B-22: a search's MADLAD load fetched its 3 GB and warmed up holding
+    the models' lock, and a pass whose load came meanwhile waited for all of
+    it, holding the accelerator's lane. The lock is the construction's alone:
+    the pass loads beside the slow fetch and the slow warm-up, and nobody is
+    handed the translator before it is warm."""
+    pytest.importorskip("transformers")
+    import text_embedder
+    mc = models_kept
+    translation = mc.model_module("translation")
+    fetching, fetched = threading.Event(), threading.Event()
+    warming, warmed = threading.Event(), threading.Event()
+    seen = []
+
+    def ensure():
+        seen.append(("fetch", _held(factory_lock)))
+        fetching.set()
+        assert fetched.wait(10)
+        return "/a/prebuilt/snapshot"
+
+    def to_english(self, text):
+        seen.append(("warm-up", _held(factory_lock)))
+        warming.set()
+        assert warmed.wait(10)
+        return text
+
+    monkeypatch.setattr(translation, "ensure_ct2_model", ensure)
+    monkeypatch.setattr(translation, "AutoTokenizer", types.SimpleNamespace(
+        from_pretrained=lambda *a, **kw: seen.append(("construction", _held(factory_lock)))))
+    monkeypatch.setitem(sys.modules, "ctranslate2",
+                        types.SimpleNamespace(Translator=lambda *a, **kw: object()))
+    monkeypatch.setattr(translation.QueryTranslator, "to_english", to_english)
+
+    class Loaded:
+        def __init__(self, name, device, **kw):
+            seen.append(("the pass's encoder", _held(factory_lock)))
+
+    monkeypatch.setattr(text_embedder, "SentenceTransformer", Loaded)
+    monkeypatch.setattr(text_embedder, "_cache", {})
+
+    def a_pass():
+        got = []
+        t = threading.Thread(target=lambda: got.append(
+            text_embedder.get_text_embedder(NAME, "cpu")), daemon=True)
+        t.start()
+        t.join(5)
+        return got
+
+    search = threading.Thread(target=lambda: mc.get_model("translate", mc.LOADERS["translate"]),
+                              daemon=True)
+    search.start()
+    assert fetching.wait(10)                        # the search's load fetches its files
+    assert a_pass()                                 # the pass loads meanwhile
+    fetched.set()
+    assert warming.wait(10)                         # constructed, warming up
+    text_embedder._cache.clear()
+    assert a_pass()                                 # beside the warm-up too
+    assert mc.is_loading("translate") and not mc.is_loaded("translate")
+    warmed.set()
+    search.join(10)
+    assert not search.is_alive() and mc.is_loaded("translate")
+    assert seen == [("fetch", False), ("the pass's encoder", True), ("construction", True),
+                    ("warm-up", False), ("the pass's encoder", True)]
+
+
+def _a_bin_load_refused(tmp_path, monkeypatch):
+    """A model's load as BGE-M3 ships it, a .bin read by transformers'
+    load_state_dict, whose torch.load the system refuses the mmap of its
+    2.27 GB (ENOMEM): what reaches the loader is transformers' own OSError."""
+    import torch
+    from transformers.modeling_utils import load_state_dict
+    path = tmp_path / "pytorch_model.bin"
+    torch.save({"w": torch.zeros(1)}, path)
+
+    def refused(*a, **kw):
+        raise RuntimeError(f"unable to mmap 2271064456 bytes from file <{path}>: "
+                           "Cannot allocate memory (12)")
+
+    monkeypatch.setattr(torch, "load", refused)
+    return lambda name, device, **kw: load_state_dict(str(path))
 
 
 def test_the_systems_own_out_of_memory_is_out_of_memory(tmp_path, monkeypatch):
-    """A weights file's mmap that ENOMEM refuses — the CPU copy's load on a
-    Mac out of memory — is no other failure, re-raised by transformers too:
-    the words of the error that says so, read down the chain its traceback
+    """A weights file's mmap that ENOMEM refuses — a model's load on a Mac
+    out of memory — is no other failure, re-raised by transformers too: the
+    words of the error that says so, read down the chain its traceback
     shows."""
     import errno
     import device
@@ -1377,7 +1450,7 @@ def no_collection():
         gc.enable()
 
 
-def test_a_try_out_of_memory_leaves_nothing_of_itself_kept(cpu_copy, monkeypatch, no_collection):
+def test_a_try_out_of_memory_leaves_nothing_of_itself_kept(no_collection):
     """Only the words of an out of memory are kept: the error's traceback
     holds the frames of the try that failed and what they allocated, which
     the retry after it needs freed — at once, not at a collection."""
@@ -1394,44 +1467,9 @@ def test_a_try_out_of_memory_leaves_nothing_of_itself_kept(cpu_copy, monkeypatch
         raise RuntimeError("MPS backend out of memory (MPS allocated: 1.36 GiB, other "
                            "allocations: 31.94 GiB, max allowed: 30.19 GiB)")
 
-    monkeypatch.setattr(text_embedder, "_load", failing)
     vectors, why = text_embedder._encoded(types.SimpleNamespace(encode=failing), ["a"], 1)
-    try:
-        text_embedder._cpu_copy(NAME)
-    except text_embedder.OutOfMemory as e:
-        stopped = str(e)
-    assert len(allocated) == 2 and [kept() for kept in allocated] == [None, None]
+    assert len(allocated) == 1 and allocated[0]() is None
     assert vectors is None and why.startswith("MPS backend out of memory")
-    assert stopped.startswith(f"out of memory loading {NAME} on the cpu: MPS backend")
-
-
-def test_a_refusal_said_keeps_nothing_of_the_pass(cpu_copy, monkeypatch, caplog, no_collection):
-    """The refusal's line keeps the words of the error, not the error: a log
-    handler that keeps its records (pytest's own, a buffer) would keep the
-    error's frames, and with them the CPU copy the pass gave back. The copy
-    goes by its last reference — no collection, the pass end's own included,
-    which would also free an error kept in a cycle."""
-    import gc
-    import weakref
-    import device
-    import text_embedder
-    caplog.set_level(logging.WARNING, logger="text_embedder")
-    copies, collections = [], []
-    real_collect = gc.collect
-    monkeypatch.setattr(gc, "collect", lambda *a: collections.append(1) or real_collect(*a))
-
-    def load(name, device, **kw):
-        copy = Tokenized()
-        copies.append(weakref.ref(copy))
-        return copy
-
-    monkeypatch.setattr(text_embedder, "_load", load)
-    with device.heavy_pass("a text pass"):
-        vectors, left_out = text_embedder.encode(Tokenized(lambda texts, batch_size: True),
-                                                 [_words(10)], batch_size=4, device="mps",
-                                                 name=NAME)
-    assert left_out == set() and len(_refusals(caplog)) == 1
-    assert len(copies) == 1 and copies[0]() is None and collections == []
 
 
 @pytest.mark.parametrize("kind", [*PASSES, "audio"])

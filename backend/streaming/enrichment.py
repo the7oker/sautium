@@ -570,8 +570,15 @@ class PreviewEnricher(_StreamWorker):
                  if "audio_features" in make else None)
         instruments = self._tag(analyzer, track_id, audio) if "track_instruments" in make else None
         # Balanced-grid segments from the full streamed audio; the track
-        # vector is their normalized mean.
-        computed = embedder._compute_segments(audio) if "embeddings" in make else None
+        # vector is their normalized mean. A device out of memory for them is
+        # no reason to lose the stream's other records — it may be the
+        # track's one full listen: no embedding, as when the forward fails
+        from device import DeviceFull
+        try:
+            computed = embedder._compute_segments(audio) if "embeddings" in make else None
+        except DeviceFull as e:
+            logger.error("preview enrich: no embedding for %s — %s", track_id, e)
+            computed = None
         del audio
 
         from audio_analysis import save_features, save_instruments

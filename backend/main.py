@@ -816,8 +816,8 @@ async def lifespan(app: FastAPI):
     elif _profile.device == "cpu":
         logger.warning("No GPU detected. Audio embedding will be slow.")
     # Without a cap torch claims every core for intra-op parallelism and
-    # starves the decode pool + event loop: CPU-only machines, and an MPS
-    # node's CPU copy of the text encoder.
+    # starves the decode pool + event loop: CPU-only machines, and what an
+    # MPS node runs on its CPU.
     capped = hardware_profile.cap_torch_threads(_profile)
     if capped:
         logger.info(f"torch CPU threads capped at {capped}")
@@ -2871,38 +2871,6 @@ def _require_models() -> None:
                    + " — analysis arrives from other Sautium nodes")
 
 
-@app.post("/embeddings/generate")
-async def generate_embeddings_endpoint(
-    limit: Optional[int] = None,
-    batch_size: Optional[int] = None,
-) -> Dict[str, Any]:
-    """
-    Run the sonic pass (segments + features) over the tracks that lack them.
-
-    Args:
-        limit: Maximum number of tracks to process.
-        batch_size: Override default batch size.
-
-    Returns:
-        Statistics about the pass.
-    """
-    _require_models()
-    import model_cache
-    from embeddings import sonic_pass
-
-    try:
-        logger.info(f"Starting the sonic pass (limit={limit}, batch_size={batch_size})")
-        with model_cache.held("clap", "POST /embeddings/generate"):
-            stats = sonic_pass(limit=limit, batch_size=batch_size)
-        return {
-            "success": True,
-            "statistics": stats,
-        }
-    except Exception as e:
-        logger.error(f"Embedding generation failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 # -- Enrichment background task -----------------------------------------------
 
 _enrich_state: Dict[str, Any] = {
@@ -2973,7 +2941,8 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # audio half included), is no success of the run: what it left waits
         # for the next one
         unfinished = [f"{name} {'stopped (out of memory)' if part.get('stopped') else 'failed'}"
-                      for name, part in (("audio analysis", gpu_s), ("text", text_s),
+                      for name, part in (("audio analysis", gpu_s), ("sonic", sonic_s),
+                                         ("instruments", instr_s or {}), ("text", text_s),
                                          ("lyrics emb", lyrics_emb_s),
                                          ("enrichment emb", enrich_emb_s), ("bio emb", bio_emb_s),
                                          ("genre emb", enrich_emb_s.get("genre_descs", {})))
@@ -2997,12 +2966,6 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         state["running"] = False
         state["step"] = "done"
         _notify_library_subs_safe()
-
-
-def _fetch_lyrics_sync(limit=None, cancel_flag=None, progress_cb=None):
-    """Fetch lyrics synchronously. Delegates to track_enrichment._fetch_lyrics_batch."""
-    from track_enrichment import _fetch_lyrics_batch
-    return _fetch_lyrics_batch(limit=limit, cancel_flag=cancel_flag, progress_cb=progress_cb)
 
 
 @app.post("/enrich/start")
@@ -3065,76 +3028,6 @@ async def enrich_status() -> Dict[str, Any]:
         "progress": _enrich_state["progress"],
         "result": _enrich_state["result"],
     }
-
-
-# Keep simple sync endpoints for backward compat / direct calls
-@app.post("/enrich")
-async def enrich_tracks_endpoint(
-    limit: Optional[int] = None,
-    skip_sonic: bool = False,
-    skip_lastfm: bool = False,
-    skip_instruments: bool = False,
-) -> Dict[str, Any]:
-    """Run enrichment synchronously (for CLI/Docker use). Prefer /enrich/start for UI.
-    The instrument pass follows the owner's switch unless skipped here."""
-    import asyncio
-    _require_models()
-    from track_enrichment import TrackEnrichmentPipeline
-
-    def _run():
-        import model_cache
-        _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-        with model_cache.held(("clap", "tagger", "text"), "POST /enrich"):
-            # The pipeline's generators go with it, before its hold's end
-            return TrackEnrichmentPipeline(
-                skip_sonic=skip_sonic,
-                skip_lastfm=_skip_lastfm,
-                skip_instruments=skip_instruments,
-            ).enrich_tracks(limit=limit)
-
-    try:
-        stats = await asyncio.to_thread(_run)
-        return {"success": True, "statistics": stats}
-    except Exception as e:
-        logger.error(f"Enrichment failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/fetch-lyrics")
-async def fetch_lyrics_endpoint(
-    limit: Optional[int] = None,
-) -> Dict[str, Any]:
-    """Fetch lyrics synchronously."""
-    import asyncio
-    try:
-        stats = await asyncio.to_thread(_fetch_lyrics_sync, limit)
-        return {"success": True, "statistics": stats}
-    except Exception as e:
-        logger.error(f"Lyrics fetch failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/lyrics/embeddings/generate")
-async def generate_lyrics_embeddings_endpoint(
-    limit: Optional[int] = None,
-    batch_size: Optional[int] = None,
-) -> Dict[str, Any]:
-    """Generate embeddings from track lyrics for semantic lyrics search."""
-    import asyncio
-    import model_cache
-    from lyrics_embeddings import generate_lyrics_embeddings
-
-    def _run():
-        with model_cache.held("text", "POST /lyrics/embeddings/generate"):
-            return generate_lyrics_embeddings(limit=limit, batch_size=batch_size)
-
-    try:
-        stats = await asyncio.to_thread(_run)
-        return {"success": True, "statistics": stats}
-    except Exception as e:
-        logger.error(f"Lyrics embedding generation failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
 
 
 # -- Routers & Static Files ---------------------------------------------------
