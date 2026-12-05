@@ -153,3 +153,29 @@ def test_a_backend_that_dies_after_its_window_is_not_reported_up(tmp_path, monke
     late.join(10)
     assert not late.is_alive() and listener.closed
     assert not came_up.is_set()
+
+
+def test_the_launchers_backend_takes_no_forwarded_client_address(monkeypatch):
+    """uvicorn's proxy headers off, as Docker's entrypoint has them (BACKLOG
+    B-109): no request names its own client address."""
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "backend"))
+    import serving
+    import uvicorn
+
+    class Built(Exception):
+        pass
+
+    made = {}
+
+    def config(*args, **kwargs):
+        made.update(kwargs)
+        raise Built
+
+    monkeypatch.setattr(uvicorn, "Config", config)
+    monkeypatch.setattr(serving, "served", lambda: None)
+    monkeypatch.setenv("SAUTIUM_START_TOKEN", "tok")
+    monkeypatch.setattr(sys, "argv", ["backend_serve", "18999"])
+    with pytest.raises(Built):
+        backend_serve.main()
+    assert made["proxy_headers"] is False

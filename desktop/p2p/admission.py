@@ -189,17 +189,14 @@ def sign_quote(sign: Callable[[bytes], bytes], core: dict) -> str:
 
 
 def verify_quote(core: dict, sig_hex: str, server_pubkey: str) -> bool:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
     try:
         if not isinstance(core, dict) or core.get("v") != QUOTE_VERSION:
             return False
         if core.get("server", "").lower() != server_pubkey.lower():
             return False
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(server_pubkey)).verify(
-            bytes.fromhex(sig_hex), quote_message(core))
-        return True
-    except (InvalidSignature, ValueError, TypeError, KeyError):
+        return verify_signature(quote_message(core), bytes.fromhex(sig_hex), server_pubkey)
+    except (ValueError, TypeError, KeyError):
         return False
 
 

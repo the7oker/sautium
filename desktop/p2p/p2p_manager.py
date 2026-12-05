@@ -30,10 +30,12 @@ from desktop.p2p.lan_discovery import LANDiscovery
 from desktop.p2p.lb_slice_cycle import LbSliceCycle
 from desktop.p2p.mb_slice_cycle import MbSliceCycle
 from desktop.p2p.sync_walk import SyncWalk
-from desktop.p2p.sync_server import SyncServer
+from desktop.p2p.sync_server import NoListener, SyncServer
 from desktop.p2p.upnp_service import UPnPService, leads_here
 
 logger = logging.getLogger(__name__)
+
+_NO_LISTENER = "the peer surface has no listener"
 
 
 def _said_if_failed(future) -> None:
@@ -179,6 +181,7 @@ class P2PManager:
             backend_port=backend_port,
             mb_serve=self.config.get("mb_slice", {}).get("serve", True),
         )
+        self._no_listener = False
         try:
             self._sync_server.read_dumps()
         except psycopg2.Error as e:
@@ -204,8 +207,8 @@ class P2PManager:
         # ports here — the backend has no app-level auth (see CLAUDE.md
         # "Security Posture"). docker_ports above is for LAN-discovery
         # probing of localhost only.
-        self._upnp = UPnPService(ports=[http_port], leads_here=leads_here(
-            lambda: (account_info or {}).get("public_key_hex")))
+        self._upnp = UPnPService(ports=[http_port], gate=self._holds_peer_port,
+                                 leads_here=leads_here(lambda: (account_info or {}).get("public_key_hex")))
         self._sync_server.own_addresses = lambda: public_addresses(self._upnp, self._dht_service)
         # The pull side, shared with the Docker backend: this runtime's
         # services go in as dependencies (desktop/p2p/sync_walk.py).
@@ -285,7 +288,7 @@ class P2PManager:
                         announce_port=self._announce_port,
                         dht=self._dht_service,
                         lan=self._lan_discovery,
-                        heuristic=lambda: upnp_heuristic(self._upnp, self._dht_service),
+                        heuristic=self._local_tells,
                         own_addresses=lambda: public_addresses(self._upnp, self._dht_service),
                         on_reachability=self._apply_reachability,
                         on_incoming=self._chat_incoming,
@@ -383,7 +386,7 @@ class P2PManager:
         try:
             # Start HTTP sync server
             _progress("Starting sync server...")
-            await self._sync_server.start()
+            await self._open_listener()
 
             # Start LAN discovery (always — works behind any NAT); it beacons
             # only while P2P sharing is on (_sharing_changed follows the switch)
@@ -391,8 +394,8 @@ class P2PManager:
             await self._sharing_changed()
             await self._lan_discovery.start()
 
-            # Try UPnP port mapping (best-effort)
-            if self._upnp.is_available:
+            # Try UPnP port mapping (best-effort) — of a port something holds
+            if self._upnp.is_available and not self._no_listener:
                 _progress("Trying UPnP port mapping...")
                 ext_ip = await asyncio.get_event_loop().run_in_executor(
                     None, self._upnp.open_ports
@@ -413,7 +416,7 @@ class P2PManager:
             # unreachable node's announces are dead-address DHT pollution.
             # The probe/passive signals refine this in the chat client's
             # reachability loop.
-            heuristic = upnp_heuristic(self._upnp, self._dht_service)
+            heuristic = self._local_tells()
             if heuristic:
                 self._dht_service.set_announces_enabled(False)
                 _progress(f"Reachability: {heuristic[0]} — "
@@ -501,9 +504,9 @@ class P2PManager:
                     )
                     try:
                         await self._sync_server.stop()
-                        await self._sync_server.start()
-                        self._health_fail_count = 0
-                        _progress("Sync server restarted")
+                        if await self._open_listener():
+                            self._health_fail_count = 0
+                            _progress("Sync server restarted")
                     except Exception as e:
                         logger.error(f"Sync server restart failed: {e}")
 
@@ -555,6 +558,50 @@ class P2PManager:
         )
         self._walk.first_source.set()
 
+    async def _open_listener(self) -> bool:
+        """The peer surface's listener, over TLS bound to the node key or not
+        at all (SECURITY-PRE-RELEASE §8 Q5, B-108). A TLS setup that fails is
+        said once, at error level, and leaves the port without a listener
+        until the launcher's next start: the rest of P2P goes on, as on a
+        node nobody can reach, and the health check asks no restart.
+
+        The node stops naming the port — a router's mapping of a port nothing
+        of Sautium holds would reach whatever process binds it next: the
+        mapping goes and is not renewed (the UPnP gate refuses another), the
+        LAN beacon stops, and the verdict is "unreachable" at once and at
+        every probe after (_local_tells) — with it the DHT's own announces,
+        the relay role and the directory's registration stop, and the chat
+        client takes relays. What it said before lives out its time with
+        others: a DHT entry its TTL, a LAN peer's entry its expiry."""
+        try:
+            await self._sync_server.start()
+            return True
+        except NoListener as e:
+            self._no_listener = True
+            logger.error(f"{e} — P2P goes on without it until the launcher's next start")
+            self._lan_discovery.set_beaconing(False)
+            if self._upnp_renewal_task is not None:
+                self._upnp_renewal_task.cancel()
+            await asyncio.get_running_loop().run_in_executor(None, self._upnp.close_ports)
+            if self._chat_client is not None and self._chat_client.running:
+                await self._chat_client.note_unreachable(_NO_LISTENER)
+            else:
+                # A client not started yet finds it at its first probe
+                await self._apply_reachability("unreachable", _NO_LISTENER)
+            return False
+
+    def _holds_peer_port(self) -> bool:
+        """The UPnP gate: a port is mapped only while its listener holds it."""
+        return not self._no_listener
+
+    def _local_tells(self) -> Optional[tuple]:
+        """The verdict's local tells, no network calls: a peer surface with no
+        listener (nobody reaches a port nothing holds), else the router's
+        (upnp_heuristic)."""
+        if self._no_listener:
+            return ("unreachable", _NO_LISTENER)
+        return upnp_heuristic(self._upnp, self._dht_service)
+
     async def _check_sync_server_health(self) -> bool:
         """Check if the sync server is actually accepting connections.
 
@@ -566,6 +613,8 @@ class P2PManager:
         self-connection probe every 3 consecutive failures to avoid
         false positives from transient network hiccups.
         """
+        if self._no_listener:
+            return None
         if not self._sync_server or not self._sync_server._site:
             return "no site"
 
@@ -1232,7 +1281,7 @@ class P2PManager:
         async with self._sharing_lock:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)
-            self._lan_discovery.set_beaconing(passing_on)
+            self._lan_discovery.set_beaconing(passing_on and not self._no_listener)
             if on and self._sharing_read is False:
                 self._walk.request("sharing")
             self._sharing_read = on
