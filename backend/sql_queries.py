@@ -459,6 +459,35 @@ ARTIST_COMPOSER_ONLY = """(NOT EXISTS (SELECT 1 FROM track_artists ta
                    JOIN owned_files f ON f.track_id = tc.track_id
                   WHERE tc.artist_id = a.id))"""
 
+# How long the source's verdict on an entity keeps it out of a planner
+# (external_metadata `em`, its updated_at the time it was asked). It expires
+# because none of these are permanent facts: a Last.fm HTTP 500 is a bad
+# minute, an artist absent today gets added tomorrow, a bio no one wrote today
+# gets written — without a window the first bad answer we ever got about an
+# entity is the last answer we ever accept. An error is kept 7 days; a "not
+# found" and a "found, no bio" (`success` with no text stored) 90.
+#
+# No attempt counter and no exponential curve: a repeated failure refreshes
+# updated_at, so the window itself already spaces the retries.
+NEGATIVE_CACHE_WINDOW = """
+    AND em.updated_at > NOW() - (CASE em.fetch_status
+                                     WHEN 'error' THEN INTERVAL '7 days'
+                                     ELSE INTERVAL '90 days' END)
+"""
+
+# Whether Last.fm is due to be asked for the bio of an `artists` row aliased
+# `a`: no text of one stored (a row of its page and counts alone is no bio,
+# B-27) and no verdict of the source within its window — the one precondition
+# of every asker (the background step, an opened composer's page, the
+# pipeline's network half).
+ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
+                    WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
+                      AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))
+     AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                      WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                        AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
+    + NEGATIVE_CACHE_WINDOW + ")"
+
 # An artist nothing credits — no track, no album, no credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists
 # carries (track_credits.artist_id RESTRICTs, so one without it fails).

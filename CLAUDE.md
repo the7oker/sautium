@@ -581,7 +581,8 @@ See:
   error isolation. A failure on one track must not stop the run.
 - **Each step checks its own precondition.** The bio step
   (`background_enrichment._step_missing_artists`) picks only artists with
-  no Last.fm bio and no recent "not found" or error; the gender and vocalist
+  no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, every
+  asker's one precondition: "not found", "found, no bio" or an error); the gender and vocalist
   classifiers (`LastFmService._update_artist_gender`,
   `_update_artist_is_vocalist`) run only on a bio just stored, etc.
 - **Explicit per-step stats.** Return a dict of `{step: count}` and log
@@ -612,7 +613,11 @@ See:
   whose pages have a bio before anyone opens one; a tracklist's name-only
   credits carry neither (on the master, 2026-11-28: 84 of the 384 599
   artists with no bio pass it). An artist Last.fm does not know is asked
-  once in 90 days: the verdict's `updated_at` is when it was asked.
+  once in 90 days: the verdict's `updated_at` is when it was asked; so is
+  one it knows and has no bio for — an answer that is its link line alone
+  is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
+  counts, the text is not stored, and the embedding pass embeds what a
+  person reads, without Last.fm's licence tail).
 - **Background work waits while HQPlayer plays on this machine** (since
   2026-11-28, LISTEN-YIELD-1): one switch, `load_meter.listening`, set where
   every status passes (`PlaybackManager._push_status`: HQPlayer here playing,

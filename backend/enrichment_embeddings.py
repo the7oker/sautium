@@ -6,7 +6,8 @@ Long texts are chunked to MAX_TOKENS_PER_CHUNK, well within the model's 8192 tok
 
 Pipeline:
   1. Fetch text from artist_bios / genre_descriptions
-  2. Strip HTML tags, clean whitespace
+  2. Strip HTML tags, clean whitespace — a bio as a person reads it, without
+     Last.fm's tail (lastfm.bio_text)
   3. Prepend entity context ("Artist: Name. ...")
   4. Chunk if text exceeds model token limit
   5. Encode each chunk → store in corresponding embedding table
@@ -25,6 +26,7 @@ from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
+from lastfm import bio_text, strip_html
 from models import EmbeddingModel
 from text_embeddings import save_vectors
 from uuid_utils import embedding_model_uuid
@@ -35,19 +37,13 @@ logger = logging.getLogger(__name__)
 # retrieval granularity (enough context per chunk, minimal chunking).
 MAX_TOKENS_PER_CHUNK = 2000
 
-
-def strip_html(s: str) -> str:
-    """Strip HTML tags and decode common entities."""
-    if not s:
-        return ""
-    # Remove HTML tags
-    text = re.sub(r'<[^>]+>', '', s)
-    # Decode common HTML entities
-    text = text.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
-    text = text.replace('&quot;', '"').replace('&#39;', "'").replace('&nbsp;', ' ')
-    # Collapse whitespace
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
+# The rule of the text a bio's chunks were made from
+# (artist_bio_embeddings.text_rule): 1, Last.fm's answer whole, its link and
+# licence included — the same ~25 words at the end of every bio pulled every
+# vector together (B-27); 2 (2026-12-05), the bio as lastfm.bio_text reads it.
+# A bio whose chunks are of an older rule is embedded again by the pass, its
+# old chunks searched until the new ones are written.
+BIO_TEXT_RULE = 2
 
 
 def split_into_chunks(text: str, max_tokens: int = MAX_TOKENS_PER_CHUNK) -> List[str]:
@@ -141,26 +137,25 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
         stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0}
         start = time.time()
 
-        # Find artists with bios that need embeddings
-        where_parts = ["(ab.content IS NOT NULL OR ab.summary IS NOT NULL)"]
-        if not force:
-            where_parts.append(
-                "a.id NOT IN (SELECT DISTINCT abe.artist_id FROM artist_bio_embeddings abe)"
-            )
-        where_clause = "WHERE " + " AND ".join(where_parts)
-
+        # Artists with a bio and no chunk of this rule; a bio never embedded
+        # before one whose chunks are of an older rule, which stay searched
+        # meanwhile. A row of Last.fm's page and counts alone holds no text
+        # (lastfm.store_artist_metadata).
+        fresh = "" if force else """
+              AND NOT EXISTS (SELECT 1 FROM artist_bio_embeddings abe
+                               WHERE abe.artist_id = a.id AND abe.text_rule = :rule)"""
         query_sql = f"""
-            SELECT DISTINCT ON (a.id) a.id as artist_id, a.name,
-                   ab.content, ab.summary
+            SELECT a.id as artist_id, a.name, ab.content, ab.summary
             FROM artists a
             JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
-            {where_clause}
-            ORDER BY a.id, ab.content IS NOT NULL DESC
+            WHERE (ab.content IS NOT NULL OR ab.summary IS NOT NULL){fresh}
+            ORDER BY EXISTS (SELECT 1 FROM artist_bio_embeddings abe
+                              WHERE abe.artist_id = a.id), a.id
         """
         if limit:
             query_sql += f" LIMIT {limit}"
 
-        rows = db.execute(sa_text(query_sql)).fetchall()
+        rows = db.execute(sa_text(query_sql), {"rule": BIO_TEXT_RULE}).fetchall()
         if not rows:
             logger.info("No artists pending bio embedding generation")
             return stats
@@ -200,9 +195,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
 
             for row in batch_rows:
-                # Prefer content (full text), fall back to summary
-                raw = row.content or row.summary or ""
-                cleaned = strip_html(raw)
+                cleaned = bio_text(row.summary, row.content)
                 if not cleaned:
                     stats["skipped"] += 1
                     continue
@@ -235,8 +228,14 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             batch_vectors = [(artist_id, chunk_index, chunk_text[:500], vector)
                     for (artist_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
                     if artist_id not in batch_failed]
+            # An older rule's chunks give way in the transaction that writes
+            # the new ones: a bio is searched by one set or the other
+            db.execute(sa_text("DELETE FROM artist_bio_embeddings "
+                               "WHERE artist_id = ANY(CAST(:ids AS uuid[])) AND text_rule <> :rule"),
+                       {"ids": list({str(r[0]) for r in batch_vectors}), "rule": BIO_TEXT_RULE})
             rows_written = save_vectors(db, "artist_bio_embeddings", "artist_id", "artists",
-                                        model_record.id, batch_vectors)
+                                        model_record.id, batch_vectors,
+                                        fixed={"text_rule": BIO_TEXT_RULE})
             stats["chunks"] += len(rows_written)
             written = set(rows_written)
             stats["failed"] += len(batch_failed)

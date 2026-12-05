@@ -162,6 +162,40 @@ def _first_text(doc: Document, tag: str) -> Optional[str]:
     return nodes[0].firstChild.wholeText.strip() or None
 
 
+def strip_html(s: str) -> str:
+    """Strip HTML tags and decode common entities."""
+    if not s:
+        return ""
+    text = re.sub(r'<[^>]+>', '', s)
+    text = text.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+    text = text.replace('&quot;', '"').replace('&#39;', "'").replace('&nbsp;', ' ')
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+# What Last.fm appends to every bio: its link back, its licence, and on a
+# text taken from Wikipedia that notice. A person reads the text before the
+# first of them (app-shell.js trimLastFmTail).
+_BIO_TAIL = re.compile(
+    r"Read more on Last\.fm|User-contributed text is available"
+    r"|This article uses material from the Wikipedia article")
+
+
+def bio_text(summary: Optional[str], content: Optional[str]) -> str:
+    """The biography in one Last.fm answer — its content, else its summary —
+    as a person reads it: the HTML stripped and the tail cut. Empty where the
+    answer has none: an artist Last.fm knows but no one wrote about is
+    answered with a summary of the link line alone, `Read more on Last.fm`,
+    which until 2026-12-05 was stored and embedded as a bio (B-27)."""
+    for raw in (content, summary):
+        cleaned = strip_html(raw)
+        tail = _BIO_TAIL.search(cleaned)
+        if tail:
+            cleaned = cleaned[:tail.start()].strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
 def _artist_info(doc: Document) -> Dict[str, Any]:
     """The fields enrichment keeps from one artist.getInfo answer."""
     return {
@@ -368,40 +402,30 @@ class LastFmService:
             {"m": data.get("lastfm_mbid"), "a": str(artist_id)},
         )
 
-        # Store bio in normalized table
-        if data.get("bio"):
-            existing = db.query(ArtistBio).filter(
-                ArtistBio.artist_id == artist_id,
-                ArtistBio.source == "lastfm"
-            ).first()
-
-            stats = data.get("stats", {})
-
-            if existing:
-                # Update existing
-                existing.summary = data["bio"].get("summary")
-                existing.content = data["bio"].get("content")
-                existing.url = data["bio"].get("url")
-                existing.listeners = stats.get("listeners")
-                existing.playcount = stats.get("playcount")
-                logger.debug(f"Updated bio for artist {artist_id} ({artist_name})")
-            else:
-                # Create new
-                bio = ArtistBio(
-                    artist_id=artist_id,
-                    source="lastfm",
-                    summary=data["bio"].get("summary"),
-                    content=data["bio"].get("content"),
-                    url=data["bio"].get("url"),
-                    listeners=stats.get("listeners"),
-                    playcount=stats.get("playcount")
-                )
-                db.add(bio)
-                logger.debug(f"Created bio for artist {artist_id} ({artist_name})")
-
-            stored["bio"] = True
-        else:
-            # Artist found but no bio — record in external_metadata to avoid re-processing
+        # The row is Last.fm's word on the artist: its page (the credit link
+        # of the API terms) and its counts (the local rarity proxy) whatever
+        # the answer, the bio's text only where the answer has one. A text
+        # stored before stays when an answer has none.
+        bio = data["bio"]
+        has_bio = bool(bio_text(bio.get("summary"), bio.get("content")))
+        stats = data.get("stats", {})
+        row = db.query(ArtistBio).filter(
+            ArtistBio.artist_id == artist_id,
+            ArtistBio.source == "lastfm"
+        ).first()
+        if row is None:
+            row = ArtistBio(artist_id=artist_id, source="lastfm")
+            db.add(row)
+        if has_bio:
+            row.summary = bio.get("summary")
+            row.content = bio.get("content")
+        row.url = bio.get("url")
+        row.listeners = stats.get("listeners")
+        row.playcount = stats.get("playcount")
+        stored["bio"] = has_bio
+        if not has_bio and row.summary is None and row.content is None:
+            # Last.fm's verdict that it has no bio, the step's to wait out
+            # (sql_queries.ARTIST_BIO_DUE)
             self._upsert_metadata(
                 db,
                 entity_type="artist",
@@ -412,7 +436,6 @@ class LastFmService:
                 fetch_status="success",
             )
             logger.debug(f"Artist {artist_id} ({artist_name}) found on Last.fm but has no bio")
-            stored["bio"] = False
 
         # Store tags in normalized tables
         if data.get("tags"):
@@ -744,7 +767,7 @@ class LastFmService:
             existing.fetch_status = fetch_status
             existing.error_message = error_message
             # updated_at is when Last.fm was last asked — the planners' window
-            # (background_enrichment._NEGATIVE_CACHE_WINDOW). A verdict of the
+            # (sql_queries.NEGATIVE_CACHE_WINDOW). A verdict of the
             # same words changes no other value, so without this the ORM sends
             # no UPDATE, the table's trigger never runs, and an expired
             # not-found was asked again on every pass (B-176)
