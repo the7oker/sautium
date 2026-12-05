@@ -759,6 +759,30 @@ def test_a_slot_no_file_move_reached_goes_to_its_key_and_one_the_files_cannot_te
     assert [t for t, _, _ in _slot_of(cur, told_nothing)] == [mona[0]]
 
 
+def test_a_slot_a_later_stamp_tells_apart_leaves_at_the_next_settle(cur, mb, library):
+    """A carried slot of another recording on a track whose file is bound to
+    nothing stays (a collapse nulls the stamps it doubts); the canon's next
+    pass stamps the file and ends with a settle, which sends the slot on —
+    a node reaches the same state whether the stamp came before its start's
+    sweep or after (CANON-SYNC-1E review round 1)."""
+    import db_migrate
+    artist = "Nat King Cole"
+    _import(_md(library, "Azure", 1, "Azure‐té", artist, 180.0, album="Azure"))
+    _settle()
+    (azure,) = _on(cur, "Azure‐té")
+    album = _phantom_slot_on(cur, azure, artist, _recording(mb, "Azure‐tè", artist))
+    assert db_migrate._slots_off_owned()["slots"] == 0
+    _bind(cur, "Azure‐té", _recording(mb, "Azure‐té", artist))
+    cur.execute("SELECT album_variant_id FROM media_files WHERE track_id = %s", (azure,))
+    copy = cur.fetchone()["album_variant_id"]
+    from database import SessionLocal
+    with SessionLocal() as db:        # as the canon's pass ends: its artists' copies
+        occurrence.settle_copies(db, [copy], complete=True)
+        db.commit()
+    assert _slot_of(cur, album) == [(str(track_uuid("Azure‐tè", artist)), "Azure‐tè", artist)]
+    assert _on(cur, "Azure‐té") == [azure]
+
+
 @pytest.mark.parametrize("shape", ["slot_merged", "file_merged", "both_merged", "forwarded"])
 def test_a_slot_of_the_files_recording_under_another_mbid_goes_with_the_file(cur, mb, library, shape):
     """The phantom slot and the file name one recording under two MBIDs — one
