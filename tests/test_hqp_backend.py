@@ -254,14 +254,14 @@ class FakeHqp:
         # Its log, appended as it acts (a path), in Desktop's line form
         self.log_path = None
         self._refusing = None
-        # (time.time(), command) as each command ARRIVES — `commands` logs
+        # (monotonic, command) as each command ARRIVES — `commands` logs
         # them as they are carried out, after any silence, in the order they
         # arrived on whichever connection: HQPlayer's one control thread
         # works through what it was sent meanwhile. An assertion reads their
-        # ORDER — `len(arrivals)` taken at the event it means — never the
-        # wall stamp against another time: the lab VM's time sync steps the
-        # wall clock back (B-261), and an arrival after the step read as one
-        # before it (TEST-STEADY-1)
+        # ORDER — `len(arrivals)` taken at the event it means. Stamped on the
+        # clock `wire` and `silences` are, which no time sync steps: a wall
+        # stamp read against a time taken before the lab VM's step back
+        # (B-261) lost every arrival after it (TEST-STEADY-1)
         self.arrivals: list[tuple] = []
         self._tickets = itertools.count()
         self._served = 0
@@ -327,7 +327,7 @@ class FakeHqp:
                     for m in _CMD_RE.finditer(buf):
                         attrs = dict(_ATTR_RE.findall(m.group(2)))
                         with fake._lock:
-                            fake.arrivals.append((fake.clock.time(), m.group(1)))
+                            fake.arrivals.append((fake.clock.monotonic(), m.group(1)))
                             if fake.clock.monotonic() < fake._silent_until:
                                 fake.into_silence.append(m.group(1))
                             fake._log_wire(conn, "in", m.group(1))
@@ -1017,13 +1017,19 @@ WALL_STEP_S = 10.0
 @pytest.fixture(params=["steady", "stepped"])
 def wall_step(request, monkeypatch):
     """The lab VM's time sync (B-261, 2026-12-04): CLOCK_REALTIME set back
-    1.3 s every 32 s, CLOCK_MONOTONIC never — for every reader of
-    time.time() in the process: the product's, the fake's arrivals', the
-    test's own. Called inside the window an assertion judges, "stepped"
-    sets that clock back by WALL_STEP_S there, "steady" leaves it: a mark
-    taken by order reads the same either way, where a filter of wall
-    stamps against a time taken before the step lost what came after it
-    (TEST-STEADY-1)."""
+    1.3 s every 32 s, CLOCK_MONOTONIC never. Called inside the window an
+    assertion judges, "stepped" sets `time.time` back by WALL_STEP_S there
+    — the test's own reading and every clock that reads it through the
+    module at each call: the jump clock's `time()`, so the build's start,
+    the client's send stamp and the product's own wall-clock deadlines; no
+    `from time import time` binding, `datetime.now()` or PostgreSQL —
+    "steady" leaves it. A mark taken by order reads the same either way,
+    where a filter of wall stamps against a time taken before the step
+    lost what came after it. Where the assertion is that something was NOT
+    sent, "stepped" proves the mark only beside a command injected into
+    the window (the old filter passed there blind); and a "stepped" run red
+    where its "steady" twin is green is the product's own reading of the
+    wall clock in that window, not the mark's (TEST-STEADY-1)."""
     if request.param == "steady":
         return lambda: None
     real, back = time.time, []

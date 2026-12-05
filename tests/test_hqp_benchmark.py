@@ -1818,14 +1818,15 @@ def test_a_point_at_auto_playing_across_families_off_hqplayers_list_waits_for_th
 def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch):
     """BENCH-GUARD-1 Gap 2: the run ended at the bound, HQPlayer built on and
     answered the playback link by itself: the slow start's end is
-    'answered', with the seconds from its Play to that answer — what the
-    fake says it took, as the run reckons it: its row, written once the
-    bound ran out, stands for the Play plus the bound, and the answer is the
-    first one it read after the build, so the row's lateness is not counted
-    and the read's is. Never a floor a loaded block falls under (B-266): the
-    moments are the monotonic clock's, and the run reckons on the wall
-    clock, which the lab VM's time sync steps back — the step between the
-    row and the read is counted in (TEST-STEADY-1)."""
+    'answered', with the seconds from its Play to that answer — the build
+    the fake states, as the run reckons it: its row, written once the bound
+    ran out, stands for the Play plus the bound, and the answer is the
+    first one it read after the build, before it puts anything back — so
+    the row's lateness is not counted and the read's is. Never a floor a
+    loaded block falls under (B-266): the moments are the monotonic
+    clock's, and the run reckons on the wall clock, which the lab VM's time
+    sync steps back — the step between the row and the read is counted in
+    (TEST-STEADY-1)."""
     rows, reads = [], []
     ledger, now = bench._ledger, bench._now
 
@@ -1849,18 +1850,20 @@ def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, mo
     (end, took), = run.q("SELECT build_end::text, build_s FROM hqp_benchmark_points "
                          "WHERE result = 'slow_start'")
     assert end == "answered", end
-    # The fake's word: the Play that set off its build, and its first answer after it
+    # The fake's word: its build, from the Play that set it off; its first
+    # answer after it; the put-back's first setting, which follows the read
     played, built = run.fake.silences[-1]
     answered = next(t for t, _, what, _ in run.fake.wire if what == "out" and t >= built)
+    put_back = next(t for t, _, what, c in run.fake.wire if what == "in" and t >= built and c.startswith("Set"))
     (row, row_wall), (written, written_wall) = rows[-1]
     read, read_wall = reads[-1]
     late = [mono - played - bench.BUILD_LIMIT_S for mono in (row, written)]     # the row's `at` is between
     assert late[0] >= 0, late                   # the row stands for that Play, the bound run out
-    assert read >= answered                     # the answer it timed came after the build
+    assert answered <= read <= put_back         # the answer it timed: the first after the build
     steps = [(read_wall - read) - (wall - mono) for mono, wall in ((row, row_wall), (written, written_wall))]
-    said, waited = answered - played, read - answered       # what the fake says it took; the read's lateness
-    assert said - late[1] + waited + min(steps) - 0.05 <= took <= said - late[0] + waited + max(steps) + 0.05, (
-        took, said, late, waited, steps)                    # build_s is kept to a tenth
+    stated, waited = built - played, read - built
+    assert stated - late[1] + waited + min(steps) - 0.05 <= took <= stated - late[0] + waited + max(steps) + 0.05, (
+        took, stated, late, waited, steps)                  # build_s is kept to a tenth
     assert f"HQPlayer took {took:.0f} s to prepare sinc-L" in note, note
 
 
