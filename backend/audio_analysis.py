@@ -628,7 +628,7 @@ class AudioAnalyzer:
             # Schulze-length pieces at once would be ~14GB.
             # The tagger loads at the first batch that has something to tag;
             # the batches are cut before that, so the budget leaves room for it
-            from device import audio_batch_budget_seconds, empty_cache
+            from device import DeviceFull, audio_batch_budget_seconds, empty_cache
             from ensemble_instruments import RESIDENT_GB
             batch_budget_seconds = audio_batch_budget_seconds(
                 reserve_gb=0.0 if analysis_pace.resident("tagger") else RESIDENT_GB)
@@ -703,7 +703,11 @@ class AudioAnalyzer:
                         if audio is None:
                             stats["failed"] += 1
                             continue
-                        outcome = self._tag_track(db, row, src_id, audio)
+                        try:
+                            outcome = self._tag_track(db, row, src_id, audio)
+                        except DeviceFull as e:
+                            stats["stopped"] = str(e)
+                            break
                         stats[outcome] += 1
                         wrote = wrote or outcome == "success"
                         # a tagging that failed spent time on no record: the
@@ -719,6 +723,14 @@ class AudioAnalyzer:
                     # per-batch working set, not the run's cumulative peak (MPS
                     # unified memory otherwise holds ~28 GB for the whole run).
                     empty_cache(self.device)
+                    if "stopped" in stats:
+                        # The device's memory stopped the pass at a track: it
+                        # and every one after it are left for the next run,
+                        # what the batch saved before it is kept
+                        db.commit()
+                        if wrote:
+                            notary.wake("instrument pass")
+                        break
 
                     if whole:
                         analysis_pace.record(db, analysis_pace.INSTRUMENTS,
@@ -732,6 +744,9 @@ class AudioAnalyzer:
             finally:
                 io_pool.shutdown(wait=True, cancel_futures=True)
                 pbar.close()
+            if "stopped" in stats:
+                logger.error(f"Instrument pass stopped, the rest left for the next run — "
+                             f"{stats['stopped']}")
             logger.info(f"Instrument pass complete: {stats['success']} success, "
                         f"{stats['skipped']} skipped, {stats['failed']} failed")
 
@@ -789,11 +804,24 @@ class AudioAnalyzer:
         """One decoded track tagged and saved under a savepoint of its own:
         success, skipped (a better copy's record stands), refused (the file
         was read again since its decode: that version is pending) or
-        failed."""
-        try:
-            instruments = self.ensemble.tag_full_track(audio)
-        except Exception as e:
-            logger.warning(f"Instrument tagging failed for {row.track_id}: {e}")
+        failed. Out of device memory, the cache is freed and one window of
+        silence is tagged alone, as the text encoder tries its canary
+        (text_embedder._encode_on): one that fits says the track does not fit
+        in what the device has free now — it fails alone and the pass goes on;
+        one that does not fit says a full device, which every later track
+        would meet the same: DeviceFull, and the pass stops there (B-17)."""
+        from device import DeviceFull, empty_cache
+        instruments, full = self._tagged(row.track_id, audio)
+        if full is not None:
+            empty_cache(self.device)
+            _, still = self._tagged(row.track_id, np.zeros(
+                DECODE_SR * self.ensemble.WINDOW_SECONDS, dtype=np.float32))
+            if still is not None:
+                empty_cache(self.device)
+                raise DeviceFull(f"the instrument tagger out of memory on {self.device}: {still}")
+            logger.error(f"Instrument tagging: track {row.track_id} does not fit on {self.device} "
+                         f"now — {full}")
+        if instruments is None:
             return "failed"
         try:
             with db.begin_nested():
@@ -804,3 +832,17 @@ class AudioAnalyzer:
             logger.error(f"Failed to save instruments for {row.track_id}: {e}")
             return "failed"
         return "success" if saved else "skipped"
+
+    def _tagged(self, track_id, audio: np.ndarray):
+        """(the tagger's scores, None); (None, None) when the tagging failed
+        (said here); (None, why) when the device ran out of memory — its
+        words only: the exception's traceback holds the tensors the try
+        allocated, which a retry needs freed."""
+        from device import out_of_memory
+        try:
+            return self.ensemble.tag_full_track(audio), None
+        except Exception as e:
+            full = out_of_memory(e)
+            if full is None:
+                logger.warning(f"Instrument tagging failed for {track_id}: {e}")
+            return None, full

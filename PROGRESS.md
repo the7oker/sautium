@@ -627,7 +627,20 @@ implementation details live in the code, DB and git history.
   the run that held it is no success. Nothing marks a
   row as tried: each pass selects what is still unembedded, so what a
   stopped pass left comes back at the next one, and a stopped pass holds
-  `failed`, which `_wants_more` reads as waiting out the interval.
+  `failed`, which `_wants_more` reads as waiting out the interval. The two
+  audio passes do the same since 2026-12-05 (ANALYSIS-LANE-1, B-17; before
+  it a full device failed every track left in the queue, one decode each): a
+  CLAP forward or a tagging out of the device's memory is tried again as one
+  window of silence alone — a track's forward is at most 24 windows, so
+  their count is what moves between tracks. That fitting, the track fails
+  alone (the sonic pass keeps its features, which are not CLAP's); not
+  fitting, the pass stops at that track, which keeps nothing, with the rest
+  of its queue for the next run, `stopped` in its stats and said in the
+  run's words beside the text passes'. A sonic pass so stopped ends the
+  audio half — the order rule: no instruments before every track's sonic
+  pass. A stream's analysis is one job: a full device costs it its
+  embedding alone. No ledger of failed tracks: each pass's own "what is
+  missing" query is the retry, and a person's run bounds what it costs.
 - **MPS keeps something for every shape it has run — 8 bytes a score on the
   Metal side, ~7 MB of graphs on the host; one heavy pass at a time, and a
   closed set of shapes (2026-10-25; the host side 2026-10-26).** On a

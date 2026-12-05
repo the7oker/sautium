@@ -233,8 +233,11 @@ def run_parallel_enrichment(
         return combined
 
     def _counted(combined, part, stats):
+        # A pass's counts add up over the half's rounds; the words of a stop
+        # (a full device's) are said as they are
+        into = combined.setdefault(part, {})
         for key, value in stats.items():
-            combined.setdefault(part, {})[key] = combined.get(part, {}).get(key, 0) + value
+            into[key] = value if key == "stopped" else into.get(key, 0) + value
 
     def _progress(what):
         def on_batch(done, total):
@@ -280,7 +283,9 @@ def run_parallel_enrichment(
                                             + refused_said(combined["sonic"]))
                 _update_progress()
 
-            if _halted() or not _instruments_wanted():
+            # A sonic pass the device's memory stopped leaves the instruments
+            # for the next run too: the order rule above
+            if _halted() or "stopped" in combined.get("sonic", {}) or not _instruments_wanted():
                 return
 
             gave_way = []

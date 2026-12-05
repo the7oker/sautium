@@ -31,6 +31,7 @@ from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, decod
                             load_full_track_48k, refuse, still_as_read)
 from config import settings
 from database import get_db_context
+from device import DeviceFull
 from desktop.sync_client import UNIT_NORM, is_unit
 from models import Embedding, EmbeddingModel, Track, MediaFile
 from uuid_utils import embedding_model_uuid
@@ -298,13 +299,35 @@ class AudioEmbeddingGenerator:
     def _generate_batch_embeddings(
         self, audio_arrays: List[np.ndarray]
     ) -> Optional[np.ndarray]:
-        """
-        Generate embeddings for a batch of audio arrays.
+        """L2-normalized embeddings of one track's windows (one forward), or
+        None when the forward fails. Out of device memory, the cache is freed
+        and one window of silence is tried alone, as the text encoder tries
+        its canary (text_embedder._encode_on): one that fits says the track's
+        windows do not fit in what the device has free now — that track
+        fails alone (None) and the pass goes on; one that does not fit says a
+        full device, which every later track would meet the same: DeviceFull,
+        and the pass stops there (B-17). A track has at most 24 windows
+        (balanced_k), so their count is the only part of a forward that
+        moves from track to track."""
+        from device import empty_cache
+        vectors, full = self._forward(audio_arrays)
+        if full is None:
+            return vectors
+        empty_cache(self.device)
+        _, still = self._forward([np.zeros(self.sample_rate * WINDOW_SECONDS, dtype=np.float32)])
+        if still is not None:
+            empty_cache(self.device)
+            raise DeviceFull(f"CLAP out of memory on {self.device}: {still}")
+        logger.error(f"CLAP: {len(audio_arrays)} windows do not fit on {self.device} now — {full}")
+        return None
 
-        Returns L2-normalized embeddings as numpy array, or None on failure.
-        """
+    def _forward(self, audio_arrays: List[np.ndarray]):
+        """(the vectors, None); (None, None) when the forward failed (said
+        here); (None, why) when the device ran out of memory. The words only:
+        the exception's traceback holds the tensors the try allocated, which
+        a retry needs freed."""
+        from device import autocast, cast_inputs, out_of_memory
         try:
-            from device import autocast, cast_inputs
             processor, model = self.clap()
             inputs = processor(
                 audio=audio_arrays,
@@ -334,18 +357,15 @@ class AudioEmbeddingGenerator:
                     "NaN detected in embeddings (model_dtype=%s, pre_norm_nan=%s, pre_norm_inf=%s, batch=%d)",
                     model.dtype, pre_nan, pre_inf, len(audio_arrays),
                 )
-                return None
+                return None, None
 
-            return result
+            return result, None
 
-        except torch.cuda.OutOfMemoryError:
-            logger.error("GPU OOM during batch embedding generation")
-            from device import empty_cache
-            empty_cache(self.device)
-            return None
         except Exception as e:
-            logger.error(f"Embedding generation failed: {e}")
-            return None
+            full = out_of_memory(e)
+            if full is None:
+                logger.error(f"Embedding generation failed: {e}")
+            return None, full
 
     def _get_or_create_embedding_model(self, db: Session) -> EmbeddingModel:
         """Get existing embedding model record or create one (deterministic UUID PK)."""
@@ -370,7 +390,8 @@ class AudioEmbeddingGenerator:
         """Balanced-grid segment embeddings for one track from its already
         decoded audio; windows of one track are encoded as one batch. Pure
         compute, no DB. Returns (indices, vectors, normalized mean) — the
-        mean is the track-level portrait — or None on failure."""
+        mean is the track-level portrait — or None on failure; DeviceFull
+        where the device is full (_generate_batch_embeddings)."""
         duration = len(audio_full) / self.sample_rate
         idxs = segment_grid_indices(duration)
         step = self.sample_rate * WINDOW_SECONDS
@@ -767,8 +788,12 @@ class AudioEmbeddingGenerator:
 
                     analysed, wrote_any = 0.0, False
                     for item, audio, features in loaded:
-                        outcome, made, not_unit = self._sonic_track(
-                            db, item, audio, features, embedding_model, save_features)
+                        try:
+                            outcome, made, not_unit = self._sonic_track(
+                                db, item, audio, features, embedding_model, save_features)
+                        except DeviceFull as e:
+                            stats["stopped"] = str(e)
+                            break
                         stats["not_unit"] += not_unit
                         stats[outcome] += 1
                         stats["embeddings"] += made.count("embeddings")
@@ -779,6 +804,14 @@ class AudioEmbeddingGenerator:
                     # The batch's audio goes now, not at the next seam's end:
                     # that seam may wait as long as a listening
                     loaded = item = audio = features = None
+                    if "stopped" in stats:
+                        # The device's memory stopped the pass at a track: it
+                        # and every one after it are left for the next run,
+                        # what the batch saved before it is kept
+                        db.commit()
+                        if wrote_any:
+                            notary.wake("sonic pass")
+                        break
 
                     # A batch's wall time runs from the end of the one before:
                     # the batches overlap, and their walls add up to the pass's
@@ -800,6 +833,9 @@ class AudioEmbeddingGenerator:
                 io_pool.shutdown(wait=True, cancel_futures=True)
                 prefetch_pool.shutdown(wait=True, cancel_futures=True)
 
+            if "stopped" in stats:
+                logger.error(f"Sonic pass stopped, the rest left for the next run — "
+                             f"{stats['stopped']}")
             logger.info(
                 f"Sonic pass complete: {stats['success']} success, {stats['failed']} failed, "
                 f"{stats['embeddings']} embeddings, {stats['features']} features"
@@ -846,7 +882,8 @@ class AudioEmbeddingGenerator:
         file was read again since its decode, and that version is pending), the kinds
         saved, and whether its embedding was refused as not unit vectors
         (NotUnitVectors) — the embedding alone: the features are saved all
-        the same, as when the forward fails."""
+        the same, as when the forward fails. A full device saves nothing of
+        the track and raises DeviceFull: the pass stops there."""
         row, src_id, embed, describe = item
         made, failed, not_unit = [], False, False
         try:
@@ -870,6 +907,8 @@ class AudioEmbeddingGenerator:
                         failed = True
                     elif save_features(db, row.track_id, features, src_id):
                         made.append("features")
+        except DeviceFull:
+            raise
         except Exception as e:
             logger.error(f"Sonic pass failed for {row.track_id}: {e}")
             return "failed", [], not_unit

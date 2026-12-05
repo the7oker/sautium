@@ -2885,7 +2885,8 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # audio half included), is no success of the run: what it left waits
         # for the next one
         unfinished = [f"{name} {'stopped (out of memory)' if part.get('stopped') else 'failed'}"
-                      for name, part in (("audio analysis", gpu_s), ("text", text_s),
+                      for name, part in (("audio analysis", gpu_s), ("sonic", sonic_s),
+                                         ("instruments", instr_s or {}), ("text", text_s),
                                          ("lyrics emb", lyrics_emb_s),
                                          ("enrichment emb", enrich_emb_s), ("bio emb", bio_emb_s),
                                          ("genre emb", enrich_emb_s.get("genre_descs", {})))
