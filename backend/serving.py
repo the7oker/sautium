@@ -117,6 +117,7 @@ class BodyBudget:
                 while refusal is None:
                     message = await receive()
                     if message["type"] == "http.disconnect":
+                        logger.debug("%s %s: the client left mid-body", scope["method"], scope["path"])
                         refusal = (400, "request body not received")
                         break
                     chunk = message.get("body", b"")
