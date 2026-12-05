@@ -39,7 +39,8 @@ def node(scratch_dsn, monkeypatch):
         cur.execute("""INSERT INTO user_settings (key, value) VALUES
                          ('mb.search_sources', %s::jsonb)
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
-                    (json.dumps([{"url": "https://198.51.100.9:8801", "kind": "dump"}]),))
+                    (json.dumps([{"url": "https://198.51.100.9:8801", "kind": "dump",
+                                  "node": "ab" * 32}]),))
     yield conn
     with conn.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key IN ('sync.p2p_enabled', 'mb.search_sources')")
@@ -63,7 +64,6 @@ def test_discovery_asks_no_node_and_says_sharing_is_off(node, monkeypatch):
     import mb_discovery
     from fastapi import HTTPException
     from routers import discovery
-    monkeypatch.setattr(mb_discovery, "_client", _refuse)
     monkeypatch.setattr("desktop.api_client.BackendAPIClient", _refuse)
     _sharing(node, False)
     assert mb_discovery.state() == {"available": False, "remote": False, "state": "off"}
@@ -181,8 +181,9 @@ def test_a_click_asks_for_its_name_in_the_stream_s_one_form(node, monkeypatch):
     asked = []
 
     class _Source:
-        def __init__(self, url, peer=None, remote=False):
-            assert remote               # a catalogue source is a peer, with or without an identity here
+        def __init__(self, url, peer=None, remote=False, expected_pubkey=None):
+            # a catalogue source is a peer, with or without an identity here, pinned to its listed key
+            assert remote and expected_pubkey == "ab" * 32
 
         def get_health(self):
             return {}

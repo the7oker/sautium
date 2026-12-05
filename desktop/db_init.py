@@ -73,7 +73,7 @@ ASSISTANT_READS = (
     "local_play_stats", "lyrics_embeddings", "mb_area", "mb_artist",
     "mb_artist_alias", "mb_artist_credit", "mb_artist_credit_name",
     "mb_artist_tag", "mb_genre", "mb_l_artist_url", "mb_l_release_url",
-    "mb_medium", "mb_medium_format", "mb_recording", "mb_release",
+    "mb_medium", "mb_medium_format", "mb_recording", "mb_recording_gid_redirect", "mb_release",
     "mb_release_country", "mb_release_group", "mb_release_group_primary_type",
     "mb_release_group_secondary_type", "mb_release_group_secondary_type_join",
     "mb_release_group_tag", "mb_release_label", "mb_release_unknown_country",

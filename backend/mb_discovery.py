@@ -57,35 +57,59 @@ REMOTE_BURST_WINDOW_S = 30.0
 _remote_lock = threading.Lock()
 _remote_hits: dict = {}          # url -> [monotonic ts of recent requests]
 _remote_rr = 0                   # round-robin cursor
-_remote_client = None            # pooled httpx.Client — TLS handshake per
-                                 # search cost a measured ~0.2s otherwise
-
-
-def _client():
-    global _remote_client
-    if _remote_client is None:
-        import httpx
-        _remote_client = httpx.Client(
-            verify=False,
-            # A stale source must cost a beat, not five seconds — connect
-            # is where dead peers hang; live LAN/localhost peers connect
-            # in milliseconds.
-            timeout=httpx.Timeout(5.0, connect=1.5))
-    return _remote_client
+# Each source is read through the pinned peer client, as every peer read is,
+# one client a source kept between searches: its /health — the channel
+# checked against the key the source was found under, and the key a signed
+# request names — is asked once, and a search is then one exchange (urllib
+# makes a TLS handshake a request; the httpx pool this replaced spared it, a
+# measured ~0.2 s). A search on a source, its first /health included, has
+# the five seconds the read had: a live source slow to say its /health (its
+# counts read again on a busy node) is still a source. An address that
+# answers nothing costs the connect's second and a half, as before — counted
+# against its burst — and its client is dropped, so the next search asks its
+# /health again. A search beside one in flight on
+# the same source takes a client of its own rather than wait behind it (a
+# client is one exchange at a time: it keeps the last one's status and
+# deadline).
+REMOTE_SEARCH_S = 5.0
+REMOTE_CONNECT_S = 1.5
+_remote_clients: dict = {}       # (url, node key, signer's key) -> (client, its lock)
 
 SOURCES_KEY = "mb.search_sources"
 
 
-def remote_sources(kind: Optional[str] = None) -> list:
-    """Peer slice/search sources persisted by the launcher's P2PManager
-    (manual + LAN + DHT "mbdump" capability walk) on every slice run.
-    Backend-side we only ever read the cache: peer discovery needs the
-    P2P stack (DHT, LAN) that lives in the launcher process. Stale
-    entries cost one failed probe and a rotation step. kind: "dump"
-    (full dump, can search) or "replica" (blobs only, slice re-serve)."""
+def _listed_sources() -> Optional[list]:
+    """The slice cycle's last map (desktop/p2p/mb_slice_cycle.py), None
+    before its first probe. A source is an address and the node key its
+    channel was pinned to there. A map whose entries carry no key was written
+    by a release before 2026-12-05: it is read as no map yet, until the
+    cycle's next probe — which a search asks for — writes it again."""
     row = db_query_one(
         "SELECT value FROM user_settings WHERE key = %(k)s", {"k": SOURCES_KEY})
-    sources = (row or {}).get("value") or []
+    if row is None:
+        return None
+    entries = row.get("value") or []
+    keyed = [s for s in entries if s.get("url") and s.get("node")]
+    return None if entries and not keyed else keyed
+
+
+def _ask_for_sources() -> None:
+    """Ask the launcher's P2P layer (or this backend's cycle) to probe the
+    sources again; it persists the fresh map and NOTIFYs sautium_mb_sources,
+    which pushes an {"t": "mb"} event to open tabs and moves the chip."""
+    try:
+        db_execute("NOTIFY sautium_mb_sources_request")
+    except Exception as e:
+        logger.warning(f"mb sources re-probe not asked: {e}")
+
+
+def remote_sources(kind: Optional[str] = None) -> list:
+    """Peer slice/search sources the MB slice cycle persists on every probe
+    (manual + LAN + DHT "mbdump" capability walk), each {url, kind, node}.
+    The backend's request-time consumers only read that map. Stale entries
+    cost one failed probe and a rotation step. kind: "dump" (full dump, can
+    search) or "replica" (blobs only, slice re-serve)."""
+    sources = _listed_sources() or []
     if kind:
         sources = [s for s in sources if s.get("kind") == kind]
     return sources
@@ -113,13 +137,9 @@ def state() -> dict:
         return {"available": True, "remote": False, "state": "local"}
     if not _sharing():
         return {"available": False, "remote": False, "state": "off"}
-    row = db_query_one(
-        "SELECT value FROM user_settings WHERE key = %(k)s",
-        {"k": SOURCES_KEY})
-    if row is not None:
-        dumps = [s for s in (row.get("value") or [])
-                 if s.get("kind") == "dump"]
-        if dumps:
+    listed = _listed_sources()
+    if listed is not None:
+        if any(s.get("kind") == "dump" for s in listed):
             return {"available": True, "remote": True, "state": "remote"}
         return {"available": False, "remote": False, "state": "none"}
     return {"available": False, "remote": False, "state": "searching"}
@@ -134,12 +154,17 @@ def remote_search(q: str, limit: int = 10) -> dict:
     round-robin cursor, skip nodes whose burst is exhausted, take the
     first that answers; 429 or transport errors move to the next node.
     Failed attempts count as spend — a dead node must not be free to
-    hammer."""
+    hammer. Each read is the pinned peer client's, signed when this node
+    has an identity (B-147, B-257)."""
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}
-    dumps = [s.get("url") for s in remote_sources("dump") if s.get("url")]
+    listed = _listed_sources()
+    keys = {s["url"]: s["node"] for s in listed or [] if s.get("kind") == "dump"}
+    dumps = list(keys)
     if not dumps:
+        if listed is None:
+            _ask_for_sources()
         return {"status": "no_peers"}
 
     now = time.monotonic()
@@ -158,27 +183,54 @@ def remote_search(q: str, limit: int = 10) -> dict:
                           for u in order if _remote_hits.get(u))
             return {"status": "cooldown", "retry_in": round(max(soonest, 1.0))}
 
+    from desktop.api_client import BackendAPIClient
+    from config import settings as app_settings
+    from p2p_identity import peer_identity
+    identity = peer_identity(app_settings)
+    signer = identity.pubkey if identity is not None else None
+    with _remote_lock:
+        current = {(u, keys[u], signer) for u in dumps}
+        for gone in [k for k in _remote_clients if k not in current]:
+            del _remote_clients[gone]
     for url in ready:
+        source = (url, keys[url], signer)
         with _remote_lock:
             _remote_hits.setdefault(url, []).append(time.monotonic())
+            if source not in _remote_clients:
+                _remote_clients[source] = (
+                    BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url]),
+                    threading.Lock())
+            api, in_use = _remote_clients[source]
+        kept = in_use.acquire(blocking=False)
+        if not kept:
+            api = BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url])
+        api.connect_timeout = REMOTE_CONNECT_S
         try:
-            r = _client().get(f"{url}/api/mb/search", params={"q": q})
-            if r.status_code == 429:
-                continue
-            r.raise_for_status()
-            artists = (r.json() or {}).get("artists") or []
-            return {"status": "ok", "artists": artists[:limit], "node": url}
-        except Exception as e:
-            logger.info(f"MB remote search via {url} failed: {e}")
+            found = None
+            api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
+            if api.peer_pubkey is None:
+                api.get_health()
+            if api.peer_pubkey is not None:
+                found = api.mb_search(q)
+            refused, seen = api.last_http_error, api.seen_pubkey
+        finally:
+            if kept:
+                in_use.release()
+        if isinstance(found, dict) and isinstance(found.get("artists"), list):
+            return {"status": "ok", "artists": found["artists"][:limit], "node": url}
+        if refused == 429:
             continue
-    # Every known source failed — the "dump node disappeared" moment.
-    # Ask the launcher's P2P layer to re-probe; it persists the fresh
-    # verdict (likely []) and NOTIFYs sautium_mb_sources, which pushes an
-    # {"t": "mb"} event to open tabs and flips the chip to disabled.
-    try:
-        db_execute("NOTIFY sautium_mb_sources_request")
-    except Exception as e:
-        logger.debug(f"mb sources re-probe notify failed: {e}")
+        if kept:
+            with _remote_lock:
+                _remote_clients.pop(source, None)
+        if seen is not None and seen != keys[url]:
+            why = f"another node answers there ({seen[:16]}…, listed {keys[url][:16]}…)"
+        else:
+            why = f"HTTP {refused}" if refused else "no answer"
+        logger.info(f"MB remote search via {url} failed: {why}")
+    # Every known source failed — the "dump node disappeared" moment: the
+    # fresh map is likely [], and the chip goes to disabled.
+    _ask_for_sources()
     return {"status": "no_peers"}
 
 from caa import CAA_FRONT_URL as _CAA_FRONT_URL
@@ -331,18 +383,20 @@ def _fetch_remote_slice(artist_name: str) -> dict:
     asked = name_key(artist_name)
 
     sources = remote_sources()
-    ordered = ([s["url"] for s in sources if s.get("kind") == "replica"]
-               + [s["url"] for s in sources if s.get("kind") == "dump"])
+    ordered = ([s for s in sources if s.get("kind") == "replica"]
+               + [s for s in sources if s.get("kind") == "dump"])
     identity = peer_identity(app_settings)
     retry_after = None
-    for url in ordered:
-        api = BackendAPIClient(url, peer=identity, remote=True)
+    for source in ordered:
+        url = source["url"]
+        api = BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=source["node"])
         # The person's own lookup: what it brings serves this node alone.
         client = MBSliceClient(api, db_dsn=app_settings.database_url, source_node=url,
                                for_person=True)
         try:
-            # The channel's key, which /health learns and pins, is who passed
-            # the slice on (the import records it beside the author's).
+            # The channel's key, pinned to the one the source was found
+            # under, is who passed the slice on (the import records it
+            # beside the author's).
             if api.get_health() is None:
                 continue
             stats = client.run([asked])

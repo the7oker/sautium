@@ -261,8 +261,9 @@ _MAINTAINERS = {"desktop/build_common.py", "desktop/build_windows.py", "desktop/
 _PINNED = "a peer: every request names a context pinned to the node key (peer_auth)"
 _LOOPBACK = "the node's own backend on the loopback, plain HTTP"
 _LAN_HTTP = "a LAN device's plain-HTTP surface"
-_UNPINNED_PEER = ("a peer's self-signed surface read with no pin — open "
-                  "(TLS-TRUST-1-PROPOSAL, Open after review)")
+_UNPINNED_PROBE = ("a peer's self-signed /health probed with no pin, nothing it says trusted: "
+                   "the warm-up of a LAN address, the localhost sibling found — a peer found so is "
+                   "read through the pinned client (TLS-TRUST-1 O1, BACKLOG B-257)")
 _OWN_CONTEXTS = {
     ("desktop/p2p/chat_client.py", "ChatClient._do_resolve_pending"): _PINNED,
     ("desktop/p2p/chat_client.py", "ChatClient._recruit_peer_relays"): _PINNED,
@@ -286,19 +287,17 @@ _OWN_CONTEXTS = {
     ("backend/playback/dlna_backend.py", "_BoundedRequester.async_http_request"): _LAN_HTTP,
     ("backend/routers/player.py", "_fetch_description"): _LAN_HTTP,
     ("backend/playback/hqp_diagnostics.py", "_read_web"): _LAN_HTTP,
-    ("backend/mb_discovery.py", "_client"): _UNPINNED_PEER,
-    ("desktop/p2p/lan_discovery.py", "LANDiscovery._warmup_peer._probe"): _UNPINNED_PEER,
-    ("desktop/p2p/lan_discovery.py", "LANDiscovery._localhost_probe_loop"): _UNPINNED_PEER,
+    ("desktop/p2p/lan_discovery.py", "LANDiscovery._warmup_peer._probe"): _UNPINNED_PROBE,
+    ("desktop/p2p/lan_discovery.py", "LANDiscovery._localhost_probe_loop"): _UNPINNED_PROBE,
     ("desktop/p2p/upnp_service.py", "answers_as_peer_surface"):
         "this machine's own peer surface told apart from another server on its port, "
         "nothing trusted from it",
 }
 # Where verification is switched off by hand (CERT_NONE, check_hostname off,
 # verify=False): the pin's own context, whose _check_channel replaces the
-# chain, and the unpinned peer reads above. Nowhere else, for any reason.
+# chain, and the unpinned probes above. Nowhere else, for any reason.
 _UNVERIFIED_ALLOWED = {
     ("desktop/p2p/peer_auth.py", "pinned_ssl_context"),
-    ("backend/mb_discovery.py", "_client"),
     ("desktop/p2p/lan_discovery.py", "LANDiscovery._warmup_peer"),
     ("desktop/p2p/lan_discovery.py", "LANDiscovery._localhost_probe_loop"),
     ("desktop/p2p/upnp_service.py", "answers_as_peer_surface"),

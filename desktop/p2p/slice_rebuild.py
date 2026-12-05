@@ -168,8 +168,11 @@ def _withdraw_lost(conn) -> dict:
                         WHERE ag.album_id = al.id AND al.musicbrainz_id = ANY(%s::uuid[])
                           AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)""",
                     (groups,))
+        # a row another author sealed keeps its year as signed: it is not the
+        # slice's word (B-267 (b))
         cur.execute("""UPDATE albums al SET cover_url = NULL, release_year = NULL
                         WHERE al.musicbrainz_id = ANY(%s::uuid[])
+                          AND NOT (al.imported AND al.signature IS NOT NULL)
                           AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)""",
                     (groups,))
         phantoms = cur.rowcount
