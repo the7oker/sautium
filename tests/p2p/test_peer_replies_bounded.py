@@ -163,6 +163,27 @@ def test_the_connect_is_inside_the_exchange_deadline(peer, monkeypatch):
     assert asked and asked[-1] <= 2                    # the quote's connect: its 2 s, not the 600
 
 
+def test_a_connect_bound_cuts_the_connect_and_not_the_reads(peer, monkeypatch):
+    """A client's connect bound (a search a person waits on): an address that
+    answers nothing costs it, a peer slow to answer is still read."""
+    import socket
+    asked = []
+    real = socket.create_connection
+    monkeypatch.setattr(socket, "create_connection",
+                        lambda address, timeout, *rest: asked.append(timeout) or
+                        real(address, timeout, *rest))
+
+    def slow(h):
+        time.sleep(0.6)
+        _send(h, b"{}")
+
+    peer.answers["/api/gate/quote"] = slow
+    client = _client(peer)
+    client.connect_timeout = 0.3
+    assert client._get_json("/api/gate/quote", timeout=5) == {}
+    assert asked and set(asked) == {0.3}               # its /health's connect, then the quote's
+
+
 def test_a_tls_handshake_that_never_ends_ends_at_the_exchange_deadline(monkeypatch):
     import socket
     listener = socket.socket()
@@ -234,11 +255,25 @@ def _entry(raw: bytes, gz=gzip.compress) -> dict:
                       "blob_gz": base64.b64encode(gz(raw)).decode()}, certificate(SLICE_AUTHOR))
 
 
+def _slice_signatures(monkeypatch) -> list:
+    """The slice signatures checked, each refused. The author's certificate
+    goes through the one verify too (B-56), and is checked as it is."""
+    from desktop import node_identity
+    real, called = node_identity.verify_signature, []
+
+    def counted(message, signature, pubkey):
+        if message.startswith(b"sautium-birth:"):
+            return real(message, signature, pubkey)
+        called.append(message)
+        return False
+
+    monkeypatch.setattr(node_identity, "verify_signature", counted)
+    return called
+
+
 def test_an_mb_blob_that_inflates_past_its_bound_is_refused_before_its_signature(monkeypatch):
     trust(monkeypatch)
-    called = []
-    monkeypatch.setattr("desktop.node_identity.verify_signature",
-                        lambda *a: called.append(a) or False)
+    called = _slice_signatures(monkeypatch)
     raw = b"{" + b" " * 4096 + b"}"
     assert mb_slice_queries.verify_slice_entry("x", _entry(raw)) is None
     assert len(called) == 1                          # within its bound, its signature is checked
@@ -250,9 +285,7 @@ def test_an_mb_blob_that_inflates_past_its_bound_is_refused_before_its_signature
 def test_an_lb_blob_that_is_corrupt_or_too_large_is_refused_not_raised(monkeypatch):
     trust(monkeypatch)
     mbid = "00000000-0000-0000-0000-000000000000"
-    called = []
-    monkeypatch.setattr("desktop.node_identity.verify_signature",
-                        lambda *a: called.append(a) or False)
+    called = _slice_signatures(monkeypatch)
     corrupt = _entry(b"", gz=lambda _: b"\x1f\x8b\x08\x00" + b"\xff" * 64)
     assert lb_slice_queries.verify_slice_entry(mbid, corrupt) is None
     assert lb_slice_queries.verify_slice_entry(mbid, _entry(b" " * 4096)) is None

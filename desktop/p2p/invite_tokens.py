@@ -17,7 +17,8 @@ strings: TIMESTAMPTZ round-trips through arbitrary session timezones do not
 reproduce ISO text byte-for-byte, and signatures need determinism.
 
 MIRRORED: desktop/p2p/invite_tokens.py <-> backend/invite_tokens.py (the
-Docker image builds from backend/ only). Update both together.
+launcher build cannot import backend modules; both verify through
+desktop.node_identity, which every runtime mounts). Update both together.
 """
 
 import logging
@@ -67,8 +68,7 @@ def verify_grant(grant: dict, issuer_pubkey_hex: str) -> bool:
     recovery path, the responder's on the guest path."""
     import time
 
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop.node_identity import verify_signature
     try:
         if grant.get("v") != GRANT_VERSION:
             return False
@@ -77,15 +77,12 @@ def verify_grant(grant: dict, issuer_pubkey_hex: str) -> bool:
         expires_at = grant.get("expires_at")
         if expires_at and int(expires_at) < time.time():
             return False
-        authority = Ed25519PublicKey.from_public_bytes(
-            bytes.fromhex(issuer_pubkey_hex))
-        authority.verify(
-            bytes.fromhex(grant["sig"]),
+        return verify_signature(
             grant_payload(grant["token_id"], grant["rights"],
                           grant["guest_pubkey"], int(grant["issued_at"]),
-                          expires_at and int(expires_at)))
-        return True
-    except (InvalidSignature, KeyError, ValueError, TypeError):
+                          expires_at and int(expires_at)),
+            bytes.fromhex(grant["sig"]), issuer_pubkey_hex)
+    except (KeyError, ValueError, TypeError):
         return False
 
 

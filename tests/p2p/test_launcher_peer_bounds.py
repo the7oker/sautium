@@ -121,23 +121,28 @@ def test_the_contact_log_keeps_what_its_columns_hold():
         "/api/mb/slice", json.dumps({"names": ["Nul\u0000name"]}).encode()) == 1
 
 
+def _quiet(server, monkeypatch):
+    monkeypatch.setattr(server, "_price", lambda: SimpleNamespace(
+        calibrate_w=lambda: None, w_ms=1.0))
+    monkeypatch.setattr(server, "_admission", lambda: None)
+
+
 def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
     from desktop import node_identity
+    from desktop.p2p import peer_auth
+    from tests.p2p.test_witness_launcher import Node, _tls_context
 
-    def no_tls():
-        raise RuntimeError("plain HTTP for the test")
-
-    monkeypatch.setattr(node_identity, "get_server_ssl_context", no_tls)
+    node = Node("launcher")
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: _tls_context(node))
 
     async def go():
         server = SyncServer("postgresql://unused", port=0)
-        monkeypatch.setattr(server, "_price", lambda: SimpleNamespace(
-            calibrate_w=lambda: None, w_ms=1.0))
-        monkeypatch.setattr(server, "_admission", lambda: None)
+        _quiet(server, monkeypatch)
         await server.start()
         try:
             port = server._site._server.sockets[0].getsockname()[1]
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", port, ssl=peer_auth.pinned_ssl_context(node.pub))
             writer.write(b"POST /api/chat/trigger-send HTTP/1.1\r\nHost: peer\r\n"
                          b"Content-Length: 0\r\nConnection: close\r\n\r\n")
             await writer.drain()
@@ -149,6 +154,163 @@ def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
 
     reply = asyncio.run(go())
     assert b" 404 " in reply.split(b"\r\n", 1)[0]
+
+
+def test_a_failed_tls_setup_opens_no_listener(monkeypatch):
+    """No plain HTTP on the port UPnP maps when the TLS setup fails: the
+    start raises before anything starts, and the caller's one error line says
+    why (SECURITY-PRE-RELEASE §8 Q5, BACKLOG B-108)."""
+    import socket
+
+    from desktop import node_identity
+
+    def broken():
+        raise OSError("the identity folder cannot be written")
+
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", broken)
+    with socket.socket() as held:          # bound, never listening: the port stays ours to ask
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        server = SyncServer("postgresql://unused", port=port)
+        _quiet(server, monkeypatch)
+        started = []
+        monkeypatch.setattr(server._contact_log, "start", lambda: started.append("contact log"))
+        with pytest.raises(sync_server.NoListener, match="TLS setup failed, so it opens no listener: "
+                                                         "the identity folder cannot be written"):
+            asyncio.run(server.start())
+        assert server._site is None and server._runner is None and started == []
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    asyncio.run(server.stop())
+
+
+@pytest.fixture
+def igd(monkeypatch):
+    """A router that maps whatever it is asked (its table the test reads)."""
+    from desktop.p2p import upnp_service
+
+    router = SimpleNamespace(lanaddr="192.168.7.20", table={},
+                             externalipaddress=lambda: "127.0.0.1")
+    router.getspecificportmapping = lambda ext, proto: router.table.get((ext, proto))
+    router.addportmapping = lambda ext, proto, host, port, *_: router.table.update(
+        {(ext, proto): (host, port)}) or True
+    router.deleteportmapping = lambda ext, proto: router.table.pop((ext, proto), None) is not None
+    monkeypatch.setattr(upnp_service, "HAS_UPNP", True)
+    monkeypatch.setattr(upnp_service, "discover_igd", lambda: router)
+    return router
+
+
+def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, igd):
+    """At a health restart as at the start: one error line, no listener, and
+    no restart asked by the health check after it — the rest of P2P goes on,
+    naming the port nowhere: the router's mapping removed, its renewal ended
+    and no mapping made again (the manager's own gate), the LAN beacon off
+    whatever the sharing switch says, and the verdict "unreachable" at once
+    and at every probe after — the DHT's own announces, the relay role and
+    the directory's registration follow it. The stop before a restart
+    leaves no stopped site behind (a stale one wedged every later
+    restart)."""
+    import logging
+
+    from desktop import node_identity
+    from desktop.p2p import node_hints
+    from desktop.p2p.upnp_service import UPnPService
+    from tests.p2p.test_witness_launcher import Node, _tls_context
+
+    node = Node("launcher")
+    tls = {"context": lambda: _tls_context(node)}
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: tls["context"]())
+    mapped = 24680                       # the router's word; the listener binds a port of its own
+    manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
+    manager.config = {}
+    manager._running = True
+    manager._sync_server = SyncServer("postgresql://unused", port=0)
+    manager._http_port = mapped
+    manager._no_listener = False
+    manager._health_fail_count = 0
+    manager._sharing_read = True
+    manager._read_setting = lambda key: None
+    _quiet(manager._sync_server, monkeypatch)
+    monkeypatch.setattr(manager._sync_server, "sharing_changed", lambda: (True, True))
+    said = []
+    manager._dht_service = SimpleNamespace(
+        set_announces_enabled=lambda on: said.append(("announces", on)),
+        withdraw_capability=lambda cap: said.append(("withdrawn", cap)))
+    manager._lan_discovery = SimpleNamespace(set_beaconing=lambda on: said.append(("beacon", on)))
+    manager._upnp = UPnPService(ports=[mapped], gate=manager._holds_peer_port)
+    client = chat_client.ChatClient(None, identity=lambda: None, announce_port=lambda: mapped,
+                                    heuristic=manager._local_tells,
+                                    on_reachability=manager._apply_reachability)
+    manager._chat_client = client
+
+    async def written(values, notify=None):
+        said.append(("verdict", values["p2p.reachability"]))
+
+    monkeypatch.setattr(client, "_write_settings", written)
+    registered = []
+    monkeypatch.setattr(node_identity, "get_account_info", lambda: {"public_key_hex": node.pub})
+    monkeypatch.setattr(p2p_manager.master_node, "is_master", lambda: False)
+    monkeypatch.setattr(node_hints, "register", lambda pub, sign, port, caps: registered.append(port))
+    monkeypatch.setattr(manager._sync_server, "mb_dump_version", lambda: None)
+    monkeypatch.setattr(manager._sync_server, "lb_dump_version", lambda: None)
+
+    class _OnePass:
+        """The directory loop's hour: one pass, then the loop ends."""
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        @staticmethod
+        async def sleep(_seconds):
+            manager._running = False
+
+    def broken():
+        raise OSError("the identity folder cannot be written")
+
+    async def directory_pass():
+        manager._running = True
+        monkeypatch.setattr(p2p_manager, "asyncio", _OnePass())
+        try:
+            await manager._directory_register_loop()
+        finally:
+            monkeypatch.setattr(p2p_manager, "asyncio", asyncio)
+
+    async def go():
+        manager._sharing_lock = asyncio.Lock()
+        client.running, client.reachability = True, "reachable"
+        assert await manager._open_listener() is True
+        assert manager._sync_server._site is not None
+        assert manager._upnp.open_ports() == "127.0.0.1" and (mapped, "TCP") in igd.table
+        manager._upnp_renewal_task = asyncio.create_task(
+            manager._upnp.keep_mapped(mapped, lambda ext: None))
+        await directory_pass()
+        assert registered == [mapped]
+        await manager._sync_server.stop()
+        assert manager._sync_server._site is None and manager._sync_server._runner is None
+        assert await manager._check_sync_server_health() == "no site"
+        assert said == []
+
+        tls["context"] = broken
+        with caplog.at_level(logging.ERROR, logger=p2p_manager.__name__):
+            assert await manager._open_listener() is False
+        assert manager._sync_server._site is None
+        assert await manager._check_sync_server_health() is None
+        with pytest.raises(asyncio.CancelledError):
+            await manager._upnp_renewal_task
+        assert igd.table == {}
+        assert manager._upnp.renew_ports() is False and manager._upnp.open_ports() is None
+        assert igd.table == {}
+        assert client.reachability == "unreachable"
+        assert client._heuristic() == ("unreachable", "the peer surface has no listener")
+        await manager._sharing_changed()
+        await directory_pass()
+        assert registered == [mapped]
+
+    asyncio.run(go())
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == [
+        "the peer surface's TLS setup failed, so it opens no listener: the identity folder "
+        "cannot be written — P2P goes on without it until the launcher's next start"]
+    assert said == [("beacon", False), ("announces", False), ("withdrawn", "relay"),
+                    ("verdict", "unreachable"), ("beacon", False)]
 
 
 def test_a_stored_reply_wakes_that_friends_stream():

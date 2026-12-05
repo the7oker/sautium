@@ -78,6 +78,9 @@ TABLES = [
     ("mb_medium_format", "medium_format"),
     ("mb_medium", "medium"),
     ("mb_recording", "recording"),
+    # A merged recording's older MBIDs: a file stamped with one reads the
+    # recording it was merged into (B-265).
+    ("mb_recording_gid_redirect", "recording_gid_redirect"),
     ("mb_track", "track"),
     ("mb_release_label", "release_label"),
     # URL relationships, Bandcamp only — filtered at COPY time (_ROW_FILTERS).
@@ -555,6 +558,18 @@ def _load_lock():
             unlock_all(conn)
 
 
+# The owned artists a file of which is stamped with an MBID MusicBrainz merged
+# into another recording: their canon is due again once the redirects land.
+REDIRECTED_WAKE_SQL = """
+    UPDATE artists ar SET last_mb_sync = NULL
+     WHERE ar.last_mb_sync IS NOT NULL AND EXISTS (
+           SELECT 1 FROM track_artists ta
+             JOIN owned_files f ON f.track_id = ta.track_id
+             JOIN mb_recording_gid_redirect g ON g.gid = f.recording_mbid
+            WHERE ta.artist_id = ar.id AND ta.role = 'primary')
+"""
+
+
 def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
                       hold: Hold = NO_HOLD) -> Dict:
     """Full update: pick newest version, download if needed, stream-load, stamp
@@ -590,9 +605,13 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
                 os.remove(path)
             except OSError:
                 pass
+        from db_pool import db_execute
+        if "mb_recording_gid_redirect" in missing:
+            # the one added table the canon reads: the owned artists whose
+            # files are stamped with a merged recording's MBID read them again
+            db_execute(REDIRECTED_WAKE_SQL)
         # The node holds every wire table again → it is a dump source again:
         # the peer surfaces serve it and the DHT announces it from this event
-        from db_pool import db_execute
         db_execute("NOTIFY sautium_mb_sources")
         db_execute("NOTIFY sautium_mb_dump")
         progress_cb({"phase": "done", "version": version})
