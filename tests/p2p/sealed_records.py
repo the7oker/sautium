@@ -119,3 +119,24 @@ def seal_track(cur, author_key, track: str, model: str, *, recording: str,
                            VALUES (%s, %s, 'name_exact', %s, %s, %s, %s, %s, %s, %s)""",
                         (recording, track, matcher_version, BOUND_AT, *seal, not first_hand))
     return root
+
+
+def binding_v2(author_key, track: str, recording: str, confidence: str = "overlap_verified") -> dict:
+    """A binding as its author sealed it before track_mbid v3 (CANON-CLASSICAL,
+    2026-11-19) — no matcher version, signed over the v2 grammar — alone in a
+    Merkle batch stamped by the test authority, as a pull envelope: what seed
+    v4 carries. Its proof and stamp verify; this release rebuilds its
+    signature's bytes in v3."""
+    author = pub(author_key)
+    content = rs.blake2b_hex("|".join(rs._fmt_feature(v) for v in (recording, confidence)).encode())
+    sig = rs.sign(":".join(["sautium-record", "v2", "track_mbid", author, track, "", content,
+                            rs._fmt_fetched_at(BOUND_AT)]).encode(), author_key)
+    root, proofs = rs.merkle_tree([rs.record_leaf(sig)])
+    ip_hash = str(uuid.uuid4())
+    batch = {"author_pubkey": author, "worker_date": STAMPED_AT, "ip_hash": ip_hash,
+             "worker_sig": AUTHORITY.sign(rs.timestamp_payload(root, STAMPED_AT, ip_hash)).hex(),
+             "authority": ISSUER, "timestamp_version": 2}
+    item = {"track_uuid": track, "recording_mbid": recording, "confidence": confidence,
+            "fetched_at": BOUND_AT.isoformat(), "author_pubkey": author, "signature": sig,
+            "batch_root": root, "merkle_proof": proofs[0]}
+    return {"category": "track_mbids", "items": [item], "batches": {root: batch}, "authors": {}}

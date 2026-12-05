@@ -450,6 +450,30 @@ async def _gate_follows_identity() -> None:
         p2p_app._gate()
 
 
+async def _gate_at_start() -> None:
+    """The gate price unit w (one 64 MiB task), measured on this machine once,
+    off the hot path, before the peer surface prices anything; then the
+    admission gate, built eagerly so its idle gold seeder rides the load
+    meter from now on — where the node has a key. A node with none has no
+    gate to build: _gate_follows_identity builds it at the key's arrival
+    (where this process serves the peer surface), and a launcher-mode
+    backend's is built as before, at its first start with a key."""
+    from p2p_app import _gate, _price
+    from p2p_identity import resolve_identity
+    try:
+        await asyncio.to_thread(_price().calibrate_w)
+        logger.info(f"gate price unit w = {_price().w_ms:.1f} ms")
+    except Exception as e:
+        logger.warning(f"gate price calibration skipped: {e}")
+    if not await asyncio.to_thread(resolve_identity, settings):
+        logger.debug("admission gate: not built at start — the node has no key yet")
+        return
+    try:
+        await asyncio.to_thread(_gate)
+    except Exception as e:
+        logger.warning(f"admission gate not built at start: {e}")
+
+
 async def _requesters_follow_identity() -> None:
     """The node has a key from now on: the sync walk and both slice cycles,
     which ask no peer while it has none (sync_walk.SyncWalk.has_identity),
@@ -978,15 +1002,7 @@ async def lifespan(app: FastAPI):
         _load_meter = _lm.install(_lm.LoadMeter(_hp.resolve().name))
         _load_meter.subscribe(_publish_load)
         _load_meter.start()
-        # The gate price unit w (one 64 MiB task) — measured on this machine
-        # once, off the hot path, before the peer surface prices anything.
-        try:
-            from p2p_app import _price as _gate_price, _gate
-            await asyncio.to_thread(_gate_price().calibrate_w)
-            logger.info(f"gate price unit w = {_gate_price().w_ms:.1f} ms")
-            await asyncio.to_thread(_gate)   # eager: the idle gold seeder rides the load meter from now on
-        except Exception as e:
-            logger.warning(f"gate price calibration skipped: {e}")
+        await _gate_at_start()
     except Exception as e:
         logger.warning(f"load meter unavailable: {e}")
 
