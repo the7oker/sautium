@@ -75,8 +75,8 @@ design records live in their area's doc:
   controls end-to-end. Change it, migrate the data, move on.
 - **A hardware profile governs compute, never retention.** It and the
   owner's model switches decide what the node derives and loads, never what
-  it stores; a model is given back at its last hold's end (an event, never an
-  idle timer). Rows the owner can see go only by his explicit, confirmed
+  it stores; loaded when needed, a model is given back at its last hold's
+  end (an event, never an idle timer). Rows the owner can see go only by his explicit, confirmed
   action (Remove phantom layer, Rescan's question, the Away row) — never a
   startup job, boot-streak counter or tier heuristic; a start-up step that
   removes them needs his yes for that named step (HARDWARE-TIERS § 7).
@@ -126,7 +126,7 @@ design records live in their area's doc:
 - **Rate-limit external APIs: one pace per process, never a sleep in a
   caller's loop.** Last.fm 0.34 s; MusicBrainz's web service by MBID only,
   1.05 s, through the one queue (`mb_answers`), only on a node without the
-  dump; ListenBrainz 1.05 s and its own word. ASCII queries bypass MT
+  dump (its one other item, the genre list, a node with the dump asks too); ListenBrainz 1.05 s and its own word. ASCII queries bypass MT
   entirely. Mechanics: DATABASE_ARCHITECTURE § External services.
 
 ---
@@ -208,8 +208,10 @@ The records, with mechanics and dates: `docs/DATABASE_ARCHITECTURE.md`.
 - **Background work waits while HQPlayer plays on this machine**
   (`load_meter.listening`): every self-initiated pass and new loop, at an
   item boundary (`hold()`/`hold_async()`), never in a transaction or under a
-  lock another party needs. Playback, the Web UI, the assistant, a person's
-  own Scan or backup, serving peers and chat never wait (HARDWARE-TIERS § 7).
+  lock another party needs. Playback, the queue, the tracker and scrobbles,
+  the Web UI, the assistant, a person's own Scan or backup, an artist page's
+  LB request, serving peers (carry too), chat, Support and the DHT key
+  re-announce never wait (HARDWARE-TIERS § 7).
 - **Streaming is a demo channel; an excerpt is nothing.** The core provider
   streams a track in full at most ONCE (`demo_plays`), then a 30 s excerpt,
   which gets no analysis, listen or scrobble. No toggle: it is the product's

@@ -279,7 +279,7 @@ score (`DISCOVERY-SEARCH-ENGINE.md` §4).
 
 ## Streaming: the switch and the demo channel
 
-The records behind CLAUDE.md's rule "Streaming is a demo channel, and an
+The records behind CLAUDE.md's rule "Streaming is a demo channel; an
 excerpt is nothing" — moved here from CLAUDE.md on 2026-12-05. The audition
 itself is D4 above.
 
