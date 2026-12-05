@@ -1074,9 +1074,11 @@ class SyncClient:
 
         A record of the format before its kind's current one is dropped too,
         and said apart (B-268): no verifier of this release reads its seal,
-        so its failing is no evidence against it — seed v4's bindings are
-        genuine track_mbid v2 records. Stripping the field gains a forger
-        nothing: the record is dropped either way."""
+        so its failing is no evidence against it — a peer of 0.2.0 or older,
+        or a share file it exported, serves genuine track_mbid v2 records
+        (the seed's own skips its stale categories before the gate,
+        seed_import). Stripping the field gains a forger nothing: the record
+        is dropped either way, said at debug."""
         batch_ok = self._batch_verifier(batches or {})
         key = self._ENRICHMENT_ENTITY[kind]
         added, current = self._ENRICHMENT_FORMAT.get(kind, (None, None))

@@ -14,8 +14,9 @@ marker row (N from bundle.json), once the node is past the analysis
 records' cutover (`analysis_records_v4`) — the marker is written only after
 a COMPLETE import, so a partial landing (killed boot, transient DB error, no
 network yet) retries on the next start. A bundle states the record version
-of each analysis category it was built under (`record_versions`, since seed
-v5, 2026-12-05; seed v4, which states none, is read as of its own —
+of each analysis category it was built under (`record_versions`; the
+exporter writes them since 2026-12-05, the first bundle to carry them is
+seed v5; seed v4, which states none, is read as of its own —
 _UNSTATED_RECORDS): a category of a version this release's gate does not
 verify is skipped whole and said once, and the import is complete without
 it — the next bundle, built under a release that reads it, brings it (seed
@@ -331,7 +332,9 @@ def _count_present(conn, sql: str, ids: list[str]) -> int:
 
 # Presence-based completeness: "does the node now hold the layer", counted
 # by entity — indifferent to whether the import inserted the row or the
-# precedence rules kept a local/first-hand one (both are success).
+# precedence rules kept a local/first-hand one (both are success). A binding's
+# entity is its recording, the table's key: a node whose own binding holds the
+# recording on another track keeps it, and holds the layer.
 _PRESENCE_SQL = {
     "segments": ("SELECT COUNT(DISTINCT track_id) FROM embeddings WHERE track_id = ANY(%s::uuid[])",
                  "track_uuid"),
@@ -339,8 +342,8 @@ _PRESENCE_SQL = {
                        "track_uuid"),
     "instruments": ("SELECT COUNT(DISTINCT track_id) FROM track_instruments WHERE track_id = ANY(%s::uuid[])",
                     "track_uuid"),
-    "track_mbids": ("SELECT COUNT(DISTINCT track_id) FROM track_mbids WHERE track_id = ANY(%s::uuid[])",
-                    "track_uuid"),
+    "track_mbids": ("SELECT COUNT(*) FROM track_mbids WHERE recording_mbid = ANY(%s::uuid[])",
+                    "recording_mbid"),
 }
 
 
@@ -375,7 +378,10 @@ def _readable_envelopes(bundle: dict) -> dict:
     """The bundle's analysis envelopes this release's gate verifies, by
     category. One whose stated record version is not this release's is
     skipped whole and said once — its records would each fail a gate that
-    rebuilds their seals in another grammar."""
+    rebuilds their seals in another grammar. A bundle stating a matcher above
+    this release's has its bindings of such a matcher skipped, said once: the
+    importer refuses each (_import_track_mbids), and the import would never
+    complete."""
     stated = bundle.get("record_versions")
     said = ", ".join(f"{c} v{v}" for c, v in (stated or _UNSTATED_RECORDS).items())
     if stated is None:
@@ -395,6 +401,13 @@ def _readable_envelopes(bundle: dict) -> dict:
                         category, stated.get(category), RECORD_VERSIONS[category])
             continue
         envelopes[category] = bundle["analysis"][category]
+    bindings = envelopes.get("track_mbids")
+    if bindings is not None and bundle.get("matcher_version", 0) > rs.MATCHER_VERSION:
+        made = [i for i in bindings["items"] if i["matcher_version"] <= rs.MATCHER_VERSION]
+        logger.info("seed: %d of the bundle's %d bindings are by a matcher above this release's v%d — "
+                    "skipped", len(bindings["items"]) - len(made), len(bindings["items"]),
+                    rs.MATCHER_VERSION)
+        envelopes["track_mbids"] = {**bindings, "items": made}
     return envelopes
 
 

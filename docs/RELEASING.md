@@ -454,8 +454,10 @@ version of a category skips that category whole, with one INFO line at the
 seed's import: `seed: the bundle's <category> are records of v<N> and this
 release verifies v<M> — skipped`. A fresh node's log is where a seed older
 than its tree's records shows. Seed v4 states none and is read as of its own
-versions, so its 195 bindings (track_mbid v2) are skipped by every release
-that verifies v3.
+versions, so from 0.3.5 on its 195 bindings (track_mbid v2) are skipped. The
+releases 0.3.0 to 0.3.4 verify v3 too but dropped them as "seal invalid".
+A bundle stating a matcher above its release's has the bindings of that
+matcher skipped the same way.
 
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has

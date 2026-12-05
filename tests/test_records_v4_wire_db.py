@@ -775,6 +775,61 @@ def test_a_category_stated_at_a_version_this_release_does_not_verify_is_skipped(
         assert cur.fetchone() == (0,)
 
 
+def test_a_recording_this_node_binds_itself_elsewhere_completes_the_seed(
+        conn, fresh_node, monkeypatch):
+    """A binding is the recording's: a node whose own binding holds the
+    seed's recording on another track keeps it, and holds the layer — the
+    import completes, never replayed at every start."""
+    import seed_export
+    recording = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        track = _track(cur)
+        seal_track(cur, AUTHOR, track, MODEL, recording=recording, instruments=SCORES)
+        pick = _pick(cur, track)
+    bundle = seed_export.build_bundle(conn, [pick])
+    name, node = fresh_node
+    with node.cursor() as cur:
+        own = _track(cur, "own copy")
+        cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version) "
+                    "VALUES (%s, %s, 'name_exact', %s)", (recording, own, rs.MATCHER_VERSION))
+    node.commit()
+    out = _apply_seed(name, node, bundle, monkeypatch)
+    assert out["complete"] and out["counts"]["track_mbids"] == 1
+    with node.cursor() as cur:
+        cur.execute("SELECT track_id::text, imported FROM track_mbids WHERE recording_mbid = %s",
+                    (recording,))
+        assert cur.fetchone() == (own, False)
+
+
+def test_bindings_by_a_matcher_above_this_releases_are_skipped_and_said(
+        conn, fresh_node, monkeypatch, caplog):
+    """A bundle that states a matcher above this release's: its bindings of
+    such a matcher are skipped, said once — never refused one by one with the
+    import left incomplete — and the others land."""
+    import seed_export
+    with conn.cursor() as cur:
+        picks = []
+        for matcher in (rs.MATCHER_VERSION, rs.MATCHER_VERSION + 1):
+            track = _track(cur)
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                       matcher_version=matcher)
+            picks.append(dict(_pick(cur, track), rank=len(picks) + 1))
+    bundle = seed_export.build_bundle(conn, picks)
+    bundle["matcher_version"] = rs.MATCHER_VERSION + 1
+    name, node = fresh_node
+    caplog.set_level(logging.INFO)
+    out = _apply_seed(name, node, bundle, monkeypatch)
+    assert out["complete"] and out["counts"]["track_mbids"] == 1
+    said = _said(caplog)
+    assert [m for _n, level, m in said if level >= logging.WARNING] == []
+    assert ("seed_import", logging.INFO,
+            f"seed: 1 of the bundle's 2 bindings are by a matcher above this release's "
+            f"v{rs.MATCHER_VERSION} — skipped") in said
+    with node.cursor() as cur:
+        cur.execute("SELECT matcher_version FROM track_mbids")
+        assert cur.fetchall() == [(rs.MATCHER_VERSION,)]
+
+
 def test_the_tree_imports_the_bundle_its_digest_names_whatever_the_exporter_makes():
     """The exporter's constant is the NEXT bundle's version from its bump on;
     the importer reads backend/seed/bundle.json alone — its file, its URL and
