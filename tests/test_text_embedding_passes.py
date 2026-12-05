@@ -373,6 +373,33 @@ def test_a_pass_begun_while_hqplayer_plays_loads_its_encoder_only_after_the_stop
 
 
 @pytest.mark.parametrize("kind", PASSES)
+def test_a_pass_keeps_no_encoder_of_its_own_across_its_seams(db, kind, monkeypatch):
+    """MODELS-RUN-1's rule (B-195), the chunking passes' too: at a seam —
+    where a wait for the music gives the encoder back — nothing of the
+    pass's frame holds the encoder its batches used, so a give-back frees
+    it. The module's cache is its one owner."""
+    import gc
+    import weakref
+    import text_embedder
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    gen = PASSES[kind][1](db)
+    key = (gen.model_name, gen.device)
+    monkeypatch.setitem(text_embedder._cache, key, Encoder())
+    kept = []
+
+    def a_give_back():
+        used = weakref.ref(text_embedder._cache.pop(key))
+        gc.collect()
+        kept.append(used() is not None)
+        text_embedder._cache[key] = Encoder()
+        return False
+    stats = gen.generate_all(db, cancel_flag=a_give_back)
+    assert len(kept) >= 3 and not any(kept)
+    assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
+
+
+@pytest.mark.parametrize("kind", PASSES)
 def test_a_text_that_does_not_fit_alone_fails_its_row_and_the_rest_are_written(db, caplog, kind):
     PASSES[kind][0](db, _texts(0))
     db.commit()

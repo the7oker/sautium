@@ -299,7 +299,7 @@ class LyricsEmbeddingGenerator:
             # The encoder loads here, after the seam's wait — the pass's
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
-            model = self.load_model()
+            self.load_model()
 
             # Check time limit before starting new batch
             if max_duration_seconds:
@@ -333,7 +333,7 @@ class LyricsEmbeddingGenerator:
                     stats["skipped"] += 1
                     continue
 
-                chunks = chunked(model, prepared, MAX_TOKENS_PER_CHUNK)[:MAX_CHUNKS_PER_TRACK]
+                chunks = chunked(self.model, prepared, MAX_TOKENS_PER_CHUNK)[:MAX_CHUNKS_PER_TRACK]
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.track_id, ci, chunk))
 

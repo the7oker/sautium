@@ -166,7 +166,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             # The encoder loads here, after the seam's wait — the pass's
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
-            model = self.load_model()
+            self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
 
@@ -178,7 +178,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
 
                 # Prepend context
                 text_with_context = f"Artist: {row.name}. {cleaned}"
-                chunks = chunked(model, text_with_context, MAX_TOKENS_PER_CHUNK)
+                chunks = chunked(self.model, text_with_context, MAX_TOKENS_PER_CHUNK)
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.artist_id, ci, chunk))
 
@@ -308,7 +308,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             # The encoder loads here, after the seam's wait — the pass's
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
-            model = self.load_model()
+            self.load_model()
             batch_rows = rows[batch_start:batch_start + self.batch_size]
             all_chunks = []
 
@@ -320,7 +320,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                     continue
 
                 text_with_context = f"Genre: {row.name}. {cleaned}"
-                chunks = chunked(model, text_with_context, MAX_TOKENS_PER_CHUNK)
+                chunks = chunked(self.model, text_with_context, MAX_TOKENS_PER_CHUNK)
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.genre_id, ci, chunk))
 

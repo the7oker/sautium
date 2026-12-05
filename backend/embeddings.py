@@ -87,6 +87,11 @@ def segment_grid_indices(duration_seconds: float, full: bool = False) -> list:
     return np.unique(np.linspace(0, n - 1, min(k, n)).round().astype(int)).tolist()
 
 
+# The devices whose CLAP forward of a track's windows ran out of memory: said
+# once a process, at a warning
+_one_window_at_a_time: set = set()
+
+
 # On MPS a query's tokens are padded up to the first of these: the backend keeps
 # the graphs of every shape a forward has had on the host heap until the process
 # ends, ~5 MB a length for this text tower (a query of each length from 1 to 77
@@ -299,26 +304,41 @@ class AudioEmbeddingGenerator:
     def _generate_batch_embeddings(
         self, audio_arrays: List[np.ndarray]
     ) -> Optional[np.ndarray]:
-        """L2-normalized embeddings of one track's windows (one forward), or
-        None when the forward fails. Out of device memory, the cache is freed
-        and one window of silence is tried alone, as the text encoder tries
-        its canary (text_embedder._encode_on): one that fits says the track's
-        windows do not fit in what the device has free now — that track
-        fails alone (None) and the pass goes on; one that does not fit says a
-        full device, which every later track would meet the same: DeviceFull,
-        and the pass stops there (B-17). A track has at most 24 windows
-        (balanced_k), so their count is the only part of a forward that
-        moves from track to track."""
+        """L2-normalized embeddings of one track's windows, or None when the
+        forward fails. One forward for them all; out of device memory, as the
+        text encoder does (text_embedder._encode_on), the cache is freed and
+        the windows go one at a time — the same vectors, each window being
+        its own in CLAP's eval forward. A window that does not fit alone is
+        asked again as one window of silence: that fitting, the track fails
+        alone (None) and the pass goes on; not fitting, the device is full,
+        which every later track would meet the same: DeviceFull, and the
+        pass stops there (B-17)."""
         from device import empty_cache
         vectors, full = self._forward(audio_arrays)
         if full is None:
             return vectors
         empty_cache(self.device)
+        if len(audio_arrays) > 1:
+            (logger.debug if self.device in _one_window_at_a_time else logger.warning)(
+                "CLAP out of memory on %s at %d windows a forward: such a track goes one window "
+                "at a time", self.device, len(audio_arrays))
+            _one_window_at_a_time.add(self.device)
+            rows = []
+            for window in audio_arrays:
+                one, full = self._forward([window])
+                if one is None:
+                    break
+                rows.append(one[0])
+            else:
+                return np.stack(rows)
+            if full is None:
+                return None
+            empty_cache(self.device)
         _, still = self._forward([np.zeros(self.sample_rate * WINDOW_SECONDS, dtype=np.float32)])
         if still is not None:
             empty_cache(self.device)
             raise DeviceFull(f"CLAP out of memory on {self.device}: {still}")
-        logger.error(f"CLAP: {len(audio_arrays)} windows do not fit on {self.device} now — {full}")
+        logger.error(f"CLAP: a window of a track does not fit on {self.device} now — {full}")
         return None
 
     def _forward(self, audio_arrays: List[np.ndarray]):
@@ -515,7 +535,9 @@ class AudioEmbeddingGenerator:
             tracks whose embedding was not saved because the vectors computed
             for it were not unit vectors (NotUnitVectors). Such a track is
             counted as any track whose CLAP forward failed: a success when
-            its features were saved, failed when nothing was.
+            its features were saved, failed when nothing was. `stopped`, the
+            words, where the device was full: that track and those after it
+            are not processed.
         """
         import time
         import notary
@@ -787,12 +809,13 @@ class AudioEmbeddingGenerator:
                         batch_began += time.monotonic() - load_began
 
                     analysed, wrote_any = 0.0, False
-                    for item, audio, features in loaded:
+                    for worked, (item, audio, features) in enumerate(loaded):
                         try:
                             outcome, made, not_unit = self._sonic_track(
                                 db, item, audio, features, embedding_model, save_features)
                         except DeviceFull as e:
                             stats["stopped"] = str(e)
+                            stats["processed"] -= len(loaded) - worked
                             break
                         stats["not_unit"] += not_unit
                         stats[outcome] += 1
@@ -811,6 +834,8 @@ class AudioEmbeddingGenerator:
                         db.commit()
                         if wrote_any:
                             notary.wake("sonic pass")
+                        if on_batch:
+                            on_batch(stats["processed"], total)
                         break
 
                     # A batch's wall time runs from the end of the one before:

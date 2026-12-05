@@ -5168,11 +5168,12 @@ machine, a laptop with an RTX 4090).
   wrapper's whole factory — MADLAD's 3 GB download on a node's first
   search, its conversion as the fallback, its warm-up at every start — and
   a pass whose load came meanwhile waited for all of it holding the
-  accelerator's lane. What a load reads is now fetched first
-  (`model_cache.fetch`, the PaSST checkpoint, `translation.ensure_ct2_model`,
-  one fetch of a name at a time — a second caller waits for its event), the
-  translator warms up after, and the lock is held around the construction
-  alone (in a conversion, around the source's load). A wrapper's load holds
+  accelerator's lane. What a load reads is now fetched first —
+  `model_cache.fetch` and the PaSST checkpoint one fetch of a name at a time
+  (a second caller waits for its event), `translation.ensure_ct2_model`
+  inside the translator's own single-flight load —, the translator warms up
+  after, and the lock is held around the construction alone (in a
+  conversion, around the source's load). A wrapper's load holds
   its model instead, so no give-back meets it before its wrapper is in.
 - **The default is the profile's**: kept on full and standard, whose card is
   the models'; when needed on lite. The choice applies at once and removes

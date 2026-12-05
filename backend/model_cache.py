@@ -352,8 +352,10 @@ def _load(key: str, factory, evt: threading.Event):
     else holds."""
     _changed()
     logger.info(f"Loading model '{key}' into cache")
-    hold = Hold(MODEL_OF[key], f"the load of '{key}'")
+    hold = Hold(why=f"the load of '{key}'")
     try:
+        # In the try: a key of no model raises with its load's event set
+        hold.add(MODEL_OF[key])
         instance = factory()
         with _lock:
             _cache[key] = instance
