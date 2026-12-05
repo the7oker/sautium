@@ -255,9 +255,10 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                           artist_mbid: str, shelf: list) -> tuple[Optional[str], bool]:
     """Persist one missing release-group as a phantom album + artist link.
     Returns ``(album_id, inserted)``; album_id is None when the UUID
-    collided with an owned row, or with a phantom bound to another group of
-    `shelf` (the reconcile's missing groups — the guard suppressed the
-    upsert).
+    collided with an owned row, with a row another author sealed (its group
+    is its author's word, never rebound here), or with a phantom bound to
+    another group of `shelf` (the reconcile's missing groups — the guard
+    suppressed the upsert).
 
     A release-group already in the DB under another UUID (a collaboration
     synced from the other member first) only gains the artist link — the
@@ -280,6 +281,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     review). Which group the row's first mint takes is the caller's: one
     that cannot be given a tracklist never gets there.
     """
+    from canon.identity import SEALED_ELSEWHERE
     # The group's row with a copy first, then an imported one (a seed's, a
     # share's — sealed by its author), then by id: with several rows the
     # same one every time (B-262).
@@ -297,13 +299,15 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
         """, {"al": existing["id"], "ar": artist_id, "mbid": artist_mbid})
         # Refresh phantom metadata that arrived after the row was minted —
         # e.g. release years appear only once a dump reload fills
-        # mb_release_country. Owned rows stay untouched (same guard).
-        db_execute("""
+        # mb_release_country. Owned rows stay untouched (same guard), and a
+        # row another author sealed keeps its year as signed.
+        db_execute(f"""
             UPDATE albums SET
                 release_year = COALESCE(%(year)s, release_year),
                 updated_at = now()
             WHERE id = %(al)s::uuid
               AND COALESCE(%(year)s, release_year) IS DISTINCT FROM release_year
+              AND NOT {SEALED_ELSEWHERE.format(a="albums")}
               AND NOT EXISTS (SELECT 1 FROM album_variants av
                               WHERE av.album_id = albums.id)
         """, {"al": existing["id"], "year": rg.get("first_year")})
@@ -311,7 +315,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
 
     from transliterate import latinize
     aid = str(album_uuid(rg["title"], artist_name))
-    res = db_execute("""
+    res = db_execute(f"""
         WITH up AS (
             INSERT INTO albums (id, title, title_latin, release_year, musicbrainz_id, cover_url)
             VALUES (%(id)s::uuid, %(title)s, %(title_latin)s, %(year)s, %(rg)s::uuid, %(cover)s)
@@ -323,6 +327,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                 WHERE NOT EXISTS (
                     SELECT 1 FROM album_variants av WHERE av.album_id = albums.id
                 )
+                  AND NOT {SEALED_ELSEWHERE.format(a="albums")}
                   AND (albums.musicbrainz_id IS NULL
                        OR NOT (albums.musicbrainz_id::text = ANY(%(shelf)s)))
             RETURNING id, (xmax = 0) AS inserted
