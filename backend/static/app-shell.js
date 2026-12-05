@@ -11775,6 +11775,8 @@
       // picker for its slot
       const inUse = s.in_use || null;
       const slots = hqpFilterSlots(st, s.filters, inUse, isSdm ? 'SDM filter' : 'PCM filter');
+      // A name too long for the row beside its badge breaks where HQPlayer's
+      // names do, at a hyphen — never inside a word
       const filterRow = (row) => {
         const name = row.filter ? row.filter.name : '—';
         // Its facts: none for a filter HQPlayer does not describe (HQPlayer 5)
@@ -11784,7 +11786,7 @@
         return `
           <button class="hqp-row hqp-row-tap" type="button" data-action="open-filter" data-slot="${row.slot}"${waits || filtersMissing ? ' disabled' : ''}>
             <span class="hqp-row-label">${row.label} ${mark}${row.badge ? `<span class="ab-badge is-row">${row.badge}</span>` : ''}</span>
-            <span class="hqp-row-value">${escapeHtml(name)}</span>
+            <span class="hqp-row-value is-words">${escapeHtml(name)}</span>
             ${HQP_CHEVRON}
           </button>
           ${row.hint ? `<p class="hqp-row-hint is-left">${row.hint}</p>` : ''}
