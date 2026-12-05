@@ -1280,9 +1280,11 @@ def test_the_screen_says_where_one_entry_can_be_measured(run):
         return SimpleNamespace(src_rate=rate, src_channels=channels, state=PlaybackState.PLAYING,
                                active_mode="SDM (DSD)", active_rate=11289600,
                                active_filter="poly-sinc-gauss-long", active_shaper="ASDM7EC")
-    assert hqp_router._headroom(ep, st, heard(44100, 2), {})["measurable"] is True
-    assert hqp_router._headroom(ep, st, heard(2822400, 2), {})["measurable"] is False
-    assert hqp_router._headroom(ep, st, heard(48000, 1), {})["measurable"] is False
+    def marks(status):
+        return hqp_router._headroom(ep, st, status, {}, hqp_router._source_heard(status))
+    assert marks(heard(44100, 2))["measurable"] is True
+    assert marks(heard(2822400, 2))["measurable"] is False
+    assert marks(heard(48000, 1))["measurable"] is False
     for entry, mode in ((dict(kind="filter", name="sinc-L", src_rate=2822400, src_channels=2), None),
                         (dict(kind="rate", name="x", src_rate=44100, src_channels=2), None),
                         (dict(kind="filter", name="sinc-L", src_rate=44100, src_channels=2), "pcm")):

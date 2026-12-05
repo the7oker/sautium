@@ -458,21 +458,23 @@ def _h_hqplayer_get_settings() -> str:
         return f"Error getting settings: {e}"
 
 
-def _h_hqplayer_set_filter(filter_name: str) -> str:
+def _h_hqplayer_set_filter(filter_name: str, slot: str = "") -> str:
     try:
+        aimed, said = aq.hqp_slot(slot)
+        if said is not None:
+            return said
         with _hqp_asking(commands=True) as hqp:
             filters = hqp.get_filters()
             match, said = aq.hqp_pick("filter", filters, filter_name, hqp.refusal(),
                                       key=lambda f: f["name"])
         if match is None:
             return said
-        # Both slots, as the HQPlayer screen sends it: a 44.1/48 kHz source
-        # plays through the 1x slot
-        from playback.hqp_backend import change_dsp
-        outcome = change_dsp({"filter": match["name"], "filter1x": match["name"]})
-        desc = match.get("description", "")
-        return aq.hqp_change_text(outcome, f"the filter {match['name']}",
-                                  f"Filter set to: {match['name']}" + (f" — {desc}" if desc else ""))
+        # The HQPlayer screen's own path: the slot asked, else the one in use
+        from routers.hqplayer import FilterRequest, set_filter
+        outcome, err = _player_call(set_filter, FilterRequest(name=match["name"], slot=aimed))
+        if err:
+            return f"Error setting filter: {err}"
+        return aq.hqp_filter_text(outcome, match["name"], match.get("description", ""))
     except Exception as e:
         return f"Error setting filter: {e}"
 
@@ -570,7 +572,7 @@ def _h_hqplayer_get_dsp_state() -> str:
             if active_filter.get("description"):
                 filter_line += f" — {active_filter['description']}"
         if filters is not None and state["filter1x"] not in (-1, state["filterNx"]):
-            # Set apart in HQPlayer's own window: a 44.1/48 kHz source plays the 1x slot
+            # The two slots apart: a 44.1/48 kHz source plays the 1x slot
             one_x = next((f["name"] for f in filters if f["index"] == state["filter1x"]), "?")
             filter_line += f"; 1x slot (44.1/48 kHz sources): {state['filter1x']} ({one_x})"
         lines = ["Current DSP state:"]
@@ -900,9 +902,15 @@ def register_all():
 
     REGISTRY.register(ToolDef(
         name="hqplayer_set_filter",
-        description="Set HQPlayer upsampling filter by name. Use hqplayer_get_settings first to see available filter names.",
+        description=("Set HQPlayer upsampling filter by name, in the filter slot the track playing uses "
+                     "unless a slot is asked; the answer says which slot it set. Use "
+                     "hqplayer_get_settings first to see available filter names."),
         parameters=[
             ToolParam("filter_name", "string", "Name of the filter to set (e.g. 'poly-sinc-gauss-xla')", required=True),
+            ToolParam("slot", "string",
+                      "HQPlayer's filter slot: '1x' (44.1 and 48 kHz sources), 'nx' (88.2 kHz and above) or "
+                      "'both'; omitted, the slot the track playing uses — the next track's while nothing "
+                      "plays, both with an empty queue", required=False, default="", enum=["1x", "nx", "both"]),
         ],
         handler=_h_hqplayer_set_filter,
     ))

@@ -27,13 +27,15 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tup
 
 import hqp_atlas
 import hqp_rate_check
+from assistant_queries import HQP_SLOT_BY, HQP_SLOTS
 from hqp_atlas import plain, rate_name, wire
 
 # -- The words -------------------------------------------------------------------
 # Every string the six say of their own, one place: {x} is a value from
 # HQPlayer, the atlas file or this host; the rest is literal. The card's
 # words, the engine line and the rate check's lines are hqp_atlas's and
-# hqp_rate_check's, printed as they stand.
+# hqp_rate_check's, printed as they stand; a filter slot's name and why it
+# is the one are assistant_queries', as hqplayer_set_filter says them.
 
 KIND_LINE = {"filter": "{name} — a filter HQPlayer lists in {mode} mode.",
              "modulator": "{name} — a modulator HQPlayer lists in SDM mode.",
@@ -55,8 +57,11 @@ OTHER_MAJOR = "{note} — another major version: no measured fact is given for i
 NO_ENGINE = "{note}: no measured fact is given for it."
 NO_DESCRIPTION = "HQPlayer gives no description of it."
 NO_MODE = "HQPlayer's lists name no mode now, so no measured fact is given."
-CHECK = {"filter": "With {name} in both filter slots, at this output rate and queue:",
+CHECK = {"filter": "With {name} in {slot}{why}, at this output rate and queue:",
          "modulator": "With {name} as the modulator, at this output rate and queue:"}
+# An HQPlayer that reports no slots (5): one filter, as its screen's one row
+CHECK_ONE_FILTER = "With {name} as the filter, at this output rate and queue:"
+OTHER_SLOT = "The tracks in the queue that run {slot} are not checked here."
 LINK = "Measured properties: {href}"
 INDENT = "  "
 
@@ -234,10 +239,13 @@ class Read(NamedTuple):
     atlas: Any = None
     # The rate check's own inputs (hqp_rate_check): the adaptive output rate,
     # and the queue's sources — None when the queue is not checked; and the
-    # "may" rates HQPlayer was heard playing, by setting (HqpBackend.rate_heard)
+    # "may" rates HQPlayer was heard playing, by setting (HqpBackend.rate_heard);
+    # with them, the slot hqplayer_set_filter sets a filter in when told none
+    # and why ({"slot", "by"}, routers.hqplayer._slot_for)
     adaptive: Optional[str] = None
     sources: Any = None
     heard: Optional[Callable[[tuple], frozenset]] = None
+    slot: Optional[dict] = None
     # compare: this HQPlayer's endpoint row, and the picker's marks with the
     # setting and source they are for (routers.hqplayer._headroom)
     endpoint: Optional[dict] = None
@@ -395,23 +403,56 @@ def _table(t: Dict[str, Any], pad: str) -> List[str]:
 
 
 def _check(read: Read, n: Named) -> List[str]:
-    """The rate check's own lines for the name as if set — a filter in both
-    filter slots, a modulator as the modulator — at the current rate, mode
-    and queue; its modulator half from the published atlas alone, and a
-    "may" HQPlayer disproved at that setting not said (read.heard)."""
+    """The rate check's own lines for the name as if set — a filter where
+    hqplayer_set_filter sets it when told no slot (read.slot: the slot in
+    use, the other as State reports it; both when none is), a modulator as
+    the modulator — at the current rate, mode and queue; its modulator half
+    from the published atlas alone, and a "may" HQPlayer disproved at that
+    setting not said (read.heard). A filter set in one slot speaks of the
+    tracks that slot runs alone — by the slots the check itself ran
+    (running_slot of its inputs) —: the other slot's filter is not the name
+    asked of, so its tracks are said in one line, unchecked, whether or not
+    the slot checked has a finding — a silence would read as "the queue
+    plays". The head line
+    names the slot and why as set_filter's answer does (assistant_queries.
+    hqp_filter_text): no slot for an HQPlayer that reports none."""
     lists = read.lists
     if (read.sources is None or n.kind not in CHECK or not read.state
             or any(lists.get(k) is None for k in ("modes", "rates", "filters", "shapers"))):
         return []
-    slots = ({"filterNx": n.row["index"], "filter1x": n.row["index"]} if n.kind == "filter"
-             else {"shaper": n.row["index"]})
-    inputs = hqp_rate_check.inputs({**read.state, **slots}, lists["modes"], lists["rates"], lists["filters"],
-                                   lists["shapers"], adaptive=read.adaptive, atlas=read.atlas,
-                                   engine=_engine(read), published=True)
+    i, slot, by = n.row["index"], "both", None
+    if n.kind == "filter":
+        slot, by = read.slot["slot"], read.slot["by"]
+        slots = {"1x": {"filter1x": i}, "nx": {"filterNx": i}, "both": {"filterNx": i, "filter1x": i}}[slot]
+    else:
+        slots = {"shaper": i}
+    state = {**read.state, **slots}
+    inputs = hqp_rate_check.inputs(state, lists["modes"], lists["rates"], lists["filters"], lists["shapers"],
+                                   adaptive=read.adaptive, atlas=read.atlas, engine=_engine(read), published=True)
     check = hqp_rate_check.check(inputs, read.sources)
+    other = []
+    if slot != "both":
+        def own(s: int) -> bool:
+            return hqp_rate_check.running_slot("nx", "1x" if inputs.x1 is not None else None, s) == slot
+
+        def kept(groups: Tuple[hqp_rate_check.Group, ...]) -> Tuple[hqp_rate_check.Group, ...]:
+            return tuple(g._replace(sources=tuple(s for s in g.sources if own(s))) for g in groups
+                         if any(own(s) for s in g.sources))
+        check = check._replace(groups=kept(check.groups), notes=kept(check.notes))
+        if any(not own(s) for s in read.sources.pcm):
+            other = [OTHER_SLOT.format(slot=HQP_SLOTS["nx" if slot == "1x" else "1x"])]
     said = hqp_rate_check.lines(check, read.heard(check.key) if read.heard else frozenset())
     lines = [plain(p) for cause in ("modulator", "filter", "rate") for p in said.get(cause, ())]
-    return [CHECK[n.kind].format(name=n.name)] + [INDENT + line for line in lines] if lines else []
+    if not lines and not other:
+        return []
+    if n.kind != "filter":
+        head = CHECK[n.kind].format(name=n.name)
+    elif by == "unreported":
+        head = CHECK_ONE_FILTER.format(name=n.name)
+    else:
+        why = HQP_SLOT_BY.get(by)
+        head = CHECK["filter"].format(name=n.name, slot=HQP_SLOTS[slot], why=f" — {why} —" if why else "")
+    return [head] + [INDENT + line for line in lines + other]
 
 
 # -- filter_facts and atlas_link --------------------------------------------------------
