@@ -1,0 +1,355 @@
+# The node's runtime
+
+This doc is the record of what a node runs on and how it is laid out:
+- the stack, with the reasons and the switches of each piece;
+- the Docker node's runtime layout: what each compose file mounts and
+  publishes, the read-only code, the agent sign-ins, host networking, the host
+  agent, the library's roots and folders, the identity documents, HQPlayer's
+  data folder, the build identity;
+- the key modules.
+
+These records moved here from CLAUDE.md on 2026-12-05; their rules stay there
+(§ Docker & Runtime Layout, § Security Posture). The node's images — what a
+release names and how a box gets one — are `docs/RELEASING.md` § The node's
+images. The launcher's own layout is `docs/RELEASING.md` and
+`desktop/installer/`.
+
+---
+
+## The stack
+
+- **Python 3.11+** (best ML library support)
+- **PostgreSQL 18 + pgvector 0.8** (vector similarity + relational data; image `pgvector/pgvector:pg18` — the data volume is a PG18 datadir, keep the major)
+- **An NVIDIA GPU (CUDA)** for GPU work (CLAP embeddings, BGE-M3 text encoding); a node without one computes on the CPU (`docs/design/HARDWARE-TIERS.md`)
+- **librosa** + CLAP zero-shot for audio feature extraction (no essentia)
+- **CLAP** (`laion/clap-htsat-unfused`) — 512-d audio embeddings
+- **BGE-M3** — 1024-d multilingual text embeddings (replaced all-MiniLM-L6-v2; loaded through `sentence-transformers`, `backend/text_embedder.py`)
+- **MADLAD-400-3B-MT** (`google/madlad400-3b-mt`, **Apache 2.0**) — local
+  any-language→English query translation for the English-only CLAP text
+  encoder (`backend/translation.py`), running on **CTranslate2 int8, CPU**
+  (~3 GB RAM, 0 VRAM; a fresh node downloads the prebuilt int8 conversion,
+  `Nextcloud-AI/madlad400-3b-mt-ct2-int8` at a PINNED revision, next to the
+  HF cache — converting the ~12 GB HF source locally is the fallback if
+  that repository disappears). No source-language detection: the model
+  infers the input language, only the `<2en>` target prefix is set — that
+  property is load-bearing, LID alternatives are rejected. **ASCII queries
+  bypass MT entirely** (measured: int8 beam is not identity-safe for
+  English; the diacritic-less fr/de residual is the accepted sound-scope
+  trade). Profile policy: full pre-warms, standard lazy-loads on the first
+  non-ASCII Sound query, lite never loads (UI shows `limited`, not
+  warming) — the pre-warm only while the models are kept (`docs/design/HARDWARE-TIERS.md` § 7).
+  Replaced NLLB-600M 2026-07-18 — its CC-BY-NC license blocked
+  monetization and its Cyrillic-only trigger silently skipped
+  French/German/CJK queries; torch bf16 GPU serving (5.5 GB VRAM) replaced
+  by ct2 int8 2026-07-21
+- **anthropic SDK** for Claude API; Claude Code + MCP tools for the AI assistant (chat); **OpenAI Codex CLI** as the second selectable chat agent (`backend/codex_runner.py` — same MCP servers, `codex exec --json`, assistant prompt as `model_instructions_file` replacing codex's built-in prompt and re-read on every spawn, MCP tools forced DIRECT via `features.code_mode.direct_only_tool_namespaces` (never the code-mode `exec` deferral) and offered from the first request (`mcp_optional_startup_grace_ms=0`: the first request waits for our servers' own startup, not codex's 1 s; codex ≥ 0.151, since 2026-11-27), a read-only sandbox with every approval refused and only our MCP servers pre-approved (`default_tools_approval_mode`, since 2026-11-02), in Docker no instructions of the node's own folders: the skills' listing, codex's own bundled skills and the project AGENTS.md files off (`skills.include_instructions=false`, `skills.bundled.enabled=false`, `project_doc_max_bytes=0`) and the home's `AGENTS.md`, `AGENTS.override.md` and `skills/` — which no switch drops — removed before every spawn, following no link, an `error` line naming them (since 2026-12-02, AGENT-PIN-1), auth via `codex login` / minted from `OPENAI_API_KEY`; carried by both images — the CPU one's
+  (`Dockerfile.mac`) since 2026-12-01, CODEX-PI-1: a stage and a linked layer of its own behind the agents' one
+  variant `ASSISTANT_CLI` with Claude Code, ~170 MB compressed, its LICENSE and NOTICE laid in from its release tag
+  by digest (`CODEX_RELEASE_TAG`, since 2026-12-02); its compose line `CODEX_CLI_ENABLED` is off unless
+  `.env` says so, the image's CLI found by itself). **Claude Code is never in a published image** (since 2026-12-02,
+  AGENT-PIN-1): `Dockerfile.mac`'s `CLAUDE_CODE=0`, which `release.py images build` passes to every variant, leaves
+  it out; an image says what it holds in `SAUTIUM_CLAUDE_CODE` and the label `org.sautium.claude-code` — `baked`,
+  `on-demand` (the assistant without it) or `none` — and both images keep its updaters shut (`DISABLE_AUTOUPDATER`,
+  `DISABLE_UPDATES`)
+- **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
+- **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
+
+---
+
+## The Docker node's runtime layout
+
+### Play tracking is the backend's
+
+`sautium-backend` owns **play tracking** (`listening_history` + `local_play_stats` + Last.fm scrobbling) inside its status poller — keyed source-agnostically on `track_id`, so streamed phantom plays track like owned files. There is **no separate tracker daemon** (consolidated 2026-06-30; the old `sautium-playback-tracker` was retired).
+
+### The code is read-only to the node
+
+**The code is read-only to the node** (since 2026-11-15, PI-NODE-2A; the
+design session's answer of 2026-11-03): every compose file mounts
+`./backend` → `/app:ro` and `./mcp` → `/app/mcp:ro` — a node that could
+write its tree could pin, outlive or undo an update and decide the next
+image built from it. What the node writes has a bind of its own:
+`./backend/data` → `/app/data` (its own source, so Docker makes it; the
+`./data/*` folders under it as before); `generated_eq` and the registry
+at `/var/lib/sautium/`, the checkout's `.git` at `/checkout` — a NEW
+mount never goes inside a folder the node writes (a node could leave a
+link where its point will be); the code's own mount points ship in the
+tree (`backend/desktop/`, `backend/mcp/`) — Docker cannot make one in a
+read-only folder. What the node writes is untrusted to RUN: a process
+runs the yt-dlp build only from a folder it unpacked itself after
+checking the kept release (signed sums, signature, archive) against the
+pinned key again (`ytdlp_release._checked_unpack`); on an image that
+fetches Claude Code (`SAUTIUM_CLAUDE_CODE=on-demand`, a published image —
+since 2026-12-02, AGENT-PIN-1) a process runs it only while it checks
+against the release's lockfile in `/app` (`agent_install.checked`: the
+kept tarball's sha512 and the binary byte-equal to its member once a
+process, its stat before every run); and in Docker the Claude CLI's turns read no
+settings, hooks or auto memory (its sign-in look takes no apiKeyHelper there) from the node's own `~/.claude`
+(`--setting-sources project`, `disableAllHooks`, `autoMemoryEnabled`
+false and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) and works in a folder the image made root's,
+under folders that are root's too (`claude_code_runner.DOCKER_CWD`, its
+`.claude/settings.json` `{}`: the CLI reads the CLAUDE.md, rules and
+settings of its working directory and of every folder above it), Codex
+takes no instructions from the node's own `~/.codex` or its working
+directory (the home's `AGENTS.md`, `AGENTS.override.md` and `skills/`
+removed before every spawn, the skills' listing and the project documents
+off — both since 2026-12-02, AGENT-PIN-1), and no CLI updates itself (`DISABLE_UPDATES`). No keep-file in a folder a
+container writes: each is ignored WHOLE (`folder/`, never `folder/*`), so
+nothing written there is a change to the checkout. The node reads no
+bytecode it cannot write (`PYTHONPYCACHEPREFIX`, root's, compiled at the
+build). The node user's uid is `/app`'s owner (`node_user.HOST_OWNED`).
+The LAN-only ports are published on IPv4 alone (`0.0.0.0:8800:8000`,
+8830, 8831): an address-less publish answers on `[::]` too — except in
+`docker-compose.yml`, the Windows host's (since 2026-11-16): there the
+LAN reaches them through the host's own forward (netsh portproxy on
+`0.0.0.0`) and its firewall, and a publish on `0.0.0.0` takes the
+forward's address and the backend does not start.
+
+### The node's agent sign-ins are its own
+
+**The node's agent sign-ins are its own** (since 2026-11-16, B-94): every
+compose file mounts `./data/claude` → `/home/agent/.claude` and
+`./data/codex` → `/home/agent/.codex` (the CPU image's files since
+2026-12-01, CODEX-PI-1; the bridge files keep
+`./data/claude_sessions` over `projects/`, the chat history's old place),
+never a host user's `~/.claude`/`~/.codex`: a node that could write those
+could leave a hook or an MCP command that runs on the host at the
+person's next use of the CLI. The node signs in from the Web UI
+(`desktop/agent_login.py`); the person's own CLI keeps its own sign-in.
+
+### The Linux file runs the backend on the host's network
+
+**The Linux file runs the backend on the host's network** (since
+2026-11-15, `docker-compose.pi.yml`): `network_mode: host`, PostgreSQL on
+its bridge published on loopback; `cap_drop: [ALL]` with only the
+entrypoint's hand-over and drop added back (never `NET_RAW`: in the host's
+namespace it would let the container sniff and spoof on the LAN); the
+node binds 8800 (`UVICORN_PORT`), 8830 and 8831 on IPv4 itself, as a
+launcher node does, and sees its own addresses (no `SAUTIUM_HOST_IPS`
+literal to rot). Behind a trusted front the peer surface binds loopback
+(`SAUTIUM_HOST_NETWORK`).
+
+### The host agent
+
+**The host agent** (Linux, since 2026-11-15; `scripts/host_agent.py`,
+`backend/host_channel.py`): what a container cannot do for itself —
+`check`, `update` (a release the installed tree's own chain walk verifies,
+in a container with no network; the image the release names by digest,
+pulled — or built from a tree git made, where it names none for the
+install or no registry serves it (`docs/RELEASING.md` § The node's images);
+a copy of the database beside it, in its own container, and the way back
+— after any failure past the node's stop, and at the next start for an
+update a run did not finish; a release that did not start is not tried
+again for a day; since 2026-11-29 what needs no build is asked before the
+survey and the build — the database up (started by the update where the
+node was stopped and stopped again where nothing moved; a running one is
+never made again there) and room for its copy, asked once more after the
+build, where what earlier updates left beside the database is dropped: a
+refusal before the build costs none, drops nothing and is not the day's
+try; since 2026-11-22 the outgoing backend container's log is
+kept first — its tail, `0600` under `./host/logs/`, the three newest —
+and PostgreSQL's `PG_*` lines of `.env` follow the machine's memory by
+the setup's own table, `machine_tier.pg_settings`: set, or removed where
+the compose file's defaults fit — since 2026-11-29 the database
+container's shared memory among them, `PG_SHM_SIZE` (every compose file's
+`shm_size`): sized to hold the index builds a restore asks of its OWN
+session, `machine_tier.restore_build` as `PGOPTIONS` on `pg_restore`,
+where a build of that size starts on the server — asked first on an empty
+table — never the server's every hour),
+`diagnostics` (its report JSON by section since 2026-11-21: the machine's
+facts apart from the containers' logs by name, so a support bundle takes
+the facts without a tick and the logs only with one — the newest kept
+log among them, the kept logs' names among the facts), and since
+2026-12-01 HQPlayer Desktop on the machine (HQP-SERVICE-1, B-228:
+`hqplayer` a look, `hqplayer-start|stop|restart` on the ONE unit the host
+recorded in `./host/hqplayer.json` — written by `./sautium hqplayer`, the
+person's own unit adopted by its name and never written, or
+`sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>`, the
+settings its control does not reach written to `settings.xml` and its Qt
+`.conf` from the agent's allowlist with HQPlayer stopped, a copy kept,
+read back, put back on a failed start; no volume key; the node hears its
+DAC leave and return by the kernel's uevents and restarts a wedged
+HQPlayer at the return, `backend/hqp_here.py`) — asked by the NAME
+of an empty file in `./run/requests`,
+the one folder of the agent's a container writes. **The host's side never
+opens a path a container can write**: the folder is emptied by handles
+(links unlinked, FIFOs never opened), its own files live in `./host/`
+(bound into no container), the answer goes back through the node's API
+on loopback signed with the channel's key (`./host/agent.env`; the
+middleware admits it on `/api/host/answer` alone), never `.api_secret`.
+User units (a path unit, a one-shot service, the probe and the restore
+units); a starter in `./host/bin/` that runs the checkout's body, updated
+by the body only under PI5-PLAN's four conditions with `OnFailure=` as the
+floor. Lingering is the owner's one root line.
+
+### The launcher tree, mounted read-only
+
+Launcher tree mounted read-only: `./desktop` → `/app/desktop:ro`, so the peer
+surface imports `desktop.sync_client.import_pushed`,
+`desktop.p2p.sync_queries` and the whole pull side,
+`desktop.p2p.sync_walk` (the Docker node walks the network like a launcher
+since 2026-09-08 — before that it only served and accepted carry) and the
+MB slice cycle, `desktop.p2p.mb_slice_cycle` (since 2026-09-24 — before
+that only the launcher asked for MB slices), the client half of chat,
+`desktop.p2p.chat_client` (since 2026-11-17 — before that a Docker node
+seeded no Support contact, made no handshake, delivered nothing and took
+itself for reachable), the support diagnostics worker,
+`desktop.p2p.diag_worker` (since 2026-11-21 — before that a Docker node
+answered no warrant and sent no report) and the DHT,
+`desktop.p2p.dht_service`, instead of mirroring them.
+Anything the two surfaces must agree on *exactly* — the
+seal-verification gate, the carry SQL, the DHT announce query, the walk —
+lives there and is imported, not copied.
+
+### Identity documents
+
+Identity documents: `./data/node_identity` → `/app/data/node_identity`
+(under `docker-compose.wsl.yml` the folder is `./backend/data/node_identity`,
+inside the node's own data bind: a mount added over it would hide an
+existing node's identity) — the identity itself (`node_ed25519.key`, `node_info.json`, `account.json`)
+with its `birth_certificate.json` + `identity_proof.json`, the same file
+names as the launcher's. An identity is the identity folder's alone, on
+every node (since 2026-11-26, SEC-S5 §18): made by the account's creation,
+brought by an identity file, or a random key — no environment variable
+names one, the master's included. The key, the documents and the keys it
+retired move together as the identity file (`desktop/identity_file.py`: an
+optional passphrase at the key's cost; Settings › Export/Import identity…,
+`./sautium identity export|import`, never the Web UI). Neither document
+is written over with another key's (since 2026-11-22, B-113):
+`node_identity.write_identity_document` is their one writer on both
+runtimes — the worker, the email road, an identity file's import, a
+restore — and moves a document of another key whole to `replaced-<when>/`
+with an `error` naming both keys.
+
+### HQPlayer Desktop's data folder
+
+HQPlayer Desktop's data folder: `${HQPLAYER_DATA_DIR}` → `/hqplayer:ro` in
+every compose file (since 2026-10-02; four since 2026-11-09, with the Linux
+arm64 `docker-compose.pi.yml`) — the playback diagnostics read
+HQPlayer's own log there, and the DSP measurements its CUDA offload
+(`settings.xml` + `HQPlayer*Desktop.log`, nothing else); unset, an empty
+folder and the diagnostics say where the log is.
+
+### A node the console setup made reads its music under roots; the library folders
+
+**A node the console setup made reads its music under roots** (since
+2026-11-19; `./sautium` → `scripts/setup.py`, `backend/library_root.py`):
+the setup's compose override `./host/compose.roots.yml` (named in `.env`'s
+`COMPOSE_FILE`; `./host/` is bound into no container) binds each root —
+a folder named with `--music`, the automount's `/media/sautium` — read-only
+at its own host path, `rslave`, and lists them in `SAUTIUM_LIBRARY_ROOTS`;
+the owner adds the library's folders under them in the Web UI, and
+`MUSIC_LIBRARY_PATH` then names an empty folder. **The library is every
+folder the person has given it, several at once** (since 2026-11-26,
+LIBRARY-FOLDERS-1; before it one chosen folder, and a second disk's albums
+read "away" while it was in): a row of `library_folders` a folder, its
+`path` as `media_files.file_path` spells it and its identity (under the
+disks' folder it carries the filesystem's UUID); added under the roots
+here, in the launcher's window there (the OS's dialog: the route takes a
+host-signed call alone), named in `.env` on a Docker node made by hand
+(made sure of at every start); no folder inside another (the inner
+refused, the outer takes them in). Each folder answers or not by its own
+look (`scanner.folder_unreachable`); a scan walks the folders that answer
+and names the others, and its judges — the Rescan's plan, "Scan for new"'s
+set-aside, the yes's check — judge only what was walked: **away** is a file
+a Rescan did not find where its folder answers, and a folder that does not
+answer is **not connected** (its albums play as a phantom does, a warning
+toast at its onset, its dimmed row in Settings › Library). A folder leaves
+only by the owner's confirmed "Forget this disk and its albums", connected
+or not — what only its files held goes, as every removal takes; listens and
+a heard or analysed track stay. A disk plugged in that the library never had
+is counted once a mount and offered for one tap (a toast's "Add to library",
+the list's Add), never joined by itself; nothing of one passed over is
+kept. The one folder of before became the first rows once
+(`db_migrate`'s `library_folders_v1`; its leftovers under no folder are
+"Elsewhere", forgotten by the owner). A path a page names — a folder
+added, a scan's scope — is resolved and must stay under a root; under
+roots the scanner follows no link out of them. An install whose `.env`
+names `MUSIC_LIBRARY_PATH` itself (made by hand) keeps that line and gets
+no roots: its files keep their paths. A disk plugged in later is seen by a
+`poll()` on the mount table (`backend/mount_watch.py`), never a timer. The
+setup never runs `sudo`: it prints root steps (lingering; the automount,
+not beside a desktop that mounts disks itself; the `/etc/fstab` line for a
+`--music` folder on a removable disk such a desktop — or a person by hand —
+mounts).
+`SAUTIUM_BIRTH_PRESET`
+(`nano`) is read once per database (`db_migrate`, `birth_preset_v1`).
+Since 2026-11-22 (PI-NODE-2C): a root's bind makes its own folder
+(`create_host_path`), so a root that is gone never stops the node's start —
+its library is away, and `./sautium roots --forget <folder>` takes it out
+of the override; the automount mounts NTFS by `ntfs-3g` where it is
+installed and writes a volume it did not mount to
+`/media/sautium/.unread/<kernel name>` (root's file, four lines: the boot's
+id, blkid's type, the label, the driver tried — the node reads it as a
+stranger's text and the unit's stop removes it); an installed automount is
+compared by its bytes and offered again as an update; the fstab line
+carries `x-systemd.wanted-by=<the disk's device unit>`, so its mount starts
+at every plug (the automount stands aside for a disk fstab names); a root
+that is a mount point has its label in `SAUTIUM_LIBRARY_ROOT_LABELS`; the
+preset reads the MEDIUM under Docker's data (`machine_tier.storage_medium`:
+a microSD card or a USB stick is born Nano, an SSD in a USB case is not),
+and a swap file on a card is said with its root step.
+Since 2026-11-24 (PI-NODE-2D): **a root is never a mount point the setup
+makes** — the fstab line mounts its disk at `/media/sautium/<UUID>`, the
+automount's own point for that disk (its label in `.names/<UUID>`, written
+by the block), under the one root the node has for disks; bound into a
+container made while the disk was in, a mount point was the disk's
+filesystem itself, and the node saw neither its pull nor its return. A disk
+keeps its path whoever mounts it, and a disk added later changes no
+override. An install whose line mounts at `/mnt/sautium-<UUID>` (that point
+its root) is named by `status` and `roots` and offered the move as one
+block, and since 2026-11-25 (PI-NODE-2E) the node re-points its files at
+its next start (`library_root.apply`: the stored paths, copies, covers and
+the chosen folder under the old point move to the new one by the UUID both
+carry, a queued slot's path with them — nothing read again; a copy whose
+new place a scan filled already stays as it was, away); a `--music` folder that is someone's own mount point is taken as
+named and said — never its parent, which the person did not name; the
+setup's own line is offered only for a disk a person pulls (USB storage, a
+card in the slot, by `machine_tier.storage_medium`) that nobody set up a
+mount for (a line of fstab, a `.mount`/`.automount` unit, autofs). The
+automount says a volume blkid names no filesystem on, too: the type line of
+its `.unread` file is then `ambivalent` (`wipefs` lists the marks of more
+than one filesystem, a quick format over an older one — by its list since
+2026-11-25: `blkid -p`'s exit is 2 for both on util-linux 2.41) or
+`unknown` (it lists none) — the latter only of a disk's only volume, or
+beside other partitions of one whose partition type (the table's, by
+`partx`, since 2026-11-25) is for data (a
+Windows-partitioned disk's reserved partition, a boot or recovery one, an
+eMMC's own areas, a reader's empty slot and anything under 1 MiB are
+silent). The unit ends with the medium, not the reader: a USB card reader
+that stays when its card is pulled keeps its device at size 0, and the rule
+says that device is not there (`SYSTEMD_READY=0`), so what was mounted or
+said of the card goes with it and the next card starts the unit afresh.
+
+### Build identity
+
+Build identity: `./.git` → `/checkout/.git:ro` in every compose file
+(since 2026-09-21; at `/app/.git` until 2026-11-15, `SAUTIUM_CHECKOUT`
+names it). `config.build_identity()` is the one reader — `/config`,
+the backup manifest and the share export report the running commit through
+it; HEAD is read from `.git` by hand (`desktop/updater.head_commit`), never
+by spawning git. Since 2026-11-24 it also names the release the checkout
+is ON (`head_release`: the tag of the version the tree states, naming
+HEAD's commit, read by hand the same way) — what the start line,
+`/config`'s `app_version` and the API's version say; off a release a node
+says its commit alone, and no constant says a version.
+
+### Never bake models into the image
+
+**Never bake models into the image.** Cache lives on the host, survives container deletes.
+
+### Restart the backend after model/prompt changes
+
+**Restart backend after model/prompt changes**: `docker restart sautium-backend` then check logs for "Application startup complete".
+
+---
+
+## Key modules
+
+- `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` — The console setup of a Linux Docker node (checks, the release — never one older than the version HEAD's tree states, and none at all once the host agent is installed: then the release is the agent's, since 2026-11-25 —, the birth preset read off the machine by the one tier rule the backend and the launcher share, `.env`, the roots override, the build, the host agent, the start, the last screen with the setup code and its QR; `status`, `roots` (since 2026-11-22), `pair`, `identity export|import` (since 2026-11-26), `hqplayer` (since 2026-12-01), `update`, `remove` — every QR drawn by `backend/pairing.present`, its value as text under it; the automount's rule, unit and script, and the `/etc/fstab` line that mounts one music disk at the automount's own point for it, since 2026-11-24): standard library, never root, root steps printed and never run
+- `backend/library_root.py` + `backend/mount_watch.py` — The library's folders (`library_folders`, several at once since 2026-11-26: given, added — the inner refused, the outer merged —, named; the roots, the boundary every named path is resolved against; the picker's listing — a disk is a point a whole filesystem is mounted at, "safe to pull" the superblock's read-only word —; a disk the library never had, counted once a mount and offered for one tap), the mount table's wake for a disk plugged in later and, since 2026-11-22, the automount's word of a volume nothing mounted (`<the automount's folder>/.unread/<kernel name>`: the boot, the type — or, since 2026-11-24, `ambivalent` / `unknown` for a volume no one filesystem is found on —, the label, read bounded and never through a link; its folder watched by inotify; the notice `disk.unread.<name>` and the folder sheet's row)
+- `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` — New music appears by itself (since 2026-11-17): the folder watcher over the OS's calls (inotify, ReadDirectoryChangesW, FSEvents) where the mount delivers events, feeding the one scan queue (`main.request_scan`); a file read again when its stat moves (`file_stat`: the change time no tag editor sets back, the birth time that is a file's arrival), in place; the folder rule of album identity
+- `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` — The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`)
+- `desktop/agent_login.py` — Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event; every CLI spawn's updates shut (`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin (`install_pinned`: `npm ci` of the tree's lockfile, again at a start whose tree moved the pin; since 2026-12-02)
+- `backend/agent_install.py` — Claude Code on an image that does not carry it (since 2026-12-02, AGENT-PIN-1): the lockfile's platform package fetched from npm at the person's pick into `~/.cache/sautium/claude-code/`, run only after its check against the lockfile (`checked`), its install's state and progress as events; the vendor's refusal of a carried version is `AgentAuth.version_refused` in `claude_code.py`
+- `backend/assistant_queries.py` — Catalog queries + result formatting SHARED by both assistant tool surfaces (MCP + `backend/tools/definitions.py`) — one copy, so neither drifts owned-only

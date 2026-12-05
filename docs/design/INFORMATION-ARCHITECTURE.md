@@ -163,7 +163,9 @@ A **bottom-up sheet** with a vertical list of entries:
   coverage (instruments among them), scan/enrich actions, and the owner's
   "Recognise instruments" switch with this machine's estimate (shown
   wherever the node has the ML stack, owned tracks or not). (Node backup and restore are launcher
-  functions — `BACKUP.md`; the Web UI has no backup surface.)
+  functions — `BACKUP.md`; since 2026-11-19 the Web UI makes a backup too,
+  Profile › Account › Backup › "Back up now", the file kept on the node;
+  restore stays the launcher's and the CLI's.)
 - Streaming library (`#more/phantoms`) — the catalog the node knows but
   does not own; its own screen because it is its own catalog, with the
   owner's `discovery.phantom_layer` switch ("Discover new"), under it — since
@@ -315,7 +317,7 @@ current tab stack (changes hash).
 | **Listening session** | Tap on a Listening history card | Artists, the tracklist grouped by album, Play / Queue replaying the stored slots; one dot at a time (since 2026-11-25): while the session plays, the amber dot on the playing row (a tap jumps there); otherwise a blue dot where the listen stopped — the track and its second, "2:13 / 4:47" — moved by a tap (no play), and **Resume** (at the stop) or **Play** replays the session from it. A card generated from the Last.fm history carries a last.fm chip linking the owner's library |
 | **HQPlayer** | From More (the row is listed while HQPlayer is the selected output) or the gear on the selected HQPlayer row in Audio output | Connection (read-only: the HQPlayer's name, address · version · platform, a state dot; a tap leads to Audio output, where another one is picked or added — no editor here since 2026-09-28), Output (mode, rate — a DSD rate named "DSD256", "DSD512 (48k)" since 2026-10-17 —, volume ±1 dB with the Meter chip and HQPlayer's Limited count, the DSP speed factor), Filter (HQPlayer's filter with its facts under it and the full-list picker, favourites, dither / modulator; since 2026-10-17 each picker row shows its facts — HQPlayer's ratio class, focus words and rating tag and, with an atlas file, the measured chips, a twin's line, an identical group's bracket under the sheet's engine line — with ⓘ opening the name's card over the sheet, and in SDM the modulator opens a sheet of its own like the filter picker, while a PCM dither keeps the plain picker; since 2026-11-17 (AB-1) the two filter slots as two rows when they differ — "PCM filter · 1x" and "· Nx", the one the track runs marked, each opening the picker for its slot; since 2026-12-05 (B-264) both rows whenever HQPlayer reports its slots (one row, "Filter", where it reports none: HQPlayer 5), each with its hint line ("44.1 and 48 kHz sources", "88.2 kHz and above"), the slot in use marked "playing" — or "next", the slot of the track Play would start —, a favourite set into that slot (both with an empty queue, or one resting on a stream not played yet, said in a toast), its chip lit only while both slots hold its filter, a line under the favourites naming the slot a tap sets, and the headroom marks on the slot in use alone (its row and its picker: the marks are read for the source heard) — the picker's rows with "your pick · N" (the person's own picks in the track's context), and under the favourites a "Compare by ear" row: the comparison sheet — a warm-up first (HQPlayer turned down), then the passage chosen on a bar of the track and learned with ▶ Play, Find my filter or Two filters, blind, the steps, the result; the same sheet from a pair in a name's card ("Compare by ear") and from the assistant's `hqp_ab` block; since 2026-10-18, when the queue meets a rate HQPlayer cannot reach (or, since 2026-10-22, may not: a filter described "up" that was not tried), a line in the limiter's colour under the row it names — the filter's after its facts, the modulator's under its row; sinc-M's note (a source of its family above the output rate), which names no stop, is drawn the same way; since 2026-10-23 sinc-Mx, compared with sinc-M only into 705.6 and 768 kHz, is a filter described "up" that was not tried), Matrix profile, Benchmark (last run, CUDA offload, this computer, Run / Measure PCM·SDM / Cancel / Results, the run's progress; since 2026-10-02), Diagnostics, and — last, for an HQPlayer on another machine — Library (import / sync, rescan, forget). Every knob opens the app's own picker, not the OS select dialog (2026-09-26); a picker entry measured on this HQPlayer carries its headroom mark (a dot and its speed), the knob itself only when its setting is tight or too slow, and every knob waits while a benchmark run has HQPlayer. There is no separate DSP screen. The Meter chip opens the peak meter, a sheet over the screen: an analog true-peak needle per channel (the peak before HQPlayer's limiter), OVER, Max, Limited and its own ±1 dB, for setting gain (since 2026-10-07) |
 | **Profile (own)** | From More → Profile entry | Identity card (avatar, name, @login, invite, city, bio), account (email + verify, password, Last.fm — the connected username links to its Last.fm page, scrobbling, Listening history), hardware profile, audio chain (gear list) |
-| **Profile (viewing other)** | Tap on a user from friend chat header / friend list / future Discover-people | Read-only identity card and CTAs (Send message · Add as friend). The audio chain is not shown — the screen says sharing is private for now |
+| **Profile (viewing other)** | Tap on a user from friend chat header / friend list / future Discover-people (as of 2026-12-05 no control links here: the route opens from its URL alone, and a friend opens the chat thread) | Read-only identity card and CTAs (Send message · Add as friend). The audio chain is not shown — the screen says sharing is private for now |
 | **Gear item detail** | Tap on a gear card from Profile | Routed screen (`#more/gear/<id>`): header (brand · model · category · status), research panel (3 states), AI personalised take (only if agent active), My notes |
 | **Friend profile / chat thread** | Tap on friend in list | Chat messages, send-message input, identity info |
 
@@ -637,7 +639,7 @@ Top to bottom:
 The Sociability placeholder — a disabled "Open to meet other audiophiles"
 toggle and a profile-completion bar — was **removed from the screen**: a
 control nobody can operate is furniture, and the completion score existed
-only to fill its bar. `users.open_to_meet` and the `/api/profile` field
+only to fill its bar. `user_profile.open_to_meet` and the `/api/profile` field
 stay, so Phase 2 has its state waiting when discovery is built.
 
 ### Audio-chain item flow
@@ -731,7 +733,7 @@ Read-only variant of own profile. Differences:
 - CTAs: **Send message** · **Add as friend** (contextual if already
   friends).
 - The audio chain is not shown: the screen says sharing is private for
-  now. `users.public_gear` holds the state for Phase 2, and the match
+  now. `user_profile.public_gear` holds the state for Phase 2, and the match
   indicator (`78% taste overlap · 2 shared: …`) belongs to that phase.
 - Bio + city visible.
 
@@ -740,10 +742,10 @@ public key — same routable format as `#friends/chat/<peer>`.
 
 ### Privacy
 
-MVP: profile-wide toggle `users.public_gear` (default false).
+MVP: profile-wide toggle `user_profile.public_gear` (default false).
 Per-item privacy granularity is Phase 2.
 
-`users.open_to_meet` (default false) gates the future
+`user_profile.open_to_meet` (default false) gates the future
 Discover-people surface; no control shows it (the placeholder toggle was
 removed).
 
@@ -984,18 +986,18 @@ All Genre blocks roll up into a single `(new endpoint)` GET
 
 | Block | MVP source | Evolution |
 |-------|------------|-----------|
-| Identity (avatar, name, login, invite, city, bio) | `users` table extensions (`display_name`, `city`, `bio`, `avatar_cover_id`) **(new)** + `(new endpoint)` GET/PUT `/api/profile` | + avatar upload via existing covers pipeline |
+| Identity (avatar, name, login, invite, city, bio) | `user_profile` columns (`display_name`, `city`, `bio`, `avatar_cover_id`; the table, one row, is `user_profile` — corrected 2026-12-05) **(new)** + `(new endpoint)` GET/PUT `/api/profile` | + avatar upload via existing covers pipeline |
 | Account (email, password, Last.fm, scrobbling) | existing flows (email-verify worker, Argon2id password, Last.fm OAuth) | — |
-| Hardware profile | `/api/settings/hardware` — auto-detected tier, read-only | — |
+| Hardware profile | `/api/settings/hardware` — auto-detected tier, read-only (as of 2026-12-05 the tier stays read-only; `PUT /hardware/models` and `/hardware/models/kept` set the owner's model switches, `DELETE /hardware/models/cache` removes the downloaded models) | — |
 | Audio chain (gear list) | `user_gear` table **(new)** joined to `gear_models` **(new)** + `(new endpoint)` GET/POST/DELETE `/api/profile/gear` | + per-item privacy granularity |
-| ~~Sociability placeholder~~ | removed from the screen; `users.open_to_meet` kept for Phase 2 | + Phase 2 active feature, when discovery exists |
+| ~~Sociability placeholder~~ | removed from the screen; `user_profile.open_to_meet` kept for Phase 2 | + Phase 2 active feature, when discovery exists |
 
 ### Profile (viewing other)
 
 | Block | MVP source | Evolution |
 |-------|------------|-----------|
 | Public identity | GET `/api/profile/by-pubkey/{pubkey_prefix}` returning the public subset | — |
-| Public audio chain | not shown ("sharing is private for now"); `users.public_gear` waits for Phase 2 | + per-item privacy |
+| Public audio chain | not shown ("sharing is private for now"); `user_profile.public_gear` waits for Phase 2 | + per-item privacy |
 | Match indicator | not shown | + Phase 2 taste-overlap + shared-gear algorithm |
 
 ### Gear item detail
@@ -1030,7 +1032,7 @@ and 13 stayed optional.
    artists/albums/tracks, related genres)
 6. ✅ Multi-instrument filter — landed as an engine tool, not an extension of
    the old endpoint
-7. ✅ `users` table extensions — `display_name TEXT`, `city TEXT`, `bio TEXT`,
+7. ✅ `user_profile` columns — `display_name TEXT`, `city TEXT`, `bio TEXT`,
    `avatar_cover_id UUID REFERENCES covers(id)`, `public_gear BOOLEAN DEFAULT FALSE`,
    `open_to_meet BOOLEAN DEFAULT FALSE`
 8. ✅ `gear_models` table **(new)** — built normalized, not as the JSONB columns
@@ -1061,7 +1063,7 @@ and 13 stayed optional.
 12. ⏳ **P2P sync extension** — `gear_models` joins the sync inventory;
     not built (the sync carries no gear category). The blueprint modelled
     it on artist bios, which left the wire on 2026-09-19. User-specific
-    tables (`user_gear`, `users` profile fields) stay private to each node.
+    tables (`user_gear`, `user_profile`) stay private to each node.
 13. Optional: a cache layer for Last.fm `tag.getTopArtists/Albums/Tracks`
     (not Phase-1 critical, and Last.fm answers are node-local since
     2026-09-19, so any such cache stays off the wire)

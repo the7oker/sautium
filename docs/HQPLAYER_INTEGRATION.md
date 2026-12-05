@@ -39,8 +39,10 @@ to an HQPlayer 5 (`hqp_library.speaks_5`, since
 ### Tested Configuration
 - **HQPlayer**: Desktop 6 — the daily configuration as of 2026-09-21;
   Desktop 5.16.3 (Engine 5.34.14) also tested, same client
-- **Platform**: Windows
-- **Connection**: WSL2 → Windows (<windows-host-ip>:4321)
+- **Platform**: Windows (the daily Desktop 6); Linux (Desktop 6.2.1 on a
+  Raspberry Pi, read 2026-11-30); macOS (Desktop 5.17.3, read 2026-12-02)
+- **Connection**: from a node on the same machine (a launcher, or Docker
+  through `host.docker.internal`) and from another machine on the LAN
 - **HQPlayer Embedded 6** (engine 6.2.3, HQPlayer OS image on a Raspberry Pi 5,
   reached by LAN address from the Docker node): control protocol, status and the
   DSP lists verified 2026-09-27; streaming passed live the same day (album
@@ -227,7 +229,8 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
 - `get_modes()` / `set_mode(index)` - Output mode (PCM/DSD)
   - Example modes: [source], PCM, SDM (DSD)
 - `get_filters()` / `set_filter(index, index_1x)` - Audio filters (PCM and SDM)
-  - 77+ filters available: IIR, FIR, poly-sinc, closed-form, etc.
+  - as many as HQPlayer lists — 67 in PCM mode and 77 in SDM mode on engine
+    6.2.3: IIR, FIR, poly-sinc, sinc, closed-form, etc.
   - Separate 1x filter for PCM
   - `parsed` - the description read (`parse_filter_description`): rating,
     the focus words in HQPlayer's order, ratio class, `up`, and the mode by
@@ -238,15 +241,28 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
     `None` for no description (HQPlayer 5) or a shape not read here — the raw
     line stays, and the shape is logged once
 - `get_shapers()` / `set_shaping(index)` - Noise shaping/dither
-  - 36+ shapers: DSD5, ASDM5, ASDM7, etc.
+  - 36 modulators in SDM mode on engine 6.2.3 (DSD5, ASDM5, ASDM7, …), ten
+    dithers and noise shapers in PCM mode
   - `parsed` - a modulator's generation (`Gen7` → `{"generation": 7}`);
     `None` for a dither
 - `get_rates()` / `set_rate(index)` - Output sample rate
-  - 20 rates: 2.048 MHz to 98.304 MHz (DSD)
+  - what the output offers, by mode and DAC: one Desktop 5 reported 20 in
+    SDM mode, 2.048 MHz to 98.304 MHz (DSD64 … DSD2048 and the 48 kHz and
+    32 kHz families)
 - `set_convolution(enabled)` - Convolution engine on/off — reached through
   the assistant (`hqplayer_set_convolution`), as the last of `DSP_KNOBS` on
   the DSP change path (`convolution` of `POST /api/hqplayer/config`); the Web
   UI has no control for it
+- `matrix_list_profiles()` / `matrix_get_profile()` / `matrix_set_profile(name)`
+  - HQPlayer's saved Matrix Processor profiles, by name: picked on the
+  HQPlayer screen and by the assistant (`hqplayer_list_matrix_profiles`,
+  `hqplayer_get_matrix_profile`, `hqplayer_set_matrix_profile`). Sautium also
+  writes matrix material: `backend/eq_generator.py` emits parametric-EQ files
+  in Room EQ Wizard's text format (and HQPlayer's inline `iir:` plugin
+  syntax) for the Matrix Processor's Process field — the assistant's
+  `generate_eq_preset`
+- Mode and rate change only from the HQPlayer screen (`POST
+  /api/hqplayer/config`): no assistant tool sets them (as of 2026-12-05)
 - `apply_settings(mode, rate, filter, filter1x, shaper, matrix_profile, convolution)` - any
   subset, one Set* command each, in the order HQPlayer needs (`DSP_KNOBS`: the
   mode decides which lists the indices after it point into); returns what was
@@ -766,12 +782,12 @@ comes after the control port answers again — so neither can end the wait.
   stopped there, at the spot's second of the track's length (since
   2026-11-11: a stopped HQPlayer gives 0 for both, and the bar read
   00:00 / 00:00) — external while the other controller plays, with no word
-  of that controller on Now Playing (since 2026-11-14, the owner's check of
+  of that controller on Now Playing (since 2026-11-14, a check of
   the toasts: a line "Play resumes at … · another app has HQPlayer" stood
   there from 2026-11-11) — and Play takes HQPlayer back at it; a Seek
   moves it, nothing sent. What the other controller did is told as a toast
-  on every open page, wherever the person is (since 2026-11-11, the owner's
-  decision at his listening check), and the toast stays until its close or
+  on every open page, wherever the person is (since 2026-11-11, decided at
+  a listening check), and the toast stays until its close or
   the node's own Play ("Output events", below). A take-back that
   controller stops before it plays — Roon's own Stop, sent a set time after
   its Pause (5 s, recorded), landing on a start made meanwhile — is that
@@ -812,8 +828,8 @@ comes after the control port answers again — so neither can end the wait.
   gapless append of its next track (a foreign entry behind ours either way)
   and sends nothing: Roon's Play Now waits for Sautium's track — press Stop in
   Sautium first. While Roon keeps that link HQPlayer has one transport for
-  both: Roon's Pause pauses Sautium's track and its Play resumes it (the
-  owner's listening check, 2026-11-11), the node still sending nothing; and
+  both: Roon's Pause pauses Sautium's track and its Play resumes it (a
+  listening check, 2026-11-11), the node still sending nothing; and
   at that track's end HQPlayer moves on to Roon's entry behind it by itself —
   a takeover, read off the playlist at that tick, never an advance of the
   node's (below). Next and Previous there — and at any spot while another controller
@@ -836,7 +852,7 @@ comes after the control port answers again — so neither can end the wait.
   controller's, or ours, found by what it is, gone from that controller's
   playlist; an entry of no one's elsewhere in the playlist tells nothing) —
   the takeover leaves the spot at the slot after it, at 0, and holds no
-  listen (since 2026-11-11, the owner's listening check: Play then started
+  listen (since 2026-11-11, a listening check: Play then started
   the queue from its head); at the queue's last slot none follows — no spot,
   and Play does what it does at the queue's end. A playlist that tells the
   take went on to an entry of the node's, or to none, is HQPlayer's own
@@ -984,8 +1000,16 @@ comes after the control port answers again — so neither can end the wait.
     leave the removed entry behind the one it lands on) and Next (HQPlayer's
     own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
     entry then, the radio behind it. A new order made while it plays out is
-    refused: the reorder route asks for a playing slot (409). What stays
-    left with it is listed in PROGRESS. The status names
+    refused: the reorder route asks for a playing slot (409). Left with it
+    (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
+    answered late — or a tick read just before it — loses it, reported as
+    another controller's with a short skip written; Previous pressed in
+    HQPlayer's own window replays the removed track after the one it lands
+    on, as another controller's, untracked; a Next or a Previous held during
+    a play next or a removal while it plays out counts from nothing and goes
+    nowhere; a DSP change that leaves HQPlayer stopped meanwhile resumes
+    nothing; and the end-of-queue archive does not run when the queue's last
+    slot played out. The status names
     it at no slot and as no other controller's, and its listen goes on;
     stopped on it, the play press goes on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
@@ -1087,7 +1111,9 @@ comes after the control port answers again — so neither can end the wait.
   became, holding no Pause or Stop, rebuilds nothing, never leaving HQPlayer
   stopped (since 2026-10-14). Not to a Next or a Previous at a stopped spot
   made with nothing in flight: it moves the spot without the command lock
-  and takes no number, and the tap still plays (left, PROGRESS). A start so
+  and takes no number, and the tap still plays (left as of 2026-10-24:
+  whether such a step is numbered, the tap yielding to it, is the owner's
+  call). A start so
   superseded takes no more words (since 2026-10-23): the words held after
   it count from what played, and the press, holding no Pause or Stop,
   takes none but a start of its own — a Pause, a Stop or a Seek made
@@ -1331,7 +1357,7 @@ the owner's design.
   through the media proxy. Owned PCM files here only: a track at the HQPlayer's own
   library, a stream or a DSD file is refused in words.
 - **The start is a resume.** The lab run of 2026-11-17 on the development
-  machine's HQPlayer, a laptop with an RTX 4090 (engine 6.3.3, through the
+  machine's HQPlayer, a laptop with a mobile GPU (engine 6.3.3, through the
   capture stand) found Play's own start unstable — Play to the sound at the output moved by up to 0.94 s in PCM
   (once 3.77 s) and 1.4 s in SDM, its median with the filter — and a resume
   from a pause stable (69 ms of spread in PCM, 154 ms in SDM). So each
@@ -1401,55 +1427,6 @@ the owner's design.
 
 ## Usage
 
-### Basic Connection
-
-```python
-from hqplayer_client import HQPlayerConnection
-
-# Context manager (recommended)
-with HQPlayerConnection(host="<windows-host-ip>") as hqp:
-    # Get info
-    info = hqp.get_info()
-    print(f"Connected to {info['product']} {info['version']}")
-
-    # Get status
-    status = hqp.get_status()
-    if status.is_playing:
-        print(f"Now playing: {status.artist} - {status.song}")
-```
-
-### Manual Connection
-
-```python
-from hqplayer_client import HQPlayerClient
-
-hqp = HQPlayerClient(host="<windows-host-ip>", port=4321)
-if hqp.connect():
-    status = hqp.get_status()
-    hqp.disconnect()
-```
-
-### Playing a Track
-
-```python
-from hqplayer_client import HQPlayerConnection, file_path_to_uri
-
-track_path = "E:\\Music\\Artist\\Album\\Track.flac"
-uri = file_path_to_uri(track_path)
-
-with HQPlayerConnection(host="<windows-host-ip>") as hqp:
-    # Clear playlist and add track
-    hqp.playlist_add(uri, clear=True)
-
-    # Start playback
-    hqp.play()
-
-    # Monitor status
-    status = hqp.get_status()
-    print(f"Playing: {status.song}")
-    print(f"Position: {status.position:.1f}s / {status.length:.1f}s")
-```
-
 ### Integration with Sautium
 
 Application code does not talk to this client directly. HQPlayer is one
@@ -1463,14 +1440,7 @@ and `hqp_library_files.hqp_path` for a copy in that HQPlayer's own library.
 (CLAUDE.md § Data Model Conventions). A phantom track has no file and
 resolves to a stream through the media proxy instead.
 
-```python
-from hqplayer_client import HQPlayerConnection, file_path_to_uri
-
-# file_path comes from media_files, resolved for the track being played
-with HQPlayerConnection(host="<windows-host-ip>") as hqp:
-    hqp.playlist_add(file_path_to_uri(file_path), clear=True)
-    hqp.play()
-```
+The client's own calls are documented in `backend/hqplayer_client.py`.
 
 ### Where HQPlayer runs: file access (read off the address, since 2026-09-28)
 
@@ -1478,8 +1448,8 @@ How an owned track is handed to HQPlayer is not a setting — it follows
 from the endpoint's address (`playback.hqp_backend._stream_mode`,
 `auth_hmac.is_own_address`): an HQPlayer on THIS machine — `localhost`,
 `host.docker.internal` (the Docker host), one of the node's own addresses
-or names — shares its disks and gets `file:///E:/Music/…`, the stored path
-itself; an HQPlayer anywhere else — a Desktop on another computer, an
+or names — shares its disks and gets a `file:///…` URI of the stored path
+itself (on Windows `file:///<drive>:/<music folder>/…`); an HQPlayer anywhere else — a Desktop on another computer, an
 Embedded box on the LAN — gets `http://<our LAN address>:8830/file/{token}`
 on the media proxy, the same URLs a DLNA renderer gets. A mount mode (the
 same path under the root HQPlayer mounted the library at) existed for one
@@ -1827,23 +1797,13 @@ HQPlayer — see "The HQPlayer library as a source" below.
 
 ## Network Configuration
 
-### From WSL2
-```python
-# Use Windows host IP (usually 172.x.x.1)
-HOST = "<windows-host-ip>"  # Check with: ip route show | grep default
-```
-
-### From Docker Container
-```python
-# Option 1: Use host.docker.internal (Docker Desktop)
-HOST = "host.docker.internal"
-
-# Option 2: Use Windows host IP
-HOST = "<windows-host-ip>"
-```
-
-The compose files map the name already (`extra_hosts:
-host.docker.internal:host-gateway`, all four of them).
+### From a Docker node
+A Docker node reaches an HQPlayer Desktop on its own host as
+`host.docker.internal`: every compose file maps the name (`extra_hosts:
+host.docker.internal:host-gateway`, all four of them). No address is
+configured anywhere: an HQPlayer is picked in the Output picker or added by
+address (§ "Finding HQPlayers" below), and `HQPLAYER_HOST` in `.env` is
+dialled by nothing (since 2026-11-22).
 
 ### Finding HQPlayers (2026-09-28)
 HQPlayer has a discovery protocol of its own: a `<discover/>` datagram to
@@ -2262,7 +2222,7 @@ seconds with one after it that the node gave — read off HQPlayer's playlist
 at that tick (since 2026-11-11: an entry another controller put behind ours,
 or a playlist cleared since, is no advance of ours but a takeover; the
 attempt opened for it was judged on that controller's playlist, "HQPlayer
-refused the file", at the owner's listening check) — no intent of ours
+refused the file", at a listening check) — no intent of ours
 watched and no mutation or play
 press running, and is judged at its deadline: the first stopped tick + 2 ×
 the last playing tick's `output_delay` + 11 s — the tail measured up to
@@ -2549,9 +2509,9 @@ extension (`desktop/p2p/diag_protocol.scrub_personal`).
 Another app that also controls the output — Roon on the same HQPlayer, or
 past UPnP on the same renderer — may take it, stop it, have its own track
 refused, or pause the renderer. The person learns it wherever they are in
-the Web UI, from a toast in the form of the output-unavailable one (the
-owner's decision at the Roon coexistence listening check, 2026-11-11; before, a line and a row on
-Now Playing alone, which he did not see). Now Playing keeps the state in one
+the Web UI, from a toast in the form of the output-unavailable one (decided
+at the Roon coexistence listening check, 2026-11-11; before, a line and a row on
+Now Playing alone, which went unseen). Now Playing keeps the state in one
 line, the action first.
 
 The backend mints an event once, where it reaches its verdict, and says it on
@@ -2611,8 +2571,8 @@ build, CUDA offload (filters can run on the GPU, modulators never do), memory,
 cooling — so Sautium measures it instead of predicting it
 (`backend/playback/hqp_load.py`, `hqp_benchmark.py`):
 
-- **process_speed: observed** on Desktop 6.2.3 (i9-14900HX, RTX 4090, full CUDA
-  offload) playing a 44.1 kHz FLAC at DSD256 with poly-sinc-gauss-xla and
+- **process_speed: observed** on Desktop 6.2.3 (a laptop with full CUDA
+  offload to its GPU) playing a 44.1 kHz FLAC at DSD256 with poly-sinc-gauss-xla and
   ASDM7ECv3: 2.50–2.64 from one second to the next (±3 % of jitter on a steady
   setting), `output_fill` 0.99–1.0, `input_fill` -1. What it means at the
   boundary is measured per host: the benchmark records the speed at which a
@@ -2728,7 +2688,7 @@ cooling — so Sautium measures it instead of predicting it
   "clHQPlayerEngine::Execute(): lInRate > lOutRate", then reset itself and
   played another entry; the filter was not recorded.) A DSD source goes down
   to PCM rates, its conversion. Each modulator (PCM: filter)
-  on a source is a ladder over its family's rates (Valerii, 2026-10-03): it
+  on a source is a ladder over its family's rates (the owner's word, 2026-10-03): it
   starts at DSD256 (PCM: 8×, 352.8 or 384 kHz), climbs while the setting
   keeps up — at the host's "ok" boundary or above, no dropout — and goes
   under its start only while the rate above does not (a start HQPlayer
@@ -3101,34 +3061,39 @@ ends. Plugging the DAC back revives nothing; a restart does. The node hears
 the DAC leave and return (the kernel's sound-card events), says it while
 it is away, and at its return restarts an HQPlayer that does not answer.
 
-### Windows Firewall
-Ensure port 4321 is accessible:
-1. Open Windows Firewall settings
-2. Allow inbound TCP 4321 (control) and UDP 4321 (HQPlayer's discovery
-   datagram — without it the picker's scan does not see this HQPlayer, and
-   it goes in through Add device by address), and TCP 4322 (the peak meter's
-   stream — without it the meter says the port gives no answer)
-3. Verify with: `nc -zv <windows-host-ip> 4321` from WSL
+### Firewall
+HQPlayer's machine lets the node in on TCP 4321 (control), UDP 4321
+(HQPlayer's discovery datagram — without it the picker's scan does not see
+this HQPlayer, and it goes in through Add device by address) and TCP 4322
+(the peak meter's stream — without it the meter says the port gives no
+answer). An HQPlayer on another machine fetches its tracks from the node's
+media proxy — 8830 on a Docker node, 8832 on a launcher node, whose Windows
+firewall rule the launcher makes — LAN-only (CLAUDE.md, Security Posture
+rule 3). The person's steps are in `HQPLAYER_QUICKSTART.md`.
 
 ## Testing
 
-Check the port from WSL (`nc -zv <windows-host-ip> 4321`), make HQPlayer the
-output (More → Audio output), then use the assistant tools against the
-running instance: `hqplayer_get_settings` (product, version, engine, the DSP
-lists), `hqplayer_get_status` (playback state, track, position, volume),
-`hqplayer_set_filter`, `hqplayer_play` / `hqplayer_pause` — they refuse
-while another output is selected. `GET /api/hqplayer/state` reports the
-connection state (`connected`), and so does the HQPlayer row of the More
-drawer.
+Make HQPlayer the output (More → Audio output), then use the assistant tools
+against the running instance: `hqplayer_get_settings` (product, version,
+engine, the DSP lists), `hqplayer_get_status` (playback state, track,
+position, volume), `hqplayer_set_filter`, `hqplayer_play` /
+`hqplayer_pause` — they refuse while another output is selected. `GET
+/api/hqplayer/state` reports the connection state (`connected`), and so does
+the HQPlayer row of the More drawer. The suite drives a fake HQPlayer, never
+a live one.
 
 ## Known Limitations
 
-### Not supported by the client (as of 2026-11-18)
+### Not supported by the client (as of 2026-12-05)
 - 🔒 **Authentication** - Advanced security features (ECDH + Ed25519)
 - 🔒 **Encrypted Commands** - ChaCha20Poly1305 encryption for file paths
 - 💾 **Playlist Load/Save** - Saved playlists management
 - 🖼️ **Album Art** - Cover art retrieval
-- 🔊 **Output Device Selection** - Not available in API (configure in GUI)
+- 🔊 **Output Device Selection** - not in the control protocol. On a Linux
+  node with the host agent the HQPlayer screen writes it to HQPlayer's own
+  settings, HQPlayer stopped first (since 2026-12-01, § "HQPlayer Desktop
+  beside Sautium on one Raspberry Pi"); elsewhere it is chosen in HQPlayer's
+  own window
 
 ### Workarounds
 - **Authentication**: Not required for basic playback control
@@ -3193,31 +3158,27 @@ connect came after about two seconds, past the connect's 2 s cap, so a
 launcher there reads `timed out`.
 
 **Solutions**:
-1. Ensure HQPlayer Desktop is running on Windows
-2. Check Windows firewall allows port 4321
-3. Verify host IP: `ip route show | grep default`
-4. Test connection: `nc -zv <windows-host-ip> 4321`
+1. HQPlayer runs on that machine (on a Linux node with the host agent, the
+   HQPlayer screen starts it)
+2. Its firewall lets TCP 4321 in (§ "Firewall")
+3. "Allow control from network" is on in HQPlayer wherever the node is not
+   on HQPlayer's own machine — a Docker node included
+4. The address is the one picked: **Add device by address** in the Output
+   picker probes it as an HQPlayer first
 
 ### Commands Not Working
-```
-⚠️ Pause command failed
-```
-
-**Solutions**:
-1. Check HQPlayer is not in error state
-2. Ensure playlist has tracks loaded
-3. A refused command is quoted in HQPlayer's words — in the toast, in the
-   HQPlayer screen's Diagnostics, in `GET /api/player/diagnostics/hqplayer`
-   (`client_errors`)
-4. Try reconnecting
+A command HQPlayer refuses is said in its own words — in a toast, in the
+HQPlayer screen's Diagnostics, in `GET /api/player/diagnostics/hqplayer`
+(`client_errors`). HQPlayer 6 refuses every state change of an
+unauthenticated client while it has no internet access ("not authenticated
+and no internet access"); a fixed volume answers a volume command with a bare
+Error (§ "Volume Control").
 
 ### Docker Connection Issues
-
-**Solutions**:
-1. Check that `extra_hosts` is still in the compose file you run (all four
-   ship it)
-2. Use Windows host IP instead of host.docker.internal
-3. Check Docker network mode
+The compose file you run maps `host.docker.internal` to the host (all four
+ship `extra_hosts`); where that name does not reach HQPlayer, add it by the
+host's LAN address in the Output picker — this machine's aliases are one
+HQPlayer (§ "Finding HQPlayers").
 
 ## API Reference
 
@@ -3225,49 +3186,17 @@ See the HQPlayer Control SDK documentation (Signalyst, `hqp-control-*-src`) for 
 
 ### Key Data Structures
 
-```python
-class PlaybackState(IntEnum):
-    STOPPED = 0
-    PAUSED = 1
-    PLAYING = 2
-    STOPREQ = 3
-    # states the SDK does not name stay their number (Embedded 6.2.3 said 5)
-
-class RepeatMode(IntEnum):
-    NONE = 0
-    SINGLE = 1
-    ALL = 2
-
-@dataclass
-class TrackStatus:
-    state: PlaybackState
-    track_index: int
-    track_id: str
-    position: float  # seconds
-    length: float    # seconds
-    volume: float
-    artist: str
-    album: str
-    song: str
-    genre: str
-    convolution: bool
-    matrix_profile: str
-    process_speed: Optional[float]  # since 5.17.0; None before
-    input_fill: Optional[float]   # None when not reported
-    output_fill: Optional[float]
-    tracks_total: int
-    active_mode: str
-    active_filter: str
-    active_shaper: str
-    active_rate: int
-```
+`PlaybackState`, `RepeatMode` and `TrackStatus` live in
+`backend/hqplayer_client.py`: `TrackStatus` carries the Status element's
+readings, a reading a build does not send as `None`.
 
 ## Performance Notes
 
-- **Connection**: < 100ms
-- **Commands**: < 50ms response time
-- **Status polling**: Can be done every 1-2 seconds without issues
-- **Playlist add**: < 100ms per track
+A query answers at once; a DSP change waits out HQPlayer's build, which
+between rate families can take minutes — the playback waits up to
+`hqp_link.BUILD_LIMIT_S` (600 s) before it says HQPlayer is not answering
+(§ "Builds: a DSP change waits one out"). A library of ~40 000 files answers
+`<LibraryGet/>` in about a second (§ "The HQPlayer library as a source").
 
 ## Security Considerations
 

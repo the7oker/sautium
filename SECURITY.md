@@ -43,6 +43,13 @@ from their own folders: Codex's instructions and skills there are removed before
 Code works in a folder the image made root's (since 2026-12-02).
 Its assistants' sign-ins live in its own folders, never in the person's own
 `~/.claude` or `~/.codex`, which the node cannot reach (since 2026-11-16).
+A published image carries Codex and no Claude Code, whose terms do not let
+Sautium redistribute it (since 2026-12-02): the first time the person picks
+it, the node fetches from npm the platform package its release's lockfile
+pins, and runs it only while it matches that lockfile — the kept tarball's
+sha512 and the binary byte-equal to the tarball's member, checked again
+whenever the file has changed since (`backend/agent_install.py`); no script
+of the vendor's runs.
 A node that was fully controlled can still keep its database and data as it
 left them, and so make a new release fail its start and come back to the
 one before; that is the limit of an update made on the node's own
@@ -60,6 +67,19 @@ needs to hand its folders over and drop root — none that would let it read
 or forge the LAN's traffic. On the host's network the node also reaches
 what this machine serves on its own loopback; keep nothing there that trusts
 any local process (an unauthenticated Docker API, an admin page).
+
+Every HTTPS request the node's own code makes verifies the server through
+the operating system's own trust (since 2026-12-02, `desktop/tls_trust.py`):
+the platform's verifier through `truststore` — Windows' chain engine,
+macOS's Security framework, Linux's system store — and certifi's bundle
+where it cannot run. The exceptions are named, each with its reason, by a
+test that holds every client to the policy (`tests/test_tls_trust.py`): the
+peer surface's pin to the node key, the node's own loopback, a LAN device's
+plain-HTTP surface, and three probes of a peer surface's self-signed answer
+(a LAN address's, this machine's own) that trust nothing it says. What
+fetches through a TLS stack of its own — the model downloads, a lyrics
+source's client, the yt-dlp build, git, pip, the agent CLIs — verifies with
+its own roots.
 
 The table lists what listens. One thing only sends: opening the Output
 picker (or Rescan) asks the LAN for players — an SSDP M-SEARCH to UDP 1900
@@ -186,4 +206,6 @@ The node's Ed25519 identity and the API signing secret live in the identity
 directory with owner-only permissions. The repository ships no credentials
 except the Last.fm desktop-application keys, which are semi-public by design;
 `.gitleaks.toml` allowlists those, the master's public token id, the test
-vectors and fixtures, and one type annotation — none of them a secret.
+vectors and fixtures, npm's registry signing keys (public by design; a test
+fixture of the agent pins' check), and one type annotation — none of them a
+secret.

@@ -226,7 +226,8 @@ hosts are region-blocked, head-fi renders JS-only.
   mono+blue numbers, tier chips).
 - A-vs-B compare: category-specific (headphones: overlaid FR from one rig,
   banded deltas vs audibility; electronics: functional unlocks + threshold
-  verdicts + camp split).
+  verdicts + camp split) — designed, not built (2026-12-05: no screen or
+  route compares two components).
 - Upgrade path: budget slider → frontier cards.
 - The experiment's report was the visual reference for all of these.
 

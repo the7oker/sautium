@@ -20,22 +20,6 @@
 
 ---
 
-## Architecture and capabilities
-
-### Main components
-- **Playback Engine** — audio playback with high-quality upsampling
-- **DSP Pipeline** — signal processing (filters, modulators, convolution)
-- **Network Audio** — network protocol support (NAA, Roon Ready)
-- **Library Management** — music library management
-- **Control API** — XML/TCP API for remote control
-
-### Supported formats
-- **PCM**: FLAC, WAV, AIFF, ALAC, MP3, AAC
-- **DSD**: DFF (DSDIFF), DSF
-- **Streaming**: Tidal, Qobuz (through partners)
-
----
-
 ## Changes since the HQPlayer 5 manual
 
 From Signalyst's public release notes:
@@ -480,35 +464,51 @@ The 48 kHz family's DSD rates are 48k × the same multipliers (3.072 MHz,
 
 ## Convolution engine
 
-### Purpose
-- Room correction
-- Crossfeed (for headphones)
-- Custom impulse responses
+From the 6.2.0 manual, §2.10 and §6:
 
-### Formats
-- WAV (linear PCM)
-- FLAC
-- Mono/stereo/multichannel
-
-### Parameters
-- Partitioned convolution (FFT-based)
-- Low latency
-- Normalized or custom gain
+- **What it is for:** digital room correction filters, applied as impulse
+  responses before resampling; the main screen's Convolution button bypasses
+  it or turns it on during playback.
+- **Impulse responses:** mono RIFF (WAV) files, one per channel; a channel
+  left without one is not processed. An impulse response at a rate other
+  than the source's is scaled to the source's rate, which can cost a lot of
+  CPU/GPU with long responses; the manual's advice for all source material
+  is extended-response filters at 352.8 kHz.
+- **Algorithm:** overlap-add (less CPU, recommended) or overlap-save.
+- **Gain:** HQPlayer estimates each response's gain ("IR gain") to help set
+  "Gain compensation"; a positive compensation is applied as negative gain
+  while convolution is off, so the two can be compared at one level.
 
 ---
 
 ## Matrix processing
 
-### Capabilities
-- Channel routing and mixing
-- Delay compensation
-- EQ (through IIR filters)
-- RIAA correction (for turntables)
+From the 6.2.0 manual, §7:
 
-### Plugins
-- **delay** — channel delay
-- **iir** — IIR filters (parametric EQ)
-- **riaa** — RIAA equalization curve
+- **What it is:** up to 128 virtual channels (pipelines), each taking a
+  source channel, a gain (in dB, or linear — a negative factor inverts the
+  phase, which allows M/S processing) and a processing chain, mixed into a
+  logical output channel; several pipelines on one output channel are mixed
+  together. A 5.1 mix-down to stereo is the manual's example.
+- **Profiles:** saved by name and selectable remotely — what Sautium's
+  matrix-profile picker and the assistant switch.
+- **Process:** an impulse response (WAV) for convolution, a parametric EQ in
+  Room EQ Wizard's text format, or plugin specifications. Sautium's
+  `generate_eq_preset` writes the REW text (`backend/eq_generator.py`).
+- **IIR to FIR:** parametric EQs converted to a convolution EQ — grayed, the
+  original minimum phase kept; checked, linear phase, which adds pre-ringing
+  the more the higher the EQ's Q and gain.
+- **Post-processing** on the output mix: Bauer cross-feed for headphones,
+  a volume-adaptive loudness control, and DAC-specific corrections.
+- **Plugins** (§7.1–7.4): `delay` (in samples, seconds or metres), `iir`
+  (biquad parametric EQ: low-/high-pass, band-pass, all-pass, notch, peak,
+  shelves, a raw biquad) and `riaa` (the RIAA curve for vinyl, with an
+  optional 20 Hz subsonic pole; an input rate of 96 kHz at least, 192 kHz or
+  more advised).
+
+The manual advises against running the simple convolution engine and the
+matrix processor at once: convolution that matrix processing needs is set up
+in the matrix.
 
 ---
 
@@ -528,28 +528,6 @@ While it is grayed or checked, and whenever the default output mode is
 and a ceiling (§4.4): the engine selects the rate as it plays, by the
 rates available and what the filter converts. In PCM mode with the setting
 not checked, the chosen rate is the static output rate.
-
----
-
-## Technical limits
-
-### CPU/GPU requirements
-- PCM filters: CPU-intensive
-- SDM modulators: very CPU-intensive
-- Higher rates = more CPU
-- Sautium's benchmark (the HQPlayer screen) measures what this host keeps up
-  with
-
-### Latency
-- Depends on the filter and the buffer size
-- poly-sinc: medium latency
-- sinc-M: high latency (million taps)
-- IIR: low latency
-
-### DAC compatibility
-- Not every DAC supports every rate
-- Some DACs are sensitive to ultrasonic noise
-- Check your DAC's specifications
 
 ---
 
@@ -705,13 +683,38 @@ The assistant itself works from its prompt, the lists it reads live from
 HQPlayer and, since 2026-10-20, six tools over HQPlayer's own facts and the
 published atlas (`backend/hqp_assistant.py`) — not from this file.
 
+What Sautium does with them: it picks no setting by itself, and nothing in
+it ranks one setting above another. The assistant reads the live lists and
+Sautium's measured facts, compares filters when asked, and sets a filter,
+modulator, matrix profile or convolution at the person's word; it never
+picks a filter by the genre of what plays (`backend/assistant_prompt.py`).
+Favourite filters are the person's own list on the HQPlayer screen. What a
+host keeps up with is measured, not predicted: the Benchmark on the
+HQPlayer screen (`HQPLAYER_INTEGRATION.md`, "DSP load").
+
 ---
 
 ## Sources
 
-- **HQPlayer Desktop user manuals**: 5.16.0 (from which this file was first
-  compiled) and 5.7.3 (the sections cited above) — Signalyst's documents, see
-  `HQPLAYER_MANUALS.md`
+- **HQPlayer Desktop user manuals** — Signalyst's copyrighted documents,
+  not redistributed in this repository (linked, never vendored); each ships
+  with its HQPlayer Desktop installation, and Signalyst's site is
+  https://www.signalyst.com/. Read for this file (as of 2026-12-05):
+  - the Desktop 5 manual 5.16.0 (63 pages), from which this file was first
+    compiled, and 5.7.3, the version of every section cited "(5.7.3)"
+    above;
+  - the Desktop 6 manual: 6.0.0 (65 pages) when the manuals were first
+    listed here, 6.1 for the sections cited "(6.1, §…)" above (§4.2
+    Outputs, §4.4 PCM, §4.6 Filter / Oversampling selection), checked again
+    on 2026-12-05 against 6.2.0 (64 pages), where those sections keep their
+    numbers and say the same;
+  - the 6.2.0 manual's §6 (Convolution engine) and §7 (Matrix processing),
+    the source of those two sections above (2026-12-05).
+
+  The manual is paraphrased with its version and section, never quoted at
+  length. HQPlayer's own line for each filter and modulator is Signalyst's
+  text too: it is read live from the running HQPlayer (Sautium shows each
+  filter's), and this file quotes a few lines only, to show how one reads.
 - **Signalyst's release notes**: 5.13 – 6.1.0 (signalyst.com)
 - **HQPlayer engine 6.2.3's runtime lists**: `GetFilters`, `GetShapers`, in
   PCM and SDM mode
@@ -722,9 +725,34 @@ published atlas (`backend/hqp_assistant.py`) — not from this file.
   with [its method](https://sautium.net/hqplayer/atlas/method/); what `up`
   does, measured on engine 6.2.4 (2026-10-19), as described above
 
+### The other HQPlayer documents
+
+They are for people, as this one is; the assistant loads none of them (it
+works from its prompt, `backend/assistant_prompt.py`, and the lists it reads
+live). Read them in this order:
+
+1. [`HQPLAYER_QUICKSTART.md`](../HQPLAYER_QUICKSTART.md) — setting HQPlayer
+   up as Sautium's output: Desktop on this computer, on a Linux node, an
+   Embedded box; the firewall; when it is not found.
+2. This file — what the modes, filters, modulators and rates are, and the
+   advice that has a source.
+3. [`HQPLAYER_INTEGRATION.md`](HQPLAYER_INTEGRATION.md) — how Sautium drives
+   HQPlayer: the client and its one link per HQPlayer, playback and the
+   queue's mirror, where files come from, the HQPlayer's own library,
+   diagnostics, the benchmark and Compare by ear; which protocol additions
+   of HQPlayer 6 it uses ("SDK Version", "Additions of recent builds").
+4. The manual, for what HQPlayer itself does.
+
+### Keeping this file current
+
+When a new HQPlayer version appears: note the manual version read and the
+sections it changed under Sources, check the lists and the advice here
+against it, and add what the control protocol gained to
+`HQPLAYER_INTEGRATION.md`.
+
 ---
 
-**Last updated:** 2026-11-18
+**Last updated:** 2026-12-05
 **HQPlayer version:** the lists are engine 6.2.3's (HQPlayer Desktop 6.1.0);
 a running HQPlayer's own lists are read live
 **Status:** a reference for people; it ranks nothing

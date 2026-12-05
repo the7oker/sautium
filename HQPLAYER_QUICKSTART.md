@@ -1,158 +1,128 @@
-# HQPlayer Integration - Quick Start
+# HQPlayer with Sautium: setting it up
 
-## ✅ Ready to use
+Sautium plays through HQPlayer Desktop 5 or 6 and HQPlayer Embedded 6: it
+keeps the queue, mirrors it into HQPlayer's playlist, and sets the filter,
+modulator, mode and rate and the matrix profile from its HQPlayer screen; its
+assistant sets the filter, the modulator, the matrix profile and convolution,
+never mode or rate. HQPlayer itself — its licence, and its output device on Windows
+and macOS — is set in HQPlayer's own window. (Checked against the code on
+2026-12-05.)
 
-The HQPlayer integration is implemented and tested. The same client drives
-HQPlayer Desktop 5 and 6 and HQPlayer Embedded 6 — one control protocol.
+## 1. HQPlayer Desktop on the computer Sautium runs on (Windows, macOS)
 
-## Quick test
+1. Install and start HQPlayer Desktop, and register its licence in its own
+   window.
+2. In HQPlayer's settings, turn on **Allow control from network**. The
+   picker's scan finds HQPlayer only with it on, and a Sautium node running
+   in Docker reaches HQPlayer over the network even on the same computer.
+3. In Sautium, open **More → Audio output**. The scan lists HQPlayer as
+   "HQPlayer Desktop · ‹its name›". Tap it: it is now the output.
 
-### 1. Make sure HQPlayer is running
-- Start HQPlayer Desktop 5 or 6 on this computer, or power the HQPlayer
-  Embedded box on the LAN
-- Turn on "Allow control from network" in HQPlayer when it runs on another
-  machine
-- Confirm it is up (port 4321 open)
+HQPlayer on the same computer opens your files by their path; nothing has
+to be shared or forwarded.
 
-### 2. Check the connection from WSL
-```bash
-nc -zv <windows-host-ip> 4321
-```
+## 2. HQPlayer Desktop on a Linux node (Raspberry Pi, a Linux box)
 
-### 3. Pick it in the Web UI
-**More → Audio output** lists every HQPlayer the network scan finds; tap one
-and it is the output. The HQPlayer row of the More drawer then shows whether
-it answers, the assistant tool `hqplayer_get_settings` returns product,
-version and engine, and `hqplayer_get_status` the playback state.
+On a node set up with `./sautium`, Sautium can start, stop and restart
+HQPlayer and change the settings its control protocol does not reach.
 
-### 4. Using it from code
+1. Install Signalyst's HQPlayer Desktop package for your system (as root).
+2. In the Sautium folder, run:
 
-```python
-from hqplayer_client import HQPlayerConnection, file_path_to_uri
+   ```
+   ./sautium hqplayer
+   ```
 
-# Connect to HQPlayer
-with HQPlayerConnection(host="127.0.0.1") as hqp:
-    # Read the status
-    status = hqp.get_status()
-    print(f"State: {status.state.name}")
+   If one of your own user services already runs HQPlayer, Sautium uses that
+   one and never changes it (`--unit <name>` picks one where you have
+   several). Otherwise it makes `sautium-hqplayer.service` — HQPlayer with no
+   display, its memory capped by this machine's — and asks once whether
+   HQPlayer starts with the computer (`--at-boot` / `--no-at-boot` answer
+   ahead). Under 6 GiB of memory (a 4 GB board) no service is made.
+3. Follow the root line it prints, if any: on a Raspberry Pi, the memory
+   controller the cap needs. HQPlayer keeps running after you sign out only
+   with lingering on, whose root line `./sautium` prints.
+4. Register HQPlayer's licence in its own window.
+5. Pick HQPlayer in **More → Audio output**. If the scan does not list it,
+   turn on **Allow control from network** in HQPlayer and press **Rescan
+   network**, or use **Add device by address** with `localhost`.
+6. With the host agent installed (`./sautium` does it), HQPlayer's screen
+   shows **HQPlayer on this computer** — Start, Stop and Restart — and
+   **HQPlayer's own settings**: Output (the DAC it plays to), DAC bits, Auto
+   rate family, Direct SDM, Log, and Control from network while it is off.
+   HQPlayer restarts to take a change.
 
-    # Add a track
-    uri = file_path_to_uri("E:\\Music\\Artist\\Album\\Track.flac")
-    hqp.playlist_add(uri, clear=True)
+`./sautium hqplayer --forget` hands HQPlayer back: a service Sautium made is
+removed, one of yours is left as it is. Run `./sautium hqplayer` again after
+any change to how HQPlayer is installed.
 
-    # Play
-    hqp.play()
+If the DAC is unplugged while HQPlayer plays, HQPlayer stops answering until
+it restarts. Sautium says so while the DAC is away, and restarts HQPlayer
+when the DAC comes back if HQPlayer still does not answer.
 
-    # Volume control
-    hqp.volume_up()
-```
+## 3. HQPlayer Embedded, or HQPlayer Desktop on another computer
 
-## Configuration
+1. Turn on **Allow control from network** in HQPlayer.
+2. Open **More → Audio output**. The scan lists it. If it does not, use
+   **Add device by address** with its IP address (a Docker node cannot
+   resolve `.local` names). A DHCP reservation in your router keeps the
+   address stable.
+3. Tap it to make it the output.
 
-HQPlayer is chosen in the Web UI, not in a file (since 2026-09-28): **More →
-Audio output** lists every HQPlayer the scan finds, **Add device by
-address** takes one the scan cannot see (another subnet, a box that was
-off), and tapping a row makes it the output. There is no connection form.
-How files reach it follows from its address: by path on this machine,
-streamed from the media proxy anywhere else.
+An HQPlayer on another computer fetches each track from Sautium's media
+proxy, so Sautium's computer must let the LAN in on that port (section 4).
 
-The pick is stored in the database and is the only HQPlayer a node ever
-connects to: with none picked it connects to none (since 2026-11-22; before
-that the address in `.env` was asked by several screens whether or not
-anyone had chosen it). `HQPLAYER_HOST` / `HQPLAYER_PORT` /
-`HQPLAYER_ENABLED` in `.env` choose nothing: an install older than the
-picker, which they configured, had that saved as its pick once, at its
-first start on the release of 2026-11-22.
+**Its own library.** An Embedded box or a second computer has music of its
+own. Once it is the output, open its HQPlayer screen (the gear on its row in
+the picker). The block at the bottom offers **Import library**: it shows how
+many files the library lists and how many are new, and imports only when you
+confirm. Its albums join your library as copies held at that HQPlayer, and
+play from it while it is the output; while another output plays, a track you
+have only there plays as a stream, like music you do not own. **Sync
+library** reads it again, **Rescan** also forgets what it no longer lists,
+and **Forget this library** removes its copies. The box's own web interface
+(port 8088) is where its library is configured and scanned.
 
-## Capabilities
+**HQPlayer 5 and 6.** Both work through the same client. HQPlayer 6 reports
+a fingerprint of its library, so Sautium syncs it again only when it
+changed. HQPlayer 5 has none: Sautium knows it by its address, so keep the
+address fixed; it syncs its whole library each time it connects to it, and
+when you press Sync library.
 
-✅ **Playback control**
-- play, pause, stop
-- next, previous
-- seek
+## 4. Ports and firewalls (LAN only)
 
-✅ **Playlist**
-- playlist_add
-- playlist_clear
-- playlist_remove
+| Where | Port | What for |
+|---|---|---|
+| HQPlayer's computer | TCP 4321 in | control |
+| HQPlayer's computer | UDP 4321 in | the picker's scan (without it, add HQPlayer by address) |
+| HQPlayer's computer | TCP 4322 in | the peak meter on the HQPlayer screen |
+| Sautium's computer, when HQPlayer is elsewhere | TCP 8830 in (a Docker node), TCP 8832 in (the Windows or macOS app) | the tracks HQPlayer fetches |
 
-✅ **Status**
-- get_status (track, position, metadata)
-- get_info (HQPlayer version)
+On Windows the Sautium app creates its own firewall rule for 8832. Never
+forward any of these ports to the internet: the media port serves audio on
+the LAN behind unguessable links and is not meant for anything beyond it.
 
-✅ **Volume**
-- set_volume
-- volume_up, volume_down
+## 5. When HQPlayer is not found or does not play
 
-✅ **DSP**
-- modes, filters, shapers, rates (discovered at runtime)
-- matrix profiles; convolution through the assistant
-- parametric-EQ preset generation (`generate_eq_preset`)
+- **Not in the list:** turn on Allow control from network and press Rescan
+  network, or add it by address. Check that its firewall lets UDP and TCP 4321 in.
+- **"Not answering":** HQPlayer is closed, or its control port is blocked.
+  An Embedded box in its trial mode stops answering after half an hour while
+  the scan still sees it; restart it or register it.
+- **Commands refused:** while it has no internet access, HQPlayer 6 refuses
+  every change from a client that does not authenticate, and Sautium's does
+  not. Give HQPlayer's computer internet access.
+- **A track did not play:** the HQPlayer screen's Diagnostics and the Why
+  sheet quote HQPlayer's own reason. For a Docker node to read the log of an
+  HQPlayer on the same computer, set `HQPLAYER_DATA_DIR` in `.env` to
+  HQPlayer's folder (`C:\Users\<you>\AppData\Local\HQPlayer` on Windows,
+  your home's `.hqplayer` on Linux and macOS) and recreate the container. On
+  Linux, `./sautium` and `./sautium hqplayer` write that line for you.
 
-## Files
+## More
 
-```
-backend/
-  └── hqplayer_client.py          # The client
-
-docs/
-  └── HQPLAYER_INTEGRATION.md     # Full documentation
-```
-
-## Checking connectivity
-
-### From WSL
-```bash
-# Find the Windows host IP
-ip route show | grep default
-# Output: default via <windows-host-ip> ...
-
-# Check the port is reachable
-nc -zv <windows-host-ip> 4321
-# Output: Connection to <windows-host-ip> 4321 port [tcp/*] succeeded!
-```
-
-### From Docker (once the container is running)
-```bash
-docker exec sautium-backend nc -zv host.docker.internal 4321
-```
-
-## Troubleshooting
-
-### Connection refused
-1. Make sure HQPlayer is running
-2. Check Windows Firewall (port 4321)
-3. Check the host IP: `ip route show | grep default`
-
-### No connection from Docker
-1. Check that `extra_hosts` is in the compose file you run (all four ship
-   it)
-2. Pick the HQPlayer again in More → Audio output, or add it by address
-   (`host.docker.internal`, or `<windows-host-ip>`)
-
-## Next steps
-
-1. ✅ Basic integration — **DONE**
-2. ✅ AI assistant integration — **DONE** (the `hqplayer_*` MCP tools; the
-   assistant reads status and drives transport and DSP)
-3. ✅ DSP settings, matrix profiles, convolution, EQ presets — **DONE**
-4. ✅ HQPlayer is one output among several — **DONE** (`backend/playback/`:
-   HQPlayer, DLNA, browser, local; one canonical queue mirrors into HQP)
-5. ✅ HQPlayer Embedded, the HQPlayer's own library as a catalogue source,
-   HQPlayers found by the network scan — **DONE** (2026-09-27 / 28)
-6. ✅ Real-time metering (port 4322) — **DONE** (2026-10-07): the peak meter
-   on the HQPlayer screen, opened from the Volume row
-
-## Full documentation
-
-Detailed docs: [docs/HQPLAYER_INTEGRATION.md](docs/HQPLAYER_INTEGRATION.md)
-
----
-
-**Status**: ✅ Ready to use
-**Tested with**: HQPlayer Desktop 6 — the daily configuration as of
-2026-09-21; Desktop 5.16.3 (Engine 5.34.14); HQPlayer Embedded 6 (engine
-6.2.3, HQPlayer OS on a Raspberry Pi 5) verified 2026-09-27 — one client,
-one protocol
-**Platform**: Desktop on Windows (reachable from WSL2 and Docker); Embedded
-on a box on the LAN
+- [docs/HQPLAYER_KNOWLEDGE_BASE.md](docs/HQPLAYER_KNOWLEDGE_BASE.md): what
+  the modes, filters, modulators and rates are, and the advice that has a
+  source.
+- [docs/HQPLAYER_INTEGRATION.md](docs/HQPLAYER_INTEGRATION.md): how Sautium
+  drives HQPlayer, for contributors.

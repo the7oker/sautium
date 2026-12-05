@@ -241,6 +241,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 - [auto] The admission gate prices strangers' requests in work; it ships in `shadow` — computed and logged, nothing charged — `desktop/p2p/pricing.py: Pricer`; `routers/settings.py: _DEFAULTS` (`p2p.gate_mode`)
 - [UI] Support diagnostics, on by default, one switch: content-free event reports, and a bundle only on a signed, single-use warrant; conversations, logs and playback traces only with the person's tick on the request sheet, per warrant; one worker sends on either runtime, a Docker node since 2026-11-21 with its host agent's facts and logs — `desktop/p2p/diag_worker.py: DiagWorker`; `backend/diag_node.py: collect`; `desktop/p2p/diag_protocol.py: SCOPES`, `CONTENT_SCOPES`; `POST /api/settings/support/requests/{id}`
 - [L][CLI] Backup: one encrypted `.sbk` per node, keyed on the node's own seed (format v2, since 2026-11-26) — nothing typed; opened by a node that holds that key or keeps it among its retired keys; MusicBrainz and ListenBrainz tables left out — `python -m backup create|inspect|restore|selftest`; `desktop/node_backup.py: BackupWriter`, `EXCLUDED_TABLE_PATTERNS`
+- [UI] "Back up now" in the Web UI (since 2026-11-19): the same backup CLI as the backend's child, nothing typed, the file kept on the node — no route serves it — and the owner's confirmed "keep the newest" — `POST /api/backup`, `/cancel`, `/keep-newest`; `backup_job.py`
 - [L][CLI] Restore replaces a database that holds own data only on `--replace`, keeping the old one — `desktop/node_backup.py: restore_database`
 - [L][CLI] Share export and import of sealed analysis for another collector; scopes analysed, engaged, owned, named artists or albums — `python -m backup export|import`; `share.py: SCOPES`
 - [L][CLI] Merge of one's own life data from another machine's backup — `python -m backup merge`; `life_merge.py: LIFE_TABLES`
@@ -250,6 +251,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 
 - [auto] Docker: four compose files — NVIDIA GPU, the same run from a WSL shell, Apple Silicon (CPU), Linux arm64 such as a Raspberry Pi 5 (CPU) — `docker-compose.yml`, `docker-compose.wsl.yml`, `docker-compose.mac.yml`, `docker-compose.pi.yml`; the two CPU ones share `backend/Dockerfile.mac`, on the release image's Ubuntu 22.04 base
 - [L] Windows installer (per user, Windows 10+) and macOS bundle (macOS 12+, needs Homebrew); the first launch checks out the newest signed release, verified against the payload's own key list — `desktop/installer/sautium.iss`; `desktop/build_macos.py: MIN_MACOS`; `desktop/windows/bootstrap.py`; `desktop/macos/bootstrap.py`
+- [CLI] Linux (a PC or a Raspberry Pi) has a console setup instead of an installer (since 2026-11-19): `./sautium` checks the machine, takes the newest signed release, reads the birth preset off the machine, writes `.env` and the music roots, pulls or builds the image, installs the host agent, starts the node and shows its setup code as a QR; `status`, `roots`, `pair`, `identity export|import`, `hqplayer`, `update`, `remove` — `scripts/setup.py`; `desktop/machine_tier.py`
 - [L] The launcher runs PostgreSQL, migrations, the backend and the P2P layer, restarts a crashed backend, holds off idle sleep — `desktop/service_manager.py: start_all`, `_watch_backend`; `desktop/utils.py: keep_awake`
 - [L] Setup wizard: welcome, identity (or restore from a backup), AI provider, Last.fm, Music catalogue, summary — `desktop/wizard.py: SetupWizard.steps`
 - [L] Self-update takes signed release tags only (SSH signatures by a key on the installed tree's list, a touch and the PIN for a security key, only a release that descends from what is installed, never a lower version; a rewritten history is refused and needs a reinstall); hand edits in an installed tree are set aside as a patch; a Docker node does not update itself — `desktop/updater.py: survey`, `reset_to_release`, `is_managed_install`; `desktop/release_verify.py`; `scripts/release.py`
@@ -274,13 +276,12 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 |---|---|---|
 | Transfer of audio or files between nodes | "Not a capability of this project and not a planned one" — `PHANTOM-DISCOVERY.md` § Out of scope | `grep -rnE 'add_torrent\|create_torrent\|add_magnet' desktop backend` → 0; libtorrent serves the DHT only |
 | Logins to streaming services, decryption, bulk retrieval of a catalogue | a capability that must stay out of the tree — `CLAUDE.md` § Public repository rules | core registers two providers — `streaming/service.py: init` |
-| Unlimited streaming of music not owned | the demo ledger is "the product's legal posture, not a preference" — `CLAUDE.md` § Enrichment Pipeline Conventions | no setting reads or bypasses `demo_plays` |
+| Unlimited streaming of music not owned | the demo ledger is "the product's legal posture, not a preference" — `PHANTOM-DISCOVERY.md` § Streaming: the switch and the demo channel (the rule: `CLAUDE.md` § Enrichment Pipeline Conventions) | no setting reads or bypasses `demo_plays` |
 | Several users or profiles on one node | "one node, one account" — `SECURITY.md` | `user_profile` is one row (`CHECK (id = 1)`); `grep -E '\buser_id\b\|\baccount_id\b'` over the schema and Python → 0 |
 | Last.fm data and lyrics over the network | Last.fm's API terms; lyrics are copyrighted text — `P2P_NETWORK.md` § Last.fm data is node-local, `BACKUP.md` § Data classes | no pull handler for either — `desktop/p2p/sync_queries.py: PULL_HANDLERS` |
 | TLS on the Web UI | a certificate a phone trusts cannot exist for a LAN address — `SECURITY.md` | `entrypoint.py` serves plain HTTP |
-| Backup from the Web UI | "a browser cannot receive a 3 GB file" — `backup.py` docstring | `grep -i backup backend/routers` → 0 routes |
 | A sync button | the sync runs itself — `P2P_NETWORK.md` § Layered sync flow | `grep -rniE 'sync now\|trigger_sync'` → 0 |
-| A hardware-tier picker | detection must be good enough on its own — `HARDWARE-TIERS.md` § 4 | `GET /api/settings/hardware` is read-only |
+| A hardware-tier picker | detection must be good enough on its own — `HARDWARE-TIERS.md` § 4 | `GET /api/settings/hardware` reads the tier; its PUTs (`/hardware/models`, `/hardware/models/kept`) set the owner's model switches and `DELETE /hardware/models/cache` removes the downloaded models, never the tier |
 | HQPlayer connection form, mount mode, path mapping | the address says how files reach it — `docs/HQPLAYER_INTEGRATION.md` | `desktop/migrations/031_hqp_no_mount_mode.sql` |
 | Auto-resume after an HQPlayer restart | "deliberately not done" — `docs/HQPLAYER_INTEGRATION.md` | HQPlayer, back and stopped, gets the queue at its first answer; the play press starts it |
 | Social feed, gamification | anti-patterns — `POSITIONING.md` | — |
@@ -335,7 +336,6 @@ any doc.
 | Interface languages other than English | `i18n\|gettext` | 0; `ui.language` exists with nothing that writes it |
 | Stop generation in the chat; message feedback | `feedback` in `static/app-shell.js` | 3 hits, all comments: no control for either, though `POST /api/chat/messages/{id}/feedback` exists |
 | Last.fm disconnect; sign out of this device only | routes of `lastfm_auth.py`; `Sautium.auth.forget` | no route; defined, never called |
-| A Linux installer | `ls desktop/` | `windows/`, `macos/`, `installer/` only; the launcher has Linux code paths |
 
 ## 14. Discrepancies between the docs and the code
 

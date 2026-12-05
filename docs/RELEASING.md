@@ -311,6 +311,10 @@ names that image by digest in `desktop/release_images.json`, one multi-arch
 index (amd64 and arm64) for each of the four variants the console setup
 makes, so a box downloads what its release names instead of compiling it.
 
+**No release names an image yet** (2026-12-05: v0.3.4's
+`desktop/release_images.json` has `"images": {}`): every box builds its image
+from the tree, and the setup and the host agent say so.
+
 - **The key.** The file lists the image's inputs (`backend/Dockerfile.mac`
   and what its `COPY` lines take) and states a key over them at the commit
   the images were built from. A release whose inputs moved since then names
@@ -429,6 +433,63 @@ makes, so a box downloads what its release names instead of compiling it.
   once, put its version and SHA-256 into both Dockerfiles, then `images
   build` — the one build that compiles Python (minutes on a desktop, about
   twenty on a Raspberry Pi 5).
+
+### The node's images in brief (CLAUDE.md's record, moved here 2026-12-05)
+
+**The node's image is its runtime, and a release names it** (since
+2026-11-30, IMAGE-PREBUILT; `desktop/release_images.py`,
+`desktop/release_images.json`, `docs/RELEASING.md` § "The node's images").
+The CPU image (`backend/Dockerfile.mac`) holds nothing of the node's
+code — no `COPY . .`; every compose file mounts the checkout over `/app` —
+so it is exactly the paths the file lists as `inputs` (the Dockerfile and
+what its `COPY` lines take), three arguments and an architecture. The
+file names one multi-arch index per variant the setup makes
+(`m<MODELS>-a<ASSISTANT_CLI>-s<STREAMING>`) by digest, with a key over
+git's object ids of the inputs at the commit the images were built from:
+a tree that no longer matches its key names no image. The setup and the
+host agent's update pull by digest only, under an empty Docker
+configuration of their own (nobody's sign-in), and take an image only
+when Docker lists the named digest among its own — **a registry is
+trusted for availability, never integrity**. Where the release names no
+image for the install, or no registry serves it, the node builds from
+the tree as before and says why; a machine that cannot build (under
+2.5 GB of memory) is refused only where it can also not pull — after the
+survey, before anything dear, never as the day's try. The list of inputs
+is DATA in the file: the agent that reads a release is the installed
+one, older than it. An input added to the Dockerfile goes into the list
+in the same commit (a test holds them together). Each piece of the image
+is laid in with `COPY --link` from a stage of its own, so the publishing
+builder keeps an unchanged piece's digest whatever moved under it and a
+box downloads only what changed; what must be a `RUN` on the image
+itself comes first, rarest first. The images are built and pushed by the
+owner alone (`scripts/release.py images build`, his builder, his
+registry sign-in): no agent signs in to a registry, makes or reads a
+token, or pushes an image; `release.py tag` refuses a release whose list
+is not its tree's or whose digests do not answer an anonymous request.
+A published image is distributed, so each goes with its sources (since
+2026-12-02, AGENT-PIN-1 Q9, `scripts/image_sources.py`): the list of every
+package in it with its version, and the sources of its GPL and LGPL
+packages at those versions (Ubuntu's source packages, PyPI's sdists) and,
+since 2026-12-02 (AGENT-PIN-1 Q13), of the copyleft libraries the wheels
+carry — every ELF file of a distribution's RECORD but its extension
+modules, identified by `scripts/bundled_libraries.json` (licence; for a
+copyleft one the source of the build it carries, by digest; an unknown
+library or version stops `images build` by name; since 2026-12-04,
+IMAGES-PREP-1, the libraries linked statically into one — mpg123, LAME and
+the Xiph codecs in soundfile's libsndfile — named by the build, the file's
+own digest) into `/bundled/`, one
+artifact `<variant>-<key12>-sources` in the image's repository, its digest
+the entry's `sources` — still format 1: a box's reader passes over the key
+and never pulls it; `tag` refuses an image without it, one whose
+`/bundled/` lacks a copyleft library its list names, or one whose label
+says it carries Claude Code. Each CPU image says where its sources are
+(since 2026-12-04): `/usr/local/share/doc/sautium/NOTICE`
+(`backend/image_notice.txt`; the sources' reference is the build argument
+`SOURCES_REF` that `images build` passes, an image built where it runs
+says it has none), and beside it every licence text the table pins,
+fetched by digest in a stage a test holds to the table.
+The CUDA release image (`backend/Dockerfile`) is built where it runs and
+is none of this.
 
 ## The seed bundle
 
@@ -581,3 +642,8 @@ still sent whole: a pushed tag on a large blob costs that blob once.
 A ruleset on tags matching `v*` should forbid deleting and updating them. A
 launcher judges a moved tag as it now stands, so a moved tag never installs
 anything. The ruleset makes the attempt fail visibly instead.
+
+## Key modules
+
+- `desktop/release_images.py` + `desktop/release_images.json` — The node image a release names (since 2026-11-30): the file's parser, the runtime key over the image's inputs, the plan (pull by digest, or build with the reason), the pull under nobody's sign-in and the check that an image carries the named digest — one module the console setup, the host agent and `scripts/release.py` share, standard library only; the file is written whole by `release.py images build`
+- `desktop/release_verify.py` + `desktop/updater.py` + `scripts/release.py` — Updates are signed releases: SSHSIG over git tag objects verified in Python (`ssh-ed25519`, `sk-ssh-ed25519@openssh.com` with a touch AND the PIN), the release chain (`walk_chain`, one implementation for launchers and `release.py`: each release against the list of the one before it, a fork takes nothing above it), the offer the installed list also verifies (a rewrite refused), the bootstraps' first checkout from the payload's release (`install-release`), and the maintainer's tag/verify/selftest/sign-file steps (`tag --new-root` when every key is lost)
