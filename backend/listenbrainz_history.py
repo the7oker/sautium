@@ -87,6 +87,10 @@ _lock = threading.Lock()
 # A start asked while a stopped session still winds down: the reason the
 # next session begins with, at that session's end
 _again: Dict[str, Optional[str]] = {"reason": None}
+# A removal between its stop and its commit (stop(close=True)): a start asked
+# meanwhile waits for its end (opened(), reopen()) — begun before it, the
+# session would read the bounds the removal is about to clear
+_closed = False
 
 
 class _Stopped(Exception):
@@ -161,20 +165,26 @@ def item(listen: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def export_lines(path: Path) -> Iterator[Dict[str, Any]]:
+def export_lines(path: Path, seen: Optional[Dict[str, int]] = None) -> Iterator[Dict[str, Any]]:
     """Every listen of an export's ZIP, member by member and line by line —
-    never the archive in memory. A line that is not a listen is passed over."""
+    never the archive in memory. A line that is not a listen is passed over;
+    `seen` counts the lines read and the listens they gave."""
+    seen = seen if seen is not None else {}
+    seen.setdefault("lines", 0)
+    seen.setdefault("listens", 0)
     with zipfile.ZipFile(path) as zf:
         for name in sorted(n for n in zf.namelist() if _MEMBER.match(n)):
             with zf.open(name) as raw:
                 for line in io.TextIOWrapper(raw, encoding="utf-8"):
                     if not line.strip():
                         continue
+                    seen["lines"] += 1
                     try:
                         listen = item(json.loads(line))
                     except ValueError:
                         continue
                     if listen is not None:
+                        seen["listens"] += 1
                         yield listen
 
 
@@ -218,6 +228,9 @@ def start(reason: str) -> bool:
     if user is None:
         return False
     with _lock:
+        if _closed:
+            _again["reason"] = reason
+            return True
         if _state["running"]:
             if not _cancel.is_set():
                 return False
@@ -238,7 +251,9 @@ def reopen(reason: str) -> None:
     (stop()) before it took the listens lock, so nothing of it lands after
     the clear: a session still winding down begins again at its end, reading
     the whole history; none running, one begins."""
+    global _closed
     with _lock:
+        _closed = False
         if _state["running"]:
             _again["reason"] = reason
             _cancel.set()
@@ -248,21 +263,41 @@ def reopen(reason: str) -> None:
     start(reason)
 
 
-def stop() -> None:
+def stop(close: bool = False) -> None:
     """End the session in progress (Remove, Disconnect): its waiter wakes at
     once, and no page lands after the caller next takes the listens lock. A
-    start asked before it is forgotten."""
-    _again["reason"] = None
+    start asked before it is forgotten; with `close` (a removal), one asked
+    after it waits for the removal's end."""
+    global _closed
+    with _lock:
+        _again["reason"] = None
+        _closed = _closed or close
     _cancel.set()
     from desktop.p2p import load_meter
     load_meter.listening.interrupt()
+
+
+def opened() -> None:
+    """A removal stop(close=True) began has ended: a start asked meanwhile
+    begins now."""
+    global _closed
+    with _lock:
+        _closed = False
+        again, _again["reason"] = _again["reason"], None
+    if again:
+        start(again)
 
 
 def resume() -> None:
     """At startup, before the scrobble canon's consumer: continue an export
     being waited for or placed, or a walk a restart interrupted — a walk's
     session holds the canon from this moment, so no pass places the part it
-    read before the restart while it reads on."""
+    read before the restart while it reads on. What a killed process left
+    of a download goes first: nothing else runs yet, and a resumed export is
+    downloaded afresh."""
+    if EXPORT_DIR.is_dir():
+        for leftover in EXPORT_DIR.iterdir():
+            leftover.unlink()
     user = _account()
     row = db_query_one("""SELECT export_id, walk_top_at FROM listenbrainz_import
                            WHERE username = %(u)s""", {"u": user}) if user else None
@@ -412,7 +447,9 @@ def _fail(user: str, message: str) -> None:
 def _ask_delay(asked: int) -> float:
     """The wait before the status ask after `asked` asks: ListenBrainz's
     schedule for clients — 30 s, growing to 120 s, with jitter."""
-    return min(EXPORT_ASK_CAP, EXPORT_FIRST_ASK * EXPORT_ASK_GROWTH ** asked) * random.uniform(0.85, 1.15)
+    # The power bounded before the cap: past a dozen asks it is the cap anyway
+    grown = EXPORT_FIRST_ASK * EXPORT_ASK_GROWTH ** min(asked, 12)
+    return min(EXPORT_ASK_CAP, grown) * random.uniform(0.85, 1.15)
 
 
 def _save_export(user: str, export: Optional[Dict[str, Any]], **fields) -> None:
@@ -549,7 +586,8 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
         with _Reading(user):
             _set(phase="reading", progress="Reading your listens…")
             batch: List[Dict[str, Any]] = []
-            for listen in export_lines(path):
+            seen: Dict[str, int] = {}
+            for listen in export_lines(path, seen):
                 batch.append(listen)
                 if len(batch) >= BATCH:
                     # Between two batches, the last one committed: held while
@@ -562,6 +600,16 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
             if batch:
                 _store(user, batch)
                 placed += len(batch)
+            if seen["lines"] and not seen["listens"]:
+                # Lines and not one listen: a form this release does not
+                # read. The watermark stays, so nothing of it is taken as read
+                logger.error("ListenBrainz history: the export's %d lines gave no listen", seen["lines"])
+                _save_export(user, None)
+                _fail(user, "The export of your history could not be read — Sautium may need an update.")
+                return False
+            if seen["lines"] > seen["listens"]:
+                logger.warning("ListenBrainz history: %d of the export's lines were not listens",
+                               seen["lines"] - seen["listens"])
             with transaction() as cur:
                 _locked(cur)
                 # The walk after it starts afresh from its own top: a cursor
@@ -606,7 +654,14 @@ def _walk(user: str, name: str, token: str, row: Dict[str, Any]) -> None:
             load_meter.listening.hold(stop=_cancel.is_set)
             if _cancel.is_set():
                 raise _Stopped()
-            page = api.listens(name, max_ts=int(cursor.timestamp()), token=token)
+            try:
+                page = api.listens(name, max_ts=int(cursor.timestamp()), token=token)
+            except api.RateLimited as e:
+                # The window spent (by this walk or the outbox): ListenBrainz's
+                # own Reset-In, then the same page
+                if _cancel.wait(e.retry_after):
+                    raise _Stopped()
+                continue
             items = [i for i in (item(x) for x in page) if i is not None]
             oldest = min((i["played_at"] for i in items), default=None)
             keep = [i for i in items if after < i["played_at"] <= top]
@@ -650,19 +705,25 @@ def remove_imported() -> Dict[str, int]:
     A connected Last.fm account reads its history again at once."""
     import lastfm_history
     from canon import scrobbles
-    stop()
+    stop(close=True)
     # The other import's session too, before the lock: remove_source clears
     # its bounds, and a write of it waiting on the lock would land after
-    lastfm_history.stop()
-    with transaction() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-        removed = scrobbles.remove_source(cur, SOURCE)
-        cur.execute("""UPDATE listenbrainz_import
-                          SET watermark_at = NULL, export_id = NULL, export_state = NULL,
-                              export_top_at = NULL, export_asked = 0, walk_top_at = NULL,
-                              walk_cursor_at = NULL, walk_fetched = 0, last_error = NULL""")
+    lastfm_history.stop(close=True)
+    try:
+        with transaction() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
+            removed = scrobbles.remove_source(cur, SOURCE)
+            cur.execute("""UPDATE listenbrainz_import
+                              SET watermark_at = NULL, export_id = NULL, export_state = NULL,
+                                  export_top_at = NULL, export_asked = 0, walk_top_at = NULL,
+                                  walk_cursor_at = NULL, walk_fetched = 0, last_error = NULL""")
+    except BaseException:
+        opened()
+        lastfm_history.opened()
+        raise
     logger.info("ListenBrainz history removed: %d listens over %d tracks, %d waiting",
                 removed["listens"], removed["tracks"], removed["waiting"])
     _set(phase="idle", progress="", error=None, paused=None)
+    opened()
     lastfm_history.reopen("the other history removed")
     return {"listens": removed["listens"], "sessions": removed["sessions"], "waiting": removed["waiting"]}

@@ -124,6 +124,22 @@ def _slot(cur, track_id, title, seconds, recording=None, album="Love Deluxe"):
                    VALUES (%s, %s, 1, %s, %s)""", (album_id, track_id, recording, seconds * 1000))
 
 
+def _performer(cur, track_id, name, mbid=None, composer=False):
+    """`name` on the track — as its performer, or only as its composer (a
+    credit, never an artist role)."""
+    from uuid_utils import artist_uuid
+    artist = str(artist_uuid(name))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (artist, name))
+    if mbid:
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'user') "
+                    "ON CONFLICT DO NOTHING", (mbid, artist))
+    if composer:
+        cur.execute("INSERT INTO track_credits (track_id, role, artist_id, source, position) "
+                    "VALUES (%s, 'composer', %s, 'tag', 0)", (track_id, artist))
+    else:
+        cur.execute("INSERT INTO track_artists (track_id, artist_id) VALUES (%s, %s)", (track_id, artist))
+
+
 def _listens(cur):
     cur.execute("SELECT track_id::text, started_at, duration_listened, source "
                 "FROM listening_history ORDER BY started_at")
@@ -159,13 +175,15 @@ def test_stage_a_places_known_tracks_once_and_leaves_echoes(db):
 
 def test_stage_a_prime_places_a_listen_on_the_track_its_recording_names(db):
     """A ListenBrainz listen whose recording a track here carries is placed
-    on it whatever its credit says — but only when its title is that
-    track's: a wrong MBID a client sent places nothing."""
+    on it when its title is that track's and its artist one of the track's
+    performers — here by the artist MBID, the credit spelled otherwise: a
+    wrong MBID a client sent places nothing."""
     slot_track = str(uuid.uuid4())
     with db.cursor() as cur:
         _slot(cur, slot_track, "Kiss of Life", 330, recording=KISS_REC)
-        _wait_lb(cur, 0, "Kiss Of Life", artist="Sade Adu", recording=KISS_REC)
-        _wait_lb(cur, 10, "Smooth Operator", artist="Sade Adu", recording=KISS_REC)
+        _performer(cur, slot_track, "Sade", mbid=SADE)
+        _wait_lb(cur, 0, "Kiss Of Life", artist="Sade Adu", recording=KISS_REC, artist_mbid=SADE)
+        _wait_lb(cur, 10, "Smooth Operator", artist="Sade Adu", recording=KISS_REC, artist_mbid=SADE)
 
     assert scrobbles.bind_known(None) == [T0]
 
@@ -173,6 +191,43 @@ def test_stage_a_prime_places_a_listen_on_the_track_its_recording_names(db):
         assert _listens(cur) == [(slot_track, T0, 330, "listenbrainz")]
         cur.execute("SELECT title, source FROM pending_scrobbles")
         assert cur.fetchall() == [("Smooth Operator", "listenbrainz")]
+
+
+def test_stage_a_prime_takes_the_performer_by_name(db):
+    slot_track = str(uuid.uuid4())
+    with db.cursor() as cur:
+        _slot(cur, slot_track, "Kiss of Life", 330, recording=KISS_REC)
+        _performer(cur, slot_track, "Sade")
+        _wait_lb(cur, 0, "Kiss of Life", artist="Sade feat. Somebody", recording=KISS_REC)
+
+    assert scrobbles.bind_known(None) == [T0]
+
+
+def test_stage_a_prime_places_no_cover_and_no_namesake_song_on_another_artists_track(db):
+    """The design session's Q4 (2026-12-05): a cover mapped to the original's
+    recording, a same-titled song of another artist, and a listen naming only
+    the track's composer — none is placed on the track its MBID names, and
+    none is an engagement of that track's artist."""
+    cohen, intro, buckley = (str(uuid.uuid4()) for _ in range(3))
+    hallelujah, intro_rec, buckley_rec = (str(uuid.uuid4()) for _ in range(3))
+    with db.cursor() as cur:
+        _slot(cur, cohen, "Hallelujah", 280, recording=hallelujah, album="Various Positions")
+        _performer(cur, cohen, "Leonard Cohen", mbid=str(uuid.uuid4()))
+        _slot(cur, intro, "Intro", 90, recording=intro_rec, album="xx")
+        _performer(cur, intro, "The xx")
+        _slot(cur, buckley, "Hallelujah", 413, recording=buckley_rec, album="Grace")
+        _performer(cur, buckley, "Jeff Buckley")
+        _performer(cur, buckley, "Leonard Cohen", composer=True)
+        _wait_lb(cur, 0, "Hallelujah", artist="Pentatonix", recording=hallelujah)
+        _wait_lb(cur, 10, "Intro", artist="M83", recording=intro_rec)
+        _wait_lb(cur, 20, "Hallelujah", artist="Leonard Cohen", recording=buckley_rec)
+
+    assert scrobbles.bind_known(None) == []
+
+    with db.cursor() as cur:
+        assert _listens(cur) == []
+        cur.execute("SELECT count(*) FROM pending_scrobbles")
+        assert cur.fetchone() == (3,)
 
 
 def test_a_recording_mbid_no_track_here_carries_mints_nothing_on_its_own(db, monkeypatch):

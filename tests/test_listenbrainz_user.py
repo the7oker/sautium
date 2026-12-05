@@ -441,7 +441,7 @@ def test_disconnect_while_the_export_is_prepared_ends_the_wait_and_writes_nothin
 def test_remove_takes_listenbrainz_listens_alone_and_reopens_the_other_history(node, monkeypatch):
     import lastfm_history
     said = []
-    monkeypatch.setattr(lastfm_history, "stop", lambda: said.append("stop"))
+    monkeypatch.setattr(lastfm_history, "stop", lambda close=False: said.append(("stop", close)))
     monkeypatch.setattr(lastfm_history, "reopen", said.append)
     track = _own_listen(node, T0 - timedelta(days=2))
     with node.cursor() as cur:
@@ -462,13 +462,13 @@ def test_remove_takes_listenbrainz_listens_alone_and_reopens_the_other_history(n
                     "(SELECT watermark_at FROM listenbrainz_import)")
         assert cur.fetchone() == (None, None)
     # The other's session stopped before the removal took the lock, reopened after it
-    assert said == ["stop", "the other history removed"]
+    assert said == [("stop", True), "the other history removed"]
 
 
 def test_removing_the_lastfm_history_reopens_this_one(node, monkeypatch):
     import lastfm_history
     reopened = []
-    monkeypatch.setattr(listenbrainz_history, "stop", lambda: reopened.append("stop"))
+    monkeypatch.setattr(listenbrainz_history, "stop", lambda close=False: reopened.append(("stop", close)))
     monkeypatch.setattr(listenbrainz_history, "reopen", reopened.append)
     monkeypatch.setattr(lastfm_history, "_notify", lambda: None)
     with node.cursor() as cur:
@@ -478,7 +478,129 @@ def test_removing_the_lastfm_history_reopens_this_one(node, monkeypatch):
     lastfm_history.remove_imported()
 
     assert _import_row(node)[0] is None and _import_row(node)[3] is None
-    assert reopened == ["stop", "the other history removed"]
+    assert reopened == [("stop", True), "the other history removed"]
+
+
+def test_removing_the_other_history_brings_back_the_listen_it_held(node, fake, monkeypatch):
+    """One listen in both histories was kept under Last.fm's, placed first;
+    ListenBrainz's copy was left out as that listen. Removing Last.fm's
+    history reopens this one, which reads its whole history again: the
+    listen comes back under ListenBrainz."""
+    import lastfm_history
+    monkeypatch.setattr(lastfm_history, "_notify", lambda: None)
+    fake.archive = _archive([_lb(0)])
+    track = _own_listen(node, T0 - timedelta(days=2))
+    with node.cursor() as cur:
+        cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, source)
+                       VALUES (%s, %s, TRUE, 'lastfm')""", (track, T0))
+        cur.execute("INSERT INTO listenbrainz_import (username, watermark_at) VALUES (%s, %s)",
+                    (NAME.lower(), T0 + timedelta(days=1)))
+
+    lastfm_history.remove_imported()
+    for t in threading.enumerate():
+        if t.name == "listenbrainz-history":
+            t.join(10)
+
+    assert _waiting(node) == [(T0, None, "listenbrainz")]
+    assert len(_created(fake)) == 1
+
+
+def test_a_start_while_a_removal_runs_waits_for_its_end(node, monkeypatch):
+    begun = []
+    monkeypatch.setattr(listenbrainz_history, "_run", lambda user, reason: begun.append(reason))
+    listenbrainz_history.stop(close=True)
+    assert listenbrainz_history.start("sync")       # taken, not begun
+    assert begun == []
+    listenbrainz_history.opened()
+    for t in threading.enumerate():
+        if t.name == "listenbrainz-history":
+            t.join(5)
+    assert begun == ["sync"]
+    listenbrainz_history._state["running"] = False
+
+
+def test_lastfms_budget_counts_its_own_waiting_rows_alone(node):
+    import lastfm_history
+    with node.cursor() as cur:
+        _wait_rows(cur, 3)
+    assert lastfm_history._pending_rows() == 0
+
+
+def _wait_rows(cur, n):
+    from canon import scrobbles
+    scrobbles.enter_waiting_room(cur, [listenbrainz_history.item(_lb(m)) for m in range(n)], "listenbrainz")
+
+
+def test_the_status_asks_never_outgrow_their_cap():
+    for asked in (0, 5, 2000, 10 ** 6):
+        assert listenbrainz_history._ask_delay(asked) <= listenbrainz_history.EXPORT_ASK_CAP * 1.15
+
+
+def test_a_removal_derives_again_only_the_cards_of_the_sittings_it_touched(node):
+    """The cards are kept for the newest month; a removal re-derives the
+    sittings its listens were in, and no card appears for a sitting that had
+    none (an older one, beyond the month)."""
+    from playback.sessions import rebuild_imported_sessions
+    from psycopg2.extras import RealDictCursor
+    track = _own_listen(node, T0 - timedelta(days=200))
+    with node.cursor() as cur:
+        for at, source in ((T0 - timedelta(days=60), "lastfm"), (T0, "lastfm"),
+                           (T0 + timedelta(minutes=4), "listenbrainz"),
+                           (T0 + timedelta(minutes=8), "lastfm"),
+                           (T0 + timedelta(hours=5), "lastfm")):
+            cur.execute("""INSERT INTO listening_history (track_id, started_at, ended_at,
+                                                          duration_listened, completed, source)
+                           VALUES (%s, %s, %s, 200, TRUE, %s)""",
+                        (track, at, at + timedelta(minutes=3), source))
+    with node.cursor(cursor_factory=RealDictCursor) as dcur:
+        rebuild_imported_sessions(dcur)
+
+    def cards():
+        with node.cursor() as cur:
+            cur.execute("SELECT id::text, started_at, track_count FROM listening_sessions "
+                        "WHERE source <> 'sautium' ORDER BY started_at")
+            return cur.fetchall()
+    before = cards()
+    assert [(c[1], c[2]) for c in before] == [(T0, 3), (T0 + timedelta(hours=5), 1)]
+
+    listenbrainz_history.remove_imported()
+
+    after = cards()
+    assert [(c[1], c[2]) for c in after] == [(T0, 2), (T0 + timedelta(hours=5), 1)]
+    assert after[1] == before[1]
+
+
+def test_the_walk_waits_listenbrainzs_reset_in_and_reads_on(node, fake):
+    with node.cursor() as cur:
+        cur.execute("INSERT INTO listenbrainz_import (username, watermark_at) VALUES (%s, %s)",
+                    (NAME.lower(), T0 - timedelta(days=1)))
+    fake.history = [_lb(0)]
+    path = f"/1/user/{NAME}/listens"
+    fake.answers[("GET", path)].append((429, {"X-RateLimit-Reset-In": "0.2"}, {"code": 429}))
+
+    listenbrainz_history._run(NAME.lower(), "sync")
+
+    assert [w[0] for w in _waiting(node)] == [T0]
+    assert _import_row(node)[0] > T0 - timedelta(days=1) and _import_row(node)[4] is None
+
+
+def test_an_export_whose_lines_give_no_listen_moves_no_watermark(node, fake):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("listens/2026/12.jsonl", '{"listened_at": "2026-12-05T10:00:00Z"}\n')
+    fake.archive = buf.getvalue()
+
+    listenbrainz_history._run(NAME.lower(), "connected")
+
+    row = _import_row(node)
+    assert row[0] is None and row[1] is None and "could not be read" in row[4]
+
+
+def test_a_start_removes_what_a_killed_process_left_of_a_download(node):
+    listenbrainz_history.EXPORT_DIR.mkdir(parents=True)
+    (listenbrainz_history.EXPORT_DIR / "7.part").write_bytes(b"listens")
+    listenbrainz_history.resume()
+    assert list(listenbrainz_history.EXPORT_DIR.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

@@ -43,3 +43,8 @@ CREATE TABLE IF NOT EXISTS listenbrainz_outbox (
     duration_ms    INTEGER CHECK (duration_ms > 0),
     queued_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The imported listens' index, for both imports (every reader says
+-- source <> 'sautium', or names one import)
+DROP INDEX IF EXISTS idx_listening_history_imported;
+CREATE INDEX IF NOT EXISTS idx_listening_imported ON listening_history(source, started_at) WHERE source <> 'sautium';

@@ -2487,8 +2487,8 @@ CREATE INDEX IF NOT EXISTS idx_listening_history_media_file ON listening_history
 CREATE INDEX IF NOT EXISTS idx_listening_history_track ON listening_history(track_id);
 CREATE INDEX IF NOT EXISTS idx_listening_history_started ON listening_history(started_at);
 CREATE INDEX IF NOT EXISTS idx_listening_history_track_started ON listening_history(track_id, started_at DESC);
--- Imported listens: the generated-card window, the Profile count, Remove.
-CREATE INDEX IF NOT EXISTS idx_listening_history_imported ON listening_history(started_at) WHERE source = 'lastfm';
+-- Imported listens (either import): the generated-card window, the Profile counts, Remove.
+CREATE INDEX IF NOT EXISTS idx_listening_imported ON listening_history(source, started_at) WHERE source <> 'sautium';
 CREATE INDEX IF NOT EXISTS idx_pending_scrobble_artists_artist ON pending_scrobble_artists(artist_id) WHERE artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_pending_scrobbles_name ON pending_scrobbles(name_key);
 

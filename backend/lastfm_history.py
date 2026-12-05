@@ -53,6 +53,10 @@ _cancel = threading.Event()
 # A reopen asked while a session runs: the reason the next session begins
 # with, at that session's end
 _again: Dict[str, Optional[str]] = {"reason": None}
+# A removal between its stop and its commit (stop(close=True)): a start asked
+# meanwhile waits for its end (opened(), reopen()) — begun before it, the
+# walk would read the bounds the removal is about to clear
+_closed = False
 _lock = threading.Lock()
 
 
@@ -118,6 +122,9 @@ def start(reason: str) -> bool:
     if user is None:
         return False
     with _lock:
+        if _closed:
+            _again["reason"] = reason
+            return True
         if _state["running"]:
             return False
         _cancel.clear()
@@ -129,11 +136,15 @@ def start(reason: str) -> bool:
     return True
 
 
-def stop() -> None:
+def stop(close: bool = False) -> None:
     """End the walk in progress (Remove, this one's or the other history's):
     no page lands after the caller next takes the listens lock. A reopen
-    asked before it is forgotten."""
-    _again["reason"] = None
+    asked before it is forgotten; with `close` (a removal), a start asked
+    after it waits for the removal's end."""
+    global _closed
+    with _lock:
+        _again["reason"] = None
+        _closed = _closed or close
     _cancel.set()
     from desktop.p2p import load_meter
     load_meter.listening.interrupt()
@@ -145,7 +156,9 @@ def reopen(reason: str) -> None:
     before it took the listens lock, so nothing of it lands after the clear:
     a walk still winding down begins again at its end, reading the whole
     history; none running, one begins."""
+    global _closed
     with _lock:
+        _closed = False
         if _state["running"]:
             _again["reason"] = reason
             _cancel.set()
@@ -153,6 +166,17 @@ def reopen(reason: str) -> None:
             load_meter.listening.interrupt()
             return
     start(reason)
+
+
+def opened() -> None:
+    """A removal stop(close=True) began has ended: a start asked meanwhile
+    begins now."""
+    global _closed
+    with _lock:
+        _closed = False
+        again, _again["reason"] = _again["reason"], None
+    if again:
+        start(again)
 
 
 def resume() -> None:
@@ -220,7 +244,9 @@ def _close_walk(cur, user: str) -> None:
 
 
 def _pending_rows() -> int:
-    return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles")["n"])
+    """Last.fm's own rows: the budget is its terms', and ListenBrainz's rows
+    in the same room have none."""
+    return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles WHERE source = 'lastfm'")["n"])
 
 
 def _run(user: str, reason: str) -> None:
@@ -356,19 +382,25 @@ def remove_imported() -> Dict[str, int]:
     ListenBrainz account reads its history again at once."""
     import listenbrainz_history
     from canon import scrobbles
-    stop()
+    stop(close=True)
     # The other import's session too, before the lock: remove_source clears
     # its bounds, and a write of it waiting on the lock would land after
-    listenbrainz_history.stop()
-    with transaction() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-        removed = scrobbles.remove_source(cur, "lastfm")
-        cur.execute("DELETE FROM lastfm_import")
+    listenbrainz_history.stop(close=True)
+    try:
+        with transaction() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
+            removed = scrobbles.remove_source(cur, "lastfm")
+            cur.execute("DELETE FROM lastfm_import")
+    except BaseException:
+        opened()
+        listenbrainz_history.opened()
+        raise
     logger.info("Last.fm history removed: %d listens over %d tracks, %d waiting",
                 removed["listens"], removed["tracks"], removed["waiting"])
     # No budget pause outlives the history: the next canon pass would resume
     # it (resume_below_budget) and read back what was just removed.
     _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
+    opened()
     listenbrainz_history.reopen("the other history removed")
     return {"listens": removed["listens"], "sessions": removed["sessions"],
             "waiting": removed["waiting"]}

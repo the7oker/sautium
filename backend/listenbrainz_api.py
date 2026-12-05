@@ -35,8 +35,6 @@ TIMEOUT = 30.0
 PAGE_SIZE = 1000
 # POST /1/submit-listens takes at most this many in one `import`
 SUBMIT_BATCH = 1000
-# listened_at before 2002-10-01 is refused (LISTEN_MINIMUM_TS)
-LISTEN_MINIMUM_TS = 1033430400
 # A window's end said in seconds is honoured up to this; past it the server's
 # word is taken for a fault, not a schedule
 RESET_CAP = 3600.0

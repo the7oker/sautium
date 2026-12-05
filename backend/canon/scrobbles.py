@@ -349,13 +349,15 @@ def enter_waiting_room(cur, items: List[Row], source: str) -> List[str]:
 
 def remove_source(cur, source: str) -> Dict[str, int]:
     """Delete one import's listens and waiting scrobbles, on a cursor holding
-    the listens lock. The generated cards are rebuilt whole from what stays
-    (a card is a projection of both imports' listens; `sessions` counts the
-    cards there were). The other import's watermark is cleared: a listen in
+    the listens lock. The generated cards of the sittings its listens were in
+    are derived again from what stays (a card is a projection of both
+    imports' listens; a sitting may mix them) — no card elsewhere moves, and
+    none appears where there was none; `sessions` counts the cards it led. The other import's watermark is cleared: a listen in
     both histories was kept under the source placed first, and the other's
     own copy of it was left out as that listen — its next sync reads its
     whole history again and brings those back. Returns the counts."""
-    from playback.sessions import rebuild_imported_sessions
+    from playback.sessions import imported_sittings, rebuild_imported_sessions
+    sittings = imported_sittings(cur, source)
     cur.execute("DELETE FROM listening_history WHERE source = %s RETURNING track_id::text", (source,))
     deleted = [r[0] for r in cur.fetchall()]
     tracks = sorted(set(deleted))
@@ -364,10 +366,10 @@ def remove_source(cur, source: str) -> Dict[str, int]:
     waiting = cur.rowcount
     cur.execute("DELETE FROM pending_scrobble_artists n WHERE NOT EXISTS "
                 "(SELECT 1 FROM pending_scrobbles p WHERE p.name_key = n.name_key)")
-    cur.execute("DELETE FROM listening_sessions WHERE source <> 'sautium'")
-    sessions = cur.rowcount
+    cur.execute("SELECT count(*) FROM listening_sessions WHERE source = %s::listen_source", (source,))
+    sessions = cur.fetchone()[0]
     with cur.connection.cursor(cursor_factory=RealDictCursor) as dcur:
-        rebuild_imported_sessions(dcur, full=True)
+        rebuild_imported_sessions(dcur, spans=sittings)
     # The walk's bounds too: a session of the other running now ends with no
     # watermark (its close copies the cleared top), so nothing it was to skip
     # is taken as read; the caller reopens it (reopen()). An export the other
@@ -402,9 +404,14 @@ def drop_echoes() -> int:
 def _bind_by_recording(cur, rows: List[Row]) -> List[Row]:
     """Stage A′: the rows whose recording MBID is a recording a track here
     already carries (_local_tracks), placed on that track when the row's
-    title folds to the track's own — a wrong MBID a client sent never places
-    a listen on another song. Rows whose MBID names nothing here are left to
-    the stages after: the MBID alone mints nothing."""
+    title folds to the track's own AND its artist is one of the track's
+    performers — by name (the credit or its head, as the catalogue keys it)
+    or by the row's artist MBID among theirs (the design session's Q4, 2026-12-05:
+    a cover mapped to the original's recording, a same-titled song of another
+    artist, never place a listen there; a composer is a credit, not a
+    performer, and opens nothing). A wrong MBID a client sent never places a
+    listen on another song. Rows A′ leaves go on to the stages after: the
+    MBID alone mints nothing."""
     recs = sorted({r["recording_mbid"] for r in rows if r.get("recording_mbid")})
     if not recs:
         return []
@@ -415,6 +422,24 @@ def _bind_by_recording(cur, rows: List[Row]) -> List[Row]:
     cur.execute("SELECT id::text AS id, title FROM tracks WHERE id = ANY(CAST(%(ids)s AS uuid[]))",
                 {"ids": track_ids})
     titles = {r["id"]: r["title"] for r in cur.fetchall()}
+    cur.execute("""SELECT ta.track_id::text AS track_id, a.id::text AS artist_id, a.name,
+                          (SELECT array_agg(am.mbid::text) FROM artist_mbids am
+                            WHERE am.artist_id = a.id) AS mbids
+                     FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                    WHERE ta.track_id = ANY(CAST(%(ids)s AS uuid[]))""", {"ids": track_ids})
+    performers: Dict[str, Dict[str, set]] = {}
+    for p in cur.fetchall():
+        e = performers.setdefault(p["track_id"], {"names": set(), "mbids": set()})
+        e["names"] |= {p["artist_id"], str(artist_uuid(p["name"]))}
+        e["mbids"] |= set(p["mbids"] or ())
+
+    def performed_by(r: Row, track_id: str) -> bool:
+        e = performers.get(track_id)
+        if e is None:
+            return False
+        return (any(str(artist_uuid(a)) in e["names"] for a in _artist_variants(r["artist"]))
+                or (r.get("artist_mbid") or "") in e["mbids"])
+
     track_keys = _mb_keys(titles.values())
     lengths = _track_lengths(cur, track_ids)
     row_keys = _title_keys(r["title"] for r in rows if r.get("recording_mbid") in local)
@@ -423,7 +448,8 @@ def _bind_by_recording(cur, rows: List[Row]) -> List[Row]:
         for track_id in local.get(r.get("recording_mbid"), []):
             entry = lengths.get(track_id)
             seconds = _seconds(entry, r["album"]) if entry else None
-            if seconds and track_keys.get(titles.get(track_id)) in row_keys.get(r["title"], ()):
+            if (seconds and track_keys.get(titles.get(track_id)) in row_keys.get(r["title"], ())
+                    and performed_by(r, track_id)):
                 binds.append({**r, "track_id": track_id, "seconds": seconds,
                               "media_file_id": entry["media_file_id"]})
                 break

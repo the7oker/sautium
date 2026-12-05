@@ -176,12 +176,11 @@ def _submit(s: "_PlaySession") -> None:
     import listenbrainz_auth
     if s.submitted or not listenbrainz_auth.held():
         return
-    s.submitted = True
     try:
         import listenbrainz_submit
-        listenbrainz_submit.queue(track_id=s.track_id, media_file_id=s.media_file_id,
-                                  started_at=s.started_at, artist=s.artist, title=s.title,
-                                  album=s.album, duration=s.duration)
+        s.submitted = listenbrainz_submit.queue(
+            track_id=s.track_id, media_file_id=s.media_file_id, started_at=s.started_at,
+            artist=s.artist, title=s.title, album=s.album, duration=s.duration)
     except Exception as e:
         logger.error("ListenBrainz: the listen was not queued: %s", e)
 

@@ -51,18 +51,20 @@ def _running_version() -> str:
 
 # The switch on and a token kept (refused or not: the listens wait for the
 # next token) — read in the statement that queues, so a listen is queued
-# exactly when the switch is on as it ends
+# exactly when the switch is on as it is queued (the tracker asks again at
+# every tick past the scrobble point and at the listen's end, as for Last.fm)
 _GATE_SQL = """EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.submit'
                                                      AND value = 'true'::jsonb)
                AND EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.token')"""
 
 
 def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: str, title: str,
-          album: Optional[str], duration: Optional[float]) -> None:
+          album: Optional[str], duration: Optional[float]) -> bool:
     """One listen into the outbox, when the person's switch is on; wakes the
-    consumer. Called by the tracker at the scrobble rule's point."""
+    consumer. Called by the tracker from the scrobble rule's point on. True
+    once the listen is in the outbox (queued now, or before)."""
     if not (artist and title):
-        return
+        return True
     row = db_execute(f"""
         INSERT INTO listenbrainz_outbox (listened_at, artist, title, release, recording_mbid,
                                          release_mbid, artist_mbids, duration_ms)
@@ -78,13 +80,14 @@ def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: st
                       GROUP BY ta.artist_id HAVING count(*) = 1),
                %(ms)s
          WHERE {_GATE_SQL}
-        ON CONFLICT (listened_at) DO NOTHING
+        ON CONFLICT (listened_at) DO UPDATE SET queued_at = listenbrainz_outbox.queued_at
         RETURNING 1 AS queued""",
         {"at": started_at, "artist": artist[:500], "title": title[:500],
          "album": (album or None) and album[:500], "mf": media_file_id, "t": track_id,
          "ms": round(duration * 1000) if duration and duration > 0 else None})
     if row:
         _wake.set()
+    return bool(row)
 
 
 def playing_now(*, artist: str, title: str, album: Optional[str], duration: Optional[float]) -> None:
