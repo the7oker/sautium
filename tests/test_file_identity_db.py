@@ -18,6 +18,7 @@ fixtures).
 """
 
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -644,3 +645,39 @@ def test_slices_first_then_the_dump_land_on_the_dump_nodes_id(cur, mb, library):
 
     _settle()
     assert _on(cur, "Into the Green") == [str(track_uuid("Into the Green", "Bei Bei"))]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_rehome_takes_its_recordings_slots_and_puts_another_recordings_on_its_key(cur, mb, library, held):
+    """L-c's step left a phantom slot of the recording MusicBrainz names
+    "Azure‐te" on the track the owned file of "Azure‐té" held (the master's
+    copy had one, Nat King Cole). The file's rehome takes the track whole, and
+    the other recording's slot goes to its own key — the mint's off the release
+    the node holds, else the track it was on (B-267 (d))."""
+    from uuid_utils import artist_uuid
+    artist = "Nat King Cole"
+    _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
+    (old,) = _on(cur, "Azure‐te")
+    rec = _recording(mb, "Azure‐té", artist)
+    _bind(cur, "Azure‐te", rec)
+    other, group, album = mbid(), mbid(), str(uuid.uuid4())
+    head = mb.artist(mbid(), artist)
+    credit = mb.credit((head, artist))
+    if held:
+        mb.release(mbid(), "Sings", mb.release_group(group, "Sings", credit), credit,
+                   [("Azure‐te", 181_000, other)])
+    else:
+        mb.cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit, length) "
+                       "VALUES (%s, %s, 'Azure‐te', %s, 181000)", (next(_ids), other, credit))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Sings', %s)", (album, group))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (album, str(artist_uuid(artist))))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, source) "
+                "VALUES (%s, %s, 1, 1, %s, 'mb')", (album, old, other))
+    _settle()
+    assert _on(cur, "Azure‐te") == [str(track_uuid("Azure‐té", artist))]
+    cur.execute("SELECT at.track_id::text AS t, tr.title, a.name FROM album_tracks at "
+                "JOIN tracks tr ON tr.id = at.track_id "
+                "JOIN track_artists ta ON ta.track_id = tr.id AND ta.role = 'primary' "
+                "JOIN artists a ON a.id = ta.artist_id WHERE at.album_id = %s", (album,))
+    assert [tuple(r.values()) for r in cur.fetchall()] == [(old, "Azure‐te", artist)]

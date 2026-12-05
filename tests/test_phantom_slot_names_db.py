@@ -5,7 +5,9 @@ what the tag says, folded (M4, bound_title). The mint now does the same with
 the print it takes (minted_title), so a phantom slot and the owned file of
 one recording key alike, and two nodes whose picks print one recording apart
 by an accent mint one slot. The slots minted before are put on that track
-once (`phantom_slot_names_v1`), from names the node holds — nothing asked.
+once (`phantom_slot_names_v1`), from names the node holds — nothing asked —
+keyed whole by the mint's own rule (discography.slot_keys, B-267 (c)) off the
+release they were minted from.
 
 On a real PostgreSQL — the module's scratch database, the pool and the
 SQLAlchemy sessions pointed at it (test_tracklist_source's fixtures).
@@ -66,19 +68,64 @@ def test_the_mint_keys_a_slot_by_its_recordings_name(cur, library, monkeypatch):
         (str(track_uuid("Havana (Live)", ARTIST)), "Havana (Live)")]
 
 
-def _phantom(cur, artist, slots):
-    """A phantom album (no copy) and its slots [(title, recording or None)]."""
+# The releases held as a dump node's catalogue would give them, by group
+# (mb_local's tracklist shape); a test on such a node reads them through
+# `_dump_node`.
+HELD: dict = {}
+
+
+def _dump_node(monkeypatch):
+    import discography
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: False)
+    monkeypatch.setattr(discography.mb, "fetch_release_tracklists", lambda rg: HELD.get(rg, []))
+
+
+def _hold(cur, album, artist, name, slots, held=True):
+    """The album's group, its artist, and the release its slots were minted
+    from as the node holds it — MusicBrainz's answer (mbws_*) and the dump's
+    tracklist — printed as `slots` [(title, recording)] say."""
+    group = str(uuid.uuid4())
+    cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (group, album))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (album, artist))
+    if not held:
+        return
+    rel, gid = str(uuid.uuid4()), str(uuid.uuid4())
+    cur.execute("INSERT INTO mbws_releases (mbid, title, release_group) VALUES (%s, 'Romance', %s)", (rel, group))
+    tracks = []
+    for n, (title, rec) in enumerate(slots, 1):
+        mbid = str(uuid.uuid4())
+        cur.execute("INSERT INTO mbws_tracks (release, disc, position, mbid, title, length_ms, recording) "
+                    "VALUES (%s, 1, %s, %s, %s, 190000, %s)", (rel, n, mbid, title, rec))
+        cur.execute("INSERT INTO mbws_credits (owner_kind, owner, position, artist, artist_name, credited_as) "
+                    "VALUES ('track', %s, 0, %s, %s, %s)", (mbid, gid, name, name))
+        cur.execute("SELECT title FROM mbws_recordings WHERE mbid = %s "
+                    "UNION ALL SELECT name FROM mb_recording WHERE gid = %s", (rec, rec))
+        r = cur.fetchone()
+        tracks.append({"title": title, "recording_name": r and r["title"], "disc": 1, "position": n,
+                       "recording_mbid": rec, "length_ms": 190000, "credit": name,
+                       "credit_names": [{"name": name, "gid": gid}]})
+    HELD[group] = [{"release_mbid": rel, "tracks": tracks}]
+
+
+def _phantom(cur, artist, slots, held=True):
+    """A phantom album (no copy) and its slots [(title, recording or None)],
+    minted from a release the node holds (unless `held` is false)."""
     album = str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Romance')", (album,))
-    out = []
+    out, places = [], {}
     for n, (title, rec) in enumerate(slots, 1):
-        tid = str(track_uuid(title, ARTIST))
-        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING", (tid, title))
+        places[title] = places.get(title, 0) + 1
+        tid = str(track_uuid(title, ARTIST, places[title]))
+        cur.execute("INSERT INTO tracks (id, title, occurrence) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                    (tid, title, places[title]))
         cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary') "
                     "ON CONFLICT DO NOTHING", (tid, artist))
         cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid) "
                     "VALUES (%s, %s, 1, %s, %s)", (album, tid, n, rec))
         out.append(tid)
+    _hold(cur, album, artist, ARTIST, slots, held)
     return album, out
 
 
@@ -147,8 +194,7 @@ def test_a_track_something_else_holds_stays_and_the_slot_is_re_pointed(cur, libr
 def test_on_a_node_with_the_dump_the_names_are_its_catalogues(cur, library, monkeypatch):
     """A phantom spelt as the recording is named already, and one spelt
     otherwise: the second merges into the first's track."""
-    import mb_answers
-    monkeypatch.setattr(mb_answers, "required", lambda: False)
+    _dump_node(monkeypatch)
     artist = str(uuid.uuid4())
     cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
     rec = str(uuid.uuid4())
@@ -162,6 +208,48 @@ def test_on_a_node_with_the_dump_the_names_are_its_catalogues(cur, library, monk
     assert _slot(cur, a, 1) == _slot(cur, b, 1) == (new, "Señorita")
     cur.execute("SELECT 1 FROM tracks WHERE id = %s", (old,))
     assert cur.fetchone() is None
+
+
+def test_an_album_whose_release_the_node_no_longer_holds_stays_as_it_is(cur, library, monkeypatch):
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
+    album, (old,) = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita"))], held=False)
+    st = _restate()
+    assert (st["slots"], st["albums_unheld"]) == (0, 1)
+    assert _slot(cur, album, 1) == (old, "Senorita")
+
+
+def test_the_step_keys_a_track_of_two_primaries_by_its_credits_head(cur, library, monkeypatch):
+    """A merge left the slot's track with a second primary whose id sorts
+    first: the step keys the slot as the mint does, by the credit's head
+    (B-267 (c))."""
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    artist, other = str(uuid.uuid4()), "00000000-0000-4000-8000-%012d" % 1
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s), (%s, 'Young Thug') ON CONFLICT DO NOTHING",
+                (artist, ARTIST, other))
+    album, (old,) = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita"))])
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (old, other))
+    _restate()
+    assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
+
+
+def test_the_step_counts_places_by_the_minted_title(cur, library, monkeypatch):
+    """"Senorita" (a recording named "Señorita") then "Señorita" (one named
+    so already, its track the first of that title): the mint keys them the
+    first and the second "Señorita", and so does the step (B-267 (c))."""
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: True)
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, ARTIST))
+    album, _ = _phantom(cur, artist, [("Senorita", _named(cur, "Señorita")),
+                                      ("Señorita", _named(cur, "Señorita"))])
+    _restate()
+    assert _slot(cur, album, 1) == (str(track_uuid("Señorita", ARTIST)), "Señorita")
+    assert _slot(cur, album, 2) == (str(track_uuid("Señorita", ARTIST, 2)), "Señorita")
+    assert _restate()["slots"] == 0
 
 
 def _artist_reading_first(accented_first: bool) -> str:
@@ -209,6 +297,7 @@ def _one_slot(cur, artist, name, title, rec):
                 "ON CONFLICT DO NOTHING", (tid, artist))
     cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid) "
                 "VALUES (%s, %s, 1, 1, %s)", (album, tid, rec))
+    _hold(cur, album, artist, name, [(title, rec)])
     return album
 
 

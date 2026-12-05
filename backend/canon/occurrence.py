@@ -874,6 +874,7 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     lock_credits(db)
     old = str(f["track_id"])
     p = {"old": old, "new": new, "id": f["id"], "rec": f["rec"], "v": f["v"]}
+    others = _other_recordings_slots(db, p) if f["rec"] else []
     if collapsed:
         db.execute(text("DELETE FROM track_mbids WHERE track_id = :old"), p)
         for table in ("media_files", "hqp_library_files"):
@@ -928,7 +929,52 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
                         WHERE id IN (SELECT artist_id FROM track_artists
                                       WHERE role = 'primary' AND track_id IN (:old, :new))"""), p)
     derive_composers(db, [old, new])
+    if others and not db.execute(text("SELECT 1 FROM tracks WHERE id = :old"), p).first():
+        _slots_to_their_keys(db, new, others)
     st["moved"] += 1
+
+
+def _other_recordings_slots(db: Session, p: dict) -> list:
+    """The phantom slots (an album with no copy) of other recordings on the
+    track a bound file leaves — L-c's step put a slot of a recording spelt
+    otherwise on the track of one title ("Azure‐té" / "Azure‐te") — with the
+    track as it stands: what a slot keeps where its release is not held."""
+    rows = db.execute(text("""
+        SELECT atr.album_id::text AS album_id, atr.disc, atr.position
+          FROM album_tracks atr
+         WHERE atr.track_id = :old AND atr.recording_mbid <> CAST(:rec AS uuid)
+           AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = atr.album_id)
+         ORDER BY 1, 2, 3"""), p).mappings().all()
+    if not rows:
+        return []
+    t = db.execute(text("SELECT title, occurrence FROM tracks WHERE id = :old"), p).mappings().one()
+    credits = db.execute(text("""
+        SELECT ta.role::text AS role, a.id::text AS id, a.name FROM track_artists ta
+          JOIN artists a ON a.id = ta.artist_id
+         WHERE ta.track_id = :old ORDER BY ta.role, a.id"""), p).mappings().all()
+    head = next(c for c in credits if c["role"] == "primary")
+    was = {"track_id": p["old"], "title": t["title"], "occurrence": t["occurrence"],
+           "head_id": head["id"], "head": head["name"],
+           "featured": [(c["id"], c["name"]) for c in credits if c["role"] == "featured"]}
+    return [(dict(r), was) for r in rows]
+
+
+def _slots_to_their_keys(db: Session, track: str, slots: list) -> None:
+    """A bound file's rehome took its old track whole: the phantom slots of
+    other recordings it carried are not the file's recording's, and each goes
+    to its own key — the mint's (discography.slot_keys) off the release the
+    node holds for its album, else the track it was on before (B-267 (d))."""
+    from discography import held_slot_keys, move_slots
+    held: Dict[str, object] = {}
+    moves = []
+    for r, was in slots:
+        if r["album_id"] not in held:
+            held[r["album_id"]] = held_slot_keys(r["album_id"])
+        keys = held[r["album_id"]]
+        key = (keys.get((r["disc"], r["position"])) if keys else None) or was
+        if key["track_id"] != track:
+            moves.append((track, r["album_id"], r["disc"], r["position"], key))
+    move_slots(db, moves)
 
 
 def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
