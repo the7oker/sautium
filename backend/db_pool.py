@@ -122,6 +122,12 @@ async def in_chat_lane(fn, *args, **kwargs):
     return await _in_lane("chat", fn, args, kwargs)
 
 
+def on_chat_lane(fn, *args, **kwargs):
+    """`fn(*args, **kwargs)` on the chat lane, waited for by a thread that
+    is not the loop's (a Listener's): in_chat_lane for a blocking caller."""
+    return _lane_executors["chat"].submit(functools.partial(fn, *args, **kwargs)).result()
+
+
 @contextmanager
 def get_conn():
     """Get a connection from the pool — a peer lane's own on one of its
@@ -223,7 +229,11 @@ class Listener:
     once, then quietly retried every RETRY_S until it holds; a handler that
     fails is said (the database's trouble as a warning, a bug with its
     traceback), and the connection, which did nothing wrong, listens on —
-    but for the sweep, which is retried on a connection made again.
+    but for the sweep, which is retried on a connection made again. With
+    `notify_sweeps` the notify's handler is a sweep too — it reads the whole
+    state its channel announces, never the notifies — and one that fails is
+    made again the same way: the move it missed would otherwise wait for
+    the next NOTIFY of its kind.
     """
 
     RETRY_S = 2
@@ -232,11 +242,12 @@ class Listener:
     STOP_WAIT_S = 2
 
     def __init__(self, name: str, channels: tuple, on_notify: Callable[[list], None],
-                 on_connect: Optional[Callable[[], None]] = None) -> None:
+                 on_connect: Optional[Callable[[], None]] = None, notify_sweeps: bool = False) -> None:
         self.name = name
         self.channels = channels
         self.on_notify = on_notify
         self.on_connect = on_connect
+        self.notify_sweeps = notify_sweeps
         self._thread: Optional[threading.Thread] = None
         self._wake: Optional[socket.socket] = None
 
@@ -293,10 +304,16 @@ class Listener:
                                     if conn.notifies:
                                         notifies = list(conn.notifies)
                                         conn.notifies.clear()
-                                        self._call("its handler failed", self.on_notify, notifies)
+                                        if not self.notify_sweeps:
+                                            self._call("its handler failed", self.on_notify, notifies)
+                                        elif not self._call(
+                                                f"its sweep failed — swept again on a connection made "
+                                                f"in {self.RETRY_S:g} s", self.on_notify, notifies):
+                                            break
+                                else:
+                                    return
                             finally:
                                 sel.unregister(fd)
-                            return
                     except psycopg2.Error as e:
                         if sel.select(0):            # stopped meanwhile: nothing to retry or say
                             return

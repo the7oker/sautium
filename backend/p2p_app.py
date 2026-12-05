@@ -34,6 +34,7 @@ from typing import Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 
 from db_pool import get_conn, in_chat_lane, in_peer_lane
 from serving import is_shared, request_target
@@ -72,6 +73,17 @@ app = FastAPI(
 # No compression middleware: a bulk answer is made whole — JSON and gzip —
 # on the peer lane with its work (routers/sync._answer, wire.render), and
 # the rest are a few hundred bytes.
+
+
+@app.exception_handler(ClientDisconnect)
+async def _client_left(request: Request, exc: ClientDisconnect):
+    """A route's body read whose client left mid-body (the chat, relay and
+    diag routes read their own; an identity-bound body is read whole by
+    PeerAuthMiddleware). Anyone who can reach the port can cause it,
+    unsigned: a line at debug, and an answer nobody reads."""
+    logger.debug("%s %s from %s: the client left mid-body", request.method, request.scope["path"],
+                 request.client.host if request.client else None)
+    return JSONResponse({"error": "request body not received"}, status_code=400)
 
 
 def _note_inbound(addr: Optional[str]) -> None:
@@ -161,12 +173,24 @@ class PeerAuthMiddleware:
                 _record()
             return
 
+        async def refuse(code, error):
+            payload = json.dumps({"error": error}).encode()
+            await send_wrapper({"type": "http.response.start", "status": code,
+                                "headers": [(b"content-type", b"application/json"),
+                                            (b"content-length", str(len(payload)).encode())]})
+            await send_wrapper({"type": "http.response.body", "body": payload})
+            _record()
+
         chunks, more = [], True
         try:
             while more:
                 message = await receive()
                 if message["type"] == "http.disconnect":
-                    return
+                    # Anyone who can reach the port can cause it, unsigned:
+                    # a line at debug, and an answer nobody reads.
+                    logger.debug("%s %s from %s: the client left mid-body",
+                                 scope["method"], scope["path"], addr)
+                    return await refuse(400, "request body not received")
                 chunks.append(message.get("body", b""))
                 more = message.get("more_body", False)
         except _BodyRefused as refused:
@@ -188,14 +212,6 @@ class PeerAuthMiddleware:
 
         async def replay():
             return {"type": "http.request", "body": body, "more_body": False}
-
-        async def refuse(code, error):
-            payload = json.dumps({"error": error}).encode()
-            await send_wrapper({"type": "http.response.start", "status": code,
-                                "headers": [(b"content-type", b"application/json"),
-                                            (b"content-length", str(len(payload)).encode())]})
-            await send_wrapper({"type": "http.response.body", "body": payload})
-            _record()
 
         if err is not None:
             return await refuse(403, err)

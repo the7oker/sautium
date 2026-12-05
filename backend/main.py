@@ -502,6 +502,31 @@ _IDENTITY_FOLLOWERS = (_peer_surface_follows_identity, _announce_user, _gate_fol
                        _requesters_follow_identity, _notary_follows_identity)
 
 
+def _drawn_from_sharing(before, after) -> None:
+    """The sharing switch moved, whoever moved it (the owner's switch, a merge
+    of their backup): what this process draws from it is computed again — the
+    Discovery chip (mb_discovery asks no one while sharing is off) and the
+    guidance trail (with it off, no sync is waited for). A follower of
+    routers/sync, registered at start: told on the reader's thread."""
+    from routers.discovery import wake_mb_clients
+    from routers.settings import notify_library_subscribers
+    wake_mb_clients()
+    notify_library_subscribers()
+
+
+def _walk_follows_sharing(loop: asyncio.AbstractEventLoop, walk):
+    """A Docker node's walk turned back on with the switch: it asks the network
+    now, not at its next interval (its run wakes both slice cycles) — asked
+    for after the read that saw the switch on, on the loop the walk runs on,
+    as the launcher's is (p2p_manager._sharing_changed). A read that failed
+    closed the switch as an "off" does, so the read that opens it again asks
+    too: the run that close cut short is made again."""
+    def follow(before, after) -> None:
+        if after[0] and not before[0]:
+            loop.call_soon_threadsafe(walk.request, "sharing")
+    return follow
+
+
 def _upnp_heuristic():
     from desktop.p2p.chat_client import upnp_heuristic
     return upnp_heuristic(_upnp, _dht_service)
@@ -808,6 +833,8 @@ async def lifespan(app: FastAPI):
     # Overlay Last.fm credentials from user_settings (Pydantic Settings
     # only reads .env at startup; the OAuth callback persists to DB).
     lastfm_auth.load_from_db()
+    import listenbrainz_auth
+    listenbrainz_auth.load_from_db()
 
     # Warm the external-API rate-limit cooldown cache from its table so a
     # restart mid-cooldown doesn't resume hammering a still-banning source.
@@ -824,6 +851,14 @@ async def lifespan(app: FastAPI):
     import lastfm_history
     lastfm_history.reset_reading()
     lastfm_history.resume()
+    # The same for ListenBrainz's — and an export it waits for or places goes
+    # on (listenbrainz_history) —, and Sautium's listens waiting to be sent
+    # to it go out (listenbrainz_submit)
+    import listenbrainz_history
+    import listenbrainz_submit
+    listenbrainz_history.reset_reading()
+    listenbrainz_history.resume()
+    listenbrainz_submit.start()
     from canon import scrobbles as scrobble_canon
     scrobble_canon.start()
 
@@ -926,6 +961,15 @@ async def lifespan(app: FastAPI):
     # Start sync SSE listener (bridges launcher NOTIFY → the Library's wakes)
     from routers.settings import start_sync_listener, stop_sync_listener
     start_sync_listener()
+
+    # The sharing switches as the database holds them, before anything serves
+    # a peer or asks the network; then moved by their event (routers/sync) —
+    # no reader of them reads the database
+    from routers.sync import (sharing_changed, sharing_hooks, start_sharing_listener,
+                              stop_sharing_listener)
+    sharing_hooks.append(_drawn_from_sharing)
+    await asyncio.to_thread(sharing_changed)
+    start_sharing_listener()
 
     # Start gear research worker (drains queued gear_models, wakes on NOTIFY)
     from gear_research_worker import start_gear_research_worker, stop_gear_research_worker
@@ -1055,7 +1099,8 @@ async def lifespan(app: FastAPI):
     # 2026-09-08 a Docker node only served pulls and accepted carry; now it
     # walks the network like any launcher: the Worker directory and the DHT
     # tiers, on the same triggers (NOTIFY sautium_sync_request, the
-    # sync.auto_interval_min timer, first run at the first source).
+    # sync.auto_interval_min timer, first run at the first source, the
+    # sharing switch turned back on).
     global _sync_walk, _sync_walk_tasks
     if settings.serves_peer_surface:
         from desktop.p2p import sync_walk
@@ -1069,6 +1114,8 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(_sync_walk.dispatch_loop()),
             asyncio.create_task(_sync_walk.interval_loop()),
         ]
+        from routers.sync import sharing_hooks
+        sharing_hooks.append(_walk_follows_sharing(asyncio.get_running_loop(), _sync_walk))
         logger.info("P2P sync walk armed")
 
         # The ListenBrainz slice cycle rides the same triggers as on the
@@ -1110,13 +1157,14 @@ async def lifespan(app: FastAPI):
             from routers.sync import serving_enabled, sharing_hooks
             try:
                 await _lan_discovery.start()
-                # The beacon names this node only while it passes on
-                _lan_discovery.set_beaconing(serving_enabled())
-                # The switch moves in a request's worker thread; the beacon
-                # lives on this loop.
+                # The beacon names this node only while it passes on. The
+                # switch moves on the chat lane (its listener's read) and the
+                # beacon lives on this loop, where the value is read; told
+                # first, then set: a move meanwhile is not missed
                 loop = asyncio.get_running_loop()
-                sharing_hooks.append(lambda: loop.call_soon_threadsafe(
-                    _lan_discovery.set_beaconing, serving_enabled()))
+                sharing_hooks.append(lambda before, after: loop.call_soon_threadsafe(
+                    lambda: _lan_discovery.set_beaconing(serving_enabled())))
+                _lan_discovery.set_beaconing(serving_enabled())
                 logger.info("LAN discovery on the host's network (peer port %d)", announce_port)
             except OSError as e:
                 logger.warning(f"LAN discovery could not start: {e}")
@@ -1369,7 +1417,7 @@ async def lifespan(app: FastAPI):
 
     waits = [asyncio.create_task(asyncio.to_thread(stop)) for stop in (
         _stop_playback, _stop_load_meter, notary.stop, stop_gear_research_worker,
-        stop_files_listener, stop_chat_listener, stop_sync_listener,
+        stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
         notary.stop_witness_listener, device_auth.stop_born_listener)]
     if _mailbox_stop:

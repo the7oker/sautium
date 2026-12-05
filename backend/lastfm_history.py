@@ -30,11 +30,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pylast
-from psycopg2.extras import execute_values
-
 from config import settings
 from db_pool import db_execute, db_query_one, transaction
-from play_stats import LISTENS_LOCK_KEY, refresh_play_stats, same_listen
+from play_stats import LISTENS_LOCK_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +50,13 @@ _PRIVATE_PROFILE = "17"
 _state: Dict[str, Any] = {"running": False, "phase": "idle", "progress": "",
                           "pct": None, "error": None, "paused": None, "budget": False}
 _cancel = threading.Event()
+# A reopen asked while a session runs: the reason the next session begins
+# with, at that session's end
+_again: Dict[str, Optional[str]] = {"reason": None}
+# A removal between its stop and its commit (stop(close=True)): a start asked
+# meanwhile waits for its end (opened(), reopen()) — begun before it, the
+# walk would read the bounds the removal is about to clear
+_closed = False
 _lock = threading.Lock()
 
 
@@ -87,14 +92,14 @@ def status() -> Dict[str, Any]:
     user = _account()
     row = db_query_one("""
         SELECT (SELECT count(*) FROM listening_history WHERE source = 'lastfm') AS imported,
-               (SELECT count(*) FROM pending_scrobbles) AS waiting,
+               (SELECT count(*) FROM pending_scrobbles WHERE source = 'lastfm') AS waiting,
                (SELECT last_sync_at FROM lastfm_import WHERE username = %(u)s) AS last_sync_at,
                (SELECT last_error FROM lastfm_import WHERE username = %(u)s) AS last_error
     """, {"u": user})
     waiting = None
     if row["waiting"]:
         from canon import scrobbles
-        waiting = scrobbles.waiting_breakdown()
+        waiting = scrobbles.waiting_breakdown("lastfm")
     return {
         "waiting_why": waiting,
         "connected": user is not None,
@@ -117,8 +122,15 @@ def start(reason: str) -> bool:
     if user is None:
         return False
     with _lock:
+        if _closed:
+            _again["reason"] = reason
+            return True
         if _state["running"]:
-            return False
+            if not _cancel.is_set():
+                return False
+            # Stopped and not yet ended: its end begins this one
+            _again["reason"] = reason
+            return True
         _cancel.clear()
         _state.update(running=True, phase="starting", progress="", pct=None,
                       error=None, paused=None, budget=False)
@@ -126,6 +138,54 @@ def start(reason: str) -> bool:
                          name="lastfm-history").start()
     _notify()
     return True
+
+
+def stop(close: bool = False) -> None:
+    """End the walk in progress (Remove, this one's or the other history's):
+    no page lands after the caller next takes the listens lock. A reopen
+    asked before it is forgotten; with `close` (a removal), a start asked
+    after it waits for the removal's end."""
+    global _closed
+    with _lock:
+        _again["reason"] = None
+        _closed = _closed or close
+        if close:
+            # No budget pause outlives a removal: the next canon pass would
+            # resume it (resume_below_budget) and read back what goes
+            _state["budget"] = False
+    _cancel.set()
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
+
+
+def reopen(reason: str) -> None:
+    """The other history was removed and this one's bounds cleared
+    (canon.scrobbles.remove_source) — its remover stopped this walk (stop())
+    before it took the listens lock, so nothing of it lands after the clear:
+    a walk still winding down begins again at its end, reading the whole
+    history; none running, one begins."""
+    global _closed
+    with _lock:
+        _closed = False
+        _again["reason"] = None
+        if _state["running"]:
+            _again["reason"] = reason
+            _cancel.set()
+            from desktop.p2p import load_meter
+            load_meter.listening.interrupt()
+            return
+    start(reason)
+
+
+def opened() -> None:
+    """A removal stop(close=True) began has ended: a start asked meanwhile
+    begins now."""
+    global _closed
+    with _lock:
+        _closed = False
+        again, _again["reason"] = _again["reason"], None
+    if again:
+        start(again)
 
 
 def resume() -> None:
@@ -169,35 +229,11 @@ def _open_walk(cur, user: str) -> Dict[str, Any]:
 
 def _store_page(cur, user: str, items: List[Dict[str, Any]], walk: Dict[str, Any],
                 before: datetime, oldest: datetime) -> List[str]:
-    """One page into the waiting room — names, then the scrobbles no record
-    here already holds — and the walk's position after it (`oldest`: the
-    page's oldest scrobble). Returns the name keys that received scrobbles."""
-    keyed = [dict(i, name_key=name_key(i["artist"])) for i in items]
-    names = sorted({i["name_key"] for i in keyed})
-    if names:
-        execute_values(cur, "INSERT INTO pending_scrobble_artists (name_key) VALUES %s "
-                            "ON CONFLICT DO NOTHING", [(n,) for n in names])
-        rows = execute_values(cur, f"""
-            INSERT INTO pending_scrobbles (played_at, artist, title, album, name_key,
-                                           artist_mbid, album_mbid, track_mbid)
-            SELECT v.played_at, v.artist, v.title, v.album, v.name_key,
-                   v.artist_mbid, v.album_mbid, v.track_mbid
-              FROM (VALUES %s) AS v(played_at, artist, title, album, name_key,
-                                    artist_mbid, album_mbid, track_mbid)
-             WHERE NOT EXISTS (SELECT 1 FROM listening_history h
-                                WHERE {same_listen('h', 'v.played_at')})
-            ON CONFLICT DO NOTHING
-            RETURNING name_key""",
-            [(i["played_at"], i["artist"], i["title"], i["album"], i["name_key"],
-              i["artist_mbid"], i["album_mbid"], i["track_mbid"]) for i in keyed],
-            template="(%s::timestamptz, %s, %s, %s, %s, %s::uuid, %s::uuid, %s::uuid)",
-            fetch=True)
-        touched = sorted({r[0] for r in rows})
-        if touched:
-            cur.execute("UPDATE pending_scrobble_artists SET touched_at = now() "
-                        "WHERE name_key = ANY(%s)", (touched,))
-    else:
-        touched = []
+    """One page into the waiting room (canon.scrobbles.enter_waiting_room)
+    and the walk's position after it (`oldest`: the page's oldest scrobble).
+    Returns the name keys that received scrobbles."""
+    from canon.scrobbles import enter_waiting_room
+    touched = enter_waiting_room(cur, items, "lastfm")
     # Next page: below this one's oldest second, re-reading that second (the
     # natural key absorbs it — a second can hold two scrobbles, split by the
     # page) unless the whole page sat in it. The re-read is not counted twice.
@@ -217,7 +253,9 @@ def _close_walk(cur, user: str) -> None:
 
 
 def _pending_rows() -> int:
-    return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles")["n"])
+    """Last.fm's own rows: the budget is its terms', and ListenBrainz's rows
+    in the same room have none."""
+    return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles WHERE source = 'lastfm'")["n"])
 
 
 def _run(user: str, reason: str) -> None:
@@ -313,7 +351,9 @@ def _run(user: str, reason: str) -> None:
         logger.error("Last.fm history walk failed: %s", e, exc_info=True)
         _set(error=f"The import failed: {e}")
     finally:
-        _state["running"] = False
+        with _lock:
+            _state["running"] = False
+            again, _again["reason"] = _again["reason"], None
         if _state["phase"] not in ("done",):
             _state["phase"] = "idle"
         # The scrobble canon placed nothing while the session ran; it holds no
@@ -322,6 +362,8 @@ def _run(user: str, reason: str) -> None:
         scrobbles.wake(names=())
         _notify()
         db_execute("UPDATE lastfm_import SET reading_since = NULL WHERE username = %s", (user,))
+        if again:
+            start(again)
 
 
 def reading() -> bool:
@@ -341,29 +383,35 @@ def reset_reading() -> None:
 
 def remove_imported() -> Dict[str, int]:
     """The owner's explicit "Remove imported history": stop the walk, then
-    delete every imported listen and generated card, the waiting room and the
-    cursor. Native plays are untouched; a later Sync brings the history back.
-    Nothing waits for the walk's thread: it writes only under the listens lock
-    and only while not cancelled, so once this transaction holds the lock no
-    page of it can land afterwards."""
-    _cancel.set()
-    from desktop.p2p import load_meter
-    load_meter.listening.interrupt()
-    with transaction() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
-        cur.execute("DELETE FROM listening_sessions WHERE source = 'lastfm'")
-        sessions = cur.rowcount
-        cur.execute("DELETE FROM listening_history WHERE source = 'lastfm' RETURNING track_id::text")
-        deleted = [r[0] for r in cur.fetchall()]
-        tracks = sorted(set(deleted))
-        refresh_play_stats(cur, tracks)
-        cur.execute("DELETE FROM pending_scrobbles")
-        waiting = cur.rowcount
-        cur.execute("DELETE FROM pending_scrobble_artists")
-        cur.execute("DELETE FROM lastfm_import")
-    logger.info("Last.fm history removed: %d listens over %d tracks, %d cards, %d waiting",
-                len(deleted), len(tracks), sessions, waiting)
-    # No budget pause outlives the history: the next canon pass would resume
-    # it (resume_below_budget) and read back what was just removed.
-    _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
-    return {"listens": len(deleted), "sessions": sessions, "waiting": waiting}
+    delete every listen and waiting scrobble the Last.fm import brought in and
+    its cursor (canon.scrobbles.remove_source). Native plays are untouched; a later Sync
+    brings the history back. Nothing waits for the walk's thread: it writes
+    only under the listens lock and only while not cancelled, so once this
+    transaction holds the lock no page of it can land afterwards. A connected
+    ListenBrainz account reads its history again at once."""
+    import listenbrainz_history
+    from canon import scrobbles
+    with scrobbles.REMOVAL:
+        done = False
+        try:
+            stop(close=True)
+            # The other import's session too, before the lock: remove_source
+            # clears its bounds, and a write of it waiting on the lock would
+            # land after
+            listenbrainz_history.stop(close=True)
+            with transaction() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
+                removed = scrobbles.remove_source(cur, "lastfm")
+                cur.execute("DELETE FROM lastfm_import")
+            done = True
+            logger.info("Last.fm history removed: %d listens over %d tracks, %d waiting",
+                        removed["listens"], removed["tracks"], removed["waiting"])
+            _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
+        finally:
+            opened()
+            if done:
+                listenbrainz_history.reopen("the other history removed")
+            else:
+                listenbrainz_history.opened()
+    return {"listens": removed["listens"], "sessions": removed["sessions"],
+            "waiting": removed["waiting"]}

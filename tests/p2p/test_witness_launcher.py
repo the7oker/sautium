@@ -11,12 +11,9 @@ BackendAPIClient dialing it, one PostgreSQL built from the migrations.
   and the unsigned classic path record nothing.
 Skipped without a cluster."""
 
-import asyncio
-import datetime as dt
 import json
 import os
 import ssl
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,11 +21,6 @@ import uuid
 from contextlib import contextmanager
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.x509.oid import NameOID
 
 psycopg2 = pytest.importorskip("psycopg2")
 import psycopg2.pool  # noqa: E402
@@ -39,18 +31,8 @@ from desktop.api_client import BackendAPIClient  # noqa: E402
 from desktop.p2p import birth_cert, peer_auth, witness  # noqa: E402
 from desktop.p2p.chat_service import ChatService  # noqa: E402
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
+from tests.p2p.pinned_peer import Node, Served, tls_context  # noqa: E402
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
-
-
-class Node:
-    def __init__(self, name: str):
-        self.key = Ed25519PrivateKey.generate()
-        raw = self.key.public_key().public_bytes_raw()
-        self.pub = raw.hex()
-        self.seed = self.key.private_bytes_raw()
-        self.name = name
-        self.invite = node_identity.make_invite_code(name, raw)
-        self.cert = certificate(self.pub)
 
 
 @pytest.fixture(autouse=True)
@@ -82,55 +64,6 @@ def _rows(pool, subject):
         return [r[0] for r in cur.fetchall()]
 
 
-def _tls_context(node: Node) -> ssl.SSLContext:
-    """A server context whose self-signed certificate carries `node`'s key
-    binding — what a peer surface serves."""
-    tls_key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "witness-test")])
-    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-    spki = tls_key.public_key().public_bytes(serialization.Encoding.DER,
-                                             serialization.PublicFormat.SubjectPublicKeyInfo)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-            .public_key(tls_key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=1))
-            .add_extension(x509.UnrecognizedExtension(
-                x509.ObjectIdentifier(peer_auth.TLS_BINDING_OID),
-                peer_auth.tls_binding_value(node.key.sign, node.pub, spki)), critical=False)
-            .sign(tls_key, hashes.SHA256()))
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    import tempfile
-    from pathlib import Path
-    with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "c.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        (Path(d) / "k.pem").write_bytes(tls_key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        ctx.load_cert_chain(str(Path(d) / "c.pem"), str(Path(d) / "k.pem"))
-    return ctx
-
-
-class Served:
-    """An aiohttp app on its own loop thread, over TLS on a free port."""
-
-    def __init__(self, app: web.Application, ssl_ctx: ssl.SSLContext):
-        self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
-        self.thread.start()
-
-        async def up():
-            runner = web.AppRunner(app)
-            await runner.setup()
-            site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=ssl_ctx)
-            await site.start()
-            return runner, site._server.sockets[0].getsockname()[1]
-        self.runner, port = asyncio.run_coroutine_threadsafe(up(), self.loop).result(10)
-        self.url = f"https://127.0.0.1:{port}"
-
-    def close(self):
-        asyncio.run_coroutine_threadsafe(self.runner.cleanup(), self.loop).result(10)
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(5)
-
-
 async def _ok(request):
     return web.json_response({"ok": True})
 
@@ -148,7 +81,7 @@ def server(scratch_dsn, monkeypatch):
     app.router.add_get("/health", srv.handle_health)
     app.router.add_get("/api/sync/witness-test", _ok)            # any identity-bound route
     app.router.add_post("/api/chat/handshake", srv.handle_chat_handshake)
-    served = Served(app, _tls_context(s))
+    served = Served(app, tls_context(s))
     yield s, srv, served
     served.close()
 
@@ -218,7 +151,7 @@ def test_a_probe_records_only_the_channels_own_valid_certificate(pool, monkeypat
         return web.json_response(body)
     app = web.Application()
     app.router.add_get("/health", health)
-    served = Served(app, _tls_context(s))
+    served = Served(app, tls_context(s))
     try:
         record = witness.Recorder(pool, own_keys=lambda: frozenset({c.pub}))
         assert _client(served.url, c, record).get_health() == body          # no field: as before
@@ -245,7 +178,7 @@ def test_a_node_that_dials_itself_records_nothing(pool):
         return web.json_response({"node_id": me.pub, "birth_cert": me.cert})
     app = web.Application()
     app.router.add_get("/health", health)
-    served = Served(app, _tls_context(me))
+    served = Served(app, tls_context(me))
     try:
         record = witness.Recorder(pool, own_keys=lambda: frozenset({me.pub}))
         assert _client(served.url, me, record).get_health()["node_id"] == me.pub

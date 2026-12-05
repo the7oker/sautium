@@ -130,10 +130,10 @@ def _quiet(server, monkeypatch):
 def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
     from desktop import node_identity
     from desktop.p2p import peer_auth
-    from tests.p2p.test_witness_launcher import Node, _tls_context
+    from tests.p2p.pinned_peer import Node, tls_context
 
     node = Node("launcher")
-    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: _tls_context(node))
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: tls_context(node))
 
     async def go():
         server = SyncServer("postgresql://unused", port=0)
@@ -215,10 +215,10 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     from desktop import node_identity
     from desktop.p2p import node_hints
     from desktop.p2p.upnp_service import UPnPService
-    from tests.p2p.test_witness_launcher import Node, _tls_context
+    from tests.p2p.pinned_peer import Node, tls_context
 
     node = Node("launcher")
-    tls = {"context": lambda: _tls_context(node)}
+    tls = {"context": lambda: tls_context(node)}
     monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: tls["context"]())
     mapped = 24680                       # the router's word; the listener binds a port of its own
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
