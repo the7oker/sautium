@@ -305,9 +305,16 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
     # canon's own word — "this track is now that one" — which every slot
     # bound to a file of the old uuid, and the open listen of such a slot,
     # follow in one step (PlaybackManager.rebind_files,
-    # playback.tracker.follow). A streamed slot keeps its uuid.
+    # playback.tracker.follow). A streamed slot keeps its uuid: its listen,
+    # and the stored queue at the next start, read where it went from the
+    # word kept in this transaction (track_rewrites, B-146) — whenever they
+    # come to it, with no listener up at the word.
     db.execute(text("SELECT pg_notify('sautium_files_removed', :word)"),
                {"word": f"track {old_str} {new_str}"})
+    db.execute(text("INSERT INTO track_rewrites (old_id, new_id) VALUES (:old, :new) "
+                    "ON CONFLICT (old_id) DO UPDATE "
+                    "SET new_id = EXCLUDED.new_id, rewritten_at = EXCLUDED.rewritten_at"),
+               {"old": old_str, "new": new_str})
 
     exists = db.execute(
         text("SELECT 1 FROM tracks WHERE id = :id"), {"id": new_str}

@@ -29,8 +29,9 @@ from typing import Any, Callable, Iterator, Optional
 
 from config import settings, ui_build
 from desktop.p2p import load_meter
-from db_pool import Listener
+from db_pool import Listener, db_execute
 from hqplayer_client import STATUS_READINGS, format_time
+from play_stats import track_now_sql
 
 from playback import sessions, tracker
 from playback.base import PlaybackStatus, PlayerBackend, ReorderPlan, Spot, new_id
@@ -874,6 +875,7 @@ class PlaybackManager:
         looks are the notices' shared ones, waited for no longer than their
         patience: what a slower folder answers is recorded when it does, and
         that record is the queue's event (reach_changed)."""
+        repoint_stored_queue()
         from scanner import folders_unreachable_now
         folders_unreachable_now()
         from routers.settings import _read
@@ -2068,6 +2070,47 @@ class PlaybackManager:
             logger.info("restored %d queued tracks from the previous session",
                         len(items))
             self.rebind_files()
+
+
+# The stored queue's track uuids through the canon's rewrites (track_rewrites),
+# and the rewrites that re-point read dropped, in one statement: a row goes
+# only with the re-point that read it. Nothing else holds a track's uuid of
+# its own across a start — a streamed slot keeps, while the process runs, the
+# uuid its outputs know its stream by, and its listen reads the map then.
+_REPOINT_SQL = f"""
+WITH seen AS (SELECT old_id, new_id, rewritten_at FROM track_rewrites),
+moved AS (
+    SELECT s.key, jsonb_set(s.value, '{{items}}', (
+               SELECT coalesce(jsonb_agg(CASE WHEN goes.id IS NULL THEN e.it
+                                              ELSE jsonb_set(e.it, '{{track_id}}', to_jsonb(goes.id::text))
+                                         END ORDER BY e.n), '[]'::jsonb)
+                 FROM jsonb_array_elements(s.value -> 'items') WITH ORDINALITY AS e(it, n)
+                 CROSS JOIN LATERAL (SELECT {track_now_sql("(e.it ->> 'track_id')::uuid")} AS id) goes)) AS value
+      FROM user_settings s
+     WHERE s.key = 'player.queue' AND jsonb_typeof(s.value -> 'items') = 'array'),
+stored AS (
+    UPDATE user_settings s SET value = m.value FROM moved m
+     WHERE s.key = m.key AND s.value IS DISTINCT FROM m.value
+    RETURNING 1),
+gone AS (
+    DELETE FROM track_rewrites r USING seen
+     WHERE r.old_id = seen.old_id AND r.new_id = seen.new_id AND r.rewritten_at = seen.rewritten_at
+    RETURNING 1)
+SELECT (SELECT count(*) FROM gone) AS dropped, (SELECT count(*) FROM stored) AS stored"""
+
+
+def repoint_stored_queue() -> None:
+    """At the backend's start — after this start's migrations (an identity
+    migration rewrites every track) and before the queue is restored, under
+    whichever output — the stored queue is moved to the tracks the canon's
+    rewrites made of its uuids, and every rewrite it read is dropped. The map
+    lives one process's life (B-146): what a rewrite writes after this, in
+    this process or another, waits for the next start's re-point; no age, no
+    timer."""
+    row = db_execute(_REPOINT_SQL)
+    if row["dropped"] or row["stored"]:
+        logger.info("the stored queue read %d of the canon's rewrites (%s)", row["dropped"],
+                    "moved" if row["stored"] else "unchanged")
 
 
 manager = PlaybackManager()

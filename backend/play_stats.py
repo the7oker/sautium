@@ -55,6 +55,21 @@ TRACK_LISTENS_LOCK = 0x6C737472  # "lstr"
 TRACK_LISTENS_LOCK_SQL = "SELECT pg_advisory_xact_lock(%(k)s, hashtext(CAST(%(t)s AS uuid)::text))"
 
 
+def track_now_sql(uuid_expr: str) -> str:
+    """SQL expression: the track the uuid `uuid_expr` names now, or NULL —
+    itself while it is a track, else where the canon's rewrites
+    (track_rewrites) took it, hop by hop to the first that is one: a uuid
+    that is a track again, its key minted anew, is its own. A streamed slot
+    keeps the uuid its outputs know its stream by, and its listen is written
+    here (B-146). UNION ends a chain that comes back on itself."""
+    return f"""(WITH RECURSIVE hop(id) AS (
+                    SELECT {uuid_expr}
+                    UNION
+                    SELECT r.new_id FROM hop JOIN track_rewrites r ON r.old_id = hop.id
+                     WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = hop.id))
+                SELECT hop.id FROM hop WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.id = hop.id))"""
+
+
 def same_listen(h: str, at: str) -> str:
     """SQL condition: the listening_history row aliased `h` is a completed
     record of the listen that began at `at` (an SQL timestamptz expression).

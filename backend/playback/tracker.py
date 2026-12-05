@@ -25,7 +25,7 @@ from psycopg2.extras import RealDictCursor
 from api_cooldown import cooling_down
 from config import settings
 from db_pool import transaction as _transaction
-from play_stats import PLAY_STATS_SQL, TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL
+from play_stats import PLAY_STATS_SQL, TRACK_LISTENS_LOCK, TRACK_LISTENS_LOCK_SQL, track_now_sql
 
 logger = logging.getLogger(__name__)
 
@@ -289,8 +289,11 @@ def _save_play_session(s: "_PlaySession") -> None:
 
 # The track a listen goes against: the one its file belongs to as it ends —
 # the canon may have rewritten the uuid moments ago, its word (follow) still on
-# its way — else the listen's own
-_LISTEN_TRACK = "COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = %(mf)s), %(tid)s::uuid)"
+# its way — else the one the listen's own uuid names now: a streamed slot keeps
+# the uuid its outputs know its stream by, whatever the canon made of it
+# (track_rewrites, B-146)
+_LISTEN_TRACK = ("COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = %(mf)s), "
+                 f"{track_now_sql('%(tid)s::uuid')}, %(tid)s::uuid)")
 
 # The references as their foreign keys keep them — the row is written when the
 # listen ends, after the fact: a file that left the library meanwhile is NULL

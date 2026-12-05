@@ -832,6 +832,13 @@ def _renormalize_tracks(db: Session, dry_run: bool) -> Dict:
             cur.execute("UPDATE tracks t SET id = m.new FROM _tb m "
                         "WHERE t.id = m.old AND m.batch = %s", (b,))
             stats["renamed"] += cur.rowcount
+            # The rewrites kept with them, as _update_track_uuid keeps its
+            # own: the stored queue, re-pointed after this start's migrations
+            # (playback.manager.repoint_stored_queue), reads them (B-146)
+            cur.execute("INSERT INTO track_rewrites (old_id, new_id) "
+                        "SELECT old, new FROM _tb WHERE batch = %s "
+                        "ON CONFLICT (old_id) DO UPDATE "
+                        "SET new_id = EXCLUDED.new_id, rewritten_at = EXCLUDED.rewritten_at", (b,))
             raw.commit()
             logger.info("  track rename batch %d/%d (%d rows so far)", b + 1, nb, stats["renamed"])
         return stats

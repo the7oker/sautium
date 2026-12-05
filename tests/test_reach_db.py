@@ -134,7 +134,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     conn.autocommit = True
     cur = conn.cursor()
     cur.execute("TRUNCATE tracks, albums, artists, listening_sessions, demo_plays, hqp_endpoints, "
-                "user_settings CASCADE")
+                "user_settings, track_rewrites CASCADE")
     artist = str(uuid.uuid4())
     cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Hidden Orchestra')", (artist,))
     owned, streamed = str(uuid.uuid4()), str(uuid.uuid4())
@@ -601,19 +601,14 @@ def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_writ
     assert node["cur"].fetchall() == [(last, 1, 0)]
 
 
-_STREAMED =pytest.mark.xfail(strict=True, reason=(
-    "B-146: a streamed listen follows the canon's word — who owns the old → new map, and how long, "
-    "is the design session's question (DATA-RACES-1-PROPOSAL §3)"))
-
-
-@_STREAMED
 @pytest.mark.parametrize("how", ["rename", "merge"])
-def test_a_streamed_listen_follows_the_canons_word_and_its_slot_keeps_its_uuid(
+def test_a_streamed_listen_follows_the_canons_rewrite_and_its_slot_keeps_its_uuid(
         node, lastfm, scratch_dsn, how):
     """B-146: the canon rewrites the uuid of a track that plays as a stream,
     its word coming while the listen goes on. The slot keeps the uuid its
-    outputs know its stream by; the listen follows the word — one row at
-    its end against the uuid that exists, one now-playing, one scrobble."""
+    outputs know its stream by; the listen follows the rewrite the database
+    kept (track_rewrites) — one row at its end against the uuid that exists,
+    one now-playing, one scrobble."""
     from playback import tracker
     stream, = _streamed(node, 0)
     old = stream.track_id
@@ -632,13 +627,13 @@ def test_a_streamed_listen_follows_the_canons_word_and_its_slot_keeps_its_uuid(
     assert [m for m, _kw in lastfm] == ["update_now_playing", "scrobble"]
 
 
-@_STREAMED
 @pytest.mark.parametrize("how", ["rename", "merge"])
-def test_a_streamed_listen_that_ends_inside_the_canons_rewrite_is_written_at_its_word(
+def test_a_streamed_listen_that_ends_inside_the_canons_rewrite_is_written_where_it_leaves_it(
         node, lastfm, scratch_dsn, how):
     """B-146: a streamed listen ends while the rewrite of its track is in
-    flight. Nothing in the database says where the old uuid went: the
-    listen is written once the canon's word comes."""
+    flight. Its save waits for the rewrite of that track, then reads where
+    the old uuid went in what the rewrite committed with it — no word
+    waited for."""
     from playback import tracker
     stream, = _streamed(node, 0)
     old = stream.track_id
@@ -646,38 +641,32 @@ def test_a_streamed_listen_that_ends_inside_the_canons_rewrite_is_written_at_its
     _tick(node, "playing", 2.0)
     started = tracker._play_session.started_at
     _tick(node, "playing", 150.0)
-    heard = _words(scratch_dsn)
     rewrite = _Rewriting(scratch_dsn, old, new)
     end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
     end.start()
     assert _waiting_on_a_lock(node)
     rewrite.commit()
     end.join(10)
-    _said(heard)
-    heard.close()
+    assert not end.is_alive() and stream.track_id == old
     assert _listens(node) == [(new, started, 150.0, True, False, None)]
 
 
-@_STREAMED
-def test_a_streamed_listen_that_ends_before_the_canons_word_comes_is_written_at_it(
+def test_a_streamed_listen_that_ends_with_no_word_heard_is_written_where_the_rewrite_left_it(
         node, lastfm, scratch_dsn):
-    """B-146: the rewrite has committed, its word is on its way to the
-    queue, and the streamed listen ends in between."""
+    """B-146: the rewrite has committed and its word reaches no one — on
+    its way, or no listener up — when the streamed listen ends."""
     from playback import tracker
     stream, = _streamed(node, 0)
     old, new = stream.track_id, node["phantoms"][1]
     _tick(node, "playing", 2.0)
     started = tracker._play_session.started_at
     _tick(node, "playing", 150.0)
-    heard = _words(scratch_dsn)
     _Rewriting(scratch_dsn, old, new).commit()
     _tick(node, "stopped", 150.0)
-    _said(heard)
-    heard.close()
+    assert stream.track_id == old
     assert _listens(node) == [(new, started, 150.0, True, False, None)]
 
 
-@_STREAMED
 def test_a_stream_queued_before_the_canons_rewrite_and_heard_after_it_is_written(
         node, lastfm, scratch_dsn):
     """B-146: the word comes while the streamed slot waits its turn; it is
@@ -693,6 +682,121 @@ def test_a_stream_queued_before_the_canons_rewrite_and_heard_after_it_is_written
     _tick(node, "playing", 150.0)
     _tick(node, "stopped", 150.0)
     assert [r[0] for r in _listens(node)] == [new]
+
+
+def test_the_canons_rewrites_are_read_hop_by_hop_to_the_track_there_is_now(node):
+    """The map as a listen and the start's re-point read it
+    (play_stats.track_now_sql): a uuid that is a track is its own, whatever
+    the map says of it (its key minted anew); one that is gone follows its
+    rewrites hop by hop to the first that is a track; a chain that comes
+    back on itself with no track on it, or a uuid nothing rewrote, names
+    none."""
+    from play_stats import track_now_sql
+    cur = node["cur"]
+    track, again = node["phantoms"][:2]
+    a, b, c, x, y, unknown = (str(uuid.uuid4()) for _ in range(6))
+    cur.execute("INSERT INTO track_rewrites (old_id, new_id) "
+                "VALUES (%s, %s), (%s, %s), (%s, %s), (%s, %s), (%s, %s)",
+                (a, b, b, track, x, y, y, x, again, c))
+
+    def now(u):
+        cur.execute(f"SELECT {track_now_sql('%s::uuid')}::text", (u,))
+        return cur.fetchone()[0]
+    assert [now(u) for u in (a, b, track, again, x, unknown)] == [track, track, track, again, None, None]
+
+
+def test_the_start_moves_the_stored_queue_through_its_migrations_rewrites_and_drops_what_it_read(
+        node, scratch_dsn, monkeypatch):
+    """B-146, the map's one process's life. An identity migration at the
+    start renames every track in bulk (canon.migrations._renormalize_tracks)
+    before the queue is restored: the stored queue — a streamed slot, a file
+    slot — is moved to the tracks those rewrites made, by the re-point that
+    comes first in the output's start (whatever the output), and every
+    rewrite it read goes with it. One written later, while the process runs
+    — by any process — waits for the next start's re-point."""
+    import json
+    from urllib.parse import urlparse
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.migrations import _renormalize_tracks
+    from config import settings
+    from playback import manager as manager_mod
+    from playback.manager import PlaybackManager
+    from playback.queue import items_for_media_ids
+    url = urlparse(scratch_dsn)
+    for key, value in dict(postgres_host=url.hostname, postgres_port=url.port,
+                           postgres_user=url.username, postgres_password=url.password,
+                           postgres_db=url.path.lstrip("/")).items():
+        monkeypatch.setattr(settings, key, value)
+    mgr, cur, player = node["mgr"], node["cur"], node["player"]
+    phantom = node["phantoms"][0]
+    queries = player._phantom_track_queries([phantom])
+    mgr.replace_queue(player.queue_mod.items_for_streamed([queries[phantom]])
+                      + items_for_media_ids(node["files"][:1]), play=False)
+    mgr._persist_queue()
+
+    def stored() -> list:
+        cur.execute("SELECT value FROM user_settings WHERE key = 'player.queue'")
+        value = cur.fetchone()[0]
+        return [it["track_id"] for it in (value if isinstance(value, dict) else json.loads(value))["items"]]
+    assert stored() == [phantom, node["tracks"][0]]
+    engine = create_engine(scratch_dsn)
+    with Session(engine) as db:
+        assert _renormalize_tracks(db, False)["renamed"] == 5
+    engine.dispose()
+    cur.execute("SELECT title, id::text FROM tracks WHERE title IN ('Stream 1', 'Owned 1')")
+    now = dict(cur.fetchall())
+    assert phantom not in now.values() and node["tracks"][0] not in now.values()
+    cur.execute("SELECT count(*) FROM track_rewrites")
+    assert cur.fetchone()[0] == 5
+
+    attached = []
+    monkeypatch.setattr(PlaybackManager, "_schedule_persist", lambda self: None)
+    monkeypatch.setattr(PlaybackManager, "activate", lambda self, kind, **kw: attached.append(kind))
+    fresh = PlaybackManager()
+    fresh.init_from_settings()
+    assert attached == ["browser"]
+    assert [it.track_id for it in fresh.queue.snapshot()] == [now["Stream 1"], now["Owned 1"]]
+    assert [it.source["kind"] for it in fresh.queue.snapshot()] == ["track", "file"]
+    assert stored() == [now["Stream 1"], now["Owned 1"]]
+    cur.execute("SELECT count(*) FROM track_rewrites")
+    assert cur.fetchone()[0] == 0
+
+    later = str(uuid.uuid4())
+    _Rewriting(scratch_dsn, now["Stream 1"], later).commit()        # while the process runs
+    cur.execute("SELECT old_id::text, new_id::text FROM track_rewrites")
+    assert cur.fetchall() == [(now["Stream 1"], later)]
+    manager_mod.repoint_stored_queue()                              # the next start
+    assert stored() == [later, now["Owned 1"]]
+    cur.execute("SELECT count(*) FROM track_rewrites")
+    assert cur.fetchone()[0] == 0
+
+
+def test_the_maps_delta_brings_an_older_database_to_001s_table_and_runs_twice(node):
+    """The idempotent delta of the map (desktop/migrations/*_track_rewrites.sql):
+    a no-op on the schema 001 made, the table of 001 on a database that ran
+    the files before it, and nothing on a second run."""
+    cur = node["cur"]
+    delta = next((Path(__file__).resolve().parents[1] / "desktop" / "migrations")
+                 .glob("*_track_rewrites.sql")).read_text(encoding="utf-8")
+
+    def shape():
+        cur.execute("SELECT column_name, data_type, is_nullable, column_default "
+                    "FROM information_schema.columns WHERE table_name = 'track_rewrites' "
+                    "ORDER BY ordinal_position")
+        columns = cur.fetchall()
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE tablename = 'track_rewrites'")
+        return columns, [r[0] for r in cur.fetchall()]
+    of_001 = shape()
+    assert of_001 == ([("old_id", "uuid", "NO", None), ("new_id", "uuid", "NO", None),
+                       ("rewritten_at", "timestamp with time zone", "NO", "now()")],
+                      ["CREATE UNIQUE INDEX track_rewrites_pkey ON public.track_rewrites USING btree (old_id)"])
+    cur.execute(delta)
+    assert shape() == of_001
+    cur.execute("DROP TABLE track_rewrites")
+    cur.execute(delta)
+    cur.execute(delta)
+    assert shape() == of_001
 
 
 def test_the_canons_words_are_read_once_each_and_a_slot_ends_where_they_end():
