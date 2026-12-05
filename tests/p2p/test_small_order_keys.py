@@ -267,8 +267,9 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
     """The node's code holds no other Ed25519 verify — a new one would take
     small-order keys again: no `Ed25519PublicKey` at all (imported, aliased
     or reached as an attribute), no libsodium verify by its bindings, and no
-    `.verify(…)` on a `VerifyKey` — made in the call or bound to a name first
-    — but the one. release_verify checks release tags against the keys the
+    `.verify(…)` on a key a `VerifyKey`, `from_public_bytes`, `public_key()`
+    or `load_*_public_key` made — in the call or bound to a name first — but
+    the one. release_verify checks release tags against the keys the
     installed tree lists (desktop/release_signers), the owner's, with no
     peer's key in reach."""
     import ast
@@ -277,6 +278,8 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
                ("desktop/release_verify.py", "from_public_bytes.verify"),
                ("desktop/node_identity.py", "VerifyKey.verify")}
     bindings = {"crypto_sign_open", "crypto_sign_verify_detached"}
+    makers = {"VerifyKey", "from_public_bytes", "public_key", "load_pem_public_key",
+              "load_der_public_key", "load_ssh_public_key"}
 
     def callee(call):
         return getattr(call.func, "id", getattr(call.func, "attr", None))
@@ -289,9 +292,9 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
             if "/tests/" in rel or f.name.startswith("test_"):
                 continue
             tree = ast.parse(f.read_text(encoding="utf-8"), filename=rel)
-            verify_keys = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                           and isinstance(node.value, ast.Call) and callee(node.value) == "VerifyKey"
-                           for t in node.targets if isinstance(t, ast.Name)}
+            keys = {t.id: callee(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Call) and callee(node.value) in makers
+                    for t in node.targets if isinstance(t, ast.Name)}
             for node in ast.walk(tree):
                 if ((isinstance(node, (ast.ImportFrom, ast.Import))
                      and any(a.name.rsplit(".", 1)[-1] == "Ed25519PublicKey" for a in node.names))
@@ -303,10 +306,10 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
                     what = "libsodium binding"
                 elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "verify":
                     made = node.func.value
-                    if isinstance(made, ast.Call) and callee(made) in ("VerifyKey", "from_public_bytes"):
+                    if isinstance(made, ast.Call) and callee(made) in makers:
                         what = callee(made) + ".verify"
-                    elif isinstance(made, ast.Name) and made.id in verify_keys:
-                        what = "VerifyKey.verify"
+                    elif isinstance(made, ast.Name) and made.id in keys:
+                        what = keys[made.id] + ".verify"
                     else:
                         continue
                 else:
