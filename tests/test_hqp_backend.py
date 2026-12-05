@@ -8332,10 +8332,13 @@ def test_a_filter_with_no_slot_named_goes_to_the_slot_in_use(fake, output, monke
     nothing there ("nothing"), or a stream whose rate is not known until it
     plays ("unknown"), both. The player status carries the rate HQPlayer
     decodes (`src_rate`): the screen reads the slot again when it moves."""
+    from hqp_rate_check import Sources
     from playback import hqp_load
     mgr, b = output
     hqp_router = _screen(monkeypatch)
     monkeypatch.setattr(hqp_router, "manager", mgr)
+    # the screen's rate check reads this queue's files from the library
+    monkeypatch.setattr(hqp_load, "sources", lambda openers: Sources({44100: len(openers)}, first=44100))
     fake.value_alone = value_alone
     fake.filter_names = ["poly-sinc-gauss-long", "poly-sinc-ext2", "sinc-M"]
     fake.sources["A/01.flac"] = (44100, False)
