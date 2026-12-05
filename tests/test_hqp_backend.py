@@ -2486,12 +2486,13 @@ _RATE_SDM = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2" shap
 
 
 def _refusing(backend, fake, monkeypatch, tmp_path, *, sdm=False, filter="demo-sinc-a", line=None,
-              adaptive=("0", "0"), shipped=None, refused="A [TR24]/01.flac"):
+              adaptive=("0", "0"), shipped=None, refused="A [TR24]/01.flac", lists=None):
     """HQPlayer on this machine at a fixed rate — PCM 705.6 kHz, or SDM at
     DSD256 (48k) with DMX7 512+fs — refusing the queue's first file at Play
     (`refused`: another, or None);
     `adaptive`: its settings.xml's adaptive_rate and auto_family (not
-    checked); `line`: what its log says then; the synthetic atlas as the
+    checked); `line`: what its log says then; `lists`: its State and
+    GetRates answers and the rate it plays at, in place of the mode's; the synthetic atlas as the
     node's own copy, and with `shipped` (dates for its releases, every one
     null in the file) at the shipped path too."""
     import hqp_atlas
@@ -2514,12 +2515,13 @@ def _refusing(backend, fake, monkeypatch, tmp_path, *, sdm=False, filter="demo-s
     fake.replies["GetInfo"] = ('<GetInfo name="fake" product="Signalyst HQPlayer Fake" version="9" '
                                'platform="Linux" engine="9.4.1"/>')
     fake.replies["GetModes"] = _ATLAS_MODES
-    fake.replies["State"], fake.replies["GetRates"] = _RATE_SDM if sdm else _RATE_PCM
+    fake.replies["State"], fake.replies["GetRates"] = (lists or (_RATE_SDM if sdm else _RATE_PCM))[:2]
     fake.replies["GetFilters"] = _ATLAS_SDM if sdm else _ATLAS_PCM
     fake.replies["GetShapers"] = ("<GetShapers>" + _items("ShapersItem", [(0, "DMX5", "Gen1"), (4, "DMX7 512+fs", "Gen5")])
                                   + "</GetShapers>") if sdm else _ATLAS_DITHERS
     fake.active.update(mode="SDM (DSD)" if sdm else "PCM", filter=filter,
-                       shaper="DMX7 512+fs" if sdm else "DEMO-TPDF", rate=12288000 if sdm else 705600)
+                       shaper="DMX7 512+fs" if sdm else "DEMO-TPDF",
+                       rate=lists[2] if lists else 12288000 if sdm else 705600)
     if refused:
         fake.refuse_play.add(refused)
     backend._info_due = True            # what HQPlayer says of itself, asked again at the next tick
@@ -2571,12 +2573,39 @@ def test_a_stop_the_rate_check_does_not_explain_is_watched_to_the_window(traced,
     assert a.end == "window" and a.verdict["code"] == "not_played", a.verdict
     assert a.facts["rate"]["inputs"]["filter"] == {"name": "demo-gauss-x", "ratio": "Any", "up": False}
     assert a.facts["rate"]["inputs"]["adaptive"] == "not checked"
-    # the adaptive output rate grayed: HQPlayer picks the rate, nothing to judge by either
-    _refusing(traced, fake, monkeypatch, tmp_path, adaptive=("1", "0"))
+    # the adaptive output rate grayed with an Any filter: HQPlayer picks a rate it reaches, nothing to say
+    _refusing(traced, fake, monkeypatch, tmp_path, filter="demo-gauss-x", adaptive=("1", "0"))
     assert traced.select(1)
     assert _wait(lambda: len(diag.attempts()) == 2)
     assert diag.attempts()[0].end == "window" and diag.attempts()[0].verdict["code"] == "not_played"
     assert diag.attempts()[0].facts["rate"]["inputs"]["adaptive"] == "grayed"
+
+
+def test_with_the_adaptive_output_rate_on_a_family_hqplayer_lists_no_rate_of_is_named(traced, fake, monkeypatch,
+                                                                                      tmp_path):
+    """B-32: HQPlayer picking the output rate (checked) up to DSD256, its
+    list holding no rate of the 48k family — "48k DSD" off for the output —
+    stops on a 48 kHz track ("No suitable output rate"). The rate check
+    names it at the first stop, the rate picker its action, and the log's
+    line, once read, quoted."""
+    lists = ('<State mode="2" rate="3" filter="2" filter1x="2" filterNx="2" shaper="4" volume="-3"/>',
+             "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in
+                                    enumerate((0, 2822400, 5644800, 11289600))) + "</GetRates>", 11289600)
+    line = "E 2001/05/06 10:00:01 No suitable output rate for 48000, stop"
+    _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, line=line, adaptive=("1", "1"), lists=lists)
+    monkeypatch.setattr(diag, "OBSERVE_S", 60.0)        # closed at the first stopped tick, not the window
+    assert traced.select(1)
+    a = _closed(timeout=8.0)
+    assert a.end == "refused" and a.facts["rate"]["inputs"]["adaptive"] == "checked"
+    v = a.verdict
+    assert (v["code"], v["cause"]) == ("rate_refused", "rate")
+    assert v["sentence"].startswith(
+        "HQPlayer picks the output rate itself, up to DSD256 (adaptive output rate): it lists no rate of the 48k "
+        "family (“48k DSD” is off for this output), and it stopped on this 48 kHz track.")
+    assert v["next"] == "Turn on “48k DSD” for this output in HQPlayer's own settings (Output)."
+    assert _wait(lambda: a.hqp_log is not None and "HQPlayer's log" in a.verdict["sentence"], 5.0)
+    assert a.verdict["sentence"].endswith("HQPlayer's log: “No suitable output rate for 48000, stop”.")
+    assert a.verdict["cause"] == "rate"
 
 
 @pytest.mark.parametrize("shipped", [None, {}], ids=["the node's own copy", "shipped before its release"])
@@ -6296,14 +6325,21 @@ def test_the_screen_says_which_tracks_in_the_queue_hqplayer_cannot_reach_at_its_
              "HQPlayer will stop on the 48 kHz tracks in the queue")
     fix = "Pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own settings (Output)"
     assert _rate_said(hqp_router.get_state(dsp=True)) == {"filter": [claim + ".", fix + "."]}
-    # grayed or checked: HQPlayer picks the rate as it plays, nothing to say
+    # grayed or checked: HQPlayer picks the rate as it plays, up to 705.6 kHz — the list's one 48k rate
+    # above it (B-32)
+    ceiling = ("the 48k family's rate it can play the 48 kHz tracks in the queue at is 768 kHz, above it, so it "
+               "will stop on them.")
+    raise_it = "Pick 768 kHz as the output rate: HQPlayer then picks every family's rate up to it."
     for version, adaptive in enumerate((("1", "0"), ("1", "1")), start=2):
         _settings_xml(tmp_path, adaptive, version)
-        assert "rate_check" not in hqp_router.get_state(dsp=True)
+        assert _rate_said(hqp_router.get_state(dsp=True)) == {"rate": [
+            "HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): " + ceiling, raise_it]}
     # a pair never seen: not known, every claim hedged
     _settings_xml(tmp_path, ("0", "1"), 4)
     assert _rate_said(hqp_router.get_state(dsp=True)) == {
-        "filter": [claim + " unless its adaptive output rate is on.", fix + " if it is off."]}
+        "filter": [claim + " unless its adaptive output rate is on.", fix + " if it is off."],
+        "rate": ["If HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate), " + ceiling,
+                 raise_it]}
     # every track still to play refused, of one family: its rate at the same multiple is a fix too
     _settings_xml(tmp_path, ("0", "0"), 5)
     from playback import hqp_load

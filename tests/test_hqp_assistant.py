@@ -514,8 +514,13 @@ def test_filter_facts_adds_the_rate_checks_lines_for_the_name_as_if_set(tmp_path
     at = text.index("With demo-gauss-xa in both filter slots, at this output rate and queue:")
     assert text[at + 1].startswith("  HQPlayer describes demo-gauss-xa as 2^x up: 705.6 kHz is no power-of-two "
                                    "multiple of 48 kHz")
-    assert "in both filter slots" not in _say("filter_facts", read._replace(adaptive="checked"),
-                                               name="demo-gauss-xa")
+    # checked: HQPlayer picks the rate up to 705.6 kHz, and its list's one 48k rate is above it (B-32)
+    picked = _say("filter_facts", read._replace(adaptive="checked"), name="demo-gauss-xa").split("\n")
+    at = picked.index("With demo-gauss-xa in both filter slots, at this output rate and queue:")
+    assert picked[at + 1:at + 3] == [
+        "  HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): the 48k family's rate it "
+        "can play the 48 kHz tracks in the queue at is 768 kHz, above it, so it will stop on them.",
+        "  Pick 768 kHz as the output rate: HQPlayer then picks every family's rate up to it."]
     assert "in both filter slots" not in _say("filter_facts", read, name="demo-gauss-x")   # Any
 
 
