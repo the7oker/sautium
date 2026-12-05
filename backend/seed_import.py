@@ -13,10 +13,15 @@ Runs once per node from db_migrate.apply_pending, keyed by the `seed_v{N}`
 marker row (N from bundle.json), once the node is past the analysis
 records' cutover (`analysis_records_v4`) — the marker is written only after
 a COMPLETE import, so a partial landing (killed boot, transient DB error, no
-network yet) retries on the next start. A bundle of an older record format
-lands what this release still takes: seed v3's structure and segments land,
-its v3 features fail the gate, it has no instruments envelope, and the node
-holds less than it names — no marker, and a later bundle completes it.
+network yet) retries on the next start. A bundle states the record version
+of each analysis category it was built under (`record_versions`, since seed
+v5, 2026-12-05; seed v4, which states none, is read as of its own —
+_UNSTATED_RECORDS): a category of a version this release's gate does not
+verify is skipped whole and said once, and the import is complete without
+it — the next bundle, built under a release that reads it, brings it (seed
+v4's bindings are track_mbid v2; this release verifies v3). A category of the
+version it states whose records fail the gate leaves the node holding less
+than the bundle names — no marker, and the next start tries again.
 Every statement is idempotent: structural rows land with ON CONFLICT DO
 NOTHING (a node that already holds a row keeps its own — the master and any
 owning node are no-ops by construction), and the analysis half replays the
@@ -45,6 +50,7 @@ import sqlalchemy.exc
 from canon.occurrence import settle_slots
 from config import settings
 from desktop import tls_trust
+from desktop.p2p import record_sig as rs
 from uuid_utils import IDENTITY_RULE
 
 logger = logging.getLogger(__name__)
@@ -52,7 +58,19 @@ logger = logging.getLogger(__name__)
 BUNDLE_INFO_PATH = Path(__file__).resolve().parent / "seed" / "bundle.json"
 DOWNLOAD_TIMEOUT_S = 60
 
-_ANALYSIS_CATEGORIES = ("segments", "audio_features", "instruments", "track_mbids")
+# The record version of each analysis category the import gate verifies — the
+# gate's copy of record_sig, desktop's. seed_export states it in the bundle.
+RECORD_VERSIONS = {
+    "segments": rs.SEGMENT_RECORD_VERSION,
+    "audio_features": rs.FEATURES_RECORD_VERSION,
+    "instruments": rs.INSTRUMENTS_RECORD_VERSION,
+    "track_mbids": rs.TRACK_MBID_RECORD_VERSION,
+}
+_ANALYSIS_CATEGORIES = tuple(RECORD_VERSIONS)
+# What seed v4 — the last bundle made before a bundle stated its records
+# (2026-11-10) — was built under; a bundle that states none is read as it.
+# Every bundle before v5 predates track_mbid v3 (CANON-CLASSICAL, 2026-11-19).
+_UNSTATED_RECORDS = {"segments": 3, "audio_features": 4, "instruments": 1, "track_mbids": 2}
 
 # (bundle section, INSERT statement, VALUES template, columns) in FK order.
 # Sealed rows are inserted whole with imported=TRUE — the seal-guard
@@ -345,19 +363,39 @@ def _check_completeness(conn, bundle: dict, envelopes: dict) -> dict:
     }
     for category, envelope in envelopes.items():
         sql, key = _PRESENCE_SQL[category]
-        items = envelope["items"]
-        if category == "track_mbids":
-            # a binding of the record format before the matcher's methodology
-            # (record_sig track_mbid v3) is refused by the gate, not missing:
-            # a bundle made before it completes without them, and the next
-            # bundle brings them
-            items = [i for i in items if "matcher_version" in i]
-        entities = sorted({item[key] for item in items})
+        entities = sorted({item[key] for item in envelope["items"]})
         out[category] = {
             "expected": len(entities),
             "present": _count_present(conn, sql, entities),
         }
     return out
+
+
+def _readable_envelopes(bundle: dict) -> dict:
+    """The bundle's analysis envelopes this release's gate verifies, by
+    category. One whose stated record version is not this release's is
+    skipped whole and said once — its records would each fail a gate that
+    rebuilds their seals in another grammar."""
+    stated = bundle.get("record_versions")
+    said = ", ".join(f"{c} v{v}" for c, v in (stated or _UNSTATED_RECORDS).items())
+    if stated is None:
+        logger.info("seed: bundle v%s states no record versions — read as seed v4's: %s",
+                    bundle.get("version"), said)
+        stated = _UNSTATED_RECORDS
+    else:
+        logger.info("seed: bundle v%s carries %s, bindings by matchers up to v%s",
+                    bundle.get("version"), said, bundle.get("matcher_version"))
+    envelopes = {}
+    for category in _ANALYSIS_CATEGORIES:
+        if category not in bundle["analysis"]:
+            continue
+        if stated.get(category) != RECORD_VERSIONS[category]:
+            logger.info("seed: the bundle's %s are records of v%s and this release verifies v%d — "
+                        "skipped; a bundle built under this release brings them",
+                        category, stated.get(category), RECORD_VERSIONS[category])
+            continue
+        envelopes[category] = bundle["analysis"][category]
+    return envelopes
 
 
 def apply_seed(conn, db_dsn: str, info: dict) -> dict:
@@ -389,8 +427,7 @@ def apply_seed(conn, db_dsn: str, info: dict) -> dict:
         out["error"] = str(e)[:500]
         return out
 
-    envelopes = {c: bundle["analysis"][c] for c in _ANALYSIS_CATEGORIES
-                 if c in bundle["analysis"]}
+    envelopes = _readable_envelopes(bundle)
 
     from desktop.sync_client import SyncClient
     client = SyncClient(api_client=None, db_dsn=db_dsn)

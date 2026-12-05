@@ -1049,6 +1049,11 @@ class SyncClient:
 
     # Which wire field names the entity a record hangs off.
     _ENRICHMENT_ENTITY = {"track_mbid": "track_uuid"}
+    # The field a kind's current record format added, and that format's
+    # version: an item without it is of the format before, sealed over bytes
+    # this release no longer rebuilds (track_mbid v3, 2026-11-19: the
+    # matcher's version inside the signed bytes).
+    _ENRICHMENT_FORMAT = {"track_mbid": ("matcher_version", rs.TRACK_MBID_RECORD_VERSION)}
 
     def _verify_enrichment(self, kind: str, items: list, batches: dict) -> list:
         """Keep only the records whose seal checks out.
@@ -1065,11 +1070,21 @@ class SyncClient:
 
         A signature that does not check out was always dropped and still is:
         corrupt or forged, and there is no version of "accept it anyway" that
-        leaves the seal meaning anything."""
+        leaves the seal meaning anything.
+
+        A record of the format before its kind's current one is dropped too,
+        and said apart (B-268): no verifier of this release reads its seal,
+        so its failing is no evidence against it — seed v4's bindings are
+        genuine track_mbid v2 records. Stripping the field gains a forger
+        nothing: the record is dropped either way."""
         batch_ok = self._batch_verifier(batches or {})
         key = self._ENRICHMENT_ENTITY[kind]
-        kept, dropped, unsigned = [], 0, 0
+        added, current = self._ENRICHMENT_FORMAT.get(kind, (None, None))
+        kept, dropped, unsigned, older = [], 0, 0, 0
         for it in items:
+            if added is not None and added not in it:
+                older += 1
+                continue
             if not it.get("signature"):
                 unsigned += 1
                 continue
@@ -1090,6 +1105,10 @@ class SyncClient:
                 dropped += 1
                 continue
             kept.append(it)
+        if older:
+            logger.debug("sync import: refused %d %s record(s) of the format before v%d "
+                         "(no %s) — this release has no verifier for it",
+                         older, kind, current, added)
         if dropped:
             logger.warning("sync import: dropped %d %s record(s) — seal invalid",
                            dropped, kind)
@@ -1622,8 +1641,9 @@ class SyncClient:
         made = [i for i in items if _is_int(i.get("matcher_version"))
                 and 1 <= i["matcher_version"] <= rs.MATCHER_VERSION]
         if len(made) < len(items):
-            logger.warning("track_mbids: %d binding(s) refused — no matcher version, or one this "
-                           "release does not compute (above %d)", len(items) - len(made), rs.MATCHER_VERSION)
+            logger.warning("track_mbids: %d binding(s) refused — a matcher version that is not one, "
+                           "or one this release does not compute (above %d)",
+                           len(items) - len(made), rs.MATCHER_VERSION)
         # one row per recording: a page that names it twice would have the
         # upsert reach its row twice, which PostgreSQL refuses for the page
         items = list({i["recording_mbid"]: i for i in sorted(made, key=lambda i: i["matcher_version"])}.values())

@@ -13,12 +13,17 @@ readers (2026-11-10), on a real PostgreSQL built from the migrations:
 - an instruments gap is in the run's trigger set and in no DHT set;
 - the identity canon carries the instruments record (a merge's per-kind
   move, a rename's shed) and keeps a track holding only instruments;
-- seed v4 carries the instruments and lands whole; a v3 bundle lands its
-  segments and waits for v4;
+- the seed carries the instruments, states the record versions it was built
+  under and lands whole; a v3 bundle lands its segments and waits for v4;
+  seed v4's bindings (track_mbid v2) and a category a bundle states at a
+  version this release does not verify are skipped whole, said once, and
+  the import completes (B-268); the export's coverage reads the bindings;
+  the tree imports the bundle bundle.json names, whatever its exporter makes;
 - Discovery's instruments gate, search's filter, the instrument options,
   Now Playing and the assistant read track_instruments.
 Skipped without a cluster."""
 
+import logging
 import sys
 import uuid
 from pathlib import Path
@@ -39,7 +44,7 @@ import psycopg2.pool  # noqa: E402
 from desktop import sync_client  # noqa: E402
 from desktop.p2p import birth_cert, record_sig as rs, sync_queries, witness  # noqa: E402
 from tests import conftest  # noqa: E402
-from tests.p2p.sealed_records import pub, seal_track  # noqa: E402
+from tests.p2p.sealed_records import binding_v2, pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
 
 MODEL = sync_client.model_uuid("clap")
@@ -625,18 +630,57 @@ def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatc
         "# 2 a — Pick 2: 1/1 tracks without sealed instruments (informational)"]
 
 
-def test_seed_v4_carries_the_instruments_and_lands_whole(conn, fresh_node, monkeypatch):
+def test_the_coverage_reads_the_bindings(conn, monkeypatch):
+    """A binding is no pick's requirement, but one the master holds unsealed
+    would leave the bundle without a word: its own — the notary behind —
+    excludes the pick until it is sealed; an imported one whose seal a move
+    shed, which no notary here makes again, is said."""
+    import seed_export
+    picks = []
+    with conn.cursor() as cur:
+        for rank, own in ((1, True), (2, False), (3, True)):
+            track, album = _track(cur), str(uuid.uuid4())
+            root = seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()),
+                              instruments=SCORES, first_hand=own)
+            if rank < 3:
+                cur.execute("UPDATE track_mbids SET signature = NULL, batch_root = NULL "
+                            "WHERE track_id = %s", (track,))
+            cur.execute("""INSERT INTO albums (id, title, signature, batch_root)
+                           VALUES (%s, %s, %s, %s)""", (album, f"Pick {rank}", "5e" * 64, root))
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms,
+                                                     signature, batch_root)
+                           VALUES (%s, %s, 1, 95000, %s, %s)""", (album, track, "5e" * 64, root))
+            cur.execute("INSERT INTO album_descriptions (album_id, source, summary) "
+                        "VALUES (%s, 'test', 'A pick')", (album,))
+            picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
+                          "analysis_waiver": False, "album_id": album, "owned_on_master": False,
+                          "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None}})
+    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [
+        {"rank": rank, "owned_on_master": False} for rank in (1, 2, 3)]})
+    fatal, warns, report = seed_export._coverage(conn, picks)
+    assert fatal == ["# 1 a — Pick 1: 1/1 track bindings unsealed — run sign_audio on the master first"]
+    assert [r["status"] for r in report] == ["EXCLUDED (1)", "ok", "ok"]
+    assert [w for w in warns if "binding" in w] == [
+        "# 2 a — Pick 2: 1/1 imported track bindings whose seal was shed — not shipped (informational)"]
+
+
+def test_the_seed_carries_the_instruments_states_its_records_and_lands_whole(
+        conn, fresh_node, monkeypatch):
     import seed_export
     with conn.cursor() as cur:
         track = _track(cur)
         seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES)
         pick = _pick(cur, track)
     bundle = seed_export.build_bundle(conn, [pick])
-    assert bundle["version"] == seed_export.BUNDLE_VERSION == 4
+    assert bundle["version"] == seed_export.BUNDLE_VERSION == 5
+    assert bundle["record_versions"] == {"segments": 3, "audio_features": 4, "instruments": 1,
+                                         "track_mbids": 3}
+    assert bundle["matcher_version"] == rs.MATCHER_VERSION
     assert [it["track_uuid"] for it in bundle["analysis"]["instruments"]["items"]] == [track]
     name, node = fresh_node
     out = _apply_seed(name, node, bundle, monkeypatch)
-    assert out["complete"] and out["counts"]["instruments"] == 1
+    assert out["complete"]
+    assert out["counts"]["instruments"] == out["counts"]["track_mbids"] == 1
     with node.cursor() as cur:
         cur.execute("SELECT instruments, author_pubkey FROM track_instruments WHERE track_id = %s",
                     (track,))
@@ -654,14 +698,94 @@ def test_a_seed_v3_bundle_lands_its_segments_and_waits_for_v4(conn, fresh_node, 
         pick = _pick(cur, track)
     bundle = seed_export.build_bundle(conn, [pick])
     bundle["version"] = 3
-    del bundle["analysis"]["instruments"]
+    del bundle["record_versions"], bundle["matcher_version"], bundle["analysis"]["instruments"]
     v3 = _v3_features(AUTHOR, track)
     bundle["analysis"]["audio_features"] = {"category": "audio_features", **v3}
     name, node = fresh_node
     out = _apply_seed(name, node, bundle, monkeypatch)
     assert not out["complete"]
     assert out["counts"]["segments"] == 1 and out["counts"]["audio_features"] == 0
-    assert "instruments" not in out["counts"]
+    assert "instruments" not in out["counts"] and "track_mbids" not in out["counts"]
+
+
+def _said(caplog) -> list:
+    return [(r.name, r.levelno, r.getMessage()) for r in caplog.records
+            if r.name in ("seed_import", "desktop.sync_client")]
+
+
+def test_seed_v4s_bindings_are_skipped_whole_and_the_import_completes(
+        conn, fresh_node, monkeypatch, caplog):
+    """B-268: seed v4 states no record versions and its bindings are
+    track_mbid v2. They are skipped before the gate, said once at INFO —
+    never "seal invalid" — and the import completes without them, as the
+    marker it writes says: the next bundle brings them."""
+    import seed_export
+    with conn.cursor() as cur:
+        track = _track(cur)
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES)
+        pick = _pick(cur, track)
+    bundle = seed_export.build_bundle(conn, [pick])
+    bundle["version"] = 4
+    del bundle["record_versions"], bundle["matcher_version"]
+    bundle["analysis"]["track_mbids"] = binding_v2(AUTHOR, track, str(uuid.uuid4()))
+    name, node = fresh_node
+    caplog.set_level(logging.DEBUG)
+    out = _apply_seed(name, node, bundle, monkeypatch)
+    assert out["complete"]
+    assert out["counts"] == {"seed_picks": 1, "albums": 1, "segments": 1, "audio_features": 1,
+                             "instruments": 1}
+    said = _said(caplog)
+    assert [m for _n, level, m in said if level >= logging.WARNING] == []
+    assert ("seed_import", logging.INFO,
+            "seed: bundle v4 states no record versions — read as seed v4's: segments v3, "
+            "audio_features v4, instruments v1, track_mbids v2") in said
+    assert ("seed_import", logging.INFO,
+            "seed: the bundle's track_mbids are records of v2 and this release verifies v3 — "
+            "skipped; a bundle built under this release brings them") in said
+    assert not any("track_mbid" in m for n, _l, m in said if n == "desktop.sync_client")
+    with node.cursor() as cur:
+        cur.execute("SELECT count(*) FROM track_mbids")
+        assert cur.fetchone() == (0,)
+
+
+def test_a_category_stated_at_a_version_this_release_does_not_verify_is_skipped(
+        conn, fresh_node, monkeypatch, caplog):
+    """A bundle older than its tree's records — a record version moved, the
+    seed not yet rebuilt: the category it states at the older version is
+    skipped whole, its records never tried one by one, and the rest lands."""
+    import seed_export
+    with conn.cursor() as cur:
+        track = _track(cur)
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES)
+        pick = _pick(cur, track)
+    bundle = seed_export.build_bundle(conn, [pick])
+    bundle["record_versions"]["audio_features"] = rs.FEATURES_RECORD_VERSION - 1
+    name, node = fresh_node
+    caplog.set_level(logging.INFO)
+    out = _apply_seed(name, node, bundle, monkeypatch)
+    assert out["complete"] and "audio_features" not in out["counts"]
+    assert out["counts"]["segments"] == out["counts"]["track_mbids"] == 1
+    said = _said(caplog)
+    assert [m for _n, level, m in said if level >= logging.WARNING] == []
+    assert ("seed_import", logging.INFO,
+            "seed: the bundle's audio_features are records of v3 and this release verifies v4 — "
+            "skipped; a bundle built under this release brings them") in said
+    with node.cursor() as cur:
+        cur.execute("SELECT count(*) FROM audio_features")
+        assert cur.fetchone() == (0,)
+
+
+def test_the_tree_imports_the_bundle_its_digest_names_whatever_the_exporter_makes():
+    """The exporter's constant is the NEXT bundle's version from its bump on;
+    the importer reads backend/seed/bundle.json alone — its file, its URL and
+    its marker — so a tree bumped ahead of the build imports the published
+    bundle until the build's digest is committed (docs/RELEASING.md)."""
+    import seed_export
+    import seed_import
+    info = seed_import.bundle_info()
+    assert info["version"] <= seed_export.BUNDLE_VERSION
+    assert info["url"].endswith(f"/seed-v{info['version']}/seed_v{info['version']}.json.gz")
+    assert seed_import.bundle_path(info).name == f"seed_v{info['version']}.json.gz"
 
 
 # -- the readers -------------------------------------------------------------------
