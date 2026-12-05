@@ -18,6 +18,7 @@ fixtures).
 """
 
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,8 @@ def _clean_mb(cur, monkeypatch):
     import database
     monkeypatch.setattr(content, "SessionLocal", database.SessionLocal)
     cur.execute("TRUNCATE mb_artist, mb_artist_alias, mb_artist_credit, mb_artist_credit_name, "
-                "mb_recording, mb_track, mb_medium, mb_release, mb_release_group, track_mbids, "
+                "mb_recording, mb_recording_gid_redirect, mb_track, mb_medium, mb_release, "
+                "mb_release_group, track_mbids, "
                 "ai_artist_verdicts, artist_loose_candidates, mbws_answers, mbws_artists, "
                 "mbws_release_groups, mbws_releases, mbws_recordings, mbws_credits, "
                 "mbws_artist_release_groups, mbws_queue CASCADE")
@@ -644,3 +646,132 @@ def test_slices_first_then_the_dump_land_on_the_dump_nodes_id(cur, mb, library):
 
     _settle()
     assert _on(cur, "Into the Green") == [str(track_uuid("Into the Green", "Bei Bei"))]
+
+
+def _phantom_slot_on(cur, track, artist, rec, group=None):
+    """A phantom album (no copy) of `group` by `artist` whose one slot, of
+    the recording `rec`, sits on `track`."""
+    from uuid_utils import artist_uuid
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Sings', %s)",
+                (album, group or mbid()))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (album, str(artist_uuid(artist))))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, source) "
+                "VALUES (%s, %s, 1, 1, %s, 'mb')", (album, track, rec))
+    return album
+
+
+def _slot_of(cur, album):
+    cur.execute("SELECT at.track_id::text AS t, tr.title, a.name FROM album_tracks at "
+                "JOIN tracks tr ON tr.id = at.track_id "
+                "JOIN track_artists ta ON ta.track_id = tr.id AND ta.role = 'primary' "
+                "JOIN artists a ON a.id = ta.artist_id WHERE at.album_id = %s", (album,))
+    return [tuple(r.values()) for r in cur.fetchall()]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_rehome_takes_its_recordings_slots_and_puts_another_recordings_on_its_key(cur, mb, library, held):
+    """A phantom slot of the recording MusicBrainz names "Azure‐tè" sits on
+    the track the owned file of "Azure‐té" held (the master's copy had one
+    such, Nat King Cole). The file's rehome takes the track whole, and the
+    other recording's slot goes to its own key: the mint's off the release
+    the node holds ("Azure‐tè (Live)", as it prints it), else the old
+    track's credit under the recording's name (B-267 (d))."""
+    artist = "Nat King Cole"
+    _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
+    (old,) = _on(cur, "Azure‐te")
+    _bind(cur, "Azure‐te", _recording(mb, "Azure‐té", artist))
+    other, group = _recording(mb, "Azure‐tè", artist), mbid()
+    if held:
+        credit = mb.credit((mb.artist(mbid(), artist), artist))
+        mb.release(mbid(), "Sings", mb.release_group(group, "Sings", credit), credit,
+                   [("Azure‐tè (Live)", 181_000, other)])
+    album = _phantom_slot_on(cur, old, artist, other, group)
+    _settle()
+    assert _on(cur, "Azure‐te") == [str(track_uuid("Azure‐té", artist))]
+    title = "Azure‐tè (Live)" if held else "Azure‐tè"
+    assert _slot_of(cur, album) == [(str(track_uuid(title, artist)), title, artist)]
+
+
+@pytest.mark.parametrize("shape", ["slot_merged", "file_merged", "both_merged", "forwarded"])
+def test_a_slot_of_the_files_recording_under_another_mbid_goes_with_the_file(cur, mb, library, shape):
+    """The phantom slot and the file name one recording under two MBIDs — one
+    merged into the other, both into a third (the dump's redirect), or one
+    MusicBrainz answered forwarded to the other: it is the file's slot and
+    goes with it."""
+    artist = "Nat King Cole"
+    _import(_md(library, "Azure", 1, "Azure‐te", artist, 180.0, album="Azure"))
+    (old,) = _on(cur, "Azure‐te")
+    rec = _recording(mb, "Azure‐té", artist)
+    merged, other = mbid(), mbid()
+
+    def redirect(gid):
+        cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                    "SELECT %s, id FROM mb_recording WHERE gid = %s", (gid, rec))
+    file_rec, slot_rec = {"slot_merged": (rec, merged), "file_merged": (merged, rec),
+                          "both_merged": (merged, other), "forwarded": (rec, merged)}[shape]
+    if shape == "forwarded":
+        cur.execute("INSERT INTO mbws_answers (kind, mbid, status, target) "
+                    "VALUES ('recording', %s, 'forwarded', %s)", (merged, rec))
+    else:
+        redirect(merged)
+        if shape == "both_merged":
+            redirect(other)
+    _bind(cur, "Azure‐te", file_rec)
+    album = _phantom_slot_on(cur, old, artist, slot_rec)
+    _settle()
+    new = str(track_uuid("Azure‐té", artist))
+    assert _on(cur, "Azure‐te") == [new]
+    assert _slot_of(cur, album) == [(new, "Azure‐té", artist)]
+
+
+def _merged_away(cur, mb, title, artist):
+    """A recording MusicBrainz names `title` and an MBID it merged into it
+    since (the dump holds the target's row and the redirect alone)."""
+    target = _recording(mb, title, artist)
+    old = mbid()
+    cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                "SELECT %s, id FROM mb_recording WHERE gid = %s", (old, target))
+    return old
+
+
+def test_a_file_stamped_with_a_merged_recordings_mbid_reads_the_recording_it_went_into(
+        cur, mb, library, monkeypatch):
+    """B-265: the file's binding names an MBID MusicBrainz has since merged
+    into the recording it names "Señorita"; a node with the dump reads that
+    name through the dump's redirect, as a node fed by slices follows
+    MusicBrainz's forward. Red before: the file stayed on its tag's title."""
+    import mb_backend
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+    cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"))
+    _bind(cur, "Senorita", _merged_away(cur, mb, "Señorita", "Camila Cabello"))
+    _settle()
+    assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Camila Cabello"))]
+
+
+def test_the_redirects_loaded_after_the_dump_wake_the_artists_of_the_files_they_redirect(
+        cur, mb, library, monkeypatch, tmp_path):
+    """A dump node whose load predates the table loads it at its next update
+    (a table its completed load lacks) and wakes the canon of the owned
+    artists whose files carry a merged MBID — no one else's."""
+    import mb_dump_load
+    from uuid_utils import artist_uuid
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"),
+            _md(library, "Sorcerer", 1, "Aida", "Miles Davis", 300.0, album="Sorcerer"))
+    _bind(cur, "Senorita", _merged_away(cur, mb, "Señorita", "Camila Cabello"))
+    _bind(cur, "Aida", _recording(mb, "Aida", "Miles Davis"))
+    cur.execute("UPDATE artists SET last_mb_sync = now()")
+    loaded = []
+    monkeypatch.setattr(mb_dump_load, "latest_version", lambda: "v1")
+    monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: "v1")
+    monkeypatch.setattr(mb_dump_load, "stats", lambda: {"loaded": True,
+                                                        "missing_tables": ["mb_recording_gid_redirect"]})
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "stream_load",
+                        lambda archive, version, cb, tables, hold: loaded.extend(tables))
+    assert mb_dump_load.download_and_load()["added"] == ["mb_recording_gid_redirect"]
+    assert loaded == [("mb_recording_gid_redirect", "recording_gid_redirect")]
+    cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL")
+    assert [r["id"] for r in cur.fetchall()] == [str(artist_uuid("Camila Cabello"))]

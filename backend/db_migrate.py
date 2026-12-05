@@ -204,7 +204,9 @@ Two more of CANON-SYNC-1C (2026-12-05) follow it, before the seed:
 into the imported row (a seed's, a share's) that holds the group alone
 (B-262), and `phantom_slot_names_v1` puts the phantom slots minted before the
 mint took its recording's name on the track that name keys, from names the
-node holds (L-c).
+node holds (L-c). Since CANON-SYNC-1D the fold drops the mint's slots where
+the imported row holds a tracklist, and `folded_mint_slots_v1` (2026-12-05)
+drops the ones an earlier fold had moved (B-267 (a)).
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -1270,6 +1272,15 @@ def apply_pending() -> dict:
                         out["phantom_group_fold"])
             _mark(conn, "phantom_group_fold_v1")
 
+        # The pairs that fold made before it dropped the mint's slots where the
+        # imported row holds a tracklist (B-267 (a), CANON-SYNC-1D): the slots
+        # it had moved go by the same rule.
+        if not _marked(conn, "folded_mint_slots_v1"):
+            out["folded_mint_slots"] = _drop_folded_mint_slots()
+            logger.info("the mint's slots an earlier fold moved into imported rows, dropped, once: %s",
+                        out["folded_mint_slots"])
+            _mark(conn, "folded_mint_slots_v1")
+
         if not _marked(conn, "phantom_slot_names_v1"):
             out["phantom_slot_names"] = _restate_slot_names()
             logger.info("phantom slots on their recording's name, once: %s",
@@ -1365,6 +1376,18 @@ def _fold_phantom_groups() -> dict:
     from seed_import import fold_phantom_mints
     with get_db_context() as db:
         out = fold_phantom_mints(db)
+        db.commit()
+    return out
+
+
+def _drop_folded_mint_slots() -> dict:
+    """folded_mint_slots_v1 (B-267 (a)): the mint's slots phantom_group_fold_v1
+    moved into an imported row that holds its author's tracklist, dropped
+    (seed_import.drop_folded_mint_slots)."""
+    from database import get_db_context
+    from seed_import import drop_folded_mint_slots
+    with get_db_context() as db:
+        out = drop_folded_mint_slots(db)
         db.commit()
     return out
 
