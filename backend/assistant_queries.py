@@ -185,12 +185,12 @@ def hqp_change_text(outcome: dict, what: str, done: str) -> str:
 # not told the slot of went where it went (routers.hqplayer.set_filter's `by`);
 # hqp_assistant's rate check names the slot it checks in with them
 HQP_SLOTS = {"1x": "the 1x slot (44.1 and 48 kHz sources)",
-              "nx": "the Nx slot (88.2 kHz and above)",
-              "both": "both slots, 1x and Nx"}
+             "nx": "the Nx slot (88.2 kHz and above)",
+             "both": "both slots, 1x and Nx"}
 HQP_SLOT_BY = {"playing": "the one this track uses",
-                "next": "the one the next track uses",
-                "nothing": "nothing plays or waits in the queue",
-                "unknown": "the track's rate is known only once HQPlayer plays it"}
+               "next": "the one the next track uses",
+               "nothing": "nothing plays or waits in the queue",
+               "unknown": "the track's rate is known only once HQPlayer plays it"}
 
 
 def hqp_slot(slot: str) -> tuple:

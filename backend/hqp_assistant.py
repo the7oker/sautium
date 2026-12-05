@@ -34,7 +34,8 @@ from hqp_atlas import plain, rate_name, wire
 # Every string the six say of their own, one place: {x} is a value from
 # HQPlayer, the atlas file or this host; the rest is literal. The card's
 # words, the engine line and the rate check's lines are hqp_atlas's and
-# hqp_rate_check's, printed as they stand.
+# hqp_rate_check's, printed as they stand; a filter slot's name and why it
+# is the one are assistant_queries', as hqplayer_set_filter says them.
 
 KIND_LINE = {"filter": "{name} — a filter HQPlayer lists in {mode} mode.",
              "modulator": "{name} — a modulator HQPlayer lists in SDM mode.",
