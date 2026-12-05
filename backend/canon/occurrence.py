@@ -160,6 +160,19 @@ def bound_title(tag: str, printed: Sequence[Tuple[str, str]], recording: Optiona
     return min(votes, key=lambda t: (-len(votes[t]), min(votes[t])))
 
 
+def minted_title(printed: str, recording: Optional[str]) -> str:
+    """A minted slot's title: the print it mints from, spelt as its recording
+    is named where that name says what the print says less its remaster
+    notes, folded — bound_title's rule with the print for the tag, so a
+    phantom slot and the owned file of one recording key alike, and two
+    nodes whose picks print one recording apart by an accent mint one slot
+    (CANON-SYNC-1C, L-c). A print the name does not bear out stays as
+    printed, its notes included."""
+    if recording and folded(recording) == folded(without_remaster(printed)):
+        return recording
+    return printed
+
+
 class _Wait(Exception):
     """A decision of a node fed by slices rests on an answer of MusicBrainz's
     that is not here yet: the name read waits as its tag spells it."""

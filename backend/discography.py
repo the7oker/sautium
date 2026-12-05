@@ -472,7 +472,8 @@ def _answer_track(t: dict) -> dict:
     """A track of MusicBrainz's release answer in mb_local's tracklist shape."""
     credit = t["credit"]
     return {"title": t["title"] or "", "length_ms": t["length_ms"],
-            "recording_mbid": t["recording"], "disc": t["disc"], "position": t["position"],
+            "recording_mbid": t["recording"], "recording_name": t["recording_title"],
+            "disc": t["disc"], "position": t["position"],
             "credit": "".join(c["credited_as"] + c["join"] for c in credit),
             "credit_artist_mbid": credit[0]["artist"] if len(credit) == 1 else None,
             "credit_names": [{"name": c["name"], "gid": c["artist"],
@@ -630,6 +631,7 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
     """
     from transliterate import latinize
     from canon import confirm
+    from canon.occurrence import minted_title
     if confirm.required():
         own = asks is None
         if own:
@@ -679,7 +681,7 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
     for tr in sorted(best["tracks"], key=lambda t: (t["disc"] or 1, t["position"])):
         # MB has pathological titles past the column's 500 chars; clamp
         # BEFORE the UUID so identity keys on the stored value.
-        title = (tr["title"] or "").strip()[:500]
+        title = minted_title((tr["title"] or "").strip(), tr.get("recording_name"))[:500]
         if not title:
             continue
         credit = (tr.get("credit") or "").strip()[:500]
@@ -771,6 +773,100 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
                   "positions": [row[3] for row, _ in slot_rows]})
         conn.commit()
     return len(slot_rows)
+
+
+# The phantom slots whose recording MusicBrainz names otherwise than their
+# track's title — a dump node's own catalogue, or on a node fed by slices the
+# names MusicBrainz's release answers carried (mbws_recordings): the names
+# the mint now takes, nothing asked for them. `{names}` is the one source.
+_SLOT_NAMES_SQL = """
+    SELECT atr.album_id::text AS album_id, atr.disc, atr.position,
+           atr.track_id::text AS track_id, t.title, t.occurrence, rn.name AS recording,
+           (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+             WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) AS artist
+      FROM album_tracks atr
+      JOIN tracks t ON t.id = atr.track_id
+      JOIN {names} rn ON rn.gid = atr.recording_mbid
+     WHERE rn.name <> t.title
+       AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = atr.album_id)
+"""
+
+
+def restate_slot_names(db) -> Dict[str, int]:
+    """The phantom slots minted before the mint took its recording's name
+    (minted_title, CANON-SYNC-1C L-c) put on the track that name keys —
+    every album with no copy, an imported one's slots too (their seals shed,
+    as settle_slots sheds them). A track the moving slots alone hold, with
+    no file, is renamed or merged by `_update_track_uuid` (what it carries
+    goes along); one that something else holds too — another slot, an owned
+    file — stays as it is, and the moving slot is re-pointed to its own
+    track (a file's track is settle_copies' alone). Then the tracklists are
+    settled (two slots of one album on one track) and the tracks nothing
+    refers to dropped. Idempotent; on `db`'s transaction, the caller
+    commits."""
+    from sqlalchemy import text
+    from canon import confirm
+    from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
+    from canon.occurrence import minted_title, settle_slots
+    from transliterate import latinize
+    names = ("(SELECT mbid AS gid, title AS name FROM mbws_recordings)" if confirm.required()
+             else "mb_recording")
+    st = {"slots": 0, "renamed": 0, "merged": 0, "repointed": 0, "tracks_removed": 0}
+    moving: Dict[str, list] = defaultdict(list)
+    titles: Dict[str, tuple] = {}
+    for r in db.execute(text(_SLOT_NAMES_SQL.format(names=names))).mappings():
+        title = minted_title(r["title"], r["recording"])[:500]
+        if r["artist"] is None or normalize(title) == normalize(r["title"]):
+            continue
+        new = str(track_uuid(title, r["artist"], r["occurrence"] or 1))
+        moving[r["track_id"]].append((r["album_id"], r["disc"], r["position"], new))
+        titles[new] = (title, r["occurrence"] or 1)
+    if not moving:
+        return st
+    st["slots"] = sum(len(v) for v in moving.values())
+    held = {r[0]: r[1] for r in db.execute(text("""
+        SELECT t.id::text,
+               (SELECT count(*) FROM album_tracks a WHERE a.track_id = t.id)
+               + (SELECT count(*) FROM media_files f WHERE f.track_id = t.id)
+               + (SELECT count(*) FROM hqp_library_files h WHERE h.track_id = t.id)
+          FROM tracks t WHERE t.id = ANY(CAST(:ids AS uuid[]))"""), {"ids": list(moving)})}
+    albums = set()
+    for old, slots in moving.items():
+        albums.update(a for a, _, _, _ in slots)
+        news = {n for _, _, _, n in slots}
+        if len(news) == 1 and held.get(old, 0) == len(slots):
+            new = next(iter(news))
+            renamed = not db.execute(text("SELECT 1 FROM tracks WHERE id = :id"),
+                                     {"id": new}).fetchone()
+            _update_track_uuid(db, old, new)
+            if renamed:
+                title, k = titles[new]
+                db.execute(text("UPDATE tracks SET title = :t, title_latin = :tl, occurrence = :k "
+                                "WHERE id = :id"),
+                           {"t": title, "tl": latinize(title), "k": k, "id": new})
+            st["renamed" if renamed else "merged"] += 1
+            continue
+        for album, disc, position, new in slots:
+            title, k = titles[new]
+            if db.execute(text("""
+                    INSERT INTO tracks (id, title, title_latin, occurrence)
+                    VALUES (:id, :t, :tl, :k) ON CONFLICT (id) DO NOTHING"""),
+                    {"id": new, "t": title, "tl": latinize(title), "k": k}).rowcount:
+                db.execute(text("""
+                    INSERT INTO track_artists (track_id, role, artist_id)
+                    SELECT :new, role, artist_id FROM track_artists WHERE track_id = :old"""),
+                           {"new": new, "old": old})
+            db.execute(text("""
+                UPDATE album_tracks SET track_id = :new, updated_at = now()
+                 WHERE album_id = :al AND disc = :d AND position = :p"""),
+                       {"new": new, "al": album, "d": disc, "p": position})
+            st["repointed"] += 1
+    settle_slots(db.connection().connection.driver_connection, sorted(albums))
+    st["tracks_removed"] = db.execute(text(
+        f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
+        {"t": list(moving)}).rowcount
+    logger.info("phantom slots on their recording's name: %s", st)
+    return st
 
 
 def remint_tracklists(artist_name: Optional[str] = None,
