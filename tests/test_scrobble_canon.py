@@ -194,6 +194,27 @@ def test_a_recording_mbid_no_track_here_carries_mints_nothing_on_its_own(db, mon
         assert cur.fetchone() == (0, 0, 1)
 
 
+def test_stage_d_takes_a_recording_mbid_only_with_its_title(db):
+    """Inside the resolved artist's catalogue a ListenBrainz recording MBID
+    ranks first only where the title is the listen's: a client's wrong MBID
+    (Kiss of Life's, on a listen of Smooth Operator) neither binds the
+    listen to Kiss of Life nor mints it."""
+    from uuid_utils import track_uuid
+    with db.cursor() as cur:
+        _wait_lb(cur, 0, "Smooth Operator", recording=KISS_REC)
+        _wait(cur, 5, "Kiss of Life")
+    resolved = scrobbles.resolve_names()["artists"]
+    kiss = str(uuid.uuid4())
+    with db.cursor() as cur:
+        _slot(cur, kiss, "Kiss of Life", 330, recording=KISS_REC)
+
+    scrobbles.bind_catalogue(resolved)
+
+    with db.cursor() as cur:
+        assert _listens(cur) == [(str(track_uuid("Smooth Operator", "Sade")), T0, 298, "listenbrainz"),
+                                 (kiss, T0 + timedelta(minutes=5), 330, "lastfm")]
+
+
 def test_one_listen_in_both_histories_is_one_listen_under_the_first_placed(db):
     from uuid_utils import track_uuid
     known = str(track_uuid("Kiss of Life", "Sade"))

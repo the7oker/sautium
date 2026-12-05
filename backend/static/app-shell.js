@@ -14293,8 +14293,9 @@
           })()}
         </div>
 
+        <div class="profile-group-label" data-history-label hidden>Listening history</div>
         ${(config && config.lastfm_authorized) ? '<div data-history="lastfm"></div>' : ''}
-        ${(lb && lb.connected) ? '<div data-history="listenbrainz"></div>' : ''}
+        <div data-history="listenbrainz"></div>
 
         <div data-hw-block></div>
 
@@ -20186,7 +20187,7 @@
     return parts.length ? `Waiting: ${parts.join(' · ')}.` : '';
   }
 
-  function _historyHTML(src, h, user, first) {
+  function _historyHTML(src, h, user) {
     const running = !!h.running;
     const pct = typeof h.pct === 'number' ? h.pct : null;
     const waitingText = _historyWaitingText(h);
@@ -20200,11 +20201,10 @@
     ` : `
       ${note ? `<div class="action-progress${h.error ? ' failed' : ''}">${escapeProfileHtml(note)}</div>` : ''}
       <div class="btn-row">
-        <button class="btn btn-secondary" data-action="hist-sync">Sync</button>
+        ${h.connected ? '<button class="btn btn-secondary" data-action="hist-sync">Sync</button>' : ''}
         ${h.imported || h.waiting ? '<button class="btn btn-secondary" data-action="hist-remove">Remove imported</button>' : ''}
       </div>`;
     return `
-      ${first ? '<div class="profile-group-label">Listening history</div>' : ''}
       <div class="form-group">
         <div class="form-row"><span class="form-label">From ${name}</span><span class="form-value" data-hist-counts>${_historyCounts(h)}</span></div>
         <div class="form-row stacked"><div class="row-stack-sub">${src.about}${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
@@ -20221,8 +20221,7 @@
   }
 
   function _paintHistory(holder, src, h, user) {
-    const first = holder === holder.parentElement.querySelector('[data-history]');
-    holder.innerHTML = _historyHTML(src, h, user, first);
+    holder.innerHTML = _historyHTML(src, h, user);
     const sync = holder.querySelector('[data-action="hist-sync"]');
     if (sync) sync.addEventListener('click', () => onceInFlight(sync, async () => {
       const r = await fetch(src.api + '/sync', { method: 'POST' });
@@ -20274,11 +20273,15 @@
     const blocks = await Promise.all([...root.querySelectorAll('[data-history]')].map(async holder => {
       const src = HISTORY_SOURCES[holder.dataset.history];
       const [user, h] = await Promise.all([src.user(), _fetchHistory(src)]);
-      if (!h || !h.connected) { holder.innerHTML = ''; return null; }
+      // ListenBrainz's block stays while its imported history does, connected
+      // or not: Disconnect keeps the history, and Remove is its own act
+      if (!h || !(h.connected || h.imported || h.waiting)) { holder.innerHTML = ''; return null; }
       _paintHistory(holder, src, h, user || '');
       return { holder, src, user: user || '' };
     }));
     const live = blocks.filter(Boolean);
+    const label = root.querySelector('[data-history-label]');
+    if (label) label.hidden = !live.length;
     if (_historyCtrl) _historyCtrl.abort();
     _historyCtrl = null;
     if (!live.length) return;

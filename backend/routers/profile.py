@@ -381,7 +381,7 @@ async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnec
     await asyncio.to_thread(listenbrainz_auth.connect, token, name, req.submit)
     await asyncio.to_thread(report_change, "change.listenbrainz", _said_address(request), act=req.act,
                             change="connected", user=name, submit=req.submit)
-    listenbrainz_history.start("connected")
+    await asyncio.to_thread(listenbrainz_history.start, "connected")
     listenbrainz_submit.wake()
     return reply(await asyncio.to_thread(_listenbrainz_state))
 

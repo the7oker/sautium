@@ -312,7 +312,9 @@ def listenbrainz(monkeypatch):
     import listenbrainz_api
     import listenbrainz_history
     import listenbrainz_submit
+    import listenbrainz_auth
     said = SimpleNamespace(starts=[], wakes=0)
+    monkeypatch.setattr(listenbrainz_auth, "_held", False)
     monkeypatch.setattr(listenbrainz_api, "validate_token", lambda t: "Listener" if t == LB_TOKEN else None)
     monkeypatch.setattr(listenbrainz_history, "start", lambda reason: said.starts.append(reason) or True)
     monkeypatch.setattr(listenbrainz_history, "stop", lambda: None)

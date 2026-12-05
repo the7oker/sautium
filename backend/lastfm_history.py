@@ -129,10 +129,22 @@ def start(reason: str) -> bool:
     return True
 
 
+def stop() -> None:
+    """End the walk in progress (Remove, this one's or the other history's):
+    no page lands after the caller next takes the listens lock. A reopen
+    asked before it is forgotten."""
+    _again["reason"] = None
+    _cancel.set()
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
+
+
 def reopen(reason: str) -> None:
     """The other history was removed and this one's bounds cleared
-    (canon.scrobbles.remove_source): a walk running now is stopped and begins
-    again at its end, reading the whole history; none running, one begins."""
+    (canon.scrobbles.remove_source) — its remover stopped this walk (stop())
+    before it took the listens lock, so nothing of it lands after the clear:
+    a walk still winding down begins again at its end, reading the whole
+    history; none running, one begins."""
     with _lock:
         if _state["running"]:
             _again["reason"] = reason
@@ -342,11 +354,12 @@ def remove_imported() -> Dict[str, int]:
     only under the listens lock and only while not cancelled, so once this
     transaction holds the lock no page of it can land afterwards. A connected
     ListenBrainz account reads its history again at once."""
+    import listenbrainz_history
     from canon import scrobbles
-    _again["reason"] = None
-    _cancel.set()
-    from desktop.p2p import load_meter
-    load_meter.listening.interrupt()
+    stop()
+    # The other import's session too, before the lock: remove_source clears
+    # its bounds, and a write of it waiting on the lock would land after
+    listenbrainz_history.stop()
     with transaction() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
         removed = scrobbles.remove_source(cur, "lastfm")
@@ -356,7 +369,6 @@ def remove_imported() -> Dict[str, int]:
     # No budget pause outlives the history: the next canon pass would resume
     # it (resume_below_budget) and read back what was just removed.
     _set(phase="idle", progress="", pct=None, error=None, paused=None, budget=False)
-    import listenbrainz_history
     listenbrainz_history.reopen("the other history removed")
     return {"listens": removed["listens"], "sessions": removed["sessions"],
             "waiting": removed["waiting"]}

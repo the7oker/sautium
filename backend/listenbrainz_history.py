@@ -35,8 +35,10 @@ Sautium submits what it plays (listenbrainz_submit), so the history hands
 this node's own listens back; a listen with a record of the same listen
 here already (play_stats.same_listen) never enters the room, and the walk
 stops short of the listen in progress, as Last.fm's does. Every write
-happens under the listens lock and only while not cancelled, so Remove and
-Disconnect, which take that lock, never see a page land after them. While a
+happens under the listens lock and only while not cancelled, so Remove,
+which takes that lock, never sees a page land after it (Disconnect stops the
+session too; what it writes meanwhile is imported history, which Disconnect
+keeps). While a
 session reads — pages or the export's lines — the scrobble canon places
 nothing (reading()) and the waiting names stay out of the MB slice stream
 (`reading_since`): the names join at the stream's ordinary pace when the
@@ -72,7 +74,7 @@ EXPORT_ASK_GROWTH = 1.5
 EXPORT_ASK_CAP = 120.0
 # Lines of the export placed per transaction
 BATCH = 1000
-SPOOL_DIR = Path(__file__).parent / "data" / "listenbrainz_export"
+EXPORT_DIR = Path(__file__).parent / "data" / "listenbrainz_export"
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _MEMBER = re.compile(r"^listens/\d{4}/\d{1,2}\.jsonl$")
@@ -139,12 +141,17 @@ def item(listen: Any) -> Optional[Dict[str, Any]]:
     artist, title = md.get("artist_name"), md.get("track_name")
     if not (isinstance(artist, str) and artist.strip() and isinstance(title, str) and title.strip()):
         return None
+    try:
+        played_at = datetime.fromtimestamp(int(at), tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        # A time no clock reads: not a listen
+        return None
     album = md.get("release_name")
     info = md.get("additional_info") if isinstance(md.get("additional_info"), dict) else {}
     mapping = md.get("mbid_mapping") if isinstance(md.get("mbid_mapping"), dict) else {}
     return {
         # Whole seconds: the export writes a float, the endpoint an integer
-        "played_at": datetime.fromtimestamp(int(at), tz=timezone.utc),
+        "played_at": played_at,
         "artist": artist.strip()[:500], "title": title.strip()[:500],
         "album": album.strip()[:500] if isinstance(album, str) and album.strip() else None,
         "artist_mbid": _first_uuid(info.get("artist_mbids")) or _first_uuid(mapping.get("artist_mbids")),
@@ -227,9 +234,10 @@ def start(reason: str) -> bool:
 
 def reopen(reason: str) -> None:
     """The other history was removed and this one's bounds cleared
-    (canon.scrobbles.remove_source): a session running now is stopped and
-    begins again at its end, reading the whole history; none running, one
-    begins."""
+    (canon.scrobbles.remove_source) — its remover stopped this session
+    (stop()) before it took the listens lock, so nothing of it lands after
+    the clear: a session still winding down begins again at its end, reading
+    the whole history; none running, one begins."""
     with _lock:
         if _state["running"]:
             _again["reason"] = reason
@@ -408,17 +416,23 @@ def _ask_delay(asked: int) -> float:
 
 
 def _save_export(user: str, export: Optional[Dict[str, Any]], **fields) -> None:
+    """The export's job as the row keeps it — under the listens lock and only
+    while not cancelled, as every write of a session: a Remove (which clears
+    it) never sees it written back after it."""
     if export is None:
-        db_execute("""UPDATE listenbrainz_import SET export_id = NULL, export_state = NULL,
-                                                    export_top_at = NULL, export_asked = 0
-                       WHERE username = %s""", (user,))
-        return
-    sets = ["export_id = %(id)s", "export_state = %(state)s::listenbrainz_export_state"]
-    params = {"id": export["export_id"], "state": export["status"], "u": user}
-    for k, v in fields.items():
-        sets.append(f"{k} = %({k})s")
-        params[k] = v
-    db_execute(f"UPDATE listenbrainz_import SET {', '.join(sets)} WHERE username = %(u)s", params)
+        sql, params = ("""UPDATE listenbrainz_import SET export_id = NULL, export_state = NULL,
+                                                        export_top_at = NULL, export_asked = 0
+                           WHERE username = %(u)s""", {"u": user})
+    else:
+        sets = ["export_id = %(id)s", "export_state = %(state)s::listenbrainz_export_state"]
+        params = {"id": export["export_id"], "state": export["status"], "u": user}
+        for k, v in fields.items():
+            sets.append(f"{k} = %({k})s")
+            params[k] = v
+        sql = f"UPDATE listenbrainz_import SET {', '.join(sets)} WHERE username = %(u)s"
+    with transaction() as cur:
+        _locked(cur)
+        cur.execute(sql, params)
 
 
 def _pending(api, token: str) -> Optional[Dict[str, Any]]:
@@ -456,18 +470,26 @@ def _from_export(user: str, token: str, row: Dict[str, Any]) -> bool:
         row = _row(user)
     export = {"export_id": row["export_id"], "status": row["export_state"]}
     asked = row["export_asked"]
+    wait = 0.0
     while export["status"] in ("waiting", "in_progress"):
         _set(phase="exporting",
              progress="ListenBrainz is preparing your history — this can take a while.")
-        if _cancel.wait(_ask_delay(asked)):
+        if _cancel.wait(max(wait, _ask_delay(asked))):
             raise _Stopped()
+        asked += 1
         try:
             export = api.export_status(token, export["export_id"])
+            wait = 0.0
         except api.NotFound:
             _save_export(user, None)
             _fail(user, "ListenBrainz no longer has the export of your history — Sync asks for a new one.")
             return False
-        asked += 1
+        except api.Unavailable as e:
+            # Not an answer about the export: the next ask on the schedule —
+            # after ListenBrainz's own pause, where it named one (a 429)
+            logger.info("ListenBrainz history: the export's status not read (%s) — asked again", e)
+            wait = getattr(e, "retry_after", 0.0)
+            continue
         _save_export(user, export, export_asked=asked)
     if export["status"] == "failed":
         _save_export(user, None)
@@ -483,6 +505,17 @@ def _export_top(export: Dict[str, Any]) -> Optional[datetime]:
     return None
 
 
+def _download(api, token: str, export_id: int, part: Path) -> None:
+    """The ZIP into `part`; a part written is the person's listens, so one a
+    failure cut short is never left behind."""
+    try:
+        with open(part, "wb") as out:
+            api.download_export(token, export_id, out)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
 def _place_export(user: str, token: str, export_id: int) -> bool:
     """The completed export downloaded to the spool, its listens placed batch
     by batch, the file removed, the watermark moved to the export's top, the
@@ -490,18 +523,26 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
     data, made for this node). False when ListenBrainz no longer has it."""
     import listenbrainz_api as api
     from desktop.p2p import load_meter
-    SPOOL_DIR.mkdir(parents=True, exist_ok=True)
-    path = SPOOL_DIR / f"{int(export_id)}.zip"
+    EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = EXPORT_DIR / f"{int(export_id)}.zip"
     part = path.with_suffix(".part")
     _set(phase="downloading", progress="Downloading your history from ListenBrainz…")
-    try:
-        with open(part, "wb") as out:
-            api.download_export(token, export_id, out)
-    except api.NotFound:
-        part.unlink(missing_ok=True)
-        _save_export(user, None)
-        _fail(user, "ListenBrainz no longer has the export of your history — Sync asks for a new one.")
-        return False
+    tries = 0
+    while True:
+        try:
+            _download(api, token, export_id, part)
+            break
+        except api.NotFound:
+            _save_export(user, None)
+            _fail(user, "ListenBrainz no longer has the export of your history — Sync asks for a new one.")
+            return False
+        except api.Unavailable as e:
+            # Asked again on the waiter's schedule: the export is ListenBrainz's
+            # for 30 days, and only Disconnect or Remove ends the wait for it
+            logger.info("ListenBrainz history: the export not downloaded (%s) — asked again", e)
+            if _cancel.wait(max(getattr(e, "retry_after", 0.0), _ask_delay(tries))):
+                raise _Stopped()
+            tries += 1
     part.replace(path)
     try:
         placed = 0
@@ -523,9 +564,12 @@ def _place_export(user: str, token: str, export_id: int) -> bool:
                 placed += len(batch)
             with transaction() as cur:
                 _locked(cur)
+                # The walk after it starts afresh from its own top: a cursor
+                # an earlier walk left would skip what lies above it
                 cur.execute("""UPDATE listenbrainz_import
                                   SET watermark_at = export_top_at, export_id = NULL, export_state = NULL,
-                                      export_top_at = NULL, export_asked = 0, last_sync_at = now()
+                                      export_top_at = NULL, export_asked = 0, last_sync_at = now(),
+                                      walk_top_at = NULL, walk_cursor_at = NULL, walk_fetched = 0
                                 WHERE username = %s""", (user,))
         logger.info("ListenBrainz history: the export placed — %d listens read", placed)
     finally:
@@ -550,9 +594,12 @@ def _walk(user: str, name: str, token: str, row: Dict[str, Any]) -> None:
     from desktop.p2p import load_meter
     after = row["watermark_at"] - LATE_WINDOW
     top = row["walk_top_at"] or _top()
-    cursor = row["walk_cursor_at"] or top + timedelta(seconds=1)
+    cursor = (row["walk_top_at"] and row["walk_cursor_at"]) or top + timedelta(seconds=1)
     fetched = row["walk_fetched"] if row["walk_top_at"] else 0
-    db_execute("UPDATE listenbrainz_import SET walk_top_at = %s WHERE username = %s", (top, user))
+    with transaction() as cur:
+        _locked(cur)
+        cur.execute("UPDATE listenbrainz_import SET walk_top_at = %s, walk_cursor_at = %s "
+                    "WHERE username = %s", (top, row["walk_top_at"] and row["walk_cursor_at"], user))
     _set(phase="fetching", progress="")
     with _Reading(user):
         while True:
@@ -601,8 +648,12 @@ def remove_imported() -> Dict[str, int]:
     (canon.scrobbles.remove_source), its cursor cleared — the export too, so
     a later Sync reads the whole history again. Native plays are untouched.
     A connected Last.fm account reads its history again at once."""
+    import lastfm_history
     from canon import scrobbles
     stop()
+    # The other import's session too, before the lock: remove_source clears
+    # its bounds, and a write of it waiting on the lock would land after
+    lastfm_history.stop()
     with transaction() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
         removed = scrobbles.remove_source(cur, SOURCE)
@@ -613,6 +664,5 @@ def remove_imported() -> Dict[str, int]:
     logger.info("ListenBrainz history removed: %d listens over %d tracks, %d waiting",
                 removed["listens"], removed["tracks"], removed["waiting"])
     _set(phase="idle", progress="", error=None, paused=None)
-    import lastfm_history
     lastfm_history.reopen("the other history removed")
     return {"listens": removed["listens"], "sessions": removed["sessions"], "waiting": removed["waiting"]}

@@ -784,6 +784,8 @@ async def lifespan(app: FastAPI):
     # Overlay Last.fm credentials from user_settings (Pydantic Settings
     # only reads .env at startup; the OAuth callback persists to DB).
     lastfm_auth.load_from_db()
+    import listenbrainz_auth
+    listenbrainz_auth.load_from_db()
 
     # Warm the external-API rate-limit cooldown cache from its table so a
     # restart mid-cooldown doesn't resume hammering a still-banning source.

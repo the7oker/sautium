@@ -12,6 +12,13 @@ name and a verdict (status()).
 
 Connecting is the import's first trigger and wakes the outbox; both are
 events (listenbrainz_history.start, listenbrainz_submit.wake).
+
+Whether a token is kept at all is also the process's own fact (held()),
+read once at the backend's start (load_from_db) and moved by this module's
+writers alone: the play tracker asks it on every track it begins, and a node
+with no account connected reads nothing more — as a node with no Last.fm
+session reads no scrobbling switch. Only a restore changes the token from
+outside, and a restore restarts the backend.
 """
 
 import json
@@ -30,6 +37,8 @@ USER_KEY = "listenbrainz.user"
 REFUSED_KEY = "listenbrainz.refused"
 SUBMIT_KEY = "listenbrainz.submit"
 
+_held = False
+
 
 def _get(key: str) -> Any:
     row = db_query_one("SELECT value FROM user_settings WHERE key = %(k)s", {"k": key})
@@ -41,6 +50,18 @@ def _put(key: str, value: Any) -> None:
                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
                                                   updated_at = CURRENT_TIMESTAMP""",
                (key, json.dumps(value)))
+
+
+def load_from_db() -> None:
+    """At the backend's start: whether a token is kept (held())."""
+    global _held
+    _held = token() is not None
+
+
+def held() -> bool:
+    """Whether an account is connected — this process's own fact, no
+    database read."""
+    return _held
 
 
 def token() -> Optional[str]:
@@ -67,6 +88,7 @@ def connect(new_token: str, name: str, submit: bool) -> None:
     """Keep a token ListenBrainz has just validated as `name`, with the
     person's choice of submitting. Another account's token starts afresh:
     the outbox held listens for the account before."""
+    global _held
     previous = user()
     if previous is not None and previous.lower() != name.lower():
         disconnect()
@@ -74,6 +96,7 @@ def connect(new_token: str, name: str, submit: bool) -> None:
     _put(USER_KEY, name)
     _put(SUBMIT_KEY, bool(submit))
     db_execute("DELETE FROM user_settings WHERE key = %s", (REFUSED_KEY,))
+    _held = True
     logger.info("ListenBrainz connected as %s", name)
 
 
@@ -82,6 +105,8 @@ def disconnect() -> None:
     sent to it (they would go to whatever account comes next), the import's
     cursor and its export. Imported listens stay — their removal is the
     person's own, separate act."""
+    global _held
+    _held = False
     db_execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([TOKEN_KEY, USER_KEY, REFUSED_KEY],))
     db_execute("DELETE FROM listenbrainz_outbox")
     db_execute("DELETE FROM listenbrainz_import")

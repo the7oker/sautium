@@ -170,9 +170,11 @@ def _scrobble_async(method: str, **kwargs) -> bool:
 
 
 def _submit(s: "_PlaySession") -> None:
-    """The listen to the ListenBrainz outbox, once — where the person's
-    switch is on (listenbrainz_submit.queue reads it)."""
-    if s.submitted:
+    """The listen to the ListenBrainz outbox, once — where an account is
+    connected (no database read where none is) and the person's switch is on
+    (listenbrainz_submit.queue reads it)."""
+    import listenbrainz_auth
+    if s.submitted or not listenbrainz_auth.held():
         return
     s.submitted = True
     try:
@@ -436,9 +438,13 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
             "update_now_playing", artist=ident["artist"] or "",
             title=ident["title"] or "", album=ident.get("album"),
             duration=int(ident["duration"]) if ident.get("duration") else None)
-        import listenbrainz_submit
-        listenbrainz_submit.playing_now(artist=ident["artist"] or "", title=ident["title"] or "",
-                                        album=ident.get("album"), duration=ident.get("duration"))
+        try:
+            import listenbrainz_submit
+            listenbrainz_submit.playing_now(artist=ident["artist"] or "", title=ident["title"] or "",
+                                            album=ident.get("album"), duration=ident.get("duration"))
+        except Exception as e:
+            # Never the status push's end: the listen goes on being tracked
+            logger.error("ListenBrainz: now-playing not sent: %s", e)
 
     _play_session.item = item
     _play_session.update(position, length)

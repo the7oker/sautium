@@ -102,6 +102,7 @@ def test_a_listen_reads_the_clients_mbids_before_the_mapping():
     nameless["track_metadata"]["track_name"] = " "
     assert listenbrainz_history.item(nameless) is None
     assert listenbrainz_history.item({"listened_at": True, "track_metadata": {}}) is None
+    assert listenbrainz_history.item({**_lb(0), "listened_at": 10 ** 20}) is None     # no clock reads it
 
 
 def test_an_export_is_read_member_by_member_its_other_lines_passed_over(tmp_path):
@@ -236,8 +237,11 @@ def node(scratch_dsn, fake, monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda *a, **k: None)
     monkeypatch.setattr(listenbrainz_history, "_notify", lambda: None)
     monkeypatch.setattr(listenbrainz_history, "_ask_delay", lambda asked: 0.01)
-    monkeypatch.setattr(listenbrainz_history, "SPOOL_DIR", tmp_path / "spool")
+    monkeypatch.setattr(listenbrainz_history, "EXPORT_DIR", tmp_path / "spool")
     monkeypatch.setattr(listenbrainz_submit, "_version", "9.9.9")
+    # The process's connected flag, put back after the test: a test of the
+    # tracker later in this process reads it
+    monkeypatch.setattr(listenbrainz_auth, "_held", False)
     listenbrainz_history._cancel.clear()   # start() clears it; these tests call _run directly
     listenbrainz_history._again["reason"] = None
     caplog.set_level(logging.DEBUG)
@@ -312,13 +316,40 @@ def test_the_first_sync_reads_the_whole_history_through_one_export_and_removes_i
     assert len([c for c in fake.calls if c[1] == "/1/export/7"]) == 2
     assert len(_asked(fake, "GET", "/1/export/7/download")) == 1
     assert fake.exports == {}                                  # deleted on ListenBrainz's side
-    assert list(listenbrainz_history.SPOOL_DIR.iterdir()) == []      # the ZIP removed once placed
+    assert list(listenbrainz_history.EXPORT_DIR.iterdir()) == []      # the ZIP removed once placed
     watermark, export_id, state, walk_top, error = _import_row(node)
     assert watermark is not None and export_id is None and state is None and walk_top is None
     assert error is None
     # The walk after the export read by max_ts, newest first
     assert _asked(fake, "GET", "/1/user/")[0][2]["max_ts"]
     assert listenbrainz_history.status()["waiting"] == 4
+
+
+def test_the_waiter_outlasts_a_lost_answer_and_a_download_cut_short(node, fake):
+    """An answer that is not about the export (a 502, a 429) is one more ask
+    on the schedule, never the session's end; a download cut short leaves no
+    part of the person's listens on disk and is asked again."""
+    fake.archive = _archive([_lb(0)])
+    fake.script = ["in_progress", "in_progress", "completed"]
+    fake.answers[("GET", "/1/export/7")] += [(502, {}, {"code": 502, "error": "bad gateway"}),
+                                             (429, {"X-RateLimit-Reset-In": "0.1"}, {"code": 429})]
+    fake.answers[("GET", "/1/export/7/download")].append((503, {}, {"code": 503, "error": "down"}))
+
+    listenbrainz_history._run(NAME.lower(), "connected")
+
+    assert [w[0] for w in _waiting(node)] == [T0]
+    assert len(_asked(fake, "GET", "/1/export/7/download")) == 2
+    assert list(listenbrainz_history.EXPORT_DIR.iterdir()) == []
+    assert _import_row(node)[0] is not None and _import_row(node)[4] is None
+
+
+def test_a_cancelled_session_writes_no_export_back(node):
+    with node.cursor() as cur:
+        cur.execute("INSERT INTO listenbrainz_import (username) VALUES (%s)", (NAME.lower(),))
+    listenbrainz_history._cancel.set()
+    with pytest.raises(listenbrainz_history._Stopped):
+        listenbrainz_history._save_export(NAME.lower(), {"export_id": 9, "status": "waiting"})
+    assert _import_row(node)[1] is None
 
 
 def test_a_restart_while_the_export_is_prepared_resumes_it_and_asks_for_no_second(node, fake):
@@ -409,8 +440,9 @@ def test_disconnect_while_the_export_is_prepared_ends_the_wait_and_writes_nothin
 
 def test_remove_takes_listenbrainz_listens_alone_and_reopens_the_other_history(node, monkeypatch):
     import lastfm_history
-    reopened = []
-    monkeypatch.setattr(lastfm_history, "reopen", reopened.append)
+    said = []
+    monkeypatch.setattr(lastfm_history, "stop", lambda: said.append("stop"))
+    monkeypatch.setattr(lastfm_history, "reopen", said.append)
     track = _own_listen(node, T0 - timedelta(days=2))
     with node.cursor() as cur:
         cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, source)
@@ -429,12 +461,14 @@ def test_remove_takes_listenbrainz_listens_alone_and_reopens_the_other_history(n
         cur.execute("SELECT (SELECT watermark_at FROM lastfm_import), "
                     "(SELECT watermark_at FROM listenbrainz_import)")
         assert cur.fetchone() == (None, None)
-    assert reopened == ["the other history removed"]
+    # The other's session stopped before the removal took the lock, reopened after it
+    assert said == ["stop", "the other history removed"]
 
 
 def test_removing_the_lastfm_history_reopens_this_one(node, monkeypatch):
     import lastfm_history
     reopened = []
+    monkeypatch.setattr(listenbrainz_history, "stop", lambda: reopened.append("stop"))
     monkeypatch.setattr(listenbrainz_history, "reopen", reopened.append)
     monkeypatch.setattr(lastfm_history, "_notify", lambda: None)
     with node.cursor() as cur:
@@ -444,7 +478,7 @@ def test_removing_the_lastfm_history_reopens_this_one(node, monkeypatch):
     lastfm_history.remove_imported()
 
     assert _import_row(node)[0] is None and _import_row(node)[3] is None
-    assert reopened == ["the other history removed"]
+    assert reopened == ["stop", "the other history removed"]
 
 
 # ---------------------------------------------------------------------------

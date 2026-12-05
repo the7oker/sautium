@@ -91,7 +91,7 @@ def playing_now(*, artist: str, title: str, album: Optional[str], duration: Opti
     """ListenBrainz's now-playing for a listen that began: sent once, off
     the poller's thread, never kept."""
     import listenbrainz_auth
-    if not (artist and title) or not listenbrainz_auth.submitting():
+    if not (artist and title) or not listenbrainz_auth.held() or not listenbrainz_auth.submitting():
         return
     token = listenbrainz_auth.token()
     listen = _listen({"artist": artist, "title": title, "release": album, "recording_mbid": None,

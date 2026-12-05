@@ -841,8 +841,12 @@ def _pick(row: Row, forms: List[str], names: List[Row], local: Dict[str, List[st
     row that match would have been (None when MB names no recording)."""
     ranked = []
     for i, n in enumerate(names):
+        # Last.fm's track MBID ranks its row first; ListenBrainz's recording
+        # MBID only a row whose title is the listen's — a client's wrong MBID
+        # never binds or mints another song (as stage A′ refuses it)
         if ((row["track_mbid"] and n["track_gid"] == row["track_mbid"])
-                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"])):
+                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"]
+                    and n["n"] in forms)):
             rank = -1
         elif n["n"] in forms:
             rank = forms.index(n["n"])
@@ -890,8 +894,12 @@ def _pick_confirmed(row: Row, forms: List[str], names: List[Row], local: Dict[st
     waits for it)."""
     ranked = []
     for i, n in enumerate(names):
+        # Last.fm's track MBID ranks its row first; ListenBrainz's recording
+        # MBID only a row whose title is the listen's — a client's wrong MBID
+        # never binds or mints another song (as stage A′ refuses it)
         if ((row["track_mbid"] and n["track_gid"] == row["track_mbid"])
-                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"])):
+                or (row.get("recording_mbid") and n["recording"] == row["recording_mbid"]
+                    and n["n"] in forms)):
             rank = -1
         elif n["n"] in forms:
             rank = forms.index(n["n"])
