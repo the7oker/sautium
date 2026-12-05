@@ -64,7 +64,10 @@ _remote_rr = 0                   # round-robin cursor
 # makes a TLS handshake a request; the httpx pool this replaced spared it, a
 # measured ~0.2 s). A stale source must cost a beat, not five seconds: a
 # client's first /health is where a dead peer hangs, and a client that fails
-# is dropped, so the next search asks its /health again.
+# is dropped, so the next search asks its /health again. A search beside one
+# in flight on the same source takes a client of its own rather than wait
+# behind it (a client is one exchange at a time: it keeps the last one's
+# status and deadline).
 REMOTE_PROBE_S = 2.0
 REMOTE_SEARCH_S = 5.0
 _remote_clients: dict = {}       # (url, node key, signer's key) -> (client, its lock)
@@ -75,14 +78,26 @@ SOURCES_KEY = "mb.search_sources"
 def _listed_sources() -> Optional[list]:
     """The slice cycle's last map (desktop/p2p/mb_slice_cycle.py), None
     before its first probe. A source is an address and the node key its
-    channel was pinned to there: an entry without the key (a map written by
-    a release before 2026-12-05, until the cycle's next probe writes it
-    again) is no source."""
+    channel was pinned to there. A map whose entries carry no key was written
+    by a release before 2026-12-05: it is read as no map yet, until the
+    cycle's next probe — which a search asks for — writes it again."""
     row = db_query_one(
         "SELECT value FROM user_settings WHERE key = %(k)s", {"k": SOURCES_KEY})
     if row is None:
         return None
-    return [s for s in row.get("value") or [] if s.get("url") and s.get("node")]
+    entries = row.get("value") or []
+    keyed = [s for s in entries if s.get("url") and s.get("node")]
+    return None if entries and not keyed else keyed
+
+
+def _ask_for_sources() -> None:
+    """Ask the launcher's P2P layer (or this backend's cycle) to probe the
+    sources again; it persists the fresh map and NOTIFYs sautium_mb_sources,
+    which pushes an {"t": "mb"} event to open tabs and moves the chip."""
+    try:
+        db_execute("NOTIFY sautium_mb_sources_request")
+    except Exception as e:
+        logger.debug(f"mb sources re-probe notify failed: {e}")
 
 
 def remote_sources(kind: Optional[str] = None) -> list:
@@ -141,9 +156,12 @@ def remote_search(q: str, limit: int = 10) -> dict:
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}
-    keys = {s["url"]: s["node"] for s in remote_sources("dump")}
+    listed = _listed_sources()
+    keys = {s["url"]: s["node"] for s in listed or [] if s.get("kind") == "dump"}
     dumps = list(keys)
     if not dumps:
+        if listed is None:
+            _ask_for_sources()
         return {"status": "no_peers"}
 
     now = time.monotonic()
@@ -180,7 +198,10 @@ def remote_search(q: str, limit: int = 10) -> dict:
                     BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url]),
                     threading.Lock())
             api, in_use = _remote_clients[source]
-        with in_use:
+        kept = in_use.acquire(blocking=False)
+        if not kept:
+            api = BackendAPIClient(url, peer=identity, remote=True, expected_pubkey=keys[url])
+        try:
             found = None
             if api.peer_pubkey is None:
                 api.session_deadline = time.monotonic() + REMOTE_PROBE_S
@@ -189,6 +210,9 @@ def remote_search(q: str, limit: int = 10) -> dict:
                 api.session_deadline = time.monotonic() + REMOTE_SEARCH_S
                 found = api.mb_search(q)
             refused = api.last_http_error
+        finally:
+            if kept:
+                in_use.release()
         if isinstance(found, dict) and isinstance(found.get("artists"), list):
             return {"status": "ok", "artists": found["artists"][:limit], "node": url}
         if refused == 429:
@@ -196,14 +220,9 @@ def remote_search(q: str, limit: int = 10) -> dict:
         with _remote_lock:
             _remote_clients.pop(source, None)
         logger.info(f"MB remote search via {url} failed ({f'HTTP {refused}' if refused else 'no answer'})")
-    # Every known source failed — the "dump node disappeared" moment.
-    # Ask the launcher's P2P layer to re-probe; it persists the fresh
-    # verdict (likely []) and NOTIFYs sautium_mb_sources, which pushes an
-    # {"t": "mb"} event to open tabs and flips the chip to disabled.
-    try:
-        db_execute("NOTIFY sautium_mb_sources_request")
-    except Exception as e:
-        logger.debug(f"mb sources re-probe notify failed: {e}")
+    # Every known source failed — the "dump node disappeared" moment: the
+    # fresh map is likely [], and the chip goes to disabled.
+    _ask_for_sources()
     return {"status": "no_peers"}
 
 from caa import CAA_FRONT_URL as _CAA_FRONT_URL

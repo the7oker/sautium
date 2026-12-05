@@ -34,7 +34,9 @@ DUMP, ASKER, STRANGER = Node("dump"), Node("asker"), Node("stranger")
 
 class Peer:
     """A dump node's peer surface: /health and /api/mb/search over TLS bound
-    to DUMP's key, recording who signed each search."""
+    to DUMP's key, recording who signed each search — as the launcher's
+    surface reads the request target (aiohttp's raw path) and as the Docker
+    node's does (serving.request_target)."""
 
     def __init__(self):
         self.searches: list = []
@@ -42,7 +44,8 @@ class Peer:
         self.loop = asyncio.new_event_loop()
         self.port = None
         ready = threading.Event()
-        threading.Thread(target=self._serve, args=(ready,), daemon=True).start()
+        self.thread = threading.Thread(target=self._serve, args=(ready,), daemon=True)
+        self.thread.start()
         assert ready.wait(10)
 
     async def _health(self, request):
@@ -50,9 +53,14 @@ class Peer:
         return web.json_response({"type": "sautium-peer", "node_id": DUMP.pub, "mb_dump": True})
 
     async def _search(self, request):
-        signer, error = peer_auth.verify_request(request.headers, DUMP.pub, "GET",
-                                                 request.raw_path, b"")
-        self.searches.append((request.query.get("q"), signer, error))
+        from serving import request_target
+        path, _, query = request.raw_path.partition("?")
+        signers = [peer_auth.verify_request(request.headers, DUMP.pub, "GET", target, b"")
+                   for target in (request.raw_path, request_target(
+                       {"raw_path": path.encode("latin-1"), "path": request.path,
+                        "query_string": query.encode("latin-1")}))]
+        assert signers[0] == signers[1]
+        self.searches.append((request.query.get("q"), *signers[0]))
         return web.json_response({"artists": [{"gid": "g-1", "name": request.query.get("q")}]})
 
     def _serve(self, ready):
@@ -75,6 +83,8 @@ class Peer:
     def close(self):
         asyncio.run_coroutine_threadsafe(self.runner.cleanup(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+        self.loop.close()
 
 
 @pytest.fixture(scope="module")
@@ -116,17 +126,22 @@ def _list(conn, sources):
 
 def test_a_search_is_signed_for_and_pinned_to_the_listed_key(node, peer):
     """And the source's /health is asked once: the next search is one
-    exchange on the client kept for it."""
+    exchange on the client kept for it. A search beside one in flight takes a
+    client of its own, which asks its own /health."""
     import mb_discovery
     peer.searches.clear()
     peer.healths = 0
+    asked = "Björk & Sigur Rós/~?"
     _list(node, [{"url": peer.url, "kind": "dump", "node": DUMP.pub}])
-    out = mb_discovery.remote_search("tangerine dream")
-    assert out == {"status": "ok", "artists": [{"gid": "g-1", "name": "tangerine dream"}],
-                   "node": peer.url}
+    out = mb_discovery.remote_search(asked)
+    assert out == {"status": "ok", "artists": [{"gid": "g-1", "name": asked}], "node": peer.url}
     assert mb_discovery.remote_search("klaus schulze")["status"] == "ok"
-    assert peer.searches == [("tangerine dream", ASKER.pub, None), ("klaus schulze", ASKER.pub, None)]
     assert peer.healths == 1
+    (_, in_use), = mb_discovery._remote_clients.values()
+    with in_use:
+        assert mb_discovery.remote_search("ash ra tempel")["status"] == "ok"
+    assert peer.healths == 2
+    assert peer.searches == [(q, ASKER.pub, None) for q in (asked, "klaus schulze", "ash ra tempel")]
 
 
 def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch):
@@ -162,19 +177,24 @@ def test_a_click_to_mints_slice_read_is_pinned_to_the_listed_key(node, peer, mon
     assert made == [STRANGER.pub, DUMP.pub]
 
 
-def test_an_entry_with_no_key_is_no_source(node, monkeypatch):
+def test_a_map_with_no_keys_is_no_map_yet(node, monkeypatch):
     """A map written before the sources carried their keys: nothing is
-    dialled, the chip says there is no source, until the cycle's next probe
-    writes the map again."""
+    dialled, the chip says the sources are being looked for, and a search
+    asks the cycle for the probe that writes the map again."""
     import mb_discovery
     monkeypatch.setattr("desktop.api_client.BackendAPIClient",
                         lambda *a, **kw: pytest.fail("a source with no key was dialled"))
-    monkeypatch.setattr(mb_discovery, "db_execute", lambda sql, *a: None)
-    _list(node, [{"url": "https://198.51.100.9:8801", "kind": "dump"}])
+    asked = []
+    monkeypatch.setattr(mb_discovery, "db_execute", lambda sql, *a: asked.append(sql))
+    _list(node, [{"url": "https://198.51.100.9:8801", "kind": "dump"},
+                 {"url": "https://198.51.100.10:8801", "kind": "replica"}])
     assert mb_discovery.remote_sources() == []
     assert not mb_discovery.remote_available()
-    assert mb_discovery.state() == {"available": False, "remote": False, "state": "none"}
+    assert mb_discovery.state() == {"available": False, "remote": False, "state": "searching"}
     assert mb_discovery.remote_search("sade") == {"status": "no_peers"}
+    assert asked == ["NOTIFY sautium_mb_sources_request"]
+    _list(node, [])
+    assert mb_discovery.state() == {"available": False, "remote": False, "state": "none"}
 
 
 def test_the_cycle_writes_each_sources_key_beside_its_address(monkeypatch):

@@ -181,8 +181,9 @@ def test_a_click_asks_for_its_name_in_the_stream_s_one_form(node, monkeypatch):
     asked = []
 
     class _Source:
-        def __init__(self, url, peer=None, remote=False):
-            assert remote               # a catalogue source is a peer, with or without an identity here
+        def __init__(self, url, peer=None, remote=False, expected_pubkey=None):
+            # a catalogue source is a peer, with or without an identity here, pinned to its listed key
+            assert remote and expected_pubkey == "ab" * 32
 
         def get_health(self):
             return {}
