@@ -313,8 +313,17 @@ def _write_listen(p: dict) -> None:
     canon's rewrite, which then carries it, or after it — the track read
     again once the lock is held, against what the rewrite left."""
     with _transaction(cursor_factory=RealDictCursor) as cur:
-        cur.execute(f"SELECT {_LISTEN_TRACK}::text AS t", p)
-        cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": cur.fetchone()["t"]})
+        held = None
+        while True:
+            cur.execute(f"SELECT {_LISTEN_TRACK}::text AS t", p)
+            track = cur.fetchone()["t"]
+            if track == held:
+                break
+            # A rewrite that committed between the read and its key moved the
+            # listen on, to a track whose next rewrite only that track's key
+            # holds off: its key too, until the read stands under the key held
+            cur.execute(TRACK_LISTENS_LOCK_SQL, {"k": TRACK_LISTENS_LOCK, "t": track})
+            held = track
         cur.execute(_INSERT_LISTEN, p)
         row = cur.fetchone()
         cur.execute(PLAY_STATS_SQL, {"ids": [row["track_id"] if row else p["tid"]]})

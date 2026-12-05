@@ -7,6 +7,7 @@ gone or the copy away, is never a way in: the slot takes a copy that opens,
 else streams, its origin untouched. Against a real PostgreSQL — a throwaway
 database built from the migrations — with a provider on no network."""
 
+import contextlib
 import sys
 import threading
 import time
@@ -547,7 +548,60 @@ def test_a_listen_saved_before_the_canons_rewrite_is_carried_by_it(node, lastfm,
     assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
 
 
-_STREAMED = pytest.mark.xfail(strict=True, reason=(
+def test_a_file_listen_whose_track_is_rewritten_twice_as_its_save_begins_is_written_on_the_last(
+        node, lastfm, scratch_dsn, monkeypatch):
+    """B-146: the save read its track, and a rewrite of it committed before
+    the save held that track's key — the file now on a second uuid, whose
+    own rewrite begins right after. The key of the first track holds off
+    none of the second's rewrites: the save reads its track again under the
+    key it holds, takes the next one's key, and writes once the read stands
+    — on the uuid the last rewrite leaves, never against a row a rewrite
+    has locked and then moved."""
+    from play_stats import TRACK_LISTENS_LOCK_SQL
+    from playback import tracker
+    it = _queue(node)[0]
+    first, second, last = it.track_id, str(uuid.uuid4()), str(uuid.uuid4())
+    _tick(node, "playing", 2.0)
+    started = tracker._play_session.started_at
+    _tick(node, "playing", 150.0)
+    in_flight = []
+
+    class _Keyed:
+        """The save's cursor, the two rewrites made around its first key."""
+
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, sql, params=None):
+            if sql != TRACK_LISTENS_LOCK_SQL or in_flight:
+                return self._cur.execute(sql, params)
+            _Rewriting(scratch_dsn, first, second).commit()        # before the key
+            self._cur.execute(sql, params)
+            in_flight.append(_Rewriting(scratch_dsn, second, last))  # after it
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+    real = tracker._transaction
+
+    @contextlib.contextmanager
+    def keyed(**kwargs):
+        with real(**kwargs) as cur:
+            yield _Keyed(cur)
+
+    monkeypatch.setattr(tracker, "_transaction", keyed)
+    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+    end.start()
+    assert _waiting_on_a_lock(node)                 # the save waits on the second rewrite
+    in_flight[0].commit()
+    end.join(10)
+    assert not end.is_alive() and tracker._play_session is None
+    assert _listens(node) == [(last, started, 150.0, True, False, node["files"][0])]
+    node["cur"].execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats")
+    assert node["cur"].fetchall() == [(last, 1, 0)]
+
+
+_STREAMED =pytest.mark.xfail(strict=True, reason=(
     "B-146: a streamed listen follows the canon's word — who owns the old → new map, and how long, "
     "is the design session's question (DATA-RACES-1-PROPOSAL §3)"))
 
