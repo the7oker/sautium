@@ -1214,8 +1214,9 @@ below bind with or without it.
    plain HTTP. No new `verify=False`, `CERT_NONE` or fallback to an
    unverified call: `tests/test_tls_trust.py` holds every client to the
    policy and names the few that are not, each with its reason — among
-   them three unpinned peer reads that predate it (`mb_discovery`,
-   `lan_discovery`, `upnp_service`; open, TLS-TRUST-1 O1). What fetches
+   them the unpinned `/health` probes that trust nothing they read
+   (`lan_discovery`, `upnp_service`; `mb_discovery`'s reads of a slice
+   source are pinned since 2026-12-05, B-257). What fetches
    through a TLS stack of its own (huggingface_hub and lyricsgenius by
    requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
    verifies with its own roots, outside this policy (O2).

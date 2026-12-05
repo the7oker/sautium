@@ -772,6 +772,10 @@ class BackendAPIClient:
             except OSError:
                 pass   # that stream ended in between and its reader closed the breaker
 
+    def mb_search(self, q: str) -> Optional[dict]:
+        """Artist candidates for `q` from a peer that holds the full MB dump."""
+        return self._get_json("/api/mb/search?" + urllib.parse.urlencode({"q": q}))
+
     def mb_slice(self, names: list[str]) -> Optional[dict]:
         """Fetch raw mb_* rows for artist names from a dump-holding peer.
         Long timeout: a batch of prolific namesakes is a large payload."""
