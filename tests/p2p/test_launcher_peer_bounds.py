@@ -121,23 +121,28 @@ def test_the_contact_log_keeps_what_its_columns_hold():
         "/api/mb/slice", json.dumps({"names": ["Nul\u0000name"]}).encode()) == 1
 
 
+def _quiet(server, monkeypatch):
+    monkeypatch.setattr(server, "_price", lambda: SimpleNamespace(
+        calibrate_w=lambda: None, w_ms=1.0))
+    monkeypatch.setattr(server, "_admission", lambda: None)
+
+
 def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
     from desktop import node_identity
+    from desktop.p2p import peer_auth
+    from tests.p2p.test_witness_launcher import Node, _tls_context
 
-    def no_tls():
-        raise RuntimeError("plain HTTP for the test")
-
-    monkeypatch.setattr(node_identity, "get_server_ssl_context", no_tls)
+    node = Node("launcher")
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: _tls_context(node))
 
     async def go():
         server = SyncServer("postgresql://unused", port=0)
-        monkeypatch.setattr(server, "_price", lambda: SimpleNamespace(
-            calibrate_w=lambda: None, w_ms=1.0))
-        monkeypatch.setattr(server, "_admission", lambda: None)
+        _quiet(server, monkeypatch)
         await server.start()
         try:
             port = server._site._server.sockets[0].getsockname()[1]
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", port, ssl=peer_auth.pinned_ssl_context(node.pub))
             writer.write(b"POST /api/chat/trigger-send HTTP/1.1\r\nHost: peer\r\n"
                          b"Content-Length: 0\r\nConnection: close\r\n\r\n")
             await writer.drain()
@@ -149,6 +154,34 @@ def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
 
     reply = asyncio.run(go())
     assert b" 404 " in reply.split(b"\r\n", 1)[0]
+
+
+def test_a_failed_tls_setup_opens_no_listener(monkeypatch):
+    """No plain HTTP on the port UPnP maps when the TLS setup fails: the
+    start raises before anything starts, and the caller's one error line says
+    why (SECURITY-PRE-RELEASE §8 Q5, BACKLOG B-108)."""
+    import socket
+
+    from desktop import node_identity
+
+    def broken():
+        raise OSError("the identity folder cannot be written")
+
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", broken)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = SyncServer("postgresql://unused", port=port)
+    _quiet(server, monkeypatch)
+    started = []
+    monkeypatch.setattr(server._contact_log, "start", lambda: started.append("contact log"))
+    with pytest.raises(RuntimeError, match="TLS setup failed, so it opens no listener: "
+                                           "the identity folder cannot be written"):
+        asyncio.run(server.start())
+    assert server._site is None and server._runner is None and started == []
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    asyncio.run(server.stop())
 
 
 def test_a_stored_reply_wakes_that_friends_stream():

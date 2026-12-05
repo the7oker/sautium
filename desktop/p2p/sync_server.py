@@ -2266,7 +2266,17 @@ class SyncServer:
         return app
 
     async def start(self):
-        """Build aiohttp app, bind to port, start serving."""
+        """Build aiohttp app, bind to port, start serving.
+
+        Over TLS bound to the node key, or not at all: a TLS setup that
+        fails raises before anything starts, and the port — the one UPnP
+        maps — has no listener (SECURITY-PRE-RELEASE §6 F2, §8 Q5; BACKLOG
+        B-108). The caller's log line is the one that says so."""
+        from desktop.node_identity import get_server_ssl_context
+        try:
+            ssl_ctx = get_server_ssl_context()
+        except Exception as e:
+            raise RuntimeError(f"the peer surface's TLS setup failed, so it opens no listener: {e}") from e
         try:
             def _prep():
                 with self._db() as conn:
@@ -2293,14 +2303,6 @@ class SyncServer:
         )
         await self._runner.setup()
 
-        # Enable TLS with self-signed certificate
-        ssl_ctx = None
-        try:
-            from desktop.node_identity import get_server_ssl_context
-            ssl_ctx = get_server_ssl_context()
-        except Exception as e:
-            logger.warning(f"TLS not available, falling back to HTTP: {e}")
-
         self._site = web.TCPSite(
             self._runner, "0.0.0.0", self.port, ssl_context=ssl_ctx,
             reuse_address=True,
@@ -2308,8 +2310,7 @@ class SyncServer:
         )
         try:
             await self._site.start()
-            proto = "HTTPS" if ssl_ctx else "HTTP"
-            logger.info(f"Sync server listening on {proto} port {self.port}")
+            logger.info(f"Sync server listening on HTTPS port {self.port}")
         except OSError as e:
             logger.error(f"Failed to bind port {self.port}: {e}")
             raise
