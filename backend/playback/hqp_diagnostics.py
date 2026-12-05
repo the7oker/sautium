@@ -1328,6 +1328,10 @@ def _rate_refused(f: dict, log: Optional[dict]) -> Optional[dict]:
         mode = rc.mode_kind(next((t["mode"] for t in reversed(f.get("ticks") or []) if t.get("mode")), None))
         check = rc.check(rc.Inputs(mode, 0, None, None, None), rc.Sources({}))
     said = line.group(0) if line else None
+    if said and cause.get("code") == "no_output_rate" and not any(g.cause == "rate" for g in check.groups):
+        # HQPlayer's word that its adaptive output rate found none, where the
+        # check names no such cause: not quoted beside a fixed rate's words
+        said = None
     words = rc.verdict(check, source, said, dsd=of_dsd)
     if words is None:
         return None

@@ -231,14 +231,27 @@ def test_a_modulator_that_takes_the_family_only_at_x1024_is_named_with_its_refus
     assert not rc.check(_adaptive(rates=SDM_44 + SDM_48[:4], refused={SDM_48[0]: 48000}), _src(96000)).groups
 
 
-def test_a_rate_under_the_source_is_never_one_the_adaptive_output_rate_picks():
-    # PCM up to 705.6 kHz, a 2^x "up" filter: 44.1 kHz is under a 48 kHz source — the fixed rule's to judge
-    pcm = Inputs("pcm", 705600, "grayed", Filter("demo-sinc-a", "2^x", True), Filter("demo-sinc-a", "2^x", True),
-                 (44100, 88200, 705600, 768000))
-    assert [(g.why, g.rate) for g in rc.check(pcm, _src(48000)).groups] == [("ceiling", 768000)]
-    # a default under the source: the family's rate from the source up is the one to pick
-    low = pcm._replace(rate=44100, nx=Filter("demo-gauss-x", "Any"), x1=None)
-    assert [(g.why, g.rate) for g in rc.check(low, _src(88200)).groups] == [("ceiling", 88200)]
+def test_a_rate_under_the_source_takes_by_what_was_measured_alone():
+    # PCM up to 705.6 kHz, a 2^x "up" filter never measured downward: 44.1 kHz takes a 48 kHz source
+    up = Filter("demo-sinc-a", "2^x", True)
+    pcm = Inputs("pcm", 705600, "grayed", up, up, (44100, 88200, 705600, 768000))
+    assert not rc.check(pcm, _src(48000)).groups
+    # an "up" filter HQPlayer stopped under the source's rate (engine 6.2.4): 44.1 kHz is no rate for it
+    stops = Filter("closed-form", "2^x", True)
+    measured = pcm._replace(nx=stops, x1=stops, measured="6.2.4")
+    assert [(g.why, g.rate) for g in rc.check(measured, _src(48000)).groups] == [("ceiling", 768000)]
+    # one not tried there only may stop: no claim of a stop, so it takes
+    assert not rc.check(pcm._replace(measured="6.2.4"), _src(48000)).groups
+    # a source above the chosen rate: HQPlayer converting it down is not judged by an unmeasured filter
+    assert not rc.check(pcm._replace(rate=88200), _src(192000)).groups
+
+
+def test_a_dsd_track_stopped_for_want_of_a_rate_is_named_as_a_dsd_track():
+    pcm = Inputs("pcm", 768000, "checked", PLAIN, PLAIN, (48000, 96000, 192000, 384000, 768000))
+    c = rc.check(pcm, Sources({176400: 1}, first=176400, of_dsd=2822400))
+    assert rc.verdict(c, 176400, None, dsd=2822400)["sentence"] == (
+        "HQPlayer picks the output rate itself, up to 768 kHz (adaptive output rate): it lists no rate of the "
+        "44.1k family, and it stopped on this DSD64 track.")
 
 
 def test_grayed_may_cross_the_family_where_the_filter_does_and_checked_never_does():

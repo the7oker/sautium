@@ -520,8 +520,10 @@ def _clear_bio_stubs(conn) -> dict:
     is this node's own copy of Last.fm (local only, fetched again by name),
     and the retention rule's "explicit, confirmed user action" guards what
     the owner holds, which loses nothing here — the row keeps Last.fm's page
-    and counts where it has them (the credit link, the rarity proxy) and only
-    a row of nothing else goes. Each artist is then due again by the bio
+    and counts where it has them (the credit link, the rarity proxy); a row
+    with no counts goes whole, its page link with it (chk_has_bio counts no
+    link — the rows of an older store, 5 on the master's copy), written again
+    at the bio step's next ask. Each artist is then due again by the bio
     step's own precondition (sql_queries.ARTIST_BIO_DUE) and its answer
     stored as it now is. The one predicate is lastfm.bio_text. Returns the
     counts."""

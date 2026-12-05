@@ -383,8 +383,9 @@ def check(inp: Inputs, src: Sources) -> Check:
 def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int, Tuple[int, ...]]]:
     """With the adaptive output rate on, why HQPlayer finds no output rate
     for the PCM source `s` (the module's docstring), among the rates of its
-    list from the source's up to the chosen one — a rate under the source is
-    a decimation, the fixed rate's rule's to judge: (why, rate, refused) —
+    list up to the chosen one: a rate the filter and the modulator take is
+    one — under the source, by what was measured alone (refusal: an "up"
+    filter's "may" is no claim of a stop, so it takes): (why, rate, refused) —
     "family" and the family's base, where its list holds no rate of the
     source's family; "ceiling" and the lowest rate of the family above the
     chosen one the filter and the modulator take; "modulator" and the base,
@@ -403,10 +404,11 @@ def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int
         return fs_in is not None and same_family(s, fs_in)
 
     def takes(r: int) -> bool:
-        return not (f is not None and f.ratio and refusal(f, s, r, inp.measured, stage)) and not refuses(r)
+        why = refusal(f, s, r, inp.measured, stage) if f is not None and f.ratio else None
+        return why in (None, "may") and not refuses(r)
 
     own = inp.adaptive == "checked"
-    if any(takes(r) for r in inp.rates if s <= r <= inp.rate and (not own or _base(r) == base)):
+    if any(takes(r) for r in inp.rates if r <= inp.rate and (not own or _base(r) == base)):
         return None
     family = [r for r in inp.rates if _base(r) == base]
     if not family:
@@ -649,7 +651,9 @@ def verdict(c: Check, source: Optional[int], line: Optional[str],
     of = (STAGE.format(stage=rate_name(source), dsd=dsd_name if dsd_name.startswith("DSD") else "DSD") if dsd
           else rate_name(source))
     if g.cause == "rate":
-        sentence = _rate_words(c, g, VERDICT_RATE, source=rate_name(source))
+        # a DSD track by its own name: the family judged is its converted rate's
+        sentence = _rate_words(c, g, VERDICT_RATE, source=(dsd_name if dsd_name.startswith("DSD") else "DSD")
+                               if dsd else rate_name(source))
         nxt = _rate_fix(c, g)
     elif g.cause == "modulator":
         sentence = VERDICT_MODULATOR.format(modulator=g.name, rate=rate_name(c.rate), engine=c.engine,

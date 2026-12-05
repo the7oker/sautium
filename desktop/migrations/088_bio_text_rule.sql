@@ -1,4 +1,4 @@
--- 087 — P2-CODE-1 (2026-12-05, B-27): the same DDL as 001_initial.sql's block,
+-- 088 — P2-CODE-1 (2026-12-05, B-27): the same DDL as 001_initial.sql's block,
 -- for nodes that ran the earlier files. Idempotent: a no-op on the schema 001
 -- just created.
 --
@@ -7,9 +7,10 @@
 -- rule 1, Last.fm's answer whole with its link and licence; the background
 -- pass embeds those bios again without them (rule 2), the old chunks searched
 -- until the new ones are written. A node with no model keeps them as they are.
-ALTER TABLE artist_bio_embeddings ADD COLUMN IF NOT EXISTS text_rule SMALLINT;
-UPDATE artist_bio_embeddings SET text_rule = 1 WHERE text_rule IS NULL;
-ALTER TABLE artist_bio_embeddings ALTER COLUMN text_rule SET NOT NULL;
+-- A constant default is stored in the catalogue, not written into each row: the
+-- table (an HNSW index, an updated_at trigger) is not rewritten at the start.
+ALTER TABLE artist_bio_embeddings ADD COLUMN IF NOT EXISTS text_rule SMALLINT NOT NULL DEFAULT 1;
+ALTER TABLE artist_bio_embeddings ALTER COLUMN text_rule DROP DEFAULT;
 
 -- A Last.fm row may hold its page and counts with no text: an artist Last.fm
 -- knows and has no bio for (lastfm.bio_text). 001 has allowed that since

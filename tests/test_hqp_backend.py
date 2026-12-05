@@ -6325,21 +6325,19 @@ def test_the_screen_says_which_tracks_in_the_queue_hqplayer_cannot_reach_at_its_
              "HQPlayer will stop on the 48 kHz tracks in the queue")
     fix = "Pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own settings (Output)"
     assert _rate_said(hqp_router.get_state(dsp=True)) == {"filter": [claim + ".", fix + "."]}
-    # grayed or checked: HQPlayer picks the rate as it plays, up to 705.6 kHz — the list's one 48k rate
-    # above it (B-32)
-    ceiling = ("the 48k family's rate it can play the 48 kHz tracks in the queue at is 768 kHz, above it, so it "
-               "will stop on them.")
-    raise_it = "Pick 768 kHz as the output rate: HQPlayer then picks every family's rate up to it."
-    for version, adaptive in enumerate((("1", "0"), ("1", "1")), start=2):
-        _settings_xml(tmp_path, adaptive, version)
-        assert _rate_said(hqp_router.get_state(dsp=True)) == {"rate": [
-            "HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): " + ceiling, raise_it]}
+    # grayed: HQPlayer picks the rate as it plays, 44.1 kHz among those it may — nothing to say
+    _settings_xml(tmp_path, ("1", "0"), 2)
+    assert "rate_check" not in hqp_router.get_state(dsp=True)
+    # checked: a rate of the source's family alone, and the list's one 48k rate is above 705.6 kHz (B-32)
+    _settings_xml(tmp_path, ("1", "1"), 3)
+    assert _rate_said(hqp_router.get_state(dsp=True)) == {"rate": [
+        "HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): the 48k family's rate it "
+        "can play the 48 kHz tracks in the queue at is 768 kHz, above it, so it will stop on them.",
+        "Pick 768 kHz as the output rate: HQPlayer then picks every family's rate up to it."]}
     # a pair never seen: not known, every claim hedged
     _settings_xml(tmp_path, ("0", "1"), 4)
     assert _rate_said(hqp_router.get_state(dsp=True)) == {
-        "filter": [claim + " unless its adaptive output rate is on.", fix + " if it is off."],
-        "rate": ["If HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate), " + ceiling,
-                 raise_it]}
+        "filter": [claim + " unless its adaptive output rate is on.", fix + " if it is off."]}
     # every track still to play refused, of one family: its rate at the same multiple is a fix too
     _settings_xml(tmp_path, ("0", "0"), 5)
     from playback import hqp_load
@@ -6729,6 +6727,26 @@ def test_a_list_hqplayer_refuses_is_asked_again_only_after_an_event_that_can_cha
     hb.change_dsp({"filter": "demo-gauss-x", "filter1x": "demo-gauss-x"})
     assert _wait(lambda: rates(mark) == 1, 8.0)
     assert _wait(lambda: not b._rate_refused and b._rate_check is not None and not b._rate_check.groups, 5.0)
+
+
+def test_the_held_rate_check_reads_the_lists_again_after_hqplayer_saved_its_settings(fake, output, monkeypatch,
+                                                                                    tmp_path):
+    """B-32: an output setting changed in HQPlayer's own window ("48k DSD")
+    changes the rates it lists with no mode moved and no return; its saved
+    settings.xml is the sign, read at the check's next event."""
+    from hqp_rate_check import Sources
+    mgr, b = _rate_queue(fake, output, monkeypatch, tmp_path, Sources({44100: 2, 48000: 1}, first=44100))
+    assert _wait(lambda: b.rate_notice() is not None, 5.0)
+    rates = lambda mark: [c for _, c in fake.arrivals[mark:]].count("GetRates")      # noqa: E731
+    mark = len(fake.arrivals)
+    b._rate_event()                                         # as the slot read moving asks
+    _polls(fake, 3)
+    assert rates(mark) == 0
+    _settings_xml(tmp_path, ("0", "0"), 2)                  # HQPlayer saved its settings anew
+    b._rate_event()
+    assert _wait(lambda: rates(mark) == 1, 5.0)
+    _polls(fake, 3)
+    assert rates(mark) == 1
 
 
 def _parked(fake, output, monkeypatch, tmp_path):

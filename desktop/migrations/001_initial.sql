@@ -2215,7 +2215,7 @@ CREATE TABLE IF NOT EXISTS artist_bio_embeddings (
     chunk_index INTEGER NOT NULL DEFAULT 0,
     chunk_text TEXT,
     -- The rule of the text the chunk was made from
-    -- (enrichment_embeddings.BIO_TEXT_RULE; 087): a bio whose chunks are of
+    -- (enrichment_embeddings.BIO_TEXT_RULE; 088): a bio whose chunks are of
     -- an older rule is embedded again by the background pass
     text_rule SMALLINT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,

@@ -242,21 +242,33 @@ def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothi
     assert _asked_info(sent) == ["121569", "[data]"]
 
 
-def test_delta_087_widens_an_older_databases_bio_check_and_is_a_no_op_on_001s(cur):
+def test_delta_088_brings_an_older_database_to_001s_and_runs_twice(cur):
     """A database made before 2026-03-24 holds the check "summary OR content"
     (001 widened it with no delta); the store of a no-bio answer and the
-    data step write a row of counts alone. 087 widens it, idempotently."""
+    data step write a row of counts alone. 088 widens it, idempotently."""
     import psycopg2
     delta = (Path(__file__).resolve().parent.parent / "desktop" / "migrations"
-             / "087_bio_text_rule.sql").read_text(encoding="utf-8")
+             / "088_bio_text_rule.sql").read_text(encoding="utf-8")
     artist = _owned_artist(cur, "Tia London")
     cur.execute("ALTER TABLE artist_bios DROP CONSTRAINT chk_has_bio")
     cur.execute("ALTER TABLE artist_bios ADD CONSTRAINT chk_has_bio "
                 "CHECK (summary IS NOT NULL OR content IS NOT NULL)")
     with pytest.raises(psycopg2.errors.CheckViolation):
         cur.execute("INSERT INTO artist_bios (artist_id, source, listeners) VALUES (%s, 'lastfm', 6)", (artist,))
+    # and a database with no text_rule: its chunks are of rule 1, the column left with no default
+    model = str(uuid.uuid4())
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'm', 1024)", (model,))
+    cur.execute("ALTER TABLE artist_bio_embeddings DROP COLUMN text_rule")
+    cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, chunk_text) "
+                "VALUES (%s, %s, %s, 0, 'Artist: Tia London.')",
+                (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]"))
     for _ in range(2):
         cur.execute(delta)
+    cur.execute("SELECT text_rule FROM artist_bio_embeddings")
+    assert cur.fetchall() == [(1,)]
+    cur.execute("SELECT is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'artist_bio_embeddings' AND column_name = 'text_rule'")
+    assert cur.fetchone() == ("NO", None)
     cur.execute("INSERT INTO artist_bios (artist_id, source, listeners) VALUES (%s, 'lastfm', 6)", (artist,))
     with pytest.raises(psycopg2.errors.CheckViolation):
         cur.execute("INSERT INTO artist_bios (artist_id, source) VALUES (%s, 'lastfm')", (str(uuid.uuid4()),))

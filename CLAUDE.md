@@ -581,8 +581,9 @@ See:
   error isolation. A failure on one track must not stop the run.
 - **Each step checks its own precondition.** The bio step
   (`background_enrichment._step_missing_artists`) picks only artists with
-  no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, every
-  asker's one precondition: "not found", "found, no bio" or an error); the gender and vocalist
+  no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
+  same for an opened composer's page and the manual run: "not found",
+  "found, no bio" or an error); the gender and vocalist
   classifiers (`LastFmService._update_artist_gender`,
   `_update_artist_is_vocalist`) run only on a bio just stored, etc.
 - **Explicit per-step stats.** Return a dict of `{step: count}` and log

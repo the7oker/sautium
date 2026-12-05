@@ -1638,6 +1638,9 @@ class HqpBackend(PlayerBackend):
         self._rate_due: Optional[set] = {"state", "lists"}
         self._rate_events = 0
         self._rate_reads: Optional[tuple] = None
+        # This machine's HQPlayer's settings.xml as read when the lists were
+        # (hqp_library.local_engine, one object a version of the file)
+        self._rate_settings = None
         self._rate_pending: Optional[tuple] = None
         self._rate_refused = False
         self._rate_woken = False
@@ -3565,7 +3568,11 @@ class HqpBackend(PlayerBackend):
         HQPlayer back or the mode moving ("lists"), a DSP change of this
         node's or the first time HQPlayer plays a slot of ours after the park
         ("again", once a park) — and any other event is spent unasked. The
-        park and its end are said once each."""
+        park and its end are said once each. The lists are asked again, too,
+        at any event after this machine's HQPlayer saved its settings anew:
+        an output setting changed in its own window ("48k DSD") changes the
+        rates it lists with no mode moved and no return (B-32)."""
+        import hqp_library
         with self._rate_lock:
             asks, raised = set(self._rate_due or ()), self._rate_events
         again = self._rate_refused
@@ -3576,8 +3583,9 @@ class HqpBackend(PlayerBackend):
         generation = self._queue.generation
         state = hqp.get_state() if "state" in asks or held is None else held[0]
         lists = held[1] if held is not None else None
+        saved = None if _stream_mode() else hqp_library.local_engine()
         if state is not None and (lists is None or again or "lists" in asks
-                                  or state.get("mode") != held[0].get("mode")):
+                                  or state.get("mode") != held[0].get("mode") or saved is not self._rate_settings):
             lists, refused = {}, []
             for name, ask in (("modes", hqp.get_modes), ("rates", hqp.get_rates),
                               ("filters", hqp.get_filters), ("shapers", hqp.get_shapers)):
@@ -3596,6 +3604,7 @@ class HqpBackend(PlayerBackend):
             logger.info("HQPlayer answers its lists again: the rate check judges anew")
         self._rate_spent(raised)
         self._rate_reads = (state, lists)
+        self._rate_settings = saved
         self._rate_pending = (state, lists, generation)
 
     def _rate_park(self, refused: list) -> None:

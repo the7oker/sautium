@@ -477,9 +477,9 @@ NEGATIVE_CACHE_WINDOW = """
 
 # Whether Last.fm is due to be asked for the bio of an `artists` row aliased
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
-# B-27) and no verdict of the source within its window — the one precondition
-# of every asker (the background step, an opened composer's page, the
-# pipeline's network half).
+# B-27) and no verdict of the source within its window — the precondition of
+# the background step, an opened composer's page and the manual run's
+# network half (Pipeline B).
 ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                     WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
                       AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))
