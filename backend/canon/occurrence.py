@@ -714,7 +714,11 @@ _FILES_SQL = """
                             WHERE am.artist_id = a.id) AS mbids
              FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
             WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) pa ON true
-      LEFT JOIN mb_recording r ON r.gid = CAST(f.rec AS uuid)
+      -- a gid MusicBrainz merged since the file was stamped reads the
+      -- recording it went into: a dump holds the target alone (B-265)
+      LEFT JOIN mb_recording r ON r.id = coalesce(
+           (SELECT r0.id FROM mb_recording r0 WHERE r0.gid = CAST(f.rec AS uuid)),
+           (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = CAST(f.rec AS uuid)))
      WHERE CAST(:v AS int[]) IS NULL OR av.album_id IN (
            SELECT album_id FROM album_variants WHERE id = ANY(CAST(:v AS int[])))
 """

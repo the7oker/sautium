@@ -46,7 +46,8 @@ def _clean_mb(cur, monkeypatch):
     import database
     monkeypatch.setattr(content, "SessionLocal", database.SessionLocal)
     cur.execute("TRUNCATE mb_artist, mb_artist_alias, mb_artist_credit, mb_artist_credit_name, "
-                "mb_recording, mb_track, mb_medium, mb_release, mb_release_group, track_mbids, "
+                "mb_recording, mb_recording_gid_redirect, mb_track, mb_medium, mb_release, "
+                "mb_release_group, track_mbids, "
                 "ai_artist_verdicts, artist_loose_candidates, mbws_answers, mbws_artists, "
                 "mbws_release_groups, mbws_releases, mbws_recordings, mbws_credits, "
                 "mbws_artist_release_groups, mbws_queue CASCADE")
@@ -681,3 +682,54 @@ def test_a_rehome_takes_its_recordings_slots_and_puts_another_recordings_on_its_
                 "JOIN track_artists ta ON ta.track_id = tr.id AND ta.role = 'primary' "
                 "JOIN artists a ON a.id = ta.artist_id WHERE at.album_id = %s", (album,))
     assert [tuple(r.values()) for r in cur.fetchall()] == [(old, "Azure‐te", artist)]
+
+
+def _merged_away(cur, mb, title, artist):
+    """A recording MusicBrainz names `title` and an MBID it merged into it
+    since (the dump holds the target's row and the redirect alone)."""
+    target = _recording(mb, title, artist)
+    old = mbid()
+    cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                "SELECT %s, id FROM mb_recording WHERE gid = %s", (old, target))
+    return old
+
+
+def test_a_file_stamped_with_a_merged_recordings_mbid_reads_the_recording_it_went_into(
+        cur, mb, library, monkeypatch):
+    """B-265: the file's binding names an MBID MusicBrainz has since merged
+    into the recording it names "Señorita"; a node with the dump reads that
+    name through the dump's redirect, as a node fed by slices follows
+    MusicBrainz's forward. Red before: the file stayed on its tag's title."""
+    import mb_backend
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
+    cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '\"d1\"')")
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"))
+    _bind(cur, "Senorita", _merged_away(cur, mb, "Señorita", "Camila Cabello"))
+    _settle()
+    assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Camila Cabello"))]
+
+
+def test_the_redirects_loaded_after_the_dump_wake_the_artists_of_the_files_they_redirect(
+        cur, mb, library, monkeypatch, tmp_path):
+    """A dump node whose load predates the table loads it at its next update
+    (a table its completed load lacks) and wakes the canon of the owned
+    artists whose files carry a merged MBID — no one else's."""
+    import mb_dump_load
+    from uuid_utils import artist_uuid
+    _import(_md(library, "Romance", 1, "Senorita", "Camila Cabello", 191.0, album="Romance"),
+            _md(library, "Sorcerer", 1, "Aida", "Miles Davis", 300.0, album="Sorcerer"))
+    _bind(cur, "Senorita", _merged_away(cur, mb, "Señorita", "Camila Cabello"))
+    _bind(cur, "Aida", _recording(mb, "Aida", "Miles Davis"))
+    cur.execute("UPDATE artists SET last_mb_sync = now()")
+    loaded = []
+    monkeypatch.setattr(mb_dump_load, "latest_version", lambda: "v1")
+    monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: "v1")
+    monkeypatch.setattr(mb_dump_load, "stats", lambda: {"loaded": True,
+                                                        "missing_tables": ["mb_recording_gid_redirect"]})
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "stream_load",
+                        lambda archive, version, cb, tables, hold: loaded.extend(tables))
+    assert mb_dump_load.download_and_load()["added"] == ["mb_recording_gid_redirect"]
+    assert loaded == [("mb_recording_gid_redirect", "recording_gid_redirect")]
+    cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL")
+    assert [r["id"] for r in cur.fetchall()] == [str(artist_uuid("Camila Cabello"))]
