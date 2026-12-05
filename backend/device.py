@@ -284,8 +284,9 @@ def heavy_pass(name: str, *, wait: bool = True,
     While a pass holds it or waits for it, the next one waits its turn — or,
     with `wait=False`, does not hold it and is False inside at once. Once the
     node stops (close_heavy_passes) every pass is False inside. The end gives
-    back the allocator's free blocks, then frees the accelerator. `on_wait(True)` runs before a wait for its turn
-    and `on_wait(False)` after it, outside the lane's lock: what the pass
+    back the allocator's free blocks, then frees the accelerator.
+    `on_wait(True)` runs before a wait for its turn and `on_wait(False)`
+    after it, outside the lane's lock: what the pass
     holds is not held through another's turn — the one before it may wait for
     the music as long as a listening (MODELS-RUN-1). A waiter whose `stop()`
     is set leaves the queue at interrupt_waits(), False inside."""

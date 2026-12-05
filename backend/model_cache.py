@@ -168,10 +168,11 @@ def _snapshot(name: str, revision: str) -> str:
 def from_hub(load, name: str, **kwargs):
     """`load(folder, …)` — a from_pretrained, or a constructor that takes
     `local_files_only` — on the folder of the model's pinned snapshot, whole
-    in the cache (_snapshot; fetch brings it). A folder, not the name: sentence-transformers' processor
-    lookups drop the revision and the cache-only flag they are given, and
-    would ask the Hub for the files at `main` on every load. A model with no
-    pinned commit or no file list is refused (KeyError)."""
+    in the cache (_snapshot; fetch brings it). A folder, not the name:
+    sentence-transformers' processor lookups drop the revision and the
+    cache-only flag they are given, and would ask the Hub for the files at
+    `main` on every load. A model with no pinned commit or no file list is
+    refused (KeyError)."""
     return load(_snapshot(name, HUB_REVISIONS[name]), local_files_only=True, **kwargs)
 
 
