@@ -5780,7 +5780,7 @@ def test_a_takeover_read_past_the_advances_deadline_is_still_the_takeover(fake, 
             with fake._lock:
                 _roon_started_since_the_last_read(fake)
                 fake.state = int(PlaybackState.STOPPED)     # HQPlayer took its Play and stopped at once
-            world.clock.jump(att.advance["deadline"] - world.clock.time() + 0.5)
+            world.clock.jump(att.advance["deadline"] - world.clock.monotonic() + 0.5)
             world.reads(1, seconds=0)                       # the one read that finds both
             assert (att.end, att.verdict["code"]) == ("superseded", "interrupted")
             world.reads(4)

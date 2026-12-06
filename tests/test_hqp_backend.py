@@ -2123,8 +2123,9 @@ def traced(fake, monkeypatch):
 def _now() -> float:
     """The time by the playback modules' clock — the test's own, which its
     waits move (playback_clocks.World.until): what a tick, a status said or
-    an attempt is stamped with, never the wall."""
-    return diag.time.time()
+    an attempt is stamped with — its monotonic reading (B-272), never the
+    wall."""
+    return diag.time.monotonic()
 
 
 def _closed(timeout=10.0):
@@ -2132,8 +2133,14 @@ def _closed(timeout=10.0):
     return diag.attempts()[0]
 
 
-def test_a_jump_that_plays_is_judged_played(traced, fake):
+def test_a_jump_that_plays_is_judged_played(traced, fake, wall_step):
+    """B-272: the attempt's window, and every moment it judges — the
+    client's stamps, the poller's ticks, the meter's — are on the monotonic
+    clock: a step of the wall clock after the jump went out (the lab VM's
+    time sync) moves none of them, and the jump that played is judged
+    played. On the wall clock its ticks fell before the jump."""
     assert traced.select(2)
+    wall_step()
     a = _closed()
     assert a.intent == "select" and a.end == "window"
     assert a.verdict["code"] == "played", a.verdict
@@ -3781,7 +3788,7 @@ def bare(fake):
 
 
 def test_a_seek_sent_after_a_tick_was_asked_moves_nothing_that_tick_read(bare):
-    t0 = time.time() - 30.0
+    t0 = time.monotonic() - 30.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     for k in (1, 2, 3):
         _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0), t0 + k)
@@ -3794,7 +3801,7 @@ def test_a_seek_sent_after_a_tick_was_asked_moves_nothing_that_tick_read(bare):
 
 
 def test_a_starts_own_seek_moves_no_clock_of_the_take_that_plays(bare):
-    t0 = time.time() - 30.0
+    t0 = time.monotonic() - 30.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     for k in (1, 2, 3):
         _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0), t0 + k)
@@ -3805,7 +3812,7 @@ def test_a_starts_own_seek_moves_no_clock_of_the_take_that_plays(bare):
 
 
 def test_a_seek_of_the_persons_before_the_start_was_heard_seeds_no_clock(bare):
-    t0 = time.time() - 30.0
+    t0 = time.monotonic() - 30.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     bare._seek_mark = (197.0, t0 + 0.1, None)           # it may be the entry's before
     _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0), t0 + 1)
@@ -3815,7 +3822,7 @@ def test_a_seek_of_the_persons_before_the_start_was_heard_seeds_no_clock(bare):
 
 
 def test_a_seek_of_the_persons_after_the_start_was_heard_sets_the_clock_it_begins(bare):
-    t0 = time.time() - 30.0
+    t0 = time.monotonic() - 30.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0), t0 + 1)
     assert bare._clock is None                          # the start not heard yet
@@ -3827,7 +3834,7 @@ def test_a_seek_to_an_entrys_end_seeds_no_clock_of_the_entry_hqplayer_moves_on_t
     """The person drags to the end of entry A after the tick at t0 + 5 was
     asked; HQPlayer moves on to B at once, one run of sound, before a tick
     reads A again: B's clock begins at its own start."""
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     for k in range(1, 6):
         _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, float(k)), t0 + k)
@@ -3842,7 +3849,7 @@ def test_a_resumes_own_seek_seeds_only_the_entry_it_selected(bare, read):
     """A resume near the end of entry A — its SelectTrack, Seek 297, Play —
     then HQPlayer's gapless move onto B, whether a tick read A first or
     not: B's clock begins at 0, A's at the resume's second."""
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     _clock_tick(bare, _attempt_at(t0 - 5.0), _sound(t0 - 6.0, t0 - 5.8, last=t0 - 5.0),
                 _status(PlaybackState.STOPPED, 4, 0.0, uri=""), t0 - 0.5)
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
@@ -3856,7 +3863,7 @@ def test_a_resumes_own_seek_seeds_only_the_entry_it_selected(bare, read):
 
 
 def test_a_superseded_starts_seek_seeds_no_clock_of_the_take_that_plays(bare):
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     _clock_tick(bare, _attempt_at(t0 - 5.0), _sound(t0 - 6.0, t0 - 5.8, last=t0 - 5.0),
                 _status(PlaybackState.STOPPED, 4, 0.0, uri=""), t0 - 0.5)
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
@@ -3867,7 +3874,7 @@ def test_a_superseded_starts_seek_seeds_no_clock_of_the_take_that_plays(bare):
 
 
 def test_a_seek_of_the_persons_inside_the_stretch_sets_the_clock_and_the_stretch_stays(bare):
-    t0 = time.time() - 30.0
+    t0 = time.monotonic() - 30.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     for k in (1, 2):
         _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0), t0 + k)
@@ -3880,7 +3887,7 @@ def test_a_seek_of_the_persons_inside_the_stretch_sets_the_clock_and_the_stretch
 
 
 def test_on_hqplayer_5_the_same_entry_played_again_runs_no_clock_before_its_start_is_heard(bare):
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     for k in range(1, 6):               # a 19 s delay: the first take's stretch lasts to t0 + 21.2
         _clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, None, float(k), delay=19.0), t0 + k)
@@ -3894,7 +3901,7 @@ def test_on_hqplayer_5_the_same_entry_played_again_runs_no_clock_before_its_star
 
 
 def test_a_pause_holds_what_the_last_playing_tick_handed_on(bare):
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     last = [_clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0, delay=19.0), t0 + k)
             for k in range(1, 13)][-1]
@@ -3904,7 +3911,7 @@ def test_a_pause_holds_what_the_last_playing_tick_handed_on(bare):
 
 
 def test_a_pause_and_a_play_on_run_the_clock_no_further_than_the_stretch(bare):
-    t0 = time.time() - 60.0
+    t0 = time.monotonic() - 60.0
     att, sound = _attempt_at(t0), _sound(t0, t0 + 0.2)
     outs = [_clock_tick(bare, att, sound, _status(PlaybackState.PLAYING, 5, 0.0, delay=1.0), t0 + k)
             for k in (1, 2)]
@@ -5433,7 +5440,7 @@ def test_hqplayers_own_advance_seen_after_a_removal_before_its_entry_starts_the_
     stopped = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="", position=0.0,
                           length=0.0, volume=-3.0, tracks_total=4, track_serial=11)
     # HQPlayer's playlist as that tick reads it: C's entry is found by what it is, not at the stale index
-    att = b._advance(stopped, time.time(), [f"file:///E:/Music/A/0{i}.flac" for i in (2, 3, 4, 5)])
+    att = b._advance(stopped, time.monotonic(), [f"file:///E:/Music/A/0{i}.flac" for i in (2, 3, 4, 5)])
     try:
         assert att is not None and att.intent == "advance"
         assert (b._starts_already(D), b._starts_already(E)) == (True, False)
@@ -5463,7 +5470,7 @@ def test_hqplayers_own_advance_finds_its_entry_by_what_it_is_not_at_a_stale_inde
     assert q.remove(1) is A
     stopped = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="", position=0.0,
                           length=0.0, volume=-3.0, tracks_total=4, track_serial=11)
-    att = b._advance(stopped, time.time(), [f"file:///E:/Music/A/0{i}.flac" for i in (2, 3, 4, 5)])
+    att = b._advance(stopped, time.monotonic(), [f"file:///E:/Music/A/0{i}.flac" for i in (2, 3, 4, 5)])
     try:
         assert att is not None and b._starts_already(E)
     finally:
@@ -5483,7 +5490,7 @@ def test_hqplayers_own_advance_finds_its_entry_by_what_it_is_not_at_a_stale_inde
     before = TrackStatus(state=PlaybackState.PLAYING, track_index=2, track_id="", position=297.0, length=300.0,
                          volume=-3.0, uri=gone, tracks_total=3, track_serial=10)
     b2._before = (before, (2, q2.item_at(2), False))
-    att = b2._advance(stopped, time.time(), ["file:///E:/Music/A/01.flac", gone, "file:///E:/Music/A/03.flac"])
+    att = b2._advance(stopped, time.monotonic(), ["file:///E:/Music/A/01.flac", gone, "file:///E:/Music/A/03.flac"])
     try:
         assert att is not None, "HQPlayer's own advance from an entry nothing names is not watched"
     finally:
@@ -5492,7 +5499,7 @@ def test_hqplayers_own_advance_finds_its_entry_by_what_it_is_not_at_a_stale_inde
             att.request_end("superseded")
             hqp_meter.meter.unwatch(att.id)
     # ...and it is the entry AFTER that place that is asked about: another controller's there opens none
-    assert b2._advance(stopped, time.time(), ["file:///E:/Music/A/01.flac", gone,
+    assert b2._advance(stopped, time.monotonic(), ["file:///E:/Music/A/01.flac", gone,
                                               "http://127.0.0.1:30000/1/stream.raw"]) is None
 
 
@@ -5511,7 +5518,7 @@ def test_hqplayers_own_advance_on_a_tail_mirror_starts_the_track_after_it(fake):
     b._before = (before, (3, C, False))
     stopped = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="", position=0.0,
                           length=0.0, volume=-3.0, tracks_total=4, track_serial=11)
-    att = b._advance(stopped, time.time(), ["file:///E:/Music/X/removed.flac"]
+    att = b._advance(stopped, time.monotonic(), ["file:///E:/Music/X/removed.flac"]
                      + [f"file:///E:/Music/A/0{i}.flac" for i in (3, 4, 5)])
     try:
         assert att is not None and att.intent == "advance" and b._starts_already(D)
@@ -8857,22 +8864,22 @@ def test_a_starts_long_build_names_its_setting_and_whether_it_crosses_families(f
     b._rate_check = types.SimpleNamespace(rate=768000, first=44100,
                                           key=("pcm", 768000, "one-x", "n-x", None, None))
     b._rate_gen, b._rate_slot = b._queue.generation, 1
-    _, at, facts = b._long_build({"since": clock.time() - 0.1, "command": "Play", "silent": True})
+    _, at, facts = b._long_build({"since": clock.monotonic() - 0.1, "command": "Play", "silent": True})
     assert asked == [{"rate_out": 768000, "src_rate": 44100, "filter": "one-x", "shaper": None}]
     assert (facts["cross"], facts["source"], facts["rate"]) == (True, 44100, 768000)
     assert 0.2 <= at - clock.monotonic() <= 0.4
     b._rate_check = types.SimpleNamespace(rate=705600, first=96000,
                                           key=("sdm", 705600, "one-x", "n-x", "ASDM7", None))
-    _, _, facts = b._long_build({"since": clock.time(), "command": "Play", "silent": True})
+    _, _, facts = b._long_build({"since": clock.monotonic(), "command": "Play", "silent": True})
     assert asked[-1]["filter"] == "n-x" and asked[-1]["shaper"] == "ASDM7" and facts["cross"] is True
-    _, _, facts = b._long_build({"since": clock.time(), "command": "SetFilter", "silent": True})
+    _, _, facts = b._long_build({"since": clock.monotonic(), "command": "SetFilter", "silent": True})
     assert asked[-1] == {} and facts["cross"] is None
     # Review round 1 M3: a check judged for another queue, or a start to a
     # slot it was not judged for, names no setting
-    _, _, facts = b._long_build({"since": clock.time(), "command": "SelectTrack", "silent": True})
+    _, _, facts = b._long_build({"since": clock.monotonic(), "command": "SelectTrack", "silent": True})
     assert asked[-1] == {} and facts["cross"] is None            # no start slot known: not the check's
     b._rate_gen = b._queue.generation - 1
-    _, _, facts = b._long_build({"since": clock.time(), "command": "Play", "silent": True})
+    _, _, facts = b._long_build({"since": clock.monotonic(), "command": "Play", "silent": True})
     assert asked[-1] == {} and facts["cross"] is None
 
 
@@ -10283,24 +10290,13 @@ def test_a_silence_ends_the_sequence_that_met_it(fake, monkeypatch):
 
 
 def test_a_question_is_stamped_when_its_bytes_go_not_while_it_waits_for_the_connection(
-        fake, monkeypatch, wall_step):
+        fake, wall_step):
     """A status asked while another thread's request holds the connection is
     stamped as it is sent, after that request — the moment HQPlayer was
     asked, which orders it exactly against a command another thread sends.
-    The client's stamp is read here on the clock the fake's wire is stamped
-    on, its monotonic one: what is judged is the moment it is taken, and the
-    lab VM's time sync steps the wall clock (B-261) — so "stepped" here steps
-    only the wall clock of the rest of the product."""
-    import hqplayer_client
-    jumped = hqplayer_client.time
-
-    class Monotonic:
-        def __getattr__(self, name):
-            return getattr(jumped, name)
-
-        def time(self):
-            return jumped.monotonic()
-    monkeypatch.setattr(hqplayer_client, "time", Monotonic())
+    The client stamps it on the monotonic clock (B-272), the one the fake's
+    wire is stamped on: a step of the wall clock between the two requests
+    (the lab VM's time sync, B-261) moves neither."""
     link = _link()
     fake.service["State"] = 0.6
 
@@ -13843,6 +13839,46 @@ def test_a_tap_on_a_gap_answers_the_gaps_words(fake, output, monkeypatch):
     answer = player_router.jump(player_router.JumpRequest(index=2))
     assert answer == {"ok": False, "index": 2,
                       "refusal": "it is not on this HQPlayer — its file left the library"}
+
+
+@pytest.mark.parametrize("how", ["mirror", "attach"])
+def test_a_cue_slices_look_for_its_cut_holds_no_reader_of_the_queue(fake, monkeypatch, how):
+    """B-243: at every mirroring HQPlayer's output reads each slot's way in
+    again (_ways_in), as an attach does (PlaybackManager._reresolve) — for a
+    CUE slice, a look on disk for its cut: a stat of its image's source. It
+    ran under the queue's own lock, so a disk slow to answer held every
+    reader of the queue — the status, the pages, the poller. The look is
+    made outside it now, and what it found lands under it once it answers."""
+    from playback import substitute
+    from streaming import transcode
+    mgr = PlaybackManager()
+    q = mgr.queue
+    q.replace([_item("E:/Music/B/disc.flac", 11, cue_start=0.0, cue_end=200.0),
+               _item("E:/Music/B/disc.flac", 12, cue_start=200.0)])
+    b = HqpBackend(emit=lambda *_: None, queue=q)
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        substitute._prepared(it, None) for it in items])
+    looking, answers = threading.Event(), threading.Event()
+
+    def cut_cached(path, start, end):           # the music disk, slow to answer
+        looking.set()
+        assert answers.wait(10)
+        return False
+    monkeypatch.setattr(transcode, "cut_cached", cut_cached)
+    reader = threading.Thread(target=b._ways_in if how == "mirror" else lambda: mgr._reresolve(b))
+    reader.start()
+    try:
+        assert looking.wait(5), "no cut was looked for"
+        free = q._lock.acquire(timeout=2.0)
+        if free:
+            q._lock.release()
+        assert free, "the queue's lock is held while the disk is asked"
+        assert [it.opener().get("kind") for it in q.snapshot()] == ["file", "file"]   # read, as it stands
+    finally:
+        answers.set()
+        reader.join(5)
+    assert not reader.is_alive()
+    assert [it.opener().get("prepare") for it in q.snapshot()] == ["cut", "cut"]
 
 
 @pytest.mark.parametrize("position", ["end", "next"])
@@ -18027,9 +18063,10 @@ def test_the_six_read_on_through_a_silence_and_a_build_hqplayer_did_not_finish(f
     before = _both_say(server, "hqplayer_filter_facts", {"name": "demo-sinc-a"})
     link = hl.selected()
     if how == "silence":
-        link.silent_since = time.time()
+        link.silent_since = time.monotonic()
     else:
-        link.build.state = {"since": time.time(), "command": "SetFilter", "silent": True, "unfinished": True}
+        link.build.state = {"since": time.monotonic(), "command": "SetFilter", "silent": True,
+                            "unfinished": True}
     assert _both_say(server, "hqplayer_filter_facts", {"name": "demo-sinc-a"}) == before
     assert before[0].startswith("demo-sinc-a — a filter HQPlayer lists in PCM mode.\nMeasured on HQPlayer engine")
 

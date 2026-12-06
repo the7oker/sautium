@@ -246,7 +246,10 @@ class CommandOutcome:
     names the command it was carrying), "owed" (no answer within the wait,
     its connection kept for it: HqpLink's owed add) or "unparsed" (a
     Status/State answer that did not parse). `ts` is when the outcome was known, `sent` when the
-    command went onto the connection (None: it never left)."""
+    command went onto the connection (None: it never left) — both on the monotonic clock, the
+    one every moment of the playback road is compared on (a step of the wall clock, a VM's time
+    sync, moves none of them: B-272); `at` is the wall clock's word for the same moment, for a
+    person reading when it was (the diagnostics' failed commands)."""
     ts: float
     host: str
     port: int
@@ -256,6 +259,7 @@ class CommandOutcome:
     message: str = ""
     during: Optional[str] = None
     sent: Optional[float] = None
+    at: Optional[float] = None
 
     @property
     def failed(self) -> bool:
@@ -547,7 +551,8 @@ class HQPlayerClient:
     kept = _PerThread(False)
     # When the thread's latest request went onto the connection — after any
     # wait for it (playback.hqp_link hands it out a request at a time), so it
-    # orders the request exactly against another thread's.
+    # orders the request exactly against another thread's. Monotonic, as
+    # every moment the playback road compares (CommandOutcome).
     sent_at = _PerThread(None)
     _io_error = _PerThread(None)
     # (seconds, watched) the next answer this thread waits for takes on
@@ -676,11 +681,11 @@ class HQPlayerClient:
         self._inherited = (wait, watched)
 
     @classmethod
-    def last_errors(cls, since: Optional[float] = None) -> List[Dict[str, Any]]:
+    def last_errors(cls) -> List[Dict[str, Any]]:
         """The ring of failed commands, newest first, attributes redacted."""
         with cls._error_lock:
             entries = list(cls._error_ring)
-        return [e.public() for e in reversed(entries) if since is None or e.ts >= since]
+        return [e.public() for e in reversed(entries)]
 
     def refusal(self) -> str:
         """Why this thread's latest command was not accepted, in HQPlayer's
@@ -697,10 +702,10 @@ class HQPlayerClient:
                  result: Optional[str], message: str = "",
                  during: Optional[str] = None, at: Optional[Tuple[str, int]] = None) -> None:
         host, port = at or (self.host, self.port)
-        outcome = CommandOutcome(ts=time.time(), host=host, port=port,
+        outcome = CommandOutcome(ts=time.monotonic(), host=host, port=port,
                                  command=command, attributes=dict(attributes or {}),
                                  result=result, message=message, during=during,
-                                 sent=self.sent_at)
+                                 sent=self.sent_at, at=time.time())
         if outcome.failed:
             self.last_error = outcome
             if self.ring:
@@ -825,7 +830,7 @@ class HQPlayerClient:
         try:
             # A read leaves the socket at whatever its wait had left
             self.socket.settimeout(self.timeout)
-            self.sent_at = time.time()
+            self.sent_at = time.monotonic()
             self.socket.sendall(xml_command.encode('utf-8'))
             return True
         except Exception as e:

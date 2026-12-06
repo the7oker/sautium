@@ -236,7 +236,7 @@ class _WarmLate(Exception):
 
 @dataclass
 class Played:
-    out_onset: float            # its sound at the output (time.time())
+    out_onset: float            # its sound at the output (time.monotonic())
     end_out: float              # its last sound at the output
     ended: float                # its end showed: Status stopped, the meter quiet
     timing: Optional[search.Timing] = None
@@ -692,7 +692,7 @@ class Sitting:
         """The meter of the HQPlayer it drives, attached for the sitting:
         the hold detached the backend's (hqp_meter.detach), whose next
         attach takes it back."""
-        self.tapped_at = time.time()
+        self.tapped_at = time.monotonic()
         att = hqp_meter.meter.attach(link.c.host, link.c.port + 1)
         hqp_meter.meter.tap(self, att, self._on_read)
 
@@ -847,7 +847,7 @@ class Sitting:
             self._volume(self.mute)
         done = left = False
         try:
-            ended = time.time()
+            ended = time.monotonic()
             i = 0
             while i < len(names):
                 name = names[i]
@@ -857,7 +857,7 @@ class Sitting:
                         played = self._fragment(name, None, warm=True, since=ended)
                         break
                     except _WarmLate:
-                        ended = time.time()
+                        ended = time.monotonic()
                 else:
                     if not self._held:
                         raise Refused(NEVER_HOLDS)
@@ -911,7 +911,7 @@ class Sitting:
         try:
             return self._fragment(self.yours, None, warm=True, since=since).ended
         except _WarmLate:
-            return time.time()
+            return time.monotonic()
 
     def _leave(self, reason: str, name: str, **kw) -> None:
         """Out of the sitting, whichever form asked for it, said with its reason."""
@@ -960,25 +960,25 @@ class Sitting:
         have waited for."""
         link = self.link
         timing = None if warm else self.timings[name]
-        began = time.time() if since is None else since
+        began = time.monotonic() if since is None else since
         self._set(name)
         with self._cv:
             self._reads = []
         lead = self.lead_s
         link("playlist_add", self.warm_cut if warm else self.cut, clear=True)
-        played_at = time.time()
+        played_at = time.monotonic()
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
         if not link("pause"):
             raise Refused(f"HQPlayer did not pause the passage ({link.refusal()})")
-        paused = time.time()
+        paused = time.monotonic()
         first = self._wait(lambda: self._first_frame(played_at), FIRST_FRAME_S, "frame of the passage")
         # Ready to resume: the pause answered (a build may hold its answer)
         # and the build over, whichever came last
         start = max(paused, first) - began
         if warm:
             d, rate = self._delay()
-            resume = time.time()
+            resume = time.monotonic()
         else:
             d, rate = timing.d, timing.rate
             resume = anchor + silence_s - (lead + timing.r)
@@ -989,7 +989,7 @@ class Sitting:
                 # the source moved while it should be held: stopped now, not
                 # heard through the silence (review round 2, M1)
                 self._not_held(name, seen, warm, anchor, resume, silence_s)
-        resumed = time.time()
+        resumed = time.monotonic()
         link("play")
         # A pause held before the source shows nothing but HQPlayer's zeros
         # before the resume: a marked frame there is one that took hold inside
@@ -1004,7 +1004,7 @@ class Sitting:
         if not warm:
             self.fragments.append({"anchor": anchor, "resume": resume,
                                    "out_onset": out_onset, "silence_s": silence_s})
-            self.sounding = {"which": label, "in_s": round(max(out_onset - time.time(), 0.0), 3),
+            self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
                              "length_s": self.length_s}
             self._publish()
             realised = out_onset - anchor
@@ -1126,7 +1126,7 @@ class Sitting:
             if quiet and status is not None and status.state == PlaybackState.STOPPED:
                 with self._cv:
                     last = self._last_sound()
-                return (last if last is not None else time.time()), time.time()
+                return (last if last is not None else time.monotonic()), time.monotonic()
             if (not theirs and status is not None and status.state != PlaybackState.STOPPED
                     and status.uri and not any(t in status.uri for t in self._tokens)):
                 raise _Left("another controller is playing through HQPlayer")
@@ -1140,20 +1140,20 @@ class Sitting:
         `most` seconds — `heard`: with no read yet, counted from the tap's
         session's open (a tail over before it connected sends nothing), and
         not before it opened."""
-        until = time.time() + most
+        until = time.monotonic() + most
         opened = self._session_opened() if heard else 0.0
         with self._cv:
             while True:
                 if self._stopping:
                     raise _Stopped()
                 if not self._reads and opened is None:
-                    if time.time() >= until:
+                    if time.monotonic() >= until:
                         return False
-                    self._cv.wait(until - time.time())
+                    self._cv.wait(until - time.monotonic())
                     continue
                 last_read = self._reads[-1][0] if self._reads else opened
                 quiet_at = last_read + QUIET_S
-                now = time.time()
+                now = time.monotonic()
                 if now >= quiet_at:
                     return True
                 if now >= until:
@@ -1222,10 +1222,10 @@ class Sitting:
         self.sounding = {"which": None, "silence_s": round(silence_s, 2)}
         self._publish()
         with self._cv:
-            while (left := t - time.time()) > 0:
+            while (left := t - time.monotonic()) > 0:
                 if self._stopping:
                     raise _Stopped()
-                seen = self._source_before(time.time())
+                seen = self._source_before(time.monotonic())
                 if seen is not None:
                     return seen
                 self._cv.wait(left)
@@ -1251,7 +1251,7 @@ class Sitting:
         plays = ([self.yours] if self.form == "chain"
                  else random.sample([self.yours, self.second], 2))
         try:
-            self._step(plays, time.time(), ["yours"] if self.form == "chain" else ["1", "2"])
+            self._step(plays, time.monotonic(), ["yours"] if self.form == "chain" else ["1", "2"])
         finally:
             self.phase = "ready"
         self.learned += 1
@@ -1281,7 +1281,7 @@ class Sitting:
                 return p
             except _Slip as e:
                 causes.append(e.cause)
-                anchor = time.time()
+                anchor = time.monotonic()
         if not self._held_test and all(c in ("mark", "music") for c in causes):
             raise Refused(NEVER_HOLDS)          # the cause is HQPlayer's, not a filter's (§13 Q8)
         raise Refused("The timing kept slipping, so the comparison stops here.")
@@ -1289,7 +1289,7 @@ class Sitting:
     def _test_chain(self) -> Tuple[str, Optional[str]]:
         chain = self.chain = search.Chain(self.search, self.champion)
         self.phase = "testing"
-        anchor = time.time()
+        anchor = time.monotonic()
         while True:
             step = chain.step()
             if step is None:
@@ -1309,7 +1309,7 @@ class Sitting:
             self.step_view["answerable"] = True
             self._publish()
             _, args = self._take(("answer",))
-            anchor = time.time()
+            anchor = time.monotonic()
             self.step_view["answerable"] = False
             duel = chain.answer(args["answer"])
             self._duel(duel, p)
@@ -1320,7 +1320,7 @@ class Sitting:
                 _, args = self._take(("decide",))
                 duel = chain.decide(bool(args.get("make")))
                 self._duel_swapped(duel)
-                anchor = time.time()
+                anchor = time.monotonic()
             self.say = _chain_say(chain)
             self._champion(chain.champion)
             if duel.check and not duel.counted:
@@ -1336,7 +1336,7 @@ class Sitting:
     def _test_pair(self) -> Tuple[str, Optional[str]]:
         pair = self.pair = search.Pair(self.yours, self.second)
         self.phase = "testing"
-        anchor = time.time()
+        anchor = time.monotonic()
         while True:
             order = pair.order()
             if order is None:
@@ -1350,7 +1350,7 @@ class Sitting:
             self.step_view["answerable"] = True
             self._publish()
             _, args = self._take(("answer",))
-            anchor = time.time()
+            anchor = time.monotonic()
             self.step_view["answerable"] = False
             answer = {"1": "first", "2": "second", "same": "same"}[args["answer"]]
             self._duel(pair.answer(answer), p)

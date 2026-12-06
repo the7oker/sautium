@@ -691,7 +691,7 @@ def test_hqplayers_log_is_followed_from_the_stop_a_whole_line_at_a_time(tmp_path
     log.write_text("E 2001/05/06 09:00:00 Requested filter not possible with this rate combination "
                    "48000/705600, stop\n", encoding="utf-8")
     woke = threading.Event()
-    att = diag.advance(1, 5, 1.0, time.time())
+    att = diag.advance(1, 5, 1.0, time.monotonic())
     att.follow({"version": "9"}, woke.set)
     assert _wait(lambda: att.snapshot()["advance"]["log"] == "followed")
     line = "E 2001/05/06 10:00:09 Requested filter not possible with this rate combination 48000/705600, stop"
@@ -712,7 +712,7 @@ def test_a_filter_hqplayer_built_and_then_refused_closes_an_advance_too(tmp_path
     log = tmp_path / "HQPlayer9Desktop.log"
     log.write_text("", encoding="utf-8")
     woke = threading.Event()
-    att = diag.advance(1, 5, 1.0, time.time())
+    att = diag.advance(1, 5, 1.0, time.monotonic())
     att.follow({"version": "9"}, woke.set)
     assert _wait(lambda: att.snapshot()["advance"]["log"] == "followed")
     with open(log, "a", encoding="utf-8") as f:
@@ -727,13 +727,13 @@ def test_a_filter_hqplayer_built_and_then_refused_closes_an_advance_too(tmp_path
 def test_a_log_gone_or_cut_leaves_an_advance_to_its_deadline_with_one_line(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(settings, "hqplayer_data_dir", str(tmp_path))
-    gone = diag.advance(1, 5, 1.0, time.time())
+    gone = diag.advance(1, 5, 1.0, time.monotonic())
     gone.follow({"version": "9"}, lambda: None)
     assert _wait(lambda: f"not followed for attempt {gone.id}" in caplog.text and not gone.follower.alive())
     assert gone.snapshot()["advance"]["log"] is None and gone.end is None
     log = tmp_path / "HQPlayer9Desktop.log"
     log.write_text("I 2001/05/06 10:00:00 Play (1/0)\n" * 50, encoding="utf-8")
-    cut = diag.advance(1, 5, 1.0, time.time())
+    cut = diag.advance(1, 5, 1.0, time.monotonic())
     cut.follow({"version": "9"}, lambda: None)
     assert _wait(lambda: cut.snapshot()["advance"]["log"] == "followed")
     log.write_text("I 2001/05/06 10:00:09 rotated\n", encoding="utf-8")     # cut, or another file there
@@ -750,15 +750,15 @@ def test_while_a_log_read_hangs_a_newer_advance_starts_none(monkeypatch):
         release.wait(5.0)
         return None, "gone", None
     monkeypatch.setattr(diag, "_local_log", hanging)
-    first = diag.advance(1, 5, 1.0, time.time())
+    first = diag.advance(1, 5, 1.0, time.monotonic())
     first.follow({"version": "9"}, lambda: None)
-    second = diag.advance(2, 6, 1.0, time.time())
+    second = diag.advance(2, 6, 1.0, time.monotonic())
     second.follow({"version": "9"}, lambda: None)
     # its deadline alone, and the trace says why
     assert second.follower is None and second.snapshot()["advance"]["log"] == "hung"
     release.set()
     assert _wait(lambda: not first.follower.alive())
-    third = diag.advance(3, 7, 1.0, time.time())
+    third = diag.advance(3, 7, 1.0, time.monotonic())
     third.follow({"version": "9"}, lambda: None)
     assert third.follower is not None and _wait(lambda: not third.follower.alive())
 

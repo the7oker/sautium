@@ -1000,7 +1000,7 @@ class MediaProxy:
         proxy does not hold (`held=False`) goes to the strays' store; the
         token and the range are kept cut short either way."""
         token = token[:_TOKEN_KEPT]
-        hit = {"ts": time.time(), "client": client, "method": method,
+        hit = {"ts": time.monotonic(), "client": client, "method": method,
                "range": None if range_header is None else range_header[:_RANGE_KEPT],
                "kind": kind, "status": None, "bytes": 0}
         store, tokens, per = ((self._hits, _HIT_TOKENS, _HITS_PER_TOKEN) if held

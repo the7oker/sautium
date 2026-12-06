@@ -216,6 +216,50 @@ def test_no_clocked_module_keeps_a_clock_of_its_own():
             assert playback_clocks.clock_escapes(source.read()) == [], name
 
 
+# Where the playback road reads the wall clock, and why each is a "when"
+# and never a moment compared with another (B-272): a duration is measured
+# on the monotonic clock of the process that saw both its ends
+WALL_READS = {
+    "hqplayer_client": {"HQPlayerClient._outcome"},     # CommandOutcome.at: a failed command's time of day
+    "playback.base": {"new_id"},                          # an id, from the time
+    # DLNA's position clock is the wall's by measurement: WSL2's monotonic
+    # clock ran 4.9 % slow there (its own comment)
+    "playback.dlna_backend": {"DlnaBackend._clock"},
+    "playback.hqp_diagnostics": {"Attempt",              # Attempt.at: when it began, for a person
+                                 "note_refused",          # the notice's `since`
+                                 "read_log"},             # when HQPlayer's log was read
+    "playback.hqp_link": {"_since_now"},                  # _Since.at: the moment a line names
+}
+
+
+def test_the_playback_road_reads_the_wall_clock_only_for_when():
+    """B-272: a build's length was the database's wall clock less this
+    process's, and the diagnostics' windows were judged on `time.time()` —
+    a step of the wall clock (the lab VM's time sync steps it back 1.3 s
+    every 32 s) moved them. Every moment the road compares is monotonic;
+    the wall is read only where a person is told when, each named here."""
+    import ast
+    from pathlib import Path
+    backend = Path(__file__).resolve().parent.parent / "backend"
+    road = playback_clocks.CLOCKED + ("playback.hqp_benchmark", "streaming.proxy", "routers.player")
+    found: dict = {}
+    for name in road:
+        tree = ast.parse((backend / (name.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
+
+        def visit(node, scope, name=name):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    visit(child, scope + [child.name])
+                    continue
+                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "time" and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id == "time"):
+                    found.setdefault(name, set()).add(".".join(scope))
+                visit(child, scope)
+        visit(tree, [])
+    assert found == WALL_READS
+
+
 def test_what_is_set_for_later_comes_at_its_time_by_the_clock_however_the_time_passed():
     """A jump runs what it passes before it returns, and brings what is
     still to come that much nearer by the wall — a test may jump part of

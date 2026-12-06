@@ -10903,8 +10903,7 @@
     }
     // How the last attempt ended: a job that never opened a run (it could
     // not start) says so itself; a run says its outcome and its note.
-    const jobOnly = !job.running && job.outcome
-      && (!run || Date.parse(run.started_at) / 1000 < job.started_at - 1);
+    const jobOnly = !job.running && job.outcome && job.run_id == null;
     const left = job.running ? '' : hqpLeftLine(b.left);
     if (jobOnly) {
       hint = `The benchmark did not run${job.note ? ': ' + escapeHtml(job.note) : ''}. ` + hint;
