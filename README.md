@@ -10,11 +10,15 @@ collectors (what else leaves the machine is listed below), and is
 source-available under the PolyForm Noncommercial 1.0.0 licence — free for
 personal use.
 
-<!-- Screenshots: docs/screenshots/ (360x800 phone and 834x1194 tablet
-     frames), captured on a demo library with
-       node scripts/ui-shots.mjs --out docs/screenshots --widths 360x800,834x1194 \
-         --routes home,home+np,discovery,more/output,more/sync
-     Add the <img> tags here once the folder exists; no demo track on screen. -->
+<p>
+  <img src="docs/screenshots/home.png" width="190" alt="Home: favourite artists, recommendations and new albums">
+  <img src="docs/screenshots/now-playing.png" width="190" alt="Now Playing: a lossless track with its key, tempo, energy and similar tracks">
+  <img src="docs/screenshots/hqplayer.png" width="190" alt="The HQPlayer screen: the output's mode and rate, and the filter playing">
+  <img src="docs/screenshots/discovery.png" width="190" alt="Discovery: a search by sound for melancholic piano at night">
+</p>
+
+<sub>Home, Now Playing, HQPlayer and a search by sound, on a demo library of
+Creative Commons albums (credits in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md#screenshots)).</sub>
 
 **Public beta since 2026-09-21** — installers for Windows and macOS, a console
 setup for Linux and the Raspberry Pi, Docker for the rest. One maintainer;
