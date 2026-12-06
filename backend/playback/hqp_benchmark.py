@@ -981,10 +981,12 @@ class _Silent(_Reopened):
 
 class _Silenced(_Lost):
     """HQPlayer answered nothing past BUILD_LIMIT_S. `began`: when the
-    silence began, on the monotonic clock — what the build's length is
+    silence began, by this process's wall clock — what the build's length is
     measured from once HQPlayer answers again (_end_read): this process saw
-    both ends, and a step of the wall clock between them is no part of it
-    (B-272)."""
+    both ends (no database clock, B-272), and a build runs minutes to hours,
+    over which a VM's monotonic clock carries its rate error (WSL2 after the
+    host slept: 4.9 % slow, ~25 s on a 10-minute build) and the wall's time
+    sync corrects it — right within one step of it (B-285 O1)."""
 
     def __init__(self, why: str, began: float):
         super().__init__(why)
@@ -997,7 +999,8 @@ class _Ended(_Silenced):
     past the reconnect pauses — or came back stopped on a new connection
     (_Restarted). The kernel ending it for memory and a person restarting it
     out of the build look the same from here: too heavy here (BENCH-GUARD-1
-    Gap 2). `silent_s`: the silence until then."""
+    Gap 2). `silent_s`: the silence until then, by the wall clock as
+    `began`."""
 
     def __init__(self, why: str, began: float, silent_s: float):
         super().__init__(why, began)
@@ -2109,8 +2112,10 @@ def _outlast(link: _Link, settle: Settle,
     — restarted by the person out of the build — is _Restarted, and the
     point is not made again on the HQPlayer that sat silent in it; silent, or
     playing, it was the hop flapping (the WSL2 one does, for seconds), and
-    the wait goes on."""
+    the wait goes on. The windows here are the monotonic clock's; the
+    silence's length that is told — the build's (_Silenced) — the wall's."""
     began = time.monotonic() - ANSWER_WAIT_S          # the ask that met the silence
+    began_at = time.time() - ANSWER_WAIT_S
     said = False
     losses = link.c.losses              # a silence alone is no loss: a close, reset or refusal is
     dropped = False
@@ -2127,7 +2132,7 @@ def _outlast(link: _Link, settle: Settle,
                 "cancelled while HQPlayer was still building a setting")
         if time.monotonic() - began >= settle.build_limit:
             raise _Silenced(f"HQPlayer answered nothing for {settle.build_limit:.0f} s after Play — "
-                            "still preparing it, or stopped", began)
+                            "still preparing it, or stopped", began_at)
         # Said before the ask whose answer can only come past LONG_BUILD_S: a
         # silent read waits ANSWER_WAIT_S whole
         if not said and time.monotonic() - began + ANSWER_WAIT_S >= LONG_BUILD_S:
@@ -2153,20 +2158,20 @@ def _outlast(link: _Link, settle: Settle,
             if _cancel.is_set() or not long():
                 raise
             unsay()
-            silent = time.monotonic() - began
-            raise _Ended(f"HQPlayer went away after {silent:.0f} s of silence building it "
-                         f"({e})", began, silent) from e
-        silent = time.monotonic() - began
+            heard = time.time() - began_at
+            raise _Ended(f"HQPlayer went away after {heard:.0f} s of silence building it "
+                         f"({e})", began_at, heard) from e
+        silent, heard = time.monotonic() - began, time.time() - began_at
         unsay()
         stopped = status is not None and status.state in (PlaybackState.STOPPED, PlaybackState.STOPREQ)
         if stopped and long() and (dropped or link.c.losses > losses):
-            raise _Restarted(f"HQPlayer was restarted after {silent:.0f} s of silence building it",
-                             began, silent)
+            raise _Restarted(f"HQPlayer was restarted after {heard:.0f} s of silence building it",
+                             began_at, heard)
         if stopped:
             # Built and stopped, or restarted — a box reset mid-point goes
             # silent the same way, and its stop read as a dropout: made
             # again (a design it built starts in a second the next time)
-            raise _Reopened(f"HQPlayer came back stopped after {silent:.0f} s of silence")
+            raise _Reopened(f"HQPlayer came back stopped after {heard:.0f} s of silence")
         settle.paused(silent)
         logger.info("HQPlayer benchmark: HQPlayer answered again after %.0f s of silence", silent)
         return status
@@ -2331,20 +2336,20 @@ def _ledger(run_id: int, p: Point, result: str, note: Optional[str] = None,
 
 
 # A run closed on a slow start whose end the run did not see → HQPlayer's
-# track_serial as the run last read it and when its silence began, on the
-# monotonic clock (_watch_build): the end is read off HQPlayer's first
-# answer after it (_build_end), and the build's length is that answer's
-# moment less the silence's start. In memory: a node that restarts
-# meanwhile leaves that end unknown, never guessed — and no other process's
-# clock is ever read against this one's.
+# track_serial as the run last read it and when its silence began, by this
+# process's wall clock (_watch_build, _Silenced): the end is read off
+# HQPlayer's first answer after it (_build_end), and the build's length is
+# that answer's time less the silence's start. In memory: a node that
+# restarts meanwhile leaves that end unknown, never guessed — and no other
+# process's clock is ever read against this one's.
 _watched: Dict[int, Tuple[Optional[int], float]] = {}
 
 
 def _end_point(run_id: int, end: str, seconds: float) -> Optional[dict]:
     """The run's slow start ended so (BENCH-GUARD-1 Gap 2): 'answered' with
     the seconds from its silence's start to HQPlayer's answer — measured on
-    the monotonic clock of the process that saw both (B-272) — 'ended' with
-    none (when HQPlayer went is not known). Its filter and those seconds,
+    the wall clock of the process that saw both (B-272, B-285 O1:
+    _Silenced) — 'ended' with none (when HQPlayer went is not known). Its filter and those seconds,
     or None when no such point waits for its end."""
     return db_execute("""
         UPDATE hqp_benchmark_points
@@ -2391,7 +2396,7 @@ def _watch_build(run_id: int, serial: Optional[int], began: float,
         return None
     end = None if status is None else _build_end(serial, status.track_serial)
     if end is not None:
-        _end_point(run_id, end, time.monotonic() - began)
+        _end_point(run_id, end, time.time() - began)
     return end
 
 
@@ -2407,7 +2412,7 @@ def _end_read(run: dict, link) -> Optional[tuple]:
         serial, began = _watched[run["id"]]
     status = link("get_status")
     return None if status is None else (_build_end(serial, status.track_serial),
-                                        time.monotonic() - began)
+                                        time.time() - began)
 
 
 def _end_said(run: dict, read: Optional[tuple]) -> Optional[str]:

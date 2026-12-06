@@ -219,17 +219,25 @@ def test_no_clocked_module_keeps_a_clock_of_its_own():
 # Where the playback road reads the wall clock, and why each is a "when"
 # and never a moment compared with another (B-272): a duration is measured
 # on the monotonic clock of the process that saw both its ends
+# Each a "when" — or, B-285 O1, a span of minutes held against HQPlayer's
+# own time: a VM's monotonic clock carries its rate error (WSL2 after the
+# host slept: 4.9 % slow), which its time sync corrects on the wall alone.
 WALL_READS = {
-    "hqplayer_client": {"HQPlayerClient._outcome"},     # CommandOutcome.at: a failed command's time of day
+    "hqplayer_client": {"HQPlayerClient._outcome",       # CommandOutcome.at: a failed command's time of day
+                        "HQPlayerClient.get_status"},     # TrackStatus.at: an HQPlayer 5's end with no take (span)
     "playback.base": {"new_id"},                          # an id, from the time
     # DLNA's position clock is the wall's by measurement: WSL2's monotonic
     # clock ran 4.9 % slow there (its own comment)
     "playback.dlna_backend": {"DlnaBackend._clock"},
     "playback.hqp_backend": {"HqpBackend._rate_notice_now"},   # the rate notice's `since`
+    # build_s: the silence's start and HQPlayer's answer after it (span)
+    "playback.hqp_benchmark": {"_outlast", "_watch_build", "_end_read"},
     "playback.hqp_diagnostics": {"Attempt",              # Attempt.at: when it began, for a person
                                  "note_refused",          # the notice's `since`
                                  "read_log"},             # when HQPlayer's log was read
     "playback.hqp_link": {"_since_now"},                  # _Since.at: the moment a line names
+    # a run's start_at/last_at: the meter's length of an entry no status saw move (span)
+    "playback.hqp_meter": {"HqpMeter._came"},
     "routers.player": {"_now_iso"},                       # an Output scan's start and end, said
 }
 
@@ -239,7 +247,10 @@ def test_the_playback_road_reads_the_wall_clock_only_for_when():
     process's, and the diagnostics' windows were judged on `time.time()` —
     a step of the wall clock (the lab VM's time sync steps it back 1.3 s
     every 32 s) moved them. Every moment the road compares is monotonic;
-    the wall is read only where a person is told when, each named here —
+    the wall is read only where a person is told when, or for the three
+    spans of minutes held against HQPlayer's own time (B-285 O1: a step
+    inside one moves it by that step, the monotonic rate by minutes), each
+    named here —
     `time.time` and `datetime`'s now alike, and no module of the road takes
     a clock by another name (clock_escapes)."""
     import ast

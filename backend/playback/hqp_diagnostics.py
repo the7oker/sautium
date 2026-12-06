@@ -196,6 +196,9 @@ class Attempt:
     # When its entry was taken: its first transport command went onto the
     # connection, or HQPlayer's own advance was seen (started)
     take: Optional[float] = None
+    # ...and by the wall clock, its command's answer or the advance's tick:
+    # where the meter's length of the entry counts from it (_ran_out)
+    take_at: Optional[float] = None
     # What HQPlayer's meter stream showed, as the latest tick read it
     # (playback.hqp_meter.HqpMeter.seen): its sessions and runs of sound
     # since the attempt began, and when that tick was asked for; None while
@@ -271,7 +274,7 @@ class Attempt:
                 self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
-                self.take = o.sent or o.ts
+                self.take, self.take_at = o.sent or o.ts, o.at
             if command == "SelectTrack" and o.result == "OK":
                 self.slot = int(o.attributes.get("index") or 0) or self.slot
             if command == "Seek" and not o.failed:
@@ -482,6 +485,7 @@ class Attempt:
     def snapshot(self) -> dict:
         with _lock:
             out = {"intent": self.intent, "started": self.started, "t0": self.t0, "take": self.take,
+                   "take_at": self.take_at,
                    "meter": copy.deepcopy(self.meter),
                    "end": self.end, "error": self.error, "slot": self.slot,
                    "uris": list(self.uris) if self.uris else None,
@@ -665,12 +669,13 @@ def _since(meter: dict, at: float) -> dict:
             "runs": [dict(r) for r in meter["runs"] if r["last"] >= at]}
 
 
-def advance(entry: int, serial: int, output_delay: Optional[float], now: float) -> Attempt:
+def advance(entry: int, serial: int, output_delay: Optional[float], now: float, at: float) -> Attempt:
     """HQPlayer's own advance from `entry`, seen at its first stopped tick
-    (`now`, its track_serial `serial`): an attempt on the entry after it,
-    watched from that tick to its deadline (ADVANCE_DELAYS)."""
+    (`now`, its answer's wall clock `at`, its track_serial `serial`): an
+    attempt on the entry after it, watched from that tick to its deadline
+    (ADVANCE_DELAYS)."""
     delay = output_delay or ADVANCE_DELAY_S
-    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, from_playing=True,
+    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, take_at=at, from_playing=True,
                    advance={"from": entry, "serial": serial, "output_delay": delay,
                             "delay_assumed": not output_delay,
                             "deadline": now + ADVANCE_DELAYS * delay + ADVANCE_BUILD_S,
@@ -1104,22 +1109,30 @@ def _heard(meter: Optional[dict], take: Optional[float]) -> list:
 
 
 def _ran_out(tick: dict, meter: Optional[dict] = None, take: Optional[float] = None,
-             moved: bool = True) -> bool:
+             moved: bool = True, take_at: Optional[float] = None) -> bool:
     """The entry the last playing `tick` read ran out: the position near its
     end — or, where no status saw its position move (`moved`), the meter
     heard the entry's length: its sound from its first after the take to
     the last that began by that tick, the silences between included
     (_heard). A build or a tail before the entry's first sound is none of
-    it; sound the take did not stop counts from the take. A position that
-    moves judges the end itself."""
+    it; sound the take did not stop counts from the take (`take_at`, its
+    wall clock). A position that moves judges the end itself. Which runs
+    count is read on the monotonic clock, as every window here; their
+    length, a span of minutes held against the entry's own, on the wall's
+    (the runs' `start_at`/`last_at`): a VM's monotonic clock runs slow by
+    its rate error (WSL2 after the host slept: 4.9 %, a 300 s entry heard
+    as ~285 s), which its time sync corrects on the wall alone (B-285 O1)."""
     length = tick.get("length")
     if not length:
         return False
     if tick["position"] >= length - 2.0:
         return True
     runs = [r for r in _heard(meter, take) if r["start"] <= tick["ts"] + METER_SLACK_S]
-    return (not moved and bool(runs)
-            and max(r["last"] for r in runs) - max(take, min(r["start"] for r in runs)) >= length - 2.0)
+    if moved or not runs:
+        return False
+    first = min(runs, key=lambda r: r["start"])
+    began = take_at if take > first["start"] else first["start_at"]
+    return max(r["last_at"] for r in runs) - began >= length - 2.0
 
 
 def _dsp_changed(ticks: list) -> bool:
@@ -1168,7 +1181,7 @@ def verdict(f: dict, log: Optional[dict] = None) -> dict:
     since = max(f["take"], min(r["start"] for r in heard)) - METER_SLACK_S if heard else None
     moved = _moved([t for t in _playing(ticks, adv.get("serial")) if since is None or t["ts"] >= since], seeks)
     stopped_after = (began and last is not None and ticks[-1]["state"] == "stopped"
-                     and not _ran_out(last, f.get("meter"), f.get("take"), moved))
+                     and not _ran_out(last, f.get("meter"), f.get("take"), moved, f.get("take_at")))
     owner = f["end"] in ("owner", "superseded", "shutdown") or _dsp_changed(ticks)
     if began:
         load = _load(ticks)
