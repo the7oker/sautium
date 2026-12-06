@@ -1778,7 +1778,7 @@ class ChatClient:
                 logger.info("Peer relay %s… let us go: it reached us at %s — no relay needed",
                             relay_pubkey[:8], seen_at)
             if self.reachability == "reachable":
-                await self._apply_reachability("reachable", f"a relay reached this node at {seen_at}")
+                await self._apply_reachability("reachable", f"A relay reached this node at {seen_at}.")
             else:
                 self.recheck_reachability()
             return

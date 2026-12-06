@@ -2289,7 +2289,7 @@ def jump(req: JumpRequest):
     return _starting(b, answer)
 
 
-_NOTHING_FROM_HERE = "Nothing from this track on streams here"
+_NOTHING_FROM_HERE = "None of the tracks from this one on can play here."
 
 
 def _start_index(tids: list, start_track_id: Optional[str]) -> Optional[int]:
@@ -4158,8 +4158,8 @@ def _radio_streams() -> bool:
 
 def _radio_owned_only_words(what: str) -> str:
     """What radio's start (or Play similar) says when nothing of the owner's
-    is like the seed and streamed tracks are not radio's (QUEUE-STREAM §7;
-    drafts for the words sitting): it names the switch that would mix others
+    is like the seed and streamed tracks are not radio's (QUEUE-STREAM §7):
+    it names the switch that would mix others
     in — the ones of the two that are off (Discover new, while the
     streaming library is off)."""
     from config import settings as app_settings

@@ -131,7 +131,7 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _PHC = re.compile(r"\$argon2id\$v=19\$m=(\d{1,8}),t=(\d{1,6}),p=(\d{1,3})\$[A-Za-z0-9+/]{16,64}\$[A-Za-z0-9+/]{16,128}")
 EMAIL_MAX = 320
 
-# The words beside the export (level C drafts, for the words review)
+# The words beside the export
 PASSPHRASE_WORDS = (
     "This passphrase locks the identity file. It is asked when the file is imported on another "
     "machine. Without it nobody can open the file — not you, and not Sautium's Support. Write it "
@@ -836,7 +836,7 @@ def main(argv=None) -> int:
                 if interactive:
                     _say(strength_line(passphrase, verdict, offer))
                     _say(ESTIMATE_NOTE)
-                    _say(f"Locking the file: {password_strength.words(expected_seconds())}.")
+                    _say(f"Locking the file: {password_strength.words(expected_seconds())} on this machine.")
             data = export(d, passphrase, keep=args.keep)
             if args.out is not None:
                 write_file(Path(args.out), data)

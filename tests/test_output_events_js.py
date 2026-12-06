@@ -300,7 +300,7 @@ def test_a_takeover_stands_in_the_toast_again_once_the_refusal_over_it_ended():
 
 
 def test_each_event_says_what_happened_and_what_play_does_and_opens_its_sheet():
-    """The four events' words (drafts): what happened in the title, what Play
+    """The four events' words: what happened in the title, what Play
     does in the text; the other app's stop of the person's own Play is the
     one outcome (error). Why? opens the attempt's sheet where the event has
     an attempt — said then, so the play route's answer for it says nothing

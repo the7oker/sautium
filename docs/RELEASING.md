@@ -608,6 +608,123 @@ release: its payload carries the new list.
    `git config sautium.releaseFloor <the tag object id in the notice>`.
 
 From then on `tag` works as before, on the new chain.
+
+## The installers
+
+The desktop launcher's two packages: how they are built, signed, published,
+installed and tested (moved here from the README on 2026-12-06).
+
+The launcher runs the whole stack without Docker — PostgreSQL, backend, P2P and
+the account system. From a checkout it is `python -m desktop`; for other people
+it ships as a native app:
+
+- **Windows** — `python desktop/build_windows.py` builds
+  `dist/Sautium-<version>-Setup.exe`. Needs Inno Setup 6 (a per-user install
+  is enough) and Pillow; runs on Windows or under WSL, where it finds the
+  Windows-side compiler itself.
+- **macOS** — `python desktop/build_macos.py` builds `Sautium.app` and
+  `dist/Sautium-<version>-<arch>.dmg`. Needs Xcode Command Line Tools (`clang`,
+  `iconutil`) and Pillow.
+
+Neither package is a frozen launcher. Each carries a private CPython 3.12
+(python-build-standalone, Tk included) plus a snapshot of the git-tracked tree
+— the Windows one a MinGit as well — and a bootstrap installs the tree into the
+data root on first run (`~/.local/share/Sautium/app`,
+`%LOCALAPPDATA%\Sautium\app`), after which the launcher runs exactly as it does
+from a checkout, because it is one. The first launch checks out the newest
+signed release (a tag `v<version>` that verifies against the payload's own
+`desktop/release_signers`). From then on, **Check for Updates** in the
+launcher moves to the next signed release, runs new migrations and restarts
+the backend, the same path a checkout uses. The bundled snapshot is the
+fallback for an install that cannot reach GitHub or finds no signed release
+there. Two consequences:
+
+- what a signed release carries reaches every installed app, while a push to
+  `main` alone reaches none of them (this document);
+- a schema change only travels as a NEW numbered migration — editing
+  `001_initial.sql` in place never re-runs.
+Freezing was rejected: the launcher provisions and then RUNS a Python
+(pip-installing torch, spawning uvicorn and the MCP server), and inside a
+frozen bundle `sys.executable` is the bundle. A new package is therefore only
+ever a new runtime; `desktop/build_common.py` holds what the two builds share.
+
+The Windows build is unsigned. `build_macos.py` signs ad-hoc by default; with
+a Developer ID it signs every Mach-O under the hardened runtime (the
+executables with `desktop/macos/entitlements.plist`: the bundled Python loads
+PyPI wheels' extension modules, which library validation would refuse), signs
+the DMG, submits it to Apple, staples the ticket and checks the result as
+Gatekeeper will. `--arch x86_64` cross-builds the Intel DMG on Apple Silicon.
+
+```bash
+xcrun notarytool store-credentials <keychain-profile> --apple-id <id> --team-id <team>   # once
+python desktop/build_macos.py --sign "Developer ID Application: ..." \
+                              --notarize <keychain-profile> [--arch x86_64]
+```
+
+Since 2026-09-21 a build is published by `scripts/release-publish.sh`. Since
+2026-11-12 the signed tag comes first (`scripts/release.py tag`, pushed by
+the maintainer, § Each release), and the script stops without it. It
+creates the GitHub release `v<version>` (marked latest), uploads the
+installers with `SHA256SUMS.txt`, its signature by the release key
+(`SHA256SUMS.txt.sig`) and a `downloads.json` describing them
+(version, commit, per-asset URL, sha256 and size — what the website's
+download page reads from `releases/latest/download/downloads.json`), then
+re-downloads every asset over the public URL and verifies it.
+
+### Installing the Windows build
+
+1. Run `Sautium-<version>-Setup.exe`. SmartScreen warns that the publisher is
+   unknown — there is no code-signing certificate — so choose **More info →
+   Run anyway**. The install is per-user, without an administrator prompt,
+   into `%LOCALAPPDATA%\Programs\Sautium`.
+2. The first launch checks out the newest signed release into
+   `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback),
+   installs the launcher's packages
+   into the bundled Python and starts the launcher, which then downloads
+   PostgreSQL 18, a Python for the backend, ffmpeg, flac, fpcalc and deno
+   beside the tree. Windows asks for administrator permission once per
+   firewall rule the launcher opens (web player, media surfaces, P2P).
+3. The setup wizard creates the account and the database, as on macOS below.
+   Node.js is downloaded from nodejs.org when an AI agent is picked.
+4. Uninstalling (Apps & Features) removes the program and asks whether to
+   delete the node too: `%LOCALAPPDATA%\Sautium` (database, logs, the app and
+   its downloaded components), `%APPDATA%\Sautium` (settings, account key),
+   `%USERPROFILE%\.sautium` (the browser certificate of earlier versions).
+
+### Installing the macOS build
+
+1. Open the DMG, drag **Sautium** onto **Applications**.
+2. An ad-hoc signature is blocked on first launch: open it once, then go to
+   System Settings → Privacy & Security → **Open Anyway**. (Or run
+   `xattr -dr com.apple.quarantine /Applications/Sautium.app` first.) A
+   notarized build skips this step.
+3. The first launch unpacks the app and builds its Python environment, then
+   asks for **Homebrew** if it is missing — PostgreSQL 18, pgvector, ffmpeg,
+   flac and fpcalc arrive through it; deno comes from Deno's own release.
+4. The setup wizard creates the account and the database. Its MusicBrainz
+   catalogue step is pre-ticked when the disk has room (~21 GB in the
+   background) — untick it for a quick trial. Finishing the wizard starts the
+   backend, which installs the ML stack on first run (~1.3 GB, once).
+5. In the launcher: **Add Music Folder** adds a music folder — as many as
+   you like, a second disk included — and **Open Web UI** opens
+   `http://localhost:18000`. On a local disk new music appears by itself
+   after that; on a network share use **Scan for new**.
+
+### Testing installs
+
+`scripts/test-node.sh run` (macOS) and `scripts/test-node.ps1 run` (Windows)
+start the installed app against a throwaway data root — its own wizard,
+database and ports, leaving the node this machine already runs alone — and
+`reset` deletes it. The macOS script launches the way the Dock does, with LANG
+stripped, because that is where a locale-less PostgreSQL start fails and a
+terminal never will. `wipe --yes` (`wipe -Yes`) deletes the real node on this
+machine: `~/.config/Sautium` (settings, account key), `~/.local/share/Sautium`
+(database, logs, the app's Python) and `~/.sautium` (the browser certificate
+of earlier versions)
+— on Windows `%APPDATA%\Sautium`, `%LOCALAPPDATA%\Sautium` and
+`%USERPROFILE%\.sautium`. Homebrew packages, the installed program, the pip
+cache and `~/.cache/huggingface` are left alone.
+
 ## The installers' checksums
 
 `scripts/release-publish.sh` writes `SHA256SUMS.txt` and signs it:

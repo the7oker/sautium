@@ -29,7 +29,6 @@ PUBLISHED_WEB_PORT = 8800
 # words in the console's `./sautium pair` (scripts/setup.py), the launcher's
 # window (desktop/launcher.py) and the Web UI's "Add a device"
 # (app-shell.js); tests/test_pairing_words.py holds them to this one.
-# Draft words for the owner's words review.
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
 

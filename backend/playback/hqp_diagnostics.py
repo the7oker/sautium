@@ -1452,7 +1452,7 @@ def _v(code: str, f: dict, **detail) -> dict:
                         "the output could not open at the required rate.")
         nxt = f"HQPlayer's log names the reason.{f' DSP: {dsp}.' if dsp else ''}"
     elif code == "other_stopped":
-        # Draft words (ROON-COEX §6.2 P6, for the words review)
+        # ROON-COEX §6.2 P6
         title = "Another app stopped HQPlayer"
         sentence = ("Another app that also controls HQPlayer stopped it just after Sautium took it "
                     "back — Roon sends its own Stop a few seconds after it pauses.")

@@ -12,8 +12,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CLAUDE_MD = ROOT / "CLAUDE.md"
 
-# "32 KB" as DOCS-AUDIT-1 counts it: 108 267 bytes was its "108.3 KB".
-BUDGET_BYTES = 32_000
+# "32 KB" as DOCS-AUDIT-1 counts it: 108 267 bytes was its "108.3 KB". 33 000
+# since 2026-12-06 (WORDS-APPLY-1): the owner's own words for where a node may
+# be reached and for the launcher's firewall rule joined the hard rules, and
+# every other line of the file is a rule already.
+BUDGET_BYTES = 33_000
 
 # Named in CLAUDE.md, never in the tree: the maintainer's private docs.
 _PRIVATE = "docs/private/"

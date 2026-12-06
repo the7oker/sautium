@@ -791,8 +791,8 @@ comes after the control port answers again — so neither can end the wait.
   the node's own Play ("Output events", below). A take-back that
   controller stops before it plays — Roon's own Stop, sent a set time after
   its Pause (5 s, recorded), landing on a start made meanwhile — is that
-  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon coexistence;
-  the words a draft): a Stop the node did not send while a start asked
+  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon
+  coexistence): a Stop the node did not send while a start asked
   for under another controller's hold goes — a Play pressed, a new queue
   played — that controller holding HQPlayer paused (its own Stop due) or
   HQPlayer having started it (its audio left: one playing answer at 0 s is
@@ -807,8 +807,8 @@ comes after the control port answers again — so neither can end the wait.
   log is read and the refusal it names is said in the node's words — "HQPlayer
   refused the other app's track", "No output rate for 96 kHz in its output
   family. Play takes HQPlayer back at …" — as a toast (since 2026-11-11; from
-  2026-11-09 to then a row of its own under Now Playing's meta row;
-  the words a draft) whose Why? opens the
+  2026-11-09 to then a row of its own under Now Playing's meta row)
+  whose Why? opens the
   Why sheet with HQPlayer's own line: an attempt of its own (the Diagnostics
   list's "Another app's track"), never one of the node's plays. Each refused
   track of that app's gets its own, and so does one after a takeover whose
@@ -1825,9 +1825,9 @@ product and the name that tells two apart, a box's generic self-name
 dropped; the state dot is the box's, the check is the selection; the order
 never follows the selection). The dot's word is discovery AND control: an
 Embedded past its trial half-hour still answers the datagram while its
-control port closes at once, and reads "Not answering" whether or not it
-is the selected output (the scan's `control` verdict, the selected row's
-live check). A registered box the last scan did not reach at all reads
+control port closes at once: its scan row reads "Found, but its control is
+closed" (the scan's `control` verdict), and selected, "Not answering" (the
+selected row's live check). A registered box the last scan did not reach at all reads
 "Not answering now", its row dimmed (`answering`, since 2026-12-01), and
 the scan's own line under the Rescan button says what it looked through
 and why a box is often missed. A box whose link refuses the scan's question — it builds or
@@ -2579,7 +2579,7 @@ node's two sentences (`took`, `paused`); a `refused` that names a setting
 carries one action after it, "HQPlayer settings", which opens the picker
 that needs changing; the generic diagnosis toast stands down for those two
 codes. Now Playing carries no word of any of it (until 2026-11-14 it kept a
-line and a Why button). The words are drafts for the owner's words review.
+line and a Why button).
 
 ### DSP load — what this HQPlayer keeps up with (2026-10-02)
 
@@ -3042,18 +3042,24 @@ merge (their endpoint is this node's registry), not in P2P sync.
 
 #### HQPlayer Desktop beside Sautium on one Raspberry Pi
 
-Cap HQPlayer's memory, so that a filter too heavy for the machine ends
-HQPlayer alone and never the node. Raspberry Pi OS starts with the kernel's memory
-controller off (`cgroup_disable=memory`, which leaves a `MemoryMax=`
-without effect): add `cgroup_enable=memory` to the line in
-`/boot/firmware/cmdline.txt` and reboot (a root step), then in
-HQPlayer's unit, under `[Service]`, on a 16 GB Pi: `MemoryMax=10G`,
-`MemorySwapMax=0`, `Restart=on-failure` (HQPlayer builds at Play, not at
-its start, so a restart does not loop; Sautium puts a Benchmark's test
-setting back at its first answer). A fixed output rate across rate
-families is the one setting that ran a 16 GB Pi out of memory (engine
-6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a family
-HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
+Cap HQPlayer's memory, so that a runaway filter build ends HQPlayer at the
+cap instead of taking the whole machine. `./sautium hqplayer` makes
+HQPlayer's unit with the cap and `Restart=on-failure` — 10G on a 16 GB
+board, 4G on an 8 GB one, for now: a measurement of HQPlayer and the node
+together sets the lasting values — and, where the kernel's memory
+controller is off (Raspberry Pi OS starts with it off), prints the root step
+that turns it on: `cgroup_enable=memory` at the end of the line in
+`/boot/firmware/cmdline.txt`, then a reboot. A unit of your own is adopted
+by its name and never changed: add `MemoryMax=`, `MemorySwapMax=0` and
+`Restart=on-failure` under its `[Service]` yourself (HQPlayer builds at
+Play, not at its start, so a restart does not loop). A fixed output rate
+across rate families is the one setting that ran a 16 GB Pi out of memory
+(engine 6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a
+family HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
+
+With the controller off (Raspberry Pi OS's `cgroup_disable=memory`) a
+`MemoryMax=` has no effect, and after a restart Sautium puts a Benchmark's
+test setting back at HQPlayer's first answer.
 
 **Started, stopped and set from the Web UI** (since 2026-12-01).
 On a Linux node with the host agent, `./sautium hqplayer`

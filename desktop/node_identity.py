@@ -619,7 +619,8 @@ def validate_username(username: str) -> None:
 # RESERVED_SKELETONS in worker/verify.js.
 RESERVED_SKELETONS = frozenset({"sautium"})
 _LOOKALIKES = str.maketrans("01l5", "oiis")
-RESERVED_REFUSAL = 'The nickname "Sautium" is kept for Sautium\'s own Support — choose another.'
+RESERVED_REFUSAL = ('The nickname "Sautium", and names that look like it, are kept for Sautium\'s own Support — '
+                    'choose another.')
 
 
 def username_skeleton(username: str) -> str:

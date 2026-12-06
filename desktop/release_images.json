@@ -15,5 +15,38 @@
  "registries": [
   "ghcr.io/the7oker/sautium-node"
  ],
- "images": {}
+ "images": {
+  "m0-a0-s0": {
+   "digest": "sha256:fccbe590e78ad22ece0549459e4f10b84e529efabe0952905c9c2f5163f6c277",
+   "bytes": {
+    "amd64": 509134687,
+    "arm64": 491447708
+   },
+   "sources": "sha256:fa972f1f8e0eac69ea0be749b1b112b4224ff658aee4d7ba36f02eb3bc55f90e"
+  },
+  "m0-a1-s0": {
+   "digest": "sha256:fb40bdf97fed32333e5d08c18f04d57872a163b183b9d0dd56f421e7c8a7a9d3",
+   "bytes": {
+    "amd64": 743780460,
+    "arm64": 731080229
+   },
+   "sources": "sha256:47b52f25a58af3ced84934634a3cfca25a4ccbdbfc38d4cb34a1a1226e42618f"
+  },
+  "m1-a0-s1": {
+   "digest": "sha256:aa21a3492bb8e78272312977109287ad11eb177d64f3a964c72cf4badf51e90a",
+   "bytes": {
+    "amd64": 1037147996,
+    "arm64": 948631277
+   },
+   "sources": "sha256:cbff6ec9c654f1a275de086ed689b405e4f970cd17e5c82a590bbff0f82e1153"
+  },
+  "m1-a1-s1": {
+   "digest": "sha256:62a7618aabf64a4a20002d7246890cffa2b10995288e9eeb17bbb1782124f613",
+   "bytes": {
+    "amd64": 1271793771,
+    "arm64": 1188263799
+   },
+   "sources": "sha256:946eb98e304a13a484996b7681daac9905385f2166fb8610ff54de5735b392a1"
+  }
+ }
 }

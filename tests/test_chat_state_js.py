@@ -71,7 +71,7 @@ FRIENDS = [
     {"username": "Sautium", "source": "master", "reach": False, "support_wait": "key"},
     {"username": "dee", "chat_key": ""},
 ]
-NOT_YET = "Support isn't online yet — write now, and your message goes when it is"
+NOT_YET = "Not connected to Support yet — write now, and your message goes once it is"
 NEW_KEY = "Support has not learned your new key yet — your message goes once it has"
 KEPT = "Write any time — your message is kept until Support reads it"
 WAITS = "Your message waits on this node and is sent once it can reach Support"

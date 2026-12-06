@@ -27,9 +27,9 @@ that does not is an ordinary issue.
 | Surface | Bind | Authentication |
 |---|---|---|
 | Web UI and API (backend, 8800; launcher 18000) | all IPv4 interfaces, plain HTTP | HMAC-SHA256 request signing with the node's device token — one for the node, derived from a random id of its account and an epoch, so Sign out › "All other devices" ends every other browser at once (the one that asks takes the new token; "This device" only makes a browser forget it, and revokes nothing) — earned once with the account password (checked by a sign-in hash kept beside the identity, never by deriving the key) or a pairing code the host carries in a QR code and a link (the launcher's window and "Open Web UI"; a Docker node's console, `./sautium pair` or `python -m pairing` in its container), through an exchange boxed end to end (NaCl box to a per-exchange key the node's identity signs; the browser pins that identity on first sign-in); 60 s replay window |
-| Media proxy and DLNA eventing (8830/8831; launcher 8832/8833) | all IPv4 interfaces, plain HTTP; for the LAN (the owner's own tailnet counts as his LAN), never forwarded | unguessable tokens — an owned file's is an HMAC of its path under the node secret, served only while a queue registers the file; a stream buffer's and a cover's are random and die with the queue — exist because HQPlayer, on this machine or on another one on the LAN, and DLNA renderers cannot sign requests |
-| Peer surface (launcher: a random port in 20000–29999, UPnP-mapped; Docker: 8801, UPnP-mapped by a host-networked node, else forwarded by hand) | internet, TLS pinned to the node's Ed25519 key | per-IP limits; sync pulls are open by design; chat, relay and diagnostics need an invite-code↔pubkey binding plus timestamp-bound Ed25519 signatures |
-| Peer discovery (DHT `19001/udp`, launcher: peer port + 1; LAN discovery `19002/udp`, the launcher and a host-networked Docker node) | all interfaces | none — public DHT announces and a LAN JSON broadcast carry no secrets; everything that follows goes through the peer surface |
+| Media proxy and DLNA eventing (8830/8831; launcher 8832/8833) | all IPv4 interfaces, plain HTTP; for the LAN (the owner's own tailnet counts as his LAN), never forwarded | unguessable tokens — an owned file's is an HMAC of its path under the node secret and serves that file from the first time a queue hands it out until the node restarts, never the library at large; a stream buffer's and a cover's are random, a cover's kept for the last 48 covers; the DLNA event listener has no token and takes events only for subscriptions the node made, so many and so large — exist because HQPlayer, on this machine or on another one on the LAN, and DLNA renderers cannot sign requests |
+| Peer surface (launcher: a random port in 20000–29999, UPnP-mapped; Docker: 8801, UPnP-mapped by a host-networked node, else forwarded by hand) | internet, TLS pinned to the node's Ed25519 key | per-IP limits (a Docker Desktop node's: § Threat model); sync pulls are open by design; chat, relay and diagnostics need an invite-code↔pubkey binding plus timestamp-bound Ed25519 signatures |
+| Peer discovery (DHT `19001`, UDP and libtorrent's TCP on the same port; launcher: peer port + 1; LAN discovery `19002/udp`, the launcher and a host-networked Docker node) | all interfaces | none — public DHT announces and a LAN JSON broadcast carry no secrets; everything that follows goes through the peer surface |
 | PostgreSQL (5432; launcher 15432) | loopback only | — |
 | Host agent (a Docker node on Linux, `scripts/host_agent.py`) | no port | the node asks by the name of an empty file — `check`, `update`, `diagnostics`, and for HQPlayer Desktop on the machine `hqplayer`, `hqplayer-start|stop|restart` (the one unit the host recorded, never one a request names) and `hqplayer-set.<key>.<value>` (a value of the agent's own allowlist, no volume key, written to HQPlayer's files with it stopped) — in the one folder of the agent's it can write; the agent reads no content, opens nothing there but by handles, and answers through the Web UI port on loopback, signed with a key of the channel's own that signs nothing else |
 
@@ -133,9 +133,9 @@ rewrites `Host`: the policy's reports name the page by it.
 Defended: internet scanners (nothing but the peer surface is forwarded);
 hostile devices on the LAN (they get the page and must pass the password or
 PIN); a listener on the LAN (it sees signatures with a 60 s life, never a
-credential or the token); something answering in the node's place (the
-browser pins the node's identity on its first sign-in and asks before
-accepting another); DNS rebinding; peer impersonation (TLS pinned to the
+credential or the token); a node that changed under a browser between two
+sign-ins (the browser pins the node's identity at sign-in and asks before
+signing in to another); DNS rebinding; peer impersonation (TLS pinned to the
 node key); data poisoning over the peer network (author signatures,
 content-addressed analysis, recomputation as the detector —
 `docs/design/P2P-SYNC-INTEGRITY.md`); a push to the repository that the
@@ -177,9 +177,14 @@ it is typed — and offers a generated phrase first
 (`desktop/password_strength.py`).
 Personal facts — a pet's name, a date — are not in its dictionaries.
 
-Accepted, out of scope: a targeted attacker on the LAN who holds the account
-password, or who is answering in the node's place on a browser's very first
-sign-in; whoever holds a paired browser, or a script running in the page —
+Accepted, out of scope: an active party on the network path between a
+browser and the node — one that can answer in the node's place. The page
+itself rides plain HTTP, so such a party can take a paired browser's device
+token at any page load, and the password typed at a sign-in. Against it: a
+TLS front with a real name (Tailscale Serve, a reverse proxy), or not opening
+the Web UI on a network you do not trust; a targeted attacker on the LAN who
+holds the account password; a tailnet shared with other people, which is a
+LAN with those people on it; whoever holds a paired browser, or a script running in the page —
 they can do what the owner can, the four outward changes above included,
 and can mark their report seen as the owner's own pages do, leaving the time
 on the screen that holds the change as its trace; so pair only devices you
@@ -189,6 +194,28 @@ extension on the host (any process running as the user can read the signing
 secret); a compromised build of the client. Exposure beyond the LAN — a
 "headless" mode, multiple users — is outside this model: it would need real
 per-user credentials, not only a TLS front.
+
+Lost a device: remove it from your tailnet, if it is in one, then press
+**Sign out** › **All other devices** on another device and sign in again on
+the others — with the account password, or a pairing code from the machine
+that runs the node.
+
+Never turn on Tailscale Funnel, or any other public route, for a Sautium
+node: the Web UI and the media ports are built for your LAN and your own
+tailnet, not for the open internet. On Linux, `./sautium status` warns when
+Funnel is on.
+
+A Docker node on Docker Desktop (Windows, macOS) whose peer port is forwarded
+to the container sees every peer as one address — the one Docker's forwarder
+connects from — so its per-address limits are one limit for the whole network
+there: 60 requests a minute (a peer's first walk of a few thousand tracks
+takes about 50), 60 `/health` probes, 20 wake streams, and five failed
+identity proofs an hour, after which the node verifies no new identity for
+the hour. Its connection, body and build shares already count that address
+as many peers, so nothing more is exposed; such a node serves the network
+slowly, and a stranger can hold back its first contacts for an hour. A
+launcher, a node on Linux and a node behind a trusted front that passes the
+peer's address (`P2P_TRUSTED_FRONT`) see each peer's own.
 
 The chat assistant's instructions hold the product's own text alone (since
 2026-11-19): what is playing, the queue and the output's name reach the model
