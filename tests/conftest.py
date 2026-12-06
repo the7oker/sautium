@@ -226,6 +226,38 @@ def _no_look_left_over():
         substitute.observe(())
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """The play tracker's writer of finished listens is process state
+    (playback.tracker: one thread while a listen waits for its write): what
+    a test's ticks ended is written as its body ends — before any of its
+    fixtures is torn down, so through the database or the write the test
+    put in place, never into a later test's. A test that failed says its
+    own failure."""
+    def written() -> bool:
+        tracker = sys.modules.get("playback.tracker")
+        return tracker is None or tracker.written(10)
+    try:
+        result = yield
+    except BaseException:
+        written()
+        raise
+    assert written(), "a listen the test ended was still being written 10 s after its end"
+    return result
+
+
+@pytest.fixture(autouse=True)
+def _no_listen_left_to_write(monkeypatch):
+    """And what a test's teardown ended (an output stopped at a fixture's
+    end) is written before the test's patches are undone — never by the
+    real write, into a later test's database. `monkeypatch` is asked for
+    its order alone."""
+    yield
+    tracker = sys.modules.get("playback.tracker")
+    if tracker is not None:
+        assert tracker.written(10), "a listen the test's teardown ended was still being written"
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _folders_looked_at_are_a_files_own():
     """What the scanner recorded of each folder (scanner.gone_prefixes) is
