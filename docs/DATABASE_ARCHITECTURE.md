@@ -217,7 +217,12 @@ owner's run "including names it was not sure of": med too); the rest, a
 SKIP and a guarded pick are kept in `ai_artist_abstentions` with a digest
 of what the model was shown and asked again only when it changes (a name
 proposed on a node fed by slices that MusicBrainz's answer did not bear
-out is not kept: the answer is no part of the digest).
+out is not kept: the answer is no part of the digest; one whose answer is
+not here waits for it as a candidate's does, never on a timer). A guarded
+pick is weighed again by the guard alone each run; a remembered pick lands
+only on MusicBrainz's answer for it as it stands (gone or merged:
+forgotten). A special-purpose artist (Various Artists, [anonymous], …) is
+never a candidate or a pick.
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
 answer for its MBID bears it out (its name, alias or sort name; never a

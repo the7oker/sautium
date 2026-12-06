@@ -17552,7 +17552,7 @@
         </div>
         <div class="action-progress">A run applies only the AI's surest picks. This one also applies the picks it was fairly sure of; the ones it was far from sure of stay suggestions.</div>` : ''}
         ${seen ? `<div class="action-progress">${tally}</div>` : ''}
-        ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive.</div>` : ''}
+        ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${c.enabled ? `${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${job.stopped ? `<div class="action-progress failed">${escapeProfileHtml('Stopped: ' + job.stopped)}</div>` : ''}`}
       ${log ? `<div class="form-group canon-log">${log}</div>` : ''}
     `;

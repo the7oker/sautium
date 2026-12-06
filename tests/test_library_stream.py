@@ -593,14 +593,17 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
 @pytest.fixture
 def aicanon(monkeypatch):
     """The AI canon job over a stream the test scripts (`aicanon.script`:
-    one list of events per run, a callable run while the run goes), threads
-    recorded instead of started."""
+    one list of events per run, a callable run while the run goes, with the
+    run's arguments in `aicanon.kw`), the runs it would start recorded in
+    `aicanon.started` instead of spawned; the algorithmic canon's release
+    starts the next run on the caller's thread."""
     import types
     import canon
-    job = types.SimpleNamespace(runs=[], started=[], script=[])
+    job = types.SimpleNamespace(runs=[], started=[], script=[], kw=None)
 
     def stream(**kw):
         job.runs.append((kw["since"], kw["artists"], kw["unsure"]))
+        job.kw = kw
         events = job.script.pop(0) if job.script else [{"event": "done"}]
         for ev in events:
             if callable(ev):
@@ -615,26 +618,30 @@ def aicanon(monkeypatch):
     monkeypatch.setattr(settings_router, "_aicanon_owed", {})
     monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: True)
     monkeypatch.setattr(settings_router, "_tell_library_streams", lambda *a: None)
-    monkeypatch.setattr(canon, "_on_algo_released", {"ai_canon": settings_router.resume_deferred_aicanon})
+    monkeypatch.setattr(settings_router, "_aicanon_spawn", job.started.append)
+    monkeypatch.setattr(canon, "_on_algo_released", {"ai_canon": settings_router._aicanon_next})
     monkeypatch.setattr(canon, "_dump_lock_held", contextlib.contextmanager(lambda: (yield True)))
-    monkeypatch.setattr(settings_router.threading, "Thread",
-                        lambda target, args, daemon: types.SimpleNamespace(start=lambda: job.started.append(args)))
     return job
+
+
+def _go(job, run):
+    """Run what was spawned as the worker would, the job marked running."""
+    settings_router._aicanon["running"] = True
+    settings_router._aicanon_worker(*run)
 
 
 def test_what_is_asked_while_a_run_goes_runs_after_it_and_nothing_is_lost(aicanon):
     """AI-CANON-2: single-flight, and every ask made while a run goes is
     merged into what runs after it, in the same worker — artists
-    MusicBrainz's answers woke, a scan's new files (the earliest `since`),
-    the dump's whole residue; once the worker has ended, an ask starts a
-    worker of its own."""
-    asked = lambda: (settings_router.start_aicanon_job(artists={"b"}),
-                     settings_router.start_aicanon_job(since=5), settings_router.start_aicanon_job(since=3))
-    aicanon.script = [[asked, {"event": "done"}]]
+    MusicBrainz's answers woke, a scan's new files (the earliest `since`);
+    once the worker has ended, an ask starts a worker of its own."""
+    aicanon.script = [[lambda: (settings_router.start_aicanon_job(artists={"b"}),
+                                settings_router.start_aicanon_job(since=5),
+                                settings_router.start_aicanon_job(since=3)), {"event": "done"}]]
     assert settings_router.start_aicanon_job(artists={"a"})
     assert aicanon.started == [(None, ["a"], False, False)]
 
-    settings_router._aicanon_worker(*aicanon.started[0])
+    _go(aicanon, aicanon.started[0])
 
     assert aicanon.runs == [(None, ["a"], False), (3, None, False), (None, ["b"], False)]
     assert settings_router._aicanon["running"] is False
@@ -642,44 +649,78 @@ def test_what_is_asked_while_a_run_goes_runs_after_it_and_nothing_is_lost(aicano
     assert aicanon.started[-1] == (None, None, False, False)
 
 
-def test_a_run_over_the_whole_residue_takes_the_artists_and_new_files_asked_meanwhile(aicanon):
+def test_a_run_over_the_whole_residue_takes_what_it_covers_and_never_the_owners_asks(aicanon):
+    """The whole residue covers the new files and the woken artists asked
+    meanwhile — but not an artist the owner's run is owed, which keeps its
+    own run (a run of the tier's own would not run it with the tier off)."""
     aicanon.script = [[lambda: (settings_router.start_aicanon_job(artists={"b"}),
                                 settings_router.start_aicanon_job(since=3),
+                                settings_router._aicanon_owed.update(o=True),
+                                settings_router.start_aicanon_job(artists={"o"}),
                                 settings_router.start_aicanon_job()), {"event": "done"}]]
-    settings_router._aicanon["running"] = True
-    settings_router._aicanon_worker(None, ["a"])
-    assert aicanon.runs == [(None, ["a"], False), (None, None, False)]
+    _go(aicanon, (None, ["a"]))
+    assert aicanon.runs == [(None, ["a"], False), (None, None, False), (None, ["o"], True)]
 
 
 def test_names_an_owners_run_left_waiting_run_when_their_answers_come_whatever_the_switch(aicanon, monkeypatch):
     """The owner's run (forced past the tier's switch) leaves names waiting
-    for MusicBrainz's answers; their arrival runs them as that run would
-    have — its "including names it was not sure of" too. A name an automatic
-    run left waiting stays quiet while the tier is off."""
-    aicanon.script = [[{"event": "done", "waiting_ids": ["w"]}]]
-    settings_router._aicanon_worker(None, None, True, True)
+    for MusicBrainz's answers — owed from the moment each goes waiting, so
+    answers arriving while the run still goes are not lost; their arrival
+    runs them as that run would have, its "including names it was not sure
+    of" too. A name an automatic run left waiting stays quiet while the tier
+    is off, in the same wake too."""
     monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: False)
+    aicanon.script = [[lambda: aicanon.kw["on_wait"]("w"),
+                       lambda: settings_router.start_aicanon_job(artists={"w", "x"}), {"event": "done"}]]
+    _go(aicanon, (None, None, True, True))
+    assert aicanon.runs == [(None, None, True), (None, ["w"], True)]
 
-    assert not settings_router.start_aicanon_job(artists={"x"})
-    assert settings_router.start_aicanon_job(artists={"w"})
-    assert aicanon.started == [(None, ["w"], True, True)]
+    _go(aicanon, (None, None))
+    assert aicanon.kw["on_wait"] is None and not settings_router._aicanon_owed
+    assert not settings_router.start_aicanon_job(artists={"v"})
 
 
-def test_a_woken_run_the_algorithmic_canon_preempted_runs_again_when_it_lets_go(aicanon):
-    """A woken run yields to the algorithmic canon; its artists, whose waits
-    are over, run again when the last algorithmic run lets go — an event
-    (canon.on_algo_released), never a timer — or at once when it let go
-    before the worker looked."""
+def test_a_run_the_algorithmic_canon_preempted_runs_again_when_it_lets_go(aicanon):
+    """A run yields to the algorithmic canon and puts its own ask back —
+    woken artists, the whole residue alike; it runs when the last
+    algorithmic run lets go (canon.on_algo_released, an event, never a
+    timer), or at once when it let go before the worker looked. Asked while
+    the algorithmic canon holds, a run waits for it to let go."""
     import canon
     aicanon.script = [[{"event": "done", "yielded": True}]]
     with canon.algo_canon():
-        settings_router._aicanon_worker(None, ["a"])
-        assert aicanon.started == [] and settings_router._aicanon_asks.held == {"a": (False, False)}
-    assert aicanon.started == [(None, ["a"], False, False)] and settings_router._aicanon_asks.held == {}
+        _go(aicanon, (None, ["a"]))
+        assert aicanon.started == [] and settings_router._aicanon["running"] is False
+        assert "algorithmic canon came first" in settings_router._aicanon["stopped"]
+        assert not settings_router.start_aicanon_job(force=True)
+        assert aicanon.started == []
+    assert aicanon.started == [(None, None, False, True)]
+    assert settings_router._aicanon_asks.artists == {}
 
     aicanon.script = [[{"event": "done", "yielded": True}], [{"event": "done"}]]
-    settings_router._aicanon_worker(None, ["b"])
-    assert aicanon.runs[-2:] == [(None, ["b"], False), (None, ["b"], False)]
+    _go(aicanon, (None, None, True, True))
+    assert aicanon.runs[-2:] == [(None, None, True), (None, None, True)]
+
+
+def test_a_failed_run_is_said_and_what_was_asked_meanwhile_still_runs(aicanon, caplog):
+    def fail():
+        settings_router.start_aicanon_job(artists={"b"})
+        raise RuntimeError("database gone")
+    aicanon.script = [[fail]]
+    with caplog.at_level("ERROR"):
+        _go(aicanon, (None, None))
+    assert aicanon.runs == [(None, None, False), (None, ["b"], False)]
+    assert "ai_canon run failed" in caplog.text
+
+
+def test_the_tiers_gate_closed_drops_only_the_asks_the_owner_did_not_make():
+    asks = settings_router._AiCanonAsks()
+    asks.add()
+    asks.add(since=3)
+    asks.add(artists=["a"])
+    asks.add(artists=["o"], forced=True)
+    assert asks.take(False) == (None, ["o"], False, True)
+    assert asks.take(False) is None and not asks.pending()
 
 
 def test_a_release_callback_that_fails_is_its_own_failure(monkeypatch, caplog):

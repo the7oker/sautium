@@ -37,12 +37,6 @@ def node(scratch_dsn, monkeypatch):
     monkeypatch.setattr(ai_canon, "SessionLocal", sessionmaker(bind=engine))
     fake = FakeMusicBrainz().install(monkeypatch)
 
-    def ask_now(items, priority=mb_answers.PRIORITY_PERSON, timeout=15.0):
-        mb_answers.enqueue(items, priority)
-        drain()
-        return all((a := mb_answers.answer(*i)) and a.fresh for i in items)
-
-    monkeypatch.setattr(mb_answers, "ask_now", ask_now)
     monkeypatch.setattr(ai_canon, "_provider",
                         lambda: SimpleNamespace(name="anthropic", models=lambda: ["claude-opus"]))
     with conn.cursor() as cur:
@@ -65,6 +59,14 @@ def node(scratch_dsn, monkeypatch):
     conn.close()
     pool.closeall()
     engine.dispose()
+
+
+def _answered(*gids):
+    """MusicBrainz's answers for these artists here, as a proposal finds them
+    when they were asked before."""
+    import mb_answers
+    mb_answers.enqueue([("artist", g) for g in gids], mb_answers.PRIORITY_OWNED)
+    drain()
 
 
 def _model(monkeypatch, ai_canon, pick):
@@ -93,6 +95,7 @@ def _bound(cur):
 
 def test_the_model_sees_musicbrainz_answers_and_the_artist_takes_musicbrainz_name(node):
     conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
     prompts = _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
 
     stats = ai_canon.ai_canonize()
@@ -153,6 +156,7 @@ def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
     fake.artist(kitaro, "Kitaro", disambiguation="Japanese composer")
+    _answered(kitaro)
     _model(monkeypatch, ai_canon, "PROPOSE: Kitaro")
     batches = [ev for ev in ai_canon.ai_canonize_stream(dry_run=True) if ev["event"] == "batch"]
     [refused] = batches[-1]["items"]
@@ -166,6 +170,7 @@ def test_a_proposed_names_row_carries_musicbrainz_own_disambiguation(node):
     its row reads the artist MusicBrainz answered for (B-86), and says the
     name was proposed."""
     conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
     _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
 
     batches = [ev for ev in ai_canon.ai_canonize_stream(dry_run=True) if ev["event"] == "batch"]
@@ -211,18 +216,25 @@ def test_a_proposed_name_counts_only_when_musicbrainz_carries_it(node):
     it rested on that answer, which what the model is shown does not hold —
     the next run asks again, and MusicBrainz now carrying the name applies it."""
     conn, fake, ai_canon, monkeypatch = node
-    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    import mb_answers
+    from db_pool import db_execute
+    prompts = _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
     fake.artist(ANDERSON, "Jon Anderson of Yes")   # MusicBrainz does not carry the proposed name
+    _answered(ANDERSON)
 
     assert ai_canon.ai_canonize()["canonized"] == 0
     with conn.cursor() as cur:
         assert _memo(cur) == []
     fake.artist(ANDERSON, "Jon Anderson")
-    import mb_answers
-    from db_pool import db_execute
     db_execute("DELETE FROM mbws_answers WHERE mbid = %s::uuid", (ANDERSON,))
     assert mb_answers.answer("artist", ANDERSON) is None
 
+    # The proposal's answer is not here: the name waits for it — no timer —
+    # out of the residue meanwhile, and its arrival is the name's to run
+    stats = ai_canon.ai_canonize()
+    assert (stats["canonized"], stats["waiting"], len(prompts)) == (0, 1, 2)
+    assert ai_canon._residue(None) == []
+    drain()
     assert ai_canon.ai_canonize()["canonized"] == 1
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon Anderson", ANDERSON, "ai")]
@@ -469,16 +481,24 @@ def test_a_remembered_pick_musicbrainz_no_longer_answers_for_is_asked_again(node
     digest) MusicBrainz no longer answers for leaves the memo, and the next run
     asks the name again."""
     conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
     prompts = _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
     assert ai_canon.ai_canonize()["unsure"] == 1
     from db_pool import db_execute
-    db_execute("DELETE FROM mbws_artists WHERE mbid = %s::uuid", (ANDERSON,))
+    # MusicBrainz forgets the artist: its answer here, aged, is asked again
+    # and answers 404
+    fake.entities["artist"].pop(ANDERSON)
+    db_execute("UPDATE mbws_answers SET answered_at = answered_at - interval '10 years' WHERE mbid = %s::uuid",
+               (ANDERSON,))
 
     stats = ai_canon.ai_canonize(unsure=True)
+    assert (stats["canonized"], stats["waiting"], len(prompts)) == (0, 1, 1)
+    drain()
+    stats = ai_canon.ai_canonize(unsure=True)
 
-    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 1)
+    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 2)
     with conn.cursor() as cur:
-        assert _memo(cur) == []
+        assert _memo(cur) == [] and _bound(cur) == []
 
 
 def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hold_the_name(node):
@@ -493,6 +513,7 @@ def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hol
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
     fake.artist(kitaro, "Kitaro")
+    _answered(kitaro)
     prompts = _answers(monkeypatch, ai_canon, "high", pick="PROPOSE: Kitaro")
 
     assert ai_canon.ai_canonize()["guard_rejected"] == 1
@@ -532,3 +553,39 @@ def test_a_name_whose_context_cannot_be_read_is_that_names_error_and_the_run_goe
 
     assert stats["errors"] == 1
     assert all('"Jon"' not in p for p in prompts)
+
+
+def test_a_special_purpose_artist_is_never_a_pick(node):
+    """MusicBrainz's special-purpose artists ([anonymous], Various Artists,
+    …) are the canon's one list (canon.positional): proposed, refused."""
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
+    conn, fake, ai_canon, monkeypatch = node
+    anonymous = SPECIAL_PURPOSE_ARTISTS[1]
+    with conn.cursor() as cur:
+        Slice(cur).artist(anonymous, "[anonymous]")
+    fake.artist(anonymous, "[anonymous]", aliases=["Jon"])
+    _answered(anonymous)
+    _model(monkeypatch, ai_canon, "PROPOSE: [anonymous]")
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["skipped"]) == (0, 1)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _on(cur) == ["Jon"]
+
+
+def test_the_models_answer_is_read_for_what_it_decides_and_nothing_else(node):
+    """A GID written as the prompt writes it, braced or upper-case, is that
+    GID; an answer element that is no decision is none, and the run goes on."""
+    conn, fake, ai_canon, monkeypatch = node
+
+    def ask(prompt, model, provider):
+        return ["prose", {"n": [1], "pick": JON}, {"n": 1, "pick": {"gid": JON}},
+                {"n": 1, "pick": "GID={" + JON.upper() + "}", "conf": "high", "why": {"folder": "Jon"}}]
+    monkeypatch.setattr(ai_canon, "_ask", ask)
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["errors"]) == (1, 0)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon", JON, "ai")]
