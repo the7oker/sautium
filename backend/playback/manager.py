@@ -181,6 +181,10 @@ class PlaybackManager:
         # before it moves the window with it. None: slot 1, where Play starts.
         self._anchor_item: Optional[QueueItem] = None
         self._anchor_slot = 1
+        # The item the latest playing tick played: the end of the queue is
+        # that item's queue's — a queue a person's Play put in its place
+        # meanwhile holds it no more (B-283)
+        self._sounded: Optional[QueueItem] = None
         # The streams the queue's slots need, in the queue's order, a lead
         # window ahead of the playhead; what each streamed row shows
         # (`slots`, told on the event stream apart from the status)
@@ -1295,15 +1299,20 @@ class PlaybackManager:
         # the last slot — a manual stop mid-queue is left alone so resume
         # doesn't fragment the session, and so is another app taking the
         # output there (stopped at the spot it cut, or under the listen with
-        # the output's verdict still to come: Play takes it back). Handed to
-        # the one writer: this thread never waits on the canon (B-283).
-        qlen = len(self.queue)
+        # the output's verdict still to come: Play takes it back). The last
+        # slot is the item that tick played, in the queue as read here once:
+        # a person's Play that replaced the queue before this tick — its
+        # rotation archived the queue that ended — leaves none to close,
+        # whichever of the two this thread saw first. Handed to the one
+        # writer: this thread never waits on the canon (B-283).
+        ended = self.queue.snapshot()
         if (new_data["state"] == "stopped" and new_data.get("source") != "external"
                 and not s.extra.get("taken")
                 and self._latest_status.get("state") == "playing"
-                and qlen > 0
-                and self._latest_status.get("track_index") == qlen):
-            sessions.close_active_session(self.queue)
+                and ended and ended[-1] is self._sounded):
+            sessions.close_active_session(self.queue, ended)
+        if new_data["state"] == "playing":
+            self._sounded = item
 
         for fn in self._observers:
             try:
@@ -1823,16 +1832,18 @@ class PlaybackManager:
                 plays = lambda items: substitute.native_plays(items, backend.id, endpoint_id)
             moved = self.queue.rebind(rebind_origins, plays, retracked, tracker.follow)
             reread, raced = self._reread_ways_in(backend, read) if backend is not None else ([], [])
+            stale = backend is not None and read[0] is not backend
             if moved:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
-            if (moved or reread) and not raced:
+            if (moved or reread) and not raced and not stale:
                 self._rebound(backend)
-        if raced:
+        if raced or stale:
             # the output hears the whole change once, when the slots the lane
-            # settled meanwhile have been read again
-            self.reach_changed(bool(moved or reread), among=raced)
+            # settled meanwhile have been read again — every slot, where the
+            # read was for the output before the one attached (B-285 O4)
+            self.reach_changed(bool(moved or reread), among=None if stale else raced)
 
     def reach_changed(self, ahead: bool = False, *, among: Optional[list] = None,
                       read: Optional[tuple] = None) -> None:
@@ -1865,6 +1876,12 @@ class PlaybackManager:
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:
                     return
+                if read[0] is not backend:
+                    # read for the output before this one, whose attach may
+                    # have read the slots before what changed: read for this
+                    # one (B-285 O4)
+                    read = None
+                    continue
                 if first:
                     # the start waiting for a stream, as the change found it
                     status = self._latest_status
@@ -1921,8 +1938,8 @@ class PlaybackManager:
         under it would be a slot started over. It is owed its reading until
         the output leaves it (_reach_follows); `whole` — the read was of
         every slot — says whether it still is. A read made for another
-        output is no one's: the attach of this one read every slot for it
-        (_reresolve). Returns the slots whose way in changed, and those that
+        output is no one's: the caller reads again for this one (its attach,
+        _reresolve, may have read before what changed). Returns the slots whose way in changed, and those that
         changed since their read (to be read again). Caller holds the
         mutation (_output_mutation)."""
         reader, items = read

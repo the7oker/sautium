@@ -402,8 +402,9 @@ def test_a_rebind_and_a_persons_output_switch_run_side_by_side_in_one_lock_order
     Run against each other many times, with a folder's record re-reading the
     ways in beside them: none waits on another for good (the run is bounded:
     a thread still stuck fails the test and is left behind as a daemon),
-    and the output attached after them reads every slot's way in
-    as a fresh read gives it."""
+    and the output the switches left attached — its own attach the last of
+    them, the re-binds and the records' reads on either side of it — reads
+    every slot's way in as a fresh read gives it."""
     import threading
     from playback import manager as manager_mod
     from playback.queue import items_for_media_ids
@@ -421,7 +422,7 @@ def test_a_rebind_and_a_persons_output_switch_run_side_by_side_in_one_lock_order
     def switching():
         for n in range(rounds):
             with mgr.output_change():
-                mgr.activate("browser" if n % 2 == 0 else None)
+                mgr.activate("browser" if n % 2 else None)
 
     def rebinding():
         for _ in range(rounds):
@@ -447,8 +448,7 @@ def test_a_rebind_and_a_persons_output_switch_run_side_by_side_in_one_lock_order
     assert not stuck, f"{stuck} still waiting after 60 s: a lock order that deadlocks"
     assert failures == []
     from playback.substitute import native_plays
-    with mgr.output_change():
-        mgr.activate("browser")
+    assert mgr._active is not None and mgr._active.id == "browser"
     try:
         items = mgr.queue.snapshot()
         assert [it.play for it in items] == native_plays(items, "browser", None)

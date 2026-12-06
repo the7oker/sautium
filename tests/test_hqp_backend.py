@@ -10070,12 +10070,12 @@ def test_the_end_of_a_queue_a_rotation_archived_is_its_sessions_once_the_queue_h
     q = queue_mod.CanonicalQueue()
     q.replace([_item("/m/1.flac", 1), _item("/m/2.flac", 2)])
     sessions.rotate_session(q, "radio")
-    sessions.close_active_session(q)                 # the same items: moot
+    sessions.close_active_session(q, q.snapshot())                 # the same items: moot
     assert tracker.written(10)
     assert [w[0] for w in written] == ["radio"]
     opened = written[0][2]
     q.append([_item("/m/3.flac", 3)])
-    sessions.close_active_session(q)
+    sessions.close_active_session(q, q.snapshot())
     assert tracker.written(10)
     assert written[1] == ("mix", ["track-1", "track-2", "track-3"], None, opened)
 
@@ -10101,7 +10101,7 @@ def test_a_rotation_whose_write_fails_leaves_the_session_the_database_holds(monk
     sessions.rotate_session(q, "album")
     assert tracker.written(10) and "the database is gone" in caplog.text
     if then == "its end":
-        sessions.close_active_session(q)
+        sessions.close_active_session(q, q.snapshot())
         assert tracker.written(10)
         assert written[1:] == [("mix", None, False)]      # the one open, whichever it is
     else:

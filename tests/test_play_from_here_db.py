@@ -358,6 +358,21 @@ def test_a_queue_that_played_out_is_archived_with_no_stop(node):
     assert node["cur"].fetchone()[0] == 4 and _stops(node) == []
 
 
+def test_the_end_of_a_queue_a_play_replaced_first_closes_nothing(node):
+    """The last slot plays; a person plays an album as long, its rotation
+    archiving the queue that played; then the output's stopped tick of the
+    queue before comes. It ended a queue the Play archived: the Play's own
+    session stays open (B-283 — read on the queue as it stood, the tick took
+    the new queue's last slot for the one it heard)."""
+    _album(node)
+    _heard(node, 4, 199.0)
+    _album(node, start_track_id=node["tracks"][1])   # another press: no double tap
+    node["mgr"]._on_backend_status(node["out"], PlaybackStatus(state="stopped", queue_index=4))
+    assert _session(node) == ("album", node["owned"], node["tracks"][1])
+    node["cur"].execute("SELECT count(*) FROM listening_sessions WHERE ended_at IS NOT NULL")
+    assert node["cur"].fetchone()[0] == 1
+
+
 @pytest.mark.parametrize("rename", ["rolled back", "committed"])
 def test_the_end_of_the_queue_never_waits_on_a_rename_of_a_track_it_archives(node, scratch_dsn, caplog, rename):
     """B-283: the queue played out while the canon renames one of its tracks

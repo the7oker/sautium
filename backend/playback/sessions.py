@@ -73,6 +73,10 @@ class _Current(NamedTuple):
     held: tuple
 
 
+class _Closed:
+    """None open: left so by one close, which a give-back names."""
+
+
 _AS_STORED = object()
 # The active session as this process knows it, moved by its own hand-overs
 # (rotate_session, close_active_session) in the order they reach the one
@@ -80,21 +84,19 @@ _AS_STORED = object()
 # on the canon for it, and the archive a tick hands over never waits on a
 # Play. _AS_STORED until this process hands one over: the session the
 # database holds active, whichever it is — no read here, the writer's own
-# transaction finds it; None: none is open
+# transaction finds it; a _Closed: none is open
 _current = _AS_STORED
 _lock = threading.Lock()
 
 
-def _queue_slots(queue) -> tuple[list, tuple]:
-    """(track_id, media_file_id, album_id) slots from the canonical queue —
-    phantom (streamed) tracks carry a track UUID with media_file_id None, so
-    they land in the session just like owned files. album_id is the album the
-    slot was queued from (QueueItem.album_id): a track sits on every album
-    that lists it, and the snapshot keeps the edition the listener pressed.
-    And the items the slots were read from."""
-    with queue.reading():
-        items = tuple(it for it in queue.snapshot() if it.track_id)
-    return [(it.track_id, it.media_file_id, it.album_id) for it in items], items
+def _slots(items) -> list:
+    """(track_id, media_file_id, album_id) slots from the canonical queue's
+    items — phantom (streamed) tracks carry a track UUID with media_file_id
+    None, so they land in the session just like owned files. album_id is the
+    album the slot was queued from (QueueItem.album_id): a track sits on every
+    album that lists it, and the snapshot keeps the edition the listener
+    pressed."""
+    return [(it.track_id, it.media_file_id, it.album_id) for it in items]
 
 
 def _same_items(a: tuple, b: tuple) -> bool:
@@ -127,8 +129,9 @@ def rotate_session(
     the same album/track minutes later is a new listen and opens a fresh
     session instead of being swallowed into the stale one."""
     global _current
-    slots, items = _queue_slots(queue)
-    stop = tracker.stop_in(list(items))
+    with queue.reading():
+        items = tuple(it for it in queue.snapshot() if it.track_id)
+    slots, stop = _slots(items), tracker.stop_in(list(items))
     asked = (origin, origin_album_id, seed_track_id, seed_media_file_id)
     with _lock:
         known = _current
@@ -153,24 +156,27 @@ def rotate_session(
         tracker.hand_over(write)
 
 
-def close_active_session(queue) -> None:
+def close_active_session(queue, ended: list) -> None:
     """Archive the active session on a natural end-of-queue (the player
     stopped on the last track) WITHOUT opening a new one, so a fully-
     listened album lands in history without a follow-up play. It was heard
-    to its end: no stop. Runs on the output's thread that said the end: the
-    session it saw as the queue's and its slots are handed to the one writer
+    to its end: no stop. Runs on the output's thread that said the end, with
+    the queue's items as it read them there (`ended`): the session it saw as
+    the queue's and its slots are handed to the one writer
     (tracker.hand_over), which archives that session only while it is still
     the active one — B-283: a rewrite of a track it names in flight is waited
     out there, never on the output's thread. A queue a rotation already
-    archived — a person's Play that came first — has none left to close."""
+    archived — a person's Play that came first, read between its rotation
+    and its replace — has none left to close."""
     global _current
-    slots, items = _queue_slots(queue)
+    items = tuple(it for it in ended if it.track_id)
+    slots = _slots(items)
     with _lock:
         known = _current
-        if known is None or (isinstance(known, _Current) and known.queue is queue
-                             and _same_items(known.held, items)):
+        if isinstance(known, _Closed) or (isinstance(known, _Current) and known.queue is queue
+                                          and _same_items(known.held, items)):
             return
-        _current = None
+        _current = closed = _Closed()
         target = known.id if isinstance(known, _Current) else None
 
         def write() -> None:
@@ -180,7 +186,7 @@ def close_active_session(queue) -> None:
             except Exception as e:
                 logger.error("listening session %s was not archived at the end of its queue: %s",
                              target or "(the one open)", e, exc_info=True)
-                _as_stored_unless_moved(None)
+                _as_stored_unless_moved(closed)
                 return
             if archived_mix_id is not None:
                 _schedule_mix_title(archived_mix_id)

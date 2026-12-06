@@ -429,14 +429,16 @@ The process knows the active session ahead of the database
 (`sessions._current`; the database's own until it hands a write over): the
 end of a queue archives the
 session it saw only while that session is still the active one, and a queue
-a Play's rotation archived first has none left to close. No other process
+a Play's rotation archived first — the item the output last played no
+longer its last — has none left to close. No other process
 reads the active session; one that reads the cards (the backup's merge, a
 CLI) sees a session's card once the writer lands it. A session's write that
 is lost — the process stopped before the writer landed it, or a rewrite in
 flight of a track it names that commits a rename or a merge (the
 snapshot's foreign key) — is an `error` line naming the session: its card
-missing, or after a rotation's the session before it archived by the next
-rotation, against the queue that one replaces — the same accepted loss as
+missing, or after a rotation's the new queue left with no session of its
+own and the session before it archived against that queue's slots by its
+end or the next rotation — the same accepted loss as
 a listen's write held past the stop, and never a refused Play; and
 what else names a listen's track reads it as its row does, its file's
 track else the map's (`play_stats.listen_track_sql`): the ListenBrainz
