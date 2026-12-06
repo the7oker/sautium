@@ -151,7 +151,7 @@ _DB_EPS = 0.05
 # every warm-up try, or every try of the test's first step, by the mark: the
 # cause is HQPlayer's, not a filter's (AB-2 §13 Q8)
 NEVER_HOLDS = ("This HQPlayer starts the music before its pause takes hold, so the timing cannot "
-               "be kept — the comparison stops.")                                     # C4's kind, a draft
+               "be kept — the comparison stops.")                                     # C4's kind
 # A frame of the meter whose largest bin is above this sounds; at or below it,
 # not zero, it is the lead's mark (transcode.FRAGMENT_MARK_LSB24: 2.38e-7 on
 # the meter, the lab's frames and a straddling one under it) — twice the

@@ -104,7 +104,7 @@ Sautium node
 The backend serves plain HTTP on `0.0.0.0:8800` (LAN access from phones is
 the primary workflow; `PROGRESS.md` § "HTTP on the LAN" is why there is no
 TLS on it). PostgreSQL (`5432`) binds to loopback. The P2P DHT listens on
-`19001/udp`, and the Docker peer surface on `8801` is the one port meant to
+`19001` (UDP, and libtorrent's TCP on the same port), and the Docker peer surface on `8801` is the one port meant to
 face the internet. Two LAN-only plain-HTTP helpers carry audio bytes to
 devices that cannot sign a request: the media proxy (`8830`, launcher
 `8832`) and the DLNA event listener (`8831`, launcher `8833`).

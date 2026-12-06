@@ -7,8 +7,8 @@ person must not miss are there before any sealed exchange is.
 
 A pair is (sentence, more): `more` is what the ⓘ unfolds, None where there
 is nothing more. The password block's own sentences — the meter, a door's,
-the phrase's count, PASSWORD_NOTE — are password_strength's.
-(WIZARD-WORDS-1-PROPOSAL §2, §3.)
+the phrase's count, PASSWORD_NOTE — are password_strength's
+(WIZARD-WORDS-1-PROPOSAL §2, §3).
 """
 
 from desktop import password_strength

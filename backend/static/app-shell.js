@@ -17599,7 +17599,7 @@
   }
 
   // An image that fetches Claude Code at its first pick (backend/agent_install.py):
-  // offered with its size and whose package it is, its download in MB, a
+  // offered with whose package it is and its version, its download in MB, a
   // failure and its Try again.
   function _claudeFetchBlock(ai) {
     const mb = n => `<span class="num">${Math.round((n || 0) / 1e6)}</span>`;
@@ -18022,8 +18022,7 @@
 
     // "Pass on what this node holds": the serving side of sharing, a switch
     // of its own — shown only where it is off or the node is Nano (born with
-    // it on since 2026-11-22), so no other node's screen grows a row. Draft
-    // words.
+    // it on since 2026-11-22), so no other node's screen grows a row.
     const passOnRow = (sync.pass_on && !sync.nano) ? '' : `
         <div class="form-row">
           <span class="form-label">Pass on what this node holds</span>
@@ -18972,7 +18971,8 @@
       const where = h.here ? 'this computer' : `${h.host}${h.port && h.port !== 4321 ? ':' + h.port : ''}`;
       // The scan's word is discovery AND control: a box that answers the
       // datagram but closes its control port (an Embedded past its trial
-      // half-hour) is "Not answering" here as it is when selected.
+      // half-hour) is "Found, but its control is closed" here; selected, its
+      // live check says "Not answering".
       // The selected row starts from the scan's word too and the live
       // check refines it — a control port that closes at once takes
       // seconds to give up on, and "checking…" that long reads as broken.
@@ -21121,7 +21121,7 @@
 
     // Copies a Rescan found none of the files of stay in the library, away,
     // until they come back or the owner removes them — here, or at the
-    // Rescan's question for a copy found again in another copy.
+    // Rescan's question for a copy whose album another copy holds.
     const away = lib.away || {};
     const awayRow = !away.copies ? '' : `
       <div class="form-group">

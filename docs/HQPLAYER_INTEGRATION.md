@@ -791,8 +791,7 @@ comes after the control port answers again — so neither can end the wait.
   the node's own Play ("Output events", below). A take-back that
   controller stops before it plays — Roon's own Stop, sent a set time after
   its Pause (5 s, recorded), landing on a start made meanwhile — is that
-  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon coexistence;
-  the words a draft): a Stop the node did not send while a start asked
+  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon coexistence): a Stop the node did not send while a start asked
   for under another controller's hold goes — a Play pressed, a new queue
   played — that controller holding HQPlayer paused (its own Stop due) or
   HQPlayer having started it (its audio left: one playing answer at 0 s is
@@ -807,8 +806,8 @@ comes after the control port answers again — so neither can end the wait.
   log is read and the refusal it names is said in the node's words — "HQPlayer
   refused the other app's track", "No output rate for 96 kHz in its output
   family. Play takes HQPlayer back at …" — as a toast (since 2026-11-11; from
-  2026-11-09 to then a row of its own under Now Playing's meta row;
-  the words a draft) whose Why? opens the
+  2026-11-09 to then a row of its own under Now Playing's meta row)
+  whose Why? opens the
   Why sheet with HQPlayer's own line: an attempt of its own (the Diagnostics
   list's "Another app's track"), never one of the node's plays. Each refused
   track of that app's gets its own, and so does one after a takeover whose
@@ -1823,9 +1822,9 @@ product and the name that tells two apart, a box's generic self-name
 dropped; the state dot is the box's, the check is the selection; the order
 never follows the selection). The dot's word is discovery AND control: an
 Embedded past its trial half-hour still answers the datagram while its
-control port closes at once, and reads "Not answering" whether or not it
-is the selected output (the scan's `control` verdict, the selected row's
-live check). A registered box the last scan did not reach at all reads
+control port closes at once: its scan row reads "Found, but its control is
+closed" (the scan's `control` verdict), and selected, "Not answering" (the
+selected row's live check). A registered box the last scan did not reach at all reads
 "Not answering now", its row dimmed (`answering`, since 2026-12-01), and
 the scan's own line under the Rescan button says what it looked through
 and why a box is often missed. A box whose link refuses the scan's question — it builds or
@@ -2573,7 +2572,7 @@ node's two sentences (`took`, `paused`); a `refused` that names a setting
 carries one action after it, "HQPlayer settings", which opens the picker
 that needs changing; the generic diagnosis toast stands down for those two
 codes. Now Playing carries no word of any of it (until 2026-11-14 it kept a
-line and a Why button). The words are drafts for the owner's words review.
+line and a Why button).
 
 ### DSP load — what this HQPlayer keeps up with (2026-10-02)
 
