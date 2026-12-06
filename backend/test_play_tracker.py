@@ -218,7 +218,7 @@ def test_a_carry_and_the_open_listens_start_never_wait_on_the_write_of_a_listen(
     tracker.track_play_event("playing", 10.0, 200.0, _item("t1"))
     tracker.track_play_event("playing", 150.0, 200.0, _item("t1"))
     started = tracker._play_session.started_at
-    waited, seen, readers = [], [], []
+    waited, seen, readers, written = [], [], [], threading.Event()
     monkeypatch.setattr(tracker, "_lock", _Watched(tracker._lock,
                                                    lambda: waited.append(threading.current_thread())))
     save = tracker._save_play_session
@@ -231,9 +231,13 @@ def test_a_carry_and_the_open_listens_start_never_wait_on_the_write_of_a_listen(
         reader.join(5)
         assert not reader.is_alive()
         save(s)
+        written.set()
 
     monkeypatch.setattr(tracker, "_save_play_session", read_as_it_is_written)
     tracker.track_play_event("stopped", 150.0, 200.0, _item("t1"))
+    # The test waits for the write without the lock (written() takes it): a
+    # reader that waited then waited on the test, not on the write
+    assert written.wait(10)
     assert tracker._play_session is None and len(_history_rows(recorder[0])) == 1
     assert tracker._saving == [] and [t for t in waited if t in readers] == []
     assert (tracker._carried, seen) == (False, [None if read == "carry" else started])
