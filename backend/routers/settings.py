@@ -163,23 +163,84 @@ _aicanon: Dict[str, Any] = {
     "running": False, "total": 0, "processed": 0, "canonized": 0,
     "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0, "model": None, "items": [],
     "stopped": None,     # why a run ended before its residue did, in words
-    "waiting": 0,        # names whose MusicBrainz answers were not here yet
 }
 _aicanon_lock = threading.Lock()
-# Artists MusicBrainz's answers woke while a run was going: the run that
-# follows it takes them.
-_aicanon_woken: set = set()
-# Artists a woken run gave up when the algorithmic canon preempted it: run
-# again when the algorithmic canon lets go (canon.on_algo_released).
-_aicanon_deferred: set = set()
+
+
+class _AiCanonAsks:
+    """What was asked of the AI canon while a run went, merged — a request is
+    never lost to a run in progress: a run over the whole residue, the
+    earliest `since` of the new-file runs, the artists MusicBrainz's answers
+    woke; each with whether its run applies the picks the AI was not sure of
+    (`unsure`) and whether the owner asked for it (`forced`: the names it
+    leaves waiting are owed a run when their answers come, whatever the
+    tier's switch). `held`: artists a run gave up to the algorithmic canon,
+    asked again when it lets go."""
+
+    def __init__(self) -> None:
+        self.full: Optional[Tuple[bool, bool]] = None
+        self.since: Optional[Tuple[Any, bool]] = None
+        self.artists: Dict[str, Tuple[bool, bool]] = {}
+        self.held: Dict[str, Tuple[bool, bool]] = {}
+
+    @staticmethod
+    def _or(a, b):
+        return (a[0] or b[0], a[1] or b[1]) if a else b
+
+    def add(self, since=None, artists=None, unsure=False, forced=False) -> None:
+        flags = (unsure, forced)
+        if artists:
+            for a in artists:
+                self.artists[a] = self._or(self.artists.get(a), flags)
+        elif since is not None:
+            if self.since is not None:
+                since, forced = min(self.since[0], since), forced or self.since[1]
+            self.since = (since, forced)
+        else:
+            self.full = self._or(self.full, flags)
+
+    def release_held(self) -> None:
+        for a, flags in self.held.items():
+            self.artists[a] = self._or(self.artists.get(a), flags)
+        self.held.clear()
+
+    def take(self):
+        """(since, artists, unsure, forced) of the next run, or None. A run
+        over the whole residue takes every artist whose run would be no surer
+        than it, and the new files."""
+        if self.full is not None:
+            (unsure, forced), self.full, self.since = self.full, None, None
+            self.artists = {a: f for a, f in self.artists.items() if f[0] and not unsure}
+            return None, None, unsure, forced
+        if self.since is not None:
+            (since, forced), self.since = self.since, None
+            return since, None, False, forced
+        for flags in sorted(set(self.artists.values()), reverse=True):
+            ids = sorted(a for a, f in self.artists.items() if f == flags)
+            for a in ids:
+                del self.artists[a]
+            return None, ids, flags[0], flags[1]
+        return None
+
+
+_aicanon_asks = _AiCanonAsks()
+# Names an owner's run left waiting for MusicBrainz's answers, with its
+# `unsure`: their arrival runs them as that run would have.
+_aicanon_owed: Dict[str, bool] = {}
 
 
 def resume_deferred_aicanon() -> None:
+    """The algorithmic canon let go (canon.on_algo_released): the artists a
+    run gave up to it are asked again."""
     with _aicanon_lock:
-        artists = set(_aicanon_deferred)
-        _aicanon_deferred.clear()
-    if artists:
-        start_aicanon_job(artists=artists)
+        if not _aicanon_asks.held:
+            return
+        _aicanon_asks.release_held()
+        nxt = None if _aicanon["running"] else _aicanon_asks.take()
+        if nxt is not None:
+            _aicanon_started()
+    if nxt is not None:
+        _aicanon_spawn(nxt)
 
 
 def _aicanon_should_run() -> bool:
@@ -195,34 +256,50 @@ def _aicanon_should_run() -> bool:
 
 
 def start_aicanon_job(since=None, *, force: bool = False, artists=None, unsure: bool = False) -> bool:
-    """Single-flight: start the background AI-canon worker. `since` scopes to
-    new-file artists (post-scan), `artists` to the ids MusicBrainz's answers
-    woke (main._register_mb_wakers) — taken by the next run when one is
-    going. `unsure`: the owner's run "including names it was not sure of".
-    `force` bypasses the enabled/provider gate (the UI 'Run now'); event
-    triggers pass force=False so a paid/disabled tier stays quiet. Returns
-    True if a run was started."""
-    if not force and not _aicanon_should_run():
+    """Ask for an AI-canon run: `since` scopes to new-file artists
+    (post-scan), `artists` to the ids MusicBrainz's answers woke
+    (main._register_mb_wakers), neither the whole residue. `unsure`: the
+    owner's run "including names it was not sure of". `force` bypasses the
+    enabled/provider gate (the UI 'Run now', and the names an owner's run
+    left waiting); event triggers pass force=False so a paid/disabled tier
+    stays quiet. Single-flight: asked while a run goes, it is merged into
+    what runs after it (_AiCanonAsks). Returns True if a run was started now."""
+    with _aicanon_lock:
+        owed = {a: _aicanon_owed.pop(a) for a in (artists or ()) if a in _aicanon_owed}
+    if not (force or owed) and not _aicanon_should_run():
         return False
     with _aicanon_lock:
+        if artists:
+            for a in artists:
+                _aicanon_asks.add(artists=[a], unsure=owed.get(a, unsure), forced=force or a in owed)
+        else:
+            _aicanon_asks.add(since=since, unsure=unsure, forced=force)
         if _aicanon["running"]:
-            if artists:
-                _aicanon_woken.update(artists)
             return False
-        _aicanon.update(running=True, total=0, processed=0, canonized=0, skipped=0, unsure=0,
-                        guard_rejected=0, errors=0, items=[], stopped=None, waiting=0)
-    threading.Thread(target=_aicanon_worker, args=(None, since, artists, unsure), daemon=True).start()
-    _tell_library_streams("canonization")
+        nxt = _aicanon_asks.take()
+        _aicanon_started()
+    _aicanon_spawn(nxt)
     return True
 
 
-def _aicanon_worker(limit: Optional[int], since=None, artists=None, unsure: bool = False) -> None:
+def _aicanon_started() -> None:
+    """Under _aicanon_lock: a run starts, its counts at zero."""
+    _aicanon.update(running=True, total=0, processed=0, canonized=0, skipped=0, unsure=0,
+                    guard_rejected=0, errors=0, items=[], stopped=None)
+
+
+def _aicanon_spawn(run) -> None:
+    threading.Thread(target=_aicanon_worker, args=run, daemon=True).start()
+    _tell_library_streams("canonization")
+
+
+def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool = False) -> None:
+    from canon import ai_should_yield
     from canon.ai_canon import ai_canonize_stream
     ended = False
     try:
         while True:
-            for ev in ai_canonize_stream(limit=limit, dry_run=False, since=since, artists=artists,
-                                         unsure=unsure):
+            for ev in ai_canonize_stream(dry_run=False, since=since, artists=artists, unsure=unsure):
                 with _aicanon_lock:
                     if ev["event"] == "start":
                         _aicanon.update(running=True, total=ev["total"], model=ev.get("model"))
@@ -233,24 +310,29 @@ def _aicanon_worker(limit: Optional[int], since=None, artists=None, unsure: bool
                         # newest first, keep a bounded reasoning log for the UI
                         _aicanon["items"] = (ev["items"] + _aicanon["items"])[:80]
                     elif ev["event"] == "done":
-                        _aicanon.update(skipped_reason=ev.get("skipped"), stopped=ev.get("stopped"),
-                                        waiting=ev.get("waiting", 0))
+                        _aicanon.update(skipped_reason=ev.get("skipped"), stopped=ev.get("stopped"))
                         if ev.get("yielded") and artists:
-                            _aicanon_deferred.update(artists)
+                            for a in artists:
+                                _aicanon_asks.held[a] = (unsure, forced)
+                        if forced:
+                            _aicanon_owed.update({a: unsure for a in ev.get("waiting_ids") or ()})
                 _tell_library_streams("canonization")
-            # The run ends under the lock a wake takes: an artist woken after
-            # this read starts a run of its own, never one left to a worker
-            # already past it.
+            # The run ends under the lock an ask takes: an ask after this
+            # read starts a run of its own, never one left to a worker
+            # already past it. Artists given up to the algorithmic canon are
+            # taken here when it has let go meanwhile (else its release
+            # does: canon.on_algo_released).
             with _aicanon_lock:
-                artists = sorted(_aicanon_woken)
-                _aicanon_woken.clear()
-                if not artists:
+                if _aicanon_asks.held and not ai_should_yield():
+                    _aicanon_asks.release_held()
+                nxt = _aicanon_asks.take()
+                if nxt is None:
                     _aicanon["running"] = False
                     ended = True
                     break
-                _aicanon.update(total=0, processed=0, canonized=0, skipped=0, unsure=0,
-                                guard_rejected=0, errors=0, stopped=None, waiting=0)
-            since, unsure = None, False
+                _aicanon_started()
+            _tell_library_streams("canonization")
+            since, artists, unsure, forced = nxt
     except Exception:
         logging.getLogger(__name__).exception("ai_canon worker crashed")
     finally:
@@ -1289,6 +1371,8 @@ def _ai_state() -> Dict[str, Any]:
         mb_dump = False
     with _aicanon_lock:
         canon_job = dict(_aicanon)
+    from canon.ai_canon import waiting_names
+    canon_job["waiting"] = waiting_names()
     from canon.ai_canon import not_sure
 
     return {
@@ -2623,7 +2707,7 @@ def run_ai_canonization(req: Optional[AiCanonRun] = None) -> Dict[str, Any]:
     immediately; progress is the Library's word `canonization` + GET /ai. force=
     True so the manual button works even if the auto-trigger gate is off."""
     started = start_aicanon_job(force=True, unsure=bool(req and req.unsure))
-    return {"started": started, "running": not started}
+    return {"started": started, "queued": not started}
 
 
 # The registry's pick ids (providers/__init__.py). DEFAULT_PROVIDER may

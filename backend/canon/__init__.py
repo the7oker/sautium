@@ -15,6 +15,7 @@ canonical MusicBrainz identities, organized by purpose:
 Layer 1 (lastfm enrichment) feeds phantoms in; Layer 3 (discography) fills
 missing albums for whatever this layer canonizes.
 """
+import logging
 import threading
 from contextlib import contextmanager
 
@@ -37,13 +38,13 @@ from contextlib import contextmanager
 _mutate_lock = threading.Lock()
 _algo_wants = 0                       # how many algorithmic runs are waiting/active
 _algo_wants_lock = threading.Lock()
-# What runs when the last algorithmic run lets go: the AI work it preempted
-# (routers.settings resumes the artists a yielded AI run was woken for).
-_on_algo_released: list = []
+# What runs when the last algorithmic run lets go, by name: the AI work it
+# preempted (routers.settings resumes the artists a yielded AI run gave up).
+_on_algo_released: dict = {}
 
 
-def on_algo_released(fn) -> None:
-    _on_algo_released.append(fn)
+def on_algo_released(name: str, fn) -> None:
+    _on_algo_released[name] = fn
 
 
 @contextmanager
@@ -96,8 +97,13 @@ def algo_canon():
             _algo_wants -= 1
             released = _algo_wants == 0
         if released:
-            for fn in list(_on_algo_released):
-                fn()
+            # On the algorithmic caller's thread, its locks let go: a
+            # callback's failure is its own, never the caller's
+            for name, fn in list(_on_algo_released.items()):
+                try:
+                    fn()
+                except Exception:
+                    logging.getLogger(__name__).exception("on_algo_released %s failed", name)
 
 
 @contextmanager

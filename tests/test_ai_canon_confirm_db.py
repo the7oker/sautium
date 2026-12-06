@@ -479,3 +479,56 @@ def test_a_remembered_pick_musicbrainz_no_longer_answers_for_is_asked_again(node
     assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 1)
     with conn.cursor() as cur:
         assert _memo(cur) == []
+
+
+def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hold_the_name(node):
+    """The guard reads what MusicBrainz holds of the pick, which the model is
+    not shown: a refused pick is remembered, not asked again, and weighed
+    again by the guard alone each run — applied once MusicBrainz's answer
+    lists the library's name for that artist."""
+    import mb_answers
+    from db_pool import db_execute
+    conn, fake, ai_canon, monkeypatch = node
+    kitaro = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(kitaro, "Kitaro")
+    fake.artist(kitaro, "Kitaro")
+    prompts = _answers(monkeypatch, ai_canon, "high", pick="PROPOSE: Kitaro")
+
+    assert ai_canon.ai_canonize()["guard_rejected"] == 1
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "guard", "high", kitaro)]
+    assert ai_canon.ai_canonize()["canonized"] == 0 and len(prompts) == 1
+
+    fake.artist(kitaro, "Kitaro", aliases=["Jon"])
+    db_execute("DELETE FROM mbws_answers WHERE mbid = %s::uuid", (kitaro,))
+    mb_answers.enqueue([("artist", kitaro)], mb_answers.PRIORITY_OWNED)
+    drain()
+
+    assert ai_canon.ai_canonize()["canonized"] == 1 and len(prompts) == 1
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Kitaro", kitaro, "ai")] and _memo(cur) == []
+
+
+def test_a_name_whose_context_cannot_be_read_is_that_names_error_and_the_run_goes_on(node):
+    conn, fake, ai_canon, monkeypatch = node
+    neon = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(neon, "Neon Overdrive")
+        Library(cur, "Neon Overdrive").album("Retro Nights", [("Drive", 250)])
+        cur.execute("""UPDATE media_files SET raw_artist = 'Neon Overdrive', raw_track_name = 'Drive',
+                                              raw_album = 'Retro Nights' WHERE raw_artist IS NULL""")
+    fake.artist(neon, "Neon Overdrive")
+    real = ai_canon._context
+
+    def context(artist_id, gids, name=None, asks=None):
+        if name == "Jon":
+            raise RuntimeError("unreadable")
+        return real(artist_id, gids, name, asks)
+    monkeypatch.setattr(ai_canon, "_context", context)
+    prompts = _answers(monkeypatch, ai_canon, "low", pick="SKIP")
+
+    stats = ai_canon.ai_canonize()
+
+    assert stats["errors"] == 1
+    assert all('"Jon"' not in p for p in prompts)

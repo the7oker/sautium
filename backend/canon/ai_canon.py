@@ -238,11 +238,11 @@ _CONTEXT_SQL = """
          JOIN unnest(%(folders)s::text[]) AS r(p) ON starts_with(av.directory_path, rtrim(r.p, '/') || '/')
         WHERE av.location = 'local' AND (al.rank = 1 OR av.id IN (SELECT v FROM f))
         ORDER BY av.id NOT IN (SELECT v FROM f), 1 LIMIT 1) AS path,
-      (SELECT COALESCE(array_agg(t ORDER BY v, d, n), '{}') FROM (
+      (SELECT COALESCE(array_agg(t ORDER BY v, d, n, t), '{}') FROM (
           SELECT DISTINCT ON (f.title) f.title || CASE WHEN f.s IS NULL THEN ''
                      ELSE ' ' || (round(f.s)::int / 60) || ':' || lpad((round(f.s)::int %% 60)::text, 2, '0') END AS t,
                  f.v, f.d, f.n
-            FROM f WHERE f.title IS NOT NULL ORDER BY f.title, f.v, f.d, f.n LIMIT %(titles)s) x) AS titles,
+            FROM f WHERE f.title IS NOT NULL ORDER BY f.title, f.v, f.d, f.n, f.s LIMIT %(titles)s) x) AS titles,
       (SELECT COALESCE(array_agg(ARRAY[f.title, f.s::text]), '{}') FROM f WHERE f.title IS NOT NULL) AS all_titles
 """
 _ALBUMS = 8
@@ -400,11 +400,14 @@ def _candidates(name, gids, albums, titles) -> list:
                      "recordings": r["recordings"]} for r in rows])[:_CANDIDATES]
 
 
-def _fold(s) -> str:
-    """A title as _DISCOGRAPHY_SQL compares it: lower case, accents off."""
-    import unicodedata
-    return "".join(ch for ch in unicodedata.normalize("NFKD", (s or "").lower())
-                   if not unicodedata.combining(ch))
+def _folded(strings) -> list:
+    """Each string as the SQL here compares names and titles (lower case,
+    f_unaccent): the nominations and _DISCOGRAPHY_SQL's recordings read the
+    same letters as an answer's ("ł", "ø" fold there, not in NFKD)."""
+    return [r["f"] for r in db_query(
+        """SELECT COALESCE(f_unaccent(lower(btrim(s))), '') AS f
+             FROM unnest(%(s)s::text[]) WITH ORDINALITY AS u(s, i) ORDER BY i""",
+        {"s": [x or "" for x in strings]})]
 
 
 def _clock(ms) -> str:
@@ -414,15 +417,17 @@ def _clock(ms) -> str:
 def _held_by(name, via, data):
     """How MusicBrainz's answer `data` holds `name` — the slice's nomination
     `via` borne out by MusicBrainz's own name, sort name and aliases, folded
-    as _fold folds a title; None when the answer does not bear it out. A
+    as _folded folds them; None when the answer does not bear it out. A
     reading's candidate is the reading's (confirm checked it already)."""
     if via == "reading":
         return via
-    names = {_fold(data["name"])} | {_fold(a["name"]) for a in data.get("aliases") or ()}
+    aliases = data.get("aliases") or ()
     if via == "sort name":
-        sorts = {_fold(data.get("sort_name"))} | {_fold(a.get("sort_name")) for a in data.get("aliases") or ()}
-        return via if _fold(name).strip() in sorts else None
-    parts = [_fold(p) for p in _parts(name)]
+        own, *sorts = _folded([name, data.get("sort_name")] + [a.get("sort_name") for a in aliases])
+        return via if own and own in sorts else None
+    parts = _parts(name)
+    folded = _folded(parts + [data["name"]] + [a["name"] for a in aliases])
+    parts, names = folded[:len(parts)], set(folded[len(parts):])
     if parts and parts[0] in names:
         return "first part"
     return "part" if any(p in names for p in parts[1:]) else None
@@ -444,8 +449,9 @@ def _answered_candidates(name, gids, albums, titles, asks) -> object:
     nominated = _candidates(name, gids, albums, titles)[:_CONFIRM_CANDIDATES]
     albums = {release_match_key(a): a for a in albums}
     keys = {}
-    for k, secs in _title_keys(titles):
-        keys.setdefault(_fold(k), secs)
+    own = _title_keys(titles)
+    for k, (_, secs) in zip(_folded(k for k, _ in own), own):
+        keys.setdefault(k, secs)
     out, waiting = {}, False
     for c in nominated:
         art = confirm.artist(c["gid"], asks)
@@ -474,8 +480,8 @@ def _answered_candidates(name, gids, albums, titles, asks) -> object:
             if rel and rel.known \
                     and (rel.data.get("group") or {}).get("mbid") == fit[0]["mbid"]:
                 best = {}
-                for t in rel.data["tracks"]:
-                    k = _fold(t["title"])
+                tracks = rel.data["tracks"]
+                for k, t in zip(_folded(t["title"] for t in tracks), tracks):
                     if k not in keys:
                         continue
                     secs = keys[k]
@@ -628,7 +634,7 @@ def _confirmed_proposals(decisions: list) -> dict:
     gids = {nm: _proposal_gid(nm)[0] for nm in names}
     asked = [("artist", g) for g in gids.values() if g]
     if asked:
-        mb_answers.ask_now(asked, mb_answers.PRIORITY_OWNED, timeout=_CONFIRM_TIMEOUT_SECONDS)
+        mb_answers.ask_now(asked, mb_answers.PRIORITY_DISCOVERY, timeout=_CONFIRM_TIMEOUT_SECONDS)
     out = {}
     for nm, gid in gids.items():
         ans = mb_answers.answer("artist", gid) if gid else None
@@ -752,6 +758,13 @@ def _mb_name(gid: str, checked: bool):
     return rows[0]["name"] if rows else None
 
 
+def waiting_names() -> int:
+    """How many residue names wait for MusicBrainz's answers (subject
+    ai_canon): their arrival runs them."""
+    return db_query("""SELECT count(DISTINCT subject_key) AS n FROM mbws_waiters
+                        WHERE subject = 'ai_canon'""")[0]["n"]
+
+
 def not_sure() -> dict:
     """How many names the memo holds a pick of a level no run applied, by
     level: med (a run including names it was not sure of applies them),
@@ -837,8 +850,10 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     from canon import _dump_lock_held, ai_mutations, ai_should_yield, confirm
     checked = confirm.required()
     applied = _APPLIED_UNSURE if unsure else _APPLIED
-    # Gather the residue + context under the dump lock (it reads mb_artist) — skip if
-    # a dump load currently holds it.
+    from desktop.p2p import load_meter
+    done = {"event": "done", "provider": provider.name, "model": model}
+    # The residue under the dump lock (it reads mb_artist) — skip if a dump
+    # load currently holds it.
     with _dump_lock_held() as _got:
         if not _got:
             yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
@@ -851,45 +866,75 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         # proposal's lookup, the guard's aliases): its mark is in the digest.
         mark = "" if checked else db_query(mb.MB_DATA_MARK_SQL)[0]["v"]
         memo = _memo([a["name"] for a in residue])
-        enriched, remembered, waiting, kept = [], [], 0, 0
-        for a in residue:
-            # A node fed by slices shows MusicBrainz's own answers: a name
-            # whose answers are not here yet waits for them, and their
-            # arrival wakes a run of it (main._register_mb_wakers, "ai_canon").
-            # Below the algorithmic canon's own asks (PRIORITY_OWNED)
-            asks = mb_answers.Asks("ai_canon", a["id"], mb_answers.PRIORITY_DISCOVERY) if checked else None
-            ctx, cands = _context(a["id"], a["gids"], a["name"], asks)
-            if asks is not None:
-                asks.flush()
-            if cands is confirm.WAIT:
-                waiting += 1
-                continue
-            it = {"id": a["id"], "name": a["name"], "ctx": ctx, "cands": cands}
-            it["digest"] = _digest(it, mark)
-            m = memo.get(a["name"])
-            if m is not None and m["digest"] == it["digest"]:
-                kept += 1
-                if m["kind"] == "unsure" and m["conf"] in applied:
-                    remembered.append((it, m))
-                continue
-            enriched.append({**it, "n": len(enriched) + 1})
-    total = len(enriched) + len(remembered)
     st = {"processed": 0, "canonized": 0, "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0}
+    enriched, remembered, waiting_ids, kept = [], [], [], 0
+    for a in residue:
+        # Each name's context under the dump lock of its own; between names
+        # no lock is held: wait while HQPlayer plays on this machine, and
+        # give way to the algorithmic canon.
+        load_meter.listening.hold()
+        if ai_should_yield():
+            logger.info("ai_canon yielding to algorithmic canon while gathering")
+            yield {**done, "yielded": True, **st}
+            return
+        with _dump_lock_held() as _got:
+            if not _got:
+                yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
+                return
+            try:
+                # A node fed by slices shows MusicBrainz's own answers: a
+                # name whose answers are not here yet waits for them, and
+                # their arrival wakes a run of it (main._register_mb_wakers,
+                # "ai_canon"), asked below the algorithmic canon's own asks.
+                asks = mb_answers.Asks("ai_canon", a["id"], mb_answers.PRIORITY_DISCOVERY) if checked else None
+                ctx, cands = _context(a["id"], a["gids"], a["name"], asks)
+                if asks is not None:
+                    asks.flush()
+                if cands is confirm.WAIT:
+                    waiting_ids.append(a["id"])
+                    continue
+                it = {"id": a["id"], "name": a["name"], "ctx": ctx, "cands": cands}
+                it["digest"] = _digest(it, mark)
+                m = memo.get(a["name"])
+                if m is not None and m["digest"] == it["digest"]:
+                    kept += 1
+                    if m["kind"] == "unsure" and m["conf"] in applied:
+                        remembered.append((it, m))
+                    elif m["kind"] == "guard" and m["mbid"]:
+                        # The guard reads what MusicBrainz holds of the pick
+                        # (its aliases), which the model is not shown: a pick
+                        # it refused is weighed again without the model.
+                        now = _mb_name(m["mbid"], checked)
+                        if now and _guard_ok(a["name"], m["mbid"], now, checked):
+                            remembered.append((it, m))
+                    continue
+            except Exception as e:
+                st["errors"] += 1
+                logger.error("ai_canon: the context of %r was not read: %s", a["name"], e)
+                continue
+        enriched.append({**it, "n": len(enriched) + 1})
+    total = len(enriched) + len(remembered)
     yield {"event": "start", "provider": provider.name, "model": model, "total": total}
 
-    if remembered:
-        # The picks it was not sure of, of a level this run applies: taken
-        # as they were remembered, asked of no model again.
-        items = []
+    # The picks remembered of a level this run applies (and a guarded one
+    # the guard now takes): landed as they were remembered, asked of no
+    # model again, a batch's worth at a time.
+    for s in range(0, len(remembered), _BATCH):
+        load_meter.listening.hold()
+        if ai_should_yield():
+            logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)
+            yield {**done, "yielded": True, **st}
+            return
+        chunk, items = remembered[s:s + _BATCH], []
         with ai_mutations() as _ok:
             if not _ok:
-                yield {"event": "done", "provider": provider.name, "model": model, "yielded": True, **st}
+                yield {**done, "yielded": True, **st}
                 return
-            for it, m in remembered:
+            for it, m in chunk:
                 mb_name = _mb_name(m["mbid"], checked)
                 if mb_name is None:
-                    # The artist it was not sure of is gone from MusicBrainz's
-                    # rows here: the next run asks the name again
+                    # The artist it picked is gone from MusicBrainz's rows
+                    # here: the next run asks the name again
                     st["skipped"] += 1
                     if not dry_run:
                         db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": it["name"]})
@@ -897,10 +942,9 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 d = {"pick": f"PROPOSE: {mb_name}" if m["proposed"] else m["mbid"], "conf": m["conf"],
                      "why": m["why"]}
                 _land(it, d, m["mbid"], mb_name, checked, applied, dry_run, st, items)
-        st["processed"] += len(remembered)
+        st["processed"] += len(chunk)
         yield {"event": "batch", **st, "items": items}
 
-    from desktop.p2p import load_meter
     for s in range(0, len(enriched), _BATCH):
         # Between batches no lock is held: wait here while HQPlayer plays on
         # this machine (LISTEN-YIELD-1)
@@ -908,8 +952,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         # Algorithmic canon has priority — yield the run to it between batches.
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)
-            yield {"event": "done", "provider": provider.name, "model": model,
-                   "yielded": True, **st}
+            yield {**done, "yielded": True, **st}
             return
         # A lost sign-in refuses every batch in two seconds and the answer
         # holds no decisions — the run stops instead of "processing" the
@@ -957,9 +1000,8 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         st["processed"] += len(batch)
         yield {"event": "batch", **st, "items": items}
 
-    logger.info("ai_canon: %s, %d remembered, %d waiting for MusicBrainz", st, kept, waiting)
-    yield {"event": "done", "provider": provider.name, "model": model, "remembered": kept,
-           "waiting": waiting, **st}
+    logger.info("ai_canon: %s, %d remembered, %d waiting for MusicBrainz", st, kept, len(waiting_ids))
+    yield {**done, "remembered": kept, "waiting": len(waiting_ids), "waiting_ids": waiting_ids, **st}
 
 
 def ai_canonize(limit: int = None, dry_run: bool = False, since=None, artists=None,

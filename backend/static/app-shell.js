@@ -21835,9 +21835,9 @@
           method: 'POST', headers: {'Content-Type':'application/json'},
           body: JSON.stringify({ unsure }) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        if (!(await r.json()).started) {
+        if ((await r.json()).queued) {
           notices.toast({ kind: 'info', key: 'ai.canon.run', title: 'AI canonization',
-                          text: 'A run is already going; start this one when it ends.' });
+                          text: 'A run is going; this one starts when it ends.' });
         }
       } catch (e) {
         notices.toast({ kind: 'error', key: 'ai.canon.run', title: 'AI canonization',
@@ -21845,8 +21845,8 @@
       }
       renderAI(root, { look: false });   // picks up running state + stream
     };
-    onAction('[data-action="run-canon"]', () => runCanon(false));
-    onAction('[data-action="run-canon-unsure"]', () => runCanon(true));
+    onAction('[data-action="run-canon"]', (e) => onceInFlight(e.currentTarget, () => runCanon(false)));
+    onAction('[data-action="run-canon-unsure"]', (e) => onceInFlight(e.currentTarget, () => runCanon(true)));
     onAction('[data-canon]', (e) => {
       if (e.detail > 1) return;          // the second click of a double-click
       const it = _aiCanonShown[Number(e.currentTarget.dataset.canon)];
