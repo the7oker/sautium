@@ -535,7 +535,7 @@ def test_a_file_listen_that_ends_inside_the_canons_rewrite_is_written_where_the_
         end.join(5)
         assert not end.is_alive() and tracker._play_session is None     # the tick waited for nothing
         assert _waiting_on_a_lock(node)                 # the save waits on the rewrite
-        assert [s.started_at for s in tracker._saving] == [started]
+        assert [s.started_at for s in tracker._saving if isinstance(s, tracker._PlaySession)] == [started]
     finally:
         rewrite.commit()
     assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
@@ -1732,6 +1732,85 @@ def test_the_start_looks_at_the_folder_before_the_first_queue_is_read(node, monk
         assert all(_streams(it) for it in fresh.queue.snapshot())
     finally:
         fresh.activate(None)
+
+
+def test_the_queue_follows_what_is_reachable_only_once_the_boots_activation_is_done(node, monkeypatch):
+    """B-285 O4, by the start's order: a folder's record that lands while the
+    boot attaches the output (here, a disk pulled after the attach read the
+    slots, before the output is in its place) does not read the queue — that
+    read found no output in the slot yet and skipped every slot for good. The
+    queue follows from start_files_listener on, which the backend's start
+    calls after init_from_settings, and the listener's first pass reads every
+    slot's way in for the output attached (rebind_files): what was recorded
+    meanwhile is read there."""
+    import ast
+    from playback import manager as manager_mod
+    from routers import settings as settings_router
+    mgr = node["mgr"]
+    monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "browser"}.get(key))
+    _queue(node)
+    mgr._active = None
+    followed = []
+    monkeypatch.setattr(mgr, "reach_followed", lambda ahead=False: followed.append(ahead))
+    reresolve = mgr._reresolve
+
+    def attaching(backend):
+        reresolve(backend)
+        node["gone"](True)                      # a look's record lands meanwhile
+        manager_mod.reach_changed()
+    monkeypatch.setattr(mgr, "_reresolve", attaching)
+    try:
+        mgr.init_from_settings()
+        assert mgr.active is not None and mgr.active.id == "browser" and followed == []
+        assert not any(_streams(it) for it in mgr.queue.snapshot())     # nothing read it yet
+        monkeypatch.setattr(manager_mod._files_listener, "start",
+                            lambda: manager_mod._files_listener.on_connect())     # its first pass
+        manager_mod.start_files_listener()
+        assert all(_streams(it) for it in mgr.queue.snapshot())
+        manager_mod.reach_changed()
+        assert followed == [False]
+    finally:
+        mgr.activate(None)
+    # the backend's start: the activation, then the follow
+    lifespan = next(n for n in ast.walk(ast.parse((BACKEND / "main.py").read_text(encoding="utf-8")))
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan")
+    at = {}
+    for n in ast.walk(lifespan):
+        if isinstance(n, ast.Call) and isinstance(n.func, (ast.Attribute, ast.Name)):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
+            at[name] = min(at.get(name, n.lineno), n.lineno)
+    assert at["init_from_settings"] < at["start_files_listener"]
+
+
+def test_a_record_read_for_the_output_a_switch_leaves_is_read_again_for_the_one_it_attaches(node, monkeypatch):
+    """B-285 O4 under a person's switch: the record's read is made outside
+    every lock, for the output attached then; the switch holds the queue's
+    lock, and its attach read the slots before the disk went. That read, for
+    an output no longer attached, is read again for the one that is — never
+    dropped, the change lost until the next event (review round 2 of
+    PLAYBACK-LOCKS-1)."""
+    import threading
+    from routers import settings as settings_router
+    mgr = node["mgr"]
+    monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "browser"}.get(key))
+    _queue(node)
+    reresolve, waiting = mgr._reresolve, []
+
+    def attaching(backend):
+        reresolve(backend)
+        node["gone"](True)                              # the disk goes after the attach's read
+        read = mgr._read_reach()                        # the record's read, for the output leaving
+        waiting.append(threading.Thread(target=mgr.reach_changed, kwargs={"read": read}, daemon=True))
+        waiting[0].start()                              # waits for the switch's queue lock
+    monkeypatch.setattr(mgr, "_reresolve", attaching)
+    try:
+        with mgr.output_change():
+            mgr.activate("browser", again=True)         # the stub's own kind, attached afresh
+        waiting[0].join(10)
+        assert not waiting[0].is_alive()
+        assert all(_streams(it) for it in mgr.queue.snapshot())
+    finally:
+        mgr.activate(None)
 
 
 def test_the_folder_watchers_loss_is_a_look_at_the_folder(node, monkeypatch):

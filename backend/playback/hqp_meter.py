@@ -393,10 +393,13 @@ class HqpMeter:
         closed (None: open) — and the runs of sound in them, each with
         `since`, when the quiet before it began: the sound before it, or its
         session's open for a session's first run. Times are time.monotonic(),
-        the clock every moment of the playback road is compared on (B-272)."""
+        the clock every moment of the playback road is compared on (B-272) —
+        but a run's `start_at` and `last_at`, its first and last frames by
+        the wall clock: the meter's length of an entry is a span of minutes
+        held against the entry's own (hqp_diagnostics._ran_out, B-285 O1)."""
         with self._cond:
             return {"sessions": [{k: s[k] for k in ("open", "first", "closed")} for s in self._sessions],
-                    "runs": [{k: r[k] for k in ("since", "start", "onset", "last", "frames")}
+                    "runs": [{k: r[k] for k in ("since", "start", "onset", "last", "frames", "start_at", "last_at")}
                              for r in self._runs]}
 
     def set_gain(self, gain_db: Optional[float]) -> None:
@@ -712,14 +715,16 @@ class HqpMeter:
             sound = sum(sounds)
             if not sound:
                 return None, paging, taps
+            wall = time.time()
             run = self._runs[-1] if self._runs and self._runs[-1]["session"] is session else None
             if run is not None and at - run["last"] < RUN_GAP_S:
-                run["last"] = at
+                run["last"], run["last_at"] = at, wall
                 run["frames"] += sound
                 return None, paging, taps
             after = len(sounds) - 1 - sounds.index(True)
             self._runs.append({"session": session, "since": run["last"] if run is not None else session["open"],
-                               "start": at, "onset": at - after * hop, "last": at, "frames": sound})
+                               "start": at, "onset": at - after * hop, "last": at, "frames": sound,
+                               "start_at": wall, "last_at": wall})
             return self._on_run, paging, taps
 
     def _reading(self, sock: socket.socket, peaks: Optional[np.ndarray]) -> None:

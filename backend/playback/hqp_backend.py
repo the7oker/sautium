@@ -1120,8 +1120,10 @@ class _Listen(NamedTuple):
     HQPlayer's, else the queue item's; 0 where neither knows it — and
     whether HQPlayer's playlist was the queue's mirror then; whether its
     position moved on that take since it began (the spend's evidence), the
-    spot's generation then, and HQPlayer's entry it was read at (its place
-    in HQPlayer's playlist, 1-based; 0 where the status named none)."""
+    spot's generation then, HQPlayer's entry it was read at (its place
+    in HQPlayer's playlist, 1-based; 0 where the status named none), and
+    when that tick's answer came by the wall clock (TrackStatus.at: the
+    span an HQPlayer 5's entry plays out in is measured on it, _ended)."""
     item: QueueItem
     second: float
     take: Optional[int]
@@ -1132,6 +1134,7 @@ class _Listen(NamedTuple):
     moved: bool
     spot_gen: int
     entry: int = 0
+    wall: Optional[float] = None
 
 
 class _RefusalReads(NamedTuple):
@@ -3506,7 +3509,7 @@ class HqpBackend(PlayerBackend):
                         self._read_ours = playing[1]
                         self._last_tick = self._status_of(
                             status, playing, position, length,
-                            taken=self._listen_held(status, playing, read_at))
+                            taken=self._listen_held(status, playing))
                         self._let_go(passed)
                         self._say(self._last_tick)
                         if (self._reconverge_due or self._reconverge_press) and link.owed is None:
@@ -3833,7 +3836,8 @@ class HqpBackend(PlayerBackend):
                 onto = playlist[before.track_index] if before.track_index < len(playlist) else ""
             if not onto or not self.gave(onto, self._layout()):
                 return None
-        att = diag.advance(before.track_index, status.track_serial, before.output_delay, read_at)
+        att = diag.advance(before.track_index, status.track_serial, before.output_delay, read_at,
+                           status.at)
         if self._mirror in ("step", "tail"):
             # The slot after the one it played, found by its item in the queue
             # as it stands (a removal before it moves the entries): only a
@@ -4097,7 +4101,7 @@ class HqpBackend(PlayerBackend):
                 self._listen = _Listen(playing[1], position, status.track_serial, read_at,
                                        length > 0 and position >= length - diag.ADVANCE_END_S,
                                        length, self._mirror == "step", moving or (same and listen.moved),
-                                       self._spot_gen, status.track_index)
+                                       self._spot_gen, status.track_index, status.at)
             return False
         listen = self._listen
         if listen is None:
@@ -4116,7 +4120,7 @@ class HqpBackend(PlayerBackend):
                 # as before
                 if not moved or self._from_here(status.uri):
                     return False
-            elif self._ended(listen, read_at, status.track_serial):
+            elif self._ended(listen, status):
                 return False
             elif listen.take is not None and status.track_serial is not None:
                 if status.track_serial != listen.take + 1:
@@ -4133,7 +4137,7 @@ class HqpBackend(PlayerBackend):
             if not onto or self._ended_by_node(listen) or self._spot_gen != listen.spot_gen:
                 return False
         elif edited:
-            if self._ended(listen, read_at, status.track_serial) or self._spot_gen != listen.spot_gen:
+            if self._ended(listen, status) or self._spot_gen != listen.spot_gen:
                 self._listen = None
                 return False
             if listen.take is not None and status.track_serial is not None:
@@ -4349,27 +4353,30 @@ class HqpBackend(PlayerBackend):
         reason = diag.other_reason(log)
         return (uri, log, reason) if reason is not None else None
 
-    def _ended(self, listen: _Listen, read_at: float, take: Optional[int]) -> bool:
-        """Had the node's own listen ended, by a tick asked at `read_at` that
-        names the take `take`, with no one cutting it: read in its last
-        seconds, ended by the node's own word (_ended_by_node) — or, where
-        HQPlayer names no take to tell HQPlayer's own end by (HQPlayer 5),
-        the time since that reading enough for the entry to have played to
-        its last seconds (one of no known length never does)? Time elapsed is
-        no player's: HQPlayer silent through a build plays nothing
-        meanwhile."""
+    def _ended(self, listen: _Listen, status) -> bool:
+        """Had the node's own listen ended, by the tick that read `status`,
+        with no one cutting it: read in its last seconds, ended by the node's
+        own word (_ended_by_node) — or, where HQPlayer names no take to tell
+        HQPlayer's own end by (HQPlayer 5), the time since that reading
+        enough for the entry to have played to its last seconds (one of no
+        known length never does)? Time elapsed is no player's: HQPlayer
+        silent through a build plays nothing meanwhile. That time is a span
+        of minutes held against HQPlayer's own: the two answers' wall clock
+        (TrackStatus.at, B-285 O1), as DLNA's position clock — a VM's
+        monotonic clock runs slow by its rate error (WSL2 after the host
+        slept: 4.9 %, ~10 s late on 200 s)."""
         if listen.near_end or self._ended_by_node(listen):
             return True
-        return ((listen.take is None or take is None) and listen.length > 0
-                and listen.second + (read_at - listen.at) >= listen.length - diag.ADVANCE_END_S)
+        return ((listen.take is None or status.track_serial is None) and listen.length > 0
+                and listen.second + (status.at - listen.wall) >= listen.length - diag.ADVANCE_END_S)
 
     def _ended_by_node(self, listen: _Listen) -> bool:
         """Did the node's own word end the listen: a Stop, a start, a Seek
         or a clear of the node's sent after its last reading?"""
         return max(self._stopped_at, self._moved_at, self._cleared_at) > listen.at
 
-    def _listen_held(self, status, playing: tuple, read_at: float) -> bool:
-        """Whether a tick asked at `read_at` holds the node's own listen for
+    def _listen_held(self, status, playing: tuple) -> bool:
+        """Whether the tick that read `status` holds the node's own listen for
         the play tracker (ROON-COEX F6: a takeover is a pause for the
         listen). HQPlayer plays or pauses no entry of ours, and either
         another controller cut the listen and its item is still the queue's
@@ -4395,7 +4402,7 @@ class HqpBackend(PlayerBackend):
             return True
         listen = self._listen
         if (listen is None or not listen.moved or self._queue.index_of(listen.item) is None
-                or self._ended(listen, read_at, status.track_serial)):
+                or self._ended(listen, status)):
             return False
         moved = listen.take is not None and status.track_serial is not None and status.track_serial != listen.take
         return not moved or self._took_at > listen.at or self._take_unread
@@ -5219,17 +5226,6 @@ class HqpBackend(PlayerBackend):
             logger.info("%s not sent: %s", what, e)
         except (BrokenPipeError, ConnectionError, OSError) as e:
             logger.warning("HQPlayer did not take %s: %s", what, e)
-
-    def queue_abandon(self) -> None:
-        """The replace this thread just mirrored was not committed: its start
-        is not sent, its attempt ends, and HQPlayer's playlist — the queue
-        that did not commit — is no mirror (_reconverge gives it the queue
-        back)."""
-        owed = getattr(self._local, "start", None)
-        self._local.start = None
-        if owed is not None and owed[0] is not None:
-            owed[0].intent_done(RuntimeError("the queue was not committed"))
-        self.lose_mirror("HQPlayer took a queue that was not committed")
 
     def _start_after_build(self, owed: tuple) -> None:
         """A start that met a build, sent once the build is done (through) —
@@ -8429,9 +8425,9 @@ class HqpBackend(PlayerBackend):
         """Radio start. PlaylistClear keeps the reading slot intact — it
         erases everything queued around the current track while the seed
         plays on. A new queue: what was left to start is superseded. The
-        session rotation (`archive`) runs in the same command sequence,
-        before the clear: busy or lent, the sequence is refused before
-        either; a rotation that fails clears nothing; a clear HQPlayer
+        session rotation (`archive`, handed to the writer) runs in the same
+        command sequence, before the clear: busy or lent, the sequence is
+        refused before either; a clear HQPlayer
         refuses leaves the queue as it is (mirror-first), and the radio
         follows it, history rotated; one it leaves unanswered within its wait
         is the queue's — the radio goes on, the mirror lost, and HQPlayer

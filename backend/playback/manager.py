@@ -181,6 +181,10 @@ class PlaybackManager:
         # before it moves the window with it. None: slot 1, where Play starts.
         self._anchor_item: Optional[QueueItem] = None
         self._anchor_slot = 1
+        # The item the latest playing tick played: the end of the queue is
+        # that item's queue's — a queue a person's Play put in its place
+        # meanwhile holds it no more (B-283)
+        self._sounded: Optional[QueueItem] = None
         # The streams the queue's slots need, in the queue's order, a lead
         # window ahead of the playhead; what each streamed row shows
         # (`slots`, told on the event stream apart from the status)
@@ -874,7 +878,9 @@ class PlaybackManager:
         restored and its slots' ways in read (scanner.gone_prefixes). The
         looks are the notices' shared ones, waited for no longer than their
         patience: what a slower folder answers is recorded when it does, and
-        that record is the queue's event (reach_changed)."""
+        that record is the queue's event (reach_changed) — once the queue
+        follows again (_following), after this activation."""
+        _following.clear()
         repoint_stored_queue()
         from scanner import folders_unreachable_now
         folders_unreachable_now()
@@ -1293,17 +1299,20 @@ class PlaybackManager:
         # the last slot — a manual stop mid-queue is left alone so resume
         # doesn't fragment the session, and so is another app taking the
         # output there (stopped at the spot it cut, or under the listen with
-        # the output's verdict still to come: Play takes it back).
-        qlen = len(self.queue)
+        # the output's verdict still to come: Play takes it back). The last
+        # slot is the item that tick played, in the queue as read here once:
+        # a person's Play that replaced the queue before this tick — its
+        # rotation archived the queue that ended — leaves none to close,
+        # whichever of the two this thread saw first. Handed to the one
+        # writer: this thread never waits on the canon (B-283).
+        ended = self.queue.snapshot()
         if (new_data["state"] == "stopped" and new_data.get("source") != "external"
                 and not s.extra.get("taken")
                 and self._latest_status.get("state") == "playing"
-                and qlen > 0
-                and self._latest_status.get("track_index") == qlen):
-            try:
-                sessions.close_active_session(self.queue)
-            except Exception as e:
-                logger.warning(f"end-of-queue archive failed: {e}")
+                and ended and ended[-1] is self._sounded):
+            sessions.close_active_session(self.queue, ended)
+        if new_data["state"] == "playing":
+            self._sounded = item
 
         for fn in self._observers:
             try:
@@ -1586,8 +1595,9 @@ class PlaybackManager:
         go). `archive` — the session rotation a play route starts with — runs
         once the output has taken the queue, under the queue lock, before the
         commit: an output that refused it (busy, gone) leaves history as it
-        was; a rotation that fails commits nothing, and the output abandons
-        what it was given (PlayerBackend.queue_abandon). An output that took
+        was; the rotation reads the old queue there and hands its write over
+        (sessions.rotate_session), so the play never waits on it nor fails
+        with it (B-283). An output that took
         none of `items` raises QueueRefused; a queue to play whose first
         file is not there is read after a look at its folder (_first_opens),
         and one of which nothing opens here, on a node that streams nothing,
@@ -1619,11 +1629,7 @@ class PlaybackManager:
                 # person's words made meanwhile could not do goes with it
                 raise QueueRefused(backend.refusal() or "the output took none of the new queue")
             if added and archive is not None:
-                try:
-                    archive()
-                except Exception:
-                    backend.queue_abandon()
-                    raise
+                archive()
             if added:
                 gen = self.queue.replace(accepted)
                 self._anchor_item, self._anchor_slot = head, self.queue.index_of(head)
@@ -1826,16 +1832,18 @@ class PlaybackManager:
                 plays = lambda items: substitute.native_plays(items, backend.id, endpoint_id)
             moved = self.queue.rebind(rebind_origins, plays, retracked, tracker.follow)
             reread, raced = self._reread_ways_in(backend, read) if backend is not None else ([], [])
+            stale = backend is not None and read[0] is not backend
             if moved:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
-            if (moved or reread) and not raced:
+            if (moved or reread) and not raced and not stale:
                 self._rebound(backend)
-        if raced:
+        if raced or stale:
             # the output hears the whole change once, when the slots the lane
-            # settled meanwhile have been read again
-            self.reach_changed(bool(moved or reread), among=raced)
+            # settled meanwhile have been read again — every slot, where the
+            # read was for the output before the one attached (B-285 O4)
+            self.reach_changed(bool(moved or reread), among=None if stale else raced)
 
     def reach_changed(self, ahead: bool = False, *, among: Optional[list] = None,
                       read: Optional[tuple] = None) -> None:
@@ -1868,6 +1876,12 @@ class PlaybackManager:
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:
                     return
+                if read[0] is not backend:
+                    # read for the output before this one, whose attach may
+                    # have read the slots before what changed: read for this
+                    # one (B-285 O4)
+                    read = None
+                    continue
                 if first:
                     # the start waiting for a stream, as the change found it
                     status = self._latest_status
@@ -1924,8 +1938,8 @@ class PlaybackManager:
         under it would be a slot started over. It is owed its reading until
         the output leaves it (_reach_follows); `whole` — the read was of
         every slot — says whether it still is. A read made for another
-        output is no one's: the attach of this one read every slot for it
-        (_reresolve). Returns the slots whose way in changed, and those that
+        output is no one's: the caller reads again for this one (its attach,
+        _reresolve, may have read before what changed). Returns the slots whose way in changed, and those that
         changed since their read (to be read again). Caller holds the
         mutation (_output_mutation)."""
         reader, items = read
@@ -2010,8 +2024,8 @@ class PlaybackManager:
         """Radio start: clear everything after the playing slot (the seed
         plays on). `archive` — the session rotation radio starts with — runs
         in the output's own clear, before it (queue_clear_after_current): an
-        output that cannot be asked (busy, lent, gone) refuses before either,
-        and a rotation that fails clears nothing. Returns the new generation
+        output that cannot be asked (busy, lent, gone) refuses before either.
+        Returns the new generation
         for the radio filler — the current one when the output did not
         clear: mirror-first, the queue keeps the tail the player keeps, and
         the radio follows it, history rotated. A play intent made while the
@@ -2135,17 +2149,30 @@ _files_listener = Listener("queue-files-listener", ("sautium_files_removed",),
                            on_notify=_files_changed,
                            on_connect=lambda: manager.rebind_files())
 
+# Whether the queue follows the scanner's records of what is reachable here.
+# Off over the boot's activation (PlaybackManager.init_from_settings) and on
+# again once it is done (start_files_listener, after it at the backend's
+# start): a re-read never finds the boot's attach half done — its slots read
+# for the output, the output not in the slot yet — and skips them for good
+# (B-285 O4). What a folder's look recorded meanwhile is read by the files
+# listener's first pass (rebind_files reads every slot's way in for the
+# output attached); the files that leave the library are followed from that
+# listener's start, after the activation too
+_following = threading.Event()
+_following.set()
+
 
 def reach_changed() -> None:
     """scanner._record's follower, on a thread of its own: the recorded
     answer of the music folder changed. The pages' streams are woken — each
     says what is reachable now (reach_key: the `reach` message, which an
-    open album or shelf reads its payload again on) — and the queue reads
-    its slots' ways in again (PlaybackManager.reach_changed). The manager
-    is looked up at the call."""
+    open album or shelf reads its payload again on) — and, once the queue
+    follows (_following), it reads its slots' ways in again
+    (PlaybackManager.reach_changed). The manager is looked up at the call."""
     substitute.observe(())      # the folder's answer moved: a look's word of one file is over
     manager.wake_sse()
-    manager.reach_followed()
+    if _following.is_set():
+        manager.reach_followed()
 
 
 def reach_key() -> str:
@@ -2159,6 +2186,9 @@ def reach_key() -> str:
 
 
 def start_files_listener() -> None:
+    """The queue follows from here (_following): called once the boot's
+    activation is done."""
+    _following.set()
     _files_listener.start()
 
 

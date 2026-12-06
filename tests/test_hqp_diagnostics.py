@@ -263,7 +263,7 @@ def test_a_late_start_while_the_log_is_judged_stays_played(fresh, monkeypatch):
     late start is judged after it. A cleared attempt is not judged again."""
     case = _case("rate_refused_line_only")
     facts = {**case["facts"], "generation": 3}
-    a = diag.advance(0, 7, 1.0, facts["t0"])
+    a = diag.advance(0, 7, 1.0, facts["t0"], facts["t0"])
     diag.close(a, facts)
     assert a.verdict["code"] == "not_played"
     watched = _Watched(diag._lock)
@@ -449,7 +449,7 @@ def test_an_advance_keeps_the_refusal_it_heard_when_its_log_is_read_after(fresh)
     rate = facts["rate"]
     line = "! 2001/05/06 10:00:09 clHQPlayerEngine::Execute(): lInRate > lOutRate"
     playing = {**facts["ticks"][-1], "state": "playing", "position": 0.0}
-    a = diag.advance(1, facts["advance"]["serial"], 1.0, facts["t0"])
+    a = diag.advance(1, facts["advance"]["serial"], 1.0, facts["t0"], facts["t0"])
     # the facts read before the follower heard it: the close puts what it heard in the trace
     dsd = {**facts, "end": "refused", "advance": a.snapshot()["advance"], "ticks": facts["ticks"] + [playing],
            "rate": {**rate, "source": 2822400, "dsd": True,
@@ -504,8 +504,8 @@ def test_a_start_hqplayer_has_yet_to_take_is_watched_past_the_window_and_one_it_
     # its track_serial before the command, from a status read before it, then a Play answered at 10.0
     att = diag.Attempt(intent="play", serial_before=3)
     att.tick(_stopped_status(4), "stopped", 9.0)
-    att.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, failed=False, result="OK",
-                               message="", attributes={}))
+    att.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, at=10.0, failed=False,
+                               result="OK", message="", attributes={}))
     assert att.serial_before == 4
     # building on CUDA first: stopped, the serial as it was — a start, not a stop, past the window
     att.tick(_stopped_status(4), "stopped", 10.5)
@@ -520,20 +520,20 @@ def test_a_start_hqplayer_has_yet_to_take_is_watched_past_the_window_and_one_it_
     assert not att.under_way() and att.due(21.0) == "window"
     # a start it takes and refuses at once moves the serial: that stop is the refusal look
     refused = diag.Attempt(intent="play", serial_before=4)
-    refused.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, failed=False, result="OK",
-                                   message="", attributes={}))
+    refused.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, at=10.0, failed=False,
+                                   result="OK", message="", attributes={}))
     refused.tick(_stopped_status(5), "stopped", 10.5)
     assert not refused.under_way() and refused.stopped_at_start()
     # HQPlayer 5 names no serial: a stop at its start waits for the window, as ever
     old = diag.Attempt(intent="play")
-    old.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, failed=False, result="OK",
-                               message="", attributes={}))
+    old.record(SimpleNamespace(during=None, command="Play", ts=10.0, sent=9.99, at=10.0, failed=False,
+                               result="OK", message="", attributes={}))
     old.tick(_stopped_status(None), "stopped", 10.5)
     assert old.under_way() and old.due(10.0 + diag.OBSERVE_S + 1.0) == "window"
 
 
 def test_an_advance_is_watched_from_its_first_stop_to_its_deadline():
-    att = diag.advance(1, 5, 1.04, 1000.0)
+    att = diag.advance(1, 5, 1.04, 1000.0, 1000.0)
     assert (att.intent, att.slot, att.t0) == ("advance", 2, 1000.0)
     assert att.advance["deadline"] == pytest.approx(1000.0 + 2 * 1.04 + 11.0)
     att.tick(_stopped_status(), "stopped", 1000.0)          # the first stopped tick, asked for at t0
@@ -541,7 +541,7 @@ def test_an_advance_is_watched_from_its_first_stop_to_its_deadline():
     # a stop the rule may explain, at its first tick: the close there is a Play's, not an advance's
     assert not att.stopped_at_start()
     assert att.due(1013.0) is None and att.due(1013.1) == "window"
-    assumed = diag.advance(1, 5, None, 1000.0)
+    assumed = diag.advance(1, 5, None, 1000.0, 1000.0)
     assert (assumed.advance["output_delay"], assumed.advance["delay_assumed"]) == (3.5, True)
     assert assumed.advance["deadline"] == pytest.approx(1000.0 + 2 * 3.5 + 11.0)
 
@@ -552,12 +552,18 @@ def _tick(ts, state="playing", track=1, position=0.0, serial=None):
     return {"ts": ts, "state": state, "track": track, "position": position, "serial": serial}
 
 
-def _seen(*runs, opened=None):
-    """What the meter showed: runs as (since, start, last), one session from `opened`."""
+def _seen(*runs, opened=None, slow=0.0):
+    """What the meter showed: runs as (since, start, last), one session from `opened`; their wall clock the
+    same — or, `slow`, the monotonic clock behind it by that share of the time since the first run's start
+    (a VM's rate error, B-285 O1): `start_at`/`last_at` then run that much ahead of `start`/`last`."""
     first = min((r[1] for r in runs), default=None)
+
+    def wall(t):
+        return t + (t - first) * slow / (1.0 - slow)
     return {"sessions": [{"open": opened if opened is not None else min(r[0] for r in runs), "first": first,
                           "closed": None}],
-            "runs": [{"since": a, "start": b, "last": c, "frames": int((c - b) / 0.16) + 1} for a, b, c in runs]}
+            "runs": [{"since": a, "start": b, "last": c, "frames": int((c - b) / 0.16) + 1,
+                      "start_at": wall(b), "last_at": wall(c)} for a, b, c in runs]}
 
 
 def test_frames_running_while_a_status_names_the_entry_it_plays_are_its_start():
@@ -642,11 +648,13 @@ def test_the_tail_after_hqplayers_own_advance_is_no_start_and_what_follows_its_g
 def test_an_attempt_takes_its_entry_when_its_first_transport_command_went():
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1, started=999.5)
-    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6))
+    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6, at=1_800_000_000.0))
     assert (att.t0, att.take) == (1000.0, 999.6)
+    # its wall clock is the same moment, the send's — the answer's less its round trip
+    assert att.take_at == pytest.approx(1_799_999_999.6, abs=1e-3)
     att.tick(_stopped_status(), "stopped", 1000.1, _seen((998.0, 1000.05, 1001.0)))
     assert att.moved()                          # its frames began after the Play went, before its answer
-    assert diag.advance(1, 5, 1.0, 2000.0).take == 2000.0
+    assert diag.advance(1, 5, 1.0, 2000.0, 2000.0).take == 2000.0
 
 
 def test_an_attempt_keeps_what_the_meter_showed_from_its_beginning_on():
@@ -665,7 +673,7 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
     HQP-POLLER-1: a tick's hand-over had it playing again)."""
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="replace", slot=1)
-    att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8))
+    att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8, at=1000.0))
     att.asked_before(_stopped_status(serial=7), "playing", 999.7)
     assert (att.from_playing, att.serial_before) == (False, 7)
     att.asked_before(_stopped_status(serial=7), "playing", 999.9)     # asked after the Stop went
@@ -675,7 +683,7 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
 def test_a_status_asked_for_before_the_transport_command_is_no_tick_of_the_attempt():
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1)
-    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK"))
+    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", at=1000.0))
     # asked for before the Play went: what HQPlayer held then, stopped at 0 after a replace's Stop
     att.tick(_stopped_status(), "stopped", 999.9)
     assert att.snapshot()["ticks"] == [] and not att.stopped_at_start()
@@ -691,7 +699,7 @@ def test_hqplayers_log_is_followed_from_the_stop_a_whole_line_at_a_time(tmp_path
     log.write_text("E 2001/05/06 09:00:00 Requested filter not possible with this rate combination "
                    "48000/705600, stop\n", encoding="utf-8")
     woke = threading.Event()
-    att = diag.advance(1, 5, 1.0, time.monotonic())
+    att = diag.advance(1, 5, 1.0, time.monotonic(), time.time())
     att.follow({"version": "9"}, woke.set)
     assert _wait(lambda: att.snapshot()["advance"]["log"] == "followed")
     line = "E 2001/05/06 10:00:09 Requested filter not possible with this rate combination 48000/705600, stop"
@@ -712,7 +720,7 @@ def test_a_filter_hqplayer_built_and_then_refused_closes_an_advance_too(tmp_path
     log = tmp_path / "HQPlayer9Desktop.log"
     log.write_text("", encoding="utf-8")
     woke = threading.Event()
-    att = diag.advance(1, 5, 1.0, time.monotonic())
+    att = diag.advance(1, 5, 1.0, time.monotonic(), time.time())
     att.follow({"version": "9"}, woke.set)
     assert _wait(lambda: att.snapshot()["advance"]["log"] == "followed")
     with open(log, "a", encoding="utf-8") as f:
@@ -727,13 +735,13 @@ def test_a_filter_hqplayer_built_and_then_refused_closes_an_advance_too(tmp_path
 def test_a_log_gone_or_cut_leaves_an_advance_to_its_deadline_with_one_line(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(settings, "hqplayer_data_dir", str(tmp_path))
-    gone = diag.advance(1, 5, 1.0, time.monotonic())
+    gone = diag.advance(1, 5, 1.0, time.monotonic(), time.time())
     gone.follow({"version": "9"}, lambda: None)
     assert _wait(lambda: f"not followed for attempt {gone.id}" in caplog.text and not gone.follower.alive())
     assert gone.snapshot()["advance"]["log"] is None and gone.end is None
     log = tmp_path / "HQPlayer9Desktop.log"
     log.write_text("I 2001/05/06 10:00:00 Play (1/0)\n" * 50, encoding="utf-8")
-    cut = diag.advance(1, 5, 1.0, time.monotonic())
+    cut = diag.advance(1, 5, 1.0, time.monotonic(), time.time())
     cut.follow({"version": "9"}, lambda: None)
     assert _wait(lambda: cut.snapshot()["advance"]["log"] == "followed")
     log.write_text("I 2001/05/06 10:00:09 rotated\n", encoding="utf-8")     # cut, or another file there
@@ -750,15 +758,15 @@ def test_while_a_log_read_hangs_a_newer_advance_starts_none(monkeypatch):
         release.wait(5.0)
         return None, "gone", None
     monkeypatch.setattr(diag, "_local_log", hanging)
-    first = diag.advance(1, 5, 1.0, time.monotonic())
+    first = diag.advance(1, 5, 1.0, time.monotonic(), time.time())
     first.follow({"version": "9"}, lambda: None)
-    second = diag.advance(2, 6, 1.0, time.monotonic())
+    second = diag.advance(2, 6, 1.0, time.monotonic(), time.time())
     second.follow({"version": "9"}, lambda: None)
     # its deadline alone, and the trace says why
     assert second.follower is None and second.snapshot()["advance"]["log"] == "hung"
     release.set()
     assert _wait(lambda: not first.follower.alive())
-    third = diag.advance(3, 7, 1.0, time.monotonic())
+    third = diag.advance(3, 7, 1.0, time.monotonic(), time.time())
     third.follow({"version": "9"}, lambda: None)
     assert third.follower is not None and _wait(lambda: not third.follower.alive())
 
@@ -946,6 +954,19 @@ def test_the_client_error_ring_keeps_the_last_50_newest_first():
     HQPlayerClient._error_ring.clear()
 
 
+def test_a_status_is_dated_by_the_wall_clock_when_it_was_asked_for(monkeypatch):
+    """TrackStatus.at is the moment `sent_at` names — the request going onto
+    the connection, as the tick's read_at — never its answer's: a span between
+    two of them is the span between their asks (B-285 O1)."""
+    import xml.etree.ElementTree as ET
+    client = HQPlayerClient("192.168.1.53", 4321)
+    monkeypatch.setattr(client, "_execute_command",
+                        lambda *a, **k: ET.fromstring('<Status state="2" position="10"/>'))
+    client.sent_at = time.monotonic() - 3.0
+    status = client.get_status()
+    assert status.at == pytest.approx(time.time() - 3.0, abs=0.5)
+
+
 def test_the_attempt_ring_keeps_the_last_20(fresh):
     ids = [_close("played_stream")[0].id for _ in range(25)]
     kept = [a.id for a in diag.attempts()]
@@ -957,7 +978,7 @@ def test_the_attempt_ring_keeps_the_last_20(fresh):
 def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
     from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="play")
-    out = lambda result, msg="": CommandOutcome(1.0, "h", 1, "Play", {}, result, msg)  # noqa: E731
+    out = lambda result, msg="": CommandOutcome(1.0, "h", 1, "Play", {}, result, msg, at=1.0)  # noqa: E731
     a.record(out("Error", "not yet"))
     a.record(out("OK"))
     a.intent_done(None)
@@ -971,7 +992,7 @@ def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
 def test_a_select_moves_the_expected_slot():
     from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="replace", slot=1)
-    a.record(CommandOutcome(1.0, "h", 1, "SelectTrack", {"index": "2"}, "OK"))
+    a.record(CommandOutcome(1.0, "h", 1, "SelectTrack", {"index": "2"}, "OK", at=1.0))
     assert a.slot == 2
 
 
@@ -1178,7 +1199,8 @@ def test_the_embedded_log_page_is_read_and_filtered():
 def test_a_start_the_meter_saw_and_no_status_called_playing_is_played():
     """Frames that resumed after the take while every status HQPlayer gave stayed on its opening tick, then
     stopped: no stop of its own to judge."""
-    f = {"intent": "play", "started": 99.0, "t0": 100.0, "take": 99.9, "end": "window", "error": None, "slot": 1,
+    f = {"intent": "play", "started": 99.0, "t0": 100.0, "take": 99.9, "take_at": 99.9, "end": "window",
+         "error": None, "slot": 1,
          "steps": [{"ts": 100.0, "command": "Play", "result": "OK", "message": "", "attributes": {}}],
          "adds": {"count": 1, "failed": []}, "misses": [], "proxy": None, "playlist": None, "handover": None,
          "mode": "path", "ticks": [_tick(100.2, "stopped", 0)], "meter": _seen((99.0, 100.5, 110.0)),
@@ -1208,12 +1230,12 @@ def test_the_meter_hears_an_entry_run_out_from_its_first_sound_after_the_take():
     by the last playing status, its silences included, against the entry's length. Sound the take stopped, the entry a
     jump left, is none of it, nor the build before the entry's first sound."""
     last = {"ts": 112.0, "position": 0.0, "length": 12.0}
-    heard = dict(take=100.0, moved=False)
+    heard = dict(take=100.0, moved=False, take_at=100.0)
     assert diag._ran_out(last, _seen((99.0, 100.5, 106.0), (106.0, 106.8, 112.2)), **heard)   # a silence inside
     assert not diag._ran_out(last, _seen((99.0, 100.5, 105.0)), **heard)                      # it stopped early
     # a page's meter heard the album before this entry, gaplessly: 3 s of the entry are no 200 s
     assert not diag._ran_out({"ts": 303.0, "position": 0.0, "length": 200.0}, _seen((0.0, 0.5, 303.0)), take=300.0,
-                             moved=False)
+                             moved=False, take_at=300.0)
     assert not diag._ran_out(last, _seen((99.0, 100.5, 112.2)), take=None, moved=False)
     # the entry a jump left sounded 80 ms past the take, then a 3 s build: the 10 s entry stopped 6 s in
     short = {"ts": 109.0, "position": 0.0, "length": 10.0}
@@ -1229,8 +1251,9 @@ def _played_ticks(*rows, length=10.0):
 
 
 def _select(ticks, meter):
-    return {"intent": "select", "started": 99.0, "t0": 100.0, "take": 100.0, "end": "stopped", "error": None,
-            "slot": 2, "steps": [{"ts": 100.0, "command": "SelectTrack", "result": "OK", "message": "", "attributes": {}}],
+    return {"intent": "select", "started": 99.0, "t0": 100.0, "take": 100.0, "take_at": 100.0, "end": "stopped",
+            "error": None, "slot": 2,
+            "steps": [{"ts": 100.0, "command": "SelectTrack", "result": "OK", "message": "", "attributes": {}}],
             "adds": {"count": 1, "failed": []}, "misses": [], "proxy": None, "playlist": None, "handover": None,
             "mode": "path", "closed": 111.0, "ticks": ticks, "meter": meter}
 
@@ -1243,6 +1266,23 @@ def test_a_position_that_moved_judges_the_end_without_the_meter():
     ticks = _played_ticks((103.8, "playing", 2, 0.0), (106.0, "playing", 2, 2.5), (108.5, "playing", 2, 5.0),
                           (109.5, "stopped", 0, 0.0))
     assert diag.verdict(_select(ticks, stopped_short))["code"] == "not_played"
+
+
+def test_the_meters_length_of_an_entry_is_the_wall_clocks_where_the_monotonic_one_runs_slow():
+    """B-285 O1: the meter's length of an entry no status saw move is a span of minutes held against the entry's
+    own, so it is the wall clock's. On a VM whose monotonic clock ran 4.9 % slow (WSL2 after the host slept) a
+    300 s entry that played out measured ~285 s on it — HQPlayer judged to have stopped it, not run out. Which runs
+    count stays on the monotonic clock (`start`, `last`); only their length is read off the wall's."""
+    ticks = _played_ticks((101.0, "playing", 2, 0.0), (200.0, "playing", 2, 0.0), (385.5, "playing", 2, 0.0),
+                          (387.0, "stopped", 0, 0.0), length=300.0)
+    meter = _seen((90.0, 100.5, 386.0), slow=0.049)
+    run, = meter["runs"]
+    assert run["last"] - run["start"] < 298.0 <= run["last_at"] - run["start_at"]     # 285.5 s, 300.2 s
+    assert diag.verdict(_select(ticks, meter))["code"] == "played"
+    # by the same clocks a run the wall heard short of the entry is a stop
+    short = _seen((90.0, 100.5, 360.0), slow=0.049)
+    assert diag.verdict(_select(ticks[:2] + [{**ticks[2], "ts": 359.5}, {**ticks[3], "ts": 361.0}], short)
+                        )["code"] == "not_played"
 
 
 def test_an_entry_cut_short_then_hqplayers_own_next_is_judged_on_its_own_moved_position():
