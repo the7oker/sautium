@@ -7028,6 +7028,10 @@ select.add-gear-input {
   gap: calc(10 * var(--px));
 }
 .confirm-actions.single { grid-template-columns: 1fr; }
+/* A dialog that offers more than one act (Profile's Sign out): each act is a
+   whole-width button with its consequence said under it, Cancel last. */
+.confirm-choice > .profile-btn { width: 100%; }
+.confirm-choice > .confirm-message { margin: calc(8 * var(--px)) 0 calc(16 * var(--px)); }
 .profile-btn.destructive {
   background: var(--color-negative);
   color: var(--color-text);
