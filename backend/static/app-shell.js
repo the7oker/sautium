@@ -17417,42 +17417,71 @@
      names do not say it (a link under the same name with MusicBrainz's
      disambiguation, which tells the namesake picked — the decision this tier
      exists for, so such rows are told one by one, never folded into a
-     count; a pick the name guard refused, with the guard's reason); and the
-     model's own reason, smaller. A row opens its details (openCanonDetails). */
+     count; a pick the name guard refused, with the guard's reason; a pick
+     the AI was not sure of, which a run does not apply); and the model's own
+     reason, smaller. A row opens its details (openCanonDetails). */
   let _aiCanonShown = [];
   function canonWhat(it) {
     if (it.verdict === 'guard-rejected') {
       return 'Not applied: the name guard found no spelling, transliteration or word the two names share.';
+    }
+    if (it.held) {
+      return 'Not applied: the library already links this name to another MusicBrainz artist; the two disagree.';
+    }
+    if (it.verdict === 'unsure') {
+      return it.conf === 'med'
+        ? 'Not applied: the AI was not sure. A run including names it was not sure of applies it.'
+        : 'Not applied: the AI was far from sure. It stays a suggestion.';
     }
     const same = it.from === it.to;
     const which = it.comment ? `${same ? ' · ' : 'MusicBrainz: '}${it.comment}` : '';
     return same ? `Linked to its MusicBrainz artist${which}` : which;
   }
   function canonRowHtml(it, i) {
-    const rej = it.verdict === 'guard-rejected';
-    const same = !rej && it.from === it.to;
+    const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
+    const same = !rej && !unsure && it.from === it.to;
     const what = canonWhat(it);
-    return `<button class="canon-log-row${rej ? ' rejected' : ''}" type="button" data-canon="${i}">
+    return `<button class="canon-log-row${rej ? ' rejected' : unsure ? ' unsure' : ''}" type="button" data-canon="${i}">
         <span class="canon-names">${same ? '' : `<span class="from">${escapeProfileHtml(it.from || '')}</span>
           <span class="arrow">→</span>`}<span class="to">${escapeProfileHtml(it.to || '')}</span></span>
         ${what ? `<span class="canon-what">${escapeProfileHtml(what)}</span>` : ''}
         ${it.why ? `<span class="canon-why">${escapeProfileHtml(it.why)}</span>` : ''}
       </button>`;
   }
+  // What MusicBrainz holds of a candidate, as the AI was shown it: how it
+  // holds the library's name, its releases, an album of the library's among
+  // them and its recordings of the library's titles.
+  const CANON_VIA = { 'sort name': 'MusicBrainz sorts it under this name',
+                      'first part': 'the first name of a combined name',
+                      'part': 'one name of a combined name' };
+  function canonHolds(c) {
+    const bits = [];
+    if (CANON_VIA[c.via]) bits.push(CANON_VIA[c.via]);
+    if (c.groups != null) bits.push(c.groups === 1 ? '1 release' : `${c.groups} releases`);
+    if ((c.album || []).length) bits.push(`has your album ${c.album.join(', ')}`);
+    if ((c.recordings || []).length) bits.push(`records ${c.recordings.join('; ')}`);
+    return bits.join(' · ');
+  }
   // A row's details: what happened in a sentence, the model's reason, what
-  // it was shown (the owned albums, genres, one album's folder), the
-  // MusicBrainz artists it weighed with the one it named marked, and the
-  // artist's page on MusicBrainz.
+  // it was shown (the albums, genres, one album's folder, the titles), the
+  // MusicBrainz artists it weighed with what MusicBrainz holds of each and
+  // the one it named marked, and the artist's page on MusicBrainz.
   function openCanonDetails(it) {
-    const rej = it.verdict === 'guard-rejected';
+    const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
     const same = it.from === it.to;
     const from = `“${escapeProfileHtml(it.from || '')}”`, to = `“${escapeProfileHtml(it.to || '')}”`;
     const happened = rej
-      ? `The AI named ${to} for the library's ${from}. Nothing was changed: the name guard applies a pick only when the two names share a spelling, a transliteration or a word — a pick that follows a folder's or an album's name instead is refused.`
+      ? `The AI named ${to} for the library's ${from}. Nothing was changed: the name guard applies a pick only when the two names share a spelling, a transliteration or a word, or MusicBrainz lists the library's name for that artist — a pick that follows a folder's or an album's name instead is refused.`
+      : it.held ? `The AI named ${to} for the library's ${from}, but the library already links ${from} to another MusicBrainz artist. Nothing was changed while they disagree. The name is asked again when what links it changes.`
+      : unsure ? `The AI suggested ${to} for the library's ${from}, but was not sure, so nothing was changed. ${
+          it.conf === 'med' ? 'A run including names it was not sure of applies it.'
+                            : 'A pick this unsure is never applied; it stays a suggestion.'
+        } The name is asked again when what the AI is shown of it changes.`
       : same ? `${from} is now linked to its MusicBrainz artist; the name did not change.`
       : `The library's ${from} is now MusicBrainz's ${to}.`;
     const ev = it.evidence || {};
-    const shown = [['Albums', ev.albums], ['Genres', ev.genres], ['Folder', ev.folder]].filter(([, v]) => v);
+    const shown = [['Albums', ev.albums], ['Genres', ev.genres], ['Folder', ev.folder], ['Titles', ev.titles]]
+      .filter(([, v]) => v);
     const cands = it.candidates || [];
     const mbUrl = it.gid ? `https://musicbrainz.org/artist/${encodeURIComponent(it.gid)}` : '';
     const { el, close } = openModal(`
@@ -17467,7 +17496,8 @@
         <div class="hqp-diag-label">${it.proposed ? 'It proposed the name itself; the MusicBrainz artists of the library\'s spelling were' : 'The MusicBrainz artists it weighed'}</div>
         <ul class="hqp-diag-list">${cands.map(c => `<li${c.gid === it.gid ? ' class="is-picked"' : ''}>${
           escapeProfileHtml(c.name)}${c.comment ? ` — ${escapeProfileHtml(c.comment)}` : ''}${
-          c.gid === it.gid ? ' · its pick' : ''}</li>`).join('') || '<li>None under this spelling.</li>'}</ul>
+          c.gid === it.gid ? ' · its pick' : ''}${canonHolds(c) ? `<span class="canon-holds">${
+          escapeProfileHtml(canonHolds(c))}</span>` : ''}</li>`).join('') || '<li>None under this spelling.</li>'}</ul>
         ${mbUrl ? `<p class="hqp-diag-note"><a class="btn-link" href="${mbUrl}" target="_blank" rel="noopener">Open the artist on MusicBrainz</a></p>` : ''}
         <div class="confirm-actions single">
           <button class="profile-btn primary" type="button" data-close>Close</button>
@@ -17488,7 +17518,8 @@
     const seen = (job.processed || 0) > 0 || running;
     const pct = job.total ? Math.round((job.processed / job.total) * 100) : 0;
     const noDump = c.mb_dump === false;
-    const tally = `canonized ${job.canonized||0} · skipped ${job.skipped||0} · guard ${job.guard_rejected||0}${job.errors ? ' · errors '+job.errors : ''}`;
+    const tally = `canonized ${job.canonized||0} · not sure ${job.unsure||0} · skipped ${job.skipped||0} · guard ${job.guard_rejected||0}${job.errors ? ' · errors '+job.errors : ''}`;
+    const unsureMed = (c.not_sure || {}).med || 0;
     _aiCanonShown = (job.items || []).slice(0, 30);
     const log = _aiCanonShown.map(canonRowHtml).join('');
     return `
@@ -17519,7 +17550,13 @@
         <div class="btn-row single">
           <button class="btn ${noDump ? 'btn-secondary' : 'btn-primary'}" data-action="run-canon" ${noDump ? 'disabled' : ''}>Run now</button>
         </div>
+        ${unsureMed && !noDump ? `
+        <div class="btn-row single">
+          <button class="btn btn-secondary" data-action="run-canon-unsure">Run, including ${unsureMed === 1 ? 'the name' : `the ${unsureMed} names`} it was not sure of</button>
+        </div>
+        <div class="action-progress">A run applies only the AI's surest picks. This one also applies the picks it was fairly sure of; the ones it was far from sure of stay suggestions.</div>` : ''}
         ${seen ? `<div class="action-progress">${tally}</div>` : ''}
+        ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${c.enabled ? `${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${job.stopped ? `<div class="action-progress failed">${escapeProfileHtml('Stopped: ' + job.stopped)}</div>` : ''}`}
       ${log ? `<div class="form-group canon-log">${log}</div>` : ''}
     `;
@@ -21796,12 +21833,24 @@
         renderAI(root, { look: false });
       });
     });
-    onAction('[data-action="run-canon"]', async () => {
+    const runCanon = async (unsure) => {
       try {
-        await fetch('/api/settings/ai/canonization/run', { method: 'POST' });
-      } catch (_) {}
+        const r = await fetch('/api/settings/ai/canonization/run', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ unsure }) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if ((await r.json()).queued) {
+          notices.toast({ kind: 'info', key: 'ai.canon.run', title: 'AI canonization',
+                          text: 'A run is going; this one starts when it ends.' });
+        }
+      } catch (e) {
+        notices.toast({ kind: 'error', key: 'ai.canon.run', title: 'AI canonization',
+                        text: escapeProfileHtml(`The run did not start: ${e.message}`) });
+      }
       renderAI(root, { look: false });   // picks up running state + stream
-    });
+    };
+    onAction('[data-action="run-canon"]', (e) => onceInFlight(e.currentTarget, () => runCanon(false)));
+    onAction('[data-action="run-canon-unsure"]', (e) => onceInFlight(e.currentTarget, () => runCanon(true)));
     onAction('[data-canon]', (e) => {
       if (e.detail > 1) return;          // the second click of a double-click
       const it = _aiCanonShown[Number(e.currentTarget.dataset.canon)];

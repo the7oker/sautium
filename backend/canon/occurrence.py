@@ -212,7 +212,10 @@ class _ArtistReading:
     else the name as read (the namesakes' MB name, else the tag's spelling). Nothing the canon decided is read (Q10, the design
     session's answer: this reading is the one writer of a file's artist)."""
 
-    def __init__(self):
+    def __init__(self, db: Optional[Session] = None):
+        # A settle's session: the verdicts are read in its transaction, so a
+        # verdict written there settles with it or not at all (AI canon)
+        self._db = db
         self._names: Dict[str, Tuple[str, Dict[str, Tuple[str, list]]]] = {}
         self._loose: Dict[str, Dict[str, Tuple[str, list]]] = {}
         self._albums: Dict[frozenset, set] = {}
@@ -432,9 +435,10 @@ class _ArtistReading:
         """The MB artist's name the AI canon judged `spelling` names."""
         from db_pool import db_query
         if self._verdicts is None:
-            self._verdicts = {str(artist_uuid(r["name"])): r["mb_name"]
-                              for r in db_query("SELECT name, mb_name FROM ai_artist_verdicts "
-                                                "ORDER BY decided_at, name")}
+            sql = "SELECT name, mb_name FROM ai_artist_verdicts ORDER BY decided_at, name"
+            rows = (db_query(sql) if self._db is None
+                    else [dict(r._mapping) for r in self._db.execute(text(sql))])
+            self._verdicts = {str(artist_uuid(r["name"])): r["mb_name"] for r in rows}
         return self._verdicts.get(str(artist_uuid(spelling)))
 
     def _read(self, name: str):
@@ -1059,7 +1063,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     track is no collapse, and the file whose place it changed keeps its
     binding."""
     st = {"copies": 0, "moved": 0}
-    read = _ArtistReading()
+    read = _ArtistReading(db)
     left: Dict[str, set] = defaultdict(set)     # an artist its files left → the artists they went to
     moved_on: set = set()                       # the tracks files left or reached
     vs = None if variant_ids is None else sorted({int(v) for v in variant_ids})

@@ -28,7 +28,7 @@ from tests.conftest import PG  # noqa: E402
 # neither this set nor db_init.ASSISTANT_READS fails the first test: a new
 # table is a decision.
 PRIVATE = {
-    "_schema_migrations", "ai_artist_verdicts", "analysis_pace", "artist_loose_candidates", "analysis_sources", "chat_messages", "chat_sessions", "covers",
+    "_schema_migrations", "ai_artist_abstentions", "ai_artist_verdicts", "ai_slice_asks", "analysis_pace", "artist_loose_candidates", "analysis_sources", "chat_messages", "chat_sessions", "covers",
     "credits_due",
     "diag_events", "diag_warrants", "external_api_cooldown",
     "friend_grant_rights", "friend_grants", "friend_requests", "friend_rights", "friends",

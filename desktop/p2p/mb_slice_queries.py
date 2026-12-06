@@ -738,6 +738,9 @@ def pending_slice_names(conn, limit: int = 200) -> list:
       under MusicBrainz's spelling — the discography sync answers no_source
       for them until their slice lands (discography._mb_source_covers);
     - phantom stubs without an artist_mbids row (phantom canon's feed);
+    - the names the AI canon proposed whose slice is not here
+      (ai_slice_asks): one artist of a name is one in MusicBrainz only in
+      the name's own slice, and the proposing name waits for it;
     - canonized artists the ledger no longer vouches for: an artist_mbids
       row and no mb_slice_fetches row (016 reset the ledger when the wire
       format grew; canon a peer sealed rather than a slice of the name's
@@ -792,6 +795,8 @@ def pending_slice_names(conn, limit: int = 200) -> list:
                 FROM artists a
                 WHERE EXISTS (SELECT 1 FROM artist_mbids am
                               WHERE am.artist_id = a.id)
+                UNION ALL
+                SELECT s.name_key FROM ai_slice_asks s
             ),
             keyed AS (
                 SELECT DISTINCT lower(btrim(p.name)) AS key

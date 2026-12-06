@@ -7683,7 +7683,14 @@ html { -webkit-tap-highlight-color: transparent; }
   color: var(--color-text-muted);
 }
 .canon-log-row.rejected .canon-what { color: var(--color-negative); }
+.canon-log-row.unsure .to { color: var(--color-text-muted); }
 .canon-details .is-picked { color: var(--color-text); }
+.canon-details .canon-holds {
+  display: block;
+  font-size: calc(11.5 * var(--px));
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
 
 /* Inline transient feedback ("Force sync now" → "Synced · 5 new items"). */
 .toast-inline {

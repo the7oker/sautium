@@ -2605,6 +2605,13 @@ _canon_trigger_running = False
 _canon_wanted = {"full": False, "owned": set(), "phantom": set()}
 
 
+def _wake_ai_canon(keys) -> None:
+    """The artists whose candidates MusicBrainz has now answered for: a run
+    of the AI canon over them, where the tier may run on its own."""
+    from routers.settings import start_aicanon_job
+    start_aicanon_job(artists=keys)
+
+
 def _register_mb_wakers() -> None:
     """What each kind of subject waiting on MusicBrainz's answers runs when
     its last answer arrives (mb_answers.on_ready)."""
@@ -2618,6 +2625,10 @@ def _register_mb_wakers() -> None:
     mb_answers.on_ready("discography",
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
     mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
+    mb_answers.on_ready("ai_canon", _wake_ai_canon)
+    from canon import on_algo_released
+    from routers.settings import resume_deferred_aicanon
+    on_algo_released("ai_canon", resume_deferred_aicanon)
     mb_answers.on_ready("slice_check", _evaluate_slice_checks)
     mb_answers.on_unknown(_uncheck_slices)
 
@@ -2869,6 +2880,9 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
             # names still waiting.
             from canon import scrobbles
             scrobbles.wake(names=())
+            # … and the slices of names the AI canon proposed
+            from canon.ai_canon import wake_slices
+            wake_slices()
     except Exception:
         logger.exception("canonicalize trigger worker crashed")
 

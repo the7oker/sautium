@@ -198,6 +198,38 @@ def test_a_canonization_row_says_what_happened_and_opens_its_details():
     assert "It proposed the name itself" in sheet[2] and "that artist as: Norwegian jazz trio" in sheet[2]
 
 
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_pick_the_ai_was_not_sure_of_says_it_was_not_applied_and_what_musicbrainz_holds():
+    """AI-CANON-2: a run applies only the AI's surest picks. A pick it was
+    fairly sure of says a run including such names applies it; one it was far
+    from sure of stays a suggestion. Its details name what MusicBrainz holds of
+    each candidate as the AI was shown it — how it holds the name, its
+    releases, the library's album among them, its recordings — and the
+    library's own titles."""
+    cands = [{**CANDS[0], "via": "sort name", "groups": 12, "album": ["Harbour Lights"],
+              "recordings": ["Tidewater 5:01"]},
+             {**CANDS[1], "via": "reading", "groups": 1, "album": [], "recordings": []}]
+    med = {"from": "Northlight", "to": "Northlight", "verdict": "unsure", "conf": "med", "gid": "g-1",
+           "why": "album among its releases", "comment": "Finnish ambient duo", "proposed": False, "guard": None,
+           "candidates": cands, "evidence": {**EVIDENCE, "titles": "Tidewater 5:02"}}
+    low = {**med, "conf": "low", "gid": "g-2", "comment": "Canadian folk singer", "why": "the name alone"}
+    proc = subprocess.run([NODE, "-e", _CANON, "--", str(STATIC / "app-shell.js")],
+                          input=json.dumps([med, low]).encode(), capture_output=True)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    row, sheet = out["rows"], out["opened"]
+    assert 'class="canon-log-row unsure"' in row[0] and 'class="canon-log-row unsure"' in row[1]
+    assert "Not applied: the AI was not sure. A run including names it was not sure of applies it." in row[0]
+    assert "Not applied: the AI was far from sure. It stays a suggestion." in row[1]
+    assert "Linked to its MusicBrainz artist" not in row[0] + row[1]
+    assert "but was not sure, so nothing was changed. A run including names it was not sure of applies it." in sheet[0]
+    assert "A pick this unsure is never applied; it stays a suggestion." in sheet[1]
+    assert ('<span class="canon-holds">MusicBrainz sorts it under this name · 12 releases · '
+            'has your album Harbour Lights · records Tidewater 5:01</span>') in sheet[0]
+    assert '<span class="canon-holds">1 release</span>' in sheet[0]
+    assert "Tidewater 5:02" in sheet[0]
+
+
 _SETTINGS_AT = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const shell = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');

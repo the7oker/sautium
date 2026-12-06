@@ -204,6 +204,33 @@ the trigram search — `artist_loose_candidates`, kept under
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
+Since 2026-12-06 (AI-CANON-2) the AI canon is shown, per name, its own
+files' albums, folder and titles with lengths, and per candidate — the
+reading's, a sort name's, a compound's parts — the groups, an album of
+the copy among them and its recordings of the owned titles; on a node fed
+by slices only MusicBrainz's answers by MBID (the artist, its groups, one
+release of a group holding the copy's album), a name waiting until they
+arrive (subject `ai_canon`, whose arrival wakes its run). Its name guard
+also takes a pick MusicBrainz holds the library's name for (name, sort
+name, alias, alias sort name). A pick is applied only at `conf` high (the
+owner's run "including names it was not sure of": med too); the rest, a
+SKIP and a guarded pick are kept in `ai_artist_abstentions` with a digest
+of what the model was shown and asked again only when it changes (a name
+proposed on a node fed by slices that MusicBrainz's answer did not bear
+out is not kept: the answer is no part of the digest; one whose answer is
+not here waits for it as a candidate's does, never on a timer). A guarded
+pick is weighed again by the guard alone each run; a remembered pick lands
+only on MusicBrainz's answer for it as it stands (gone or merged:
+forgotten). A special-purpose artist (Various Artists, [anonymous], …) is
+never a candidate or a pick. On a node fed by slices a proposed name is one
+artist only among those its own slice matched (a closed world; until the
+slice is here it is asked through `ai_slice_asks`, the proposing name
+waiting and woken by the slice's arrival); a remembered proposal is weighed
+against that slice again. A pick other than the row's link by another
+source is held for the owner (memo kind `binding`, the links in the
+digest). The verdict, its settle and its link are one transaction; a
+settle that moves nothing (its copies wait on MusicBrainz) keeps no
+verdict.
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
 answer for its MBID bears it out (its name, alias or sort name; never a
