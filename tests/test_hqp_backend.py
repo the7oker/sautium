@@ -6828,15 +6828,13 @@ def test_a_rate_list_read_anew_where_no_finding_reads_it_keeps_the_notices_onset
     from hqp_rate_check import Sources
     mgr, b = _rate_queue(fake, output, monkeypatch, tmp_path, Sources({44100: 2, 48000: 1}, first=44100))
     assert _wait(lambda: b.rate_notice() is not None, 5.0)
-    since = b.rate_notice()["since"]
-    lists = lambda mark: [c for _, c in fake.arrivals[mark:]].count("GetRates")      # noqa: E731
-    mark = len(fake.arrivals)
+    since, before = b.rate_notice()["since"], b._rate_check
     fake.replies["GetRates"] = ("<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in
                                                        enumerate((0, 44100, 88200, 705600))) + "</GetRates>")
     _settings_xml(tmp_path, ("0", "0"), 2)
     b._rate_event()
-    assert _wait(lambda: lists(mark) == 1, 5.0)
-    _polls(fake, 3)
+    assert _wait(lambda: b._rate_check is not before, 5.0)        # judged again, on the list read anew
+    assert [r["rate"] for r in b._rate_reads[1]["rates"]] == [0, 44100, 88200, 705600]
     assert b._rate_check.rates == () and b.rate_notice()["since"] == since
 
 

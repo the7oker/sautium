@@ -237,9 +237,10 @@ sources, so calibrating is strictly better.
     final    = Σ_tools  weight_t × tool_rel_t                      # sum across tools
        WHERE  Π(gates)=1  AND  each relevance raw ≥ its floor
        ORDER BY final DESC, final_uncapped DESC, is_owned DESC, <tail>, id
-       -- <tail>: a track by its title; an artist, album or genre by its
-       --   matched children's count, then its own order: an artist by its
-       --   tracks, a genre by its albums, an album newest first, then title
+       -- <tail>: the atom (a track for names, sound, lyrics and the seed; an
+       --   artist for bio) by its name; a level above it by its matched
+       --   children's count, then its own order: an artist by its tracks, a
+       --   genre by its albums, an album newest first, then title
 
 The ceiling makes ties: every match past it is 1.0 (the bio source's [0.47, 0.57]
 held 145 artists at 1.0 for "singer" on a library's copy of 2026-11-30, B-269).

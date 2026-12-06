@@ -191,7 +191,8 @@ def test_the_ordered_tie_pages_without_a_row_twice(search):
 
 
 def test_a_higher_levels_ordered_tie_pages_without_a_row_twice(search):
-    # an artist list is picked whole (score, uncapped, …) and paged after the dominance cut
+    # a level above the atom picks its first limit + offset rows (score, uncapped, …) and
+    # pages them after the dominance cut: both sorts carry the uncapped key
     pages = [search("artist", "the river took her", "lyrics", limit=1, offset=o) for o in (0, 1, 2)]
     assert [r["artist"] for page in pages for r in page] == ["Ula Rook", "Tess Moor", "Abe Kent"]
 
