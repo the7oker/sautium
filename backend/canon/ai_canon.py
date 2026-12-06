@@ -635,34 +635,75 @@ def _resolve_choice(pick, cands, proposals=None):
     return (pick, by_gid[pick]) if pick in by_gid else (None, None)
 
 
-def _confirmed_proposals(decisions: list, by_n: dict, on_wait=None):
-    """PROPOSE name → (gid, MusicBrainz's name) when the slice resolves the name
-    to one artist, MusicBrainz knows it (a merged one: its target) and carries
-    the proposed name as its name or an alias — one artist of the name's own
-    slice (a closed world: a slice row that came as another name's co-credit
-    is no proof there is no other); and the decisions (by `n`) whose
-    proposal waits — for the name's slice (ai_slice_asks, wake_slices), or
+# What a pick waits for is not here yet (the name's own slice, an answer)
+_WAITS = object()
+
+
+def _slice_proposal(nm: str, artist_id: str, on_wait, dry_run: bool):
+    """On a node fed by slices: the one MusicBrainz artist the PROPOSE name
+    `nm` is in its own slice — a closed world: the artists that slice
+    matched (slice_index), a row that came as another name's co-credit being
+    no proof there is no other —, None when the slice has none or several
+    (or a clash it holds is unsettled), _WAITS while the slice is not
+    here: it is asked (ai_slice_asks joins the slice pool) and `artist_id`
+    waits for it (wake_slices). A name the pool never asks
+    (mb_slice_queries._ASKABLE: a bracketed special name, Various Artists)
+    is none."""
+    from desktop.p2p.mb_slice_queries import _ASKABLE, NAME_MAX_CHARS, name_key
+    if not db_query(f"SELECT ({_ASKABLE.format(name='%(n)s::text')}) AS ok",
+                    {"n": nm, "name_max": NAME_MAX_CHARS})[0]["ok"]:
+        return None
+    k = name_key(nm)
+
+    def fetched():
+        return db_query("""SELECT f.matched_ids,
+                                  EXISTS (SELECT 1 FROM slice_clashes c
+                                           WHERE c.family = 'mb' AND c.key = f.name_key) AS clashed
+                             FROM mb_slice_fetches f WHERE f.name_key = %(k)s AND NOT f.void""", {"k": k})
+    rows = fetched()
+    if not rows:
+        if dry_run:
+            return _WAITS
+        if on_wait is not None:
+            on_wait(artist_id)
+        db_execute("""INSERT INTO ai_slice_asks (name_key, artist_id)
+                      SELECT %(k)s, id FROM artists WHERE id = %(a)s::uuid ON CONFLICT DO NOTHING""",
+                   {"k": k, "a": artist_id})
+        # Read again after the row: a slice landing in between finds the row
+        # (wake_slices) or is found here — never a wait nobody wakes
+        rows = fetched()
+        if not rows:
+            return _WAITS
+        db_execute("DELETE FROM ai_slice_asks WHERE name_key = %(k)s AND artist_id = %(a)s::uuid",
+                   {"k": k, "a": artist_id})
+    if not rows[0]["matched_ids"] or rows[0]["clashed"]:
+        return None
+    gids = db_query("""
+        SELECT DISTINCT a.gid::text AS gid FROM slice_index si
+          JOIN mb_artist a ON a.gid = ANY(si.subject_artists)
+         WHERE si.family = 'mb' AND si.key = %(k)s
+           AND (lower(a.name) = lower(%(n)s) OR f_unaccent(a.name) = f_unaccent(%(n)s))""",
+                    {"k": k, "n": nm})
+    return gids[0]["gid"] if len(gids) == 1 else None
+
+
+def _confirmed_proposals(decisions: list, by_n: dict, on_wait, dry_run: bool):
+    """PROPOSE name → (gid, MusicBrainz's name) when the name is one artist
+    of its own slice (_slice_proposal), MusicBrainz knows it (a merged one:
+    its target) and carries the proposed name as its name or an alias; and
+    the decisions (by `n`) whose proposal waits — for the name's slice, or
     for MusicBrainz's answer as a candidate's would (subject ai_canon, below
     the algorithmic canon) — asked again when it comes."""
     from canon import confirm
-    from desktop.p2p.mb_slice_queries import name_key
     out, waits = {}, set()
     for d in decisions:
         nm, it = _proposed(d["pick"]), by_n.get(d["n"])
         if not nm or it is None:
             continue
-        if not db_query("SELECT 1 FROM mb_slice_fetches WHERE name_key = %(k)s AND NOT void",
-                        {"k": name_key(nm)}):
-            # One artist among this node's slice rows is one in MusicBrainz
-            # only once the name's own slice is here (every artist of the
-            # name): until then it is asked, and the name waits for it
-            if on_wait is not None:
-                on_wait(it["id"])
-            db_execute("""INSERT INTO ai_slice_asks (name_key, artist_id) VALUES (%(k)s, %(a)s::uuid)
-                          ON CONFLICT DO NOTHING""", {"k": name_key(nm), "a": it["id"]})
+        gid = _slice_proposal(nm, it["id"], on_wait, dry_run)
+        if gid is _WAITS:
             waits.add(d["n"])
             continue
-        gid = _proposal_gid(nm)[0]
         if gid is None:
             continue
         asks = mb_answers.Asks("ai_canon", it["id"], mb_answers.PRIORITY_DISCOVERY)
@@ -670,7 +711,8 @@ def _confirmed_proposals(decisions: list, by_n: dict, on_wait=None):
         if ans is None:
             if on_wait is not None:
                 on_wait(it["id"])
-            asks.flush()
+            if not dry_run:
+                asks.flush()
             waits.add(d["n"])
             continue
         data = mb_answers.artist(ans.target) if ans.known else None
@@ -732,6 +774,10 @@ def _log_item(it: dict, d: dict, gid: str, mb_name: str, verdict: str, checked: 
                          "folder": ctx["path"] or "", "titles": "; ".join(ctx.get("titles") or ())}}
 
 
+class _Unsettled(Exception):
+    """The settle of a verdict moved nothing: its copies wait on MusicBrainz."""
+
+
 def _apply(artist_id, name, mb_name, gid):
     """The verdict on `name` (its memo row gone with it), the settle of the
     copies its files are in (the reading now writes `mb_name`, reading the
@@ -752,6 +798,13 @@ def _apply(artist_id, name, mb_name, gid):
               JOIN owned_files f ON f.track_id = ta.track_id
              WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary'"""), {"a": artist_id})]
         settle_copies(db, variants)
+        if mb_name != name and not db.execute(_sql("""
+                SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+                 WHERE ta.artist_id = :a AND ta.role = 'primary' LIMIT 1"""),
+                {"a": str(artist_uuid(mb_name))}).first():
+            # Nothing moved: the copies wait on MusicBrainz's answers. The
+            # verdict waits with them, or it would settle later with no link
+            raise _Unsettled
         db.execute(_sql(
             "INSERT INTO artist_mbids (mbid, artist_id, confidence) "
             "SELECT :m, id, 'ai' FROM artists WHERE id = :a "
@@ -788,42 +841,52 @@ def _bound(artist_id: str) -> list:
                     {"a": artist_id})
 
 
-def _disagrees(artist_id: str, gid: str, checked: bool):
-    """The row's link by another source the pick `gid` is not (nor, as
-    MusicBrainz answers on a node fed by slices, that link's merge target):
-    the two sources disagree, and the pick waits for the owner's eye."""
+def _disagrees(artist_id: str, gid: str, checked: bool, asks):
+    """The row's link by another source when the pick `gid` is none of its
+    links (nor, as MusicBrainz answers on a node fed by slices, a link's
+    merge target): the two sources disagree, and the pick waits for the
+    owner's eye. A link MusicBrainz no longer knows is no source; one whose
+    answer is not here: _WAITS (noted in `asks`)."""
+    others, waiting = [], False
     for b in _bound(artist_id):
         if b["mbid"] == gid:
-            continue
+            return None
         if checked:
-            a = mb_answers.answer("artist", b["mbid"])
-            if a is not None and a.known and a.target == gid:
+            a = asks.need("artist", b["mbid"])
+            if a is None:
+                waiting = True
                 continue
-        return b
-    return None
+            if not a.known:
+                continue
+            if a.target == gid:
+                return None
+        others.append(b)
+    if waiting:
+        return _WAITS
+    return others[0] if others else None
 
 
 def _memo(names: list) -> dict:
     return {r["name"]: r for r in db_query("""
         SELECT name, digest, kind::text AS kind, conf::text AS conf, mbid::text AS mbid,
-               proposed, why
+               proposal, why
           FROM ai_artist_abstentions WHERE name = ANY(%(n)s::text[])""", {"n": names})}
 
 
-def _remember(it: dict, kind: str, conf: str, gid, proposed: bool, why) -> None:
+def _remember(it: dict, kind: str, conf: str, gid, proposal, why) -> None:
     """The model's answer on a name it is not asked again for until _digest
     changes: a SKIP (or a pick that resolved to no MusicBrainz artist), a
     pick the name guard refused, or a pick of a level the run did not apply
     (`gid`: the artist it was not sure of), or a pick held against the row's
     link by another source (`binding`)."""
     db_execute("""
-        INSERT INTO ai_artist_abstentions (name, digest, kind, conf, mbid, proposed, why)
+        INSERT INTO ai_artist_abstentions (name, digest, kind, conf, mbid, proposal, why)
         VALUES (%(n)s, %(d)s, %(k)s::ai_abstention, %(c)s::ai_conf, %(g)s::uuid, %(p)s, %(w)s)
         ON CONFLICT (name) DO UPDATE SET digest = EXCLUDED.digest, kind = EXCLUDED.kind,
-               conf = EXCLUDED.conf, mbid = EXCLUDED.mbid, proposed = EXCLUDED.proposed,
+               conf = EXCLUDED.conf, mbid = EXCLUDED.mbid, proposal = EXCLUDED.proposal,
                why = EXCLUDED.why, asked_at = now()""",
                {"n": it["name"], "d": it["digest"], "k": kind, "c": conf, "g": gid,
-                "p": proposed, "w": (why or "")[:200]})
+                "p": proposal, "w": (why or "")[:200]})
 
 
 def _mb_name(gid: str, checked: bool):
@@ -840,7 +903,11 @@ def waiting_names() -> int:
     ai_canon) or a proposed name's slice: their arrival runs them."""
     return db_query("""SELECT count(*) AS n FROM (
                            SELECT subject_key FROM mbws_waiters WHERE subject = 'ai_canon'
-                           UNION SELECT artist_id::text FROM ai_slice_asks) w""")[0]["n"]
+                           UNION SELECT s.artist_id::text FROM ai_slice_asks s
+                            WHERE EXISTS (SELECT 1 FROM track_artists ta
+                                            JOIN owned_files f ON f.track_id = ta.track_id
+                                           WHERE ta.artist_id = s.artist_id AND ta.role = 'primary')) w
+                    """)[0]["n"]
 
 
 def wake_slices() -> None:
@@ -876,16 +943,27 @@ def not_sure() -> dict:
 
 # ─── entry point ──────────────────────────────────────────────────────────
 
-def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items) -> None:
-    """One resolved pick: refused by the name guard, kept "not sure" when its
-    level is not one the run applies, or applied — each remembered or
-    written, and said as a row of the run's list."""
+def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items, on_wait=None) -> None:
+    """One resolved pick: refused by the name guard, held when the row's link
+    by another source disagrees, kept "not sure" when its level is not one
+    the run applies, or applied — each remembered or written, and said as a
+    row of the run's list. A name whose link's answer is not here waits for
+    it, as does one whose copies' answers the settle found missing."""
     conf = _conf(d.get("conf"))
     guarded = not _guard_ok(it["name"], gid, mb_name, checked)   # the path-confusion guard
-    unsure = not guarded and conf not in applied
-    # Read under the run's lock: a pick against the row's link by another
-    # source is the owner's to weigh, never applied while they disagree
-    held = None if guarded or unsure else _disagrees(it["id"], gid, checked)
+    # Read under the run's lock, whatever the level: a pick against the row's
+    # link by another source is the owner's to weigh, never applied while
+    # they disagree
+    asks = mb_answers.Asks("ai_canon", it["id"], mb_answers.PRIORITY_DISCOVERY)
+    held = None if guarded else _disagrees(it["id"], gid, checked, asks)
+    if held is _WAITS:
+        if on_wait is not None:
+            on_wait(it["id"])
+        if not dry_run:
+            asks.flush()
+        st["waiting"] += 1
+        return
+    unsure = not guarded and not held and conf not in applied
     verdict = "guard-rejected" if guarded else "unsure" if unsure or held else "canonized"
     # Its row is read before anything is written, and a read that fails is
     # this artist's error alone: no change goes unreported, and the
@@ -901,7 +979,7 @@ def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items) -> None:
         st["guard_rejected" if guarded else "unsure"] += 1
         if not dry_run:
             _remember(it, "guard" if guarded else "binding" if held else "unsure", conf, gid,
-                      item["proposed"], d.get("why"))
+                      _proposed(d.get("pick")) or None, d.get("why"))
         items.append(item)
         return
     if not dry_run and mb_answers.waiting("owned_artist", it["id"]):
@@ -913,6 +991,12 @@ def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items) -> None:
     if not dry_run:
         try:
             _apply(it["id"], it["name"], mb_name, gid)
+        except _Unsettled:
+            # Its copies wait on MusicBrainz's answers (queued by the settle
+            # for this artist, "owned_artist"): their canon settles them, and
+            # the name is asked again then
+            st["waiting"] += 1
+            return
         except Exception as e:
             st["errors"] += 1
             logger.error("ai_canon apply failed for %r: %s", it["name"], e)
@@ -921,7 +1005,7 @@ def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items) -> None:
     items.append(item)
 
 
-def _decide(it, d, proposals, checked, applied, dry_run, st, items) -> None:
+def _decide(it, d, proposals, checked, applied, dry_run, st, items, on_wait=None) -> None:
     """One decision of the model on the name `it`: landed (_land), or a SKIP
     remembered."""
     gid, mb_name = _resolve_choice(d["pick"], it["cands"], proposals)
@@ -931,9 +1015,9 @@ def _decide(it, d, proposals, checked, applied, dry_run, st, items) -> None:
         # MusicBrainz's answer for it, which no digest holds: asked again at
         # the next run.
         if not dry_run and not (checked and _proposed(d["pick"])):
-            _remember(it, "skip", _conf(d["conf"]), None, bool(_proposed(d["pick"])), d["why"])
+            _remember(it, "skip", _conf(d["conf"]), None, _proposed(d["pick"]) or None, d["why"])
         return
-    _land(it, d, gid, mb_name, checked, applied, dry_run, st, items)
+    _land(it, d, gid, mb_name, checked, applied, dry_run, st, items, on_wait)
 
 
 def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, artists=None,
@@ -963,6 +1047,10 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     model = _pick_model(provider)
     from canon import _dump_lock_held, ai_mutations, ai_should_yield, confirm
     checked = confirm.required()
+    if not checked and not dry_run:
+        # A node that holds the dump (perhaps since a name went waiting for a
+        # proposal's slice) asks no slice: those names are the residue again
+        db_execute("DELETE FROM ai_slice_asks")
     applied = _APPLIED_UNSURE if unsure else _APPLIED
     from desktop.p2p import load_meter
     done = {"event": "done", "provider": provider.name, "model": model}
@@ -974,8 +1062,9 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             return
         residue = _residue(limit, since=since, artists=artists)
         memo = _memo([a["name"] for a in residue])
-    st = {"processed": 0, "canonized": 0, "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0}
-    enriched, remembered, waiting, kept = [], [], 0, 0
+    st = {"processed": 0, "canonized": 0, "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0,
+          "waiting": 0}
+    enriched, remembered, kept = [], [], 0
     for a in residue:
         # Each name's context under the dump lock of its own; between names
         # no lock is held: wait while HQPlayer plays on this machine, and
@@ -1016,13 +1105,18 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                     m["kind"] == "unsure" and m["conf"] in applied or m["kind"] == "guard")
                 if lands and checked:
                     # A remembered pick lands only on MusicBrainz's answer
-                    # for it as it stands: a name whose pick's answer is not
-                    # fresh waits for it; a pick MusicBrainz no longer knows,
-                    # or has merged away, is forgotten and the name asked again
-                    ent = confirm.artist(m["mbid"], asks)
-                    if ent is confirm.WAIT:
+                    # for it as it stands — and a proposed one only as the
+                    # one artist of its name's own slice as it stands: a name
+                    # whose pick's answer or slice is not here waits for it;
+                    # a pick MusicBrainz no longer knows, has merged away, or
+                    # whose name's slice now holds another, is forgotten and
+                    # the name asked again
+                    own = (_slice_proposal(m["proposal"], a["id"], on_wait, dry_run)
+                           if m["proposal"] else m["mbid"])
+                    ent = confirm.artist(m["mbid"], asks) if own is not _WAITS else None
+                    if own is _WAITS or ent is confirm.WAIT:
                         cands = confirm.WAIT
-                    elif not ent.known or ent.mbid != m["mbid"]:
+                    elif own != m["mbid"] or not ent.known or ent.mbid != m["mbid"]:
                         m, lands = None, False
                         if not dry_run:
                             db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": a["name"]})
@@ -1030,7 +1124,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                     if on_wait is not None:
                         on_wait(a["id"])
                     asks.flush()
-                    waiting += 1
+                    st["waiting"] += 1
                     continue
                 if asks is not None:
                     asks.flush()
@@ -1081,9 +1175,9 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                     if not dry_run:
                         db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": it["name"]})
                     continue
-                d = {"pick": f"PROPOSE: {mb_name}" if m["proposed"] else m["mbid"], "conf": m["conf"],
+                d = {"pick": f"PROPOSE: {m['proposal']}" if m["proposal"] else m["mbid"], "conf": m["conf"],
                      "why": m["why"]}
-                _land(it, d, m["mbid"], mb_name, checked, applied, dry_run, st, items)
+                _land(it, d, m["mbid"], mb_name, checked, applied, dry_run, st, items, on_wait)
         st["processed"] += len(chunk)
         yield {"event": "batch", **st, "items": items}
 
@@ -1114,7 +1208,6 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             st["errors"] += 1
             logger.error("ai_canon batch %d failed: %s", s // _BATCH, e)
             decisions = []
-        proposals, proposed_waits = _confirmed_proposals(decisions, by_n, on_wait) if checked else (None, set())
         # DB reads+writes for this batch under the mutex (vs algorithmic) + the dump
         # lock (vs the loader's TRUNCATE); held for ms, never across the LLM call.
         with ai_mutations() as _ok:
@@ -1128,26 +1221,31 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             # this lock): a name it decided, merged or set waiting is no
             # longer the residue's, and its pick lands nowhere
             live = {r["id"] for r in _residue(None, artists=[it["id"] for it in batch])}
+            decisions = [d for d in decisions if d["n"] in by_n]
+            for d in decisions:
+                if by_n[d["n"]]["id"] not in live:
+                    st["skipped"] += 1
+                    by_n.pop(d["n"])
+            decisions = [d for d in decisions if d["n"] in by_n]
+            proposals, waits = (_confirmed_proposals(decisions, by_n, on_wait, dry_run) if checked
+                                else (None, set()))
             for d in decisions:
                 it = by_n.pop(d["n"], None)
-                if it and d["n"] in proposed_waits:
-                    waiting += 1
-                    continue
                 if not it:
                     continue
-                if it["id"] not in live:
-                    st["skipped"] += 1
+                if d["n"] in waits:
+                    st["waiting"] += 1
                     continue
                 try:
-                    _decide(it, d, proposals, checked, applied, dry_run, st, items)
+                    _decide(it, d, proposals, checked, applied, dry_run, st, items, on_wait)
                 except Exception as e:
                     st["errors"] += 1
                     logger.error("ai_canon: the decision on %r failed: %s", it["name"], e)
         st["processed"] += len(batch)
         yield {"event": "batch", **st, "items": items}
 
-    logger.info("ai_canon: %s, %d remembered, %d waiting for MusicBrainz", st, kept, waiting)
-    yield {**done, "remembered": kept, "waiting": waiting, **st}
+    logger.info("ai_canon: %s, %d remembered", st, kept)
+    yield {**done, "remembered": kept, **st}
 
 
 def ai_canonize(limit: int = None, dry_run: bool = False, since=None, artists=None,

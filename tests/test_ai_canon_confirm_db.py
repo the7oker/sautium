@@ -47,7 +47,7 @@ def node(scratch_dsn, monkeypatch):
         s.artist(JON, "Jon")
         s.artist(OTHER_JON, "Jon")
         s.artist(ANDERSON, "Jon Anderson")
-        _fetched(cur, "jon anderson")
+        _fetched(cur, "jon anderson", ANDERSON)
     fake.artist(JON, "Jon", disambiguation="Yes singer")
     fake.artist(OTHER_JON, "Jon", disambiguation="Danish rapper")
     fake.artist(ANDERSON, "Jon Anderson", disambiguation="Yes singer, solo")
@@ -62,11 +62,16 @@ def node(scratch_dsn, monkeypatch):
     engine.dispose()
 
 
-def _fetched(cur, *keys):
-    """These names' own slices are here (a closed world per name)."""
-    for k in keys:
-        cur.execute("""INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, 1)
-                       ON CONFLICT (name_key) DO UPDATE SET void = FALSE""", (k,))
+def _fetched(cur, key, *artists):
+    """The name's own slice is here (a closed world per name), the artists it
+    matched its subjects."""
+    cur.execute("""INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, %s)
+                   ON CONFLICT (name_key) DO UPDATE SET void = FALSE, matched_ids = EXCLUDED.matched_ids""",
+                (key, len(artists)))
+    cur.execute("""INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version,
+                                            subject_artists)
+                   VALUES ('mb', %s, repeat('a', 64), repeat('a', 64), md5(%s) || md5(%s), 'v', %s::uuid[])""",
+                (key, key, str(artists), list(artists)))
 
 
 def _answered(*gids):
@@ -163,7 +168,7 @@ def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
     kitaro = mbid()
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
-        _fetched(cur, "kitaro")
+        _fetched(cur, "kitaro", kitaro)
     fake.artist(kitaro, "Kitaro", disambiguation="Japanese composer")
     _answered(kitaro)
     _model(monkeypatch, ai_canon, "PROPOSE: Kitaro")
@@ -521,7 +526,7 @@ def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hol
     kitaro = mbid()
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
-        _fetched(cur, "kitaro")
+        _fetched(cur, "kitaro", kitaro)
     fake.artist(kitaro, "Kitaro")
     _answered(kitaro)
     prompts = _answers(monkeypatch, ai_canon, "high", pick="PROPOSE: Kitaro")
@@ -573,16 +578,19 @@ def test_a_special_purpose_artist_is_never_a_pick(node):
     anonymous = SPECIAL_PURPOSE_ARTISTS[1]
     with conn.cursor() as cur:
         Slice(cur).artist(anonymous, "[anonymous]")
-        _fetched(cur, "[anonymous]")
     fake.artist(anonymous, "[anonymous]", aliases=["Jon"])
     _answered(anonymous)
     _model(monkeypatch, ai_canon, "PROPOSE: [anonymous]")
 
     stats = ai_canon.ai_canonize()
 
-    assert (stats["canonized"], stats["skipped"]) == (0, 1)
+    # A bracketed special name is one the slice pool never asks: no pick,
+    # never a wait nobody ends
+    assert (stats["canonized"], stats["skipped"], stats["waiting"]) == (0, 1, 0)
     with conn.cursor() as cur:
         assert _bound(cur) == [] and _on(cur) == ["Jon"]
+        cur.execute("SELECT count(*) FROM ai_slice_asks")
+        assert cur.fetchone() == (0,)
 
 
 def test_the_models_answer_is_read_for_what_it_decides_and_nothing_else(node):
@@ -632,7 +640,7 @@ def test_a_proposed_name_is_one_artist_only_in_its_own_slice(node):
     assert woken == []
     with conn.cursor() as cur:
         Slice(cur).artist(other_quill, "Jon Quill")
-        _fetched(cur, "jon quill")
+        _fetched(cur, "jon quill", quill, other_quill)
     fake.artist(other_quill, "Jon Quill")
     ai_canon.wake_slices()
     [artists] = woken
@@ -693,3 +701,73 @@ def test_a_pick_against_another_sources_link_is_held_for_the_owner(node):
     assert ai_canon.ai_canonize()["canonized"] == 1 and len(prompts) == 2
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon", JON, "ai")]
+
+
+def test_a_remembered_proposal_lands_only_as_the_one_artist_of_its_names_slice_as_it_stands(node):
+    """A proposal remembered "not sure" is weighed again against its name's
+    own slice when the owner's run would apply it: the slice fetched again
+    now holds a second artist of the name, so the memo is forgotten and the
+    model asked again — ambiguous now, and not applied."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
+    prompts = _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
+    assert ai_canon.ai_canonize()["unsure"] == 1
+    other = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(other, "Jon Anderson")
+        cur.execute("DELETE FROM slice_index WHERE key = 'jon anderson'")
+        _fetched(cur, "jon anderson", ANDERSON, other)
+
+    stats = ai_canon.ai_canonize(unsure=True)
+
+    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 2)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _memo(cur) == []
+
+
+def test_a_verdict_whose_copies_wait_waits_with_them(node):
+    """The settle moved nothing (its copies wait on MusicBrainz): the verdict
+    is not kept — it would settle later with no link —, the name is counted
+    waiting, and nothing is remembered."""
+    from canon import occurrence
+    conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
+    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    monkeypatch.setattr(occurrence, "settle_copies", lambda db, *a, **kw: {"copies": 0, "moved": 0})
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["waiting"], stats["errors"]) == (0, 1, 0)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM ai_artist_verdicts")
+        assert cur.fetchone() == (0,)
+        assert _bound(cur) == [] and _memo(cur) == []
+
+
+def test_a_pick_that_is_one_of_the_rows_links_is_applied_and_a_link_not_answered_waits(node):
+    """Namesake rows hold several links: a pick that is one of them agrees.
+    On a node fed by slices a link whose answer is not here is asked, and the
+    pick waits for it; a link MusicBrainz does not know is no source."""
+    import mb_answers
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _model(monkeypatch, ai_canon, JON)
+    stale = mbid()
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO artist_mbids (mbid, artist_id, confidence)
+                       SELECT m, id, 'overlap_verified' FROM artists, unnest(%s::uuid[]) m
+                        WHERE name = 'Jon'""", ([stale],))
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["waiting"]) == (0, 1)
+    with conn.cursor() as cur:
+        cur.execute("SELECT id::text FROM artists WHERE name = 'Jon'")
+        assert mb_answers.waiting("ai_canon", cur.fetchone()[0])
+    drain()     # MusicBrainz answers 404 for the stale link: no source
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO artist_mbids (mbid, artist_id, confidence)
+                       SELECT %s, id, 'overlap_verified' FROM artists WHERE name = 'Jon'""", (OTHER_JON,))
+        cur.execute("""INSERT INTO artist_mbids (mbid, artist_id, confidence)
+                       SELECT %s, id, 'overlap_verified' FROM artists WHERE name = 'Jon'""", (JON,))
+
+    assert ai_canon.ai_canonize()["canonized"] == 1 and len(prompts) == 2

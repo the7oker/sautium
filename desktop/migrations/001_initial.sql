@@ -379,7 +379,7 @@ CREATE TABLE IF NOT EXISTS ai_artist_abstentions (
     kind     ai_abstention NOT NULL,
     conf     ai_conf NOT NULL,
     mbid     UUID,                 -- the pick of a guarded or unsure answer
-    proposed BOOLEAN NOT NULL DEFAULT FALSE,   -- the model proposed the name, no candidate
+    proposal TEXT,                 -- the name the model proposed (no candidate), as it wrote it
     why      TEXT NOT NULL DEFAULT '',
     asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

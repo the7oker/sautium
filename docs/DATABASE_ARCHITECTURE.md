@@ -222,7 +222,15 @@ not here waits for it as a candidate's does, never on a timer). A guarded
 pick is weighed again by the guard alone each run; a remembered pick lands
 only on MusicBrainz's answer for it as it stands (gone or merged:
 forgotten). A special-purpose artist (Various Artists, [anonymous], …) is
-never a candidate or a pick.
+never a candidate or a pick. On a node fed by slices a proposed name is one
+artist only among those its own slice matched (a closed world; until the
+slice is here it is asked through `ai_slice_asks`, the proposing name
+waiting and woken by the slice's arrival); a remembered proposal is weighed
+against that slice again. A pick other than the row's link by another
+source is held for the owner (memo kind `binding`, the links in the
+digest). The verdict, its settle and its link are one transaction; a
+settle that moves nothing (its copies wait on MusicBrainz) keeps no
+verdict.
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
 answer for its MBID bears it out (its name, alias or sort name; never a
