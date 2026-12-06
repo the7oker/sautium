@@ -1702,7 +1702,7 @@ def _passes(monkeypatch, features=None, tagger=None):
     import numpy as np
     monkeypatch.setattr(provenance, "fingerprinter",
                         lambda: provenance.Fingerprinter("ok", "/usr/bin/fpcalc"))
-    monkeypatch.setattr(embeddings, "_reanalyze_imported", lambda: False)
+    monkeypatch.setattr(provenance, "reanalyze_imported", lambda: False)
     monkeypatch.setattr(notary, "wake", lambda reason: None)
     import analysis_pace
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)   # any track fits

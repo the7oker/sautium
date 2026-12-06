@@ -8,11 +8,15 @@ first answer back, as the assistant's own server's imports do."""
 import os
 import time
 
-from mcp.server.fastmcp import FastMCP
-
+# Before the MCP library's imports (~0.25 s here, seconds on a loaded
+# machine): the file says the CLI started this process, whether or not the
+# CLI waited for its handshake — an optional server's own startup timeout
+# (one second in the hostile home) ends it before a slow import does (B-282)
 if os.environ.get("PROBE_SEES"):
     with open(os.environ["PROBE_SEEN"], "w", encoding="utf-8") as f:
         f.write(os.environ.get(os.environ["PROBE_SEES"], ""))
+
+from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 server = FastMCP("probe")
 

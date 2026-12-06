@@ -147,7 +147,7 @@ def models(monkeypatch):
             return silence
         return load
 
-    monkeypatch.setattr(embeddings, "_reanalyze_imported", lambda: False)
+    monkeypatch.setattr(provenance, "reanalyze_imported", lambda: False)
     monkeypatch.setattr(notary, "wake", lambda reason, **kw: ns.wakes.append(reason))
     # any track fits: what this machine holds is the tests of the bound's own
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)
@@ -714,13 +714,105 @@ def test_the_coverage_rows_count_the_analysable_tracks_with_instruments(cur, mon
     monkeypatch.chdir(BACKEND)
     import main
     tagged, untagged, short = _track(cur), _track(cur), _track(cur)
-    _file(cur, tagged, "/music/a.flac")
+    a = _file(cur, tagged, "/music/a.flac")
     _file(cur, untagged, "/music/b.flac")
-    _file(cur, short, "/music/c.flac", duration=5)
-    _instruments(cur, tagged, None)
-    _instruments(cur, short, None)            # under the floor: in neither side
+    c = _file(cur, short, "/music/c.flac", duration=5)
+    _instruments(cur, tagged, _source(cur, tagged, FP, media_file=a))
+    _instruments(cur, short, _source(cur, short, OTHER, media_file=c, duration=5))  # under the floor: in neither side
     stats = asyncio.run(main.get_stats())
     assert (stats["analysable_tracks"], stats["tracks_with_instruments"]) == (2, 1)
+
+
+_RECORDS = ("none", "own, of this file", "own, of a file whose row is gone",
+            "own, of another material", "imported, of this material", "imported, of another material",
+            "own, a portrait without segments", "legacy, linked to no source")
+
+
+@pytest.mark.parametrize("reanalyze", [False, True])
+@pytest.mark.parametrize("record", _RECORDS)
+def test_the_coverage_rows_count_as_done_what_the_passes_do_not_ask_for(cur, monkeypatch, record,
+                                                                         reanalyze):
+    """B-281: the Embeddings, Features and Instruments rows — and the
+    guidance trail — say "analysed" exactly where the passes' queues do not
+    list the file, the owner's re-analysis policy read as the passes read
+    it. Any record used to count: the master's rows said 13 874 / 13 874
+    while the sonic pass worked on 884 tracks whose analysis was made on
+    another machine from a file whose row is gone (the move's analysis the
+    Pi's files did not relink to)."""
+    monkeypatch.chdir(BACKEND)
+    monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 64.0)   # any track fits
+    import main
+    settings_router._write("enrichment.reanalyze_imported", reanalyze)
+    track = _track(cur)
+    mf = _file(cur, track, "/music/a.flac")
+    sid = {"none": None,
+           "own, of this file": lambda: _source(cur, track, FP, media_file=mf),
+           "own, of a file whose row is gone": lambda: _source(cur, track, FP),
+           "own, of another material": lambda: _source(cur, track, OTHER, duration=200),
+           "imported, of this material": lambda: _source(cur, track, NEAR, imported=True),
+           "imported, of another material": lambda: _source(cur, track, OTHER, imported=True,
+                                                            duration=200),
+           "own, a portrait without segments": lambda: _source(cur, track, FP, media_file=mf),
+           "legacy, linked to no source": lambda: None,
+           }[record]
+    if record != "none":
+        sid = sid()
+        _embedding(cur, track, sid, segments=record != "own, a portrait without segments")
+        _features(cur, track, sid)
+        _instruments(cur, track, sid)
+    queued = _queued(track, reanalyze=reanalyze)
+
+    stats = asyncio.run(main.get_stats())
+
+    assert stats["analysable_tracks"] == 1
+    assert {kind: stats[f"tracks_with_{kind}"] == 0 for kind in queued} == queued
+    assert settings_router._analysis_pending() is (queued["embeddings"] or queued["features"])
+    # the line under the rows: a record of another copy the sonic pass makes anew
+    assert stats["tracks_to_analyse_again"] == int(
+        record not in ("none", "own, a portrait without segments", "legacy, linked to no source")
+        and (queued["embeddings"] or queued["features"]))
+
+
+def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monkeypatch):
+    """A library of every class at once, a refused file and a copy away
+    among them: each row's "not done" is its pass's queue, file for file, and
+    the denominator what the passes can analyse — neither the copy away nor
+    the file whose decode was refused."""
+    monkeypatch.chdir(BACKEND)
+    import main
+    tracks = []
+    for i, record in enumerate(_RECORDS):
+        track = _track(cur)
+        mf = _file(cur, track, f"/music/{i}.flac")
+        if record != "none":
+            own = record.startswith("own")
+            sid = None if record.startswith("legacy") else _source(
+                cur, track, FP if "other" not in record else OTHER, imported=not own,
+                media_file=mf if "this file" in record or "portrait" in record else None,
+                duration=200 if "other" in record else 240)
+            _embedding(cur, track, sid, segments="portrait" not in record)
+            _features(cur, track, sid)
+            if i % 2:
+                _instruments(cur, track, sid)
+        tracks.append(track)
+    refused = _track(cur)
+    cur.execute("UPDATE media_files SET decode_refused = true WHERE id = %s",
+                (_file(cur, refused, "/music/refused.flac"),))
+    _sonic(cur, refused, _source(cur, refused, OTHER, duration=200))      # in no queue, in neither side
+    away = _track(cur)
+    _file(cur, away, "/music/away.flac", away=True)                        # in neither side
+    queued = [_queued(t) for t in tracks]
+    assert _queued(refused) == {"embeddings": False, "features": False, "instruments": False}
+
+    stats = asyncio.run(main.get_stats())
+
+    assert stats["analysable_tracks"] == len(tracks)
+    for kind in ("embeddings", "features", "instruments"):
+        assert stats[f"tracks_with_{kind}"] == len(tracks) - sum(q[kind] for q in queued)
+    assert stats["tracks_to_analyse_again"] == sum(
+        1 for record, q in zip(_RECORDS, queued)
+        if record not in ("none", "own, a portrait without segments", "legacy, linked to no source")
+        and (q["embeddings"] or q["features"]))
 
 
 # -- Streams ----------------------------------------------------------------------

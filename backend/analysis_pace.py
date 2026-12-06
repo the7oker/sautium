@@ -68,17 +68,14 @@ CPU_TAGGER_PACE_POINTS = ((2, 18.9), (16, 2.89))
 # A file of unknown length counts as five minutes, as the passes' batches do.
 UNKNOWN_SECONDS = 300.0
 
-# The instrument pass's queue, from the analysis-source files: no
-# instruments record yet, a record linked to no source, or one made from
-# material other than this file's group holds at its rank (provenance.
-# file_in_group_sql — a better rip elected, a stream's record awaiting the
-# owned file) — an imported record of the file's own material only under
-# enrichment.reanalyze_imported, as the sonic pass's records (one of another
-# material is pending whatever the switch says, provenance.file_material_sql). Material under one grid window is never
+# The instrument pass's queue, from the analysis-source files whose
+# instruments are pending by provenance.pending_sql — the one rule the
+# Library's coverage rows read too. Material under one grid window is never
 # queued (provenance.MIN_MATERIAL_SECONDS), nor a file of a copy that is
-# away (album_variants.absent_since). Kept here, not with the pass, so the
+# away (album_variants.absent_since), nor one whose decode was refused
+# (provenance.analysable_file_sql). Kept here, not with the pass, so the
 # estimate reads it without the ML stack.
-INSTRUMENTS_ROWS_SQL = """
+INSTRUMENTS_ROWS_SQL = f"""
     SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.bit_depth,
            mf.sample_rate, mf.is_lossless, mf.duration_seconds,
            mf.cue_start_seconds, mf.cue_end_seconds, mf.file_modified_at,
@@ -88,16 +85,11 @@ INSTRUMENTS_ROWS_SQL = """
       JOIN album_variants av ON av.id = mf.album_variant_id
       LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
       LEFT JOIN analysis_sources asrc ON asrc.id = ti.analysis_source_id
-     WHERE mf.is_analysis_source AND av.absent_since IS NULL AND NOT mf.decode_refused
-       AND (mf.duration_seconds IS NULL OR mf.duration_seconds >= :min_seconds)
+     WHERE {provenance.analysable_file_sql()}
 """
 
 INSTRUMENTS_PENDING_SQL = INSTRUMENTS_ROWS_SQL + f"""
-       AND (ti.id IS NULL
-            OR ti.analysis_source_id IS NULL
-            OR (NOT {provenance.file_in_group_sql()}
-                AND (:reanalyze OR NOT asrc.imported
-                     OR NOT {provenance.file_material_sql()})))
+       AND {provenance.pending_sql("track_instruments", "ti", "asrc")}
 """
 
 

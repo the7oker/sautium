@@ -37,12 +37,6 @@ from models import Embedding, EmbeddingModel, Track, MediaFile
 from uuid_utils import embedding_model_uuid
 
 
-def _reanalyze_imported() -> bool:
-    """Whether owned tracks whose analysis arrived over P2P re-enter the GPU
-    queue (Settings toggle; audio_analysis.py reads the same flag)."""
-    from routers.settings import _read
-    return bool(_read("enrichment.reanalyze_imported"))
-
 logger = logging.getLogger(__name__)
 
 # A track of a decode given up at a wait for the music (sonic_pass): neither
@@ -119,32 +113,13 @@ def _padded_to_rung(inputs, pad_token_id: int) -> dict:
 # tracks would scan them all to find owned ones needing analysis. Material
 # under one grid window is never queued: no fingerprint, no address, no
 # analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file of a copy that is
-# away (album_variants.absent_since): nothing can read it until it is back.
+# away (album_variants.absent_since): nothing can read it until it is back,
+# nor a file whose decode was refused (provenance.analysable_file_sql).
 # Each row says which of the pass's two records it lacks, so one decode makes
-# exactly those.
-#
-# A record is pending when there is none, when it is linked to no source
-# (legacy rows — re-analysis links them), or when it was made from material
-# other than the current analysis source holds at its rank: no row of this
-# file in the material group of the record's row ranks no higher than it
-# (provenance.file_in_group_sql — the source moved to a better rip, or a
-# stream preview awaits its owned upgrade; a file that is the same material
-# at a rank no higher, which the pass registered and skipped, is not asked
-# again). An embedding is pending, too, while it is a portrait without its
-# segments — the legacy mean of before 2026-07-05, from which no zero-shot
-# score is derived — unless it was imported: the sync fills that gap.
-# Analysis that arrived over P2P (asrc.imported) also matches the third arm
-# — it ranks below every file — but re-deriving it from the owned file is a
-# POLICY, not a repair: first-hand matches this node's actual rip and is the
-# network's poison detector, yet it re-spends GPU on tracks that already
-# work. enrichment.reanalyze_imported picks the policy; default off. The
-# policy covers only an imported record of the file's own material
-# (provenance.file_material_sql): one of another recording under this track —
-# a peer whose canon put another performance here — leaves the file pending
-# whatever the switch says (CANON-SYNC-1 Q6). A file
-# that returned after a prune is linked back to its analysis
-# (provenance.relink_returned_files) after the import's canon and again
-# before each pass reads this queue, so it is not pending here.
+# exactly those — by provenance.pending_sql, the one rule the Library's
+# coverage rows read too. A file that returned after a prune is linked back
+# to its analysis (provenance.relink_returned_files) after the import's canon
+# and again before each pass reads this queue, so it is not pending here.
 _SONIC_ROWS_SQL = f"""
     SELECT mf.track_id, mf.id AS media_file_id,
            mf.file_path, mf.bit_depth,
@@ -153,30 +128,15 @@ _SONIC_ROWS_SQL = f"""
            mf.cue_start_seconds, mf.cue_end_seconds, mf.file_modified_at,
            mf.file_size_bytes, mf.stat_mtime_ns, mf.stat_ctime_ns,
            (e.id IS NULL OR af.id IS NULL) AS gap,
-           (e.id IS NULL
-            OR e.analysis_source_id IS NULL
-            OR (NOT {provenance.file_in_group_sql("easrc")}
-                AND (:reanalyze OR NOT easrc.imported
-                     OR NOT {provenance.file_material_sql("easrc")}))
-            OR (NOT easrc.imported
-                AND NOT EXISTS (SELECT 1 FROM embedding_segments g
-                                 WHERE g.embedding_id = e.id))) AS embedding_pending,
-           (af.id IS NULL
-            OR af.analysis_source_id IS NULL
-            OR (NOT {provenance.file_in_group_sql("fasrc")}
-                AND (:reanalyze OR NOT fasrc.imported
-                     OR NOT {provenance.file_material_sql("fasrc")}))) AS features_pending
+           {provenance.pending_sql("embeddings", "e", "easrc")} AS embedding_pending,
+           {provenance.pending_sql("audio_features", "af", "fasrc")} AS features_pending
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     LEFT JOIN embeddings e ON e.track_id = mf.track_id
     LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
     LEFT JOIN audio_features af ON af.track_id = mf.track_id
     LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-    WHERE mf.is_analysis_source = true
-      AND av.absent_since IS NULL
-      AND NOT mf.decode_refused
-      AND (mf.duration_seconds IS NULL
-           OR mf.duration_seconds >= :min_seconds)
+    WHERE {provenance.analysable_file_sql()}
 """
 
 SOURCE_FILES_SQL = f"SELECT * FROM ({_SONIC_ROWS_SQL}) q WHERE true"
@@ -206,7 +166,7 @@ def sonic_work_since(db: Session, file_id: int, track_ids: Optional[list] = None
         f"SELECT EXISTS (SELECT 1 FROM ({PENDING_SQL}) p WHERE p.media_file_id > :since{scope}"
         f"{analysis_pace.within_reach_sql('p')})"),
         {"since": file_id, "min_seconds": provenance.MIN_MATERIAL_SECONDS,
-         "reanalyze": _reanalyze_imported(), "track_ids": track_ids,
+         "reanalyze": provenance.reanalyze_imported(), "track_ids": track_ids,
          "longest": longest}).scalar())
 
 
@@ -561,7 +521,7 @@ class AudioEmbeddingGenerator:
 
             query_sql = SOURCE_FILES_SQL if force else PENDING_SQL
             params = {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
-                      "reanalyze": _reanalyze_imported()}
+                      "reanalyze": provenance.reanalyze_imported()}
 
             if track_ids is not None:
                 query_sql += " AND q.track_id = ANY(:track_ids)"
