@@ -226,6 +226,20 @@ def _no_look_left_over():
         substitute.observe(())
 
 
+@pytest.fixture(autouse=True)
+def _no_listen_left_to_write(monkeypatch):
+    """The play tracker's writer of finished listens is process state
+    (playback.tracker: one thread while a listen waits for its write): what
+    a test's ticks ended is written within that test, through whatever write
+    the test put in the database's place — never by a later test, into its
+    database. `monkeypatch` is asked for its order alone: this ends before
+    the test's own patches are undone. Read off the modules loaded."""
+    yield
+    tracker = sys.modules.get("playback.tracker")
+    if tracker is not None:
+        assert tracker.written(10), "a listen the test ended was still being written at its end"
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _folders_looked_at_are_a_files_own():
     """What the scanner recorded of each folder (scanner.gone_prefixes) is

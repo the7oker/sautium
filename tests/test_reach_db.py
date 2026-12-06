@@ -360,6 +360,10 @@ def _tick(node, state: str, position: float) -> None:
 
 
 def _listens(node) -> list:
+    """The history, once the writer has written every listen the ticks
+    handed it."""
+    from playback import tracker
+    assert tracker.written(10)
     node["cur"].execute("SELECT track_id::text, started_at, duration_listened::float, completed, "
                         "skipped, media_file_id FROM listening_history ORDER BY started_at")
     return node["cur"].fetchall()
@@ -512,7 +516,11 @@ def test_a_file_listen_that_ends_inside_the_canons_rewrite_is_written_where_the_
     then broke the foreign key (a rename), or was cascaded away with the
     old track (a merge). The save waits for the rewrite of its own track
     and writes after it, against the uuid the file belongs to then — or
-    before it, and the rewrite carries the row."""
+    before it, and the rewrite carries the row.
+
+    B-275: the wait is the writer's. The tick that ended the listen — on the
+    output's thread, for DLNA the loop a person's Next or Stop waits on —
+    returned while the rewrite was still open: it waited for nothing."""
     from playback import tracker
     it = _queue(node)[0]
     old = it.track_id
@@ -521,12 +529,15 @@ def test_a_file_listen_that_ends_inside_the_canons_rewrite_is_written_where_the_
     started = tracker._play_session.started_at
     _tick(node, "playing", 150.0)
     rewrite = _Rewriting(scratch_dsn, old, new)
-    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
-    end.start()
-    assert _waiting_on_a_lock(node)                 # the save waits on the rewrite
-    rewrite.commit()
-    end.join(10)
-    assert not end.is_alive() and tracker._play_session is None
+    try:
+        end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+        end.start()
+        end.join(5)
+        assert not end.is_alive() and tracker._play_session is None     # the tick waited for nothing
+        assert _waiting_on_a_lock(node)                 # the save waits on the rewrite
+        assert [s.started_at for s in tracker._saving] == [started]
+    finally:
+        rewrite.commit()
     assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
     node["cur"].execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats")
     assert node["cur"].fetchall() == [(new, 1, 0)]
@@ -798,12 +809,15 @@ def test_a_streamed_listen_that_ends_inside_the_canons_rewrite_is_written_where_
     started = tracker._play_session.started_at
     _tick(node, "playing", 150.0)
     rewrite = _Rewriting(scratch_dsn, old, new)
-    end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
-    end.start()
-    assert _waiting_on_a_lock(node)
-    rewrite.commit()
-    end.join(10)
-    assert not end.is_alive() and stream.track_id == old
+    try:
+        end = threading.Thread(target=_tick, args=(node, "stopped", 150.0))
+        end.start()
+        end.join(5)
+        assert not end.is_alive()                       # the writer waits, never the tick (B-275)
+        assert _waiting_on_a_lock(node)
+    finally:
+        rewrite.commit()
+    assert stream.track_id == old
     assert _listens(node) == [(new, started, 150.0, True, False, None)]
 
 

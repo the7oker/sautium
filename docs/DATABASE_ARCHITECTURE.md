@@ -411,7 +411,14 @@ slot bound to a file and its open listen follow in one step
 track that uuid is now — the rewrite keeps its word in its own
 transaction (`track_rewrites`, read by `play_stats.track_now_sql`), and
 the save locks the track's row as the rewrite does
-(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146); the stored
+(`play_stats.TRACK_LISTEN_LOCK_SQL`) — since 2026-12-05 (B-146). The save
+is the one writer's of finished listens, which waits out such a rewrite
+itself: the tick that ended the listen hands it over and returns, so no
+output's thread — for DLNA the loop a person's Next or Stop waits on —
+waits on the canon (`tracker._write_ended`, since 2026-12-06, B-275); and
+what else names a listen's track reads it as its row does, its file's
+track else the map's (`play_stats.listen_track_sql`): the ListenBrainz
+submission's MBIDs and the listening-session archive's slots (B-276). The stored
 queue is moved through the map at the backend's start, which drops what
 it read: the map lives one process's life. A slot that is a file is read by its `media_file_id`, never by
 the track uuid its enqueue saw (the canon rewrites it). How an owned file reaches HQPlayer is read off its
