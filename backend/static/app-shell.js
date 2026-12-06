@@ -14170,17 +14170,15 @@
      device: the browser forgets its token (auth.js signOutHere) and the node
      is asked nothing — the token is one for every paired browser, so the way
      back is said before the tap: the account's password, or on a node with
-     none its host's pairing code (`st`: /api/auth/status, null where it could
-     not be read). All other devices: the node's epoch moves
-     (/api/auth/logout-all) and this browser takes the new token. Draft words
-     for the owner's words sitting. */
+     none its host's pairing code, where the gate says it is (`st`:
+     /api/auth/status, null where it could not be read). All other devices:
+     the node's epoch moves (/api/auth/logout-all) and this browser takes the
+     new token. Draft words for the owner's words sitting. */
   function signOutWords(st) {
     const back = !st ? 'the account password — or, if it has none, a pairing code from the computer that '
                      + 'runs Sautium.'
       : st.password_login ? 'the account password.'
-      : st.launcher ? 'a pairing code from the computer that runs Sautium: press “Open Web UI” there, or '
-                    + 'scan the QR code it shows.'
-      : 'a pairing code from the machine that runs Sautium: ./sautium pair there shows its QR code.';
+      : `a pairing code. ${window.Sautium.auth.pairingPlace(st.launcher === true)}`;
     return {
       here: `This browser signs out. To sign in here again, you need ${back}`,
       hereMore: 'Signing out here revokes nothing: every paired browser holds the same key, and this one '
@@ -14490,7 +14488,7 @@
     if (signOutRow) signOutRow.addEventListener('click', () => onceInFlight(signOutRow, async () => {
       // The way back is the node's to say: read as the sheet opens, the
       // account's password may have changed since the screen was drawn
-      const st = await window.Sautium.auth.status().catch(() => null);
+      const st = await window.Sautium.auth.status().catch((e) => { console.warn('auth status:', e); return null; });
       const choice = await askSignOut(st);
       if (choice === 'here') { window.Sautium.auth.signOutHere(); return; }
       if (choice !== 'others') return;
@@ -15049,7 +15047,7 @@
     };
   };
   // A change a paired browser made that acts outside the node and outlasts
-  // "Sign out everywhere" (routers/settings.py report_change; STEP-UP-PIN-1
+  // every sign-out (routers/settings.py report_change; STEP-UP-PIN-1
   // §7: nothing asks for it, so it is said): what, when, from where when the
   // node sees the real address, and where it is undone. A report, gone once
   // seen. Draft words for the owner's words review.

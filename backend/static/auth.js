@@ -91,6 +91,31 @@
     }
   }
 
+  // Signed out (this tab's Sign out, or news of another's): the page starts
+  // again at Home, where the gate stands — the screen it was on would draw
+  // only its refusal behind it.
+  function restartSignedOut() {
+    history.replaceState(null, "", location.pathname + location.search);
+    location.reload();
+  }
+
+  // A token this tab replaces ("All other devices", a new identity): the node
+  // retires the old one as it takes the request, and the fresh one comes in
+  // its answer. Meanwhile another tab can find the old one dead and drop it;
+  // this tab's write of the fresh one ends the exchange, so its news of the
+  // token waits for that (the storage listener). Resolves when the exchange
+  // is over, whatever its outcome — the caller has the outcome.
+  let rotation = null;
+  const rotates = (exchange) => async (...args) => {
+    const run = exchange(...args);
+    rotation = run.then(() => {}, () => {});
+    try {
+      return await run;
+    } finally {
+      rotation = null;
+    }
+  };
+
   function pinPending() {
     try { return localStorage.getItem(PIN_PENDING_KEY) === "1"; } catch { return false; }
   }
@@ -369,6 +394,13 @@
   }
 
   const BUSY = "The node is busy — try again in a moment.";
+  // Where the host shows its pairing code to a node with no password (the
+  // status's `launcher`): the gate and Profile's Sign out say the same.
+  const pairingPlace = (launcher) => launcher
+    ? "On the computer that runs Sautium, press “Open Web UI”, or scan the QR code shown there " +
+      "with this device."
+    : "On the machine that runs Sautium, ./sautium pair (or docker compose exec backend python -m " +
+      "pairing) shows a QR code to scan and the link to open.";
   // Where the node wrote its setup code: a launcher's node has its identity
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
@@ -444,13 +476,14 @@
     // known_hosts outlasts an SSH logout: it is the node's public key, which
     // its handshake gives anyone, and it keeps the next sign-in here — the
     // password or the code typed at the gate — from going to whatever else
-    // answers at this address. Every other tab of this browser follows (the
-    // storage listener below). The page starts at Home: the screen it was
-    // on would draw only its refusal behind the gate.
+    // answers at this address. A pin still pending goes: it stood for the
+    // token's word on the key to come (handshake), and that word is gone —
+    // the next sign-in pins as a first one does. Every other tab of this
+    // browser follows (the storage listener below).
     signOutHere() {
       setToken("");
-      history.replaceState(null, "", location.pathname + location.search);
-      location.reload();
+      setPinPending(false);
+      restartSignedOut();
     },
     status: async () => {
       const st = await (await _origFetch("/api/auth/status")).json();
@@ -526,9 +559,9 @@
       pinNode(r.nodePubkey);
       return true;
     },
-    async logoutEverywhere() {
-      // The server hands back a fresh token so the browser that pressed the
-      // button is not logged out by its own action.
+    // The server hands back a fresh token so the browser that pressed the
+    // button is not logged out by its own action.
+    logoutEverywhere: rotates(async () => {
       let r;
       try {
         r = await boxedPost("/api/auth/logout-all", {}, true);
@@ -539,8 +572,8 @@
       if (!r.ok) return false;
       setToken(r.data.token);
       return true;
-    },
-    async changeIdentity(username, password, currentPassword, keep = false) {
+    }),
+    changeIdentity: rotates(async (username, password, currentPassword, keep = false) => {
       // A new name or password is a new key, and the token is bound to the
       // key — every paired browser is out, this one takes the fresh token
       // from the same reply and pins the new key. An account with a password
@@ -569,7 +602,9 @@
       setToken(r.data.token);
       pinNode(r.data.public_key_hex);
       return { ok: true, ...r.data };
-    },
+    }),
+    // Where the host shows its pairing code, for the gate and Profile's Sign out
+    pairingPlace,
     // A request of the app's own whose body rides the box, signed on top:
     // every route that takes a secret typed here (an AI key, a sign-in's
     // code, the email's code, a pasted invite link — routers/auth.boxed).
@@ -1008,12 +1043,7 @@
         // without a password anyone has seen. Both host affordances end
         // here — "Open Web UI" signs a browser on that machine in outright,
         // and the QR carries the same code to a device elsewhere.
-        msg.textContent = launcherHost
-          ? "This node has no account password. On the computer that runs " +
-            "Sautium press “Open Web UI”, or scan the QR code shown there with this device."
-          : "This node has no account password. On the machine that runs it, ./sautium pair " +
-            "(or docker compose exec backend python -m pairing) shows a QR code to scan and " +
-            "the link to open.";
+        msg.textContent = "This node has no account password. " + pairingPlace(launcherHost);
         fields.innerHTML = input("auth-pin", "text", "the pairing link or code");
       }
       showForm();
@@ -1179,10 +1209,12 @@
   // dead), this tab starts again as that one did: a page kept under the gate
   // would keep what it ran under the token — its streams, music playing, the
   // host's code in memory — and the boot shows the gate. Signed in elsewhere
-  // while this tab waits at the gate, it can go on.
-  window.addEventListener("storage", (e) => {
+  // while this tab waits at the gate, it can go on (where it was).
+  window.addEventListener("storage", async (e) => {
     if (e.key !== null && e.key !== TOKEN_KEY) return;   // null = clear()
-    if (!storedToken() || document.getElementById("auth-gate")) location.reload();
+    await rotation;
+    if (!storedToken()) restartSignedOut();
+    else if (document.getElementById("auth-gate")) location.reload();
   });
 
   // A pairing code can arrive in the URL fragment — that is how the launcher's

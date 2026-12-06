@@ -51,7 +51,7 @@ class InviteByEmailRequest(BaseModel):
     message: str = Field(default="", max_length=500)
 
 
-# The account email acts at the Worker and outlasts "Sign out everywhere":
+# The account email acts at the Worker and outlasts every sign-out:
 # the node's invite and acceptance mails go to it. A paired browser is the
 # owner (STEP-UP-PIN-1 §7): a new address is said on every page
 # (routers/settings.report_change), set back in Profile. `act` is the page's
@@ -811,7 +811,7 @@ async def list_tokens() -> List[Dict[str, Any]]:
 
 
 # A token with rights is spent later by whoever holds its link, and outlasts
-# "Sign out everywhere": minting one, or widening any link — a right added,
+# every sign-out: minting one, or widening any link — a right added,
 # more uses, a later expiry or none — is said on every page
 # (routers/settings.report_change), revoked or narrowed in the links list: a
 # link widened without rights now carries its reach into the rights its

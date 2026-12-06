@@ -1724,7 +1724,7 @@ def _end_reached(at) -> None:
 
 # A paired browser is the owner (STEP-UP-PIN-1 §7, the owner's decision of
 # 2026-12-01): the changes it makes that act outside the node and outlast
-# "Sign out everywhere" ask for nothing, and each is said instead — a report
+# every sign-out ask for nothing, and each is said instead — a report
 # on every page until seen, its action opening where it is undone. Its
 # notice's domain is the screen that undoes it.
 CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
@@ -2532,7 +2532,7 @@ def _store_ai_key(key: Optional[str]) -> Dict[str, Any]:
 async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, Any]:
     """Set the user-supplied API key. It rides the credential box — the Web
     UI is plain HTTP on the LAN. The owner's assistant traffic goes through
-    that account from now on, after "Sign out everywhere" too: the change is
+    that account from now on, after every sign-out too: the change is
     said on every page (report_change), set back on the AI screen. The
     answer, sealed, shows the key masked. Validation against the provider's
     API is deferred — the UI's chat surface will surface auth errors on
@@ -2733,7 +2733,7 @@ def post_claude_install() -> Dict[str, Any]:
 
 
 # An agent's sign-in is the owner's assistant traffic through whichever
-# account it signs into, and it outlasts "Sign out everywhere": a sign-in
+# account it signs into, and it outlasts every sign-out: a sign-in
 # that ends signed in is said on every page (report_change, from
 # _signin_changed), with the address and the page's `act` its start came
 # with — the run's own, known by its `started_at` (a start while one runs
