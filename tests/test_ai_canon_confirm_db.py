@@ -341,7 +341,7 @@ def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_pat
     name) passes the guard, from MusicBrainz's answer on a node fed by slices
     and from the dump's rows on a node with it. A name MusicBrainz does not
     hold for the artist still needs the names to correspond: an orchestra's
-    album filed under Kitaro, a pianist's record with Munich Machine. A
+    album filed under Kitaro, a pianist's record with Copper Engine. A
     slice's alias is never MusicBrainz's answer."""
     import mb_answers
     conn, fake, ai_canon, monkeypatch = node
@@ -349,10 +349,10 @@ def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_pat
     with conn.cursor() as cur:
         s = Slice(cur)
         s.artist(kitaro, "喜多郎", aliases=["Kitaro"], sort_name="Kitaro")
-        s.artist(machine, "Munich Machine")
+        s.artist(machine, "Copper Engine")
         s.artist(sliced, "坂本龍一", aliases=["Kitaro"])
     fake.artist(kitaro, "喜多郎", aliases=["Kitaro"], sort_name="Kitaro")
-    fake.artist(machine, "Munich Machine")
+    fake.artist(machine, "Copper Engine")
     fake.artist(sliced, "坂本龍一", sort_name="Sakamoto, Ryuichi")
     mb_answers.enqueue([("artist", kitaro), ("artist", machine), ("artist", sliced)], mb_answers.PRIORITY_OWNED)
     drain()
@@ -360,10 +360,10 @@ def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_pat
     for checked in (True, False):
         assert ai_canon._guard_ok("Kitaro", kitaro, "喜多郎", checked)
         assert ai_canon._guard_ok("kitarō ", kitaro, "喜多郎", checked)
-        assert not ai_canon._guard_ok("London National Philharmonic Orchestra", kitaro, "喜多郎", checked)
-        assert not ai_canon._guard_ok("Fenati At Piano", machine, "Munich Machine", checked)
+        assert not ai_canon._guard_ok("Harbour City Philharmonic Orchestra", kitaro, "喜多郎", checked)
+        assert not ai_canon._guard_ok("Velin At Piano", machine, "Copper Engine", checked)
         # the name's own words hold it: a compound credit, not a path
-        assert ai_canon._guard_ok("Fenati At Piano With Munich Machine, The", machine, "Munich Machine", checked)
+        assert ai_canon._guard_ok("Velin At Piano With Copper Engine, The", machine, "Copper Engine", checked)
     assert not ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", True)
     assert ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", False)
 
