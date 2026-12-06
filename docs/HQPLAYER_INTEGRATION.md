@@ -1210,13 +1210,15 @@ comes after the control port answers again — so neither can end the wait.
   session rotation runs inside the replace (`PlaybackManager.replace_queue`,
   `archive`): once HQPlayer has taken the mirror, under the queue lock,
   before the commit — a play refused at the gate, at the mirror or by
-  HQPlayer itself leaves the listening history as it was; a rotation that
-  fails commits nothing, and HQPlayer, its start never sent, gets the queue
-  it lost back. The radio start rotates under HQPlayer's command hold,
-  before its PlaylistClear: busy or lent, refused before either; a rotation
-  that fails clears nothing; a clear HQPlayer refuses leaves the queue as it
-  is and the radio follows it, history rotated (one it leaves unanswered is
-  the queue's: the radio goes on, the mirror lost).
+  HQPlayer itself leaves the listening history as it was. The rotation reads
+  the old queue there and hands its write to the one writer of what a tick
+  ends (`sessions.rotate_session`, `tracker.hand_over`): the play never waits
+  on the database for it, and a write that fails is an error line of its
+  own, never a refused play (since 2026-12-06, B-283). The radio start
+  rotates under HQPlayer's command hold, before its PlaylistClear: busy or
+  lent, refused before either; a clear HQPlayer refuses leaves the queue as
+  it is and the radio follows it, history rotated (one it leaves unanswered
+  is the queue's: the radio goes on, the mirror lost).
 - **Embedded answers through its builds**, saying it plays with nothing out
   yet (`hqp_benchmark._building`, 25–70 s on a Pi 5): the poller reports that
   as a build too, and refuses nothing — there is no silence to queue into.

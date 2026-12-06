@@ -5221,17 +5221,6 @@ class HqpBackend(PlayerBackend):
         except (BrokenPipeError, ConnectionError, OSError) as e:
             logger.warning("HQPlayer did not take %s: %s", what, e)
 
-    def queue_abandon(self) -> None:
-        """The replace this thread just mirrored was not committed: its start
-        is not sent, its attempt ends, and HQPlayer's playlist — the queue
-        that did not commit — is no mirror (_reconverge gives it the queue
-        back)."""
-        owed = getattr(self._local, "start", None)
-        self._local.start = None
-        if owed is not None and owed[0] is not None:
-            owed[0].intent_done(RuntimeError("the queue was not committed"))
-        self.lose_mirror("HQPlayer took a queue that was not committed")
-
     def _start_after_build(self, owed: tuple) -> None:
         """A start that met a build, sent once the build is done (through) —
         unless a newer intent superseded it meanwhile, the queue it was made
@@ -8430,9 +8419,9 @@ class HqpBackend(PlayerBackend):
         """Radio start. PlaylistClear keeps the reading slot intact — it
         erases everything queued around the current track while the seed
         plays on. A new queue: what was left to start is superseded. The
-        session rotation (`archive`) runs in the same command sequence,
-        before the clear: busy or lent, the sequence is refused before
-        either; a rotation that fails clears nothing; a clear HQPlayer
+        session rotation (`archive`, handed to the writer) runs in the same
+        command sequence, before the clear: busy or lent, the sequence is
+        refused before either; a clear HQPlayer
         refuses leaves the queue as it is (mirror-first), and the radio
         follows it, history rotated; one it leaves unanswered within its wait
         is the queue's — the radio goes on, the mirror lost, and HQPlayer

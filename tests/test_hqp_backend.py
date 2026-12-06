@@ -40,6 +40,7 @@ from playback import hqp_meter  # noqa: E402
 from playback.base import PlaybackStatus  # noqa: E402
 from playback import queue as queue_mod  # noqa: E402
 from playback import tracker  # noqa: E402
+from playback.sessions import rotate_session as _rotate_session  # noqa: E402
 from playback.hqp_backend import HqpBackend  # noqa: E402
 from streaming.base import StreamProvider  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
@@ -10034,33 +10035,37 @@ def test_a_play_the_output_refuses_leaves_history_as_it_was(fake, play_route, mo
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
 
 
-def test_a_rotation_that_fails_commits_nothing_and_starts_nothing(fake, play_route, monkeypatch):
-    """I12: the rotation itself fails (the database): nothing is committed,
-    the start the mirror left is not sent, HQPlayer's playlist is no mirror —
-    and it gets the queue back."""
+def test_a_rotation_whose_write_fails_is_an_error_of_its_own_and_the_play_goes_on(fake, play_route, monkeypatch,
+                                                                                  caplog):
+    """B-283: the rotation reads the old queue and hands its write to the one
+    writer (tracker.hand_over); the play goes on at once. A write that fails
+    there (the database) is an error line naming the session — never a
+    refused Play: the queue commits and HQPlayer starts it."""
+    from playback import sessions
     mgr, b, play, rotations = play_route
-    from routers import player as player_router
+    monkeypatch.setattr(sessions, "rotate_session", _rotate_session)
 
-    def fails(queue, origin, **k):
+    def fails(*a, **k):
         raise RuntimeError("the database is gone")
-    monkeypatch.setattr(player_router.sessions, "rotate_session", fails)
-    fake.commands.clear()
-    with pytest.raises(Exception):
-        play()
-    assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert "Play" not in [c for c, _ in fake.commands]
-    assert _poked(lambda: b, lambda: (fake.playlist == [
-        "file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
-        "file:///E:/Music/A/03.flac"]), timeout=10)
+    monkeypatch.setattr(sessions, "_archive_and_open_session", fails)
+    caplog.set_level(logging.ERROR)
+    assert play()["ok"]
+    assert [it.track_id for it in mgr.queue.snapshot()] == ["track-9"]
+    assert tracker.written(10)
+    assert re.search(r"listening session [0-9a-f-]{36} was not opened .*: the database is gone", caplog.text)
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING))
 
 
 @pytest.mark.parametrize("case", ["database", "busy", "clear refused", "taken"])
 def test_the_radio_rotates_history_under_the_command_hold_before_the_clear(fake, output,
-                                                                         monkeypatch, case):
+                                                                         monkeypatch, caplog, case):
     """The radio start: the rotation runs under HQPlayer's command hold,
-    before PlaylistClear — a rotation that fails clears nothing; a hold
-    refused (HQPlayer building) rotates nothing; a clear HQPlayer does not
-    take leaves the queue as it is, history rotated."""
+    before PlaylistClear — its write handed to the one writer, so one that
+    fails there (the database) is an error line of its own and the clear
+    goes on (B-283); a hold refused (HQPlayer building) rotates nothing; a
+    clear HQPlayer does not take leaves the queue as it is, history
+    rotated."""
+    from playback import sessions
     from fastapi import HTTPException
     mgr, b = output
     player_router = _routes_on(monkeypatch, mgr)
@@ -10073,8 +10078,13 @@ def test_the_radio_rotates_history_under_the_command_hold_before_the_clear(fake,
     def rotate(queue, origin, **k):
         order.append("PlaylistClear" in [c for c, _ in fake.commands])   # cleared before it?
         if case == "database":
-            raise RuntimeError("the database is gone")
+            _rotate_session(queue, origin, **k)
     monkeypatch.setattr(player_router.sessions, "rotate_session", rotate)
+    if case == "database":
+        def fails(*a, **k):
+            raise RuntimeError("the database is gone")
+        monkeypatch.setattr(sessions, "_archive_and_open_session", fails)
+        caplog.set_level(logging.ERROR)
     if case == "clear refused":
         fake.replies["PlaylistClear"] = '<PlaylistClear result="Error">busy</PlaylistClear>'
     if case == "busy":
@@ -10084,8 +10094,8 @@ def test_the_radio_rotates_history_under_the_command_hold_before_the_clear(fake,
         assert _wait(lambda: _link().build.silent() is not None, timeout=3)
     fake.commands.clear()
     req = player_router.RadioStartRequest(track_uuid="0b8f1a2e-1d2c-5e3f-9a4b-5c6d7e8f9a0b")
-    if case in ("database", "busy"):
-        with pytest.raises(RuntimeError if case == "database" else HTTPException):
+    if case == "busy":
+        with pytest.raises(HTTPException):
             player_router.radio_start(req)
         assert "PlaylistClear" not in [c for c, _ in fake.commands]
         assert len(mgr.queue) == 3
@@ -10095,6 +10105,9 @@ def test_the_radio_rotates_history_under_the_command_hold_before_the_clear(fake,
         assert len(mgr.queue) == (3 if case == "clear refused" else 1)
     # rotated once, before the clear — never when the hold was refused
     assert order == ([] if case == "busy" else [False])
+    if case == "database":
+        assert tracker.written(10)
+        assert re.search(r"listening session [0-9a-f-]{36} was not opened .*: the database is gone", caplog.text)
 
 
 def test_the_mcp_assistant_reads_hqplayer_through_the_backend_and_keeps_no_connection(
@@ -10795,9 +10808,6 @@ class _Away:
         pass
 
     def queue_start(self):
-        pass
-
-    def queue_abandon(self):
         pass
 
     @contextmanager
@@ -14201,43 +14211,6 @@ def test_a_new_queue_cuts_a_press_hand_over_short(fake, output):
     assert fake.playlist == [f"file:///E:/Music/B/0{i}.flac" for i in range(1, 4)]
 
 
-def test_a_replace_that_does_not_commit_leaves_no_mirror_in_step(fake, output):
-    """A replace whose session rotation fails (nothing commits) hands
-    HQPlayer its album over a press's hand-over: the press's end does not
-    call that playlist the queue's — nothing starts on it, and a tap then
-    plays the queue's track, never one of the album the queue does not
-    hold."""
-    mgr, b = output
-    _pressing_slowly(mgr, b, fake, add=0.8)
-    adds = sum(1 for _, c in fake.arrivals if c == "PlaylistAdd")
-    assert b.play()
-    # Its last add with HQPlayer, not answered yet: the replace numbered now
-    # drops nothing of the hand-over, and the press ends after the replace
-    assert _wait(lambda: sum(1 for _, c in fake.arrivals if c == "PlaylistAdd") == adds + 3,
-                 timeout=5)
-
-    def gone():
-        raise RuntimeError("the database is away")
-    failed = []
-
-    def replace():
-        try:
-            mgr.replace_queue(_b_album(), play=True, archive=gone)
-        except RuntimeError as e:
-            failed.append(e)
-    replacing = threading.Thread(target=replace, daemon=True)
-    replacing.start()
-    replacing.join(15)
-    assert failed
-    _settled(fake)
-    assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert _start_sent(fake) == []
-    assert b.select(2)
-    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
-                 and fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 4)]
-                 and fake.track == 2, timeout=10)
-
-
 def _presses_held(monkeypatch, b, begin: threading.Event) -> None:
     """Every play press of `b` begun from here on waits for `begin` before
     its first step: registered, its hand-over not begun, while the test goes
@@ -14248,59 +14221,6 @@ def _presses_held(monkeypatch, b, begin: threading.Event) -> None:
         begin.wait(20)
         once(press)
     monkeypatch.setattr(b, "_press_once", held)
-
-
-def test_an_overtaken_press_ends_leaving_the_next_one_to_run(fake, output, monkeypatch):
-    """A replace that does not commit overtakes a press near the end of its
-    hand-over; the person taps a track once the replace has failed, before
-    the overtaken press has ended: the tap is a press of its own. The
-    overtaken press's end leaves the tap's press running — it says what it
-    starts, and HQPlayer plays the tapped track of the queue."""
-    mgr, b = output
-    _pressing_slowly(mgr, b, fake, add=0.8)
-    adds = sum(1 for _, c in fake.arrivals if c == "PlaylistAdd")
-    assert b.play()
-    first = next(t for t in threading.enumerate() if t.name == "hqp-press")
-    begin, ending = threading.Event(), threading.Event()
-    _presses_held(monkeypatch, b, begin)             # the tap's press waits to begin
-    assert _wait(lambda: sum(1 for _, c in fake.arrivals if c == "PlaylistAdd") == adds + 3,
-                 timeout=5)
-    overtaken = b._pressed
-    end = b._press_end
-
-    def held_end(press, *args):
-        if press is overtaken:
-            ending.wait(20)                          # the overtaken press's end, held
-        end(press, *args)
-    monkeypatch.setattr(b, "_press_end", held_end)
-
-    def gone():
-        raise RuntimeError("the database is away")
-    failed = []
-
-    def replace():
-        try:
-            mgr.replace_queue(_b_album(), play=True, archive=gone)
-        except RuntimeError as e:
-            failed.append(e)
-    replacing = threading.Thread(target=replace, daemon=True)
-    try:
-        replacing.start()
-        replacing.join(15)
-        assert failed
-        assert b._live(overtaken) is None and b._pressed is overtaken
-        assert b.select(2)                           # the tap: a press of its own
-        ending.set()
-        first.join(10)
-        assert not first.is_alive()
-        assert b.pressing() == {"index": 2, "track_id": "track-2", "position": 0}
-    finally:
-        ending.set()
-        begin.set()
-    _settled(fake)
-    assert fake.state == int(PlaybackState.PLAYING)
-    assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in range(1, 4)]
-    assert fake.track == 2
 
 
 def test_a_start_given_up_and_taken_is_judged_on_a_tick_that_names_its_slot(
@@ -14895,7 +14815,9 @@ def test_a_pause_during_the_radios_clear_pauses_the_seed(fake, output):
 
 def test_a_tap_held_by_a_replace_that_does_not_commit_is_said_with_its_refusal(
         fake, output, monkeypatch):
-    """A replace whose session rotation fails commits nothing: a tap made
+    """A replace that fails under the queue lock once HQPlayer took it (its
+    step before the commit raises — the session rotation's is only a hand-over
+    since B-283, so the failure is put there) commits nothing: a tap made
     while it handed HQPlayer the album names a track only that album holds —
     nothing is started on HQPlayer for it, and the replace's refusal says
     so: the route answers it with the refusal's words."""
@@ -15334,39 +15256,6 @@ def test_a_pause_held_by_a_new_order_hqplayer_refuses_part_way_still_pauses(
     assert failed and failed[0].status_code == 503
     _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED), fake.state
-
-
-def test_a_tap_held_by_a_replace_that_does_not_commit_plays_on_the_queue_it_left(
-        fake, output, monkeypatch):
-    """A replace whose session rotation fails commits nothing; a tap made
-    while it handed HQPlayer the new queue names a track the old queue holds
-    too: it plays there — HQPlayer, which took the queue that never was, is
-    given the queue back by the press."""
-    mgr, b = output
-    player_router = _routes_on(monkeypatch, mgr)
-    n = _slow_adds(fake)
-    failed = []
-
-    def gone():
-        raise RuntimeError("the database is away")
-
-    def replace():
-        try:
-            mgr.replace_queue(_new_with_3_at_2(), play=True, archive=gone)
-        except RuntimeError as e:
-            failed.append(e)
-    loading = threading.Thread(target=replace, daemon=True)
-    loading.start()
-    _handing_over(fake, n)
-    assert _quick(lambda: player_router.jump(
-        player_router.JumpRequest(index=3, track_id="track-3")))["ok"]
-    loading.join(10)
-    from playback.manager import said_with
-    assert failed and said_with(failed[0]) is None
-    _settled(fake)
-    assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-3"]
-    assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
-    assert fake.state == int(PlaybackState.PLAYING) and fake.track == 3, _start_sent(fake, n)
 
 
 def test_a_pause_held_by_a_new_queue_the_lock_refuses_still_pauses(fake, output):

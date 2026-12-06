@@ -33,6 +33,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -199,6 +200,33 @@ def _library_folders_as_read(request, monkeypatch):
         except ImportError:
             return                  # a test with no backend on its path reads no folder
     monkeypatch.setattr(library_root, "_rows", None if "scratch_dsn" in request.fixturenames else [])
+
+
+@pytest.fixture(autouse=True)
+def _queue_follows_as_after_the_boot(monkeypatch):
+    """Whether the queue follows the scanner's records is process state
+    (playback.manager._following: off over the boot's activation, on from
+    start_files_listener): a test starts in a process past its start, as a
+    module freshly loaded is, and a boot one test ran is not the next one's.
+    Read off the modules loaded."""
+    manager = sys.modules.get("playback.manager")
+    if manager is not None:
+        following = threading.Event()
+        following.set()
+        monkeypatch.setattr(manager, "_following", following)
+
+
+@pytest.fixture(autouse=True)
+def _active_session_unread(monkeypatch):
+    """The active listening session as a process knows it (playback.sessions:
+    the database's until the process hands a write over, then moved by its
+    own hand-overs): a test starts in a process that has handed none, as a
+    node starts, and what one test's plays opened is not the next one's. Read
+    off the modules loaded — a test that never loaded the sessions holds
+    none."""
+    sessions = sys.modules.get("playback.sessions")
+    if sessions is not None:
+        monkeypatch.setattr(sessions, "_current", sessions._AS_STORED)
 
 
 @pytest.fixture(autouse=True)

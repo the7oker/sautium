@@ -1734,6 +1734,50 @@ def test_the_start_looks_at_the_folder_before_the_first_queue_is_read(node, monk
         fresh.activate(None)
 
 
+def test_the_queue_follows_what_is_reachable_only_once_the_boots_activation_is_done(node, monkeypatch):
+    """B-285 O4, by the start's order: a folder's record that lands while the
+    boot attaches the output (here, a disk pulled with the attach under way)
+    does not read the queue — that read found no output in the slot yet and
+    skipped every slot for good. The queue follows from start_files_listener
+    on, which the backend's start calls after init_from_settings, and the
+    listener's first pass reads every slot's way in for the output attached
+    (rebind_files): what was recorded meanwhile is read there."""
+    import ast
+    from playback import manager as manager_mod
+    from playback.manager import PlaybackManager
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "browser"}.get(key))
+    fresh = PlaybackManager()
+    monkeypatch.setattr(manager_mod, "manager", fresh)
+    followed, reads = [], []
+    monkeypatch.setattr(fresh, "reach_followed", lambda ahead=False: followed.append(ahead))
+    activate = PlaybackManager.activate
+
+    def attaching(self, kind, **kw):
+        manager_mod.reach_changed()             # a look's record lands meanwhile
+        return activate(self, kind, **kw)
+    monkeypatch.setattr(PlaybackManager, "activate", attaching)
+    try:
+        fresh.init_from_settings()
+        assert fresh.active is not None and followed == []
+        monkeypatch.setattr(manager_mod._files_listener, "start", lambda: reads.append("first pass"))
+        manager_mod.start_files_listener()
+        assert reads == ["first pass"]
+        manager_mod.reach_changed()
+        assert followed == [False]
+    finally:
+        fresh.activate(None)
+    # the backend's start: the activation, then the follow
+    lifespan = next(n for n in ast.walk(ast.parse((BACKEND / "main.py").read_text(encoding="utf-8")))
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan")
+    at = {}
+    for n in ast.walk(lifespan):
+        if isinstance(n, ast.Call) and isinstance(n.func, (ast.Attribute, ast.Name)):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
+            at[name] = min(at.get(name, n.lineno), n.lineno)
+    assert at["init_from_settings"] < at["start_files_listener"]
+
+
 def test_the_folder_watchers_loss_is_a_look_at_the_folder(node, monkeypatch):
     import library_watch
     import scanner

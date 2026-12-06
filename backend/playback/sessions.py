@@ -11,9 +11,11 @@ transactional archive/open logic and the session card derivation.
 
 import logging
 import threading
+import time
+import uuid
 from datetime import timedelta
 from itertools import groupby
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from psycopg2.extras import execute_values
 
@@ -54,17 +56,45 @@ _ARTIST_LINE_SQL = """
 """
 
 
-def _queue_slots(queue) -> tuple[list, Optional[tuple[int, float]]]:
+class _Current(NamedTuple):
+    """The session a rotation of this process opened — ahead of the database
+    while its write waits on the writer (B-283). `asked`: what the play
+    passed (origin, origin_album_id, seed_track_id, seed_media_file_id);
+    `opened`: when, on the monotonic clock; `queue`, `after`: the queue and
+    the generation of it the rotation archived — a tick of that queue has no
+    session of its own left to close."""
+    id: str
+    asked: tuple
+    opened: float
+    queue: object
+    after: int
+
+
+_AS_STORED = object()
+# The active session as this process knows it, moved by its own hand-overs
+# (rotate_session, close_active_session) in the order they reach the one
+# writer of what a tick ends (tracker.hand_over): a person's Play never waits
+# on the canon for it, and the archive a tick hands over never waits on a
+# Play. _AS_STORED until this process hands one over: the session the
+# database holds active, whichever it is — no read here, the writer's own
+# transaction finds it; None: none is open
+_current = _AS_STORED
+_lock = threading.Lock()
+
+
+def _queue_slots(queue) -> tuple[list, Optional[tuple[int, float]], int]:
     """(track_id, media_file_id, album_id) slots from the canonical queue —
     phantom (streamed) tracks carry a track UUID with media_file_id None, so
     they land in the session just like owned files. album_id is the album the
     slot was queued from (QueueItem.album_id): a track sits on every album
     that lists it, and the snapshot keeps the edition the listener pressed.
-    And where the queue's listen stopped among those slots — (index, second),
-    tracker.stop_in — or None."""
-    items = [it for it in queue.snapshot() if it.track_id]
+    Where the queue's listen stopped among those slots — (index, second),
+    tracker.stop_in — or None; and the queue's generation, read with its
+    slots."""
+    with queue.reading():
+        items, generation = [it for it in queue.snapshot() if it.track_id], queue.generation
     return ([(it.track_id, it.media_file_id, it.album_id) for it in items],
-            tracker.stop_in(items))
+            tracker.stop_in(items), generation)
 
 
 def rotate_session(
@@ -77,30 +107,77 @@ def rotate_session(
     title: Optional[str] = None,
 ) -> None:
     """Archive the live queue as a session snapshot, then open a new active
-    session. Called at the TOP of every destructive play endpoint, BEFORE
-    the queue is replaced, so the OLD queue is captured intact. Owned play
-    endpoints pass only seed_media_file_id; _archive_and_open_session
+    session. Called by every destructive play BEFORE the queue is replaced
+    (under the queue lock), so the OLD queue is captured intact — read here,
+    and written by the one writer (tracker.hand_over): the play goes on at
+    once, never waiting on a rewrite of a track the snapshot names, and a
+    write that fails is an error of its own, never the play's (B-283). Owned
+    play endpoints pass only seed_media_file_id; _archive_and_open_session
     derives seed_track_id from it. `title` is a name the new session keeps —
-    a replayed mix's, so the AI does not christen the same tracks anew."""
-    slots, stop = _queue_slots(queue)
-    archived_mix_id = _archive_and_open_session(
-        slots, origin,
-        seed_track_id, seed_media_file_id, origin_album_id, title=title, stop=stop,
-    )
-    if archived_mix_id is not None:
-        _schedule_mix_title(archived_mix_id)
+    a replayed mix's, so the AI does not christen the same tracks anew.
+
+    Idempotent re-play: a repeated destructive play of the same thing within
+    _SESSION_DEDUP_WINDOW_SEC (double-tapped "Play all", a retried request)
+    does not archive the just-opened session against the still-old queue and
+    open a duplicate. The window keeps this to genuine duplicates: re-playing
+    the same album/track minutes later is a new listen and opens a fresh
+    session instead of being swallowed into the stale one."""
+    global _current
+    slots, stop, generation = _queue_slots(queue)
+    asked = (origin, origin_album_id, seed_track_id, seed_media_file_id)
+    with _lock:
+        known = _current
+        if (isinstance(known, _Current) and known.asked == asked
+                and time.monotonic() - known.opened < _SESSION_DEDUP_WINDOW_SEC):
+            return
+        _current = _Current(str(uuid.uuid4()), asked, time.monotonic(), queue, generation)
+        opened = _current.id
+
+        def write() -> None:
+            try:
+                archived_mix_id = _archive_and_open_session(
+                    slots, origin, seed_track_id, seed_media_file_id, origin_album_id,
+                    title=title, stop=stop, new_id=opened)
+            except Exception as e:
+                logger.error("listening session %s was not opened (the one before it not archived "
+                             "against the queue it replaced): %s", opened, e)
+                return
+            if archived_mix_id is not None:
+                _schedule_mix_title(archived_mix_id)
+        tracker.hand_over(write)
 
 
 def close_active_session(queue) -> None:
     """Archive the active session on a natural end-of-queue (the player
     stopped on the last track) WITHOUT opening a new one, so a fully-
     listened album lands in history without a follow-up play. It was heard
-    to its end: no stop."""
-    archived_mix_id = _archive_and_open_session(
-        _queue_slots(queue)[0], "mix", None, None, None, open_new=False,
-    )
-    if archived_mix_id is not None:
-        _schedule_mix_title(archived_mix_id)
+    to its end: no stop. Runs on the output's thread that said the end: the
+    session it saw as the queue's and its slots are handed to the one writer
+    (tracker.hand_over), which archives that session only while it is still
+    the active one — B-283: a rewrite of a track it names in flight is waited
+    out there, never on the output's thread. A queue a rotation already
+    archived — a person's Play that came first — has none left to close."""
+    global _current
+    slots, _stop, generation = _queue_slots(queue)
+    with _lock:
+        known = _current
+        if known is None or (isinstance(known, _Current) and known.queue is queue
+                             and known.after == generation):
+            return
+        _current = None
+        target = known.id if isinstance(known, _Current) else None
+
+        def write() -> None:
+            try:
+                archived_mix_id = _archive_and_open_session(
+                    slots, "mix", None, None, None, open_new=False, target=target)
+            except Exception as e:
+                logger.error("listening session %s was not archived at the end of its queue: %s",
+                             target or "(the one open)", e)
+                return
+            if archived_mix_id is not None:
+                _schedule_mix_title(archived_mix_id)
+        tracker.hand_over(write)
 
 
 def _archive_and_open_session(
@@ -113,12 +190,16 @@ def _archive_and_open_session(
     title: Optional[str] = None,
     open_new: bool = True,
     stop: Optional[tuple[int, float]] = None,
+    new_id: Optional[str] = None,
+    target: Optional[str] = None,
 ) -> Optional[str]:
     """Archive the current active session against `old_slots` (track_id,
-    media_file_id, album_id) and open a new one — atomically. db_pool connections are
+    media_file_id, album_id) and open a new one, `new_id` — atomically: the
+    one writer's write (tracker.hand_over). db_pool connections are
     autocommit, so toggle it off for this multi-statement transaction (mirrors
     db_pool.db_query_with_ef_search). With open_new=False (end-of-queue
-    completion) the active session is archived but no new one is opened.
+    completion) the session `target` is archived while it is the active one
+    (None: whichever is), and no new one is opened.
     `stop` — (index into `old_slots`, second) — is where the queue's listen
     stopped: kept on that slot, unless the snapshot is not the queue's own
     (_snapshot_slots_for put the origin's tracks in its place).
@@ -153,33 +234,17 @@ def _archive_and_open_session(
                         if origin == "track" and origin_album_id is None:
                             origin_album_id = r["aid"]
 
+                # A rotation archives whatever is active — the session the one
+                # before it opened, or one a write that failed left —, so one
+                # session stays the active one (idx_listening_sessions_one_active)
                 cur.execute(
                     "SELECT id::text AS id, origin, title, "
                     "origin_album_id::text AS origin_album_id, "
-                    "seed_track_id::text AS seed_track_id, seed_media_file_id, "
-                    "EXTRACT(EPOCH FROM (now() - started_at)) AS age_sec "
-                    "FROM listening_sessions WHERE ended_at IS NULL FOR UPDATE"
-                )
+                    "seed_track_id::text AS seed_track_id, seed_media_file_id "
+                    "FROM listening_sessions WHERE ended_at IS NULL "
+                    "AND (%(target)s::uuid IS NULL OR id = %(target)s::uuid) FOR UPDATE",
+                    {"target": target})
                 active = cur.fetchone()
-
-                # Idempotent re-play: a repeated destructive play of the same
-                # thing within _SESSION_DEDUP_WINDOW_SEC (double-tapped "Play
-                # all", a retried/duplicated request) must NOT archive the
-                # just-opened session against the still-old queue and spawn a
-                # duplicate. FOR UPDATE serialises concurrent calls so the
-                # second sees the first's freshly-inserted active row. The
-                # time window keeps this to genuine duplicates: re-playing the
-                # same album/track minutes later is a new listen and opens a
-                # fresh session instead of being swallowed into the stale one.
-                if open_new and active is not None and (
-                    active["age_sec"] is not None
-                    and active["age_sec"] < _SESSION_DEDUP_WINDOW_SEC
-                    and active["origin"] == origin
-                    and active["origin_album_id"] == origin_album_id
-                    and active["seed_track_id"] == seed_track_id
-                ):
-                    conn.commit()
-                    return None
 
                 if active is not None:
                     old_slots = _slots_now(cur, old_slots)
@@ -233,9 +298,9 @@ def _archive_and_open_session(
                 if open_new:
                     cur.execute(
                         "INSERT INTO listening_sessions "
-                        "(origin, title, seed_track_id, seed_media_file_id, origin_album_id) "
-                        "VALUES (%s, %s, %s::uuid, %s, %s::uuid)",
-                        (origin, title, seed_track_id, seed_media_file_id, origin_album_id),
+                        "(id, origin, title, seed_track_id, seed_media_file_id, origin_album_id) "
+                        "VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s::uuid)",
+                        (new_id, origin, title, seed_track_id, seed_media_file_id, origin_album_id),
                     )
             conn.commit()
         except Exception:

@@ -164,14 +164,22 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     pool.closeall()
 
 
+def _written(node):
+    """The plays' session writes landed: the one writer took them
+    (tracker.hand_over, B-283) — waited for as its event."""
+    assert node["tracker"].written(10), "a session's write was still waiting on the writer"
+
+
 def _session(node):
     """The active session's (origin, origin_album_id, seed_track_id)."""
+    _written(node)
     node["cur"].execute("SELECT origin::text, origin_album_id::text, seed_track_id::text "
                         "FROM listening_sessions WHERE ended_at IS NULL")
     return node["cur"].fetchone()
 
 
 def _sessions(node) -> int:
+    _written(node)
     node["cur"].execute("SELECT count(*) FROM listening_sessions")
     return node["cur"].fetchone()[0]
 
@@ -287,6 +295,7 @@ def _heard(node, slot, second, state="playing"):
 
 
 def _stops(node, session_id=None):
+    _written(node)
     node["cur"].execute(
         "SELECT st.position, st.stop_seconds::float FROM session_tracks st "
         "JOIN listening_sessions ls ON ls.id = st.session_id "
@@ -343,15 +352,65 @@ def test_a_queue_that_played_out_is_archived_with_no_stop(node):
     _album(node)
     _heard(node, 4, 120.0)        # far from its end: only the play-out keeps it from a stop
     node["mgr"]._on_backend_status(node["out"], PlaybackStatus(state="stopped", queue_index=4))
+    _written(node)
     node["cur"].execute("SELECT count(*) FROM session_tracks st JOIN listening_sessions ls "
                         "ON ls.id = st.session_id WHERE ls.ended_at IS NOT NULL")
     assert node["cur"].fetchone()[0] == 4 and _stops(node) == []
+
+
+@pytest.mark.parametrize("rename", ["rolled back", "committed"])
+def test_the_end_of_the_queue_never_waits_on_a_rename_of_a_track_it_archives(node, scratch_dsn, caplog, rename):
+    """B-283: the queue played out while the canon renames one of its tracks
+    in a transaction still open. The archive of the session names that track
+    (the snapshot's foreign key waits out the rename), so it goes to the one
+    writer of what a tick ends: the output's thread that said the end goes on
+    at once, and the write lands once the rename ends. Rolled back, the
+    session is archived whole; committed, the write that waited finds the
+    track gone — the accepted loss, said as an error naming the session,
+    which stays open for the next Play's rotation to archive."""
+    import logging
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    _album(node)
+    _written(node)
+    node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NULL")
+    session = node["cur"].fetchone()[0]
+    _heard(node, 4, 120.0)
+    caplog.set_level(logging.ERROR)
+    engine = create_engine(scratch_dsn)
+    db = Session(engine)
+    told = threading.Event()
+
+    def end_of_the_queue():
+        node["mgr"]._on_backend_status(node["out"], PlaybackStatus(state="stopped", queue_index=4))
+        told.set()
+    ended = threading.Thread(target=end_of_the_queue, daemon=True)
+    try:
+        _update_track_uuid(db, node["tracks"][1], str(uuid.uuid4()))
+        ended.start()
+        assert told.wait(5), "the output's thread waited on the canon's rename for the session's archive"
+        assert not node["tracker"].written(0.5)          # the writer does, behind the rename
+    finally:
+        (db.rollback if rename == "rolled back" else db.commit)()
+        db.close()
+        engine.dispose()
+        ended.join(30)
+    _written(node)
+    node["cur"].execute("SELECT id::text, ended_at IS NOT NULL, (SELECT count(*) FROM session_tracks st "
+                        "WHERE st.session_id = ls.id) FROM listening_sessions ls")
+    if rename == "rolled back":
+        assert node["cur"].fetchall() == [(session, True, 4)]
+    else:
+        assert node["cur"].fetchall() == [(session, False, 0)]
+        assert f"listening session {session} was not archived at the end of its queue" in caplog.text
 
 
 def test_a_session_keeps_one_stop_and_its_slot_takes_it_along(node):
     _album(node)
     _heard(node, 2, 30.0)
     _another(node)
+    _written(node)
     cur = node["cur"]
     cur.execute("SELECT session_id::text FROM session_tracks WHERE stop_seconds IS NOT NULL")
     session = cur.fetchone()[0]
@@ -369,6 +428,7 @@ def _archived(node, slot=3, second=75.0):
     _album(node)
     _heard(node, slot, second)
     _another(node)
+    _written(node)
     node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NOT NULL")
     return node["cur"].fetchone()[0]
 
@@ -418,6 +478,7 @@ def test_a_stop_on_a_track_that_plays_as_an_excerpt_now_starts_at_zero(node, mon
     player.play_phantom_album(player.PlayPhantomAlbumRequest(album_id=node["streamed"]))
     _heard(node, 2, 80.0)
     _album(node)
+    _written(node)
     cur.execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NOT NULL")
     session = cur.fetchone()[0]
     cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'catalog')",

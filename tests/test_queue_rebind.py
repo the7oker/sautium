@@ -250,7 +250,7 @@ def test_a_way_in_that_named_a_gone_file_is_read_again(conn, mgr):
 
 
 def test_the_session_snapshot_keeps_what_its_keys_allow(conn, mgr):
-    from playback import sessions
+    from playback import sessions, tracker
     from playback.queue import QueueItem
     with conn.cursor() as cur:
         lib = Library(cur)
@@ -270,6 +270,7 @@ def test_the_session_snapshot_keeps_what_its_keys_allow(conn, mgr):
         cur.execute("DELETE FROM albums WHERE id = %s", (str(gone_album),))
         cur.execute("DELETE FROM tracks WHERE id = %s", (str(gone),))
     sessions.rotate_session(mgr.queue, "track", seed_track_id=str(kept))
+    assert tracker.written(10)                       # the one writer's (B-283)
     with conn.cursor() as cur:
         cur.execute("SELECT position, track_id::text, media_file_id, album_id "
                     "FROM session_tracks ORDER BY position")
@@ -289,7 +290,7 @@ def test_the_session_snapshot_keeps_a_slot_whose_track_the_canon_rewrote(conn, d
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
     from canon.identity import _update_track_uuid
-    from playback import sessions
+    from playback import sessions, tracker
     from playback.queue import QueueItem
     with conn.cursor() as cur:
         lib = Library(cur)
@@ -311,6 +312,7 @@ def test_the_session_snapshot_keeps_a_slot_whose_track_the_canon_rewrote(conn, d
         db.commit()
     engine.dispose()
     sessions.rotate_session(mgr.queue, "track", seed_track_id=str(seed))
+    assert tracker.written(10)                       # the one writer's (B-283)
     with conn.cursor() as cur:
         cur.execute("SELECT position, track_id::text, media_file_id FROM session_tracks ORDER BY position")
         assert cur.fetchall() == [(0, goes[str(streamed)], None), (1, goes[str(owned)], f)]
@@ -391,3 +393,64 @@ def test_the_listener_rebinds_on_the_delete(conn, dsn, mgr, monkeypatch):
         assert passes == [old, moved]
     finally:
         manager_mod.stop_files_listener()
+
+
+def test_a_rebind_and_a_persons_output_switch_run_side_by_side_in_one_lock_order(conn, mgr, monkeypatch):
+    """B-285 O4/O5: the order is the queue's mutation lock, then the ensure
+    lock, then the active-output lock (output_change, then activate) — a
+    re-bind takes the first alone, and reads the output attached under it.
+    Run against each other many times, with a folder's record re-reading the
+    ways in beside them: none waits on another for good (the run is bounded:
+    a thread still stuck fails the test and is left behind as a daemon),
+    and the output attached after them reads every slot's way in
+    as a fresh read gives it."""
+    import threading
+    from playback import manager as manager_mod
+    from playback.queue import items_for_media_ids
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        files = []
+        for n in range(4):
+            album, t = lib.album(), lib.track()
+            files.append(lib.file(t, album, OLD.replace("01.", f"0{n + 1}.")))
+            lib.file(t, album, NEW.replace("01.", f"0{n + 1}."))
+    mgr.queue.replace(items_for_media_ids(files))
+    rounds, failures = 60, []
+
+    def switching():
+        for n in range(rounds):
+            with mgr.output_change():
+                mgr.activate("browser" if n % 2 == 0 else None)
+
+    def rebinding():
+        for _ in range(rounds):
+            mgr.rebind_files()
+
+    def reaching():
+        for _ in range(rounds):
+            mgr.reach_changed()
+
+    def bounded(fn):
+        def run():
+            try:
+                fn()
+            except Exception as e:          # said by the test, never lost in a thread
+                failures.append(repr(e))
+        return threading.Thread(target=run, daemon=True, name=f"probe-{fn.__name__}")
+    threads = [bounded(fn) for fn in (switching, rebinding, reaching)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    stuck = [t.name for t in threads if t.is_alive()]
+    assert not stuck, f"{stuck} still waiting after 60 s: a lock order that deadlocks"
+    assert failures == []
+    from playback.substitute import native_plays
+    with mgr.output_change():
+        mgr.activate("browser")
+    try:
+        items = mgr.queue.snapshot()
+        assert [it.play for it in items] == native_plays(items, "browser", None)
+    finally:
+        mgr.activate(None)
