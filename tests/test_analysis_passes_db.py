@@ -725,7 +725,7 @@ def test_the_coverage_rows_count_the_analysable_tracks_with_instruments(cur, mon
 
 _RECORDS = ("none", "own, of this file", "own, of a file whose row is gone",
             "own, of another material", "imported, of this material", "imported, of another material",
-            "own, a portrait without segments")
+            "own, a portrait without segments", "legacy, linked to no source")
 
 
 @pytest.mark.parametrize("reanalyze", [False, True])
@@ -753,8 +753,9 @@ def test_the_coverage_rows_count_as_done_what_the_passes_do_not_ask_for(cur, mon
            "imported, of another material": lambda: _source(cur, track, OTHER, imported=True,
                                                             duration=200),
            "own, a portrait without segments": lambda: _source(cur, track, FP, media_file=mf),
+           "legacy, linked to no source": lambda: None,
            }[record]
-    if sid is not None:
+    if record != "none":
         sid = sid()
         _embedding(cur, track, sid, segments=record != "own, a portrait without segments")
         _features(cur, track, sid)
@@ -766,9 +767,10 @@ def test_the_coverage_rows_count_as_done_what_the_passes_do_not_ask_for(cur, mon
     assert stats["analysable_tracks"] == 1
     assert {kind: stats[f"tracks_with_{kind}"] == 0 for kind in queued} == queued
     assert settings_router._analysis_pending() is (queued["embeddings"] or queued["features"])
-    # the line under the rows: a record the sonic pass makes anew
+    # the line under the rows: a record of another copy the sonic pass makes anew
     assert stats["tracks_to_analyse_again"] == int(
-        sid is not None and (queued["embeddings"] or queued["features"]))
+        record not in ("none", "own, a portrait without segments", "legacy, linked to no source")
+        and (queued["embeddings"] or queued["features"]))
 
 
 def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monkeypatch):
@@ -782,9 +784,10 @@ def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monk
         mf = _file(cur, track, f"/music/{i}.flac")
         if record != "none":
             own = record.startswith("own")
-            sid = _source(cur, track, FP if "other" not in record else OTHER, imported=not own,
-                          media_file=mf if "this file" in record or "portrait" in record else None,
-                          duration=200 if "other" in record else 240)
+            sid = None if record.startswith("legacy") else _source(
+                cur, track, FP if "other" not in record else OTHER, imported=not own,
+                media_file=mf if "this file" in record or "portrait" in record else None,
+                duration=200 if "other" in record else 240)
             _embedding(cur, track, sid, segments="portrait" not in record)
             _features(cur, track, sid)
             if i % 2:
@@ -805,7 +808,9 @@ def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monk
         # the refused file's records are of other material: not done, in no queue
         assert stats[f"tracks_with_{kind}"] == sum(not q[kind] for q in queued)
     assert stats["tracks_to_analyse_again"] == sum(
-        1 for t, q in zip(tracks, queued) if t != tracks[0] and (q["embeddings"] or q["features"]))
+        1 for record, q in zip(_RECORDS, queued)
+        if record not in ("none", "own, a portrait without segments", "legacy, linked to no source")
+        and (q["embeddings"] or q["features"]))
 
 
 # -- Streams ----------------------------------------------------------------------

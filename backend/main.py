@@ -1792,13 +1792,20 @@ async def get_stats() -> Dict[str, Any]:
             -- than the file's — the library moved and the file did not
             -- relink, an imported record the owner's policy re-derives — is
             -- the pass's work, not done (B-281: the rows said 100 % while the
-            -- sonic pass worked on 884 tracks). `again`: a sonic record the
-            -- pass will make anew, of a file it can read.
+            -- sonic pass worked on 884 tracks). `again`, the line under the
+            -- rows ("… their analysis is of another copy"): a sonic record of
+            -- another copy the pass will make anew, of a file it can read —
+            -- not a legacy record linked to no source, nor a first-hand
+            -- portrait without its segments (pending, but of this copy).
             -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
             -- `again` would evaluate two of them a second time.
             pending AS MATERIALIZED (
                 SELECT mf.id, mf.decode_refused,
-                       e.id IS NOT NULL AS has_embedding, af.id IS NOT NULL AS has_features,
+                       e.analysis_source_id IS NOT NULL
+                           AND (easrc.imported
+                                OR EXISTS (SELECT 1 FROM embedding_segments g
+                                            WHERE g.embedding_id = e.id)) AS of_a_copy_e,
+                       af.analysis_source_id IS NOT NULL AS of_a_copy_f,
                        {embedding} AS embedding, {features} AS features,
                        {instruments} AS instruments
                   FROM analysable mf
@@ -1812,8 +1819,8 @@ async def get_stats() -> Dict[str, Any]:
             coverage AS (
                 SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
                        bool_or(instruments) AS instruments,
-                       bool_or(NOT decode_refused AND ((has_embedding AND embedding)
-                                                       OR (has_features AND features))) AS again
+                       bool_or(NOT decode_refused AND ((of_a_copy_e AND embedding)
+                                                       OR (of_a_copy_f AND features))) AS again
                   FROM pending
                  GROUP BY id
             ),

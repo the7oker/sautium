@@ -190,6 +190,8 @@ def pending_sql(kind: str, record: str, source: str, file: str = "mf",
             OR (NOT {source}.imported
                 AND NOT EXISTS (SELECT 1 FROM embedding_segments g
                                  WHERE g.embedding_id = {record}.id)))"""
+    if kind not in ("audio_features", "track_instruments"):
+        raise ValueError(f"no pending rule for {kind!r}")
     return rule
 
 # An embedding holds its kind only with its segments: a portrait without them
