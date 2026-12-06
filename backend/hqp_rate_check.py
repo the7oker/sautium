@@ -334,6 +334,12 @@ class Check(NamedTuple):
     notes: Tuple[Group, ...] = ()        # sinc-M under the source's rate: the screen's words, no stop
     first: Optional[int] = None          # the PCM rate of the slot HQPlayer reads (Sources.first)
     started_may: Optional[str] = None
+    # HQPlayer's rate list judged against (Inputs.rates): read anew with no knob of
+    # `key` moved — "48k DSD" or the device set in its own window — it moves the
+    # adaptive rule's findings, so a notice's onset is new for it as for the key
+    # (B-271). Not part of `key`: what HQPlayer was heard playing at a setting
+    # (HqpBackend.rate_heard) holds whatever rates it lists
+    rates: Tuple[int, ...] = ()
 
 
 def check(inp: Inputs, src: Sources) -> Check:
@@ -377,7 +383,8 @@ def check(inp: Inputs, src: Sources) -> Check:
     return Check(inp.mode, inp.rate, tuple(groups), inp.adaptive is None,
                  not silent and src.dsd > 0, not silent and src.streamed > 0,
                  src.first in will, fix_rate, inp.engine, key, inp.measured,
-                 tuple(Group(*k[:3], tuple(v), k[3]) for k, v in noted.items()), src.first, may.get(src.first))
+                 tuple(Group(*k[:3], tuple(v), k[3]) for k, v in noted.items()), src.first, may.get(src.first),
+                 inp.rates)
 
 
 def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int, Tuple[int, ...]]]:

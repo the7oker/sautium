@@ -6799,6 +6799,27 @@ def test_the_held_rate_check_reads_the_lists_again_after_hqplayer_saved_its_sett
     assert rates(mark) == 1
 
 
+def test_a_finding_the_rate_list_moves_is_a_notice_anew(fake, output, monkeypatch, tmp_path):
+    """B-271 (b): with the adaptive output rate checked, the list HQPlayer
+    reads anew after its settings were saved ("48k DSD" turned off in its own
+    window) moves the finding with no knob of the setting moved: its notice
+    is new, as a moved knob's is — not the old notice with new words."""
+    from hqp_rate_check import Sources
+    mgr, b = _rate_queue(fake, output, monkeypatch, tmp_path, Sources({44100: 2, 48000: 1}, first=44100))
+    assert _wait(lambda: b.rate_notice() is not None, 5.0)
+    said = lambda: " ".join((_rate_notice_said(b) or ("", []))[1])                 # noqa: E731
+    _settings_xml(tmp_path, ("1", "1"), 2)                  # checked: the source's family alone
+    b._rate_event()
+    assert _wait(lambda: "the 48k family's rate it can play" in said(), 5.0), said()
+    since, key = b.rate_notice()["since"], b._rate_check.key
+    fake.replies["GetRates"] = ("<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in
+                                                       enumerate((0, 44100, 88200, 705600))) + "</GetRates>")
+    _settings_xml(tmp_path, ("1", "1"), 3)
+    b._rate_event()
+    assert _wait(lambda: "it lists no rate of the 48k family" in said(), 5.0), said()
+    assert b._rate_check.key == key and b.rate_notice()["since"] != since
+
+
 def _parked(fake, output, monkeypatch, tmp_path):
     """The held check parked on a refused rate list while HQPlayer stands
     still, its output device gone: (manager, backend, HQPlayer's playing
