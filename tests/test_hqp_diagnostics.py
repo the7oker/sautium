@@ -651,7 +651,7 @@ def test_an_attempt_takes_its_entry_when_its_first_transport_command_went():
     att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6, at=1_800_000_000.0))
     assert (att.t0, att.take) == (1000.0, 999.6)
     # its wall clock is the same moment, the send's — the answer's less its round trip
-    assert att.take_at == pytest.approx(1_799_999_999.6)
+    assert att.take_at == pytest.approx(1_799_999_999.6, abs=1e-3)
     att.tick(_stopped_status(), "stopped", 1000.1, _seen((998.0, 1000.05, 1001.0)))
     assert att.moved()                          # its frames began after the Play went, before its answer
     assert diag.advance(1, 5, 1.0, 2000.0, 2000.0).take == 2000.0
