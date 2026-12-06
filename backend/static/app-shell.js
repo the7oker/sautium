@@ -3828,10 +3828,10 @@
   //
   // `initialCursor` is an opaque object echoed verbatim back into the next
   // request as query params — `{before, before_arrived, before_id}` for Home's new-in-library,
-  // `{seed, offset}` for Discovery shuffle, `{offset}` for a Discovery result
-  // block. The server decides the cursor shape; the utility just plumbs it
-  // through. `opts.baseParams` is a URLSearchParams the cursor rides on top of:
-  // a Discovery block pages the same composite query it was rendered with, and
+  // `{before, before_id}` for its Listening history, `{seed, offset}` for Discovery shuffle,
+  // `{offset}` for a Discovery result block. The server decides the cursor shape; the
+  // utility just plumbs it through. `opts.baseParams` is a URLSearchParams the cursor
+  // rides on top of: a Discovery block pages the same composite query it was rendered with, and
   // that query's repeated keys (instruments, genres) only survive as
   // URLSearchParams — flattened into a cursor object they would collapse into
   // one comma-joined value the API reads as a single label.
@@ -3856,7 +3856,7 @@
           const data = await resp.json();
           if (data.next_cursor) state.cursor = data.next_cursor;
           else state.exhausted = true;
-          return data.albums || data.artists || data.items || data.results || [];
+          return data.albums || data.artists || data.sessions || data.items || data.results || [];
         } finally {
           state.loading = false;
         }
@@ -3989,6 +3989,10 @@
         fillHomeRow(histSec.row, data.sessions, renderSessionTile);
         // a card of one album wears its mark, followed as the shelves' are
         followAlbumMarks(histSec.row);
+        // older cards as the row is scrolled (B-270), each page past the
+        // last card's whole run of replays; the oldest card ends the row
+        attachInfiniteScroll(histSec.row, '/api/home/listening-history',
+          data.next_cursor, renderSessionTile);
       })
       .catch(sectionFailure(histSec, 'listening-history')),
 

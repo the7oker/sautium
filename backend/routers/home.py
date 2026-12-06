@@ -726,9 +726,18 @@ def _rank_recommendations() -> list[str] | None:
 @router.get("/listening-history")
 def get_listening_history(
     limit: int = Query(20, ge=1, le=50),
-) -> dict[str, list[dict[str, Any]]]:
+    before: datetime | None = None,
+    before_id: UUID | None = None,
+) -> dict[str, Any]:
     """Archived listening sessions (queue-lifetime snapshots), newest first,
-    with consecutive replays of one queue collapsed into a single card.
+    with consecutive replays of one queue collapsed into a single card,
+    paged by a keyset cursor (B-270): `next_cursor` is `{before, before_id}`,
+    the (ended_at, id) of the last card's OLDEST member, or null at the end.
+    Sessions arrive at the head, so an offset would shift under the row; the
+    cards an import rebuilds (playback.sessions.rebuild_imported_sessions)
+    or a life merge brings land at their own time, below a cursor too, and
+    a row paged across one may miss or repeat such a card until Home is
+    drawn again.
 
     Only completed sessions — the active queue lives in Now Playing / Queue,
     not here. The card (title, subtitle, cover) is denormalised onto the
@@ -738,67 +747,98 @@ def get_listening_history(
     "the same queue", so a run of consecutive ones collapses into its newest
     card, which carries the run's length as repeat_count. A session whose
     slots are gone (its tracks left the catalog) has nothing to open, so it
-    stays off the shelf. The scan window is a multiple of the page, and a
-    run is only ever as long as the window sees — the right cap for a shelf.
+    stays off the shelf and splits no run.
+
+    The page is a walk, one session a step from the cursor (an index probe
+    on idx_listening_sessions_archived and the session's content key), that
+    stops at the first session of the run past the page: every run is
+    counted whole however long it is, and none is split at a page edge.
     """
-    sessions = db_query(f"""
-        WITH recent AS (
-            SELECT ls.id, ls.title, ls.subtitle, ls.cover_id, ls.cover_url,
-                   ls.origin, ls.track_count, ls.started_at, ls.ended_at, ls.source,
+    if (before is None) != (before_id is None):
+        raise HTTPException(status_code=400, detail="before and before_id must be provided together")
+
+    rows = db_query(f"""
+        WITH RECURSIVE walk(id, ended_at, content_key, run_key, run_no) AS (
+            -- where the page starts: past the cursor, or above every session
+            -- (a row comparison decided by its first pair never reads the
+            -- NULL id)
+            SELECT %(before_id)s::uuid, COALESCE(%(before)s::timestamptz, 'infinity'),
+                   NULL::text, NULL::text, 0
+            UNION ALL
+            -- run_key is the content of the run the walk is in; a session with
+            -- no slots carries it on, so it neither starts nor ends a run
+            SELECT nx.id, nx.ended_at, k.content_key, COALESCE(k.content_key, w.run_key),
+                   w.run_no + (k.content_key IS NOT NULL
+                               AND k.content_key IS DISTINCT FROM w.run_key)::int
+            FROM walk w,
+            LATERAL (SELECT ls.id, ls.ended_at FROM listening_sessions ls
+                     WHERE ls.ended_at IS NOT NULL
+                       AND (ls.ended_at, ls.id) < (w.ended_at, w.id)
+                     ORDER BY ls.ended_at DESC, ls.id DESC
+                     LIMIT 1) nx,
+            LATERAL (SELECT md5(string_agg(st.track_id::text, ',' ORDER BY st.position)) AS content_key
+                     FROM session_tracks st WHERE st.session_id = nx.id) k
+            WHERE w.run_no <= %(limit)s
+        ),
+        members AS (
+            SELECT * FROM walk WHERE content_key IS NOT NULL AND run_no <= %(limit)s
+        ),
+        cards AS (
+            SELECT DISTINCT ON (run_no) run_no, id,
+                   count(*) OVER (PARTITION BY run_no) AS repeat_count
+            FROM members
+            ORDER BY run_no, ended_at DESC, id DESC
+        ),
+        -- the walk reached a run past the page: the next page starts after
+        -- the last card's whole run, at its oldest member
+        next_page AS (
+            SELECT m.ended_at, m.id FROM members m
+            WHERE EXISTS (SELECT 1 FROM walk WHERE run_no > %(limit)s)
+            ORDER BY m.ended_at, m.id
+            LIMIT 1
+        ),
+        shown AS (
+            SELECT c.run_no, c.repeat_count, ls.*,
                    (SELECT count(DISTINCT st.album_id) FROM session_tracks st
                     WHERE st.session_id = ls.id AND st.album_id IS NOT NULL) AS album_count,
                    (SELECT st.album_id FROM session_tracks st
                     WHERE st.session_id = ls.id AND st.album_id IS NOT NULL
-                    ORDER BY st.position LIMIT 1) AS first_album,
-                   (SELECT md5(string_agg(st.track_id::text, ',' ORDER BY st.position))
-                    FROM session_tracks st WHERE st.session_id = ls.id) AS content_key
-            FROM listening_sessions ls
-            WHERE ls.ended_at IS NOT NULL
-              AND EXISTS (SELECT 1 FROM session_tracks st WHERE st.session_id = ls.id)
-            ORDER BY ls.ended_at DESC, ls.id
-            LIMIT %(scan)s
-        ),
-        runs AS (
-            SELECT r.*,
-                   CASE WHEN content_key = LAG(content_key) OVER (ORDER BY ended_at DESC, id)
-                        THEN 0 ELSE 1 END AS run_start
-            FROM recent r
-        ),
-        numbered AS (
-            SELECT r.*,
-                   SUM(run_start) OVER (ORDER BY ended_at DESC, id
-                                        ROWS UNBOUNDED PRECEDING) AS run_no
-            FROM runs r
-        ),
-        counted AS (
-            SELECT n.*, count(*) OVER (PARTITION BY run_no) AS repeat_count
-            FROM numbered n
+                    ORDER BY st.position LIMIT 1) AS first_album
+            FROM cards c JOIN listening_sessions ls ON ls.id = c.id
         )
-        SELECT id::text AS id,
-               title,
-               subtitle,
-               cover_id::text AS cover_id,
-               cover_url,
-               origin,
-               track_count,
-               started_at,
-               album_count,
-               repeat_count,
-               source,
+        SELECT s.id::text AS id,
+               s.title,
+               s.subtitle,
+               s.cover_id::text AS cover_id,
+               s.cover_url,
+               s.origin,
+               s.track_count,
+               s.started_at,
+               s.album_count,
+               s.repeat_count,
+               s.source,
                -- a card of one album (not a station's) is that album: its mark
                -- when none of its files opens here now (B-152), and the id the
                -- shelf asks the mark by when what opens changes
-               CASE WHEN album_count = 1 AND origin IS DISTINCT FROM 'radio'
-                    THEN first_album::text END AS album_id,
-               CASE WHEN album_count = 1 AND origin IS DISTINCT FROM 'radio'
-                    THEN {album_away('first_album')} END AS not_here
-        FROM counted
-        WHERE run_start = 1
-        ORDER BY ended_at DESC, id
-        LIMIT %(limit)s
-    """, {"limit": limit, "scan": limit * 5, "gone": gone_prefixes()})
+               CASE WHEN s.album_count = 1 AND s.origin IS DISTINCT FROM 'radio'
+                    THEN s.first_album::text END AS album_id,
+               CASE WHEN s.album_count = 1 AND s.origin IS DISTINCT FROM 'radio'
+                    THEN {album_away('s.first_album')} END AS not_here,
+               np.ended_at AS next_before,
+               np.id::text AS next_before_id
+        FROM shown s
+        LEFT JOIN next_page np ON true
+        ORDER BY s.run_no
+    """, {"limit": limit, "before": before, "before_id": str(before_id) if before_id else None,
+          "gone": gone_prefixes()})
 
-    return {"sessions": sessions}
+    next_cursor: dict[str, str] | None = None
+    if rows and rows[0]["next_before"] is not None:
+        next_cursor = {"before": rows[0]["next_before"].isoformat(),
+                       "before_id": rows[0]["next_before_id"]}
+    sessions = [{k: v for k, v in row.items() if k not in {"next_before", "next_before_id"}}
+                for row in rows]
+    return {"sessions": sessions, "next_cursor": next_cursor}
 
 
 @router.get("/listening-history/{session_id}")
