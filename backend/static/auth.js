@@ -108,11 +108,12 @@
   let rotation = null;
   const rotates = (exchange) => async (...args) => {
     const run = exchange(...args);
-    rotation = run.then(() => {}, () => {});
+    const mine = run.then(() => {}, () => {});
+    rotation = mine;
     try {
       return await run;
     } finally {
-      rotation = null;
+      if (rotation === mine) rotation = null;
     }
   };
 
