@@ -18212,7 +18212,7 @@ def test_filter_facts_checks_the_filter_where_hqplayer_set_filter_sets_it(fake, 
         assert len(heard) == 1, tool
     out = hqp_router.set_filter(hqp_router.FilterRequest(name="demo-sinc-b"))
     assert (out["slot"], out["by"]) == ("1x", "playing")
-    assert said[at].startswith(f"With demo-sinc-b in {aq.HQP_SLOTS[out['slot']]} — {aq.HQP_SLOT_BY[out['by']]} —, ")
+    assert said[at].startswith(f"With demo-sinc-b in {aq.HQP_SLOTS[out['slot']][:-1]}; {aq.HQP_SLOT_BY[out['by']]}), ")
     # HQPlayer 5: no slots in its State
     fake.replies["State"] = _RATE_PCM[0].replace(' filter1x="5" filterNx="5"', "")
     here, there = _both_say(server, "hqplayer_filter_facts", {"name": "demo-sinc-b"})
