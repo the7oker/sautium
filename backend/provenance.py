@@ -150,6 +150,18 @@ def file_material_sql(source: str = "asrc", file: str = "mf") -> str:
             END)"""
 
 
+def analysable_file_sql(file: str = "mf", copy: str = "av", min_seconds: str = ":min_seconds") -> str:
+    """Whether the passes can analyse the file `file` of the copy `copy`: its
+    track's analysis source, its copy here (not away), its decode not refused
+    (audio_analysis marks a file whose audio does not decode), and at least one
+    grid window long (MIN_MATERIAL_SECONDS, bound as `min_seconds`) or of
+    unknown length. The queues read it, and so do the Library's coverage rows
+    (their denominator) and the guidance trail: what no pass can analyse is
+    neither pending nor counted."""
+    return f"""({file}.is_analysis_source AND {copy}.absent_since IS NULL AND NOT {file}.decode_refused
+             AND ({file}.duration_seconds IS NULL OR {file}.duration_seconds >= {min_seconds}))"""
+
+
 def reanalyze_imported() -> bool:
     """`enrichment.reanalyze_imported`, as every reader of the pending rule
     passes it (pending_sql's `reanalyze`): whether an imported record of the

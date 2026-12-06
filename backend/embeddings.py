@@ -113,7 +113,8 @@ def _padded_to_rung(inputs, pad_token_id: int) -> dict:
 # tracks would scan them all to find owned ones needing analysis. Material
 # under one grid window is never queued: no fingerprint, no address, no
 # analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file of a copy that is
-# away (album_variants.absent_since): nothing can read it until it is back.
+# away (album_variants.absent_since): nothing can read it until it is back,
+# nor a file whose decode was refused (provenance.analysable_file_sql).
 # Each row says which of the pass's two records it lacks, so one decode makes
 # exactly those — by provenance.pending_sql, the one rule the Library's
 # coverage rows read too. A file that returned after a prune is linked back
@@ -135,11 +136,7 @@ _SONIC_ROWS_SQL = f"""
     LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
     LEFT JOIN audio_features af ON af.track_id = mf.track_id
     LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-    WHERE mf.is_analysis_source = true
-      AND av.absent_since IS NULL
-      AND NOT mf.decode_refused
-      AND (mf.duration_seconds IS NULL
-           OR mf.duration_seconds >= :min_seconds)
+    WHERE {provenance.analysable_file_sql()}
 """
 
 SOURCE_FILES_SQL = f"SELECT * FROM ({_SONIC_ROWS_SQL}) q WHERE true"

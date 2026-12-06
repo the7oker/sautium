@@ -1778,14 +1778,14 @@ async def get_stats() -> Dict[str, Any]:
             -- (this overrides the view's tracks_with_embeddings): twenty
             -- sub-floor files analysed before the floor existed would
             -- otherwise push the ratio past 100 %. A copy that is away is not
-            -- read either (the queues skip it), so its tracks leave both sides
-            -- until it is back.
+            -- read either, nor a file whose decode was refused (the queues
+            -- skip both: provenance.analysable_file_sql, their own fragment),
+            -- so its track leaves both sides until it is back or decodes.
             WITH analysable AS (
-                SELECT mf.id, mf.track_id, mf.duration_seconds, mf.decode_refused
+                SELECT mf.id, mf.track_id, mf.duration_seconds
                   FROM media_files mf
                   JOIN album_variants av ON av.id = mf.album_variant_id
-                 WHERE mf.is_analysis_source AND av.absent_since IS NULL
-                   AND (mf.duration_seconds IS NULL OR mf.duration_seconds >= :min_seconds)
+                 WHERE {provenance.analysable_file_sql()}
             ),
             -- Analysed is not pending by the passes' own rule (provenance.
             -- pending_sql, the queues' predicate): a record of other material
@@ -1794,13 +1794,12 @@ async def get_stats() -> Dict[str, Any]:
             -- the pass's work, not done (B-281: the rows said 100 % while the
             -- sonic pass worked on 884 tracks). `again`, the line under the
             -- rows ("… their analysis is of another copy"): a sonic record of
-            -- another copy the pass will make anew, of a file it can read —
-            -- not a legacy record linked to no source, nor a first-hand
+            -- another copy the pass will make anew — not a legacy record linked to no source, nor a first-hand
             -- portrait without its segments (pending, but of this copy).
             -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
             -- `again` would evaluate two of them a second time.
             pending AS MATERIALIZED (
-                SELECT mf.id, mf.decode_refused,
+                SELECT mf.id,
                        e.analysis_source_id IS NOT NULL
                            AND (easrc.imported
                                 OR EXISTS (SELECT 1 FROM embedding_segments g
@@ -1819,8 +1818,7 @@ async def get_stats() -> Dict[str, Any]:
             coverage AS (
                 SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
                        bool_or(instruments) AS instruments,
-                       bool_or(NOT decode_refused AND ((of_a_copy_e AND embedding)
-                                                       OR (of_a_copy_f AND features))) AS again
+                       bool_or((of_a_copy_e AND embedding) OR (of_a_copy_f AND features)) AS again
                   FROM pending
                  GROUP BY id
             ),

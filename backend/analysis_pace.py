@@ -72,9 +72,10 @@ UNKNOWN_SECONDS = 300.0
 # instruments are pending by provenance.pending_sql — the one rule the
 # Library's coverage rows read too. Material under one grid window is never
 # queued (provenance.MIN_MATERIAL_SECONDS), nor a file of a copy that is
-# away (album_variants.absent_since). Kept here, not with the pass, so the
+# away (album_variants.absent_since), nor one whose decode was refused
+# (provenance.analysable_file_sql). Kept here, not with the pass, so the
 # estimate reads it without the ML stack.
-INSTRUMENTS_ROWS_SQL = """
+INSTRUMENTS_ROWS_SQL = f"""
     SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.bit_depth,
            mf.sample_rate, mf.is_lossless, mf.duration_seconds,
            mf.cue_start_seconds, mf.cue_end_seconds, mf.file_modified_at,
@@ -84,8 +85,7 @@ INSTRUMENTS_ROWS_SQL = """
       JOIN album_variants av ON av.id = mf.album_variant_id
       LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
       LEFT JOIN analysis_sources asrc ON asrc.id = ti.analysis_source_id
-     WHERE mf.is_analysis_source AND av.absent_since IS NULL AND NOT mf.decode_refused
-       AND (mf.duration_seconds IS NULL OR mf.duration_seconds >= :min_seconds)
+     WHERE {provenance.analysable_file_sql()}
 """
 
 INSTRUMENTS_PENDING_SQL = INSTRUMENTS_ROWS_SQL + f"""

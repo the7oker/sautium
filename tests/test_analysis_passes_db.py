@@ -775,7 +775,9 @@ def test_the_coverage_rows_count_as_done_what_the_passes_do_not_ask_for(cur, mon
 
 def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monkeypatch):
     """A library of every class at once, a refused file and a copy away
-    among them: each row's "not done" is its pass's queue, file for file."""
+    among them: each row's "not done" is its pass's queue, file for file, and
+    the denominator what the passes can analyse — neither the copy away nor
+    the file whose decode was refused."""
     monkeypatch.chdir(BACKEND)
     import main
     tracks = []
@@ -796,17 +798,17 @@ def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monk
     refused = _track(cur)
     cur.execute("UPDATE media_files SET decode_refused = true WHERE id = %s",
                 (_file(cur, refused, "/music/refused.flac"),))
-    _sonic(cur, refused, _source(cur, refused, OTHER, duration=200))      # in no queue
+    _sonic(cur, refused, _source(cur, refused, OTHER, duration=200))      # in no queue, in neither side
     away = _track(cur)
     _file(cur, away, "/music/away.flac", away=True)                        # in neither side
     queued = [_queued(t) for t in tracks]
+    assert _queued(refused) == {"embeddings": False, "features": False, "instruments": False}
 
     stats = asyncio.run(main.get_stats())
 
-    assert stats["analysable_tracks"] == len(tracks) + 1
+    assert stats["analysable_tracks"] == len(tracks)
     for kind in ("embeddings", "features", "instruments"):
-        # the refused file's records are of other material: not done, in no queue
-        assert stats[f"tracks_with_{kind}"] == sum(not q[kind] for q in queued)
+        assert stats[f"tracks_with_{kind}"] == len(tracks) - sum(q[kind] for q in queued)
     assert stats["tracks_to_analyse_again"] == sum(
         1 for record, q in zip(_RECORDS, queued)
         if record not in ("none", "own, a portrait without segments", "legacy, linked to no source")

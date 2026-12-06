@@ -1530,10 +1530,7 @@ def _analysis_pending() -> bool:
               LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
               LEFT JOIN audio_features af ON af.track_id = mf.track_id
               LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-             WHERE mf.is_analysis_source AND av.absent_since IS NULL
-               AND NOT mf.decode_refused
-               AND (mf.duration_seconds IS NULL
-                    OR mf.duration_seconds >= %(min_seconds)s)
+             WHERE {provenance.analysable_file_sql(min_seconds="%(min_seconds)s")}
                AND (mf.duration_seconds IS NULL
                     OR mf.duration_seconds <= %(longest)s)
                AND ({provenance.pending_sql("embeddings", "e", "easrc", reanalyze="%(reanalyze)s")}
