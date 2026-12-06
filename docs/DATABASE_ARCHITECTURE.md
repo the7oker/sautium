@@ -204,6 +204,20 @@ the trigram search — `artist_loose_candidates`, kept under
 undecided ambiguity, namesakes no channel fits ("Jon") — is the AI
 canon's residue: its verdict on the name (`ai_artist_verdicts`, local,
 never travels — the owner's word) is taken there, else the name as read.
+Since 2026-12-06 (AI-CANON-2) the AI canon is shown, per name, its own
+files' albums, folder and titles with lengths, and per candidate — the
+reading's, a sort name's, a compound's parts — the groups, an album of
+the copy among them and its recordings of the owned titles; on a node fed
+by slices only MusicBrainz's answers by MBID (the artist, its groups, one
+release of a group holding the copy's album), a name waiting until they
+arrive (subject `ai_canon`, whose arrival wakes its run). Its name guard
+also takes a pick MusicBrainz holds the library's name for (name, sort
+name, alias, alias sort name). A pick is applied only at `conf` high (the
+owner's run "including names it was not sure of": med too); the rest, a
+SKIP and a guarded pick are kept in `ai_artist_abstentions` with a digest
+of what the model was shown and asked again only when it changes (a name
+proposed on a node fed by slices that MusicBrainz's answer did not bear
+out is not kept: the answer is no part of the digest).
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
 answer for its MBID bears it out (its name, alias or sort name; never a

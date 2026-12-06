@@ -96,3 +96,29 @@ def test_a_copy_at_the_hqplayer_names_no_folder(cur):
     ctx, _ = ai_canon._context(artist, [])
 
     assert ctx["path"] is None
+
+
+def test_an_artist_is_shown_the_albums_and_titles_of_its_own_files_first(cur):
+    """AI-CANON-2: a name met only on a compilation has no album credited to
+    it — what the model is shown is read off the artist's own files: the
+    albums they are in (before the albums credited to the row), their folder,
+    and its own titles with their lengths."""
+    from canon import ai_canon
+    artist = _artist_with_album_in(cur, f"{ROOT}/Кино/1988 - Группа крови")
+    album, track = str(uuid.uuid4()), str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Ленинградский рок-клуб')", (album,))
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location) VALUES (%s, %s, 'local') "
+                "RETURNING id", (album, f"{ROOT}/[VA]/Ленинградский рок-клуб"))
+    variant = cur.fetchone()[0]
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Транквилизатор')", (track,))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (track, artist))
+    cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, sample_rate, bit_depth, "
+                "duration_seconds, track_number, disc_number, raw_track_name) "
+                "VALUES (%s, %s, %s, 44100, 16, 222.4, 3, 1, 'Транквилизатор')",
+                (track, variant, f"{ROOT}/[VA]/Ленинградский рок-клуб/03.flac"))
+
+    ctx, _ = ai_canon._context(artist, [])
+
+    assert ctx["albums"] == "Ленинградский рок-клуб / Группа крови"
+    assert ctx["path"] == "[VA]/Ленинградский рок-клуб"
+    assert ctx["titles"] == ["Транквилизатор 3:42"]

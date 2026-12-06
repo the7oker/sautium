@@ -161,10 +161,14 @@ def _tell_library_streams(kind: str) -> None:
 # via GET /ai.
 _aicanon: Dict[str, Any] = {
     "running": False, "total": 0, "processed": 0, "canonized": 0,
-    "skipped": 0, "guard_rejected": 0, "errors": 0, "model": None, "items": [],
+    "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0, "model": None, "items": [],
     "stopped": None,     # why a run ended before its residue did, in words
+    "waiting": 0,        # names whose MusicBrainz answers were not here yet
 }
 _aicanon_lock = threading.Lock()
+# Artists MusicBrainz's answers woke while a run was going: the run that
+# follows it takes them.
+_aicanon_woken: set = set()
 
 
 def _aicanon_should_run() -> bool:
@@ -179,45 +183,65 @@ def _aicanon_should_run() -> bool:
     return bool(c.get("available")) and bool(c.get("enabled")) and not mb_load_active()
 
 
-def start_aicanon_job(since=None, *, force: bool = False) -> bool:
+def start_aicanon_job(since=None, *, force: bool = False, artists=None, unsure: bool = False) -> bool:
     """Single-flight: start the background AI-canon worker. `since` scopes to
-    new-file artists (post-scan). `force` bypasses the enabled/provider gate (the
-    UI 'Run now'); event triggers pass force=False so a paid/disabled tier stays
-    quiet. Returns True if a run was started."""
+    new-file artists (post-scan), `artists` to the ids MusicBrainz's answers
+    woke (main._register_mb_wakers) — taken by the next run when one is
+    going. `unsure`: the owner's run "including names it was not sure of".
+    `force` bypasses the enabled/provider gate (the UI 'Run now'); event
+    triggers pass force=False so a paid/disabled tier stays quiet. Returns
+    True if a run was started."""
     if not force and not _aicanon_should_run():
         return False
     with _aicanon_lock:
         if _aicanon["running"]:
+            if artists:
+                _aicanon_woken.update(artists)
             return False
-        _aicanon.update(running=True, total=0, processed=0, canonized=0,
-                        skipped=0, guard_rejected=0, errors=0, items=[], stopped=None)
-    threading.Thread(target=_aicanon_worker, args=(None, since), daemon=True).start()
+        _aicanon.update(running=True, total=0, processed=0, canonized=0, skipped=0, unsure=0,
+                        guard_rejected=0, errors=0, items=[], stopped=None, waiting=0)
+    threading.Thread(target=_aicanon_worker, args=(None, since, artists, unsure), daemon=True).start()
     _tell_library_streams("canonization")
     return True
 
 
-def _aicanon_worker(limit: Optional[int], since=None) -> None:
+def _aicanon_worker(limit: Optional[int], since=None, artists=None, unsure: bool = False) -> None:
     from canon.ai_canon import ai_canonize_stream
+    ended = False
     try:
-        for ev in ai_canonize_stream(limit=limit, dry_run=False, since=since):
+        while True:
+            for ev in ai_canonize_stream(limit=limit, dry_run=False, since=since, artists=artists,
+                                         unsure=unsure):
+                with _aicanon_lock:
+                    if ev["event"] == "start":
+                        _aicanon.update(running=True, total=ev["total"], model=ev.get("model"))
+                    elif ev["event"] == "batch":
+                        _aicanon.update(processed=ev["processed"], canonized=ev["canonized"],
+                                        skipped=ev["skipped"], unsure=ev["unsure"],
+                                        guard_rejected=ev["guard_rejected"], errors=ev["errors"])
+                        # newest first, keep a bounded reasoning log for the UI
+                        _aicanon["items"] = (ev["items"] + _aicanon["items"])[:80]
+                    elif ev["event"] == "done":
+                        _aicanon.update(skipped_reason=ev.get("skipped"), stopped=ev.get("stopped"),
+                                        waiting=ev.get("waiting", 0))
+                _tell_library_streams("canonization")
+            # The run ends under the lock a wake takes: an artist woken after
+            # this read starts a run of its own, never one left to a worker
+            # already past it.
             with _aicanon_lock:
-                if ev["event"] == "start":
-                    _aicanon.update(running=True, total=ev["total"], model=ev.get("model"))
-                elif ev["event"] == "batch":
-                    _aicanon.update(processed=ev["processed"], canonized=ev["canonized"],
-                                    skipped=ev["skipped"], guard_rejected=ev["guard_rejected"],
-                                    errors=ev["errors"])
-                    # newest first, keep a bounded reasoning log for the UI
-                    _aicanon["items"] = (ev["items"] + _aicanon["items"])[:80]
-                elif ev["event"] == "done":
-                    _aicanon.update(running=False, skipped_reason=ev.get("skipped"),
-                                    stopped=ev.get("stopped"))
-            _tell_library_streams("canonization")
+                artists = sorted(_aicanon_woken)
+                _aicanon_woken.clear()
+                if not artists:
+                    _aicanon["running"] = False
+                    ended = True
+                    break
+            since, unsure = None, False
     except Exception:
         logging.getLogger(__name__).exception("ai_canon worker crashed")
     finally:
-        with _aicanon_lock:
-            _aicanon["running"] = False
+        if not ended:
+            with _aicanon_lock:
+                _aicanon["running"] = False
         _tell_library_streams("canonization")
 
 
@@ -1246,6 +1270,7 @@ def _ai_state() -> Dict[str, Any]:
         mb_dump = False
     with _aicanon_lock:
         canon_job = dict(_aicanon)
+    from canon.ai_canon import not_sure
 
     return {
         "provider":       provider,
@@ -1263,6 +1288,7 @@ def _ai_state() -> Dict[str, Any]:
             "available": canon_capable,
             "mb_dump":   mb_dump,   # the tier resolves against the local MB dump
             "job":       canon_job,
+            "not_sure":  not_sure(),   # remembered picks no run applied, by level
         },
     }
 
@@ -2565,12 +2591,16 @@ def put_ai_canonization(req: AiCanonUpdate) -> Dict[str, Any]:
     return _ai_state()
 
 
+class AiCanonRun(BaseModel):
+    unsure: bool = False      # "including names it was not sure of": med picks applied too
+
+
 @router.post("/ai/canonization/run")
-def run_ai_canonization() -> Dict[str, Any]:
+def run_ai_canonization(req: Optional[AiCanonRun] = None) -> Dict[str, Any]:
     """Manual single-flight AI canonization run over the full residue. Returns
     immediately; progress is the Library's word `canonization` + GET /ai. force=
     True so the manual button works even if the auto-trigger gate is off."""
-    started = start_aicanon_job(force=True)
+    started = start_aicanon_job(force=True, unsure=bool(req and req.unsure))
     return {"started": started, "running": not started}
 
 

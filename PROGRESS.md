@@ -106,6 +106,41 @@ implementation details live in the code, DB and git history.
   - **A binding's seal carries the matcher's methodology**
     (`record_sig.MATCHER_VERSION`). The first start deleted every imported
     binding, so their authors' re-derived ones come again.
+- **The AI canon applies only its surest picks (2026-12-06, AI-CANON-2,
+  B-256): reliability over coverage.** The model is now shown what a person
+  would weigh: the artist's own files' albums, folder and titles with
+  lengths; per candidate, its groups, an album of the copy among them and
+  its recordings of the owned titles; and candidates beyond the reading's
+  (a sort name, a compound name's parts). On a node fed by slices, it sees
+  only MusicBrainz's answers by MBID, and a name waits for them (subject
+  `ai_canon`).
+  - **The name guard** also takes a pick when MusicBrainz holds the library's
+    whole name for the artist (name, sort name, alias), never a path token.
+  - **The first A/B** used 63 labelled names from the master, a fresh agent
+    per batch, and both models. Right picks rose (Sonnet 11 → 26, Opus
+    13 → 25), but Sonnet's wrong ones grew 1 → 2, both at `conf` med.
+  - **The design session's word:** a run applies `conf` high only. Med is
+    shown "not sure" and applied by the owner's run "including names it was
+    not sure of"; low never. Under that rule:
+
+    | applied, 63 names | Sonnet base | Sonnet new | Opus base | Opus new |
+    |---|---:|---:|---:|---:|
+    | right | 7 | 14 | 9 | 17 |
+    | wrong | 0 | 0 | 0 | 0 |
+
+  - **The cost of the rule:** Sonnet's right picks are 14–16 against 24–26
+    with med applied; Opus' 17 against 25–26.
+  - **The master's whole residue on Sonnet:** 447 names, 102 decided and
+    198 files moved, 91 not sure; a sample of 40 applied picks read 40
+    right.
+  - **The memo:** a SKIP, a pick held back as not sure and a guarded pick
+    are kept with a digest of what the model was shown (and the node's
+    MusicBrainz data mark). The name is asked again only when the digest
+    changes, so a run no longer pays for the same abstention twice. An
+    unresolved PROPOSE on a node fed by slices is not memoed: it rested on
+    an answer the digest does not hold.
+  - The reading's own rules (`_ArtistReading`) were not loosened: the
+    algorithm stays strict, the owner's word.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is

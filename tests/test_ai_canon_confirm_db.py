@@ -141,10 +141,12 @@ def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
                                                                         "the folder")
     assert (item["gid"], item["comment"], item["proposed"], item["guard"]) == (JON, "Yes singer", False, None)
     assert sorted(item["candidates"], key=lambda c: c["comment"]) == [
-        {"gid": OTHER_JON, "name": "Jon", "comment": "Danish rapper"},
-        {"gid": JON, "name": "Jon", "comment": "Yes singer"}]
-    assert item["evidence"]["albums"] == "The Friends of Mr. Cairo" and set(item["evidence"]) == {
-        "albums", "genres", "folder"}
+        {"gid": OTHER_JON, "name": "Jon", "comment": "Danish rapper", "via": "reading", "groups": 0,
+         "album": [], "recordings": []},
+        {"gid": JON, "name": "Jon", "comment": "Yes singer", "via": "reading", "groups": 0,
+         "album": [], "recordings": []}]
+    assert item["evidence"] == {"albums": "The Friends of Mr. Cairo", "genres": "",
+                                "folder": "Jon/The Friends of Mr. Cairo", "titles": "State of Independence 7:50"}
 
     # A pick whose name does not correspond to the library's: refused by the guard, and said so
     kitaro = mbid()
@@ -205,11 +207,16 @@ def test_a_gid_that_was_not_offered_is_refused(node):
 
 
 def test_a_proposed_name_counts_only_when_musicbrainz_carries_it(node):
+    """A proposal MusicBrainz's answer refused is not remembered as a SKIP:
+    it rested on that answer, which what the model is shown does not hold —
+    the next run asks again, and MusicBrainz now carrying the name applies it."""
     conn, fake, ai_canon, monkeypatch = node
     _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
     fake.artist(ANDERSON, "Jon Anderson of Yes")   # MusicBrainz does not carry the proposed name
 
     assert ai_canon.ai_canonize()["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _memo(cur) == []
     fake.artist(ANDERSON, "Jon Anderson")
     import mb_answers
     from db_pool import db_execute
@@ -279,5 +286,163 @@ def test_on_a_dump_node_a_name_no_artist_bears_is_offered_the_readings_looser_ca
     with conn.cursor() as cur:
         assert sorted(_on(cur)) == ["Jon", "Neon Overdrive"]
         assert _bound(cur) == [("Neon Overdrive", neon, "ai")]
-    # a SKIP leaves its name in the residue: asked again at the next run
+    # a SKIP leaves its name in the residue, remembered: the next run does
+    # not ask it again while what it would be shown is the same
     assert [r["name"] for r in ai_canon._residue(None)] == ["Jon"]
+    prompts.clear()
+    assert ai_canon.ai_canonize()["remembered"] == 1 and prompts == []
+
+
+def _answers(monkeypatch, ai_canon, conf, pick=JON):
+    prompts = []
+
+    def ask(prompt, model, provider):
+        prompts.append(prompt)
+        return [{"n": 1, "pick": pick, "conf": conf, "why": "the album"}]
+
+    monkeypatch.setattr(ai_canon, "_ask", ask)
+    return prompts
+
+
+def _memo(cur):
+    cur.execute("SELECT name, kind::text, conf::text, mbid::text FROM ai_artist_abstentions ORDER BY name")
+    return cur.fetchall()
+
+
+def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_path_token(node):
+    """B-256: 喜多郎 carries "Kitaro" as its sort name and an alias: a pick of it
+    for the library's "Kitaro" (or "Kitarō", folded as the reading folds a
+    name) passes the guard, from MusicBrainz's answer on a node fed by slices
+    and from the dump's rows on a node with it. A name MusicBrainz does not
+    hold for the artist still needs the names to correspond: an orchestra's
+    album filed under Kitaro, a pianist's record with Munich Machine. A
+    slice's alias is never MusicBrainz's answer."""
+    import mb_answers
+    conn, fake, ai_canon, monkeypatch = node
+    kitaro, machine, sliced = mbid(), mbid(), mbid()
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        s.artist(kitaro, "喜多郎", aliases=["Kitaro"], sort_name="Kitaro")
+        s.artist(machine, "Munich Machine")
+        s.artist(sliced, "坂本龍一", aliases=["Kitaro"])
+    fake.artist(kitaro, "喜多郎", aliases=["Kitaro"], sort_name="Kitaro")
+    fake.artist(machine, "Munich Machine")
+    fake.artist(sliced, "坂本龍一", sort_name="Sakamoto, Ryuichi")
+    mb_answers.enqueue([("artist", kitaro), ("artist", machine), ("artist", sliced)], mb_answers.PRIORITY_OWNED)
+    drain()
+
+    for checked in (True, False):
+        assert ai_canon._guard_ok("Kitaro", kitaro, "喜多郎", checked)
+        assert ai_canon._guard_ok("kitarō ", kitaro, "喜多郎", checked)
+        assert not ai_canon._guard_ok("London National Philharmonic Orchestra", kitaro, "喜多郎", checked)
+        assert not ai_canon._guard_ok("Fenati At Piano", machine, "Munich Machine", checked)
+    assert not ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", True)
+    assert ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", False)
+
+
+def test_only_a_sure_pick_is_applied_and_a_fairly_sure_one_waits_for_the_owners_run(node):
+    """AI-CANON-2 (the design session's Q1 (a)): a run applies a pick of
+    conf high only. A med pick is shown "not sure" and remembered; the next
+    run does not ask the name again while what it would be shown is the same,
+    and the owner's run including the names it was not sure of applies it as
+    remembered, without asking."""
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _answers(monkeypatch, ai_canon, "medium")
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["unsure"], len(prompts)) == (0, 1, 1)
+    assert ai_canon.not_sure() == {"med": 1, "low": 0}
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "unsure", "med", JON)]
+
+    stats = ai_canon.ai_canonize()
+    assert (stats["canonized"], stats["remembered"], len(prompts)) == (0, 1, 1)
+
+    stats = ai_canon.ai_canonize(unsure=True)
+
+    assert (stats["canonized"], len(prompts)) == (1, 1)
+    assert ai_canon.not_sure() == {"med": 0, "low": 0}
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon", JON, "ai")]
+        assert _memo(cur) == []
+    assert ai_canon._residue(None) == []
+
+
+def test_a_pick_far_from_sure_is_never_applied(node):
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _answers(monkeypatch, ai_canon, "low")
+
+    assert ai_canon.ai_canonize()["unsure"] == 1
+    stats = ai_canon.ai_canonize(unsure=True)
+
+    assert (stats["canonized"], stats["remembered"], len(prompts)) == (0, 1, 1)
+    assert ai_canon.not_sure() == {"med": 0, "low": 1}
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _memo(cur) == [("Jon", "unsure", "low", JON)]
+
+
+def test_a_skip_is_asked_again_only_when_what_the_model_is_shown_changes(node):
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _answers(monkeypatch, ai_canon, "low", pick="SKIP")
+
+    assert ai_canon.ai_canonize()["skipped"] == 1
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "skip", "low", None)]
+    assert ai_canon.ai_canonize()["remembered"] == 1 and len(prompts) == 1
+
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO genres (id, name) VALUES (gen_random_uuid(), 'Progressive Rock') RETURNING id")
+        genre = cur.fetchone()[0]
+        cur.execute("INSERT INTO album_genres (album_id, genre_id, source) SELECT id, %s, 'musicbrainz' FROM albums",
+                    (genre,))
+
+    assert ai_canon.ai_canonize()["skipped"] == 1 and len(prompts) == 2
+    assert "genres: Progressive Rock" in prompts[1]
+
+
+def test_a_name_waits_for_musicbrainz_answers_and_is_shown_only_what_musicbrainz_answered(node):
+    """On a node fed by slices the slice's rows only nominate: an artist
+    MusicBrainz sorts under "Jon" is a candidate of the library's "Jon" once
+    MusicBrainz has answered for it — the artist, its groups, and, its group
+    holding the copy's album, the release the pick order takes, each a lookup
+    by MBID in the one queue under the subject ai_canon. Until then the name
+    waits (out of the residue), and the answers' arrival lets a run of it ask
+    the model, which sees MusicBrainz's name and the recording's length, never
+    the slice's spelling."""
+    import mb_answers
+    from mb_fakes import credit
+    conn, fake, ai_canon, monkeypatch = node
+    vale, group, release, recording = mbid(), mbid(), mbid(), mbid()
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        own = s.credit((s.artist(vale, "Jon Vael", sort_name="Jon"), "Jon Vael"))
+        rg = s.release_group(group, "The Friends of Mr. Cairo", own)
+        s.release(release, "The Friends of Mr. Cairo", rg, own, [("State of Independence", 471000, recording)])
+        cur.execute("SELECT id::text FROM artists WHERE name = 'Jon'")
+        jon = cur.fetchone()[0]
+    fake.artist(vale, "Jon Vale", disambiguation="answered by MusicBrainz")
+    fake.release_group(group, "The Friends of Mr. Cairo", credit(("Jon Vale", vale)))
+    fake.release(release, "The Friends of Mr. Cairo", group, credit(("Jon Vale", vale)),
+                 [{"title": "State of Independence", "length": 471000, "recording": recording}])
+    prompts = _answers(monkeypatch, ai_canon, "high", pick=vale)
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["waiting"], prompts) == (1, [])
+    assert mb_answers.waiting("ai_canon", jon) and ai_canon._residue(None) == []
+    for _ in range(4):
+        drain()
+        if not mb_answers.waiting("ai_canon", jon):
+            stats = ai_canon.ai_canonize(artists={jon})
+            if prompts:
+                break
+    assert prompts, "the name was never asked once MusicBrainz had answered"
+    assert {("artist", vale), ("release", release)} <= set(fake.asked)
+    assert (f"GID={vale} Jon Vale (answered by MusicBrainz) [sort name] groups 1: The Friends of Mr. Cairo"
+            " | ALBUM: The Friends of Mr. Cairo | recordings: State of Independence 7:51") in prompts[-1]
+    assert "Jon Vael" not in prompts[-1]
+    assert stats["canonized"] == 1
+    with conn.cursor() as cur:
+        assert _on(cur) == ["Jon Vale"]

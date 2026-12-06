@@ -543,7 +543,7 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
     run = types.ModuleType("canon.ai_canon")
     run.ai_canonize_stream = lambda **kw: iter([
         {"event": "start", "total": 2, "model": "m"},
-        {"event": "batch", "processed": 2, "canonized": 1, "skipped": 1, "guard_rejected": 0,
+        {"event": "batch", "processed": 2, "canonized": 1, "skipped": 1, "unsure": 0, "guard_rejected": 0,
          "errors": 0, "items": []},
         {"event": "done"}])
     monkeypatch.setitem(sys.modules, "canon.ai_canon", run)
@@ -574,6 +574,38 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
         for page in pages:
             await page.close()
     asyncio.run(scenario())
+
+
+def test_artists_woken_during_a_run_are_taken_by_the_run_that_follows_it(monkeypatch):
+    """AI-CANON-2: MusicBrainz's answers for a waiting name wake a run of it
+    (main._wake_ai_canon). A wake while a run is going is taken by a run of
+    the woken artists after it, in the same worker; once the worker has ended,
+    a wake starts a worker of its own."""
+    import types
+    runs = []
+
+    def stream(**kw):
+        runs.append(kw["artists"])
+        if len(runs) == 1:
+            assert not settings_router.start_aicanon_job(artists={"b"})
+        yield {"event": "done"}
+    run = types.ModuleType("canon.ai_canon")
+    run.ai_canonize_stream = stream
+    monkeypatch.setitem(sys.modules, "canon.ai_canon", run)
+    monkeypatch.setattr(settings_router, "_aicanon", dict(settings_router._aicanon, running=True))
+    monkeypatch.setattr(settings_router, "_aicanon_woken", set())
+    monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: True)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda *a: None)
+    started = []
+    monkeypatch.setattr(settings_router.threading, "Thread",
+                        lambda target, args, daemon: types.SimpleNamespace(start=lambda: started.append(args)))
+
+    settings_router._aicanon_worker(None, None, ["a"])
+
+    assert runs == [["a"], ["b"]] and started == []
+    assert settings_router._aicanon["running"] is False
+    assert settings_router.start_aicanon_job(artists={"c"})
+    assert started == [(None, None, {"c"}, False)]
 
 
 def test_no_screen_and_not_the_library_holds_a_stream_of_its_own():
