@@ -336,6 +336,8 @@ def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_pat
         assert ai_canon._guard_ok("kitarō ", kitaro, "喜多郎", checked)
         assert not ai_canon._guard_ok("London National Philharmonic Orchestra", kitaro, "喜多郎", checked)
         assert not ai_canon._guard_ok("Fenati At Piano", machine, "Munich Machine", checked)
+        # the name's own words hold it: a compound credit, not a path
+        assert ai_canon._guard_ok("Fenati At Piano With Munich Machine, The", machine, "Munich Machine", checked)
     assert not ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", True)
     assert ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", False)
 
@@ -415,14 +417,24 @@ def test_a_name_waits_for_musicbrainz_answers_and_is_shown_only_what_musicbrainz
     from mb_fakes import credit
     conn, fake, ai_canon, monkeypatch = node
     vale, group, release, recording = mbid(), mbid(), mbid(), mbid()
+    wren, wren_group, forged = mbid(), mbid(), mbid()
     with conn.cursor() as cur:
         s = Slice(cur)
         own = s.credit((s.artist(vale, "Jon Vael", sort_name="Jon"), "Jon Vael"))
         rg = s.release_group(group, "The Friends of Mr. Cairo", own)
         s.release(release, "The Friends of Mr. Cairo", rg, own, [("State of Independence", 471000, recording)])
+        # a group holding the copy's album whose releases no slice brought:
+        # shown without recordings, never waited for
+        s.release_group(wren_group, "The Friends of Mr. Cairo",
+                        s.credit((s.artist(wren, "Jon Wren", sort_name="Jon"), "Jon Wren")))
+        # the slice says MusicBrainz sorts this one under "Jon"; MusicBrainz does not
+        s.artist(forged, "Forged Name", sort_name="Jon")
         cur.execute("SELECT id::text FROM artists WHERE name = 'Jon'")
         jon = cur.fetchone()[0]
-    fake.artist(vale, "Jon Vale", disambiguation="answered by MusicBrainz")
+    fake.artist(vale, "Jon Vale", sort_name="Jon", disambiguation="answered by MusicBrainz")
+    fake.artist(wren, "Jon Wren", sort_name="Jon")
+    fake.release_group(wren_group, "The Friends of Mr. Cairo", credit(("Jon Wren", wren)))
+    fake.artist(forged, "Forged Name", sort_name="Name, Forged")
     fake.release_group(group, "The Friends of Mr. Cairo", credit(("Jon Vale", vale)))
     fake.release(release, "The Friends of Mr. Cairo", group, credit(("Jon Vale", vale)),
                  [{"title": "State of Independence", "length": 471000, "recording": recording}])
@@ -432,7 +444,7 @@ def test_a_name_waits_for_musicbrainz_answers_and_is_shown_only_what_musicbrainz
 
     assert (stats["waiting"], prompts) == (1, [])
     assert mb_answers.waiting("ai_canon", jon) and ai_canon._residue(None) == []
-    for _ in range(4):
+    for _ in range(8):
         drain()
         if not mb_answers.waiting("ai_canon", jon):
             stats = ai_canon.ai_canonize(artists={jon})
@@ -443,6 +455,27 @@ def test_a_name_waits_for_musicbrainz_answers_and_is_shown_only_what_musicbrainz
     assert (f"GID={vale} Jon Vale (answered by MusicBrainz) [sort name] groups 1: The Friends of Mr. Cairo"
             " | ALBUM: The Friends of Mr. Cairo | recordings: State of Independence 7:51") in prompts[-1]
     assert "Jon Vael" not in prompts[-1]
+    assert f"GID={wren} Jon Wren [sort name] groups 1: The Friends of Mr. Cairo | ALBUM: The Friends of Mr. Cairo\n" \
+        in prompts[-1]
+    assert forged not in prompts[-1]
     assert stats["canonized"] == 1
     with conn.cursor() as cur:
         assert _on(cur) == ["Jon Vale"]
+
+
+def test_a_remembered_pick_musicbrainz_no_longer_answers_for_is_asked_again(node):
+    """The owner's run applies a remembered med pick by MusicBrainz's name for
+    it now; a proposed artist (none of the candidates shown, so no part of the
+    digest) MusicBrainz no longer answers for leaves the memo, and the next run
+    asks the name again."""
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
+    assert ai_canon.ai_canonize()["unsure"] == 1
+    from db_pool import db_execute
+    db_execute("DELETE FROM mbws_artists WHERE mbid = %s::uuid", (ANDERSON,))
+
+    stats = ai_canon.ai_canonize(unsure=True)
+
+    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 1)
+    with conn.cursor() as cur:
+        assert _memo(cur) == []

@@ -37,6 +37,13 @@ from contextlib import contextmanager
 _mutate_lock = threading.Lock()
 _algo_wants = 0                       # how many algorithmic runs are waiting/active
 _algo_wants_lock = threading.Lock()
+# What runs when the last algorithmic run lets go: the AI work it preempted
+# (routers.settings resumes the artists a yielded AI run was woken for).
+_on_algo_released: list = []
+
+
+def on_algo_released(fn) -> None:
+    _on_algo_released.append(fn)
 
 
 @contextmanager
@@ -87,6 +94,10 @@ def algo_canon():
     finally:
         with _algo_wants_lock:
             _algo_wants -= 1
+            released = _algo_wants == 0
+        if released:
+            for fn in list(_on_algo_released):
+                fn()
 
 
 @contextmanager

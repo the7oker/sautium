@@ -21831,10 +21831,18 @@
     });
     const runCanon = async (unsure) => {
       try {
-        await fetch('/api/settings/ai/canonization/run', {
+        const r = await fetch('/api/settings/ai/canonization/run', {
           method: 'POST', headers: {'Content-Type':'application/json'},
           body: JSON.stringify({ unsure }) });
-      } catch (_) {}
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!(await r.json()).started) {
+          notices.toast({ kind: 'info', key: 'ai.canon.run', title: 'AI canonization',
+                          text: 'A run is already going; start this one when it ends.' });
+        }
+      } catch (e) {
+        notices.toast({ kind: 'error', key: 'ai.canon.run', title: 'AI canonization',
+                        text: escapeProfileHtml(`The run did not start: ${e.message}`) });
+      }
       renderAI(root, { look: false });   // picks up running state + stream
     };
     onAction('[data-action="run-canon"]', () => runCanon(false));

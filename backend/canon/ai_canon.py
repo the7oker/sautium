@@ -230,7 +230,8 @@ _CONTEXT_SQL = """
     SELECT
       (SELECT string_agg(title, ' / ' ORDER BY rank, title)
          FROM (SELECT * FROM named ORDER BY rank, title LIMIT %(albums)s) x) AS albums,
-      (SELECT string_agg(DISTINCT g.name, ', ') FROM al
+      (SELECT COALESCE(array_agg(title ORDER BY rank, title), '{}') FROM named) AS all_albums,
+      (SELECT string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM al
          JOIN album_genres ag ON ag.album_id = al.id JOIN genres g ON g.id = ag.genre_id) AS genres,
       (SELECT substr(av.directory_path, length(rtrim(r.p, '/')) + 2) FROM al
          JOIN album_variants av ON av.album_id = al.id
@@ -257,10 +258,10 @@ def _context(artist_id, gids, name=None, asks=None):
     import library_root
     ctx = db_query(_CONTEXT_SQL, {"a": artist_id, "folders": library_root.paths(),
                                   "albums": _ALBUMS, "titles": _TITLES})[0]
-    titles = [(t, s) for t, s in ctx.pop("all_titles")]
+    albums, titles = ctx.pop("all_albums"), [(t, s) for t, s in ctx.pop("all_titles")]
     if asks is not None:
-        return ctx, _answered_candidates(name, gids, ctx, titles, asks)
-    return ctx, _candidates(name, gids, ctx, titles)
+        return ctx, _answered_candidates(name, gids, albums, titles, asks)
+    return ctx, _candidates(name, gids, albums, titles)
 
 
 # ─── candidates and their discographies ───────────────────────────────────
@@ -279,6 +280,8 @@ _SORT_SQL = """
     UNION SELECT a.gid::text FROM mb_artist a WHERE f_unaccent(a.sort_name) = f_unaccent(%(n)s)
     UNION SELECT a.gid::text FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
            WHERE lower(al.sort_name) = lower(%(n)s)
+    UNION SELECT a.gid::text FROM mb_artist_alias al JOIN mb_artist a ON a.id = al.artist
+           WHERE f_unaccent(al.sort_name) = f_unaccent(%(n)s)
 """
 # The MB artists one part of a compound name is the name or an alias of
 # (canon.content.name_parts' own lookup).
@@ -292,15 +295,16 @@ _PART_SQL = """
 # notes off, or the title before its bracketed note) with their lengths.
 _DISCOGRAPHY_SQL = """
     WITH c AS (SELECT a.id, a.gid FROM mb_artist a WHERE a.gid = ANY(%(g)s::uuid[])),
-    g AS (SELECT DISTINCT c.gid, rg.name, rg.type FROM c
+    g AS (SELECT DISTINCT c.gid, rg.id, rg.name, rg.type FROM c
             JOIN mb_artist_credit_name cn ON cn.artist = c.id
             JOIN mb_release_group rg ON rg.artist_credit = cn.artist_credit),
     k AS (SELECT lower(f_unaccent(t)) AS key, min(s) AS s
             FROM unnest(%(keys)s::text[], %(secs)s::float8[]) AS u(t, s) GROUP BY 1)
     SELECT c.gid::text AS gid, m.name, COALESCE(m.comment, '') AS comment,
            (SELECT count(*) FROM g WHERE g.gid = c.gid) AS groups,
-           ARRAY(SELECT g.name FROM g WHERE g.gid = c.gid
-                  ORDER BY g.type IS DISTINCT FROM 1, g.name LIMIT %(groups)s) AS some_groups,
+           ARRAY(SELECT x.name FROM (SELECT g.name, bool_and(g.type IS DISTINCT FROM 1) AS other
+                                       FROM g WHERE g.gid = c.gid GROUP BY g.name) x
+                  ORDER BY x.other, x.name LIMIT %(groups)s) AS some_groups,
            ARRAY(SELECT x.t FROM (
                    SELECT DISTINCT ON (k.key) k.key,
                           r.name || CASE WHEN r.length IS NULL THEN ''
@@ -309,7 +313,7 @@ _DISCOGRAPHY_SQL = """
                      FROM mb_artist_credit_name cn JOIN mb_recording r ON r.artist_credit = cn.artist_credit
                      JOIN k ON k.key = lower(f_unaccent(r.name))
                     WHERE cn.artist = c.id
-                    ORDER BY k.key, abs(r.length / 1000.0 - k.s) NULLS LAST) x
+                    ORDER BY k.key, abs(r.length / 1000.0 - k.s) NULLS LAST, r.gid) x
                   ORDER BY x.off NULLS LAST, x.key LIMIT %(recordings)s) AS recordings
       FROM c JOIN mb_artist m ON m.id = c.id
 """
@@ -329,6 +333,15 @@ def _title_keys(titles) -> list:
     return sorted(keys, key=lambda k: (k[0], k[1] or 0))
 
 
+def _parts(name) -> list:
+    """A compound name's parts (canon.match's separators, and feat., vs.,
+    pres., x), the first credited first."""
+    from canon.content import _COLLAB_SEP
+    from canon.match import _PHANTOM_SEP
+    return [p.strip() for p in re.split(_COLLAB_SEP + "|" + _PHANTOM_SEP + r"|\s+(?:feat\.?|ft\.?|vs\.?|pres\.?|x)\s+",
+                                        name or "", flags=re.IGNORECASE) if p and p.strip()]
+
+
 def _wider(name) -> dict:
     """gid → how a candidate beyond the reading's holds `name`: by its sort
     name or an alias's sort name, or as the name or an alias of a part of a
@@ -336,15 +349,12 @@ def _wider(name) -> dict:
     the reading's own artist of it). On a node fed by slices these are the
     slice's rows: they only nominate, and are shown as MusicBrainz answers
     them (_answered_candidates)."""
-    from canon.content import _COLLAB_SEP
-    from canon.match import _PHANTOM_SEP
     out = {}
     if not (name or "").strip():
         return out
     for r in db_query(_SORT_SQL, {"n": name}):
         out.setdefault(r["gid"], "sort name")
-    parts = [p.strip() for p in re.split(_COLLAB_SEP + "|" + _PHANTOM_SEP + r"|\s+(?:feat\.?|ft\.?|vs\.?|pres\.?|x)\s+",
-                                         name, flags=re.IGNORECASE) if p and p.strip()]
+    parts = _parts(name)
     if len(parts) > 1:
         for i, p in enumerate(parts):
             for r in db_query(_PART_SQL, {"p": p}):
@@ -369,7 +379,7 @@ def _ranked(cands: list) -> list:
                                         -c["groups"], c["name"], c["gid"]))
 
 
-def _candidates(name, gids, ctx, titles) -> list:
+def _candidates(name, gids, albums, titles) -> list:
     """The candidates of a residue name as this node's MusicBrainz rows hold
     them, each with what a person would weigh: its disambiguation, how it
     holds the name, how many groups it has and a few of them, an album the
@@ -383,7 +393,6 @@ def _candidates(name, gids, ctx, titles) -> list:
     keys = _title_keys(titles)
     rows = db_query(_DISCOGRAPHY_SQL, {"g": list(via), "keys": [k for k, _ in keys], "secs": [s for _, s in keys],
                                        "groups": _GROUPS, "recordings": _RECORDINGS})
-    albums = [a for a in (ctx.get("albums") or "").split(" / ") if a]
     held = release_title_keys([r["gid"] for r in rows]) if albums else {}
     return _ranked([{"gid": r["gid"], "name": r["name"], "comment": r["comment"], "via": via[r["gid"]],
                      "groups": r["groups"], "some_groups": r["some_groups"],
@@ -402,7 +411,24 @@ def _clock(ms) -> str:
     return "" if ms is None else f" {ms // 60000}:{(ms // 1000) % 60:02d}"
 
 
-def _answered_candidates(name, gids, ctx, titles, asks) -> object:
+def _held_by(name, via, data):
+    """How MusicBrainz's answer `data` holds `name` — the slice's nomination
+    `via` borne out by MusicBrainz's own name, sort name and aliases, folded
+    as _fold folds a title; None when the answer does not bear it out. A
+    reading's candidate is the reading's (confirm checked it already)."""
+    if via == "reading":
+        return via
+    names = {_fold(data["name"])} | {_fold(a["name"]) for a in data.get("aliases") or ()}
+    if via == "sort name":
+        sorts = {_fold(data.get("sort_name"))} | {_fold(a.get("sort_name")) for a in data.get("aliases") or ()}
+        return via if _fold(name).strip() in sorts else None
+    parts = [_fold(p) for p in _parts(name)]
+    if parts and parts[0] in names:
+        return "first part"
+    return "part" if any(p in names for p in parts[1:]) else None
+
+
+def _answered_candidates(name, gids, albums, titles, asks) -> object:
     """On a node fed by slices: the candidates as MusicBrainz answers them,
     never as a slice's rows. The slice's rows only nominate — the first
     _CONFIRM_CANDIDATES of _candidates' order —, and each is shown as
@@ -415,8 +441,8 @@ def _answered_candidates(name, gids, ctx, titles, asks) -> object:
     from canon import confirm
     from discography import _pick_order, release_match_key
     import mb_backend as mb
-    nominated = _candidates(name, gids, ctx, titles)[:_CONFIRM_CANDIDATES]
-    albums = {release_match_key(a): a for a in (ctx.get("albums") or "").split(" / ") if a}
+    nominated = _candidates(name, gids, albums, titles)[:_CONFIRM_CANDIDATES]
+    albums = {release_match_key(a): a for a in albums}
     keys = {}
     for k, secs in _title_keys(titles):
         keys.setdefault(_fold(k), secs)
@@ -428,6 +454,9 @@ def _answered_candidates(name, gids, ctx, titles, asks) -> object:
             continue
         if not art.known or art.mbid in out:
             continue
+        via = _held_by(name, c["via"], art.data)
+        if via is None:
+            continue
         groups = confirm.release_groups(art.mbid, asks)
         if groups is confirm.WAIT:
             waiting = True
@@ -436,11 +465,13 @@ def _answered_candidates(name, gids, ctx, titles, asks) -> object:
         recordings = []
         if fit:
             order = _pick_order(mb.fetch_release_tracklists(fit[0]["mbid"]))
-            rel = confirm.release(order[0]["release_mbid"], asks) if order else None
+            # No release of the group here: no recordings to show, and
+            # nothing to wait for (confirm.WAIT is None)
+            rel = confirm.release(order[0]["release_mbid"], asks) if order else False
             if rel is confirm.WAIT:
                 waiting = True
                 continue
-            if rel is not None and rel.known \
+            if rel and rel.known \
                     and (rel.data.get("group") or {}).get("mbid") == fit[0]["mbid"]:
                 best = {}
                 for t in rel.data["tracks"]:
@@ -452,10 +483,10 @@ def _answered_candidates(name, gids, ctx, titles, asks) -> object:
                     if k not in best or (off is not None and (best[k][0] is None or off < best[k][0])):
                         best[k] = (off, t["title"] + _clock(t["length_ms"]))
                 recordings = [v for _, v in sorted(best.values(), key=lambda x: (x[0] is None, x[0] or 0, x[1]))]
-        shown = sorted(groups, key=lambda g: (g["primary_type"] != "Album", g["title"]))
+        shown = list(dict.fromkeys(g["title"] for g in sorted(
+            groups, key=lambda g: (g["primary_type"] != "Album", g["title"]))))
         out[art.mbid] = {"gid": art.mbid, "name": art.data["name"], "comment": art.data["disambiguation"] or "",
-                         "via": c["via"], "groups": len(groups),
-                         "some_groups": [g["title"] for g in shown[:_GROUPS]],
+                         "via": via, "groups": len(groups), "some_groups": shown[:_GROUPS],
                          "album": sorted({albums[release_match_key(g["title"])] for g in fit})[:2],
                          "recordings": recordings[:_RECORDINGS]}
     return confirm.WAIT if waiting else _ranked(list(out.values()))
@@ -726,8 +757,13 @@ def not_sure() -> dict:
     level: med (a run including names it was not sure of applies them),
     low (never applied)."""
     out = {"med": 0, "low": 0}
-    for r in db_query("""SELECT conf::text AS conf, count(*) AS n FROM ai_artist_abstentions
-                          WHERE kind = 'unsure' GROUP BY 1"""):
+    for r in db_query("""
+        SELECT ab.conf::text AS conf, count(*) AS n FROM ai_artist_abstentions ab
+         WHERE ab.kind = 'unsure'
+           AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.name = ab.name)
+           AND EXISTS (SELECT 1 FROM artists a JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
+                         JOIN owned_files f ON f.track_id = ta.track_id WHERE a.name = ab.name)
+         GROUP BY 1"""):
         out[r["conf"]] = r["n"]
     return out
 
@@ -808,14 +844,20 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
             return
         residue = _residue(limit, since=since, artists=artists)
-        mark = db_query(mb.MB_DATA_MARK_SQL)[0]["v"]
+        # On a node fed by slices every candidate is shown as MusicBrainz
+        # answered it, so the shown text holds what decided; the slices'
+        # mark there would change at every slice of any name and ask every
+        # remembered name again. A dump node's rows decide unshown (a
+        # proposal's lookup, the guard's aliases): its mark is in the digest.
+        mark = "" if checked else db_query(mb.MB_DATA_MARK_SQL)[0]["v"]
         memo = _memo([a["name"] for a in residue])
         enriched, remembered, waiting, kept = [], [], 0, 0
         for a in residue:
             # A node fed by slices shows MusicBrainz's own answers: a name
             # whose answers are not here yet waits for them, and their
             # arrival wakes a run of it (main._register_mb_wakers, "ai_canon").
-            asks = mb_answers.Asks("ai_canon", a["id"], mb_answers.PRIORITY_OWNED) if checked else None
+            # Below the algorithmic canon's own asks (PRIORITY_OWNED)
+            asks = mb_answers.Asks("ai_canon", a["id"], mb_answers.PRIORITY_DISCOVERY) if checked else None
             ctx, cands = _context(a["id"], a["gids"], a["name"], asks)
             if asks is not None:
                 asks.flush()
@@ -846,7 +888,11 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             for it, m in remembered:
                 mb_name = _mb_name(m["mbid"], checked)
                 if mb_name is None:
+                    # The artist it was not sure of is gone from MusicBrainz's
+                    # rows here: the next run asks the name again
                     st["skipped"] += 1
+                    if not dry_run:
+                        db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": it["name"]})
                     continue
                 d = {"pick": f"PROPOSE: {mb_name}" if m["proposed"] else m["mbid"], "conf": m["conf"],
                      "why": m["why"]}

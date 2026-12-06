@@ -15,6 +15,7 @@ passed over; the trail's rules, the notices and the identity are stood in for
 """
 
 import asyncio
+import contextlib
 import json
 import sys
 import threading
@@ -619,6 +620,34 @@ def test_artists_woken_during_a_run_are_taken_by_the_run_that_follows_it(monkeyp
     assert settings_router._aicanon["running"] is False
     assert settings_router.start_aicanon_job(artists={"c"})
     assert started == [(None, None, {"c"}, False)]
+
+
+def test_a_woken_run_the_algorithmic_canon_preempted_runs_again_when_it_lets_go(monkeypatch):
+    """A woken run yields to the algorithmic canon between batches; its
+    artists, whose waits are over, run again when the last algorithmic run
+    lets go — an event (canon.on_algo_released), never a timer."""
+    import types
+    import canon
+    run = types.ModuleType("canon.ai_canon")
+    run.ai_canonize_stream = lambda **kw: iter([{"event": "done", "yielded": True}])
+    monkeypatch.setitem(sys.modules, "canon.ai_canon", run)
+    monkeypatch.setattr(settings_router, "_aicanon", dict(settings_router._aicanon, running=True))
+    monkeypatch.setattr(settings_router, "_aicanon_woken", set())
+    monkeypatch.setattr(settings_router, "_aicanon_deferred", set())
+    monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: True)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda *a: None)
+    monkeypatch.setattr(canon, "_on_algo_released", [settings_router.resume_deferred_aicanon])
+    monkeypatch.setattr(canon, "_dump_lock_held", contextlib.contextmanager(lambda: (yield True)))
+    started = []
+    monkeypatch.setattr(settings_router.threading, "Thread",
+                        lambda target, args, daemon: types.SimpleNamespace(start=lambda: started.append(args)))
+
+    settings_router._aicanon_worker(None, None, ["a"])
+    assert started == [] and settings_router._aicanon_deferred == {"a"}
+
+    with canon.algo_canon():
+        assert started == []
+    assert started == [(None, None, {"a"}, False)] and settings_router._aicanon_deferred == set()
 
 
 def test_no_screen_and_not_the_library_holds_a_stream_of_its_own():

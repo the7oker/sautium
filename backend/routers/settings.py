@@ -169,6 +169,17 @@ _aicanon_lock = threading.Lock()
 # Artists MusicBrainz's answers woke while a run was going: the run that
 # follows it takes them.
 _aicanon_woken: set = set()
+# Artists a woken run gave up when the algorithmic canon preempted it: run
+# again when the algorithmic canon lets go (canon.on_algo_released).
+_aicanon_deferred: set = set()
+
+
+def resume_deferred_aicanon() -> None:
+    with _aicanon_lock:
+        artists = set(_aicanon_deferred)
+        _aicanon_deferred.clear()
+    if artists:
+        start_aicanon_job(artists=artists)
 
 
 def _aicanon_should_run() -> bool:
@@ -224,6 +235,8 @@ def _aicanon_worker(limit: Optional[int], since=None, artists=None, unsure: bool
                     elif ev["event"] == "done":
                         _aicanon.update(skipped_reason=ev.get("skipped"), stopped=ev.get("stopped"),
                                         waiting=ev.get("waiting", 0))
+                        if ev.get("yielded") and artists:
+                            _aicanon_deferred.update(artists)
                 _tell_library_streams("canonization")
             # The run ends under the lock a wake takes: an artist woken after
             # this read starts a run of its own, never one left to a worker
@@ -235,6 +248,8 @@ def _aicanon_worker(limit: Optional[int], since=None, artists=None, unsure: bool
                     _aicanon["running"] = False
                     ended = True
                     break
+                _aicanon.update(total=0, processed=0, canonized=0, skipped=0, unsure=0,
+                                guard_rejected=0, errors=0, stopped=None, waiting=0)
             since, unsure = None, False
     except Exception:
         logging.getLogger(__name__).exception("ai_canon worker crashed")

@@ -2626,6 +2626,9 @@ def _register_mb_wakers() -> None:
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
     mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
     mb_answers.on_ready("ai_canon", _wake_ai_canon)
+    from canon import on_algo_released
+    from routers.settings import resume_deferred_aicanon
+    on_algo_released(resume_deferred_aicanon)
     mb_answers.on_ready("slice_check", _evaluate_slice_checks)
     mb_answers.on_unknown(_uncheck_slices)
 

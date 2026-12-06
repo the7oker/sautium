@@ -33,3 +33,7 @@ CREATE TABLE IF NOT EXISTS ai_artist_abstentions (
     why      TEXT NOT NULL DEFAULT '',
     asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The AI canon's candidates held by an alias's sort name (canon/ai_canon._SORT_SQL).
+CREATE INDEX IF NOT EXISTS idx_mb_artist_alias_sortname_lower ON mb_artist_alias(lower(sort_name));
+CREATE INDEX IF NOT EXISTS idx_mb_artist_alias_sortname_unaccent ON mb_artist_alias(f_unaccent(sort_name));
