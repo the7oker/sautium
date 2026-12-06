@@ -182,7 +182,9 @@ const store = Object.assign({}, cfg.store || {});
 const session = {};
 const asked = [], sent = {}, sealed = {}, how = {};
 const ctx = {
-  window: { addEventListener() {}, dispatchEvent() {} },
+  // The page's listeners by event, for a scenario to fire (storage)
+  window: { listeners: {}, addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+            dispatchEvent() {} },
   localStorage: {
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -193,8 +195,11 @@ const ctx = {
     setItem: (k, v) => { session[k] = String(v); },
     removeItem: (k) => { delete session[k]; },
   },
-  location: { origin, hash: cfg.hash || '', pathname: '/', search: '' },
-  document: { readyState: 'complete', addEventListener() {}, getElementById: () => null },
+  location: { origin, hash: cfg.hash || '', pathname: '/', search: '', reloads: 0,
+              reload() { this.reloads += 1; } },
+  // `gate`: the sign-in gate stands on the page
+  document: { readyState: 'complete', addEventListener() {},
+              getElementById: (id) => (cfg.gate && id === 'auth-gate' ? {} : null) },
   history: { replaceState() {} },
   crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
@@ -260,7 +265,8 @@ ctx.fetch = ctx.window.fetch;      // the page's global is its window
   } catch (e) {
     thrown = e.constructor.name + ': ' + e.message;
   }
-  process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, store, session, node: hex(identity.publicKey) }));
+  process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, store, session,
+                                         reloads: ctx.location.reloads, node: hex(identity.publicKey) }));
 })();
 """
 
@@ -836,6 +842,90 @@ def test_a_pin_is_a_key_or_nothing():
     out = _page("window.Sautium.auth.acceptNode('not a key'); return null",
                 store={**_SIGNED_IN, "sautium.node_pubkey": "cd" * 32})
     assert "sautium.node_pubkey" not in out["store"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_signing_out_here_forgets_the_token_alone_and_asks_the_node_nothing():
+    """Sign out › This device (B-251): the token goes and the page starts
+    again; the node is asked nothing (the token is one for every paired
+    browser — forgetting it revokes nothing). The pinned identity stays, so
+    the next sign-in here still asks before it goes to another node."""
+    pin = {"sautium.node_pubkey": "cd" * 32, "sautium.pin_pending": "1"}
+    out = _page("window.Sautium.auth.signOutHere(); return null", store={**_SIGNED_IN, **pin})
+    assert out["store"] == pin and out["reloads"] == 1
+    assert out["asked"] == ["/api/settled"]
+    out = _page("window.Sautium.auth.signOutHere(); return await window.Sautium.auth.login('x')",
+                store={**_SIGNED_IN, "sautium.node_pubkey": "cd" * 32}, replies={"/api/auth/login": [[200]]})
+    assert out["thrown"] == "NodeChanged: node identity changed" and "/api/auth/login" not in out["asked"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_every_other_tab_starts_again_when_the_token_goes():
+    """The token is the origin's: signed out in one tab, every other tab of
+    the browser starts again (and meets the gate) rather than keep running
+    under the gate; a token replaced elsewhere leaves a working tab as it
+    is, and starts one that waits at the gate."""
+    fire = ("const fire = (key) => window.listeners.storage.forEach((f) => f({ key })); "
+            "localStorage.setItem('sautium.device_token', 'new token'); fire('sautium.device_token'); "
+            "fire('sautium.node_pubkey'); const replaced = location.reloads; "
+            "localStorage.removeItem('sautium.device_token'); fire('sautium.device_token'); ")
+    out = _page(fire + "return replaced", store=dict(_SIGNED_IN))
+    assert out["result"] == 0 and out["reloads"] == 1
+    out = _page(fire + "return replaced", store=dict(_SIGNED_IN), gate=True)
+    assert out["result"] == 1 and out["reloads"] == 2
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_signing_out_every_other_device_keeps_this_one_on_the_fresh_token():
+    """Sign out › All other devices: signed and boxed, this browser takes the
+    fresh token the node seals back and stays on its page; a refusal leaves
+    the token as it was, and so does another node answering."""
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[200]]})
+    assert out["result"] is True and out["store"]["sautium.device_token"] == "fresh token"
+    assert out["how"]["/api/auth/logout-all"] == [{"method": "POST", "signed": True}]
+    assert out["reloads"] == 0
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[503]]})
+    assert out["result"] is False and out["store"] == _SIGNED_IN
+    out = _page("return await window.Sautium.auth.logoutEverywhere()",
+                store={**_SIGNED_IN, "sautium.node_pubkey": "cd" * 32}, replies={"/api/auth/logout-all": [[200]]})
+    assert out["result"] is False and out["thrown"] is None and "/api/auth/logout-all" not in out["asked"]
+    assert out["store"]["sautium.device_token"] == "old token"
+
+
+_SIGN_OUT_WORDS = r"""
+const fs = require('node:fs');
+const shell = fs.readFileSync(process.argv[process.argv.length - 2], 'utf8');
+const a = shell.indexOf('  function signOutWords(st)'), b = shell.indexOf('  // Resolves', a);
+if (a < 0 || b < 0) throw new Error('signOutWords not found');
+eval(shell.slice(a, b));
+console.log(JSON.stringify(JSON.parse(process.argv[process.argv.length - 1]).map(signOutWords)));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_sign_out_sheet_says_the_way_back_before_the_tap():
+    """The way back after Sign out › This device is the node's: its
+    password, or where it has none its host's pairing code — the launcher's
+    window or the console's ./sautium pair; a status not read says both.
+    That it revokes nothing is said under ⓘ, with what to do for a lost
+    device."""
+    statuses = [{"password_login": True, "launcher": False}, {"password_login": False, "launcher": True},
+                {"password_login": False, "launcher": False}, None]
+    out = subprocess.run(["node", "-e", _SIGN_OUT_WORDS, "--",
+                          str(ROOT / "backend" / "static" / "app-shell.js"), json.dumps(statuses)],
+                         capture_output=True, text=True, check=True, timeout=30).stdout
+    password, launcher, console, unread = json.loads(out)
+    assert password["here"].endswith("you need the account password.")
+    assert "pairing code" not in password["here"]
+    assert "“Open Web UI”" in launcher["here"] and "./sautium pair" not in launcher["here"]
+    assert "./sautium pair" in console["here"] and "Open Web UI" not in console["here"]
+    assert "account password" in unread["here"] and "pairing code" in unread["here"]
+    for words in (password, launcher, console, unread):
+        assert words["hereMore"].startswith("Signing out here revokes nothing")
+        assert "“All other devices”" in words["hereMore"]
+        assert words["others"].endswith("This one stays signed in.")
 
 
 def test_a_refusal_at_the_credential_doors_names_the_field_never_its_value(doors):
