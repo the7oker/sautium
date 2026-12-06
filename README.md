@@ -164,6 +164,10 @@ The app detects the tier itself at every start (`docs/design/HARDWARE-TIERS.md`)
 — there is nothing to choose. A tier decides what the node computes locally,
 never what it stores or plays.
 
+| Tier | Machine | What you get |
+|---|---|---|
+| **Nano** | A small board or a machine with under 8 GB of memory, or one whose Docker data sits on a microSD card or a USB stick, or that has under 25 GB free for it — Linux with Docker | Library, player, HQPlayer, DLNA and the browser, search by names and titles, the assistant, the network. Nothing is analysed here and no AI model runs: sound features come from other Sautium nodes, for radio and similar tracks; search by sound is off. |
+
 | | Lite | Standard | Curator |
 |---|---|---|---|
 | CPU | x86-64 with AVX2, 4 cores, any Apple Silicon, or a 64-bit Arm board such as a Raspberry Pi 5 (Docker) | 6+ cores | 8+ cores |
@@ -172,10 +176,13 @@ never what it stores or plays.
 | GPU | none | NVIDIA ≥ 6 GB (Turing or newer) or Apple Silicon with 16 GB | NVIDIA ≥ 8 GB (Ampere or newer) or an M-Pro-class Mac |
 | What you get | Library, every output, enrichment, the peer network and chat, text and sound search (the first sound query warms the encoder for 1–3 min), similarity and radio over your own files' sound analysis (about a day per 5 000 tracks on a Raspberry Pi 5). Instrument recognition is off by default — it arrives from the network — and is yours to switch on, with this machine's estimate beside the switch. | Everything; analysing a large library is an overnight job; instrument recognition on by default, yours to switch off. | Everything, in hours to a day; serves analysis and catalogue slices to peers. |
 
-Unsupported: less than 8 GB RAM, a hard disk (model cold-loads take minutes
-even on a fast one), 32-bit systems. The first run downloads ~6–8 GB of
-models and runtime; the database grows by about 3 GB per 10,000 analysed
-tracks, plus the optional ~21 GB MusicBrainz catalogue.
+The tier is detected automatically. First run downloads ~6–8 GB of models
+(none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
+offered on Nano). Not supported: less than 8 GB RAM on Windows and macOS, a
+hard disk instead of an SSD for the full node, 32-bit systems.
+
+On a hard disk the models' cold loads take minutes even on a fast one; the
+database grows by about 3 GB per 10,000 analysed tracks.
 
 ## What leaves your machine
 

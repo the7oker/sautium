@@ -195,6 +195,16 @@ secret); a compromised build of the client. Exposure beyond the LAN — a
 "headless" mode, multiple users — is outside this model: it would need real
 per-user credentials, not only a TLS front.
 
+Lost a device: remove it from your tailnet, if it is in one, then press
+**Sign out** › **All other devices** on another device and sign in again on
+the others — with the account password, or a pairing code from the machine
+that runs the node.
+
+Never turn on Tailscale Funnel, or any other public route, for a Sautium
+node: the Web UI and the media ports are built for your LAN and your own
+tailnet, not for the open internet. On Linux, `./sautium status` warns when
+Funnel is on.
+
 A Docker node on Docker Desktop (Windows, macOS) whose peer port is forwarded
 to the container sees every peer as one address — the one Docker's forwarder
 connects from — so its per-address limits are one limit for the whole network

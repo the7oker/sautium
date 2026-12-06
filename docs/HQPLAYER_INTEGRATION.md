@@ -3050,6 +3050,10 @@ across rate families is the one setting that ran a 16 GB Pi out of memory
 (engine 6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a
 family HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
 
+With the controller off (Raspberry Pi OS's `cgroup_disable=memory`) a
+`MemoryMax=` has no effect, and after a restart Sautium puts a Benchmark's
+test setting back at HQPlayer's first answer.
+
 **Started, stopped and set from the Web UI** (since 2026-12-01).
 On a Linux node with the host agent, `./sautium hqplayer`
 — run once HQPlayer Desktop's package is installed, before or after

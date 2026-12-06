@@ -11344,7 +11344,7 @@
         <div class="hqp-section-label">HQPlayer on this computer</div>
         <div class="hqp-row"><span class="hqp-row-label">State</span>
           <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : '—'}</span></div>
-        ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding (often after its DAC was unplugged). Restart brings it back.</p>' : ''}
+        ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding. Restart brings it back.</p>' : ''}
         ${dacRow}
         ${noticeState('hqplayer-dac')}
         ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
