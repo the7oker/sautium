@@ -106,10 +106,10 @@ the LAN behind unguessable links and is not meant for anything beyond it.
 
 - **Not in the list:** turn on Allow control from network and press Rescan
   network, or add it by address. Check that its firewall lets UDP and TCP 4321 in.
-- **"Not answering":** HQPlayer is closed, or its control port is blocked.
-  An Embedded box in its trial mode stops answering after half an hour while
-  the scan still sees it — its row reads "Found, but its control is closed"
-  until you pick it; restart it or register it.
+- **"Not answering":** its control port refuses Sautium — closed, blocked, or
+  an Embedded box whose trial half-hour is over while the scan still sees it.
+  In the list before you pick it, that row reads "Found, but its control is
+  closed". Open the port, or restart or register the box.
 - **Commands refused:** while it has no internet access, HQPlayer 6 refuses
   every change from a client that does not authenticate, and Sautium's does
   not. Give HQPlayer's computer internet access.

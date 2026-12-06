@@ -791,7 +791,8 @@ comes after the control port answers again — so neither can end the wait.
   the node's own Play ("Output events", below). A take-back that
   controller stops before it plays — Roon's own Stop, sent a set time after
   its Pause (5 s, recorded), landing on a start made meanwhile — is that
-  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon coexistence): a Stop the node did not send while a start asked
+  controller's stop, not HQPlayer's refusal (since 2026-11-10, Roon
+  coexistence): a Stop the node did not send while a start asked
   for under another controller's hold goes — a Play pressed, a new queue
   played — that controller holding HQPlayer paused (its own Stop due) or
   HQPlayer having started it (its audio left: one playing answer at 0 s is

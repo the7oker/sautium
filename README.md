@@ -161,9 +161,10 @@ itself (`docs/RELEASING.md` § The installers' checksums).
 ## Requirements
 
 The app detects the tier itself at every start (`docs/design/HARDWARE-TIERS.md`)
-— there is nothing to choose; Nano is set once, by the console setup of a Linux
-node, from the machine it is born on. A tier decides what the node computes locally,
-never what it stores or plays.
+— there is nothing to choose. Nano is chosen by the console setup of a Linux
+node from the machine it is born on (`./sautium setup --preset full` changes
+it). A tier decides what the node computes locally, never what it stores or
+plays.
 
 | Tier | Machine | What you get |
 |---|---|---|
