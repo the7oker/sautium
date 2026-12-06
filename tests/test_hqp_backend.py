@@ -4412,7 +4412,7 @@ def test_overlapping_intents_keep_their_own_commands(fake):
     and the first one finishing does not blind the second."""
     from hqplayer_client import CommandOutcome
     b = HqpBackend(emit=lambda *_: None, queue=CanonicalQueue())
-    out = lambda cmd, result="OK": CommandOutcome(1.0, "h", 1, cmd, {}, result)  # noqa: E731
+    out = lambda cmd, result="OK": CommandOutcome(1.0, "h", 1, cmd, {}, result, at=1.0)  # noqa: E731
     a_open, b_open, a_done = threading.Event(), threading.Event(), threading.Event()
     seen = {}
 
@@ -10054,6 +10054,60 @@ def test_a_rotation_whose_write_fails_is_an_error_of_its_own_and_the_play_goes_o
     assert tracker.written(10)
     assert re.search(r"listening session [0-9a-f-]{36} was not opened .*: the database is gone", caplog.text)
     assert _wait(lambda: fake.state == int(PlaybackState.PLAYING))
+
+
+def test_the_end_of_a_queue_a_rotation_archived_is_its_sessions_once_the_queue_holds_more(monkeypatch):
+    """The rotation archived the queue as it held its items: that queue's end,
+    those items unchanged, has no session of its own to close. A radio that
+    follows a queue whose clear the output refused keeps its generation, and
+    its fill appended is the new session's queue: its end archives that
+    session (review round 1 of PLAYBACK-LOCKS-1)."""
+    from playback import sessions
+    written = []
+    monkeypatch.setattr(sessions, "_archive_and_open_session",
+                        lambda slots, origin, *a, **k: written.append(
+                            (origin, [t for t, _m, _a in slots], k.get("new_id"), k.get("target"))))
+    q = queue_mod.CanonicalQueue()
+    q.replace([_item("/m/1.flac", 1), _item("/m/2.flac", 2)])
+    sessions.rotate_session(q, "radio")
+    sessions.close_active_session(q)                 # the same items: moot
+    assert tracker.written(10)
+    assert [w[0] for w in written] == ["radio"]
+    opened = written[0][2]
+    q.append([_item("/m/3.flac", 3)])
+    sessions.close_active_session(q)
+    assert tracker.written(10)
+    assert written[1] == ("mix", ["track-1", "track-2", "track-3"], None, opened)
+
+
+@pytest.mark.parametrize("then", ["its end", "the same play again"])
+def test_a_rotation_whose_write_fails_leaves_the_session_the_database_holds(monkeypatch, caplog, then):
+    """A rotation whose write failed opened nothing: the database's active
+    session stands, and what this process knows goes back to it — the end of
+    the queue closes that one, and the same Play pressed again is no double
+    tap of a session never written (review round 1 of PLAYBACK-LOCKS-1)."""
+    from playback import sessions
+    written = []
+
+    def write(slots, origin, *a, **k):
+        if not written:
+            written.append("failed")
+            raise RuntimeError("the database is gone")
+        written.append((origin, k.get("target"), k.get("new_id") is not None))
+    monkeypatch.setattr(sessions, "_archive_and_open_session", write)
+    caplog.set_level(logging.ERROR)
+    q = queue_mod.CanonicalQueue()
+    q.replace([_item("/m/1.flac", 1)])
+    sessions.rotate_session(q, "album")
+    assert tracker.written(10) and "the database is gone" in caplog.text
+    if then == "its end":
+        sessions.close_active_session(q)
+        assert tracker.written(10)
+        assert written[1:] == [("mix", None, False)]      # the one open, whichever it is
+    else:
+        sessions.rotate_session(q, "album")
+        assert tracker.written(10)
+        assert written[1:] == [("album", None, True)]
 
 
 @pytest.mark.parametrize("case", ["database", "busy", "clear refused", "taken"])

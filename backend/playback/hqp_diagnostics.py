@@ -196,8 +196,9 @@ class Attempt:
     # When its entry was taken: its first transport command went onto the
     # connection, or HQPlayer's own advance was seen (started)
     take: Optional[float] = None
-    # ...and by the wall clock, its command's answer or the advance's tick:
-    # where the meter's length of the entry counts from it (_ran_out)
+    # ...and the same moment by the wall clock (CommandOutcome.at less the
+    # round trip; the advance's tick's TrackStatus.at): where the meter's
+    # length of the entry counts from it (_ran_out)
     take_at: Optional[float] = None
     # What HQPlayer's meter stream showed, as the latest tick read it
     # (playback.hqp_meter.HqpMeter.seen): its sessions and runs of sound
@@ -274,7 +275,8 @@ class Attempt:
                 self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
-                self.take, self.take_at = o.sent or o.ts, o.at
+                self.take = o.sent or o.ts
+                self.take_at = o.at - (o.ts - self.take)
             if command == "SelectTrack" and o.result == "OK":
                 self.slot = int(o.attributes.get("index") or 0) or self.slot
             if command == "Seek" and not o.failed:

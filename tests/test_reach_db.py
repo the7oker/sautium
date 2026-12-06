@@ -535,7 +535,7 @@ def test_a_file_listen_that_ends_inside_the_canons_rewrite_is_written_where_the_
         end.join(5)
         assert not end.is_alive() and tracker._play_session is None     # the tick waited for nothing
         assert _waiting_on_a_lock(node)                 # the save waits on the rewrite
-        assert [s.started_at for s in tracker._saving] == [started]
+        assert [s.started_at for s in tracker._saving if isinstance(s, tracker._PlaySession)] == [started]
     finally:
         rewrite.commit()
     assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]

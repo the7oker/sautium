@@ -648,8 +648,10 @@ def test_the_tail_after_hqplayers_own_advance_is_no_start_and_what_follows_its_g
 def test_an_attempt_takes_its_entry_when_its_first_transport_command_went():
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1, started=999.5)
-    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6))
+    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6, at=1_800_000_000.0))
     assert (att.t0, att.take) == (1000.0, 999.6)
+    # its wall clock is the same moment, the send's — the answer's less its round trip
+    assert att.take_at == pytest.approx(1_799_999_999.6)
     att.tick(_stopped_status(), "stopped", 1000.1, _seen((998.0, 1000.05, 1001.0)))
     assert att.moved()                          # its frames began after the Play went, before its answer
     assert diag.advance(1, 5, 1.0, 2000.0, 2000.0).take == 2000.0
@@ -671,7 +673,7 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
     HQP-POLLER-1: a tick's hand-over had it playing again)."""
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="replace", slot=1)
-    att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8))
+    att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8, at=1000.0))
     att.asked_before(_stopped_status(serial=7), "playing", 999.7)
     assert (att.from_playing, att.serial_before) == (False, 7)
     att.asked_before(_stopped_status(serial=7), "playing", 999.9)     # asked after the Stop went
@@ -681,7 +683,7 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
 def test_a_status_asked_for_before_the_transport_command_is_no_tick_of_the_attempt():
     from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1)
-    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK"))
+    att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", at=1000.0))
     # asked for before the Play went: what HQPlayer held then, stopped at 0 after a replace's Stop
     att.tick(_stopped_status(), "stopped", 999.9)
     assert att.snapshot()["ticks"] == [] and not att.stopped_at_start()
@@ -952,6 +954,19 @@ def test_the_client_error_ring_keeps_the_last_50_newest_first():
     HQPlayerClient._error_ring.clear()
 
 
+def test_a_status_is_dated_by_the_wall_clock_when_it_was_asked_for(monkeypatch):
+    """TrackStatus.at is the moment `sent_at` names — the request going onto
+    the connection, as the tick's read_at — never its answer's: a span between
+    two of them is the span between their asks (B-285 O1)."""
+    import xml.etree.ElementTree as ET
+    client = HQPlayerClient("192.168.1.53", 4321)
+    monkeypatch.setattr(client, "_execute_command",
+                        lambda *a, **k: ET.fromstring('<Status state="2" position="10"/>'))
+    client.sent_at = time.monotonic() - 3.0
+    status = client.get_status()
+    assert status.at == pytest.approx(time.time() - 3.0, abs=0.5)
+
+
 def test_the_attempt_ring_keeps_the_last_20(fresh):
     ids = [_close("played_stream")[0].id for _ in range(25)]
     kept = [a.id for a in diag.attempts()]
@@ -963,7 +978,7 @@ def test_the_attempt_ring_keeps_the_last_20(fresh):
 def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
     from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="play")
-    out = lambda result, msg="": CommandOutcome(1.0, "h", 1, "Play", {}, result, msg)  # noqa: E731
+    out = lambda result, msg="": CommandOutcome(1.0, "h", 1, "Play", {}, result, msg, at=1.0)  # noqa: E731
     a.record(out("Error", "not yet"))
     a.record(out("OK"))
     a.intent_done(None)
@@ -977,7 +992,7 @@ def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
 def test_a_select_moves_the_expected_slot():
     from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="replace", slot=1)
-    a.record(CommandOutcome(1.0, "h", 1, "SelectTrack", {"index": "2"}, "OK"))
+    a.record(CommandOutcome(1.0, "h", 1, "SelectTrack", {"index": "2"}, "OK", at=1.0))
     assert a.slot == 2
 
 

@@ -374,7 +374,8 @@ class TrackStatus:
     # or at the playlist's end leaves it (Desktop 6.2.4, observed
     # 2026-10-18). None from a build that does not report it.
     track_serial: Optional[int] = None
-    # When the answer came, by the wall clock: a span of minutes held
+    # When the status was asked for — its request going onto the connection,
+    # the moment `sent_at` names — by the wall clock: a span of minutes held
     # against HQPlayer's own time — an HQPlayer 5's entry played out with no
     # take to tell it (playback.hqp_backend._ended) — is measured on it, as
     # DLNA's position clock is: a VM's monotonic clock carries its rate
@@ -1320,7 +1321,7 @@ class HQPlayerClient:
                 filter_junk=_optional(response, "filter_junk", int),
                 display_position=_optional(response, "display_position", float),
                 track_serial=_optional(response, "track_serial", int),
-                at=time.time(),
+                at=time.time() - (time.monotonic() - self.sent_at),
             )
 
             # Parse metadata if present
