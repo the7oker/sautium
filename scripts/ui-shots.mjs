@@ -10,6 +10,8 @@
  *   node scripts/ui-shots.mjs --out tmp/ui-shots/baseline --widths 360x800
  *   node scripts/ui-shots.mjs --ids artist=<uuid>,album=<uuid>,genre=<uuid>,session=<uuid>
  *   node scripts/ui-shots.mjs --compare tmp/ui-shots/baseline tmp/ui-shots/after
+ *   node scripts/ui-shots.mjs --out tmp/ui-shots/readme --widths 360x800 --viewport \
+ *     --routes home,home+np,more/hqplayer,discovery --inject <a file typing the query>
  *
  * Options (defaults in DEFAULTS):
  *   --url       backend origin
@@ -30,11 +32,15 @@
  *               overlay) has settled, before the shot — for public
  *               screenshots: type a query, blur an e-mail or a price. May
  *               return a promise; the page settles again afterwards
+ *   --viewport  (a flag) capture every screen at the viewport alone, as a
+ *               phone shows it with its fixed bars in place, instead of
+ *               full-page — the README's frames
  *
  * Never waits for network idle: the SSE stream keeps a connection open
  * forever. A route counts as rendered when fonts are ready and the DOM has
  * been quiet for 500 ms (mini-player progress ticks excluded), capped at
- * 8 s. Screens are captured full-page, overlays at viewport size.
+ * 8 s. Screens are captured full-page (at the viewport under --viewport),
+ * overlays at viewport size.
  *
  * Every Content-Security-Policy violation a screen meets — refused, or only
  * reported under a report-only policy — goes to csp.log beside errors.log,
@@ -158,10 +164,11 @@ const CSP_WATCH = `addEventListener('securitypolicyviolation', e => {
 });`;
 
 function parseArgs(argv) {
-  const opts = { ...DEFAULTS, compare: null };
+  const opts = { ...DEFAULTS, compare: null, viewport: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--compare') { opts.compare = [argv[++i], argv[++i]]; continue; }
+    if (arg === '--viewport') { opts.viewport = true; continue; }
     const key = arg.startsWith('--') ? arg.slice(2) : null;
     if (!key || !(key in DEFAULTS)) throw new Error(`unknown option ${arg}`);
     opts[key] = argv[++i];
@@ -356,7 +363,7 @@ async function shootRoute(page, route, vp, out) {
     await page.eval(page.inject, true);
     ms += await page.settle();
   }
-  await page.shoot(file, vp, !overlay);
+  await page.shoot(file, vp, !overlay && !page.viewport);
   if (overlay) {
     await page.eval(OVERLAYS[overlay].close);
     await page.settle();
@@ -496,6 +503,7 @@ async function main() {
     const page = new Page(cdp, sessionId);
     page.quiet = Number(opts.quiet);
     page.inject = opts.inject ? readFileSync(resolve(opts.inject), 'utf8') : '';
+    page.viewport = opts.viewport;
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_WATCH });
