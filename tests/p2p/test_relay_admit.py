@@ -1105,9 +1105,9 @@ def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_m
 
         async def take(side, n):
             for _ in range(n):
-                await lane.slot(side)
+                at = await lane.slot(side)          # the grant's instant, not the caller's
                 order.append(side)
-                times.append((side, time.monotonic()))
+                times.append((side, at))
         await asyncio.gather(take("keys", 6), take("tail", 3), take("own", 2))
         contended = list(order)
         order.clear()
@@ -1127,10 +1127,10 @@ def test_the_lane_gives_the_keys_every_other_turn_and_never_holds_them_for_the_m
     assert contended[:2] == ["own", "tail"] and contended[2] == "own"
     assert contended.count("keys") == 6 and contended.count("tail") == 3
     assert during == ["keys"] * 3                               # the music holds the tail alone
-    gaps = [b[1] - a[1] for a, b in zip(times, times[1:])]
-    assert min(gaps) >= spacing * 0.9                           # one floor for every grant
+    grants = [at for _, at in times]
+    assert all(b >= a + spacing for a, b in zip(grants, grants[1:]))     # one floor for every grant
     tails = [at for side, at in times if side == "tail"]
-    assert all(b - a >= spacing * pace * 0.9 for a, b in zip(tails, tails[1:]))
+    assert all(b >= a + spacing * pace for a, b in zip(tails, tails[1:]))
     keys = [at for side, at in times[:11] if side == "keys"]
     # the keys are never slowed to the tail's paced floor
     assert max(b - a for a, b in zip(keys, keys[1:])) < spacing * pace * 0.75
@@ -1217,11 +1217,11 @@ def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_
     monkeypatch.setattr(dht_service, "REANNOUNCE_INTERVAL", 0.05)
     clients = [Node(f"c{i}") for i in range(RELAY_CAP_MAX)]
     caps = ("relay", "mbdump", "lbdump", "lbslices")
-    sent = []
+    sent, granted = [], []
 
     class Session:
         def dht_announce(self, sha1, port, flags):
-            sent.append(time.monotonic())
+            sent.append(sha1)
 
     async def scene():
         dht = dht_service.DHTService(sharing_enabled=lambda: True)
@@ -1231,6 +1231,16 @@ def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_
             dht._capabilities.add(cap)
         dht._user_invite_code = HOST.invite
         dht._session, dht._running = Session(), True
+        slot = dht._lane.slot
+
+        async def stamped(side):
+            # The lane's own clock: a caller resumed late after its grant
+            # (a loaded machine), then a prompt one, made a short gap here
+            # while the lane kept its floor (B-282)
+            at = await slot(side)
+            granted.append(at)
+            return at
+        dht._lane.slot = stamped
         dht._lane.start()
         task = asyncio.create_task(dht._reannounce_keys())
         keys = len(dht._keys())
@@ -1241,9 +1251,8 @@ def test_a_full_relays_keys_drip_on_the_lane_and_a_cycle_stays_inside_an_entrys_
         await dht._lane.stop()
         return keys
     keys = asyncio.run(scene())
-    assert keys == 2 + 2 * RELAY_CAP_MAX + len(caps)
-    gaps = [b - a for a, b in zip(sent, sent[1:])]
-    assert min(gaps) >= spacing * 0.9                           # a drip, never a burst
+    assert keys == 2 + 2 * RELAY_CAP_MAX + len(caps) and len(granted) >= keys
+    assert all(b >= a + spacing for a, b in zip(granted, granted[1:]))  # a drip, never a burst
     # The numbers the page states, at the real floor (3 s, the measured-safe 0.33/s):
     floor = 3.0
     assert keys * floor <= 15 * 60                              # alone: a cycle fits its 15 min
