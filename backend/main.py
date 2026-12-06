@@ -1794,22 +1794,27 @@ async def get_stats() -> Dict[str, Any]:
             -- the pass's work, not done (B-281: the rows said 100 % while the
             -- sonic pass worked on 884 tracks). `again`: a sonic record the
             -- pass will make anew, of a file it can read.
+            -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
+            -- `again` would evaluate two of them a second time.
+            pending AS MATERIALIZED (
+                SELECT mf.id, mf.decode_refused,
+                       e.id IS NOT NULL AS has_embedding, af.id IS NOT NULL AS has_features,
+                       {embedding} AS embedding, {features} AS features,
+                       {instruments} AS instruments
+                  FROM analysable mf
+                  LEFT JOIN embeddings e ON e.track_id = mf.track_id
+                  LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
+                  LEFT JOIN audio_features af ON af.track_id = mf.track_id
+                  LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
+                  LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
+                  LEFT JOIN analysis_sources iasrc ON iasrc.id = ti.analysis_source_id
+            ),
             coverage AS (
                 SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
                        bool_or(instruments) AS instruments,
                        bool_or(NOT decode_refused AND ((has_embedding AND embedding)
                                                        OR (has_features AND features))) AS again
-                  FROM (SELECT mf.id, mf.decode_refused,
-                               e.id IS NOT NULL AS has_embedding, af.id IS NOT NULL AS has_features,
-                               {embedding} AS embedding, {features} AS features,
-                               {instruments} AS instruments
-                          FROM analysable mf
-                          LEFT JOIN embeddings e ON e.track_id = mf.track_id
-                          LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
-                          LEFT JOIN audio_features af ON af.track_id = mf.track_id
-                          LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-                          LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
-                          LEFT JOIN analysis_sources iasrc ON iasrc.id = ti.analysis_source_id) r
+                  FROM pending
                  GROUP BY id
             ),
             -- The Lyrics row's population: owned tracks with a copy that is
