@@ -17425,6 +17425,9 @@
     if (it.verdict === 'guard-rejected') {
       return 'Not applied: the name guard found no spelling, transliteration or word the two names share.';
     }
+    if (it.held) {
+      return 'Not applied: the library already links this name to another MusicBrainz artist; the two disagree.';
+    }
     if (it.verdict === 'unsure') {
       return it.conf === 'med'
         ? 'Not applied: the AI was not sure. A run including names it was not sure of applies it.'
@@ -17469,6 +17472,7 @@
     const from = `“${escapeProfileHtml(it.from || '')}”`, to = `“${escapeProfileHtml(it.to || '')}”`;
     const happened = rej
       ? `The AI named ${to} for the library's ${from}. Nothing was changed: the name guard applies a pick only when the two names share a spelling, a transliteration or a word, or MusicBrainz lists the library's name for that artist — a pick that follows a folder's or an album's name instead is refused.`
+      : it.held ? `The AI named ${to} for the library's ${from}, but the library already links ${from} to another MusicBrainz artist. Nothing was changed while they disagree. The name is asked again when what links it changes.`
       : unsure ? `The AI suggested ${to} for the library's ${from}, but was not sure, so nothing was changed. ${
           it.conf === 'med' ? 'A run including names it was not sure of applies it.'
                             : 'A pick this unsure is never applied; it stays a suggestion.'

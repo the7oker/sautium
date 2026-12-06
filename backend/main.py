@@ -2880,6 +2880,9 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
             # names still waiting.
             from canon import scrobbles
             scrobbles.wake(names=())
+            # … and the slices of names the AI canon proposed
+            from canon.ai_canon import wake_slices
+            wake_slices()
     except Exception:
         logger.exception("canonicalize trigger worker crashed")
 

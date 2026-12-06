@@ -47,6 +47,7 @@ def node(scratch_dsn, monkeypatch):
         s.artist(JON, "Jon")
         s.artist(OTHER_JON, "Jon")
         s.artist(ANDERSON, "Jon Anderson")
+        _fetched(cur, "jon anderson")
     fake.artist(JON, "Jon", disambiguation="Yes singer")
     fake.artist(OTHER_JON, "Jon", disambiguation="Danish rapper")
     fake.artist(ANDERSON, "Jon Anderson", disambiguation="Yes singer, solo")
@@ -59,6 +60,13 @@ def node(scratch_dsn, monkeypatch):
     conn.close()
     pool.closeall()
     engine.dispose()
+
+
+def _fetched(cur, *keys):
+    """These names' own slices are here (a closed world per name)."""
+    for k in keys:
+        cur.execute("""INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, 1)
+                       ON CONFLICT (name_key) DO UPDATE SET void = FALSE""", (k,))
 
 
 def _answered(*gids):
@@ -155,6 +163,7 @@ def test_the_log_says_what_each_decision_was_and_what_it_weighed(node):
     kitaro = mbid()
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
+        _fetched(cur, "kitaro")
     fake.artist(kitaro, "Kitaro", disambiguation="Japanese composer")
     _answered(kitaro)
     _model(monkeypatch, ai_canon, "PROPOSE: Kitaro")
@@ -512,6 +521,7 @@ def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hol
     kitaro = mbid()
     with conn.cursor() as cur:
         Slice(cur).artist(kitaro, "Kitaro")
+        _fetched(cur, "kitaro")
     fake.artist(kitaro, "Kitaro")
     _answered(kitaro)
     prompts = _answers(monkeypatch, ai_canon, "high", pick="PROPOSE: Kitaro")
@@ -563,6 +573,7 @@ def test_a_special_purpose_artist_is_never_a_pick(node):
     anonymous = SPECIAL_PURPOSE_ARTISTS[1]
     with conn.cursor() as cur:
         Slice(cur).artist(anonymous, "[anonymous]")
+        _fetched(cur, "[anonymous]")
     fake.artist(anonymous, "[anonymous]", aliases=["Jon"])
     _answered(anonymous)
     _model(monkeypatch, ai_canon, "PROPOSE: [anonymous]")
@@ -587,5 +598,98 @@ def test_the_models_answer_is_read_for_what_it_decides_and_nothing_else(node):
     stats = ai_canon.ai_canonize()
 
     assert (stats["canonized"], stats["errors"]) == (1, 0)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon", JON, "ai")]
+
+
+def test_a_proposed_name_is_one_artist_only_in_its_own_slice(node):
+    """A slice row that came as another name's co-credit is no proof the
+    proposed name has no other artist: the name's own slice is asked, the
+    proposing name waits for it (out of the residue, no timer), and its
+    arrival runs the name again — two artists of that name now, and an
+    ambiguous proposal is not applied."""
+    from desktop.p2p.mb_slice_queries import pending_slice_names
+    from routers import settings as settings_router
+    conn, fake, ai_canon, monkeypatch = node
+    quill, other_quill = mbid(), mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(quill, "Jon Quill")
+    fake.artist(quill, "Jon Quill")
+    _answered(quill)
+    prompts = _model(monkeypatch, ai_canon, "PROPOSE: Jon Quill")
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["waiting"]) == (0, 1)
+    assert ai_canon._residue(None) == [] and ai_canon.waiting_names() == 1
+    assert "jon quill" in pending_slice_names(conn, limit=1000)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _memo(cur) == []
+
+    woken = []
+    monkeypatch.setattr(settings_router, "start_aicanon_job", lambda **kw: woken.append(kw["artists"]))
+    ai_canon.wake_slices()
+    assert woken == []
+    with conn.cursor() as cur:
+        Slice(cur).artist(other_quill, "Jon Quill")
+        _fetched(cur, "jon quill")
+    fake.artist(other_quill, "Jon Quill")
+    ai_canon.wake_slices()
+    [artists] = woken
+
+    stats = ai_canon.ai_canonize(artists=artists)
+
+    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 2)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _on(cur) == ["Jon"]
+
+
+def test_a_settle_that_fails_leaves_no_verdict_and_the_name_in_the_residue(node):
+    """The verdict and the settle it drives are one transaction."""
+    from canon import occurrence
+    conn, fake, ai_canon, monkeypatch = node
+    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    real = occurrence.settle_copies
+
+    def settle(db, *a, **kw):
+        real(db, *a, **kw)
+        raise RuntimeError("the settle failed")
+    monkeypatch.setattr(occurrence, "settle_copies", settle)
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["errors"]) == (0, 1)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM ai_artist_verdicts")
+        assert cur.fetchone() == (0,)
+        assert _bound(cur) == [] and _on(cur) == ["Jon"]
+    assert [a["name"] for a in ai_canon._residue(None)] == ["Jon"]
+
+
+def test_a_pick_against_another_sources_link_is_held_for_the_owner(node):
+    """The row is linked by the content tier to one artist and the AI picks
+    another: the two disagree, so nothing is applied — the pick is held "not
+    sure" (memo kind binding, outside the count a run including names it was
+    not sure of applies), the row keeps its one link, and the name is asked
+    again when what links it changes."""
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _model(monkeypatch, ai_canon, JON)
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO artist_mbids (mbid, artist_id, confidence)
+                       SELECT %s, id, 'overlap_verified' FROM artists WHERE name = 'Jon'""", (OTHER_JON,))
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], stats["unsure"]) == (0, 1)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon", OTHER_JON, "overlap_verified")]
+        assert _memo(cur) == [("Jon", "binding", "high", JON)]
+    assert ai_canon.not_sure() == {"med": 0, "low": 0}
+    assert ai_canon.ai_canonize(unsure=True)["canonized"] == 0 and len(prompts) == 1
+
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM artist_mbids")
+    assert ai_canon.ai_canonize()["canonized"] == 1 and len(prompts) == 2
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon", JON, "ai")]
