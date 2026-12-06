@@ -1819,43 +1819,54 @@ def test_a_point_at_auto_playing_across_families_off_hqplayers_list_waits_for_th
     assert [p for p in plan.points[1:-1] if p.source == "pcm96" and p.rate_hz == 0]   # its own family
 
 
-# How far a "stepped" test sets the process's wall clock back (B-272): past
-# every window its assertion allows
-WALL_STEP_S = 10.0
+# How far a "slow" test puts the benchmark's monotonic clock behind the wall
+# (B-285 O1): past every window its assertion allows — WSL2's monotonic clock
+# ran 4.9 % slow after the host slept, ~30 s on a 10-minute build
+MONOTONIC_LAG_S = 10.0
 
 
-@pytest.mark.parametrize("wall", ["steady", "stepped"])
-def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch, wall):
+class _SlowMonotonic:
+    """The module `time` as the benchmark reads it, its monotonic clock
+    `lag` seconds behind the real one — a VM's rate error over a build,
+    which its time sync corrects on the wall alone; the wall as it is."""
+
+    def __init__(self, lag: list):
+        self._lag = lag
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() - sum(self._lag)
+
+
+def _now() -> tuple:
+    """This moment on the real clocks, monotonic and wall: the fake's word
+    is on the one, the build's length on the other."""
+    return time.monotonic(), time.time()
+
+
+@pytest.mark.parametrize("clock", ["steady", "slow"])
+def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch, clock):
     """BENCH-GUARD-1 Gap 2: the run ended at the bound, HQPlayer built on and
     answered the playback link by itself: the slow start's end is
     'answered', with the seconds from its silence's start to that answer —
     the answer its put-back reads before it puts anything back, after the
-    build the fake states. B-272: both ends are this process's, so the
-    seconds are measured on its monotonic clock — the silence's start as
-    the run's wait for HQPlayer had it, the answer's as the put-back read
-    it. "stepped" sets the wall clock back between the two, as the lab VM's
-    time sync does (1.3 s every 32 s): every wall reading the benchmark
-    takes — `time.time`, `datetime.now` — after the slow start's row is
-    written; it moves nothing (before B-272 the seconds were the database's
-    `at` of the row to the read's `datetime.now()`, and moved by the
-    step). Never a floor a loaded block falls under (B-266): the moments
-    are held to the run's own and the fake's, on the monotonic clock."""
-    import datetime as real_datetime
+    build the fake states. Both ends are this process's (B-272: no database
+    clock), and a build is a span of minutes to hours held against
+    HQPlayer's own time, so the seconds are its wall clock's (B-285 O1) —
+    the silence's start as the run's wait for HQPlayer had it, the answer's
+    as the put-back read it. "slow" puts the benchmark's monotonic clock
+    behind the wall between the two, as a VM's rate error does over a long
+    build (WSL2 after the host slept: 4.9 % slow): it moves nothing — before
+    B-285 O1 the seconds were the monotonic clock's, short by its lag. Never
+    a floor a loaded block falls under (B-266): the moments are held to the
+    run's own and the fake's, on the wall clock."""
     rows, reads, waits = [], [], []
-    back: list = []
+    lag: list = []
     ledger, end_read, outlast = bench._ledger, bench._end_read, bench._outlast
-    if wall == "stepped":
-        real_time = time.time
-        monkeypatch.setattr(time, "time", lambda: real_time() - sum(back))
-
-        class _Stepped(real_datetime.datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return real_datetime.datetime.now(tz) - real_datetime.timedelta(seconds=sum(back))
-        shim = type(real_datetime)("datetime")
-        shim.__dict__.update(vars(real_datetime))
-        shim.datetime = _Stepped
-        monkeypatch.setattr(bench, "datetime", shim, raising=False)
+    if clock == "slow":
+        monkeypatch.setattr(bench, "time", _SlowMonotonic(lag))
 
     def ledger_seen(run_id, p, result, *args, **kwargs):
         if result != "slow_start":
@@ -1865,22 +1876,22 @@ def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, mo
             return ledger(run_id, p, result, *args, **kwargs)
         finally:
             rows.append((before, time.monotonic()))
-            if wall == "stepped":
-                back.append(WALL_STEP_S)
+            if clock == "slow":
+                lag.append(MONOTONIC_LAG_S)
 
     def outlast_seen(*args, **kwargs):
-        entered = time.monotonic()
+        entered = time.time()
         try:
             return outlast(*args, **kwargs)
         except bench._Silenced:
-            waits.append((entered, time.monotonic()))
+            waits.append((entered, time.time()))
             raise
 
     def end_read_seen(run_, link):
-        before = time.monotonic()
+        before = _now()
         got = end_read(run_, link)
         if got is not None:
-            reads.append((before, time.monotonic()))
+            reads.append((before, _now()))
         return got
     monkeypatch.setattr(bench, "_ledger", ledger_seen)
     monkeypatch.setattr(bench, "_outlast", outlast_seen)
@@ -1890,23 +1901,23 @@ def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, mo
     (end, took), = run.q("SELECT build_end::text, build_s FROM hqp_benchmark_points "
                          "WHERE result = 'slow_start'")
     assert end == "answered", end
-    assert back == ([WALL_STEP_S] if wall == "stepped" else [])
-    # The fake's word: its build, from the Play that set it off; its first
-    # answer after it; the put-back's first setting
+    assert lag == ([MONOTONIC_LAG_S] if clock == "slow" else [])
+    # The fake's word, on its monotonic clock: its build, from the Play that
+    # set it off; its first answer after it; the put-back's first setting
     played, built = run.fake.silences[-1]
     answered = next(t for t, _, what, _ in run.fake.wire if what == "out" and t >= built)
     put_back = next(t for t, _, what, c in run.fake.wire if what == "in" and t >= built and c.startswith("Set"))
     (row, _written), = rows
     (entered, gave_up), = waits
-    before_read, after_read = reads[-1]
+    (read_moment, before_read), (read_end, after_read) = reads[-1]
     assert row >= played + bench.BUILD_LIMIT_S                  # the row stands for that Play, the bound run out
-    assert answered <= before_read and after_read <= put_back   # the end read: after the build, before the put-back
+    assert answered <= read_moment and read_end <= put_back     # the end read: after the build, before the put-back
     # The silence began with the ask that met it — one answer's wait before
     # the run's wait for HQPlayer began — and the bound had run out from it
     # when that wait gave up
     earliest, latest = entered - bench.ANSWER_WAIT_S, gave_up - bench.BUILD_LIMIT_S
     low, high = before_read - latest, after_read - earliest
-    assert low - 0.05 <= took <= high + 0.05, (took, low, high, built - played)    # build_s is kept to a tenth
+    assert low - 0.05 <= took <= high + 0.05, (took, low, high)    # build_s is kept to a tenth
     assert f"HQPlayer took {took:.0f} s to prepare sinc-L" in note, note
 
 

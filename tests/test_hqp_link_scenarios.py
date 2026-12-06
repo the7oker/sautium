@@ -194,8 +194,6 @@ class _Elsewhere:
         archive()
         return True
 
-    def queue_abandon(self) -> None: ...
-
     def queue_reorder(self, plan) -> dict:
         return {"removed": 0, "added": 0, "interrupted": False}
 

@@ -282,12 +282,6 @@ class PlayerBackend(ABC):
         queue as it then stands (queue_start). Default: nothing to hold."""
         yield
 
-    def queue_abandon(self) -> None:
-        """A replace this output mirrored was not committed (the session
-        rotation before the commit failed): what its mirror left on this
-        thread is not carried out. Default: nothing (a renderer had not
-        started anything)."""
-
     def slot_ready(self, index: int, item=None) -> None:
         """A slot this output could not open when it was reached now can —
         a stream substitute landed on it — or never will: it was found
@@ -350,7 +344,6 @@ class PlayerBackend(ABC):
 
     def queue_clear_after_current(self, archive: Callable[[], None]) -> bool:
         """Radio start: everything around the playing slot goes. `archive`
-        (the session rotation) runs first — a rotation that fails clears
-        nothing."""
+        (the session rotation, handed to the writer) runs first."""
         archive()
         return True

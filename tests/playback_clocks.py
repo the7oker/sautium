@@ -22,6 +22,7 @@ import sys
 import threading
 import time as _time
 import types
+from typing import Optional
 
 try:
     import fcntl
@@ -342,8 +343,9 @@ class Reactions:
 
 class JumpClock:
     """`time` to the modules it is put into: the real clock plus what the
-    test jumped. `time()` and `monotonic()` move together; everything else
-    is the real module's. A window the product measures (an attempt's
+    test jumped. `time()` and `monotonic()` move together — unless a jump
+    says the monotonic clock ran slow over it (a VM's rate error, B-285 O1);
+    everything else is the real module's. A window the product measures (an attempt's
     watch, an advance's deadline, a build limit) is passed by a jump of its
     own length — read by the product's own comparison, never shortened.
 
@@ -353,7 +355,8 @@ class JumpClock:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._ahead = 0.0
+        self._ahead = 0.0           # the monotonic clock's
+        self._wall_ahead = 0.0
         self.woken: list = []       # callables a jump calls: a fake's silence that ends by the clock
         # ...and those it calls first, before what was set for later runs: a
         # fake told its silence is over before a later() asks it something
@@ -367,15 +370,21 @@ class JumpClock:
     # Read through the module at each call: a test that patches time.time
     # itself still decides it
     def time(self) -> float:
-        return _time.time() + self._ahead
+        return _time.time() + self._wall_ahead
 
     def monotonic(self) -> float:
         return _time.monotonic() + self._ahead
 
-    def jump(self, seconds: float) -> None:
-        assert seconds >= 0, "the clock only moves on"
+    def jump(self, seconds: float, *, monotonic: Optional[float] = None) -> None:
+        """`seconds` on — by the wall clock; the monotonic clock as far, or
+        `monotonic` where it ran slow meanwhile: a VM's monotonic clock
+        carries its rate error (WSL2 after the host slept: 4.9 % slow),
+        which its time sync corrects on the wall alone."""
+        mono = seconds if monotonic is None else monotonic
+        assert 0 <= mono <= seconds, "the clock only moves on, the monotonic one no faster than the wall"
         with self._lock:
-            self._ahead += seconds
+            self._ahead += mono
+            self._wall_ahead += seconds
             now = self.monotonic()
             due = sorted((e for e in self._due if e[0] <= now), key=lambda e: e[0])
             # What is still to come is that much nearer by the wall too: a

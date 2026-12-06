@@ -902,7 +902,9 @@ async def lifespan(app: FastAPI):
     playback_manager.init_from_settings()
 
     # Re-bind queued slots whose file leaves the library (the media_files
-    # delete trigger NOTIFYs sautium_files_removed)
+    # delete trigger NOTIFYs sautium_files_removed), and read their ways in
+    # again when a folder stops or starts answering — only after the
+    # activation above is done, never beside it (B-285 O4)
     from playback.manager import start_files_listener, stop_files_listener
     start_files_listener()
 

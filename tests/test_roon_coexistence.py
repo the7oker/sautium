@@ -1064,9 +1064,12 @@ def test_a_seek_while_a_start_from_the_spot_builds_is_not_swallowed(fake, listen
     finally:
         b.shutdown()
 
-def _st(state, track, position, *, uri, serial, length=300.0):
+def _st(state, track, position, *, uri, serial, length=300.0, at=None):
+    """A Status as the client parses one; `at`: when its answer came by the
+    wall clock (TrackStatus.at) — what HQPlayer 5's end with no take is
+    measured on."""
     return TrackStatus(state=state, track_index=track, track_id="", position=position, length=length,
-                       volume=-3.0, uri=uri, track_serial=serial)
+                       volume=-3.0, uri=uri, track_serial=serial, at=at)
 
 
 @pytest.mark.parametrize("case, spot", [
@@ -1094,7 +1097,7 @@ def test_the_takeover_rule_case_by_case(fake, case, spot):
     own_uri = "" if case == "named_by_nothing" else "file:///E:/Music/A/02.flac"
     serial = None if case.startswith("hqp5") else 5
     position = 297.0 if "last_seconds" in case else 30.0
-    b._note_listen(_st(PlaybackState.PLAYING, 2, position, uri=own_uri, serial=serial),
+    b._note_listen(_st(PlaybackState.PLAYING, 2, position, uri=own_uri, serial=serial, at=1.0),
                    (2, q.item_at(2), False), position, 1.0, 0.0, moving=True)
     if case.endswith("stopped_by_us"):
         b._stopped_at = 1.5
@@ -1105,7 +1108,7 @@ def test_the_takeover_rule_case_by_case(fake, case, spot):
     if case == "last_seconds_onto_our_own_stale_entry":
         other = "file:///E:/Music/X/removed.flac"
         b._given = {other}
-    b._note_listen(_st(PlaybackState.PLAYING, 1, 2.0, uri=other, serial=later),
+    b._note_listen(_st(PlaybackState.PLAYING, 1, 2.0, uri=other, serial=later, at=2.0),
                    (0, None, True), 2.0, 2.0, prev_at)
     held = b._spot_at()
     assert held == spot
@@ -1132,22 +1135,22 @@ def test_f7_an_edit_under_the_listen_judges_it_whatever_hqplayer_plays_of_it(fak
     b = hb.HqpBackend(emit=lambda *_: None, queue=q)
     serial = None if case == "edited_hqp5_no_take" else 5
     position = 297.0 if case == "edited_in_the_last_seconds" else 30.0
-    b._note_listen(_st(PlaybackState.PLAYING, 2, position, uri="file:///E:/Music/A/02.flac", serial=serial),
-                   (2, q.item_at(2), False), position, 1.0, 0.0, moving=True)
+    b._note_listen(_st(PlaybackState.PLAYING, 2, position, uri="file:///E:/Music/A/02.flac", serial=serial,
+                       at=1.0), (2, q.item_at(2), False), position, 1.0, 0.0, moving=True)
     if case == "edited_after_our_stop":
         b._stopped_at = 1.5
     later = None if serial is None else (5 if case == "edited_before_the_take_moved" else 47)
-    stopped = _st(PlaybackState.STOPPED, 1, 0.0, uri="http://127.0.0.1:30000/1/stream.raw", serial=later)
+    stopped = _st(PlaybackState.STOPPED, 1, 0.0, uri="http://127.0.0.1:30000/1/stream.raw", serial=later, at=2.0)
     b._note_listen(stopped, (0, None, False), 0.0, 2.0, 1.0, edited=True,
                    playlist=["http://127.0.0.1:30000/1/stream.raw"])
     assert b._spot_at() == spot
-    held = b._listen_held(stopped, b._playing(stopped) or (0, None, False), 2.0)
+    held = b._listen_held(stopped, b._playing(stopped) or (0, None, False))
     assert held is (case in ("edited_after_the_take_moved", "edited_hqp5_no_take", "edited_before_the_take_moved"))
     # HQPlayer playing an entry of ours again ends the hold
     b._note_listen(_st(PlaybackState.PLAYING, 3, 1.0, uri="file:///E:/Music/A/03.flac", serial=48),
                    (3, q.item_at(3), False), 1.0, 3.0, 2.0)
     playing = _st(PlaybackState.PLAYING, 3, 2.0, uri="file:///E:/Music/A/03.flac", serial=48)
-    assert not b._listen_held(playing, (3, q.item_at(3), False), 3.0)
+    assert not b._listen_held(playing, (3, q.item_at(3), False))
 
 
 def test_f7_an_edit_is_an_entry_the_node_never_gave_and_on_hqplayer5_newer_than_the_listen(fake):
@@ -1160,7 +1163,7 @@ def test_f7_an_edit_is_an_entry_the_node_never_gave_and_on_hqplayer5_newer_than_
     q = CanonicalQueue()
     q.replace([_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)])
     b = hb.HqpBackend(emit=lambda *_: None, queue=q)
-    stopped = _st(PlaybackState.STOPPED, 2, 0.0, uri="file:///E:/Music/A/02.flac", serial=None)
+    stopped = _st(PlaybackState.STOPPED, 2, 0.0, uri="file:///E:/Music/A/02.flac", serial=None, at=2.0)
     b._given = {"file:///E:/Music/X/removed.flac"}
     b._mirror = "tail"
     tail = [{"uri": "file:///E:/Music/X/removed.flac"}, {"uri": "file:///E:/Music/A/02.flac"},
@@ -1168,7 +1171,7 @@ def test_f7_an_edit_is_an_entry_the_node_never_gave_and_on_hqplayer5_newer_than_
     assert b._judge_mirror(tail, stopped, expect=b._mirror_moves) and not b._edited
     roons = [{"uri": "http://127.0.0.1:30000/1/stream.raw"}]
     assert b._judge_mirror(roons, stopped, expect=b._mirror_moves) and b._edited
-    b._note_listen(_st(PlaybackState.PLAYING, 2, 30.0, uri="file:///E:/Music/A/02.flac", serial=None),
+    b._note_listen(_st(PlaybackState.PLAYING, 2, 30.0, uri="file:///E:/Music/A/02.flac", serial=None, at=1.0),
                    (2, q.item_at(2), False), 30.0, 1.0, 0.0, moving=True)
     assert not b._note_listen(stopped, (0, None, False), 0.0, 2.0, 1.0, edited=True)
     assert b._spot_at() is None and b._cut is None
@@ -1278,7 +1281,7 @@ def test_a_takeover_while_hqplayers_own_advance_is_watched_leaves_the_spot_at_it
     q = CanonicalQueue()
     q.replace([_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3, 4)])
     b = hb.HqpBackend(emit=lambda *_: None, queue=q)
-    att = diag.advance(2, 6, None, 1.0)
+    att = diag.advance(2, 6, None, 1.0, 1.0)
     att.aim(q.item_at(3))
     stale, ref = "file:///E:/Music/X/removed.flac", "file:///E:/Other/ref.wav"
     ours = [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3, 4)]
@@ -1359,7 +1362,7 @@ def test_the_other_apps_stop_is_an_event_of_its_own_verdict_alone(fake):
 def _listening(b, q, second, *, serial=5, at=1.0, length=300.0):
     """The node's listen of slot 2 read at `second`, at `at`, its position moving."""
     b._note_listen(_st(PlaybackState.PLAYING, 2, second, uri="file:///E:/Music/A/02.flac", serial=serial,
-                       length=length), (2, q.item_at(2), False), second, at, at - 1.0, moving=True)
+                       length=length, at=at), (2, q.item_at(2), False), second, at, at - 1.0, moving=True)
 
 
 def _three(fake):
@@ -1384,7 +1387,7 @@ def test_a_reading_whose_position_never_moved_holds_nothing_and_a_spot_set_since
                    (3, q.item_at(3), False), 0.0, 5.0, 4.0)
     assert b._listen.item is q.item_at(3) and not b._listen.moved
     stopped = _st(PlaybackState.STOPPED, 3, 0.0, uri="file:///E:/Music/A/03.flac", serial=6)
-    assert not b._listen_held(stopped, (3, q.item_at(3), False), 6.0)
+    assert not b._listen_held(stopped, (3, q.item_at(3), False))
     b._set_spot(q.item_at(3), 0)                            # D6's spot at the refused start
     b._set_spot(q.item_at(1), 0)                            # the person's Previous moved it
     roons = _st(PlaybackState.PLAYING, 1, 2.0, uri="http://127.0.0.1:30000/1/stream.raw", serial=7)
@@ -1414,10 +1417,10 @@ def test_a_takeover_read_after_hqplayer_was_silent_late_in_the_track_still_cuts_
     serial = 5 if hqplayer == "6" else None
     _listening(b, q, 280.0, serial=serial)
     roons = _st(PlaybackState.PLAYING, 1, 2.0, uri="http://127.0.0.1:30000/1/stream.raw",
-                serial=6 if serial is not None else None)
+                serial=6 if serial is not None else None, at=16.0)
     cut = b._note_listen(roons, (0, None, True), 2.0, 16.0, 1.0)
     if hqplayer == "6":
-        assert cut and b._spot_at() == (2, 280) and b._listen_held(roons, (0, None, True), 16.0)
+        assert cut and b._spot_at() == (2, 280) and b._listen_held(roons, (0, None, True))
     else:
         assert not cut and b._spot_at() is None
 
@@ -1432,18 +1435,19 @@ def test_the_hold_before_a_verdict_follows_the_take_where_hqplayer_names_one(fak
     take, the time since the reading decides (HQPlayer 5)."""
     q, b = _three(fake)
     _listening(b, q, 40.0)
-    st = lambda serial: _st(PlaybackState.STOPPED, 2, 0.0, uri="file:///E:/Music/A/02.flac", serial=serial)
+    def st(serial, at=None):
+        return _st(PlaybackState.STOPPED, 2, 0.0, uri="file:///E:/Music/A/02.flac", serial=serial, at=at)
     playing = (2, q.item_at(2), False)
-    assert b._listen_held(st(5), playing, 900.0)                     # unmoved: no time bound
-    assert not b._listen_held(st(6), playing, 2.0)                   # HQPlayer's own end, read as ours
+    assert b._listen_held(st(5, 900.0), playing)              # unmoved: no time bound
+    assert not b._listen_held(st(6), playing)                 # HQPlayer's own end, read as ours
     b._take_unread = True
-    assert b._listen_held(st(6), playing, 2.0)                       # unread yet: the verdict to come
+    assert b._listen_held(st(6), playing)                     # unread yet: the verdict to come
     b._take_unread, b._took_at = False, 1.5
-    assert b._listen_held(st(6), playing, 2.0)                       # the node's own DSP change moved it
+    assert b._listen_held(st(6), playing)                     # the node's own DSP change moved it
     q5, b5 = _three(fake)
     _listening(b5, q5, 40.0, serial=None)
-    assert b5._listen_held(st(None), playing, 200.0)
-    assert not b5._listen_held(st(None), playing, 260.0)             # 40 + 259 s: it could have played out
+    assert b5._listen_held(st(None, 200.0), playing)
+    assert not b5._listen_held(st(None, 260.0), playing)      # 40 + 259 s: it could have played out
 
 
 def test_the_hold_before_a_verdict_ends_at_the_nodes_own_word_and_with_its_track(fake):
@@ -1455,7 +1459,7 @@ def test_the_hold_before_a_verdict_ends_at_the_nodes_own_word_and_with_its_track
         _listening(b, q, 40.0)
         setup(q, b)
         stopped = _st(PlaybackState.STOPPED, 1, 0.0, uri="file:///E:/Music/A/01.flac", serial=5)
-        return b._listen_held(stopped, (1, q.item_at(1), False), 3.0)
+        return b._listen_held(stopped, (1, q.item_at(1), False))
     assert held(lambda q, b: None)
     for command in ("Seek", "Play", "SelectTrack", "Next", "Previous"):
         def sent(q, b, command=command):
@@ -2156,6 +2160,35 @@ def test_f6_roons_stop_before_its_play_holds_the_listen_until_its_play_cuts_it_t
         _wait(lambda: _rows(writes), timeout=10)
         assert [p["tid"] for p in _rows(writes)] == [_slot_track(b, 2)]
         assert lastfm.count("update_now_playing") == 1
+    finally:
+        b.shutdown()
+
+
+def test_on_hqplayer_5_a_stop_no_one_explains_holds_the_listen_until_the_wall_clock_says_it_played_out(
+        fake, listens, monkeypatch):
+    """B-285 O1. HQPlayer 5 names no take: a stop the node did not send —
+    the person's Stop in HQPlayer's own window — holds the node's listen of
+    slot 2 until the entry could have played out from its last reading
+    (ROON-COEX §6.1 P4). That span of minutes is held against HQPlayer's own
+    time, so it is the wall clock's: past it, the next tick ends the hold and
+    the listen is written. Here the monotonic clock ran 4.9 % slow over the
+    span (WSL2 after the host slept): by it the entry had ~14 s still to
+    play, and the hold would have gone on."""
+    writes, lastfm = listens
+    fake.as_5()
+    mgr, b = _node_plays_slot_2(fake, monkeypatch)
+    try:
+        with fake._lock:
+            fake.state = int(PlaybackState.STOPPED)
+            second, length = fake.position, fake.length
+        k = len(fake.commands)
+        _read_on(fake, lambda: _statuses(fake, k) >= 3)
+        assert (_rows(writes), tracker._play_session is not None) == ([], True)      # held: the verdict to come
+        span = length - second
+        fake.world.clock.jump(span, monotonic=span * (1 - 0.049))
+        k = len(fake.commands)
+        _read_on(fake, lambda: _statuses(fake, k) >= 2)
+        assert [p["tid"] for p in _rows(writes)] == [_slot_track(b, 2)] and tracker._play_session is None
     finally:
         b.shutdown()
 

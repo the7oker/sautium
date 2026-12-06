@@ -1210,13 +1210,15 @@ comes after the control port answers again — so neither can end the wait.
   session rotation runs inside the replace (`PlaybackManager.replace_queue`,
   `archive`): once HQPlayer has taken the mirror, under the queue lock,
   before the commit — a play refused at the gate, at the mirror or by
-  HQPlayer itself leaves the listening history as it was; a rotation that
-  fails commits nothing, and HQPlayer, its start never sent, gets the queue
-  it lost back. The radio start rotates under HQPlayer's command hold,
-  before its PlaylistClear: busy or lent, refused before either; a rotation
-  that fails clears nothing; a clear HQPlayer refuses leaves the queue as it
-  is and the radio follows it, history rotated (one it leaves unanswered is
-  the queue's: the radio goes on, the mirror lost).
+  HQPlayer itself leaves the listening history as it was. The rotation reads
+  the old queue there and hands its write to the one writer of what a tick
+  ends (`sessions.rotate_session`, `tracker.hand_over`): the play never waits
+  on the database for it, and a write that fails is an error line of its
+  own, never a refused play (since 2026-12-06, B-283). The radio start
+  rotates under HQPlayer's command hold, before its PlaylistClear: busy or
+  lent, refused before either; a clear HQPlayer refuses leaves the queue as
+  it is and the radio follows it, history rotated (one it leaves unanswered
+  is the queue's: the radio goes on, the mirror lost).
 - **Embedded answers through its builds**, saying it plays with nothing out
   yet (`hqp_benchmark._building`, 25–70 s on a Pi 5): the poller reports that
   as a build too, and refuses nothing — there is no silence to queue into.
@@ -2132,10 +2134,14 @@ day; the attempt's own `started` (ISO) and a failed command's `at` say when.
 The monotonic clock takes no step of the wall's, but it carries a VM's rate
 error, which the time sync corrects on the wall alone: WSL2 after the host
 slept, 4.9 % slow (measured for DLNA's position clock, which stays on the wall
-for it). A span of seconds — the attempts' windows — is the better for it; a
-span of minutes held against HQPlayer's own time — an HQPlayer 5's end with no
-take, the meter's length of an entry no status saw move, `build_s` — carries
-that rate there (2026-12-06; an open trade, HQP-CLOCK-1 O1).
+for it). A span of seconds — the attempts' windows, deadlines, TTLs — is the
+better for it and stays monotonic; a span of minutes held against HQPlayer's
+own time is the wall clock's since 2026-12-06 (B-285 O1), as DLNA's is: an
+HQPlayer 5's end with no take (two Status asks' `TrackStatus.at`), the
+meter's length of an entry no status saw move (its runs' `start_at`/`last_at`
+from the take's `take_at`; which runs count stays monotonic), and `build_s`.
+The trade: a step of the wall inside such a span moves it by that step (1.3 s
+on the lab VM), where the monotonic rate moved it by ~10 s on 200 s.
 
 **The start, on the meter stream** (since 2026-10-22). Every attempt opens
 the meter's socket for its start window — from the intent, or HQPlayer's
@@ -2867,9 +2873,10 @@ cooling — so Sautium measures it instead of predicting it
   HQPlayer starts: lower than the run last read it, HQPlayer was started
   again out of the build (ended); as high or higher, it built on and
   answered — with the seconds from its Play to that answer (`build_s`, the
-  sheet's "it took …"; on the backend's monotonic clock since 2026-12-06,
+  sheet's "it took …"; both ends this backend process's since 2026-12-06,
   B-272 — before it, the row's `at` by the database less this process's
-  `datetime.now()`). A connection the hop drops changes no serial;
+  `datetime.now()` — and on its wall clock, a build's minutes carrying a
+  VM's monotonic rate error (B-285 O1). A connection the hop drops changes no serial;
   without one (HQPlayer 5), or with nothing ever played, the end is not
   known and stays unsaid.
   A `slow_start` point is not asked again on that engine, CUDA state and

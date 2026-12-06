@@ -472,7 +472,27 @@ waits on the canon for a listen's write (`tracker._write_ended`, since
 2026-12-06, B-275). It writes them one at a time in the order they ended:
 a write that waits out a rewrite holds the later listens' rows, stats and
 end-of-listen reports as long, and an import of the history stops short of
-the first unwritten one; and
+the first unwritten one. The listening sessions' writes ride the same line,
+in the order they were handed over (since 2026-12-06, B-283): a play route's
+rotation, under the queue lock, and the end of a queue's archive, on the
+output's thread, read the queue where they are and hand the write over
+(`sessions.rotate_session`, `close_active_session`, `tracker.hand_over`), so
+neither a person's Play nor an output's thread waits on the canon for it.
+The process knows the active session ahead of the database
+(`sessions._current`; the database's own until it hands a write over): the
+end of a queue archives the
+session it saw only while that session is still the active one, and a queue
+a Play's rotation archived first — the item the output last played no
+longer its last — has none left to close. No other process
+reads the active session; one that reads the cards (the backup's merge, a
+CLI) sees a session's card once the writer lands it. A session's write that
+is lost — the process stopped before the writer landed it, or a rewrite in
+flight of a track it names that commits a rename or a merge (the
+snapshot's foreign key) — is an `error` line naming the session: its card
+missing, or after a rotation's the new queue left with no session of its
+own and the session before it archived against that queue's slots by its
+end or the next rotation — the same accepted loss as
+a listen's write held past the stop, and never a refused Play; and
 what else names a listen's track reads it as its row does, its file's
 track else the map's (`play_stats.listen_track_sql`): the ListenBrainz
 submission's MBIDs and the listening-session archive's slots (B-276). The stored
