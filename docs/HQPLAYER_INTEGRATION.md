@@ -2137,7 +2137,7 @@ slept, 4.9 % slow (measured for DLNA's position clock, which stays on the wall
 for it). A span of seconds — the attempts' windows, deadlines, TTLs — is the
 better for it and stays monotonic; a span of minutes held against HQPlayer's
 own time is the wall clock's since 2026-12-06 (B-285 O1), as DLNA's is: an
-HQPlayer 5's end with no take (two Status answers' `TrackStatus.at`), the
+HQPlayer 5's end with no take (two Status asks' `TrackStatus.at`), the
 meter's length of an entry no status saw move (its runs' `start_at`/`last_at`
 from the take's `take_at`; which runs count stays monotonic), and `build_s`.
 The trade: a step of the wall inside such a span moves it by that step (1.3 s

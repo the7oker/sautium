@@ -673,7 +673,7 @@ def _since(meter: dict, at: float) -> dict:
 
 def advance(entry: int, serial: int, output_delay: Optional[float], now: float, at: float) -> Attempt:
     """HQPlayer's own advance from `entry`, seen at its first stopped tick
-    (`now`, its answer's wall clock `at`, its track_serial `serial`): an
+    (`now`, the same moment by the wall clock `at`, its track_serial `serial`): an
     attempt on the entry after it, watched from that tick to its deadline
     (ADVANCE_DELAYS)."""
     delay = output_delay or ADVANCE_DELAY_S
