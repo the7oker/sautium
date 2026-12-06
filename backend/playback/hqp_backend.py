@@ -3689,8 +3689,8 @@ class HqpBackend(PlayerBackend):
         or its judgement fails), or that gives no verdict (HQPlayer opening
         an entry, a queue edit in flight on an HQPlayer whose Status names no
         URI: withdrawn there, the notice came back at the next tick — two
-        wakes for nothing), what the tick before served for this queue and
-        setting stands, and none is served otherwise. The slot a "may"
+        wakes for nothing), what the tick before served for this queue,
+        setting and rate list stands, and none is served otherwise. The slot a "may"
         names: while its take starts — under a second past the position the
         take's first status read (a start at a spot, as a resume after a
         rebuild is, reads the spot at once; a Seek sent after that status was
@@ -3705,8 +3705,9 @@ class HqpBackend(PlayerBackend):
         check's output rate and the filter the "may" names, playing past
         that second with the DSP keeping up. Its onset is new whenever this
         backend serves the notice for a queue generation, setting (Check.key)
-        or rate list (Check.rates: a list read anew moves the adaptive rule's
-        findings with no knob moved) other than the last it served it for,
+        or rate list (Check.rates, where the adaptive rule reads it: a list
+        read anew moves its findings with no knob moved) other than the last
+        it served it for,
         its first serving included (an attach is a new backend), or a
         "cannot play" while the onset is a "may not play" one — once for
         them — and the same while it serves it for that one, a gap included

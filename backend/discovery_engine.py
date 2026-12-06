@@ -284,6 +284,9 @@ TOOLS: dict[str, Tool] = {
     # "Artist bios · AI" scope: describe an artist in words. Floor/ceil
     # calibrated 2026-07-02 (probe: floor ≈ corpus p90, ceil ≈ top-10 mean —
     # the old 0.85 ceil sat above the source's best producible score, top1 .59).
+    # The corpus has since moved above both (B-269: top-10 mean 0.62–0.66, p90
+    # 0.52–0.55 on a library of 2026-11-30); the ceiling's tie is ordered
+    # uncapped (_uncapped_expr), and new bounds wait for a probe of their own.
     "bio": Tool("bio", sources=(
         Source("artist_bio", "artist_bio_embeddings", "1-(abe.vector <=> CAST(:qvec AS vector))",
                targets=("artist",), floor=0.47, ceil=0.57, weight=1.0, model="enrichment"),)),

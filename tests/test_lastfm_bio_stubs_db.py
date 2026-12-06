@@ -212,6 +212,11 @@ def test_the_manual_runs_network_half_asks_by_the_bio_steps_own_windows(cur, las
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
                 "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Unwritten', 2)", (waiting["Unwritten"],))
     _asked_at(cur, waiting["Unwritten"], "success", 30, '{"found": true, "no_bio": true}')
+    due["Unwritten Long Ago"] = _owned_artist(cur, "Unwritten Long Ago")
+    cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
+                "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Unwritten+Long+Ago', 2)",
+                (due["Unwritten Long Ago"],))
+    _asked_at(cur, due["Unwritten Long Ago"], "success", 100, '{"found": true, "no_bio": true}')
     waiting["Written"] = _owned_artist(cur, "Written")
     cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
                 "VALUES (%s, 'lastfm', 'A duo.', 'A duo from Turku.', 8)", (waiting["Written"],))
@@ -223,7 +228,7 @@ def test_the_manual_runs_network_half_asks_by_the_bio_steps_own_windows(cur, las
     out = track_enrichment.run_parallel_enrichment(skip_sonic=True, skip_instruments=True, skip_lyrics=True)
 
     assert _asked_info(sent) == sorted(due)
-    assert out["lastfm"] == {"artists_processed": 3, "artists_success": 3, "errors": 0}
+    assert out["lastfm"] == {"artists_processed": 4, "artists_success": 4, "errors": 0}
     for name, artist in due.items():
         assert _bio(cur, artist)[1].startswith(f"{name} is a band from Oulu.")
     assert _bio(cur, waiting["Written"])[0] == "A duo."

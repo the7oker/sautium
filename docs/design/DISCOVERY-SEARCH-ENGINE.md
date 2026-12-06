@@ -139,8 +139,8 @@ level — typically `EXISTS`).
   *under-constrained-query* problem, not a corpus one — restricting to owned
   doesn't fix it (owned alone still floods). The fix is letting the user narrow
   (add genre, …). The engine must provide a **stable secondary tiebreak**
-  so order is sane before narrowing (as built: owned first, then by name — §
-  "Combination").
+  so order is sane before narrowing (as built: owned first, then the target's
+  own order — § "Combination").
 
 ## Cross-script search (transliteration)
 
@@ -236,7 +236,10 @@ sources, so calibrating is strictly better.
     tool_rel = GREATEST(norm over the tool's relevance sources)   # OR within a tool
     final    = Σ_tools  weight_t × tool_rel_t                      # sum across tools
        WHERE  Π(gates)=1  AND  each relevance raw ≥ its floor
-       ORDER BY final DESC, final_uncapped DESC, is_owned DESC, name, id
+       ORDER BY final DESC, final_uncapped DESC, is_owned DESC, <tail>, id
+       -- <tail>: a track by its title; an artist, album or genre by its
+       --   matched children's count, then its own order: an artist by its
+       --   tracks, a genre by its albums, an album newest first, then title
 
 The ceiling makes ties: every match past it is 1.0 (the bio source's [0.47, 0.57]
 held 145 artists at 1.0 for "singer" on a library's copy of 2026-11-30, B-269).
@@ -245,9 +248,7 @@ Since 2026-12-06 (DISCOVERY-RANK-1) a tie of `final` is ordered by
 `GREATEST(0, (raw − floor)/(ceil − floor))` — so the calibration never decides
 who is first; `final` alone still combines the sources and draws the dominance
 cut. It is computed only where a relevance source's `ceil` is below 1.0: a query
-of lexical sources alone orders its ties as before, owned first, then by name (a
-higher level by its matched children's count before the name). There is no
-play-count or recency tiebreak.
+of lexical sources alone orders its ties as before, owned first, then the tail.
 
 Everything is SQL-expressible (`clamp` = LEAST/GREATEST), so scoring, filtering,
 and ordering stay in the query — no pulling rows into Python to sort. **Calibrating

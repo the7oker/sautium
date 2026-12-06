@@ -1022,7 +1022,8 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     assert again["bio_summary"] and again["bio_pending"] is False
 
     # Last.fm's "found, no bio": not asked inside its window, asked past it
-    cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL WHERE artist_id = %s", (bach,))
+    cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL, url = %s, listeners = 9 "
+                "WHERE artist_id = %s", (page_url, bach))
     cur.execute("DELETE FROM external_metadata WHERE entity_id = %s", (bach,))
     cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "
                 "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "

@@ -190,6 +190,12 @@ def test_the_ordered_tie_pages_without_a_row_twice(search):
     assert [r["artist"] for page in pages for r in page] == BIO_ORDER
 
 
+def test_a_higher_levels_ordered_tie_pages_without_a_row_twice(search):
+    # an artist list is picked whole (score, uncapped, …) and paged after the dominance cut
+    pages = [search("artist", "the river took her", "lyrics", limit=1, offset=o) for o in (0, 1, 2)]
+    assert [r["artist"] for page in pages for r in page] == ["Ula Rook", "Tess Moor", "Abe Kent"]
+
+
 def test_genres_past_the_description_ceiling_are_ranked_by_their_cosine(search):
     # sound scope with CLAP cold: the genre descriptions answer alone, on the genre target
     hits = _said(search("genre", "slow accordion", "sound", limit=10), "genre")
