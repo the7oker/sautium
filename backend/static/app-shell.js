@@ -3828,10 +3828,10 @@
   //
   // `initialCursor` is an opaque object echoed verbatim back into the next
   // request as query params — `{before, before_arrived, before_id}` for Home's new-in-library,
-  // `{before, before_id}` for its Listening history, `{seed, offset}` for Discovery shuffle, `{offset}` for a Discovery result
-  // block. The server decides the cursor shape; the utility just plumbs it
-  // through. `opts.baseParams` is a URLSearchParams the cursor rides on top of:
-  // a Discovery block pages the same composite query it was rendered with, and
+  // `{before, before_id}` for its Listening history, `{seed, offset}` for Discovery shuffle,
+  // `{offset}` for a Discovery result block. The server decides the cursor shape; the
+  // utility just plumbs it through. `opts.baseParams` is a URLSearchParams the cursor
+  // rides on top of: a Discovery block pages the same composite query it was rendered with, and
   // that query's repeated keys (instruments, genres) only survive as
   // URLSearchParams — flattened into a cursor object they would collapse into
   // one comma-joined value the API reads as a single label.

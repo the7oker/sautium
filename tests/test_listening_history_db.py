@@ -97,8 +97,8 @@ def shelf(scratch_dsn, monkeypatch):
 
 def test_a_run_at_a_page_edge_is_one_card_and_the_next_page_starts_past_it(shelf):
     """A queue replayed six times in a row is one card ×6 at any page size —
-    the old shelf's scan window (five a card) split it at a page of one —
-    and the page after it starts with the next queue."""
+    the old shelf counted a run only as far as its window of five sessions a
+    card saw — and the page after it starts with the next queue."""
     shelf.play("A", 1)
     for m in range(2, 8):
         shelf.play("B", m)
@@ -183,6 +183,8 @@ def test_sessions_one_instant_apart_or_at_one_instant_page_once_each(shelf):
 def test_a_cursor_is_both_halves_or_none(shelf):
     shelf.play("A", 1)
     r = shelf.client.get("/api/home/listening-history", params={"before": T0.isoformat()})
+    assert r.status_code == 400
+    r = shelf.client.get("/api/home/listening-history", params={"before_id": str(uuid.uuid4())})
     assert r.status_code == 400
     r = shelf.client.get("/api/home/listening-history", params={"before": "yesterday",
                                                                 "before_id": str(uuid.uuid4())})

@@ -733,7 +733,11 @@ def get_listening_history(
     with consecutive replays of one queue collapsed into a single card,
     paged by a keyset cursor (B-270): `next_cursor` is `{before, before_id}`,
     the (ended_at, id) of the last card's OLDEST member, or null at the end.
-    Sessions arrive at the head, so an offset would shift under the row.
+    Sessions arrive at the head, so an offset would shift under the row; the
+    cards an import rebuilds (playback.sessions.rebuild_imported_sessions)
+    or a life merge brings land at their own time, below a cursor too, and
+    a row paged across one may miss or repeat such a card until Home is
+    drawn again.
 
     Only completed sessions — the active queue lives in Now Playing / Queue,
     not here. The card (title, subtitle, cover) is denormalised onto the
@@ -825,7 +829,7 @@ def get_listening_history(
         FROM shown s
         LEFT JOIN next_page np ON true
         ORDER BY s.run_no
-    """, {"limit": limit, "before": before, "before_id": before_id and str(before_id),
+    """, {"limit": limit, "before": before, "before_id": str(before_id) if before_id else None,
           "gone": gone_prefixes()})
 
     next_cursor: dict[str, str] | None = None

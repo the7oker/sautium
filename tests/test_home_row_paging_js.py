@@ -132,7 +132,7 @@ console.log(JSON.stringify({ shown: shown(), observers: observers.length, asked:
 def test_the_history_row_pages_by_its_own_cursor_and_draws_its_own_cards():
     """Home's Listening history hands the row its first page's cursor and
     the session card's renderer: the pager reads the route's `sessions`."""
-    home = _block("async function renderHome(root) {")
-    assert ("attachInfiniteScroll(histSec.row, '/api/home/listening-history',\n"
-            "          data.next_cursor, renderSessionTile);") in home
+    home = " ".join(_block("async function renderHome(root) {").split())
+    assert ("attachInfiniteScroll(histSec.row, '/api/home/listening-history', "
+            "data.next_cursor, renderSessionTile);") in home
     assert "data.sessions" in _block("function createPager(endpoint, initialCursor, opts = {}) {")
