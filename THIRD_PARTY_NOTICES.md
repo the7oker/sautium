@@ -114,6 +114,27 @@ code pins.
 | EFF's long diceware word list (`eff_large_wordlist.txt`, 7,776 words) | Electronic Frontier Foundation, https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases | CC BY (https://www.eff.org/copyright) | `desktop/password_lists/`, unmodified (SHA-256 `addd3553…b903e`); the phrase a new password is offered, and the price of its words in the estimate |
 | Famous phrases (`phrases.txt`): titles of the most linked works, and the slogans, mottos, proverbs and quotations with an item of their own, in their original form | Wikidata, through QLever's index | CC0 (https://www.wikidata.org/wiki/Wikidata:Licensing) | `desktop/password_lists/`; folded to lower case, phrases of two words or more; one of the lists the password estimate tries |
 
+## Screenshots
+
+The README's frames (`docs/screenshots/`) were taken on a demo library of
+albums released under Creative Commons Attribution licences, their cover art
+under the same terms. The covers below appear in the frames, reduced and
+cropped by the app's layout; no audio or cover file is in the tree. The years
+are the albums' own, as their files' tags give them.
+
+| Album | Artist | Licence (music and cover) | Source |
+|---|---|---|---|
+| The Politics of Desire (2008; the 2011 remaster, FLAC) | Revolution Void (Jonah Dempcy) | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/); © Jonah Dempcy / Revolution Void Records / Cheshire; the cover's design source material by ex novo, used under a Creative Commons Attribution licence (per the album's liner notes) | https://archive.org/details/RevolutionVoid-ThePoliticsOfDesire |
+| Untold stories of a dying moon (2012) | Zero-project | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/) | https://archive.org/details/jamendo-104742 |
+| Piano Paintings (2008) | Lena Selyanina | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/) | https://archive.org/details/jamendo-045611 |
+| Chronicles III (2010) | Mattias Westlund | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/) | https://archive.org/details/jamendo-070932 |
+| Tunguska Chillout Grooves vol. 1 (2008) | Tunguska Electronic Music Society | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/) | https://archive.org/details/jamendo-035205 |
+| All or nothing (2009) | Distemper | CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/) | https://archive.org/details/jamendo-077244 |
+| GUITAR SOLO (2010) | Ventzislav Dikov | CC BY 2.5 Bulgaria (https://creativecommons.org/licenses/by/2.5/bg/) | https://archive.org/details/jamendo-082304 |
+
+The `jamendo-*` items are the Internet Archive's mirror of Jamendo, whose
+`License.txt` gives each track's licence and the cover's (`artwork`) apart.
+
 ## Models (downloaded from Hugging Face on first use)
 
 | Model | Licence | Use |
