@@ -2514,7 +2514,7 @@ async def scan_forget(folder_id: Optional[int]) -> Dict[str, Any]:
             raise HTTPException(status_code=409, detail=(
                 "A question about removals is waiting for its answer — answer it first."))
         _scan_state.update(running=True, cancel_requested=False, stats=None, result=None,
-                           prune_plan=None, progress="Looking at what the folder holds...")
+                           prune_plan=None, progress="Counting what would leave the library...")
     threading.Thread(target=_forget_worker, args=(folder,), daemon=True).start()
     notify_library_subscribers()
     return {"success": True}

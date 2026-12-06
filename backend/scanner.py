@@ -103,9 +103,8 @@ def scope_admitted(scope: str, folders: Optional[Sequence[str]] = None) -> Optio
 # the owner picks the folder under folders bound `rslave`) a disk put back
 # is seen as it arrives, and the wake scans it. A Docker node whose folder
 # is its .env line's bind sees what was there when its container started:
-# a drive reconnected under it stays invisible until the restart. A
-# launcher reads the folder itself. Drafts for the words sitting
-# (PI-NODE-2D-DESIGN §9.2).
+# a drive reconnected under it stays invisible until the restart
+# (PI-NODE-2D-DESIGN §9.2). A launcher reads the folder itself.
 UNREACHABLE = {
     "pick": ("The music folder is not connected, so nothing was scanned. "
              "Connect its disk — Sautium scans it by itself."),

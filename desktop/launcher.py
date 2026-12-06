@@ -44,14 +44,12 @@ QR_SIZE = 150
 QR_BLOCK_HEIGHT = QR_SIZE + 28
 WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 # What pairing gives, under the QR codes: backend/pairing.PAIRED_DEVICE's
-# words (tests/test_pairing_words.py holds them equal). Draft words for the
-# owner's words review.
+# words (tests/test_pairing_words.py holds them equal).
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
 
 # What the identity notice says: the identity folder holds none while the
-# database says this node had one (node_identity.ensure_identity). Draft
-# words, for the words review.
+# database says this node had one (node_identity.ensure_identity).
 IDENTITY_MISSING = (
     "There is no identity in {folder}, but this node's database says it had one: the key it "
     "signed with is on record (or records it signed, or the key its network last ran on). So no "
@@ -793,7 +791,7 @@ class LauncherApp(ctk.CTk):
         """The key made is not the identity this node's database names: made
         on the owner's word (the records the lost one signed become another
         author's), or the account taken back — the identity notice offers
-        the ways in again. Draft words for the owner's words review."""
+        the ways in again."""
         from desktop import node_identity
         self._key_words = ""
         dialog = ctk.CTkToplevel(self)

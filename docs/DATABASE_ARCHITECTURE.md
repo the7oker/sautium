@@ -16,6 +16,59 @@ The whole schema — every table, index and enum — is
 
 ---
 
+## In brief, and the backups (the README's Database section)
+
+(Moved here from the README on 2026-12-06.)
+
+The canonical schema is **`desktop/migrations/001_initial.sql`** — the single
+source of truth for a fresh install (all types, tables, indexes and triggers).
+The backend's migration runner applies it on the node's first start — Docker
+and launcher alike — and the deltas after it. Highlights:
+
+- **Numbered deltas on top of the baseline**: `001_initial.sql` is the
+  readable source of truth for a fresh install, and every change also ships as
+  an idempotent `NNN_<change>.sql` that existing nodes apply on start.
+- **Normalized multi-source metadata** (`artist_bios`, `artist_tags`,
+  `similar_artists`, `album_descriptions`, `lb_recording`) with a `source` column or
+  a dump version for provenance — not JSONB blobs.
+- **`media_files.id` identifies a FILE, `tracks.id` (UUID) identifies the
+  MUSIC** — everything above the file speaks the UUID, which is what makes
+  not-owned music playable through the same API. A single-file rip with a
+  `.cue` sheet is N rows on one file, each bounded by its start/end offsets.
+- **"Owned" is the `owned_files` view** (since 2026-09-27): this node's
+  `media_files` plus `hqp_library_files`, the copies of an album held in the
+  library of an HQPlayer on another machine — an album variant located
+  there, with no bytes here.
+- **Deterministic UUID v5** for all shareable entities (Artist, Album, Track,
+  Genre, Tag, EmbeddingModel) so the same data on different nodes collapses to
+  the same ID. Namespace `adc1ec0b-2c81-5e26-9938-a369c6f7a5e1`.
+- **Albums have no `artist_id`** — artists derive via `track_artists`, so
+  compilations/features/collaborations work without nullable FKs.
+- **`ON UPDATE CASCADE`** on track/album UUID FKs so artist-name normalization
+  can safely rewrite UUIDs.
+
+Backups are a product feature, not a hand-run `pg_dump`: `docker exec
+sautium-backend python -m backup create --now` writes
+`./data/backup/sautium-backup-<node>-<date>.sbk` (the launcher has the same
+under Settings & Tools › Backup & Restore; without `--now`, as a scheduled
+task runs it, the backup waits while HQPlayer plays on this machine), and
+
+```bash
+docker compose stop backend
+docker compose run --rm --no-deps backend python -m backup restore /app/data/backup/<file> --replace
+docker compose start backend
+```
+
+rebuilds the node from it — on a node that holds its identity already (made
+anew from its nickname and password, or brought by its identity file): the
+backup opens by that key (`--db music_ai_test` restores beside the live
+database; `python -m backup selftest` round-trips and compares row counts).
+The `mb_*` and `lb_*` tables come back empty — the dump loaders or the P2P
+slice cycles refill them.
+Share exports (`python -m backup export`) go to `./data/export/`.
+
+---
+
 ## Conventions and their records
 
 ### Normalized schemas, not JSONB blobs

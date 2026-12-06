@@ -601,8 +601,8 @@ def test_past_k_plus_one_other_relays_the_slot_ends_and_a_set_that_did_not_grow_
     frame = json.loads(last[len("data:"):])
     assert frame["type"] == "relay_refused" and frame["reason"] == "too_many_relays"
     assert frame["relays"] == 4
-    assert frame["error"] == ("4 other relays already carry you — "
-                              "this one is for a node that has none.")
+    assert frame["error"] == ("4 other relays already carry you (three are enough) — "
+                              "this one stays free for a node that needs one.")
     assert refused.status == 409 and refused.body["reason"] == "too_many_relays"
 
 
@@ -670,7 +670,7 @@ def test_a_peer_relays_refusal_lets_it_go_and_the_knock_itself_turned_the_verdic
     seen_at = f"127.0.0.1:{surface.port}"
     assert client.reachability == "reachable" and client._relay_need.is_set()
     assert client.said[-1]["p2p.reachability"] == "reachable"
-    assert client.said[-1]["p2p.reachability_detail"] == f"a relay reached this node at {seen_at}"
+    assert client.said[-1]["p2p.reachability_detail"] == f"A relay reached this node at {seen_at}."
     assert time.time() + 3500 < first < time.time() + 3700
     assert second is not None and second <= first + 5      # the 409's retry is what was left
     assert surface.hits == 1                                 # the second dial was not knocked

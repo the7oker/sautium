@@ -123,8 +123,7 @@ class Survey:
     fork: Optional[Tuple[str, str]] = None
 
 
-# The update dialog's words (desktop/launcher.py shows them) — drafts for
-# the owner's words review (SIGN-1).
+# The update dialog's words (desktop/launcher.py shows them; SIGN-1).
 def survey_words(survey: Survey) -> Tuple[str, List[str]]:
     """(heading, paragraphs) for a survey that has something to say."""
     paragraphs = []

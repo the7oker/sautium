@@ -388,7 +388,7 @@ start.
 | Context | Tap on track row | "+" icon on row | Main button |
 |---------|------------------|-----------------|-------------|
 | **Album detail** | Play that track alone (replaces the queue) | Inline bar: [▶ From here] Add to: [Next] · [End] — From here plays the whole album from that track (since 2026-11-25) | **▶ Play all** (replaces the queue with the album) · **+ Queue** (the same inline bar for the whole album; the screen stays) |
-| **Listening session** | Moves the blue dot — where Play starts (no play); while the session plays, jumps there | Inline bar: Add to: [Next] · [End] | **▶ Resume** (from the stop) / **▶ Play** (from the dot, or the top) · **+ Queue** |
+| **Listening session** | Moves the blue dot — where Play starts (no play); while the session plays, jumps there; on the row playing now, pauses or plays | Inline bar: Add to: [Next] · [End] | **▶ Resume** (from the stop) / **▶ Play** (from the dot, or the top) · **+ Queue** |
 | **Standalone track** (search result, home feed, Similar, recommendation) | Play now, replaces queue with single-track queue | Inline bar: Add to: [Next] · [End] | — |
 | **Track inside Queue** | Jump playback to this position (on the playing row: play/pause); a long press plays the row from its start | — | — |
 

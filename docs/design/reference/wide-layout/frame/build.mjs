@@ -804,7 +804,7 @@ const profileBody = () => `
     <div class="grp">
       <div class="r"><div>Email</div><span style="display: flex; gap: 10px; align-items: center;">hub@sautium.net <span class="v" style="color: #8DA77B; font-size: 13px;">✓ verified</span> ${I.chevR.replace('<svg', '<svg style="width: 18px; height: 18px; color: var(--dim);"')}</span></div>
       <div class="r"><div>Nickname &amp; password</div><span style="color: var(--amber); font-weight: 600;">Change</span></div>
-      <div class="r"><div>Sign out</div><span style="color: var(--amber); font-weight: 600;">All devices</span></div>
+      <div class="r"><div>Sign out</div>${I.chevR.replace('<svg', '<svg style="width: 18px; height: 18px; color: var(--dim);"')}</div>
       <div class="r"><div>Last.fm</div><span style="display: flex; gap: 10px; align-items: center;">the7oker <span class="v" style="color: #8DA77B; font-size: 13px;">✓ connected</span></span></div>
       <div class="r"><div>Scrobbling</div><span class="toggle"><i></i></span></div>
     </div>

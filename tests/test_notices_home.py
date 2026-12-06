@@ -277,7 +277,7 @@ def test_the_other_surfaces_use_the_channel_the_design_gives():
     assert "notices.toast" in _cc and "notifyDialog" not in _cc
     hint = re.search(r"\n    function showHint\(text\) \{\n.*?\n    \}\n", src, re.S).group(0)
     assert "setTimeout" not in hint
-    assert "Phase 2" not in src and "Your audio chain is not shared." in src
+    assert "Phase 2" not in src and "Audio chains are not shared between nodes." in src
     assert "notices.toast({ key: 'hqp-forget', text" not in src
 
 

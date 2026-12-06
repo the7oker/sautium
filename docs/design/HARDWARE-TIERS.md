@@ -337,7 +337,7 @@ no image for the install; after them where no registry answered).
 
 **Minimum ("Lite" — listener node):** x86-64 w/ AVX2, 4 cores / any Apple
 Silicon / a 64-bit Arm Linux board such as a Raspberry Pi 5 (Docker,
-`docker-compose.pi.yml`, since 2026-11-09); **8 GB RAM**; **25 GB free SSD** (HDD unsupported — model cold-loads
+`docker-compose.pi.yml`, since 2026-11-09); **8 GB RAM** (the floor of 2026-07; Nano since 2026-11-19); **25 GB free SSD** (HDD unsupported — model cold-loads
 take minutes even on NTFS SSD); no GPU; broadband (first run downloads ~6–8 GB).
 Works: library, player/HQPlayer, metadata enrichment, P2P sync/chat, text +
 semantic search (first semantic query warms the encoder for 1–3 min), similarity
@@ -362,7 +362,7 @@ large library is an overnight-scale job; instruments optional.
 + DB ~13 GB per 40k tracks + optional 21 GB MB dump). Analysis of a 30k library
 in hours–a day; serves MB slices and analysis to peers.
 
-Unsupported: <8 GB RAM, HDD, 32-bit.
+Unsupported: <8 GB RAM (the floor of 2026-07; Nano since 2026-11-19), HDD, 32-bit.
 
 Post-bf16 note (2026-07-11): 4 GB NVIDIA cards are now a fully functional
 **lite** (the whole resident model set is 2.68 GB, so warm semantic search

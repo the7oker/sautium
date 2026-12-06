@@ -105,7 +105,7 @@ WRAP_KIND = "seed"
 SEED_LEN = 32
 _PUBKEY = re.compile(r"[0-9a-f]{64}")
 
-# Draft words for the owner's words review (SEC-S5 §13)
+# SEC-S5 §13
 OLDER_FORMAT = ("This backup was made by an older Sautium, whose backups were opened with a key "
                 "this version no longer makes. Make a new backup from the node itself; keep this "
                 "file only as a copy of what it held.")

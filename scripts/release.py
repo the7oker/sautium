@@ -303,8 +303,7 @@ def listed(blob: bytes, signers: List[release_verify.Signer], namespace: str) ->
 
 
 def new_root_words(name: str, last: updater.Release, signers: List[release_verify.Signer]) -> str:
-    """What --new-root asks the maintainer to confirm (a draft for the
-    owner's words review)."""
+    """What --new-root asks the maintainer to confirm."""
     return "\n".join([
         f"{name} is a NEW ROOT: it starts a new release chain, signed for its own key list, not for the",
         f"list of {last.name}, the old chain's last release. What that does:",
@@ -319,8 +318,7 @@ def new_root_words(name: str, last: updater.Release, signers: List[release_verif
 
 
 def new_root_notice(name: str, last: updater.Release, oid: str, signers: List[release_verify.Signer]) -> str:
-    """The public notice for the new root's release notes (a draft for the
-    owner's words review)."""
+    """The public notice for the new root's release notes."""
     keys = "\n".join(f"- `{','.join(s.principals)}`: {s.key_type} `{fingerprint(s.key_blob)}`" for s in signers)
     return f"""**Sautium {name[1:]} starts a new chain of signed releases.** The keys that signed every release up to
 {last.name} can no longer sign. An installed Sautium checks every update against the keys it already trusts, so it
