@@ -23,6 +23,9 @@ listen's start, its length, the recording MBID of its file (else the one
 recording the track is bound to), the release MBID of the file's copy, the
 MBIDs of its primary artists (each where it has exactly one), and Sautium as
 the media player and the submitting client with the version this node runs.
+The track is the one the listen is of now, as its history row reads it — a
+streamed listen of a track the canon rewrote meanwhile still names its
+MBIDs.
 """
 
 import logging
@@ -31,6 +34,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from db_pool import db_execute, db_query, db_query_one
+from play_stats import listen_track_sql
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +64,11 @@ _GATE_SQL = """EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.sub
                                                      AND value = 'true'::jsonb)
                AND EXISTS (SELECT 1 FROM user_settings WHERE key = 'listenbrainz.token' FOR SHARE)"""
 
+# The track the listen is of now, whose binding and artists name it: its
+# file's, else where the canon took its uuid — a streamed listen keeps the
+# uuid it was queued with (play_stats.listen_track_sql, B-276)
+_HEARD = f"{listen_track_sql('%(mf)s', '%(t)s::uuid')} AS id"
+
 
 def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: str, title: str,
           album: Optional[str], duration: Optional[float]) -> bool:
@@ -74,14 +83,15 @@ def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: st
         SELECT %(at)s, %(artist)s, %(title)s, %(album)s,
                COALESCE((SELECT mf.recording_mbid FROM media_files mf WHERE mf.id = %(mf)s),
                         (SELECT min(tm.recording_mbid::text)::uuid FROM track_mbids tm
-                          WHERE tm.track_id = %(t)s::uuid HAVING count(*) = 1)),
+                          WHERE tm.track_id = heard.id HAVING count(*) = 1)),
                (SELECT av.release_mbid FROM media_files mf
                   JOIN album_variants av ON av.id = mf.album_variant_id WHERE mf.id = %(mf)s),
                ARRAY(SELECT min(am.mbid::text)::uuid FROM track_artists ta
                        JOIN artist_mbids am ON am.artist_id = ta.artist_id
-                      WHERE ta.track_id = %(t)s::uuid AND ta.role = 'primary'
+                      WHERE ta.track_id = heard.id AND ta.role = 'primary'
                       GROUP BY ta.artist_id HAVING count(*) = 1),
                %(ms)s
+          FROM (SELECT {_HEARD}) heard
          WHERE {_GATE_SQL}
         ON CONFLICT (listened_at) DO UPDATE SET queued_at = listenbrainz_outbox.queued_at
         RETURNING 1 AS queued""",

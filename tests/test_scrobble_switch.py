@@ -92,7 +92,7 @@ def test_with_scrobbling_off_last_fm_hears_nothing_not_even_now_playing(node):
     _switch(conn, False)
     _listen(str(uuid.uuid4()), (0.0, 1.0, 150.0, 199.0))
     tracker.track_play_event("stopped", 0.0, 0.0, None)
-    assert _heard_nothing(lastfm)
+    assert tracker.written(10) and _heard_nothing(lastfm)
 
 
 def test_a_switch_that_cannot_be_read_sends_nothing_and_says_so(node, monkeypatch, caplog):
