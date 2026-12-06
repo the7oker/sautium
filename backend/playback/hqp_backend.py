@@ -3419,10 +3419,6 @@ class HqpBackend(PlayerBackend):
                     if self._judge_rest(status, playing):
                         # The spot set on this reading: what HQPlayer reads, said with it
                         playing = self._playing(status) or playing
-                    if (self._reconverge_due or self._reconverge_press) and link.owed is None:
-                        # Once per loss: HQPlayer answers again — the add it
-                        # owed among it — and gets the queue back
-                        self._start_reconverge()
                     if self._converge_due and not self._start_under_way():
                         self._converge_due = False
                         threading.Thread(target=self._converge_after_build, daemon=True,
@@ -3513,6 +3509,16 @@ class HqpBackend(PlayerBackend):
                             taken=self._listen_held(status, playing, read_at))
                         self._let_go(passed)
                         self._say(self._last_tick)
+                        if (self._reconverge_due or self._reconverge_press) and link.owed is None:
+                            # Once per loss: HQPlayer answers again — the add it
+                            # owed among it — and gets the queue back. Only after
+                            # this read is said: the hand-over holds a person's
+                            # word for its end, and the word is decided on the
+                            # status said last (a Previous's "restart the track")
+                            # — said before it, that status is the restarted
+                            # HQPlayer's, never the track it played before (B-282).
+                            # A pass that says nothing leaves it due for the next.
+                            self._start_reconverge()
                     if diag.note_answered():
                         _notify_notices()
                     if sample is not None:
