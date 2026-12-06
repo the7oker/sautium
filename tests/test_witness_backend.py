@@ -71,9 +71,13 @@ def _key_hex() -> str:
 
 
 @pytest.fixture(autouse=True)
-def node(scratch_dsn, monkeypatch):
+def node(scratch_dsn, monkeypatch, tmp_path):
     """config.settings, db_pool and the identity caches on this module's
-    database and key; the test authority trusted by every mirror."""
+    database and key; the test authority trusted by every mirror. The identity
+    is the one the module keeps, never `resolve_identity` swapped: a module
+    first imported under the swap (routers.peer_chat, by `import p2p_app`
+    here) binds the stand-in by name and keeps it past the test — a later
+    file's wake stream then checked its signatures against this key."""
     url = urlparse(scratch_dsn)
     for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
@@ -82,7 +86,8 @@ def node(scratch_dsn, monkeypatch):
     db_pool.close_pool()
     monkeypatch.setattr(p2p_identity, "_signing_key_cache", NODE)
     monkeypatch.setattr(p2p_identity, "_witness", None)
-    monkeypatch.setattr(p2p_identity, "resolve_identity", lambda s: IDENTITY)
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path / "no_identity_folder"))
+    monkeypatch.setattr(p2p_identity, "_identity_cache", IDENTITY)
     for mirror in (birth_cert, witness, birth_authority):
         monkeypatch.setattr(mirror, "TRUSTED_AUTHORITIES", [ISSUER])
     yield
@@ -706,7 +711,7 @@ def test_a_rotation_signs_the_waiting_rows_with_the_old_key(conn, births, tmp_pa
     import device_auth
     monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
     monkeypatch.setattr(p2p_identity, "_signing_key_cache", None)
-    monkeypatch.setattr(p2p_identity, "resolve_identity", lambda s: None)
+    monkeypatch.setattr(p2p_identity, "_identity_cache", None)
     monkeypatch.setattr(device_auth, "_key_arrived", lambda pubkey: None)
     # The new key's end, on a loop of its own as the backend's would be
     monkeypatch.setattr(device_auth, "_on_loop", lambda follow: asyncio.run(follow()))
@@ -881,7 +886,7 @@ def test_a_request_before_the_account_leaves_no_later_signature_unchecked(conn, 
     pub = client.public_key().public_bytes_raw().hex()
     with TestClient(_docker_app()) as http:
         with monkeypatch.context() as unborn:
-            unborn.setattr(p2p_identity, "resolve_identity", lambda s: None)
+            unborn.setattr(p2p_identity, "_identity_cache", None)
             r = http.get("/api/sync/witness-test", headers=_signed(client, cert=certificate(pub)))
             assert peer_auth.HDR_IDENTITY not in r.headers
         r = http.get("/api/sync/witness-test", headers=_signed(client, cert=certificate(pub)))
