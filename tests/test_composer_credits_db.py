@@ -987,6 +987,53 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     assert calls == [BACH]
 
 
+def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cur, library, templates,
+                                                                              monkeypatch):
+    """B-271 (c): a Last.fm row of the page and counts with no text (the stub
+    data step's, lastfm_bio_stubs_v1) is no bio. The page shows none, keeps the
+    page's link, and asks — by the bio step's precondition, ARTIST_BIO_DUE; a
+    "found, no bio" verdict asks again only past its 90 days."""
+    import lastfm
+    from routers import artists as artists_router
+    from routers.artists import get_artist
+    _clean(cur)
+    _flac(templates, library / "A" / "B" / "01.flac", "Air", AKAMUS, "B", [BACH])
+    _scan()
+    bach, page_url = _artist_id(cur, BACH), "https://www.last.fm/music/Johann+Sebastian+Bach"
+    cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners, playcount) "
+                "VALUES (%s, 'lastfm', %s, 9, 30)", (bach, page_url))
+    monkeypatch.setattr(artists_router, "_bio_asked", set())
+    asked = []
+
+    def info(self, name, fetch_similar=True):
+        asked.append(name)
+        return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
+                "tags": [], "similar": [], "listeners": 9}
+    monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
+    done = threading.Event()
+    monkeypatch.setattr(artists_router, "_wake_artist_clients", done.set)
+
+    page = get_artist(bach, sort="release_year", mbid=None)
+
+    assert (page["bio"], page["bio_summary"], page["lastfm_url"]) == (None, None, page_url)
+    assert page["bio_pending"] is True
+    assert done.wait(30) and asked == [BACH]
+    again = get_artist(bach, sort="release_year", mbid=None)
+    assert again["bio_summary"] and again["bio_pending"] is False
+
+    # Last.fm's "found, no bio": not asked inside its window, asked past it
+    cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL, url = %s, listeners = 9 "
+                "WHERE artist_id = %s", (page_url, bach))
+    for days, due in ((30, False), (100, True)):
+        # inserted, not updated: an UPDATE's trigger stamps updated_at now
+        cur.execute("DELETE FROM external_metadata WHERE entity_id = %s", (bach,))
+        cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "
+                    "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
+                    "'{\"found\": true, \"no_bio\": true}', 'success', now() - make_interval(days => %s))",
+                    (bach, days))
+        assert artists_router._composer_bio_due(bach) is due, days
+
+
 def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, library, templates,
                                                                            monkeypatch):
     import credits

@@ -3689,8 +3689,8 @@ class HqpBackend(PlayerBackend):
         or its judgement fails), or that gives no verdict (HQPlayer opening
         an entry, a queue edit in flight on an HQPlayer whose Status names no
         URI: withdrawn there, the notice came back at the next tick — two
-        wakes for nothing), what the tick before served for this queue and
-        setting stands, and none is served otherwise. The slot a "may"
+        wakes for nothing), what the tick before served for this queue,
+        setting and rate list stands, and none is served otherwise. The slot a "may"
         names: while its take starts — under a second past the position the
         take's first status read (a start at a spot, as a resume after a
         rebuild is, reads the spot at once; a Seek sent after that status was
@@ -3704,11 +3704,14 @@ class HqpBackend(PlayerBackend):
         (rate_heard): heard once its own Status names that source rate, the
         check's output rate and the filter the "may" names, playing past
         that second with the DSP keeping up. Its onset is new whenever this
-        backend serves the notice for a queue generation and setting
-        (Check.key) other than the last it served it for, its first serving
-        included (an attach is a new backend), or a "cannot play" while the
-        onset is a "may not play" one — once for them — and the same while
-        it serves it for that one, a gap included (a source rate joining
+        backend serves the notice for a queue generation, setting (Check.key)
+        or rate list (Check.rates, where the adaptive rule reads it: a list
+        read anew moves its findings with no knob moved) other than the last
+        it served it for,
+        its first serving included (an attach is a new backend), or a
+        "cannot play" while the onset is a "may not play" one — once for
+        them — and the same while it serves it for that one, a gap included
+        (a source rate joining
         the refused ones in the same generation changes the words only, but
         for that turn), and the module's words."""
         check = self._rate_check
@@ -3717,8 +3720,9 @@ class HqpBackend(PlayerBackend):
                 or status.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED)
                 or (playing is not None and (playing[1] is None or playing[2])) or self.drift):
             return None
+        judged = (self._rate_gen, check.key, check.rates)
         kept = (self._rate_served if self._rate_onset is not None
-                and self._rate_onset[0] == (self._rate_gen, check.key) else None)
+                and self._rate_onset[0] == judged else None)
         if playing is None or playing[0] != self._rate_slot:
             return kept
         unsaid = self.rate_heard(check.key)
@@ -3742,9 +3746,9 @@ class HqpBackend(PlayerBackend):
         data = hqp_rate_check.notice(check, unsaid)
         if data is None:
             return None
-        key, may = (self._rate_gen, check.key), all(g.why == "may" for g in check.groups)
-        if self._rate_onset is None or self._rate_onset[0] != key or (self._rate_onset[2] and not may):
-            self._rate_onset = (key, datetime.now(timezone.utc).isoformat(), may)
+        may = all(g.why == "may" for g in check.groups)
+        if self._rate_onset is None or self._rate_onset[0] != judged or (self._rate_onset[2] and not may):
+            self._rate_onset = (judged, datetime.now(timezone.utc).isoformat(), may)
         return {"since": self._rate_onset[1], "data": data}
 
     def rate_heard(self, key: tuple) -> frozenset:
