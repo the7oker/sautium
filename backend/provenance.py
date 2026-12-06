@@ -149,6 +149,49 @@ def file_material_sql(source: str = "asrc", file: str = "mf") -> str:
                           <= {material.MAX_DURATION_DELTA}
             END)"""
 
+
+def reanalyze_imported() -> bool:
+    """`enrichment.reanalyze_imported`, as every reader of the pending rule
+    passes it (pending_sql's `reanalyze`): whether an imported record of the
+    file's own material is made again from the file."""
+    from routers.settings import _read
+    return bool(_read("enrichment.reanalyze_imported"))
+
+
+def pending_sql(kind: str, record: str, source: str, file: str = "mf",
+                reanalyze: str = ":reanalyze") -> str:
+    """THE rule of whether the analysis of `kind` (embeddings, audio_features,
+    track_instruments) is still to be made from the analysis-source file
+    `file`: its track's record `record` LEFT JOINed with that record's
+    analysis_sources row `source`. The passes' queues and the Library's
+    coverage rows read this and nothing else — analysed is not pending
+    (B-281: the rows counted any record while the pass worked on 884).
+
+    Pending: no record; a record linked to no source (legacy rows — the
+    re-analysis links them); a record made from material other than the
+    file's group holds at its rank (file_in_group_sql — the library moved
+    and its file did not relink, a better rip elected, a stream's record
+    awaiting the owned file) — an imported record of the file's own material
+    only while the owner's policy re-derives it (`reanalyze`, the
+    reanalyze_imported() bind: first-hand matches this node's rip and is the
+    network's poison detector, but re-spends compute on tracks that work),
+    one of another material whatever it says (file_material_sql — a peer's
+    analysis of another recording under this track, CANON-SYNC-1 Q6). An
+    embedding is pending, too, while it is a portrait without its segments —
+    the legacy mean of before 2026-07-05, from which no zero-shot score is
+    derived — unless imported: the sync fills that gap."""
+    rule = f"""({record}.id IS NULL
+            OR {record}.analysis_source_id IS NULL
+            OR (NOT {file_in_group_sql(source, file)}
+                AND ({reanalyze} OR NOT {source}.imported
+                     OR NOT {file_material_sql(source, file)})))"""
+    if kind == "embeddings":
+        return f"""({rule}
+            OR (NOT {source}.imported
+                AND NOT EXISTS (SELECT 1 FROM embedding_segments g
+                                 WHERE g.embedding_id = {record}.id)))"""
+    return rule
+
 # An embedding holds its kind only with its segments: a portrait without them
 # is the legacy mean of before 2026-07-05, which nothing derives scores from
 # (zero_shot_scores) and the sonic pass makes again.

@@ -1015,6 +1015,9 @@ async def _library_state() -> Dict[str, Any]:
         "embeddings_done":    stats.get("tracks_with_embeddings", 0),
         "features_done":      stats.get("tracks_with_features", 0),
         "instruments_done":   stats.get("tracks_with_instruments", 0),
+        # Of the tracks the Embeddings and Features rows count as not done,
+        # those with a record the sonic pass makes anew: of another copy
+        "analyse_again":      stats.get("tracks_to_analyse_again", 0),
         # The Lyrics row reads against the tracks with a copy that is here;
         # the Tracks cell above counts the library, away albums included
         "present_tracks":     stats.get("present_tracks", 0),
@@ -1050,10 +1053,11 @@ def _instruments_state() -> Dict[str, Any]:
     read with every library event, so the estimate moves as the pass's
     batches land."""
     import analysis_pace
+    import provenance
     enabled = instruments_on()
     try:
         with get_db_context() as db:
-            left = analysis_pace.estimate(db, reanalyze=bool(_read("enrichment.reanalyze_imported")))
+            left = analysis_pace.estimate(db, reanalyze=provenance.reanalyze_imported())
     except Exception as e:
         # as the stats above: the rest of the screen stands, the row says
         # nothing of the time
@@ -1504,35 +1508,41 @@ _SIGNIN_NOTICES = {"claude_code.signed_out", "codex.signed_out"}
 
 def _analysis_pending() -> bool:
     """Any owned track the sonic pass would still analyse: an analysis-
-    source file at or above the material floor (the queues' own predicate
-    — under one grid window nothing is analysed, provenance.
-    MIN_MATERIAL_SECONDS — not of a copy that is away, and not longer than
-    the pass can hold here now, analysis_pace.longest_track_seconds) without
-    embeddings or without features. The instruments are not the trail's:
-    their pass is the owner's switch, and their progress shows in their own
-    row of the Library screen. EXISTS,
+    source file at or above the material floor (under one grid window
+    nothing is analysed, provenance.MIN_MATERIAL_SECONDS), not of a copy
+    that is away, not refused at its last decode, and not longer than the
+    pass can hold here now (analysis_pace.longest_track_seconds), whose
+    embedding or features are pending by the pass's own rule (provenance.
+    pending_sql — a record of another copy is work, not done). The
+    instruments are not the trail's: their pass is the owner's switch, and
+    their progress shows in their own row of the Library screen. EXISTS,
     not a count — the trail is a boolean, so the query stops at the
     first hit. Driven from media_files, never from tracks: the phantom
     layer makes `tracks` three million rows, and the owned-first shape
     is the difference between 46 ms and 2.9 s (measured)."""
     import analysis_pace
     import provenance
-    row = db_query_one("""
+    row = db_query_one(f"""
         SELECT EXISTS (
             SELECT 1 FROM media_files mf
               JOIN album_variants av ON av.id = mf.album_variant_id
+              LEFT JOIN embeddings e ON e.track_id = mf.track_id
+              LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
+              LEFT JOIN audio_features af ON af.track_id = mf.track_id
+              LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
              WHERE mf.is_analysis_source AND av.absent_since IS NULL
+               AND NOT mf.decode_refused
                AND (mf.duration_seconds IS NULL
                     OR mf.duration_seconds >= %(min_seconds)s)
                AND (mf.duration_seconds IS NULL
                     OR mf.duration_seconds <= %(longest)s)
-               AND (NOT EXISTS (SELECT 1 FROM embeddings e
-                                 WHERE e.track_id = mf.track_id)
-                    OR NOT EXISTS (SELECT 1 FROM audio_features af
-                                    WHERE af.track_id = mf.track_id))
+               AND ({provenance.pending_sql("embeddings", "e", "easrc", reanalyze="%(reanalyze)s")}
+                    OR {provenance.pending_sql("audio_features", "af", "fasrc",
+                                               reanalyze="%(reanalyze)s")})
         ) AS pending
     """, {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
-          "longest": analysis_pace.longest_track_seconds([analysis_pace.SONIC])})
+          "longest": analysis_pace.longest_track_seconds([analysis_pace.SONIC]),
+          "reanalyze": provenance.reanalyze_imported()})
     return bool(row and row.get("pending"))
 
 

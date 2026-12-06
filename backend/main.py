@@ -1745,6 +1745,7 @@ async def get_stats() -> Dict[str, Any]:
         "total_file_size_bytes": 0, "unique_genres": 0,
         # Enrichment coverage
         "tracks_with_features": 0, "tracks_with_instruments": 0, "analysable_tracks": 0,
+        "tracks_to_analyse_again": 0,
         "present_tracks": 0,
         "library_artists": 0, "artists_with_lastfm": 0,
         "library_albums": 0,
@@ -1761,25 +1762,55 @@ async def get_stats() -> Dict[str, Any]:
                 row = {}
 
             # Enrichment coverage stats
+            import provenance
+            embedding = provenance.pending_sql("embeddings", "e", "easrc")
+            features = provenance.pending_sql("audio_features", "af", "fasrc")
+            instruments = provenance.pending_sql("track_instruments", "ti", "iasrc")
             enrichment_sql = f"""
             -- The audio coverage population: owned tracks the audio passes
-            -- will ever analyse. Material under one grid window is not
-            -- analysed at all (provenance.MIN_MATERIAL_SECONDS, the queues'
-            -- own floor), so against total_tracks a 2.7 s jingle read as
-            -- "1 track left" forever, with the guidance trail lit for it.
-            -- Numerators come from the SAME set (this overrides the view's
-            -- tracks_with_embeddings): twenty sub-floor files analysed before
-            -- the floor existed would otherwise push the ratio past 100 %.
-            -- A copy that is away is not read either (the queues skip it), so
-            -- its tracks leave both sides until it is back.
+            -- will ever analyse, one row each — its analysis-source file
+            -- (uq_media_files_analysis_source), driven from media_files: the
+            -- phantom layer makes tracks millions of rows. Material under one
+            -- grid window is not analysed at all (provenance.
+            -- MIN_MATERIAL_SECONDS, the queues' own floor), so against
+            -- total_tracks a 2.7 s jingle read as "1 track left" forever, with
+            -- the guidance trail lit for it. Numerators come from the SAME set
+            -- (this overrides the view's tracks_with_embeddings): twenty
+            -- sub-floor files analysed before the floor existed would
+            -- otherwise push the ratio past 100 %. A copy that is away is not
+            -- read either (the queues skip it), so its tracks leave both sides
+            -- until it is back.
             WITH analysable AS (
-                SELECT t.id FROM tracks t
-                 WHERE EXISTS (SELECT 1 FROM media_files mf
-                                JOIN album_variants av ON av.id = mf.album_variant_id
-                                WHERE mf.track_id = t.id AND mf.is_analysis_source
-                                  AND av.absent_since IS NULL
-                                  AND (mf.duration_seconds IS NULL
-                                       OR mf.duration_seconds >= :min_seconds))
+                SELECT mf.id, mf.track_id, mf.duration_seconds, mf.decode_refused
+                  FROM media_files mf
+                  JOIN album_variants av ON av.id = mf.album_variant_id
+                 WHERE mf.is_analysis_source AND av.absent_since IS NULL
+                   AND (mf.duration_seconds IS NULL OR mf.duration_seconds >= :min_seconds)
+            ),
+            -- Analysed is not pending by the passes' own rule (provenance.
+            -- pending_sql, the queues' predicate): a record of other material
+            -- than the file's — the library moved and the file did not
+            -- relink, an imported record the owner's policy re-derives — is
+            -- the pass's work, not done (B-281: the rows said 100 % while the
+            -- sonic pass worked on 884 tracks). `again`: a sonic record the
+            -- pass will make anew, of a file it can read.
+            coverage AS (
+                SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
+                       bool_or(instruments) AS instruments,
+                       bool_or(NOT decode_refused AND ((has_embedding AND embedding)
+                                                       OR (has_features AND features))) AS again
+                  FROM (SELECT mf.id, mf.decode_refused,
+                               e.id IS NOT NULL AS has_embedding, af.id IS NOT NULL AS has_features,
+                               {embedding} AS embedding, {features} AS features,
+                               {instruments} AS instruments
+                          FROM analysable mf
+                          LEFT JOIN embeddings e ON e.track_id = mf.track_id
+                          LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
+                          LEFT JOIN audio_features af ON af.track_id = mf.track_id
+                          LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
+                          LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
+                          LEFT JOIN analysis_sources iasrc ON iasrc.id = ti.analysis_source_id) r
+                 GROUP BY id
             ),
             -- The Lyrics row's population: owned tracks with a copy that is
             -- here — on this disk or at the HQPlayer, the lookup needs no
@@ -1798,16 +1829,11 @@ async def get_stats() -> Dict[str, Any]:
                 (SELECT COUNT(*) FROM present p
                   WHERE EXISTS (SELECT 1 FROM track_lyrics tl WHERE tl.track_id = p.id)
                 ) as tracks_with_lyrics,
-                (SELECT COUNT(*) FROM analysable) as analysable_tracks,
-                (SELECT COUNT(*) FROM analysable a
-                  WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.track_id = a.id)
-                ) as tracks_with_embeddings,
-                (SELECT COUNT(*) FROM analysable a
-                  WHERE EXISTS (SELECT 1 FROM audio_features af WHERE af.track_id = a.id)
-                ) as tracks_with_features,
-                (SELECT COUNT(*) FROM analysable a
-                  WHERE EXISTS (SELECT 1 FROM track_instruments ti WHERE ti.track_id = a.id)
-                ) as tracks_with_instruments,
+                (SELECT COUNT(*) FROM coverage) as analysable_tracks,
+                (SELECT COUNT(*) FILTER (WHERE NOT embedding) FROM coverage) as tracks_with_embeddings,
+                (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
+                (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
+                (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
                 -- Engaged artists only, for the same reason the track figures
                 -- are owned-only: a raw track_artists count is dominated by
                 -- phantom tracklist credits, which the Last.fm pipeline will
@@ -1825,9 +1851,9 @@ async def get_stats() -> Dict[str, Any]:
                  JOIN owned_files mf ON mf.album_variant_id = av.id
                 ) as library_albums
             """
-            import provenance
             enr = db.execute(text(enrichment_sql),
-                             {"min_seconds": provenance.MIN_MATERIAL_SECONDS}).fetchone()
+                             {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
+                              "reanalyze": provenance.reanalyze_imported()}).fetchone()
             if enr:
                 row.update(dict(enr._mapping))
 
