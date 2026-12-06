@@ -246,6 +246,18 @@ def pytest_runtest_call(item):
     return result
 
 
+@pytest.fixture(autouse=True)
+def _no_listen_left_to_write(monkeypatch):
+    """And what a test's teardown ended (an output stopped at a fixture's
+    end) is written before the test's patches are undone — never by the
+    real write, into a later test's database. `monkeypatch` is asked for
+    its order alone."""
+    yield
+    tracker = sys.modules.get("playback.tracker")
+    if tracker is not None:
+        assert tracker.written(10), "a listen the test's teardown ended was still being written"
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _folders_looked_at_are_a_files_own():
     """What the scanner recorded of each folder (scanner.gone_prefixes) is
