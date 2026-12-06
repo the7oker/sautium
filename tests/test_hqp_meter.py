@@ -710,7 +710,7 @@ def test_a_start_window_opens_the_socket_and_its_end_closes_it(meter, port):
 def test_the_stream_shows_its_sessions_and_its_runs_of_sound(meter, port, monkeypatch):
     monkeypatch.setattr(hqp_meter, "RUN_GAP_S", 0.3)
     began = []
-    meter.watch(1, meter.attach("127.0.0.1", port.port, on_run=lambda: began.append(time.time())))
+    meter.watch(1, meter.attach("127.0.0.1", port.port, on_run=lambda: began.append(time.monotonic())))
     port.wait(lambda: port.accepts == 1)
     _wait(lambda: meter.seen()["sessions"])
     # silence is frames, and no sound: a pause, an entry's tail, a source's digital silence

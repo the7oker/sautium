@@ -20,7 +20,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 from db_pool import db_query as _db_query
 from hqplayer_client import file_path_to_uri
@@ -249,24 +249,64 @@ class CanonicalQueue:
                 self._version += 1
             return changed
 
-    def reresolve(self, resolve, hold: Optional[QueueItem] = None) -> int:
+    def reresolve(self, resolve, hold: Optional[QueueItem] = None,
+                  live: Callable[[], bool] = lambda: True) -> int:
         """Recompute how the ACTIVE output opens every slot (`QueueItem.play`)
         — an output switch keeps the queue, and each output opens its own
         copy of a track (playback.substitute.native_plays). `resolve` maps
-        the items, in order, to their `play` (None = as `source` says).
-        `hold` — a slot the output plays on through this re-read (HQPlayer
-        rebuilt around its position) — keeps its way in whatever was read,
-        as in reread. Returns the number of slots left `pending` a stream."""
+        the items, in order, to their `play` (None = as `source` says), and
+        is called OUTSIDE the queue's lock: it asks the database, and on
+        HQPlayer the file system — a CUE slice's cut is looked for beside its
+        image's source (B-243) — so the queue's readers (the status, the
+        pages, HQPlayer's poller) never wait on a disk for it. What it read
+        lands under the lock as a read_ways_in does (reread's rules): a slot
+        a later read landed on keeps that one (a rebind's for the active
+        output among them), a slot that changed since its read (the lane
+        settled it, a rebind with no output attached moved it) is read
+        again, and so is one that joined the queue meanwhile — until every
+        slot holds a read made for this output. `live` — whether that output
+        is still the one attached, asked under the lock at every landing: a
+        read made for an output detached meanwhile is no one's and lands
+        nothing more, the attach of the next one reads every slot for it
+        (PlaybackManager._reresolve). `hold` — a slot the output plays on
+        through this re-read (HQPlayer rebuilt around its position) — is not
+        read: it keeps its way in, and a read begun before this one may
+        still say what it owes. Returns the number of slots left `pending`
+        a stream."""
+        read: dict = {}                 # id → the item, held: no id is reused meanwhile
         with self._lock:
-            plays = [it.play if it is hold else play
-                     for it, play in zip(self._items, resolve(list(self._items)))]
-            # the held slot keeps its way in unread: a read begun before
-            # this one may still say what it owes
-            self._read_now([it for it in self._items if it is not hold])
-            for it, play in zip(self._items, plays):
-                _set_play(it, play)
-            self._version += 1
-            return sum(1 for p in plays if p and p.get("kind") == "pending")
+            ticket = self._ticket()
+            rows = [(it, _as_read(it)) for it in self._items if it is not hold]
+        first = True
+        while True:
+            plays = resolve([it for it, _ in rows]) if rows else []
+            with self._lock:
+                if not live():
+                    return 0
+                queued = {id(it) for it in self._items}
+                self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
+                wrote, raced = first, []
+                for (it, seen), play in zip(rows, plays):
+                    if id(it) not in queued or self._read_by.get(id(it), 0) > ticket:
+                        read[id(it)] = it
+                        continue
+                    if not _still(it, seen):
+                        raced.append(it)
+                        continue
+                    read[id(it)] = it
+                    self._read_by[id(it)] = ticket
+                    _set_play(it, play)
+                    wrote = True
+                if wrote:
+                    self._version += 1
+                first = False
+                again = raced + [it for it in self._items
+                                 if it is not hold and id(it) not in read
+                                 and not any(it is r for r in raced)]
+                if not again:
+                    return sum(1 for it in self._items if (it.play or {}).get("kind") == "pending")
+                ticket = self._ticket()
+                rows = [(it, _as_read(it)) for it in again]
 
     def rebind(self, origins, plays, retracked=(), follow=None) -> list[QueueItem]:
         """The file layer changed under the queue (PlaybackManager.
@@ -314,8 +354,13 @@ class CanonicalQueue:
                 if id(it) not in seen:
                     moved.append(it)
             if moved:
-                new_plays = plays(moved) if plays is not None else [None] * len(moved)
-                self._read_now(moved)
+                if plays is None:
+                    # No output attached: what an attach under way reads of
+                    # these slots changed under it, and it reads them again
+                    new_plays = [None] * len(moved)
+                else:
+                    new_plays = plays(moved)
+                    self._read_now(moved)
                 for it, play in zip(moved, new_plays):
                     _set_play(it, play)
                 self._version += 1
@@ -328,9 +373,9 @@ class CanonicalQueue:
         native_plays) OUTSIDE the queue's lock, for it asks the database and
         the file system (a CUE image's source is stat'ed for its cut, B-150):
         the queue's readers and the presses do not wait on a disk for it (an
-        HQPlayer's own mirroring, an output's attach and a rebind's moved
-        slots still read under the lock: hqp_backend._ways_in, reresolve,
-        rebind). Each read is kept with its number and
+        HQPlayer's own mirroring and an output's attach read outside it too:
+        reresolve, B-243; a rebind's moved slots still read under it). Each
+        read is kept with its number and
         what it read of each slot (_as_read), for reread to apply under the
         lock."""
         with self._lock:
@@ -347,9 +392,9 @@ class CanonicalQueue:
         return self._reads
 
     def _read_now(self, items: list) -> None:
-        """`items` were read just now, under the queue's lock (an output's
-        re-read of every slot, a rebind's): no read begun before it lands
-        on them. Caller holds the queue's lock."""
+        """`items` were read just now for the active output, under the
+        queue's lock (a rebind's): no read begun before it lands on them.
+        Caller holds the queue's lock."""
         ticket = self._ticket()
         queued = {id(it) for it in self._items}
         self._read_by = {k: v for k, v in self._read_by.items() if k in queued}

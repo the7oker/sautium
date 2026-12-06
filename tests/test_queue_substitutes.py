@@ -70,6 +70,93 @@ def test_reresolve_and_swap_play_keep_the_origin_and_bump_the_version():
     assert (held.provider, held.excerpt, held.stream_token) == (None, False, None)
 
 
+def test_reresolve_reads_outside_the_queues_lock_and_lands_as_a_read_of_the_reach_does():
+    """B-243: the re-read of every slot an output makes (an HQPlayer's
+    mirroring, an attach) asks the database, and on HQPlayer the disk — a
+    CUE slice's cut is a stat of its image's source — so it runs outside the
+    queue's lock: its readers never wait on it. What it read lands as a
+    read_ways_in does (B-150): a slot the lane settled meanwhile is read
+    again, a slot that joined meanwhile is read too, one a later read landed
+    on keeps that read, and the held slot is never read."""
+    q = CanonicalQueue()
+    held, settled, later, kept = _held(1), _held(2), _held(3), _file(4)
+    q.replace([held, settled, later, kept])
+    joined = _held(5)
+    reads, free = [], []
+    newer = {}
+
+    def probe():
+        # another thread: the lock is an RLock, its holder's own thread
+        # would take it again whatever
+        took = q._lock.acquire(timeout=1.0)
+        if took:
+            q._lock.release()
+        free.append(took)
+
+    def resolve(items):
+        reader = threading.Thread(target=probe)
+        reader.start()
+        reader.join()
+        reads.append([it.track_id for it in items])
+        if len(reads) == 1:
+            # meanwhile: the lane lands on a slot, a slot joins, and a read
+            # of the reach begun after this one lands first
+            assert q.swap_play(settled, settled.play, {"kind": "proxy", "token": "landed"}, bump=False)
+            q.append([joined])
+            newer["read"] = q.read_ways_in(lambda it: it is later, lambda its: [{"kind": "proxy", "token": "newer"}])
+            assert q.reread(newer["read"])[0] == [later]
+        return [{"kind": "pending", "for": it.track_id} for it in items]
+    held.play = {"kind": "proxy", "token": "sounding"}
+    before = q.read_ways_in(lambda it: True, lambda its: [{"kind": "proxy", "token": "stale"} for _ in its])
+    v = q.version
+    pending = q.reresolve(resolve, hold=held)
+    assert free and all(free), "read under the queue's lock"
+    assert reads[0] == ["held-2", "held-3", "file-4"]
+    assert sorted(reads[1]) == ["held-2", "held-5"]      # the landed slot again, and the one that joined
+    assert len(reads) == 2
+    assert held.play == {"kind": "proxy", "token": "sounding"}         # the held slot: never read
+    assert settled.play == {"kind": "pending", "for": "held-2"}         # read again after the landing
+    assert later.play == {"kind": "proxy", "token": "newer"}            # the later read stands
+    assert kept.play == {"kind": "pending", "for": "file-4"}
+    assert joined.play == {"kind": "pending", "for": "held-5"}
+    assert pending == 3 and q.version > v
+    # a read of the reach begun before the re-read lands on none of what the
+    # re-read read; the held slot it may still owe (the output's to follow)
+    changed, owed, raced = q.reread(before, hold=held)
+    assert (changed, owed, raced) == ([], True, [])
+
+
+def test_a_rebind_with_no_output_attached_is_read_again_by_the_attach_under_way():
+    """A slot's file leaves the library while an output's attach reads every
+    slot — the switch's own moment, no output attached (PlaybackManager.
+    rebind_files): the rebind clears its way in, and the attach reads it again
+    for the output it attaches, never leaves it cleared. Liveness rides the
+    re-read: a read for an output detached meanwhile lands nothing."""
+    q = CanonicalQueue()
+    kept, gone = _file(1), _file(2)
+    q.replace([kept, gone])
+    reads = []
+
+    def resolve(items):
+        reads.append([it.track_id for it in items])
+        if len(reads) == 1:
+            assert q.rebind(lambda its: [{"source": {"kind": "track"}, "media_file_id": None}
+                                         if it is gone else None for it in its], None) == [gone]
+        return [{"kind": "pending", "for": it.track_id} for it in items]
+    assert q.reresolve(resolve) == 2
+    assert reads == [["file-1", "file-2"], ["file-2"]]
+    assert gone.play == {"kind": "pending", "for": "file-2"}
+
+    alive = [True]
+
+    def detached_meanwhile(items):
+        alive[0] = False
+        return [{"kind": "proxy", "token": "old"} for _ in items]
+    v = q.version
+    assert q.reresolve(detached_meanwhile, live=lambda: alive[0]) == 0
+    assert q.version == v and kept.play == {"kind": "pending", "for": "file-1"}
+
+
 def test_a_streamed_slot_is_a_preview_row_from_the_tap_with_its_state():
     q = CanonicalQueue()
     q.replace([_file(1), _track(2)])

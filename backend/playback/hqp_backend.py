@@ -1014,7 +1014,7 @@ CLOCK_SLACK_S = 2.0
 
 # How far past the time elapsed since the entry before was last read its
 # position may have run in an answer that still gives that entry's reading
-# under the next one's URI (_runs_on): Status's position and the wall clock
+# under the next one's URI (_runs_on): Status's position and the clock
 # step apart by a poll's jitter, never by a second
 RUN_ON_SLACK_S = 1.0
 # How long, from the first, answers may still give the entry before's reading
@@ -2124,8 +2124,13 @@ class HqpBackend(PlayerBackend):
     def _ways_in(self, items: Optional[list] = None, *, plays_on: Optional[QueueItem] = None) -> None:
         """How this HQPlayer opens each slot, read again at every mirroring
         (playback.substitute.native_plays): a copy that came back is handed
-        over, one that left is a gap — the queue's own slots, under the queue
-        lock, or `items` it does not hold yet (a new queue, an append).
+        over, one that left is a gap — the queue's own slots, read outside
+        the queue's own lock and applied under it (CanonicalQueue.reresolve:
+        a CUE slice's look for its cut is a stat on a disk that may answer
+        slowly, B-243; nothing of it lands once this backend is detached: a
+        detach through a build does not wait the mirror out, and the next
+        output's attach reads every slot for itself), or `items` it does not
+        hold yet (a new queue, an append).
         `plays_on`: the slot HQPlayer goes on playing at its second once the
         mirror is done (a rebuild around it) keeps its way in — one read
         under it would be that slot started over another way, or, a stream
@@ -2136,7 +2141,7 @@ class HqpBackend(PlayerBackend):
         def resolve(its: list) -> list:
             return native_plays(its, self.id, self.endpoint_id)
         if items is None:
-            self._queue.reresolve(resolve, hold=plays_on)
+            self._queue.reresolve(resolve, hold=plays_on, live=lambda: not self._detached)
             return
         for it, play in zip(items, resolve(items)):
             it.play = play
@@ -3340,7 +3345,7 @@ class HqpBackend(PlayerBackend):
                     if att is not None and status is not None:
                         att.tick(status, STATE_NAMES.get(status.state, "unknown"), read_at,
                                  hqp_meter.meter.seen())
-                        if att.due(time.time()) is not None or att.stopped_at_start():
+                        if att.due(time.monotonic()) is not None or att.stopped_at_start():
                             # Judged on what HQPlayer holds NOW, read in the
                             # same tick — and a track it stopped on at its
                             # start at once, when the rate check says why.
@@ -3530,10 +3535,10 @@ class HqpBackend(PlayerBackend):
                 self._register_failure(silent=miss[1])
                 if att is not None:
                     att.miss(miss[0], silent=miss[1])
-            if (att is not None and reads is not None and att.due(time.time()) is None
+            if (att is not None and reads is not None and att.due(time.monotonic()) is None
                     and diag.names_cause(self._facts(att, reads)["rate"])):
                 att.request_end("refused")
-            self._settle(att if att is not None and att.due(time.time()) is not None
+            self._settle(att if att is not None and att.due(time.monotonic()) is not None
                          else None, reads)
             if self._said is not None and self._start_under_way() != self._said_starting:
                 # A start ended, or began, after this pass said the status — an
@@ -4344,7 +4349,7 @@ class HqpBackend(PlayerBackend):
         seconds, ended by the node's own word (_ended_by_node) — or, where
         HQPlayer names no take to tell HQPlayer's own end by (HQPlayer 5),
         the time since that reading enough for the entry to have played to
-        its last seconds (one of no known length never does)? Wall time is
+        its last seconds (one of no known length never does)? Time elapsed is
         no player's: HQPlayer silent through a build plays nothing
         meanwhile."""
         if listen.near_end or self._ended_by_node(listen):
@@ -5503,7 +5508,7 @@ class HqpBackend(PlayerBackend):
             if self._spot is not None:
                 return False
             self._spot, self._spot_gen = (item, int(second)), self._spot_gen + 1
-            self._rest_gen, self._rest_left = self._spot_gen, time.time()
+            self._rest_gen, self._rest_left = self._spot_gen, time.monotonic()
         logger.info("HQPlayer did not play the start of slot %d (%s) — the spot stays there, Play starts it again",
                     self._queue.index_of(item), att.verdict["code"])
         self.poke()
@@ -5599,7 +5604,7 @@ class HqpBackend(PlayerBackend):
         state = (reads or {}).get("state") or {}
         slot = (self._queue.index_of(item) if item is not None
                 else self._layout().slot(Entry(entry)) if entry else None)
-        return {**f, "closed": time.time(), "slot": slot, "entry": entry, "expected_uri": expected,
+        return {**f, "closed": time.monotonic(), "slot": slot, "entry": entry, "expected_uri": expected,
                 "uri": uri, "mode": mode, "token": token, "handover": handover,
                 "proxy": hits, "playlist": playlist, "item": who,
                 "context": {**self._context(),
@@ -5752,7 +5757,7 @@ class HqpBackend(PlayerBackend):
         facts.update(cross=cross, source=setting.get("src_rate"), rate=setting.get("rate_out"),
                      source_name=hqp_atlas.rate_name(check.first) if setting else None,
                      rate_name=hqp_atlas.rate_name(check.rate) if setting else None)
-        waited = max(0.0, time.time() - building["since"])
+        waited = max(0.0, time.monotonic() - building["since"])
         return building["since"], time.monotonic() + max(0.0, facts["usual_s"] - waited), facts
 
     def _emit_silence(self, why: dict) -> None:
@@ -7205,7 +7210,7 @@ class HqpBackend(PlayerBackend):
         at, second, target = start
 
         def resume(h: HQPlayerClient) -> Optional[bool]:
-            asked = time.time()
+            asked = time.monotonic()
             now = h.get_status()
             if now is None or now.state != PlaybackState.STOPPED:
                 return False

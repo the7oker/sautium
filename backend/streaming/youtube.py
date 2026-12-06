@@ -385,7 +385,7 @@ class YouTubeProvider(StreamProvider):
         # Remembered for the chain's lifetime: the consensus tier re-reads an
         # album's searches on every row of it a listener clicks, and each
         # search is a yt-dlp process.
-        now = time.time()
+        now = time.monotonic()
         with self._search_lock:
             hit = self._searches.get(search)
         if hit and now - hit[0] < self._SEARCH_TTL_S:

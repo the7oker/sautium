@@ -542,8 +542,8 @@ def _msearch_location(ip: str, timeout: float = 3.0) -> Optional[str]:
     fallback = None
     try:
         s.sendto(msg, (ip, 1900))
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             try:
                 data, addr = s.recvfrom(4096)
             except OSError:
@@ -842,12 +842,12 @@ def _sweep_probe(ip: str) -> tuple:
     try:
         s.sendto(msg, (ip, 1900))
         d.sendto(b"<discover/>\n", (ip, 4321))
-        started = time.time()
+        started = time.monotonic()
         deadline = started + 1.5
         asked_again = False
-        while time.time() < deadline:
-            ready, _, _ = sel.select([s, d], [], [], max(0.0, min(deadline, started + 0.6) - time.time()) or 0.05)
-            if hqp is None and not asked_again and time.time() >= started + 0.6:
+        while time.monotonic() < deadline:
+            ready, _, _ = sel.select([s, d], [], [], max(0.0, min(deadline, started + 0.6) - time.monotonic()) or 0.05)
+            if hqp is None and not asked_again and time.monotonic() >= started + 0.6:
                 # one datagram can go missing (seen live: the Pi answered one
                 # sweep and not the next); a second ask halfway costs nothing
                 d.sendto(b"<discover/>\n", (ip, 4321))
@@ -2583,7 +2583,7 @@ def note_refusal(query, provider, code: str) -> None:
     if not query.track_id:
         return
     with _refusals_lock:
-        _refusals[(query.track_id, provider.manifest.id)] = (time.time(), code)
+        _refusals[(query.track_id, provider.manifest.id)] = (time.monotonic(), code)
     for key in [k for k in list(_chain_cache) if k[0] == query.track_id]:
         _chain_cache.pop(key, None)
 
@@ -2592,7 +2592,7 @@ def _refusals_of(track_id: Optional[str]) -> dict:
     """provider id -> code of every refusal still remembered for the track."""
     if not track_id:
         return {}
-    now = time.time()
+    now = time.monotonic()
     with _refusals_lock:
         for key, (ts, _code) in list(_refusals.items()):
             if now - ts >= _REFUSAL_TTL_S:
@@ -2650,7 +2650,7 @@ def _resolve_waterfall(queries: list, unanswered_ids: Optional[set] = None) -> l
     def order_for(q) -> tuple:
         return tuple(p.manifest.id for p in provs if admits(p, q))
 
-    now = time.time()
+    now = time.monotonic()
     for key, (ts, _chain) in list(_chain_cache.items()):
         if now - ts >= _CHAIN_TTL_S:
             _chain_cache.pop(key, None)
@@ -3201,7 +3201,7 @@ def _known_unstreamable(queries: list, whole: bool = False) -> dict:
     provs = streaming_service.providers_preferred()
     ids = [q.track_id for q in queries if q.track_id]
     spent = demo.consumed(ids)
-    now = time.time()
+    now = time.monotonic()
     out = {}
     for tid in ids:
         refused = _refusals_of(tid)

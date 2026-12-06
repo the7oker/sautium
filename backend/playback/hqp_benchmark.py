@@ -103,7 +103,6 @@ settle, and whether it dropped out — the speed seen just before a dropout
 is the host's boundary (hqp_load.thresholds).
 """
 
-import datetime
 import logging
 import sys
 import random
@@ -287,9 +286,12 @@ _left_to_run: set = set()
 # owner leaves it as it is (_keep_point, leave_as_it_is) — or None: none;
 # read from the database once, then kept
 _point_rows: Dict[int, Optional[dict]] = {}
+# `run_id`: the run row the job opened, None while it has opened none — the
+# page tells a job that never ran from its run by it, never by comparing
+# this process's wall clock with the database's (B-272)
 _state: Dict[str, Any] = {"running": False, "cancel_requested": False, "endpoint_id": None,
                           "mode": None, "point": 0, "total": 0, "point_label": "",
-                          "eta_s": None, "started_at": None, "outcome": None, "note": None}
+                          "eta_s": None, "outcome": None, "note": None, "run_id": None}
 
 
 def _bump() -> None:
@@ -978,7 +980,15 @@ class _Silent(_Reopened):
 
 
 class _Silenced(_Lost):
-    """HQPlayer answered nothing past BUILD_LIMIT_S."""
+    """HQPlayer answered nothing past BUILD_LIMIT_S. `began`: when the
+    silence began, on the monotonic clock — what the build's length is
+    measured from once HQPlayer answers again (_end_read): this process saw
+    both ends, and a step of the wall clock between them is no part of it
+    (B-272)."""
+
+    def __init__(self, why: str, began: float):
+        super().__init__(why)
+        self.began = began
 
 
 class _Ended(_Silenced):
@@ -989,8 +999,8 @@ class _Ended(_Silenced):
     out of the build look the same from here: too heavy here (BENCH-GUARD-1
     Gap 2). `silent_s`: the silence until then."""
 
-    def __init__(self, why: str, silent_s: float):
-        super().__init__(why)
+    def __init__(self, why: str, began: float, silent_s: float):
+        super().__init__(why, began)
         self.silent_s = silent_s
 
 
@@ -1014,10 +1024,11 @@ class _SlowStartRun(_Lost):
     what HQPlayer was doing ('prepared', 'played', 'started' — the control,
     again); `marked`: the combination is ledgered `slow_start`; `ended`:
     HQPlayer went away or was restarted out of the build — marked so, it is
-    too heavy here (BENCH-GUARD-1 Gap 2)."""
+    too heavy here (BENCH-GUARD-1 Gap 2); `began`: when its silence began
+    (_Silenced)."""
 
     def __init__(self, p: "Point", verb: str, *, restarted: bool = False, marked: bool = False,
-                 ended: bool = False, serial: Optional[int] = None):
+                 ended: bool = False, serial: Optional[int] = None, began: float):
         rate_hz, filt, _, src_rate, _ = p.key
         rate = rate_name(rate_hz) if rate_hz else "its automatic rate"
         self.what = (f"{filt} at {rate} from a {rate_name(src_rate)} source"
@@ -1026,6 +1037,7 @@ class _SlowStartRun(_Lost):
         self.ended = ended or restarted
         # HQPlayer's track_serial as the run last read it before the silence
         self.serial = serial
+        self.began = began
         super().__init__(self.words(reached=False))
 
     def words(self, *, reached: bool) -> str:
@@ -1337,7 +1349,7 @@ def _start_run(ep: dict, link, b, mode: Optional[str], fixed_volume_ok: bool,
         _halt.clear()
         _state.update(running=True, cancel_requested=False, endpoint_id=ep["id"], mode=kind,
                       point=0, total=0, point_label="Preparing…", eta_s=None,
-                      started_at=time.time(), outcome=None, note=None)
+                      outcome=None, note=None, run_id=None)
         _thread = threading.Thread(target=_run, args=(ep, kind, b.gave, mode, unsaid, entry, across),
                                    daemon=True, name="hqp-benchmark")
         _thread.start()
@@ -1462,6 +1474,8 @@ def _measure(ep: dict, kind: str, gave: Callable[[str], bool],
         mode_name = _mode_name(modes, mode_index)
         mute = mute_level(vr, pre["volume"])
         run_id = _open_run(ep, mode_name, pre, mute)
+        with _lock:
+            _state["run_id"] = run_id
         # It read what HQPlayer holds as the owner's: a run left to them there
         # is no one's to name now
         clear_left(ep["id"])
@@ -1523,7 +1537,8 @@ def _measure(ep: dict, kind: str, gave: Callable[[str], bool],
             if silenced:
                 if note.marked and not note.ended:
                     # its words name the end its row holds (review round 2 M1)
-                    note.ended = _watch_build(run_id, note.serial, link if reached else None) == "ended"
+                    note.ended = _watch_build(run_id, note.serial, note.began,
+                                              link if reached else None) == "ended"
                 # its words say what the restore did, or that it is owed
                 note = "; ".join(x for x in (note.words(reached=reached),
                                              restore_note if reached else None) if x)
@@ -1762,7 +1777,7 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
                     # silent past the limit starting the control again, or
                     # restarted out of it, or gone — no mark on either point
                     raise _SlowStartRun(c, "started", restarted=again.get("restarted", False),
-                                        ended=again.get("ended") is not None)
+                                        ended=again.get("ended") is not None, began=again["began"])
                 if not again.get("started"):
                     raise _Abort(f"HQPlayer stopped starting anything: {c.label} started "
                                  f"earlier in this run and did not start again within "
@@ -1801,7 +1816,8 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
                         build_s=round(ended, 1) if marked and ended is not None else None)
                 raise _SlowStartRun(p, "played" if missed == "failed" else "prepared",
                                     restarted=result.get("restarted", False), marked=marked,
-                                    ended=ended is not None, serial=link.serial)
+                                    ended=ended is not None, serial=link.serial,
+                                    began=result["began"])
             _ledger(run_id, p, missed, result[missed])
             stats[missed] += 1
             if not result.get("outran"):            # that one played
@@ -2074,7 +2090,7 @@ def _play(link: _Link, slot: int, src_rate: Optional[int], entries: int, *,
                 return verdict
     except _Silenced as e:
         return {"failed" if settle.moved else "unstarted": str(e), "silenced": True,
-                "restarted": isinstance(e, _Restarted),
+                "restarted": isinstance(e, _Restarted), "began": e.began,
                 "ended": e.silent_s if isinstance(e, _Ended) else None}
 
 
@@ -2111,7 +2127,7 @@ def _outlast(link: _Link, settle: Settle,
                 "cancelled while HQPlayer was still building a setting")
         if time.monotonic() - began >= settle.build_limit:
             raise _Silenced(f"HQPlayer answered nothing for {settle.build_limit:.0f} s after Play — "
-                            "still preparing it, or stopped")
+                            "still preparing it, or stopped", began)
         # Said before the ask whose answer can only come past LONG_BUILD_S: a
         # silent read waits ANSWER_WAIT_S whole
         if not said and time.monotonic() - began + ANSWER_WAIT_S >= LONG_BUILD_S:
@@ -2139,13 +2155,13 @@ def _outlast(link: _Link, settle: Settle,
             unsay()
             silent = time.monotonic() - began
             raise _Ended(f"HQPlayer went away after {silent:.0f} s of silence building it "
-                         f"({e})", silent) from e
+                         f"({e})", began, silent) from e
         silent = time.monotonic() - began
         unsay()
         stopped = status is not None and status.state in (PlaybackState.STOPPED, PlaybackState.STOPREQ)
         if stopped and long() and (dropped or link.c.losses > losses):
             raise _Restarted(f"HQPlayer was restarted after {silent:.0f} s of silence building it",
-                             silent)
+                             began, silent)
         if stopped:
             # Built and stopped, or restarted — a box reset mid-point goes
             # silent the same way, and its stop read as a dropout: made
@@ -2315,31 +2331,28 @@ def _ledger(run_id: int, p: Point, result: str, note: Optional[str] = None,
 
 
 # A run closed on a slow start whose end the run did not see → HQPlayer's
-# track_serial as the run last read it (_watch_build): the end is read off
-# HQPlayer's first answer after it (_build_end). In memory: a node that
-# restarts meanwhile leaves that end unknown, never guessed.
-_watched: Dict[int, Optional[int]] = {}
+# track_serial as the run last read it and when its silence began, on the
+# monotonic clock (_watch_build): the end is read off HQPlayer's first
+# answer after it (_build_end), and the build's length is that answer's
+# moment less the silence's start. In memory: a node that restarts
+# meanwhile leaves that end unknown, never guessed — and no other process's
+# clock is ever read against this one's.
+_watched: Dict[int, Tuple[Optional[int], float]] = {}
 
 
-def _end_point(run_id: int, end: str, answered_at: datetime.datetime) -> Optional[dict]:
+def _end_point(run_id: int, end: str, seconds: float) -> Optional[dict]:
     """The run's slow start ended so (BENCH-GUARD-1 Gap 2): 'answered' with
-    the seconds from its Play to HQPlayer's answer (`answered_at`) — the row
-    was written at the build limit — 'ended' with none (when HQPlayer went
-    is not known). Its filter and those seconds, or None when no such point
-    waits for its end."""
+    the seconds from its silence's start to HQPlayer's answer — measured on
+    the monotonic clock of the process that saw both (B-272) — 'ended' with
+    none (when HQPlayer went is not known). Its filter and those seconds,
+    or None when no such point waits for its end."""
     return db_execute("""
         UPDATE hqp_benchmark_points
            SET build_end = %(end)s::hqp_build_end,
-               build_s = CASE WHEN %(end)s = 'answered'
-                              THEN round((extract(epoch FROM %(t)s - at) + %(bound)s)::numeric, 1)
-                         END
+               build_s = CASE WHEN %(end)s = 'answered' THEN round(%(s)s::numeric, 1) END
          WHERE run_id = %(run)s AND result = 'slow_start' AND build_end IS NULL
         RETURNING filter, build_s
-    """, {"run": run_id, "end": end, "t": answered_at, "bound": BUILD_LIMIT_S})
-
-
-def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    """, {"run": run_id, "end": end, "s": seconds})
 
 
 def _build_end(before: Optional[int], now: Optional[int]) -> Optional[str]:
@@ -2359,15 +2372,16 @@ def _build_end(before: Optional[int], now: Optional[int]) -> Optional[str]:
     return None
 
 
-def _watch_build(run_id: int, serial: Optional[int], reached) -> Optional[str]:
-    """A run that ended on a slow start: the restore reached HQPlayer
-    (`reached`, its link) — its answer says now how the silence ended, and
-    the end is returned (unknown when it does not answer this question);
-    silent through it, its end is read at HQPlayer's first answer to the
-    playback link (_put_run_back)."""
+def _watch_build(run_id: int, serial: Optional[int], began: float,
+                 reached) -> Optional[str]:
+    """A run that ended on a slow start whose silence `began` then: the
+    restore reached HQPlayer (`reached`, its link) — its answer says now
+    how the silence ended, and the end is returned (unknown when it does
+    not answer this question); silent through it, its end is read at
+    HQPlayer's first answer to the playback link (_put_run_back)."""
     if reached is None:
         with _lock:
-            _watched[run_id] = serial
+            _watched[run_id] = (serial, began)
         return None
     # The run is over and closed as reached: no later answer is read for it,
     # so a question not answered now leaves the end unknown (review round 3)
@@ -2377,27 +2391,28 @@ def _watch_build(run_id: int, serial: Optional[int], reached) -> Optional[str]:
         return None
     end = None if status is None else _build_end(serial, status.track_serial)
     if end is not None:
-        _end_point(run_id, end, _now())
+        _end_point(run_id, end, time.monotonic() - began)
     return end
 
 
 def _end_read(run: dict, link) -> Optional[tuple]:
     """HQPlayer answers the put-back of a run that ended on a slow start
     (_watch_build): its first answer — read before anything is put back —
-    says how the silence ended (_build_end), with when it came. None: no end
-    waits, or HQPlayer did not answer (raised: silent still, or gone — read
-    at the next answer)."""
+    says how the silence ended (_build_end), with the seconds from the
+    silence's start to it. None: no end waits, or HQPlayer did not answer
+    (raised: silent still, or gone — read at the next answer)."""
     with _lock:
         if run["id"] not in _watched:
             return None
-        serial = _watched[run["id"]]
+        serial, began = _watched[run["id"]]
     status = link("get_status")
-    return None if status is None else (_build_end(serial, status.track_serial), _now())
+    return None if status is None else (_build_end(serial, status.track_serial),
+                                        time.monotonic() - began)
 
 
 def _end_said(run: dict, read: Optional[tuple]) -> Optional[str]:
-    """The end read (_end_read: the end and when HQPlayer answered) on the
-    point's row once the put-back answered, and the recover note's clause
+    """The end read (_end_read: the end and how long HQPlayer took to
+    answer) on the point's row once the put-back answered, and the recover note's clause
     for it, or None."""
     with _lock:
         _watched.pop(run["id"], None)

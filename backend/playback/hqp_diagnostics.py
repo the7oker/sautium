@@ -21,6 +21,12 @@ the Diagnostics screen, an attempt the protocol does not explain, a warrant
 — and followed only while an advance attempt waits for its deadline, from
 the offset at its first stopped tick, on this machine only (LogFollower).
 
+Every moment a trace keeps — the client's stamps, the poller's ticks, the
+meter's frames, the media proxy's requests, its own — is on the monotonic
+clock, so its windows and every comparison in it are read off one clock that
+a step of the wall clock (a VM's time sync) does not move (B-272); the wall
+clock stamps only when an attempt began (`Attempt.at`), for a person.
+
 This module holds the data and the rules; playback.hqp_backend feeds it. The
 lock is a LEAF lock: held only to change or copy memory, never across a
 socket, the database, a file, HTTP or a thread start (failing_run() is read
@@ -119,7 +125,7 @@ def mode_of(uri: str) -> str:
 
 
 def note_handover(uri: str, key: tuple, item, mode: str) -> None:
-    entry = {"uri": uri, "ts": time.time(), "mode": mode, "track_id": item.track_id,
+    entry = {"uri": uri, "ts": time.monotonic(), "mode": mode, "track_id": item.track_id,
              "media_file_id": item.media_file_id, "title": item.title,
              "artist": item.artist, "format": item.opener().get("format"),
              "length": item.duration_seconds, "ok": None, "result": None, "message": ""}
@@ -140,10 +146,10 @@ def note_add(uri: str, ok: bool, result: Optional[str], message: str) -> None:
         entry = _ledger.get(uri)
         if entry is None:
             # Re-appended from HQPlayer's own playlist (queue_insert_next).
-            entry = _ledger[uri] = {"uri": uri, "ts": time.time(), "mode": mode_of(uri),
+            entry = _ledger[uri] = {"uri": uri, "ts": time.monotonic(), "mode": mode_of(uri),
                                     "track_id": None, "media_file_id": None,
                                     "title": "", "artist": ""}
-        entry.update(add_ts=time.time(), ok=ok, result=result, message=message)
+        entry.update(add_ts=time.monotonic(), ok=ok, result=result, message=message)
 
 
 def handover(uri: Optional[str]) -> Optional[dict]:
@@ -180,9 +186,12 @@ class Attempt:
     items: Optional[list] = None         # their queue items (a replace: the queue still holds the old ones)
     id: int = field(default_factory=_new_id)
     # Through the module's `time` at each attempt, as every other stamp here
-    # is read: bound once (default_factory=time.time), it kept the clock of
-    # the class's definition beside whatever stands in for the module's
-    started: float = field(default_factory=lambda: time.time())
+    # is read: bound once (default_factory=time.monotonic), it kept the clock
+    # of the class's definition beside whatever stands in for the module's
+    started: float = field(default_factory=lambda: time.monotonic())
+    # ...and when that was by the wall clock: the trace's time of day, never
+    # a moment anything here is compared with
+    at: float = field(default_factory=lambda: time.time())
     t0: Optional[float] = None           # its first transport command
     # When its entry was taken: its first transport command went onto the
     # connection, or HQPlayer's own advance was seen (started)
@@ -289,7 +298,7 @@ class Attempt:
         """A command that never reached HQPlayer (no connection to send it on)."""
         with _lock:
             self.error = self.error or f"{command}: {message}"
-            self.steps.append({"ts": time.time(), "command": command, "result": "refused",
+            self.steps.append({"ts": time.monotonic(), "command": command, "result": "refused",
                                "message": message, "attributes": {}})
 
     def tick(self, status, state: str, read_at: float, meter: Optional[dict] = None) -> None:
@@ -362,7 +371,7 @@ class Attempt:
         did not answer (busy building), not when it refused or closed."""
         with _lock:
             if self.t0 is not None:
-                self.misses.append({"ts": time.time(), "message": message, "silent": silent})
+                self.misses.append({"ts": time.monotonic(), "message": message, "silent": silent})
 
     def intent_done(self, exc: Optional[BaseException]) -> None:
         """The intent returned: a fact that settles it now — a command that
@@ -600,7 +609,7 @@ def started(ticks: list, serial: Optional[int] = None, meter: Optional[dict] = N
 def heard_start(ticks: list, serial: Optional[int] = None, meter: Optional[dict] = None,
                 take: Optional[float] = None) -> Optional[float]:
     """When the meter heard the start (started's meter clauses), on its
-    clock (time.time()): the earliest run of sound that makes one — from the
+    clock (time.monotonic()): the earliest run of sound that makes one — from the
     take where that run began before it (the entry a jump left sounding on
     into the new one). None while the meter heard none: a position that
     moved says that audio left, not when."""
@@ -774,7 +783,7 @@ def record_unreachable(message: str, context: dict) -> bool:
     """A play intent that never reached HQPlayer — the play-intent gate's
     GetInfo got no answer. Kept as a closed attempt of its own."""
     attempt = Attempt(intent="play", error=message, end="hard")
-    now = time.time()
+    now = time.monotonic()
     return close(attempt, {"intent": "play", "started": attempt.started, "t0": None,
                            "closed": now, "end": "hard", "error": message, "slot": None,
                            "expected_uri": None, "mode": None, "handover": None,
@@ -820,7 +829,7 @@ def record_other_refused(uri: Optional[str], log: dict, reason: str) -> Attempt:
     for the cause, HQPlayer's own line in the log beside it — never one of
     the node's plays (failing_run leaves it out). Returns the attempt."""
     attempt = Attempt(intent="other", end="hard")
-    now = time.time()
+    now = time.monotonic()
     attempt.facts = {"intent": "other", "started": attempt.started, "t0": None, "closed": now, "end": "hard",
                      "error": None, "slot": None, "uri": uri, "expected_uri": uri, "mode": None, "handover": None,
                      "steps": [], "adds": {"count": 0, "failed": []}, "ticks": [], "misses": [],
@@ -961,7 +970,7 @@ def failing_run() -> Optional[dict]:
     and a start another controller stopped (other_stopped) no failure of the
     output: passed over, as one another action took over is."""
     with _lock:
-        closed = [(a.verdict, a.started, a.cleared) for a in reversed(_ring)
+        closed = [(a.verdict, a.at, a.cleared) for a in reversed(_ring)
                   if a.verdict and a.intent != "other"]
     run: list = []
     for v, started, cleared in closed:
@@ -1000,7 +1009,7 @@ def summary(a: Attempt) -> dict:
     with _lock:
         f = a.facts or {}
         item = f.get("item") or {}
-        return {"id": a.id, "started": _iso(a.started), "intent": a.intent,
+        return {"id": a.id, "started": _iso(a.at), "intent": a.intent,
                 "slot": f.get("slot"), "title": item.get("title") or "",
                 "artist": item.get("artist") or "", "mode": f.get("mode"),
                 "verdict": dict(a.verdict) if a.verdict else None}
@@ -1008,7 +1017,7 @@ def summary(a: Attempt) -> dict:
 
 def public(a: Attempt, *, redact: bool) -> dict:
     with _lock:
-        d = {"id": a.id, "started": _iso(a.started), "intent": a.intent, "end": a.end,
+        d = {"id": a.id, "started": _iso(a.at), "intent": a.intent, "end": a.end,
              "verdict": copy.deepcopy(a.verdict), "facts": copy.deepcopy(a.facts),
              "hqp_log": copy.deepcopy(a.hqp_log)}
     return _redacted(d) if redact else d
@@ -1745,7 +1754,10 @@ def bundle_view(source: dict, info: dict) -> dict:
     track named by its ids, format and length, never by its title, artist or
     album, even when the person sends it —, the client's failed commands and
     a fresh tail of HQPlayer's log, every path cut to its last two
-    components."""
+    components. The moments in a trace (its facts' `started`, `t0`,
+    `closed`, a step's time) and a failed command's `ts`/`sent` are this
+    process's monotonic clock, to be compared with each other; the
+    attempt's own `started` and a failed command's `at` are times of day."""
     from hqplayer_client import HQPlayerClient
     return _redacted({
         "attempts": [_by_id(public(a, redact=False)) for a in attempts()],

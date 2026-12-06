@@ -260,7 +260,7 @@ class TimedHqp(FakeHqp):
         if cmd not in self.MINE:
             return super()._dispatch(cmd, attrs)
         self.clock.lagged()
-        now = self.clock.time()
+        now = self.clock.monotonic()
         if cmd == "PlaylistAdd":
             token = attrs["uri"].rsplit("/", 1)[-1]
             with self._lock:
@@ -513,13 +513,13 @@ class Ab:
                          or hqp_ab.view()["phase"] != "testing", timeout), hqp_ab.view()
         if hqp_ab.view()["phase"] != "testing":
             return
-        self.taps.append(self.clock.time())
+        self.taps.append(self.clock.monotonic())
         hqp_ab.command("answer", answer=a)
         assert self.wait(lambda: not (hqp_ab.view().get("step") or {}).get("answerable")
                          or hqp_ab.view()["phase"] != "testing", 5)
 
     def begin(self):
-        self.taps.append(self.clock.time())
+        self.taps.append(self.clock.monotonic())
         hqp_ab.command("begin")
         self.wait_phase("testing", "result", "ended", timeout=10)
 
@@ -667,7 +667,7 @@ def test_a_chain_plays_every_fragment_after_its_steps_silence(ab):
     vols = [a["value"] for c, a in fake.commands if c == "Volume"]
     assert vols == ["-60.0", str(before)] and fake.volume == before
     assert v["silence_s"] is None             # no step yet: P is a step's (AB-2)
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     ab.begin()
     for a in ("same", "same", "same", "same", "same", "same"):
         if ab.phase() != "testing":
@@ -759,7 +759,7 @@ def test_a_pause_landing_late_moves_the_resume_and_never_the_sound(ab, monkeypat
     monkeypatch.setattr(S, "MARGIN_S", 0.4)     # the late wake well inside it: no slip
     hqp_ab.open_sitting("pair", "ext2")
     ab.wait_phase("ready")
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     ab.begin()
     for a in ("1", "2"):
         if ab.phase() != "testing":
@@ -781,7 +781,7 @@ def test_a_slow_build_falls_inside_the_silence_and_the_pair_hears_it_equal(ab):
     fake.params["ext2"] = Params(b=1.2, d=0.6, rl=0.04)
     hqp_ab.open_sitting("pair", "ext2")
     ab.wait_phase("ready")
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     ab.begin()
     for a in ("1", "2", "1", "2"):
         if ab.phase() != "testing":
@@ -797,7 +797,7 @@ def test_a_slow_build_falls_inside_the_silence_and_the_pair_hears_it_equal(ab):
 # -- AB-2: the silence per step, the 10 s cap, the pause's true position -------------------
 
 def _run_pair(ab, answers=("1", "2")):
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     ab.begin()
     for a in answers:
         if ab.phase() != "testing":
@@ -834,7 +834,7 @@ def test_a_slow_probe_stretches_only_the_steps_it_is_in(ab):
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     assert "hires" in hqp_ab._sitting.pool
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     ab.begin()
     for _ in range(S.CHAIN_STEPS):
         if ab.phase() != "testing":
@@ -931,7 +931,7 @@ def _held_at_the_first_frame(ab, monkeypatch, times=2, hold=0.15):
     def late_wait(self, pred, limit, what):
         got = real_wait(self, pred, limit, what)
         if what == "frame of the passage" and self.phase == "testing" and len(held) < times:
-            held.append(ab.clock.time())
+            held.append(ab.clock.monotonic())
             ab.clock.sleep(hold)
         return got
     monkeypatch.setattr(hqp_ab.Sitting, "_wait", late_wait)
@@ -1086,7 +1086,7 @@ def test_a_pause_that_does_not_hold_is_stopped_at_its_first_frame_not_heard_thro
     stops = []
     real_stop = fake._stop
     fake._stop = lambda now: (stops.append(now), real_stop(now))[1]
-    t0 = ab.clock.time()
+    t0 = ab.clock.monotonic()
     once = _late_pause_once(ab, S.LEAD_MIN_S + 0.1)       # past the lead: in the music
     _run_pair(ab)
     assert once and ab.q("SELECT cause::text FROM hqp_ab_slips WHERE NOT warm") == [("mark",)]
@@ -1203,7 +1203,7 @@ def test_the_track_the_person_was_hearing_tails_out_before_the_warm_up(ab):
     fake = ab.fake
     assert _wait(lambda: fake.playlist, 10)                 # the queue mirrored at the attach
     with fake._lock:
-        now = ab.clock.time()
+        now = ab.clock.monotonic()
         f = Params(d=1.5, extra=1.0)
         fake.entry = (fake.playlist[0], 0.0, 300.0)
         fake.stream0 = now
@@ -1390,7 +1390,7 @@ def test_a_put_back_paused_on_the_sittings_own_fragment_is_put_back(ab):
     uri = proxy.file_url(token)
     with fake._lock:
         fake.entry = (uri, 0.4, 0.9)
-        fake.seg.append((ab.clock.time(), "pause", 0.4, Params(), fake.entry))
+        fake.seg.append((ab.clock.monotonic(), "pause", 0.4, Params(), fake.entry))
     with ab.conn.cursor() as cur:
         cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
                                                     from_s, length_s, tolerance_s, before_filter_nx,

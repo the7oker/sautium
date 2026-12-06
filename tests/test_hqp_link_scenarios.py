@@ -748,8 +748,14 @@ class World:
     def remove(self) -> None:
         mgr = self.mgr
         k = self.rng.randint(1, max(len(mgr.queue), 1))
-        item = mgr.queue.item_at(k)
-        uri = mgr.active._uri_of(item)[0] if item is not None and isinstance(mgr.active, HqpBackend) else None
+        b = mgr.active
+        # The entry HQPlayer holds the slot as — none for a gap, which it is
+        # never handed (_uri_for): a slot of A's library on B. One read of its
+        # way in: a switch under way lands the next output's
+        with mgr.queue.reading():
+            item = mgr.queue.item_at(k)
+            uri = (b._uri_of(item)[0] if item is not None and isinstance(b, HqpBackend)
+                   and b.gap(item) is None else None)
         head = {id(it) for it in mgr.queue.snapshot()[:k - 1]}
         if item is not None and mgr.remove(k, item.track_id):
             self.removed.add(id(item))

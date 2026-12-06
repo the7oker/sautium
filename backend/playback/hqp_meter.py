@@ -365,7 +365,7 @@ class HqpMeter:
     def tap(self, key, attachment: int, fn: Callable[[float, float, Tuple[float, ...]], None]) -> bool:
         """`fn(at, hop_s, levels)` is told of every read of frames for the
         attachment `attachment` (attach's number), on the meter's thread,
-        until untap or a detach: when the read arrived (time.time()), the
+        until untap or a detach: when the read arrived (time.monotonic()), the
         hop between its frames in seconds, and for each frame in order its
         largest bin's magnitude (0.0: an all-zero frame). The tap wants the
         stream as a start window does — and is a fresh edge: it connects even
@@ -392,7 +392,8 @@ class HqpMeter:
         when each opened, gave its first frame of any kind (None: none yet),
         closed (None: open) — and the runs of sound in them, each with
         `since`, when the quiet before it began: the sound before it, or its
-        session's open for a session's first run. Times are time.time()."""
+        session's open for a session's first run. Times are time.monotonic(),
+        the clock every moment of the playback road is compared on (B-272)."""
         with self._cond:
             return {"sessions": [{k: s[k] for k in ("open", "first", "closed")} for s in self._sessions],
                     "runs": [{k: r[k] for k in ("since", "start", "onset", "last", "frames")}
@@ -591,7 +592,7 @@ class HqpMeter:
                 # the stream's end
                 waker.take()
                 self._sock = sock
-                self._current = session = {"open": time.time(), "first": None, "closed": None}
+                self._current = session = {"open": time.monotonic(), "first": None, "closed": None}
                 self._sessions.append(session)
                 # a reconnect edge that came while connecting is spent here
                 self._due = False
@@ -608,7 +609,7 @@ class HqpMeter:
                     self._sock = None
                     self._last = None
                 if session is not None:
-                    session["closed"] = time.time()
+                    session["closed"] = time.monotonic()
                     if self._current is session:
                         self._current = None
             sock.close()
@@ -650,7 +651,7 @@ class HqpMeter:
                 n = sock.recv_into(view[fill:])
             except OSError as e:
                 return delivered, ("lost", str(e) or type(e).__name__)
-            at = time.time()
+            at = time.monotonic()
             if n == 0:
                 return delivered, None
             fill += n

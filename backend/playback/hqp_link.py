@@ -73,7 +73,7 @@ import xml.etree.ElementTree as ET
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional
 
 from hqplayer_client import (ANSWER_LIMIT, HQPlayerClient, Interrupted, PlaybackState, Waker,
                              connect_address, open_connection, redact_uri, wait_on)
@@ -222,7 +222,7 @@ class Owed(NotAnswering):
 
     def __init__(self, owed: "_Owed") -> None:
         ConnectionError.__init__(self, f"HQPlayer is still opening a track it was given at "
-                                       f"{_moment(owed.since)} — its playlist changes once it "
+                                       f"{_moment(owed.since.at)} — its playlist changes once it "
                                        "answers")
         self.owed = owed
 
@@ -269,10 +269,12 @@ class BuildWatch:
     waits it out up to BUILD_LIMIT_S; the build ends where that answer comes.
     A new connection says nothing — HQPlayer accepts and starts them all
     through a build — and the meter's first frame comes after the answer.
-    While it lasts, `state` says since when and after which command: the
-    link refuses commands and questions (Building), background work waits for
-    its end (through), and the player status carries it. Past BUILD_LIMIT_S
-    it is `unfinished` until HQPlayer answers a request again. A held answer
+    While it lasts, `state` says since when — by the monotonic clock: how
+    long it lasts is read off it, and the pages take it for the build's
+    name — and after which command: the link refuses commands and questions
+    (Building), background work waits for its end (through), and the player
+    status carries it. Past BUILD_LIMIT_S it is `unfinished` until HQPlayer
+    answers a request again. A held answer
     whose connection breaks (EOF, a reset, keepalive or TCP_USER_TIMEOUT)
     ends no build: HQPlayer went away or restarted, and the poller asks
     again and reads its return as any other. It watches the Status the late
@@ -313,7 +315,7 @@ class BuildWatch:
         with self._lock:
             self._builds += 1
             n, self._began = self._builds, time.monotonic()
-            self.state = {"since": time.time(), "command": command, "silent": True}
+            self.state = {"since": self._began, "command": command, "silent": True}
             if quiet:
                 self.state["not_answering"] = True
             wake = list(self._wake_on_build)
@@ -344,7 +346,7 @@ class BuildWatch:
             self._link._build_ended(how)
             return
         if how == "answered":
-            logger.info("HQPlayer answered again after building %.1f s", time.time() - since)
+            logger.info("HQPlayer answered again after building %.1f s", time.monotonic() - since)
         elif how == "timeout":
             logger.warning("HQPlayer did not finish building the filter")
         else:
@@ -362,7 +364,7 @@ class BuildWatch:
         plays with nothing out yet, over as soon as it does not."""
         with self._lock:
             if building and self.state is None:
-                self.state = {"since": time.time(), "command": None, "silent": False}
+                self.state = {"since": time.monotonic(), "command": None, "silent": False}
             elif not building and self.state is not None and not self.state["silent"]:
                 self.state = None
 
@@ -588,7 +590,7 @@ class _Owed:
                  buffer: bytes):
         self.link = link
         self.uri = attributes.get("uri", "")
-        self.since = time.time()
+        self.since = _since_now()
         self.sock = sock
         self.buffer = bytearray(buffer)
         self.waker = Waker()
@@ -598,7 +600,7 @@ class _Owed:
         self.message = ""
 
     def view(self) -> dict:
-        return {"entry": redact_uri(self.uri), "since": _moment(self.since)}
+        return {"entry": redact_uri(self.uri), "since": _moment(self.since.at)}
 
     def run(self) -> None:
         try:
@@ -662,7 +664,7 @@ class _Watch:
         self._dropped: Optional[str] = None
         self.connected = False
         self.playing = False
-        self._lost_since: Optional[float] = None
+        self._lost_since: Optional[float] = None     # monotonic: the line says how long
         # Since when its pushes stop while it plays, until a change it pushes
         self._quiet_since: Optional[float] = None
         self.ended = threading.Event()
@@ -833,7 +835,7 @@ class _Watch:
 
     def _silent_stretch(self, at: tuple) -> None:
         if self._quiet_since is None:
-            self._quiet_since = time.time()
+            self._quiet_since = time.monotonic()
             logger.warning("HQPlayer at %s:%d pushed nothing for %.0f s while it played — wedged, "
                            "or it pushes no cadence: the node's background work does not wait for it "
                            "meanwhile", *at, PUSH_SILENCE_S)
@@ -842,7 +844,7 @@ class _Watch:
 
     def _lost(self, at: tuple, why: str) -> None:
         if self._lost_since is None:
-            self._lost_since = time.time()
+            self._lost_since = time.monotonic()
             logger.warning("HQPlayer at %s:%d: its transport is not heard (%s) — the node's "
                            "background work does not wait for its plays until it is", *at, why)
         else:
@@ -853,7 +855,7 @@ class _Watch:
             logger.debug("HQPlayer at %s:%d answered its subscribe again", *at)
             return
         if self._lost_since is not None:
-            away = datetime.timedelta(seconds=max(0, round(time.time() - self._lost_since)))
+            away = datetime.timedelta(seconds=round(time.monotonic() - self._lost_since))
             self._lost_since = None
             logger.info("HQPlayer at %s:%d: its transport heard again after %s", *at, away)
         else:
@@ -897,6 +899,25 @@ def _closed(sock: socket.socket) -> bool:
 def _moment(t: float) -> str:
     """A wall-clock moment as the link's lines name it."""
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+class _Since(NamedTuple):
+    """When something of the link began: `at` by the wall clock, the moment
+    a line names (_moment), and `began` by the monotonic one, which how long
+    it lasted is measured on — a step of the wall clock in between (a VM's
+    time sync) moves the moment named, never the length (B-272)."""
+    at: float
+    began: float
+
+    def seconds(self) -> float:
+        return time.monotonic() - self.began
+
+    def lasted(self) -> datetime.timedelta:
+        return datetime.timedelta(seconds=round(self.seconds()))
+
+
+def _since_now() -> _Since:
+    return _Since(time.time(), time.monotonic())
 
 
 def _tries(n: int) -> str:
@@ -995,12 +1016,12 @@ class HqpLink:
         self._asking: set = set()
         # The address the last failed connect dialled, until when the next
         # ones there fail fast, since when every connect there has failed
-        # (None: reached; the wall clock — a line says it, and the time away
+        # (None: reached; _Since — a line says the moment, and the time away
         # from it), the tries since, and when it is said again. The holder
         # alone dials (_connect) and touches them.
         self._unreachable_at: Optional[tuple] = None
         self._unreachable_until = 0.0
-        self._unreachable_since: Optional[float] = None
+        self._unreachable_since: Optional[_Since] = None
         self._unreachable_tries = 0
         self._unreachable_gap = 0.0
         self._unreachable_said_next = 0.0
@@ -1009,10 +1030,10 @@ class HqpLink:
         self.unreachable_why = ""
         # An HQPlayer that takes the connection and answers nothing with no
         # build of ours behind it — wedged, as when its DAC went while it
-        # played (B-231): since when (wall clock), the tries since, and when
+        # played (B-231): since when (_Since), the tries since, and when
         # it is said again — once as it begins, then at the doubling interval
         # an unreachable one is said at, the client quiet meanwhile
-        self._mute_since: Optional[float] = None
+        self._mute_since: Optional[_Since] = None
         self._mute_tries = 0
         self._mute_gap = 0.0
         self._mute_said_next = 0.0
@@ -1296,27 +1317,27 @@ class HqpLink:
         HQPlayer that does not take the connection."""
         now = time.monotonic()
         if self._mute_since is None:
-            self._mute_since, self._mute_tries = time.time(), 1
+            self._mute_since, self._mute_tries = _since_now(), 1
             self._mute_gap = UNREACHABLE_SAID_AGAIN_S
             self._mute_said_next = now + self._mute_gap
             self.client.quiet = True
             logger.warning("HQPlayer at %s:%d takes the connection and answers nothing (%s) since %s",
-                           self.host, self.port, command, _moment(self._mute_since))
+                           self.host, self.port, command, _moment(self._mute_since.at))
             return
         self._mute_tries += 1
         if now >= self._mute_said_next:
             self._mute_gap = min(self._mute_gap * 2, UNREACHABLE_SAID_AT_MOST_S)
             self._mute_said_next = now + self._mute_gap
             logger.warning("HQPlayer at %s:%d answers nothing since %s, %s", self.host, self.port,
-                           _moment(self._mute_since), _tries(self._mute_tries))
+                           _moment(self._mute_since.at), _tries(self._mute_tries))
 
     def _answered(self) -> None:
         """HQPlayer answered a request: a build it did not finish is over,
         and so is a silence past a short silence's wait, and a wedge (_mute)."""
         if self._mute_since is not None:
-            away = datetime.timedelta(seconds=max(0, round(time.time() - self._mute_since)))
             logger.info("HQPlayer at %s:%d answers again after %s (silent since %s, %s)", self.host,
-                        self.port, away, _moment(self._mute_since), _tries(self._mute_tries))
+                        self.port, self._mute_since.lasted(), _moment(self._mute_since.at),
+                        _tries(self._mute_tries))
             self._mute_since = None
             self.client.quiet = False
         self.build.answered()
@@ -1332,7 +1353,7 @@ class HqpLink:
         commands are refused with that line, the ones waiting for it woken;
         questions go on, and the next answer ends it."""
         if self.silent_since is None:
-            self.silent_since = time.time()
+            self.silent_since = time.monotonic()
             logger.warning("HQPlayer did not answer within %g s of %s — it is not answering",
                            waited, command)
         self.lock.wake()
@@ -1511,19 +1532,19 @@ class HqpLink:
         self._unreachable_at, self._unreachable_until = at, now + CIRCUIT_COOLDOWN_S
         self.unreachable_why = why
         if new:
-            self._unreachable_since = time.time()
+            self._unreachable_since = _since_now()
             self._unreachable_tries = 1
             self._unreachable_gap = UNREACHABLE_SAID_AGAIN_S
             self._unreachable_said_next = now + self._unreachable_gap
             logger.warning("HQPlayer at %s:%d unreachable since %s: %s", *at,
-                           _moment(self._unreachable_since), why)
+                           _moment(self._unreachable_since.at), why)
             return
         self._unreachable_tries += 1
         if now >= self._unreachable_said_next:
             self._unreachable_gap = min(self._unreachable_gap * 2, UNREACHABLE_SAID_AT_MOST_S)
             self._unreachable_said_next = now + self._unreachable_gap
             logger.warning("HQPlayer at %s:%d unreachable since %s, %s: %s", *at,
-                           _moment(self._unreachable_since), _tries(self._unreachable_tries), why)
+                           _moment(self._unreachable_since.at), _tries(self._unreachable_tries), why)
         else:
             logger.debug("HQPlayer at %s:%d still unreachable: %s", *at, why)
 
@@ -1548,14 +1569,14 @@ class HqpLink:
         if since is None:
             return
         self._unreachable_since = None
-        away = datetime.timedelta(seconds=max(0, round(time.time() - since)))   # a clock set back
+        away = since.lasted()
         before, tries = self._unreachable_at, _tries(self._unreachable_tries)
         if before == at:
             logger.info("HQPlayer at %s:%d back after %s (unreachable since %s, %s)",
-                        *at, away, _moment(since), tries)
+                        *at, away, _moment(since.at), tries)
         else:
             logger.info("HQPlayer at %s:%d reached; at %s:%d it was unreachable for %s (since %s, "
-                        "%s)", *at, *before, away, _moment(since), tries)
+                        "%s)", *at, *before, away, _moment(since.at), tries)
 
     @contextmanager
     def command(self, intent: Optional[str] = None, *, item: Any = None,
@@ -1650,7 +1671,7 @@ class HqpLink:
                 if self.owed is owed:
                     self.owed = None
                 self._owed_cond.notify_all()
-        took = time.time() - owed.since
+        took = owed.since.seconds()
         what = redact_uri(owed.uri)
         if owed.outcome == "taken":
             logger.info("HQPlayer answered the add of %s %.0f s after it was sent: taken", what, took)

@@ -1216,6 +1216,8 @@ def test_an_entry_hqplayer_refuses_is_said_on_its_row_not_offered_again(run):
     bench.start(entry=bench.Entry("filter", "sinc-L", 44100, 2))
     assert _wait(lambda: not bench.running(), 60)
     assert bench.state()["outcome"] == "done", bench.state()["note"]
+    # the job names the run it opened: the page tells them together by it (B-272)
+    assert run.q("SELECT id FROM hqp_benchmark_runs") == [(bench.state()["run_id"],)]
     assert run.q("SELECT filter, result::text FROM hqp_benchmark_points ORDER BY id") == [
         ("poly-sinc-gauss-long", "measured"), ("sinc-L", "refused")]
     import hqp_library
@@ -1787,17 +1789,17 @@ def test_the_end_the_restore_reads_is_the_one_its_row_and_its_words_hold(run):
         return rid
     restarted = slow_run()
     from types import SimpleNamespace
-    assert bench._watch_build(restarted, 5, lambda m: SimpleNamespace(track_serial=0)) == "ended"
+    assert bench._watch_build(restarted, 5, time.monotonic(), lambda m: SimpleNamespace(track_serial=0)) == "ended"
     assert run.q("SELECT build_end::text FROM hqp_benchmark_points WHERE run_id = %s", restarted) == [("ended",)]
     words = bench._SlowStartRun(bench.Point(4, 768000, 0, 0, 0, "pcm44", "", (768000, "sinc-L", "TPDF", 44100, 2)),
-                                "prepared", marked=True)
+                                "prepared", marked=True, began=time.monotonic())
     words.ended = True
     assert "marked as too heavy here" in words.words(reached=True)
 
     def silent(method):
         raise bench._Lost("no answer")
     unread = slow_run()
-    assert bench._watch_build(unread, 5, silent) is None and unread not in bench._watched
+    assert bench._watch_build(unread, 5, time.monotonic(), silent) is None and unread not in bench._watched
     assert run.q("SELECT build_end FROM hqp_benchmark_points WHERE run_id = %s", unread) == [(None,)]
 
 
@@ -1817,56 +1819,93 @@ def test_a_point_at_auto_playing_across_families_off_hqplayers_list_waits_for_th
     assert [p for p in plan.points[1:-1] if p.source == "pcm96" and p.rate_hz == 0]   # its own family
 
 
-def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch):
+# How far a "stepped" test sets the process's wall clock back (B-272): past
+# every window its assertion allows
+WALL_STEP_S = 10.0
+
+
+@pytest.mark.parametrize("wall", ["steady", "stepped"])
+def test_a_slow_start_that_builds_on_after_the_run_says_how_long_it_took(run, monkeypatch, wall):
     """BENCH-GUARD-1 Gap 2: the run ended at the bound, HQPlayer built on and
     answered the playback link by itself: the slow start's end is
-    'answered', with the seconds from its Play to that answer as the run
-    reckons them — its row, written once the bound ran out, stands for the
-    Play plus the bound, and the answer is the one its put-back reads
-    before it puts anything back, after the build the fake states: the
-    row's lateness is not counted and the read's is. Never a floor a loaded
-    block falls under (B-266): the run's moments are held to the fake's on
-    the monotonic clock, and its seconds to its own wall readings — the
-    clock the lab VM's time sync steps back (TEST-STEADY-1)."""
-    rows, reads = [], []
-    ledger, now = bench._ledger, bench._now
+    'answered', with the seconds from its silence's start to that answer —
+    the answer its put-back reads before it puts anything back, after the
+    build the fake states. B-272: both ends are this process's, so the
+    seconds are measured on its monotonic clock — the silence's start as
+    the run's wait for HQPlayer had it, the answer's as the put-back read
+    it. "stepped" sets the wall clock back between the two, as the lab VM's
+    time sync does (1.3 s every 32 s): every wall reading the benchmark
+    takes — `time.time`, `datetime.now` — after the slow start's row is
+    written; it moves nothing (before B-272 the seconds were the database's
+    `at` of the row to the read's `datetime.now()`, and moved by the
+    step). Never a floor a loaded block falls under (B-266): the moments
+    are held to the run's own and the fake's, on the monotonic clock."""
+    import datetime as real_datetime
+    rows, reads, waits = [], [], []
+    back: list = []
+    ledger, end_read, outlast = bench._ledger, bench._end_read, bench._outlast
+    if wall == "stepped":
+        real_time = time.time
+        monkeypatch.setattr(time, "time", lambda: real_time() - sum(back))
+
+        class _Stepped(real_datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return real_datetime.datetime.now(tz) - real_datetime.timedelta(seconds=sum(back))
+        shim = type(real_datetime)("datetime")
+        shim.__dict__.update(vars(real_datetime))
+        shim.datetime = _Stepped
+        monkeypatch.setattr(bench, "datetime", shim, raising=False)
 
     def ledger_seen(run_id, p, result, *args, **kwargs):
         if result != "slow_start":
             return ledger(run_id, p, result, *args, **kwargs)
-        before = time.monotonic(), time.time()
+        before = time.monotonic()
         try:
             return ledger(run_id, p, result, *args, **kwargs)
         finally:
-            rows.append((before, (time.monotonic(), time.time())))
+            rows.append((before, time.monotonic()))
+            if wall == "stepped":
+                back.append(WALL_STEP_S)
 
-    def now_seen():
+    def outlast_seen(*args, **kwargs):
+        entered = time.monotonic()
+        try:
+            return outlast(*args, **kwargs)
+        except bench._Silenced:
+            waits.append((entered, time.monotonic()))
+            raise
+
+    def end_read_seen(run_, link):
         before = time.monotonic()
-        reading = now()
-        reads.append((before, time.monotonic(), reading.timestamp()))
-        return reading
+        got = end_read(run_, link)
+        if got is not None:
+            reads.append((before, time.monotonic()))
+        return got
     monkeypatch.setattr(bench, "_ledger", ledger_seen)
-    monkeypatch.setattr(bench, "_now", now_seen)
+    monkeypatch.setattr(bench, "_outlast", outlast_seen)
+    monkeypatch.setattr(bench, "_end_read", end_read_seen)
     _silent_past_the_bound(run, monkeypatch, seconds=3.0)
     note = _closed_by_its_answer(run)
     (end, took), = run.q("SELECT build_end::text, build_s FROM hqp_benchmark_points "
                          "WHERE result = 'slow_start'")
     assert end == "answered", end
+    assert back == ([WALL_STEP_S] if wall == "stepped" else [])
     # The fake's word: its build, from the Play that set it off; its first
     # answer after it; the put-back's first setting
     played, built = run.fake.silences[-1]
     answered = next(t for t, _, what, _ in run.fake.wire if what == "out" and t >= built)
     put_back = next(t for t, _, what, c in run.fake.wire if what == "in" and t >= built and c.startswith("Set"))
-    (row, row_wall), (written, written_wall) = rows[-1]
-    before_read, after_read, read_wall = reads[-1]
+    (row, _written), = rows
+    (entered, gave_up), = waits
+    before_read, after_read = reads[-1]
     assert row >= played + bench.BUILD_LIMIT_S                  # the row stands for that Play, the bound run out
     assert answered <= before_read and after_read <= put_back   # the end read: after the build, before the put-back
-    # Its seconds: the bound, and from the row's `at` — PostgreSQL's wall
-    # time while the row was written, a step inside that write counted
-    # either way — to the wall time the read took
-    offsets = [row_wall - row, written_wall - written]
-    low = bench.BUILD_LIMIT_S + read_wall - written - max(offsets)
-    high = bench.BUILD_LIMIT_S + read_wall - row - min(offsets)
+    # The silence began with the ask that met it — one answer's wait before
+    # the run's wait for HQPlayer began — and the bound had run out from it
+    # when that wait gave up
+    earliest, latest = entered - bench.ANSWER_WAIT_S, gave_up - bench.BUILD_LIMIT_S
+    low, high = before_read - latest, after_read - earliest
     assert low - 0.05 <= took <= high + 0.05, (took, low, high, built - played)    # build_s is kept to a tenth
     assert f"HQPlayer took {took:.0f} s to prepare sinc-L" in note, note
 
@@ -2467,6 +2506,7 @@ def test_a_hold_that_cannot_begin_leaves_nothing_held(run, monkeypatch):
     assert _wait(lambda: not bench.running(), 10)
     st = bench.state()
     assert st["outcome"] == "failed" and "database is gone" in st["note"]
+    assert st["run_id"] is None                 # it opened no run: the page says it did not run (B-272)
     assert mgr.held is None
     assert mgr.ensure_active() is not None
 
