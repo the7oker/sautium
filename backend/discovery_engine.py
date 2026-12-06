@@ -519,13 +519,15 @@ def _exists_gate(src: Source, entity: EntityDef, corpus: str) -> str:
 
 def _lateral_relevance(src: Source, entity: EntityDef, corpus: str) -> tuple[str, str, str]:
     """A below/child relevance source → LEFT JOIN LATERAL over the bridge taking
-    MAX(norm), so 1:N (bio chunks) and 1:1 (clap/energy) both work. Returns
-    (lateral_join_sql, score_ref, floor_predicate)."""
+    the MAX over its rows, so 1:N (bio chunks) and 1:1 (clap/energy) both work.
+    It takes the uncapped score's MAX alone: the capped one is that MAX capped
+    (LEAST(1, ·) keeps the order of what it caps), so a row's distance is
+    computed once. Returns (lateral_join_sql, score_ref, uncapped_ref)."""
     frm, corr = _subquery_from(_route(src.table, entity, corpus))
     alias = f"{src.key}_j"
-    join = (f"LEFT JOIN LATERAL (SELECT MAX({_norm_expr(src)}) AS s "
+    join = (f"LEFT JOIN LATERAL (SELECT MAX({_uncapped_expr(src)}) AS u "
             f"FROM {frm} WHERE {corr}) {alias} ON true")
-    return join, f"COALESCE({alias}.s, 0)", f"{alias}.s > 0"
+    return join, f"LEAST(1.0, COALESCE({alias}.u, 0))", f"COALESCE({alias}.u, 0)"
 
 
 # Ownership is derived, never flagged: owned ⟺ the entity has a file — here or
@@ -543,6 +545,8 @@ _OWNED_GUARD = {
 # SATURATES: an exact title clamps to the source ceil, so 1660 tracks named "intro"
 # and 17 named "Ursa Major" all score exactly 1.0 and `score DESC, name` has no key
 # left — the emitted rows were whatever the plan produced, and it changed with LIMIT.
+# (A vector score's tie is the clamp's, not the score's: the final sorts order it by
+# the uncapped score first, _uncapped_expr, and this tail takes what is left.)
 # Ownership is the only signal that survives the saturation (owned_files names the
 # owned rows, 37k of 3M) and it is the right one: at equal relevance a lossless file
 # you own beats an MB-dump stub you cannot play. It stays a TIE-BREAK, never a score
@@ -579,8 +583,30 @@ def _corpus_clause(entity: EntityDef, corpus: str) -> Optional[str]:
 def _norm_expr(src: Source) -> str:
     """Calibrated per-source min-max in SQL: clamp((raw - floor)/(ceil - floor), 0, 1).
     Makes 0.5 mean the same across sources so scores can be summed for ORDER BY."""
+    return f"LEAST(1.0, {_uncapped_expr(src)})"
+
+
+def _uncapped_expr(src: Source) -> str:
+    """The calibrated score without its ceiling: max((raw - floor)/(ceil - floor), 0).
+    The clamp ties every row past the ceiling at 1.0 — the bio source's
+    [0.47, 0.57] of 2026-07-02 lay under a corpus whose top-10 mean is
+    0.62–0.66 (B-269, 2026-12-05: 145 artists at 1.0 for "singer", 1 394 for
+    "a band", shown owned first and A→Z). The capped score still decides how
+    the sources and tools combine and what the dominance cut keeps; this one
+    orders what that leaves tied, so the calibration never decides who is
+    first. Below the floor it is 0, as the capped one: under the corpus's p90
+    is noise."""
     span = src.ceil - src.floor
-    return f"LEAST(1.0, GREATEST(0.0, (({src.score_sql}) - {src.floor}) / {span}))"
+    return f"GREATEST(0.0, (({src.score_sql}) - {src.floor}) / {span})"
+
+
+def _ties_at_ceiling(tools) -> bool:
+    """Whether a relevance source of the query sets its ceiling under its
+    score's own top (1.0, a cosine's and a trigram similarity's), so the clamp
+    can tie rows the score tells apart. The lexical sources' ceiling is 1.0:
+    their ties are the score's own (1 660 tracks titled "intro"), their order
+    stays _TIE_BREAK's, and their query computes no uncapped score at all."""
+    return any(s.ceil < 1.0 for t in tools for s in t.sources if not s.is_gate)
 
 
 # ── Source levels + atom resolution ─────────────────────────────────────────
@@ -711,44 +737,53 @@ def _matched_core(atom, tools, active, corpus, K=RETRIEVE_K, up_level=None):
     in targets. up_terms = characteristic (model-backed: clap/lyrics) → shrunk-AVG
     roll-up; lex_terms = lexical containment (trigram) → MAX roll-up, because one
     exact-titled track proves the container fully. None (atom target) → no up
-    channels at all. Returns (gates, branches, at_terms, up_terms, lex_terms,
-    lateral)."""
+    channels at all. Each term is a pair: (the capped score, the uncapped one —
+    _uncapped_expr, what orders a tie the capped one makes). Returns (gates,
+    branches, at_terms, up_terms, lex_terms, lateral)."""
     et = atom.table.split()[0]
     gates = [src.score_sql if src.table == et else _exists_gate(src, atom, corpus)
              for tool in tools for src in tool.sources if src.is_gate]
     branches: list[str] = []
-    at_terms: list[str] = []
-    up_terms: list[str] = []
-    lex_terms: list[str] = []
+    at_terms: list[tuple] = []
+    up_terms: list[tuple] = []
+    lex_terms: list[tuple] = []
     lateral: list[str] = []
     for tool in tools:
-        at_norms: list[str] = []
-        up_norms: list[str] = []
-        lex_norms: list[str] = []
+        at_norms: list[tuple] = []
+        up_norms: list[tuple] = []
+        lex_norms: list[tuple] = []
         for src in tool.sources:
             if src.is_gate or _level(src) != atom.key:
                 continue
             if src.model and not _source_ready(src, active):
                 continue                    # cold-model source skipped, warming kicked
             if src.table == et:
-                norm = _norm_expr(src)
+                norm, uncapped = _norm_expr(src), _uncapped_expr(src)
             else:
-                lat, ref, _ = _lateral_relevance(src, atom, corpus)
+                lat, norm, uncapped = _lateral_relevance(src, atom, corpus)
                 lateral.append(lat)
-                norm = ref
             # Weight INSIDE the GREATEST: an exact title (w=1.0) must outrank a
             # lyrics mention (w=0.6) — with an outer max-weight they tied at 1.0.
-            at_norms.append(f"{src.weight} * {norm}")
+            term = (f"{src.weight} * {norm}", f"{src.weight} * {uncapped}")
+            at_norms.append(term)
             if up_level and up_level in src.targets:
-                (up_norms if src.model else lex_norms).append(f"{src.weight} * {norm}")
+                (up_norms if src.model else lex_norms).append(term)
             branches.append(_retrieve_branch(src, atom, corpus, gates, K))
-        if at_norms:
-            at_terms.append(f"GREATEST({', '.join(at_norms)})")
-        if up_norms:
-            up_terms.append(f"GREATEST({', '.join(up_norms)})")
-        if lex_norms:
-            lex_terms.append(f"GREATEST({', '.join(lex_norms)})")
+        for terms, norms in ((at_terms, at_norms), (up_terms, up_norms), (lex_terms, lex_norms)):
+            if norms:
+                terms.append(_greatest(norms))
     return gates, branches, at_terms, up_terms, lex_terms, lateral
+
+
+def _greatest(terms: list) -> tuple:
+    """One tool's sources OR'd: the GREATEST of their capped scores and of
+    their uncapped ones."""
+    return tuple(f"GREATEST({', '.join(t[i] for t in terms)})" for i in (0, 1))
+
+
+def _total(terms: list, uncapped: bool = False, empty: str = "0.0") -> str:
+    """The tools' terms summed: the capped scores, or the uncapped ones."""
+    return " + ".join(t[uncapped] for t in terms) if terms else empty
 
 
 def _relevance_requested(tools) -> bool:
@@ -756,8 +791,10 @@ def _relevance_requested(tools) -> bool:
 
 
 def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, lateral, corpus):
-    """(matched-body, ctes-prefix). matched exposes (id, s_at, s_up, s_lex) at the
-    atom level. Browse (no relevance branches) → every gate-matching atom, NULL
+    """(matched-body, ctes-prefix). matched exposes (id, s_at, s_up, s_lex, u_up,
+    u_lex) at the atom level, u_* the two roll-up channels uncapped — NULL where
+    no source of the query ties at its ceiling (_ties_at_ceiling). Browse (no
+    relevance branches) → every gate-matching atom, NULL
     scores (roll-ups then rank by count). Relevance REQUESTED but every source
     skipped (cold models) → an EMPTY matched set, not a full-library browse (a cold
     lyrics-only query must answer nothing + warming, not the catalog A-Z). A channel
@@ -768,16 +805,17 @@ def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, la
     filt = list(gates) + ([cg] if cg else [])
     where = (" WHERE " + " AND ".join(filt)) if filt else ""
     if not branches:
+        none = ("NULL::float AS s_at, NULL::float AS s_up, NULL::float AS s_lex, "
+                "NULL::float AS u_up, NULL::float AS u_lex")
         if _relevance_requested(tools):
-            return (f"SELECT {atom.pk} AS id, NULL::float AS s_at, NULL::float AS s_up, "
-                    f"NULL::float AS s_lex FROM {atom.table} WHERE false"), ""
-        return (f"SELECT {atom.pk} AS id, NULL::float AS s_at, NULL::float AS s_up, "
-                f"NULL::float AS s_lex FROM {atom.table}{where}"), ""
-    s_at = " + ".join(at_terms)
-    s_up = " + ".join(up_terms) if up_terms else "0.0"
-    s_lex = " + ".join(lex_terms) if lex_terms else "0.0"
+            return f"SELECT {atom.pk} AS id, {none} FROM {atom.table} WHERE false", ""
+        return f"SELECT {atom.pk} AS id, {none} FROM {atom.table}{where}", ""
+    ties = _ties_at_ceiling(tools)
+    u_up = _total(up_terms, True) if ties else "NULL::float"
+    u_lex = _total(lex_terms, True) if ties else "NULL::float"
     cand = " UNION ".join(f"({b})" for b in branches)
-    body = (f"SELECT {atom.pk} AS id, ({s_at}) AS s_at, ({s_up}) AS s_up, ({s_lex}) AS s_lex "
+    body = (f"SELECT {atom.pk} AS id, ({_total(at_terms)}) AS s_at, ({_total(up_terms)}) AS s_up, "
+            f"({_total(lex_terms)}) AS s_lex, ({u_up}) AS u_up, ({u_lex}) AS u_lex "
             f"FROM (SELECT DISTINCT id FROM cand) c JOIN {atom.table} ON {atom.pk}=c.id "
             f"{' '.join(lateral)}{where}")
     return body, f"cand AS ({cand}), "
@@ -785,7 +823,9 @@ def _matched_sql(atom, tools, gates, branches, at_terms, up_terms, lex_terms, la
 
 def _build_atom(atom, tools, active, corpus, limit, offset):
     """Atom target: rerank the bounded candidate set on the full normalized score
-    (GREATEST within a tool, weighted sum across tools), gates + corpus in WHERE.
+    (GREATEST within a tool, weighted sum across tools), gates + corpus in WHERE;
+    a tie the ceiling made is ordered by the same sum uncapped (`uncapped`, NULL
+    where no source caps), before _TIE_BREAK.
     `scored` is un-paged, so the dominance cut always divides by the GLOBAL max —
     OFFSET applies after it and can't rebase the bar on the page's own leader."""
     gates, branches, at_terms, _, _, lateral = _matched_core(atom, tools, active, corpus)
@@ -803,16 +843,16 @@ def _build_atom(atom, tools, active, corpus, limit, offset):
                f"FROM {atom.table}{where} "
                f"ORDER BY is_owned DESC, {atom.default_order}, {atom.pk} {page}")
         return sql, _bind_params(tools, active)
-    score = " + ".join(at_terms)
+    uncapped = _total(at_terms, True) if _ties_at_ceiling(tools) else "NULL::float"
     cand = " UNION ".join(f"({b})" for b in branches)
     sql = (f"WITH cand AS ({cand}), "
            f"scored AS (SELECT {atom.pk} AS id, {atom.name_col} AS name, "
-           f"({score}) AS score{atom.surface} "
+           f"({_total(at_terms)}) AS score, ({uncapped}) AS uncapped{atom.surface} "
            f"FROM (SELECT DISTINCT id FROM cand) c JOIN {atom.table} ON {atom.pk}=c.id "
            f"{' '.join(lateral)}{where}) "
            f"SELECT * FROM scored "
            f"WHERE score >= {_DOMINANCE_CUT} * (SELECT MAX(score) FROM scored) "
-           f"ORDER BY score DESC, {_TIE_BREAK}, id {page}")
+           f"ORDER BY score DESC, uncapped DESC NULLS LAST, {_TIE_BREAK}, id {page}")
     return sql, _bind_params(tools, active)
 
 
@@ -843,7 +883,8 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     identity matches, including track-less phantom stubs the roll-up can't reach.
     Gates of level ≥ L re-apply on the L row itself (Gender:Female means the ARTIST
     list holds only females, not males who share a matched track). ORDER by combined
-    score, then matched-atom COUNT (browse mode: most matching atoms)."""
+    score, then the same combination uncapped (a tie the ceiling made), then
+    matched-atom COUNT (browse mode: most matching atoms)."""
     gates_a, branches_a, at_terms, up_terms, lex_terms, lat_a = _matched_core(
         atom, tools, active, corpus, up_level=L.key)
     body, ctes = _matched_sql(atom, tools, gates_a, branches_a, at_terms, up_terms,
@@ -863,25 +904,25 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     if cg:
         gates_L.append(cg)
 
-    own_terms: list[str] = []
+    own_terms: list[tuple] = []
     own_branches: list[str] = []
     own_lat: list[str] = []
     for tool in tools:
-        norms: list[str] = []
+        norms: list[tuple] = []
         for src in tool.sources:
             if src.is_gate or _level(src) != L.key or L.key not in src.targets:
                 continue
             if src.model and not _source_ready(src, active):
                 continue
             if src.table == Lt:
-                norms.append(f"{src.weight} * {_norm_expr(src)}")
+                norm, uncapped = _norm_expr(src), _uncapped_expr(src)
             else:
-                lat, ref, _ = _lateral_relevance(src, L, corpus)
+                lat, norm, uncapped = _lateral_relevance(src, L, corpus)
                 own_lat.append(lat)
-                norms.append(f"{src.weight} * {ref}")
+            norms.append((f"{src.weight} * {norm}", f"{src.weight} * {uncapped}"))
             own_branches.append(_retrieve_branch(src, L, corpus, gates_L, K))
         if norms:
-            own_terms.append(f"GREATEST({', '.join(norms)})")
+            own_terms.append(_greatest(norms))
 
     # Strict conjunction: with a below-L gate active (sax, minor…) an L row must own
     # a matched atom — an own-level candidate alone can't prove the gates hold on ONE
@@ -893,9 +934,12 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     if own_branches:
         cand += " UNION " + " UNION ".join(
             f"SELECT id AS lid FROM ({b}) ob{i}" for i, b in enumerate(own_branches))
-    rollup = f"{_ROLLUP_W} * GREATEST(COALESCE(r.s, 0), COALESCE(r.lex, 0))"
-    score = (" + ".join(own_terms + [rollup])
-             if (at_terms or own_terms) else "NULL::float")
+    rollup = (f"{_ROLLUP_W} * GREATEST(COALESCE(r.s, 0), COALESCE(r.lex, 0))",
+              f"{_ROLLUP_W} * GREATEST(COALESCE(r.us, 0), COALESCE(r.ulex, 0))")
+    relevance = bool(at_terms or own_terms)
+    score = _total(own_terms + [rollup]) if relevance else "NULL::float"
+    uncapped = (_total(own_terms + [rollup], True) if relevance and _ties_at_ceiling(tools)
+                else "NULL::float")
     where = (" WHERE " + " AND ".join(gates_L)) if gates_L else ""
     # A matched atom enters the roll-up if it serves either channel; the FILTER
     # keeps the shrink denominator at the characteristic count alone, so a
@@ -910,25 +954,30 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     # inline it into rolled's nested loop and re-evaluate its per-row vector
     # laterals for every (matched x link) pair — measured 9.2s vs 38ms isolated.
     #
-    # slim stays a slim projection (id/score/n) so L.surface's pile of correlated
-    # subqueries only runs for the rows that survive. Its pool is limit+offset, not
-    # limit: the dominance cut below divides by `SELECT MAX(score) FROM slim`, so the
-    # LEADER must stay inside slim on every page — paging slim itself would rebase the
-    # bar on each page's own top row and let junk back in. The two ORDER BYs are the
-    # same key sequence (score, owned, matched-atom count, identity, pk) — the outer
-    # one re-sorts what slim picked, so a divergence would scramble the very ties slim
-    # ordered and make OFFSET pages overlap.
+    # slim stays a slim projection (id/score/uncapped/n) so L.surface's pile of
+    # correlated subqueries only runs for the rows that survive. Its pool is
+    # limit+offset, not limit: the dominance cut below divides by `SELECT MAX(score)
+    # FROM slim`, so the LEADER must stay inside slim on every page — paging slim
+    # itself would rebase the bar on each page's own top row and let junk back in.
+    # The two ORDER BYs are the same key sequence (score, uncapped, owned,
+    # matched-atom count, identity, pk) — the outer one re-sorts what slim picked, so
+    # a divergence would scramble the very ties slim ordered and make OFFSET pages
+    # overlap. The uncapped channels roll up as the capped ones do, over the same
+    # denominator.
     owned_L = _OWNED_GUARD[L.key]
     tail = f"{L.default_order}, {L.pk}"
-    order_slim = f"2 DESC NULLS LAST, ({owned_L}) DESC, r.n DESC NULLS LAST, {tail}"
-    order_out = f"slim.score DESC NULLS LAST, is_owned DESC, slim.n DESC NULLS LAST, {tail}"
+    order_slim = f"2 DESC NULLS LAST, 3 DESC NULLS LAST, ({owned_L}) DESC, r.n DESC NULLS LAST, {tail}"
+    order_out = (f"slim.score DESC NULLS LAST, slim.uncapped DESC NULLS LAST, is_owned DESC, "
+                 f"slim.n DESC NULLS LAST, {tail}")
     sql = (f"WITH {ctes}matched AS MATERIALIZED ({body}), "
            f"rolled AS (SELECT lk.lid AS lid, "
            f"SUM(m.s_up) / (COUNT(*) FILTER (WHERE m.s_up > 0) + 3.0) AS s, "
-           f"MAX(m.s_lex) AS lex, COUNT(*) AS n "
+           f"MAX(m.s_lex) AS lex, "
+           f"SUM(m.u_up) / (COUNT(*) FILTER (WHERE m.s_up > 0) + 3.0) AS us, "
+           f"MAX(m.u_lex) AS ulex, COUNT(*) AS n "
            f"FROM matched m {link} "
            f"WHERE m.s_up > 0 OR m.s_lex > 0 OR m.s_up IS NULL GROUP BY lk.lid), "
-           f"slim AS (SELECT {L.pk} AS id, ({score}) AS score, r.n AS n "
+           f"slim AS (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n "
            f"FROM (SELECT DISTINCT lid FROM ({cand}) c0) cd "
            f"JOIN {L.table} ON {L.pk} = cd.lid "
            f"LEFT JOIN rolled r ON r.lid = {L.pk} "
