@@ -225,6 +225,9 @@ def _roon_takes_over(fake, mgr, roon):
 
 
 def _rows(writes):
+    """The listens written — once the tracker's writer has written every
+    listen the ticks so far handed it."""
+    assert tracker.written(10)
     return [p for sql, p in writes if "INSERT INTO listening_history" in sql]
 
 

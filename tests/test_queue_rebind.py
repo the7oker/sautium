@@ -278,6 +278,44 @@ def test_the_session_snapshot_keeps_what_its_keys_allow(conn, mgr):
         assert cur.fetchall() == [("radio", False), ("track", True)]
 
 
+@pytest.mark.parametrize("how", ["renamed", "merged"])
+def test_the_session_snapshot_keeps_a_slot_whose_track_the_canon_rewrote(conn, dsn, mgr, how):
+    """B-276: the canon rewrote a queued track's uuid, and the archive came
+    before the queue followed — a streamed slot never does (its outputs
+    know its stream by the uuid it was queued with), a file slot until the
+    canon's word lands. The snapshot reads each slot as the track it is of
+    now (play_stats.listen_track_sql: its file's, else where the canon took
+    its uuid); read by the old uuid, the slot was left out."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    from playback import sessions
+    from playback.queue import QueueItem
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        seed, streamed, owned, target = lib.track(), lib.track(), lib.track(), lib.track()
+        f = lib.file(owned, lib.album(), OLD)
+        cur.execute("INSERT INTO listening_sessions (origin, seed_track_id) VALUES ('radio', %s)",
+                    (str(seed),))
+    mgr.queue.replace([
+        QueueItem(track_id=str(streamed), media_file_id=None, source={"kind": "track"}),
+        QueueItem(track_id=str(owned), media_file_id=f,
+                  source={"kind": "file", "path": OLD, "format": "FLAC"}),
+    ])
+    goes = {str(streamed): str(uuid.uuid4()) if how == "renamed" else str(target),
+            str(owned): str(uuid.uuid4())}
+    engine = create_engine(dsn)
+    with Session(engine) as db:
+        for old, new in goes.items():
+            _update_track_uuid(db, old, new)
+        db.commit()
+    engine.dispose()
+    sessions.rotate_session(mgr.queue, "track", seed_track_id=str(seed))
+    with conn.cursor() as cur:
+        cur.execute("SELECT position, track_id::text, media_file_id FROM session_tracks ORDER BY position")
+        assert cur.fetchall() == [(0, goes[str(streamed)], None), (1, goes[str(owned)], f)]
+
+
 def test_a_listen_keeps_what_its_keys_allow(conn, monkeypatch):
     from playback import tracker
     scrobbles = []
@@ -291,6 +329,7 @@ def test_a_listen_keeps_what_its_keys_allow(conn, monkeypatch):
                               "artist": "Hidden Orchestra", "title": "Antiphon"},
                              datetime.now(timezone.utc), 365.0)
     s.update_position(364.0)
+    s.ended_at = datetime.now(timezone.utc)
     tracker._save_play_session(s)
     with conn.cursor() as cur:
         cur.execute("SELECT media_file_id, track_id::text, completed FROM listening_history")

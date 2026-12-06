@@ -421,9 +421,11 @@ Use the HTML equivalents wired into the design system instead:
   `openAddDeviceSheet` in `app-shell.js` for the pattern.
 
 Both dialogs live in `app-shell.js` and share the `.confirm-overlay
-/ .confirm-sheet` shell in `style.css`. The `kind` accent and the
-`.confirm-actions.single` modifier are the extension points — add
-to those rather than minting parallel dialog systems.
+/ .confirm-sheet` shell in `style.css`. The `kind` accent, the
+`.confirm-actions.single` modifier and `.confirm-choice` (a sheet that
+offers more than one act: each a whole-width button with its consequence
+under it, Cancel last and focused — Profile's Sign out) are the extension
+points — add to those rather than minting parallel dialog systems.
 
 Native dialogs are acceptable **only** when no HTML equivalent is
 reachable — e.g. inside a Web Worker, or before `app-shell.js` has

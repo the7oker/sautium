@@ -114,6 +114,7 @@ def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):
         for pos in (0.0, 150.0, 199.0):
             tracker.track_play_event("playing", pos, 200.0, item)
         tracker.track_play_event("stopped", 0.0, 0.0, None)
+        assert tracker.written(10)
     assert not [r for r in caplog.records
                 if r.levelno >= logging.INFO and "Private" in r.getMessage()]
 

@@ -31,7 +31,7 @@ the public key whose password was estimated.
 
 The token is a pure function of a server-side EPOCH and the account's random
 id (account.json's `account_id`, born with the account — before its key), so
-"log out everywhere" is `epoch += 1` — one integer, no device table. That is a deliberate trade:
+Sign out › "All other devices" is `epoch += 1` — one integer, no device table. That is a deliberate trade:
 individual devices cannot be revoked separately, which for a single-user
 appliance is worth the simplicity. Changing the password bumps the epoch too
 (a password change must cut off whoever knew the old one).

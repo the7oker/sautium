@@ -1472,6 +1472,7 @@ def test_a_file_played_from_hqplayers_own_window_is_never_a_listen(fake, listens
         n = len(fake.commands)
         assert _read_on(fake, lambda: _statuses_after(fake, n))
         assert mgr._latest_status["track_index"] == 0
+        assert tracker.written(10)
         assert lastfm == [] and writes == [] and tracker._play_session is None
     finally:
         b.shutdown()
@@ -1493,6 +1494,7 @@ def test_a_listen_cut_by_hqplayers_own_window_keeps_only_its_own_seconds(fake, l
             fake.position = 0.0
         assert _wait(lambda: tracker._play_session is None)
         assert _wait(lambda: fake.position >= ours + 3)
+        assert tracker.written(10)
         rows = [p for sql, p in writes if "INSERT INTO listening_history" in sql]
         assert len(rows) == 1 and rows[0]["tid"] == "track-1"
         assert rows[0]["dur"] <= ours and not rows[0]["comp"]
@@ -3629,6 +3631,7 @@ def test_a_seek_near_an_entrys_end_is_no_listen_of_the_entry_after_it(fake, list
         assert _wait(lambda: tracker._play_session is not None and tracker._play_session.track_id == "track-2"
                      and fake.track == 2 and fake.position >= 5.0, 20.0)
         # five seconds into the entry after it: no listen of it closed, nothing near its end
+        assert tracker.written(10)
         assert not [q for sql, q in writes if "listening_history" in sql and q.get("tid") == "track-2"]
         assert tracker._play_session.max_position < 10.0
     finally:
@@ -3664,6 +3667,7 @@ def test_a_seek_to_an_entrys_end_is_no_listen_of_the_entry_after_it_gapless(fake
             fake.track_serial += 1
         assert _wait(lambda: tracker._play_session is not None and tracker._play_session.track_id == "track-2"
                      and fake.position >= 5.0, 15.0)
+        assert tracker.written(10)
         assert not [q for sql, q in writes if "listening_history" in sql and q.get("tid") == "track-2"]
         assert tracker._play_session.max_position < 10.0
     finally:
@@ -7054,7 +7058,9 @@ def _seen(mgr, key):
 
 
 def _listened(writes) -> list:
-    """(track, percent) of every listen the tracker wrote, in order."""
+    """(track, percent) of every listen the tracker wrote, in order — once
+    its writer has written every listen the ticks so far handed it."""
+    assert tracker.written(10)
     return [(p["tid"], round(p["pct"])) for sql, p in writes
             if p and "INSERT INTO listening_history" in sql]
 
@@ -11251,6 +11257,7 @@ def test_a_removal_of_the_slot_hqplayer_plays_lets_it_play_out(fake, output, lis
     st = mgr._latest_status
     assert b._mirror == "tail" and st.get("state") == "playing" and not st.get("source"), (b._mirror, st)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-1"
+    assert tracker.written(10)
     assert not [p for sql, p in writes if "INSERT INTO listening_history" in sql]
     fake.end_now()                          # it played out: HQPlayer's own Next
     assert _wait(lambda: mgr._latest_status.get("track_id") == "track-2", timeout=8), mgr._latest_status
@@ -11259,6 +11266,7 @@ def test_a_removal_of_the_slot_hqplayer_plays_lets_it_play_out(fake, output, lis
     assert b._mirror == "tail" and b._passing is None
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     # its listen, whole: written as HQPlayer moved on
+    assert tracker.written(10)
     assert [p["tid"] for sql, p in writes if "INSERT INTO listening_history" in sql] == ["track-1"]
 
 
@@ -11453,6 +11461,7 @@ def test_a_radio_begun_while_a_removal_plays_out_keeps_it_and_its_listen(fake, o
     st = mgr._latest_status
     assert not st.get("source") and st.get("track_id") == "track-2" and b._mirror == "tail", (st, b._mirror)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-2"
+    assert tracker.written(10)
     assert not [p for sql, p in writes if "INSERT INTO listening_history" in sql and p["tid"] == "track-2"]
     assert b.select(2, "track-12")
     n = len(fake.commands)
@@ -11516,6 +11525,7 @@ def test_a_removal_before_the_tracks_first_tick_keeps_both_listens_apart(fake, o
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-2"
     fake.end_now()                                  # track 2 played out: track 3
     ticks(3)
+    assert tracker.written(10)
     rows = {p["tid"]: (p["dur"], p["comp"]) for sql, p in writes if "INSERT INTO listening_history" in sql}
     assert rows["track-1"][0] < 100 and not rows["track-1"][1] and "track-2" in rows, rows
 

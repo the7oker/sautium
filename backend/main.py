@@ -1403,14 +1403,19 @@ async def lifespan(app: FastAPI):
     # research call, the load meter; the listeners end at once
     # (db_pool.Listener). Run one after another, the listeners' joins alone
     # took five seconds of a Mac's stop (2026-10-25).
-    from playback import hqp_ab, hqp_benchmark
+    from playback import hqp_ab, hqp_benchmark, tracker
     import notary
 
     def _stop_playback() -> None:
+        within = time.monotonic() + 6.0
         # One of the two holds the output at a time: the other returns at once
         hqp_ab.shutdown(6.0)
         hqp_benchmark.shutdown(6.0)
         stop_status_poller()
+        # The listens the last ticks ended, written before the pool closes —
+        # inside the six seconds this stop takes at most: a write held past
+        # them waits on a rewrite of its track still in flight (said)
+        tracker.stop(max(0.0, within - time.monotonic()))
 
     def _stop_load_meter() -> None:
         if _load_meter is not None:

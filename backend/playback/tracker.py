@@ -26,7 +26,7 @@ from psycopg2.extras import RealDictCursor
 from api_cooldown import cooling_down
 from config import settings
 from db_pool import transaction as _transaction
-from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, track_now_sql
+from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +39,19 @@ _lock = threading.Lock()
 # The listen in progress goes on on the output a switch went to, until that
 # output plays (carry_listen)
 _carried = False
-# Listens a tick ended and is writing: taken off the open listen under the
-# lock, written after it — a write waits out a rewrite of its track (B-146),
-# and what reads the open listen under the lock (an output switch, the
-# Last.fm import's stop, the canon's word) never waits on a listen's write
+# Listens the ticks ended, oldest first, until each is written: taken off the
+# open listen under the lock and handed to the one writer of finished listens
+# (_write_ended) — the tick returns at once. A write waits out a rewrite of
+# its track (B-146) on the writer's thread, never on the thread that sent the
+# tick (B-275: for DLNA the loop a person's Next or Stop waits on); and what
+# reads the open listen under the lock (an output switch, the Last.fm
+# import's stop, the canon's word) never waits on a write
 _saving: list = []
+# The writer, while a listen waits for it: started by the tick that hands one
+# over to none, gone with the last it wrote — no thread waits between listens
+_writer: "Optional[threading.Thread]" = None
+# Told as the writer goes: every listen handed to it is written (written)
+_settled = threading.Condition(_lock)
 _scrobbler = None
 # The last queue item that sounded, the second it was at and its length —
 # kept across a Stop, a pause and the listen's end: where a listen stopped
@@ -67,6 +75,9 @@ class _PlaySession:
         self.album = ident.get("album") or None
         self.duration = ident.get("duration")
         self.started_at = started_at
+        # Stamped by the tick that ends the listen, as it hands it over: the
+        # writer may come to it after a rewrite of its track has let it go
+        self.ended_at: Optional[datetime] = None
         self.track_length = track_length
         self.max_position = 0.0
         # The furthest second on the output's own timeline since the listen
@@ -222,11 +233,12 @@ def carry_listen(carried: bool) -> None:
 
 
 def open_listen_started_at() -> Optional[datetime]:
-    """When the listen in progress began — or the earliest a tick ended and is
-    still writing — or None. Its scrobble may already be on Last.fm
-    (scrobbled mid-listen) while its history row is written only when it
-    ends — an import of the Last.fm history stops short of it. Under the
-    lock a tick holds: a listen is open, or being written, or its row is."""
+    """When the listen in progress began — or the earliest a tick ended and
+    the writer has not written yet — or None. Its scrobble may already be on
+    Last.fm (scrobbled mid-listen) while its history row is written only
+    when it ends — an import of the Last.fm history stops short of it. Under
+    the lock a tick holds: a listen is open, or waiting for its write, or its
+    row is written."""
     with _lock:
         return min((s.started_at for s in (_play_session, *_saving) if s is not None), default=None)
 
@@ -294,7 +306,7 @@ def _save_play_session(s: "_PlaySession") -> None:
         # Both ends from the one clock the start came from: an end stamped by
         # PostgreSQL's now() landed up to ~2 s before its own start on the master.
         _write_listen({"mf": s.media_file_id, "tid": s.track_id, "start": s.started_at,
-                       "end": datetime.now(timezone.utc),
+                       "end": s.ended_at,
                        "dur": s.max_position, "pct": s.percent_listened,
                        "comp": completed, "skip": skipped})
         if completed:
@@ -313,13 +325,7 @@ def _save_play_session(s: "_PlaySession") -> None:
         logger.error("save play session failed: %s", e)
 
 
-# The track a listen goes against: the one its file belongs to as it ends —
-# the canon may have rewritten the uuid moments ago, its word (follow) still on
-# its way — else the one the listen's own uuid names now: a streamed slot keeps
-# the uuid its outputs know its stream by, whatever the canon made of it
-# (track_rewrites, B-146)
-_LISTEN_TRACK = ("COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = %(mf)s), "
-                 f"{track_now_sql('%(tid)s::uuid')}, %(tid)s::uuid)")
+_LISTEN_TRACK = listen_track_sql("%(mf)s", "%(tid)s::uuid")
 
 # The references as their foreign keys keep them — the row is written when the
 # listen ends, after the fact: a file that left the library meanwhile is NULL
@@ -377,9 +383,11 @@ def track_play_event(state_name: str, position: float, length: float,
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
-    too. Runs on the active backend's status thread, outside its locks;
-    a listen it ends is written in a transaction of its own after the
-    tracker's lock, Last.fm calls are fired async.
+    too. Runs on the active output's thread that says the status (for DLNA
+    the loop a person's Next or Stop waits on), outside its locks; a listen
+    it ends is handed to the one writer of finished listens (_write_ended)
+    and the tick returns — the write may wait out a rewrite of the listen's
+    track (B-275) — Last.fm calls are fired async.
 
     Sessions are keyed on the item's track UUID, NOT its queue slot: queue
     mutations shift every slot (a removal ahead of the playing track moves it
@@ -410,18 +418,56 @@ def track_play_event(state_name: str, position: float, length: float,
     ends it at its own seconds. The playing item's track rewritten under the
     listen (follow) is the same listen: the tick reads the item's uuid and
     the session's under one lock with that re-key. A listen the tick ends is
-    written after the lock (_saving)."""
+    handed over under it (_saving)."""
+    global _writer
     with _lock:
         ended = _track_play_event(state_name, position, length, item, external=external,
                                   holds=holds, corrected=corrected, taken=taken)
         if ended is None:
             return
+        ended.ended_at = datetime.now(timezone.utc)
         _saving.append(ended)
-    try:
-        _save_play_session(ended)
-    finally:
+        if _writer is None:
+            _writer = threading.Thread(target=_write_ended, name="listen-writer", daemon=True)
+            _writer.start()
+
+
+def _write_ended() -> None:
+    """The one writer of finished listens: what the ticks handed over, in the
+    order they ended, each in a transaction of its own (_save_play_session),
+    taken off `_saving` once written; gone with the last — the next tick that
+    ends a listen starts it again."""
+    global _writer
+    while True:
         with _lock:
-            _saving.remove(ended)
+            if not _saving:
+                _writer = None
+                _settled.notify_all()
+                return
+            s = _saving[0]
+        _save_play_session(s)
+        with _lock:
+            _saving.pop(0)
+
+
+def written(timeout: Optional[float] = None) -> bool:
+    """Every listen handed to the writer so far is written — waited for
+    (`timeout` at most); False if it ran out first."""
+    with _settled:
+        return _settled.wait_for(lambda: _writer is None, timeout)
+
+
+def stop(timeout: float) -> None:
+    """At the backend's stop, once its output says no more: the listens the
+    last ticks ended are written before the connections close — `timeout` at
+    most (what is left of the stop's bound). A write held past it (a rewrite
+    of its track still in flight) is written only if that rewrite ends
+    before the connections close, said."""
+    if not written(timeout):
+        with _lock:
+            left = len(_saving)
+        logger.error("%d finished listen(s) not written within the stop's bound (%.1f s left of it): "
+                     "lost unless written before the connections close", left, timeout)
 
 
 def _track_play_event(state_name: str, position: float, length: float, item, *,

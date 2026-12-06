@@ -392,7 +392,7 @@ below bind with or without it.
    and the route refuses the plain body. **A paired browser is the
    owner** (the owner's decision of 2026-12-01, STEP-UP-PIN-1 §7; it
    replaced the step-up of 2026-11-18): the changes that act outside the
-   node and outlast "Sign out everywhere" — the account email, an invite
+   node and outlast every sign-out — the account email, an invite
    link with rights or any widening of a link, the AI key, an agent's
    sign-in — ask for nothing more than the device token; each is said on
    every page as a report (`routers/settings.report_change`: what, when,

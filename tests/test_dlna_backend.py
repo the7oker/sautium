@@ -1708,6 +1708,7 @@ def test_a_switch_carries_the_listen_to_the_next_renderer(tmp_path, proxy, rende
     wait_for(lambda: b.called("Seek"), what="the new renderer sought")
     second = _seconds(b.called("Seek")[-1]["Target"])
     _playing_at(manager, b, second + 2)
+    assert tracker.written(10)
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1")]
 
@@ -1724,9 +1725,47 @@ def test_a_stop_on_the_renderer_a_switch_went_to_ends_the_listen(tmp_path, proxy
     manager.backend().pause()
     wait_for(lambda: manager.latest_status.get("state") == "paused", what="paused")
     switch(type="dlna", renderer=b.record)
-    assert listened == []                                # held through the switch
+    assert tracker.written(10) and listened == []        # held through the switch
     assert manager.backend().stop()
     wait_for(lambda: listened, what="the listen written at the Stop")
+    assert [t for t, _ in listened] == ["00000000-0000-0000-0000-000000000001"]
+
+
+def test_a_stop_is_answered_while_the_write_of_the_listen_it_ends_waits(tmp_path, proxy, renderers,
+                                                                         manager, quality, heard,
+                                                                         monkeypatch):
+    """B-275: a person's Stop ends the listen, and that listen's write waits
+    — as it does while the canon's rewrite of its track is in flight. The
+    renderer's status is said on the loop every command of the renderer goes
+    through, and the Stop is answered when it is said: the write waited on
+    there held the Stop, and the loop, for the canon's whole transaction.
+    The write is the writer's — the Stop answered, the loop free for the
+    next command — and the listen is written once it may go."""
+    listened, lastfm = heard
+    held, writing = threading.Event(), threading.Event()
+
+    def write(p):
+        writing.set()
+        assert held.wait(30)
+        listened.append((p["tid"], round(p["pct"])))
+    monkeypatch.setattr(tracker, "_write_listen", write)
+    r = renderers(name="Kitchen")
+    _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)])
+    _playing_at(manager, r, 3)
+    try:
+        answered = []
+        stop = threading.Thread(target=lambda: answered.append(manager.backend().stop()))
+        stop.start()
+        assert writing.wait(10)                          # the listen's write began, and waits
+        stop.join(5)
+        assert answered == [True]                        # the Stop was answered meanwhile
+        loads = len(r.called("SetAVTransportURI"))
+        assert manager.backend().select(2)               # the loop takes the next command
+        wait_for(lambda: len(r.called("SetAVTransportURI")) > loads, what="the next track loaded")
+        assert listened == []
+    finally:
+        held.set()
+    assert tracker.written(10)
     assert [t for t, _ in listened] == ["00000000-0000-0000-0000-000000000001"]
 
 
@@ -1818,6 +1857,7 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     _at(manager, fake, stage, 3, 3)
     assert any(second >= 1 for second in proxy._begin.values()), proxy._begin
     assert not any(c == "Seek" for c, a in fake.commands[n:])
+    assert tracker.written(10)
     assert [t for t, _ in listened] == ["00000000-0000-0000-0000-000000000001",
                                         "00000000-0000-0000-0000-000000000002"], listened
     assert [title for call, title in lastfm if call == "update_now_playing"] == \
@@ -1832,6 +1872,7 @@ def test_a_session_across_hqplayer_a_renderer_and_back_keeps_one_listen_a_track(
     assert not [c for c, _ in fake.commands[n:] if c in ("SelectTrack", "Play", "Next")]
     gate.set()
     _at(manager, fake, stage, 5, 0)
+    assert tracker.written(10)
     assert [t for t, _ in listened][-1] == "10000000-0000-0000-0000-000000000003"
     assert [title for call, title in lastfm if call == "update_now_playing"][-1] == "Stream 5"
 
@@ -1903,6 +1944,7 @@ def test_a_switch_to_the_browser_carries_the_listen(tmp_path, proxy, renderers, 
     wait_for(lambda: ("scrobble", "Track 1") in lastfm, what="scrobbled on the renderer")
     switch(type="browser")
     assert (manager.latest_status.get("resume") or {}).get("index") == 1, manager.latest_status
+    assert tracker.written(10)
     assert listened == []
     browser = manager.backend()
     tab = Tab(browser)
@@ -1913,6 +1955,7 @@ def test_a_switch_to_the_browser_carries_the_listen(tmp_path, proxy, renderers, 
                                 epoch=browser._epoch)
     finally:
         tab.close()
+    assert tracker.written(10)
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1"), ("scrobble", "Track 1")], lastfm
 
@@ -3193,6 +3236,7 @@ def test_a_correction_of_a_switchs_start_never_splits_the_listen_it_carried(
     assert player_router.play()["ok"]
     plays_until(b, lambda: manager.latest_status.get("state") == "playing"
                 and manager.latest_status.get("position", 0) >= corrected + 1.5, what="playing on")
+    assert tracker.written(10)
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1")]
 

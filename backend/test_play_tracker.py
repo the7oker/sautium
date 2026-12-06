@@ -5,6 +5,8 @@ Last.fm calls are recorded. Run inside the backend container:
     python -m pytest test_play_tracker.py -q
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
 from playback import tracker
@@ -28,10 +30,16 @@ def recorder(monkeypatch):
     monkeypatch.setattr(tracker, "_scrobble_async",
                         lambda method, **kw: lastfm.append(method) or True)
     monkeypatch.setattr(tracker, "_play_session", None)
-    return writes, lastfm
+    yield writes, lastfm
+    # the writer is process state: what this test ended is written here, through
+    # its recorder, never by the next test's writes
+    assert tracker.written(10)
 
 
 def _history_rows(writes):
+    """The listens written — once the writer has written every listen the
+    ticks so far handed it."""
+    assert tracker.written(10)
     return [w for w in writes if "INSERT INTO listening_history" in w]
 
 
@@ -201,29 +209,72 @@ def test_a_carry_and_the_open_listens_start_never_wait_on_the_write_of_a_listen(
     """B-146: what a switch carries (carry_listen) and where an import of the
     Last.fm history stops (open_listen_started_at) are read under the lock a
     tick holds, and never wait on the write of the listen the tick ended —
-    taken off the open listen under that lock, written after it (a write may
-    wait out a rewrite of its track). Read while its row is being written:
-    the carry finds no listen to carry, and the start is that listen's until
-    its row is written."""
+    taken off the open listen under that lock and written by the writer of
+    finished listens (a write may wait out a rewrite of its track). Read
+    while its row is being written: the carry finds no listen to carry, and
+    the start is that listen's until its row is written."""
     import threading
     monkeypatch.setattr(tracker, "_carried", False)
     tracker.track_play_event("playing", 10.0, 200.0, _item("t1"))
     tracker.track_play_event("playing", 150.0, 200.0, _item("t1"))
     started = tracker._play_session.started_at
-    waited, seen = [], []
-    monkeypatch.setattr(tracker, "_lock", _Watched(tracker._lock, lambda: waited.append(True)))
+    waited, seen, readers, written = [], [], [], threading.Event()
+    monkeypatch.setattr(tracker, "_lock", _Watched(tracker._lock,
+                                                   lambda: waited.append(threading.current_thread())))
     save = tracker._save_play_session
 
     def read_as_it_is_written(s):
         reader = threading.Thread(target=lambda: seen.append(
             tracker.carry_listen(True) if read == "carry" else tracker.open_listen_started_at()))
+        readers.append(reader)
         reader.start()
         reader.join(5)
         assert not reader.is_alive()
         save(s)
+        written.set()
 
     monkeypatch.setattr(tracker, "_save_play_session", read_as_it_is_written)
     tracker.track_play_event("stopped", 150.0, 200.0, _item("t1"))
-    assert tracker._play_session is None and tracker._saving == [] and waited == []
+    # The test waits for the write without the lock (written() takes it): a
+    # reader that waited then waited on the test, not on the write
+    assert written.wait(10)
+    assert tracker._play_session is None and len(_history_rows(recorder[0])) == 1
+    assert tracker._saving == [] and [t for t in waited if t in readers] == []
     assert (tracker._carried, seen) == (False, [None if read == "carry" else started])
-    assert tracker.open_listen_started_at() is None and len(_history_rows(recorder[0])) == 1
+    assert tracker.open_listen_started_at() is None
+
+
+def test_a_tick_hands_the_listen_it_ends_to_the_writer_and_returns(recorder, monkeypatch):
+    """B-275: the tick that ends a listen never waits on its write — for
+    DLNA it is the loop a person's Next or Stop waits on. The one writer of
+    finished listens writes them in the order they ended, each stamped with
+    the moment its tick ended it; until its row is written a listen is still
+    the open one to an import of the history (open_listen_started_at)."""
+    import threading
+    lastfm = recorder[1]
+    held, writing, ends = threading.Event(), threading.Event(), []
+
+    def write(p):
+        writing.set()
+        assert held.wait(10)
+        ends.append((p["tid"], p["end"]))
+    monkeypatch.setattr(tracker, "_write_listen", write)
+    try:
+        tracker.track_play_event("playing", 10.0, 200.0, _item("t1"))
+        tracker.track_play_event("playing", 150.0, 200.0, _item("t1"))
+        first = tracker._play_session.started_at
+        tracker.track_play_event("playing", 2.0, 200.0, _item("t2"))         # Next: t1 ends
+        assert writing.wait(5)                                              # its write is held
+        tracker.track_play_event("playing", 120.0, 200.0, _item("t2"))
+        ended = datetime.now(timezone.utc)
+        tracker.track_play_event("stopped", 0.0, 0.0, None)                 # Stop: t2 ends, returned
+        assert tracker._play_session is None and [s.track_id for s in tracker._saving] == ["t1", "t2"]
+        assert tracker.open_listen_started_at() == first
+        assert not tracker.written(0.2)
+    finally:
+        released = datetime.now(timezone.utc)
+        held.set()
+    assert tracker.written(10) and tracker._saving == []
+    assert [t for t, _end in ends] == ["t1", "t2"]
+    assert ends[0][1] <= ended <= ends[1][1] < released     # each ends at its tick, not at its write
+    assert lastfm == ["update_now_playing", "scrobble", "update_now_playing", "scrobble"]

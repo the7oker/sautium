@@ -14169,6 +14169,55 @@
     });
   }
 
+  /* Profile's Sign out (B-251): this device, or every other one. This
+     device: the browser forgets its token (auth.js signOutHere) and the node
+     is asked nothing — the token is one for every paired browser, so the way
+     back is said before the tap: the account's password, or on a node with
+     none its host's pairing code, where the gate says it is (`st`:
+     /api/auth/status, null where it could not be read). All other devices:
+     the node's epoch moves (/api/auth/logout-all) and this browser takes the
+     new token. Draft words for the owner's words sitting. */
+  function signOutWords(st) {
+    const back = !st ? 'the account password — or, if it has none, a pairing code from the computer that '
+                     + 'runs Sautium.'
+      : st.password_login ? 'the account password.'
+      : `a pairing code. ${window.Sautium.auth.pairingPlace(st.launcher === true)}`;
+    return {
+      here: `This browser signs out. To sign in here again, you need ${back}`,
+      hereMore: 'Signing out here revokes nothing: every paired browser holds the same key, and this one '
+              + 'only forgets its copy. For a lost or stolen device, use “All other devices” from a device you '
+              + 'still have. Sautium opened at another address on this device (over Tailscale, say) stays '
+              + 'signed in there.',
+      others: 'Every other phone, tablet and browser has to sign in again. This one stays signed in.',
+    };
+  }
+  // Resolves 'here', 'others' or null (Cancel, Escape, the ground).
+  function askSignOut(st) {
+    const w = signOutWords(st);
+    return new Promise(resolve => {
+      const { el, close } = openModal(`
+        <div class="confirm-sheet">
+          <h2 class="confirm-title">Sign out</h2>
+          <div class="confirm-choice">
+            <button class="profile-btn destructive" type="button" data-here>This device</button>
+            <p class="confirm-message">${window.Sautium.say(w.here, w.hereMore, { about: 'signing out here' })}</p>
+          </div>
+          <div class="confirm-choice">
+            <button class="profile-btn destructive" type="button" data-others>All other devices</button>
+            <p class="confirm-message">${escapeProfileHtml(w.others)}</p>
+          </div>
+          <div class="confirm-actions single">
+            <button class="profile-btn secondary" type="button" data-cancel>Cancel</button>
+          </div>
+        </div>`, resolve, null);
+      el.querySelector('[data-here]').addEventListener('click', () => close('here'));
+      el.querySelector('[data-others]').addEventListener('click', () => close('others'));
+      el.querySelector('[data-cancel]').addEventListener('click', () => close(null));
+      // Two acts and no default between them: the keys start on Cancel
+      el.querySelector('[data-cancel]').focus();
+    });
+  }
+
   async function renderProfile(root) {
     // Its edit opens on the profile read below: there is none to edit before it
     const body = sectionFrame(root, 'Profile', { cls: 'screen-profile', head: `
@@ -14301,10 +14350,9 @@
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>
-          <div class="form-row is-clickable" data-action="logout-all">
+          <div class="form-row is-clickable" data-action="sign-out">
             <span class="form-label">Sign out</span>
             <span class="form-actions">
-              <span class="form-value action">All devices</span>
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>
@@ -14439,15 +14487,14 @@
     const deviceRow = root.querySelector('[data-action="add-device"]');
     if (deviceRow) deviceRow.addEventListener('click', () => openDeviceLinksSheet());
 
-    const signOutRow = root.querySelector('[data-action="logout-all"]');
+    const signOutRow = root.querySelector('[data-action="sign-out"]');
     if (signOutRow) signOutRow.addEventListener('click', () => onceInFlight(signOutRow, async () => {
-      const ok = await confirmDestructive({
-        title: 'Sign out everywhere?',
-        message: 'Every phone, tablet and browser will have to sign in again. '
-               + 'This device stays signed in.',
-        confirmText: 'Sign out all',
-      });
-      if (!ok) return;
+      // The way back is the node's to say: read as the sheet opens, the
+      // account's password may have changed since the screen was drawn
+      const st = await window.Sautium.auth.status().catch((e) => { console.warn('auth status:', e); return null; });
+      const choice = await askSignOut(st);
+      if (choice === 'here') { window.Sautium.auth.signOutHere(); return; }
+      if (choice !== 'others') return;
       const done = await window.Sautium.auth.logoutEverywhere();
       notices.toast(done
         ? { kind: 'success', key: 'auth.logout_all', title: 'Other devices signed out', text: '' }
@@ -15003,7 +15050,7 @@
     };
   };
   // A change a paired browser made that acts outside the node and outlasts
-  // "Sign out everywhere" (routers/settings.py report_change; STEP-UP-PIN-1
+  // every sign-out (routers/settings.py report_change; STEP-UP-PIN-1
   // §7: nothing asks for it, so it is said): what, when, from where when the
   // node sees the real address, and where it is undone. A report, gone once
   // seen. Draft words for the owner's words review.
@@ -18592,7 +18639,7 @@
         return;
       }
       close();
-      if (another && r.data && r.data.key === null) { window.Sautium.auth.forget(); location.reload(); }
+      if (another && r.data && r.data.key === null) window.Sautium.auth.signOutHere();
     };
     const go = overlay.querySelector('[data-go]');
     go.addEventListener('click', () => act(go, another

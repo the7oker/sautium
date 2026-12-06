@@ -1534,6 +1534,8 @@ def test_while_it_sits_no_surface_names_a_filter_and_nothing_is_a_listen(ab, mon
     assert ab.wait(lambda: hqp_ab.view()["learned"] == 1, 30)
     hqp_ab.close()
     assert ab.wait(lambda: ab.mgr.held is None, 20)
+    from playback import tracker
+    assert tracker.written(10)
     assert ab.q("SELECT count(*) FROM listening_history")[0][0] == 0
 
 
