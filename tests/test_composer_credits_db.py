@@ -1024,14 +1024,14 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     # Last.fm's "found, no bio": not asked inside its window, asked past it
     cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL, url = %s, listeners = 9 "
                 "WHERE artist_id = %s", (page_url, bach))
-    cur.execute("DELETE FROM external_metadata WHERE entity_id = %s", (bach,))
-    cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "
-                "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
-                "'{\"found\": true, \"no_bio\": true}', 'success', now() - interval '30 days')", (bach,))
-    assert artists_router._composer_bio_due(bach) is False
-    cur.execute("UPDATE external_metadata SET updated_at = now() - interval '100 days' "
-                "WHERE entity_id = %s AND source = 'lastfm' AND metadata_type = 'bio'", (bach,))
-    assert artists_router._composer_bio_due(bach) is True
+    for days, due in ((30, False), (100, True)):
+        # inserted, not updated: an UPDATE's trigger stamps updated_at now
+        cur.execute("DELETE FROM external_metadata WHERE entity_id = %s", (bach,))
+        cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "
+                    "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
+                    "'{\"found\": true, \"no_bio\": true}', 'success', now() - make_interval(days => %s))",
+                    (bach, days))
+        assert artists_router._composer_bio_due(bach) is due, days
 
 
 def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, library, templates,
