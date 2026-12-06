@@ -3035,18 +3035,20 @@ merge (their endpoint is this node's registry), not in P2P sync.
 
 #### HQPlayer Desktop beside Sautium on one Raspberry Pi
 
-Cap HQPlayer's memory, so that a filter too heavy for the machine ends
-HQPlayer alone and never the node. Raspberry Pi OS starts with the kernel's memory
-controller off (`cgroup_disable=memory`, which leaves a `MemoryMax=`
-without effect): add `cgroup_enable=memory` to the line in
-`/boot/firmware/cmdline.txt` and reboot (a root step), then in
-HQPlayer's unit, under `[Service]`, on a 16 GB Pi: `MemoryMax=10G`,
-`MemorySwapMax=0`, `Restart=on-failure` (HQPlayer builds at Play, not at
-its start, so a restart does not loop; Sautium puts a Benchmark's test
-setting back at its first answer). A fixed output rate across rate
-families is the one setting that ran a 16 GB Pi out of memory (engine
-6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a family
-HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
+Cap HQPlayer's memory, so that a runaway filter build ends HQPlayer at the
+cap instead of taking the whole machine. `./sautium hqplayer` makes
+HQPlayer's unit with the cap and `Restart=on-failure` — 10G on a 16 GB
+board, 4G on an 8 GB one, for now: a measurement of HQPlayer and the node
+together sets the lasting values — and, where the kernel's memory
+controller is off (Raspberry Pi OS starts with it off), prints the root step
+that turns it on: `cgroup_enable=memory` at the end of the line in
+`/boot/firmware/cmdline.txt`, then a reboot. A unit of your own is adopted
+by its name and never changed: add `MemoryMax=`, `MemorySwapMax=0` and
+`Restart=on-failure` under its `[Service]` yourself (HQPlayer builds at
+Play, not at its start, so a restart does not loop). A fixed output rate
+across rate families is the one setting that ran a 16 GB Pi out of memory
+(engine 6.3.3, 2026-11-25: 15.3 GiB, the kernel ended HQPlayer — within a
+family HQPlayer peaked at 4.6 GiB); Auto rate family avoids it.
 
 **Started, stopped and set from the Web UI** (since 2026-12-01).
 On a Linux node with the host agent, `./sautium hqplayer`
