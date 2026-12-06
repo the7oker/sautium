@@ -523,7 +523,9 @@ matcher skipped the same way.
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has
 re-sealed, and the coverage report is green. Seed v5 is built once the master
-runs 0.3.5 (the design session's word of 2026-12-05).
+runs 0.3.6: on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
+a track no provider streams, and the owner waived them in the manifest
+(`analysis_waiver`), which the master reads from its own release's tree.
 
 **The build** is the owner's alone. No agent builds or publishes a bundle.
 
