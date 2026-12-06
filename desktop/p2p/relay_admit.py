@@ -280,8 +280,8 @@ def refusal(reason: str, *, seen_at: Optional[str] = None, relays: Optional[int]
         body = {"error": f"This node reached you at {seen_at} — you need no relay.",
                 "reason": reason, "seen_at": seen_at}
     else:
-        body = {"error": f"{relays} other relays already carry you — "
-                         f"this one is for a node that has none.",
+        body = {"error": f"{relays} other relays already carry you (three are enough) — "
+                         f"this one stays free for a node that needs one.",
                 "reason": reason, "relays": relays}
     body["retry_after"] = REFUSAL_TTL
     return body

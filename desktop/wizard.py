@@ -594,8 +594,9 @@ class SetupWizard(ctk.CTkToplevel):
              "renamed or re-tagged."),
             ("Network", "Peer-to-peer, on", None, None,
              "Nodes trade audio analysis and catalogue facts, so a fresh library does not start from "
-             "zero. Peers learn which music this computer has analysis of; your files and your "
-             "listening stay here (unless you connect Last.fm). Switch the network off in Settings."),
+             "zero. Peers learn which music this computer holds and which artists it asks about — "
+             "never your files, or when and how often you listen (that goes to Last.fm or "
+             "ListenBrainz only if you connect one). Switch the network off in Settings."),
         ]
 
         info_frame = ctk.CTkFrame(self.content_frame)
@@ -936,8 +937,9 @@ class SetupWizard(ctk.CTkToplevel):
 
         if provider == "none":
             self._sentence(self._provider_fields_frame,
-                           "Search by sound, lyrics, bios and genres works without one.",
-                           "All of it runs on local embeddings. Add an agent later in Settings.",
+                           "The built-in search works without one: by name and genre everywhere, and by "
+                           "sound, lyrics and bios where this computer runs the models.",
+                           "Add an agent later in Settings.",
                            wraplength=460)
 
         elif provider == "claude_code":
@@ -1775,7 +1777,7 @@ class SetupWizard(ctk.CTkToplevel):
             account_text = f"{account['username']} — restored from backup ({self._restore_text()})"
         else:
             account_text = account["username"] + (
-                " — this computer only" if account["anonymous"]
+                " — this computer and its identity file" if account["anonymous"]
                 else " — any device with the password")
         lastfm_cfg = self.config.get("lastfm", {})
         provider = self.config.get("provider", "none")
@@ -1825,7 +1827,7 @@ class SetupWizard(ctk.CTkToplevel):
         foot = ctk.CTkFrame(self.content_frame, fg_color="transparent")
         foot.pack(fill="x", padx=24, pady=(12, 0))
         site = SITE_URL.removeprefix("https://")
-        self._sentence(foot, "Start sets up the database and the services — about a minute.",
+        self._sentence(foot, "Start sets up the database and the services — a few minutes.",
                        f"Help: {site}/guides · the “Sautium” contact in Friends (in-app chat) · "
                        "github.com/the7oker/sautium/issues", wraplength=520)
         _link_button(self.content_frame, "Open the guides",

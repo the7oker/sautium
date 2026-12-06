@@ -8,8 +8,7 @@ person must not miss are there before any sealed exchange is.
 A pair is (sentence, more): `more` is what the ⓘ unfolds, None where there
 is nothing more. The password block's own sentences — the meter, a door's,
 the phrase's count, PASSWORD_NOTE — are password_strength's.
-
-Draft words for the owner's words sitting (WIZARD-WORDS-1-PROPOSAL §2, §3).
+(WIZARD-WORDS-1-PROPOSAL §2, §3.)
 """
 
 from desktop import password_strength
@@ -31,14 +30,15 @@ PASSWORD_MAKES = ("This nickname and password make your identity on any machine 
 # where the key lives and how other browsers get in is the host's own
 RANDOM_KEY = "No password: a random key nobody can make again, not even you — keep its identity file safe."
 _RANDOM_MORE = {
-    WIZARD: ("The key lives on this computer and in the identity file you export (Settings › Backup & "
-             "Restore). Other browsers sign in with the pairing code this computer shows."),
+    WIZARD: ("The key lives on this computer and in the identity file you export (Settings & Tools › "
+             "Backup & Restore). Other browsers sign in with the pairing code this computer shows."),
     LAUNCHER_PAGE: ("It lives on the computer that runs Sautium and in the identity file you export there "
-                    "(Settings › Backup & Restore). Other browsers sign in with the pairing code that "
-                    "computer shows."),
+                    "(Settings & Tools › Backup & Restore). Other browsers sign in with the pairing code "
+                    "that computer shows."),
     DOCKER_PAGE: ("It lives on this node and in the identity file its console exports (./sautium identity "
-                  "export). Other browsers sign in with the pairing code its console shows (./sautium pair, "
-                  "or python -m pairing in its container)."),
+                  "export on Linux; elsewhere python -m desktop.identity_file export in its container). "
+                  "Other browsers sign in with the pairing code its console shows (./sautium pair, or "
+                  "python -m pairing in its container)."),
 }
 
 # The email: every clause of a VERIFIED address (a `method: email`
@@ -51,8 +51,7 @@ _EMAIL_MORE = ("Sautium's mail service ({sender}) sends a 6-character code to it
                "the address does nothing. A verified address also lets you invite friends by email, keeps "
                "your standing if this {place} is lost and you make a new identity, and gets you in when "
                "other nodes are busy.")
-EMAIL_WIZARD = ("Verified after setup (More › Profile in the Web UI), it spares this computer its identity "
-                "calculation.")
+EMAIL_WIZARD = "Verified after setup (More › Profile in the Web UI), it lets you invite friends by email."
 EMAIL_PAGE = "Optional. Verified later in More › Profile, it spares this node its identity calculation."
 # A node that never computes its identity (it runs no model): the email is
 # the way to one — a warning, in sight
@@ -62,8 +61,7 @@ EMAIL_ROAD = ("This machine cannot compute its network identity: a verified emai
               "reached from outside your network.")
 # The wizard's summary of an address typed and not verified (B-203): where
 # and why, in sight
-EMAIL_SUMMARY = ("Verify it after setup in the Web UI (More › Profile): then this computer skips its "
-                 "identity calculation, and you can invite friends by email.")
+EMAIL_SUMMARY = "Verify it after setup in the Web UI (More › Profile) to invite friends by email."
 
 # The summary's name of each AI provider the wizard offers
 PROVIDERS = {"none": "None (built-in search)", "claude_code": "Claude Code", "codex": "OpenAI Codex",

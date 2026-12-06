@@ -1030,7 +1030,6 @@
       } else if (mode === "none") {
         // Nothing here can sign this browser in: a key with no account beside
         // it, or an identity made before SEC-S5, whose password nothing checks
-        // (draft words for the owner's words review)
         msg.textContent = older
           ? "This node's identity was made by an older Sautium, and its password can no longer be " +
             "checked. Make this node's account anew: stop the node, move its identity folder aside, " +

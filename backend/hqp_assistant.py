@@ -57,7 +57,7 @@ OTHER_MAJOR = "{note} — another major version: no measured fact is given for i
 NO_ENGINE = "{note}: no measured fact is given for it."
 NO_DESCRIPTION = "HQPlayer gives no description of it."
 NO_MODE = "HQPlayer's lists name no mode now, so no measured fact is given."
-CHECK = {"filter": "With {name} in {slot}{why}, at this output rate and queue:",
+CHECK = {"filter": "With {name} in {slot}, at this output rate and queue:",
          "modulator": "With {name} as the modulator, at this output rate and queue:"}
 # An HQPlayer that reports no slots (5): one filter, as its screen's one row
 CHECK_ONE_FILTER = "With {name} as the filter, at this output rate and queue:"
@@ -103,7 +103,7 @@ REFUSED_HERE = "{rate} · {other}: refused by HQPlayer when the Benchmark asked 
 UNSTARTED_HERE = "{rate} · {other}: never got going here when the Benchmark asked it"
 SLOW_START_HERE = ("{rate} · {other}: did not start within a minute when the Benchmark asked it "
                    "(HQPlayer answers nothing while it prepares) — not asked again on this engine")
-# BENCH-GUARD-1 §4 C5, for the words sitting
+# BENCH-GUARD-1 §4 C5
 ENDED_HERE = ("{rate} · {other}: HQPlayer ended, or was restarted, while it prepared it when the Benchmark "
               "asked it — too heavy here; not asked again on this engine")
 SLOW_BUILT = ("{rate} · {other}: did not start within a minute when the Benchmark asked it — HQPlayer took "
@@ -450,8 +450,13 @@ def _check(read: Read, n: Named) -> List[str]:
     elif by == "unreported":
         head = CHECK_ONE_FILTER.format(name=n.name)
     else:
-        why = HQP_SLOT_BY.get(by)
-        head = CHECK["filter"].format(name=n.name, slot=HQP_SLOTS[slot], why=f" — {why} —" if why else "")
+        # The reason in the slot's own brackets: "the 1x slot (44.1 and 48
+        # kHz sources; the one this track uses)", "both slots, 1x and Nx
+        # (nothing plays or waits in the queue)"
+        said_slot, why = HQP_SLOTS[slot], HQP_SLOT_BY.get(by)
+        if why:
+            said_slot = f"{said_slot[:-1]}; {why})" if said_slot.endswith(")") else f"{said_slot} ({why})"
+        head = CHECK["filter"].format(name=n.name, slot=said_slot)
     return [head] + [INDENT + line for line in lines + other]
 
 

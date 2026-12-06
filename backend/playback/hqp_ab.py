@@ -161,7 +161,7 @@ NEVER_HOLDS = ("This HQPlayer starts the music before its pause takes hold, so t
 MARK_MAX = 5e-7
 
 WORDS = {
-    "late": "HQPlayer's timing missed it three times here, so it is left out",       # C2, the words sitting's
+    "late": "HQPlayer's timing missed it three times here, so it is left out",       # C2
     "long_start": "Takes too long to start here to compare it",                      # C2: the owner's (B-131)
     "not_measured_here": "Speed not tested on this computer · The Benchmark tests them",   # W16
     "too_slow": "Too slow here: {speed}×",
@@ -970,7 +970,7 @@ class Sitting:
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
         if not link("pause"):
-            raise Refused(f"HQPlayer did not pause the passage ({link.refusal()})")
+            raise Refused(f"HQPlayer refused to pause the passage ({link.refusal()})")
         paused = time.monotonic()
         first = self._wait(lambda: self._first_frame(played_at), FIRST_FRAME_S, "frame of the passage")
         # Ready to resume: the pause answered (a build may hold its answer)

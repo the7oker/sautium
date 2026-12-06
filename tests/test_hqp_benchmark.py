@@ -1629,8 +1629,8 @@ def test_a_point_hqplayer_is_silent_in_past_the_bound_is_a_slow_start_and_ends_t
     # BENCH-GUARD-1 Gap 3: the build outlives the run, and a restart brings
     # HQPlayer back on the test setting, put back at its first answer
     assert st["note"] == (
-        "HQPlayer is still preparing sinc-L at DSD256 from a 44.1 kHz source. Between rate families "
-        "some filters take a very long time to prepare — hours, for some — and HQPlayer goes on "
+        "HQPlayer is still preparing sinc-L at DSD256 from a 44.1 kHz source. Some filters take a "
+        "very long time to prepare — hours, for some, between rate families — and HQPlayer goes on "
         "after the run, answering nothing until it is done. While your processor stays busy, it is "
         "still working on it; if it sits idle, HQPlayer has stopped. Restarting HQPlayer ends it: "
         "HQPlayer comes back on this test setting, and Sautium puts your filter, rate and volume "

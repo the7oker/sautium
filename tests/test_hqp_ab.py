@@ -1143,7 +1143,7 @@ def test_a_pause_hqplayer_refuses_ends_the_sitting_in_words(ab):
     ab.fake.refuse_pause = True
     hqp_ab.open_sitting("pair", "ext2")
     v = ab.wait_phase("ended", timeout=60)
-    assert v["ended"] == "failed" and v["note"] == "HQPlayer did not pause the passage (not now)", v["note"]
+    assert v["ended"] == "failed" and v["note"] == "HQPlayer refused to pause the passage (not now)", v["note"]
 
 
 def test_the_chain_s_step_says_whether_their_filter_is_in_it(ab):
