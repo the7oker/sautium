@@ -445,9 +445,11 @@
     // its handshake gives anyone, and it keeps the next sign-in here — the
     // password or the code typed at the gate — from going to whatever else
     // answers at this address. Every other tab of this browser follows (the
-    // storage listener below).
+    // storage listener below). The page starts at Home: the screen it was
+    // on would draw only its refusal behind the gate.
     signOutHere() {
       setToken("");
+      history.replaceState(null, "", location.pathname + location.search);
       location.reload();
     },
     status: async () => {

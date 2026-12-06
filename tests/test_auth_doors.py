@@ -200,7 +200,7 @@ const ctx = {
   // `gate`: the sign-in gate stands on the page
   document: { readyState: 'complete', addEventListener() {},
               getElementById: (id) => (cfg.gate && id === 'auth-gate' ? {} : null) },
-  history: { replaceState() {} },
+  history: { replaced: [], replaceState(state, title, url) { this.replaced.push(url); } },
   crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
   btoa, atob, Uint8Array, BigInt, DataView, JSON,
@@ -266,7 +266,8 @@ ctx.fetch = ctx.window.fetch;      // the page's global is its window
     thrown = e.constructor.name + ': ' + e.message;
   }
   process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, store, session,
-                                         reloads: ctx.location.reloads, node: hex(identity.publicKey) }));
+                                         reloads: ctx.location.reloads, replaced: ctx.history.replaced,
+                                         node: hex(identity.publicKey) }));
 })();
 """
 
@@ -849,10 +850,12 @@ def test_signing_out_here_forgets_the_token_alone_and_asks_the_node_nothing():
     """Sign out › This device (B-251): the token goes and the page starts
     again; the node is asked nothing (the token is one for every paired
     browser — forgetting it revokes nothing). The pinned identity stays, so
-    the next sign-in here still asks before it goes to another node."""
+    the next sign-in here still asks before it goes to another node. The page
+    starts at Home, not on the screen that would draw its refusal under the
+    gate."""
     pin = {"sautium.node_pubkey": "cd" * 32, "sautium.pin_pending": "1"}
-    out = _page("window.Sautium.auth.signOutHere(); return null", store={**_SIGNED_IN, **pin})
-    assert out["store"] == pin and out["reloads"] == 1
+    out = _page("window.Sautium.auth.signOutHere(); return null", store={**_SIGNED_IN, **pin}, hash="#more/profile")
+    assert out["store"] == pin and out["reloads"] == 1 and out["replaced"] == ["/"]
     assert out["asked"] == ["/api/settled"]
     out = _page("window.Sautium.auth.signOutHere(); return await window.Sautium.auth.login('x')",
                 store={**_SIGNED_IN, "sautium.node_pubkey": "cd" * 32}, replies={"/api/auth/login": [[200]]})
