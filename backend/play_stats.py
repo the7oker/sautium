@@ -78,6 +78,18 @@ def track_now_sql(uuid_expr: str) -> str:
                 SELECT hop.id FROM hop WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.id = hop.id))"""
 
 
+def listen_track_sql(file_expr: str, uuid_expr: str) -> str:
+    """SQL expression: the track a listen or a queue slot — its file
+    `file_expr` (a media_files id, or NULL), its uuid `uuid_expr` — is of
+    now, or NULL: the one its file belongs to (the canon may have rewritten
+    the uuid moments ago, its word to the queue still on its way), else the
+    one its uuid names now (track_now_sql). What every writer of a listen
+    reads it by — its history row, its submission's MBIDs, the session
+    archive's slot (B-146, B-276)."""
+    return (f"COALESCE((SELECT mf.track_id FROM media_files mf WHERE mf.id = {file_expr}), "
+            f"{track_now_sql(uuid_expr)})")
+
+
 def same_listen(h: str, at: str) -> str:
     """SQL condition: the listening_history row aliased `h` is a completed
     record of the listen that began at `at` (an SQL timestamptz expression).

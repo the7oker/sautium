@@ -22,6 +22,7 @@ from db_pool import (
     db_execute as _db_execute,
     get_conn as _get_conn,
 )
+from play_stats import listen_track_sql
 from playback import tracker
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,7 @@ def _archive_and_open_session(
                     return None
 
                 if active is not None:
+                    old_slots = _slots_now(cur, old_slots)
                     snapshot = _snapshot_slots_for(cur, active, old_slots)
                     stop_at = stop if snapshot is old_slots else None
                     if snapshot:
@@ -191,7 +193,8 @@ def _archive_and_open_session(
                         # (ON DELETE CASCADE) — what those deletes would have
                         # left of a row written before them. The queue re-binds
                         # a slot whose file went (PlaybackManager.rebind_files);
-                        # this covers the moment before that lands.
+                        # this covers the moment before that lands. A track the
+                        # canon rewrote is the one _slots_now read.
                         psycopg2.extras.execute_values(
                             cur,
                             "INSERT INTO session_tracks "
@@ -241,6 +244,21 @@ def _archive_and_open_session(
         finally:
             conn.autocommit = True
     return archived_mix_id
+
+
+def _slots_now(cur, slots: list[tuple[str, Optional[int], Optional[str]]]
+               ) -> list[tuple[Optional[str], Optional[int], Optional[str]]]:
+    """`slots` with each one's track as the track it is of now
+    (play_stats.listen_track_sql: its file's, else where the canon's rewrites
+    took its uuid — a streamed slot keeps the uuid its outputs know its stream
+    by, B-276), or None where neither is a track any more: the snapshot then
+    leaves the slot out, as the track's delete would have taken its row."""
+    if not slots:
+        return slots
+    cur.execute(f"SELECT {listen_track_sql('v.mf', 'v.tid')}::text AS tid "
+                "FROM unnest(%s::uuid[], %s::int[]) WITH ORDINALITY AS v(tid, mf, n) ORDER BY v.n",
+                ([tid for tid, _mf, _aid in slots], [mf for _tid, mf, _aid in slots]))
+    return [(r["tid"], mf, aid) for r, (_tid, mf, aid) in zip(cur.fetchall(), slots)]
 
 
 def _snapshot_slots_for(cur, active: dict,

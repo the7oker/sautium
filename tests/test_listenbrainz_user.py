@@ -810,6 +810,54 @@ def test_a_listen_queued_as_the_account_goes_is_not_kept_for_the_next(node, scra
     assert queued == [False] and _outbox(node) == 0
 
 
+def _rewrite(scratch_dsn, old, new):
+    """The canon's rewrite of a track's uuid, committed (canon.identity)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    engine = create_engine(scratch_dsn)
+    with Session(engine) as db:
+        _update_track_uuid(db, old, new)
+        db.commit()
+    engine.dispose()
+
+
+@pytest.mark.parametrize("how", ["renamed", "merged", "its file moved"])
+def test_a_listen_whose_track_the_canon_rewrote_goes_out_with_its_mbids(node, fake, scratch_dsn, how):
+    """B-276: a listen names the track it is of NOW — its file's, else where
+    the canon took its uuid (play_stats.listen_track_sql), as its history
+    row does. A streamed slot keeps the uuid it was queued with (its outputs
+    know its stream by it) while the canon renames that track, or merges it
+    into the track this node binds to the recording; a file slot keeps the
+    uuid of the track its file was on until the canon's word comes, the file
+    moved meanwhile to the bound one. Read by the slot's uuid, the
+    submission went without the recording and the artist."""
+    listen = _played(node)
+    bound, media_file = listen["track_id"], listen["media_file_id"]
+    other = str(uuid.uuid4())
+    with node.cursor() as cur:
+        # the recording is the track's binding, not the file's own word
+        cur.execute("UPDATE media_files SET recording_mbid = NULL WHERE id = %s", (media_file,))
+        cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, confidence) "
+                    "VALUES (%s, %s, 'name_exact')", (REC, bound))
+        if how != "renamed":
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Kiss of Life')", (other,))
+    if how == "renamed":
+        heard, played = bound, None
+        _rewrite(scratch_dsn, bound, other)
+    elif how == "merged":
+        heard, played = other, None
+        _rewrite(scratch_dsn, other, bound)
+    else:
+        heard, played = other, media_file
+    listenbrainz_auth.set_submit(True)
+    assert listenbrainz_submit.queue(**dict(listen, track_id=heard, media_file_id=played))
+    listenbrainz_submit.drain()
+    [(_kind, [sent])] = fake.submitted
+    info = sent["track_metadata"]["additional_info"]
+    assert (info.get("recording_mbid"), info.get("artist_mbids")) == (REC, [ARTIST_MBID])
+
+
 def test_another_account_starts_afresh(node, fake):
     listenbrainz_auth.set_submit(True)
     listenbrainz_submit.queue(**_played(node))
