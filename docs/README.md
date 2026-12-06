@@ -8,7 +8,10 @@ documents below.
 ## For people who run Sautium
 
 - **[../README.md](../README.md)** — what Sautium is, installing it,
-  requirements, security in short.
+  requirements, what leaves your machine, security in short.
+- **[DOCKER.md](DOCKER.md)** — running a node in Docker by hand: `.env`,
+  Compose per host, the CPU image's arguments, the host agent, the first
+  visit's setup code, troubleshooting.
 - **[../HQPLAYER_QUICKSTART.md](../HQPLAYER_QUICKSTART.md)** — setting
   HQPlayer up as Sautium's output: Desktop on this computer, on a Linux node,
   an Embedded box; the firewall; when it is not found.
@@ -70,6 +73,138 @@ documents below.
 - **[../backend/static/CLAUDE.md](../backend/static/CLAUDE.md)** — the Web
   UI's conventions; **[../.claude/rules/db-migrations.md](../.claude/rules/db-migrations.md)**
   — the migration runner and its steps.
+
+## For contributors
+
+The shape of the code, the stack and the everyday commands (moved here
+from the README on 2026-12-06). The rules a contribution follows are
+[../CLAUDE.md](../CLAUDE.md).
+
+### Architecture
+
+```
+Sautium node
+├── Docker backend         FastAPI + PostgreSQL 18/pgvector + GPU (CLAP, BGE-M3)
+│   ├── routers/           home, discovery, artists, albums, genres, player,
+│   │                      hqplayer, eq, covers, chat, p2p, sync, profile, settings
+│   ├── playback/          output backends (HQPlayer, DLNA, browser, local),
+│   │                      the canonical queue and play tracking
+│   ├── streaming/         provider registry, demo policy, media proxy
+│   ├── canon/             identity, normalization and MusicBrainz-anchored canon
+│   ├── static/            Web UI (index.html + app-shell.js + player.js + tokens.css)
+│   └── p2p_app.py         the peer surface (own TLS, pinned to the node key)
+├── MCP servers            assistant (48 tools) + a read-only postgres one,
+│                          spawned by the agent CLI beside the backend
+├── Desktop launcher       CustomTkinter; owns UPnP + DHT for P2P
+│   └── p2p/               sync server, DHT, chat, NAT traversal, account identity,
+│                          the shared sync walk both surfaces import
+└── Cloudflare Worker      email-verification CA, signed invites, notary timestamps
+```
+
+The backend serves plain HTTP on `0.0.0.0:8800` (LAN access from phones is
+the primary workflow; `PROGRESS.md` § "HTTP on the LAN" is why there is no
+TLS on it). PostgreSQL (`5432`) binds to loopback. The P2P DHT listens on
+`19001/udp`, and the Docker peer surface on `8801` is the one port meant to
+face the internet. Two LAN-only plain-HTTP helpers carry audio bytes to
+devices that cannot sign a request: the media proxy (`8830`, launcher
+`8832`) and the DLNA event listener (`8831`, launcher `8833`).
+
+### Tech Stack
+
+- **Python 3.11+**, **FastAPI** (async)
+- **PostgreSQL 18 + pgvector** — vector similarity + relational data
+- **SQLAlchemy** ORM + `psycopg2` for raw SQL / batch operations
+- **Docker + Docker Compose** (WSL2 on Windows, native on macOS and on Linux)
+- **CUDA or Apple MPS** for GPU work (CLAP embeddings, BGE-M3 text
+  encoding); a CPU-only node analyses its own files' sound too, and takes the
+  instruments from peers unless its owner switches them on
+- **CLAP** (audio, 512-d) + **BGE-M3** (text, 1024-d) + **librosa** + AST/PaSST
+- **MADLAD-400** on CTranslate2 int8 (CPU) — any-language → English query
+  translation for the English-only CLAP text encoder
+- **anthropic SDK**; Claude Code or OpenAI Codex CLI + MCP for the assistant
+- **libtorrent** for the DHT
+- **aiohttp + PyNaCl + miniupnpc** for the P2P layer
+- **CustomTkinter** for the launcher; **Inno Setup** wraps it on Windows, a DMG on macOS
+
+### Project Structure
+
+```
+sautium/
+├── docker-compose.yml              # default (WSL2/Windows + NVIDIA GPU)
+├── docker-compose.wsl.yml          # Windows, compose run from WSL
+├── docker-compose.mac.yml          # Apple Silicon (CPU-only)
+├── docker-compose.pi.yml           # Linux without an NVIDIA card: a Raspberry Pi 5, x86-64 (CPU-only)
+├── .env.example                    # environment template
+├── CLAUDE.md                       # project spec, conventions, security posture
+├── PROGRESS.md                     # design decisions and lessons learned
+├── P2P_NETWORK.md                  # P2P architecture and security model
+├── backend/
+│   ├── main.py                     # FastAPI entry point
+│   ├── entrypoint.py               # Docker startup (waits for the database, model cache, uvicorn)
+│   ├── p2p_app.py                  # the peer surface (TLS pinned to the node key)
+│   ├── models.py                   # SQLAlchemy ORM models
+│   ├── uuid_utils.py               # UUID v5 generators + normalization
+│   ├── discovery_engine.py         # the search engine (tools, sources, bridges)
+│   ├── track_similarity.py         # the one "similar tracks" scorer (radio, Now Playing, Discovery)
+│   ├── lastfm.py / covers.py       # enrichment + artist/album artwork
+│   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
+│   ├── lb_dump_load.py             # ListenBrainz statistics dump loader
+│   ├── audio_analysis.py           # librosa features + the instruments record
+│   ├── ensemble_instruments.py     # AST + PaSST instrument tagger
+│   ├── zero_shot.py                # moods, vocal score, danceability: derived in SQL from the segments
+│   ├── notary.py / sign_audio.py   # sealing: author signature + Merkle timestamp
+│   ├── hqplayer_client.py          # HQPlayer XML control client
+│   ├── hqp_library.py              # an HQPlayer's own library as album variants
+│   ├── auth_hmac.py / device_auth.py  # request signing, device tokens, boxed credential exchange
+│   ├── assistant_prompt.py         # AI assistant system prompt + schema description
+│   ├── backup.py / share.py        # node backup, share export/import, life merge
+│   ├── gear_pairs.py / gear_advisor.py  # deterministic pair engine + upgrade advisor
+│   ├── playback/                   # output backends + canonical queue + tracker
+│   ├── streaming/                  # provider registry, demo policy, media proxy
+│   ├── canon/                      # identity + MusicBrainz-anchored canonicalization
+│   ├── providers/                  # pluggable LLM providers
+│   ├── routers/                    # FastAPI route modules
+│   └── static/                     # Web UI (vanilla HTML/CSS/JS, no build)
+├── desktop/
+│   ├── launcher.py                 # desktop launcher (CustomTkinter)
+│   ├── node_identity.py            # Ed25519 identity + account (Argon2id, NFKC)
+│   ├── sync_client.py              # import from remote + post-import classifiers
+│   ├── node_backup.py              # the `.sbk` format (seed-keyed HKDF + XChaCha20-Poly1305)
+│   ├── migrations/001_initial.sql  # canonical schema + numbered deltas
+│   ├── installer/                  # Inno Setup script (build_windows.py compiles it)
+│   ├── windows/, macos/            # first-run bootstraps of the two packages
+│   └── p2p/                        # sync server, DHT, chat, NAT traversal
+├── mcp/
+│   ├── assistant_server.py         # MCP server (48 tools for the agent CLI)
+│   ├── support_server.py           # support desk, reading tools (node text marked as data)
+│   ├── support_act_server.py       # support desk, acting tools — a server of their own
+│   └── support_desk.py             # what the two share: signed HTTP, node_text
+├── worker/
+│   └── verify.js                   # Cloudflare Worker (email CA, invites, notary)
+├── docs/
+│   ├── design/                     # POSITIONING, INFORMATION-ARCHITECTURE, BACKUP,
+│   │                               # P2P-SYNC-INTEGRITY, HARDWARE-TIERS, GEAR-ADVISOR…
+│   └── HQPLAYER_*.md               # HQPlayer integration + knowledge base
+└── data/                           # bind mounts: model cache, node identity, dumps, backups, exports
+                                    # (the database is the postgres-data volume)
+```
+
+### Development
+
+```bash
+# Logs
+docker compose logs -f backend
+docker compose logs -f postgres
+
+# Restart backend after code / prompt / model changes (auto-reload is off in Docker)
+docker restart sautium-backend
+
+# Rebuild after dependency changes
+docker compose up -d --build backend
+
+# Stop everything (add -v to also drop the database volume — destructive)
+docker compose down
+```
 
 ## Code map
 

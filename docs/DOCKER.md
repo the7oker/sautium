@@ -1,0 +1,185 @@
+# Sautium in Docker, by hand
+
+The Docker-by-hand operator's page: Windows with WSL and an NVIDIA card, a
+Linux GPU box, a Mac. The installers and the Linux console setup are in the
+[README](../README.md#install). (Moved here from the README on 2026-12-06.)
+
+## Prerequisites
+
+- Docker and Docker Compose
+- NVIDIA GPU with CUDA support + NVIDIA Container Toolkit (Linux/WSL2 path).
+  Apple Silicon and a Linux machine without an NVIDIA card (arm64 or x86-64)
+  use a CPU-only variant — see below.
+- An LLM provider: an Anthropic API key, or Claude Code signed in from the
+  Web UI (More › AI assistant; default provider is `claude_code`); an OpenAI
+  Codex sign-in works as the second selectable agent. The node keeps its
+  agents' sign-ins in its own `data/claude` and `data/codex` — never your
+  own `~/.claude` or `~/.codex`, whose sign-in stays yours alone.
+- A Last.fm API key for metadata enrichment and scrobbling (optional).
+- HQPlayer, a DLNA renderer or neither — the browser plays out of the box;
+  the host's own sound device needs the desktop launcher (a Docker backend
+  sees no audio devices).
+
+## Quick Start
+
+### 1. Clone
+
+```bash
+git clone https://github.com/the7oker/sautium.git sautium
+cd sautium
+```
+
+### 2. Configure environment
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env`:
+- `ANTHROPIC_API_KEY` — Anthropic key (or set `CLAUDE_CODE_ENABLED=true` and
+  sign Claude Code in from the Web UI once the node is up). A node that ran an
+  earlier release with `docker-compose.yml`, `.wsl.yml` or `.mac.yml` mounted
+  your own Claude Code folder (`%USERPROFILE%\.claude` on Windows, `~/.claude`
+  in WSL or on a Mac) — and, but for the Mac's, your Codex folder — and could
+  write there: look in `~/.claude/settings.json` (hooks) and
+  `~/.codex/config.toml` (`mcp_servers`, `notify`) for entries you did not
+  add; the node's old Codex threads stay in `~/.codex/sessions`.
+- `MUSIC_LIBRARY_PATH` — host path Docker mounts read-only (e.g. `E:\Music`).
+- `MUSIC_HOST_PATH` — native OS path stored in the DB so HQPlayer can open
+  files directly (e.g. `E:/Music`).
+- `POSTGRES_PASSWORD` — database password.
+- `LASTFM_API_KEY` / `LASTFM_API_SECRET` — for enrichment + scrobbling (optional).
+- `SAUTIUM_HOST_IPS` — your host's LAN IP, so the backend accepts requests
+  addressed to it (the Host guard) and phones can open
+  `http://<lan-ip>:8800` (Docker can't auto-detect it from inside the
+  container). Not needed with `docker-compose.pi.yml`, whose backend runs on
+  the host's own network and sees its addresses; a name for the machine (a
+  tailnet's) still goes here.
+- `SAUTIUM_ALLOWED_HOSTS` — the name of a TLS front you put before the HTTP
+  port (`tailscale serve`, a reverse proxy), if any (`SECURITY.md`).
+
+### 3. Start services
+
+Pick the Compose file for your host:
+
+```bash
+# Windows / Linux with an NVIDIA GPU (compose run from PowerShell or a Linux shell)
+docker compose up -d --build
+
+# Windows with compose run from a WSL shell
+docker compose -f docker-compose.wsl.yml up -d --build
+
+# macOS (Apple Silicon, CPU-only PyTorch)
+docker compose -f docker-compose.mac.yml up -d --build
+
+# Linux without an NVIDIA card — a Raspberry Pi 5, an x86-64 mini-PC
+# (CPU-only; MUSIC_LIBRARY_PATH in .env)
+docker compose -f docker-compose.pi.yml up -d --build
+```
+
+On such a Linux machine `./sautium` does all of it from the clone (since
+2026-11-19; `scripts/setup.py`, standard-library Python, run as yourself):
+it checks the machine, writes `.env`, downloads the image its release names
+(or builds it where the release names none), installs the host
+agent, starts the node and prints its address with the setup code and a QR.
+It reads how much the machine can carry and makes a small board a **Nano**
+node — nothing analysed there, sound features taken from other nodes. It
+never calls `sudo`: a step that needs root (lingering, mounting plugged
+disks read-only) is printed whole for you to paste. The music folder, the
+assistant and the output are then chosen in the Web UI. `./sautium status`,
+`roots` (since 2026-11-22: the folders it may read music from, and
+`--forget <folder>`), `pair`, `identity export|import` (the identity file),
+`hqplayer` (HQPlayer Desktop on this machine, as a unit the host agent may
+start and stop), `update` and `remove` are its other commands. On a Docker
+host `./sautium` does not serve, `docker compose exec backend python -m pairing` prints the
+pairing code's QR and its link.
+
+The CPU image (`backend/Dockerfile.mac`) takes three build arguments, read
+from `.env` by `docker-compose.pi.yml` and by the host agent's update:
+`SAUTIUM_IMAGE_MODELS=0` leaves the model stack out (the node then analyses
+nothing itself and takes sound features from other nodes),
+`SAUTIUM_IMAGE_ASSISTANT_CLI=0` Node.js and the assistant's two CLIs (Claude
+Code and Codex: `./sautium setup --assistant claude` or `codex` carries
+both, and the Web UI picks which answers),
+`SAUTIUM_IMAGE_STREAMING=0` the demo channel's runtime. Each defaults to 1.
+
+This starts PostgreSQL and the FastAPI backend; on its first start the
+backend builds the schema (`desktop/migrations/001_initial.sql` plus the
+numbered deltas, `backend/db_migrate.py`). The container reads its code
+read-only — what the node writes lives in `backend/data/` and `data/` — and
+the Web UI and the media ports answer on IPv4 alone (on a Windows host the
+LAN reaches them through the host's own forward instead).
+
+With `docker-compose.pi.yml` (Linux; Docker Engine 25 and Compose 2.24 or later) the
+node can ask the machine to move it to a signed release through the host
+agent (`scripts/host_agent.py`): a few user-level systemd units that check
+the release with the installed tree's own verifier, take the image it names
+by digest (or build it), move
+the node to it, and move it back — its database too — if the new one does
+not start. Install it as the user who cloned the folder (not root):
+
+```bash
+python3 -I scripts/host_agent.py install
+docker compose -f docker-compose.pi.yml up -d    # the node learns of the agent
+sudo loginctl enable-linger "$USER"              # once: the agent runs with nobody logged in
+```
+
+An update also writes PostgreSQL's memory lines of `.env` (the five `PG_*`
+keys `docker-compose.pi.yml` reads) for the machine's memory, as `./sautium`
+does — a smaller board's values, or no line where the file's defaults fit
+(since 2026-11-22): a value of your own under one of those names is
+replaced. Before it replaces the node's container it keeps the tail of that
+container's log in `host/logs/` (the three newest stay).
+
+Run `install` again after an update whose notes say its units changed. A
+provider module you put in `backend/streaming/providers/` is named, one per
+line, in `host/allowed-providers`: the agent refuses to move a tree that
+holds code it does not know of.
+
+### 4. Verify
+
+```bash
+docker compose ps
+docker compose logs -f backend     # wait for "Application startup complete"
+```
+
+- **Web UI:** `http://localhost:8800/`
+
+The first visit sets the node up: a nickname, a password, and the setup code
+the backend writes at each start to its log (`docker compose logs backend |
+grep "setup code"` — the last one is the live one) and to `setup_code.txt` in
+the node's identity folder: `data/node_identity` (under
+`docker-compose.wsl.yml`, `backend/data/node_identity`). It is eight characters, taken in any case
+and with or without its hyphen (the last screen of `./sautium` shows it, with a QR that carries it);
+past five wrong tries the form waits out a growing delay, and the code stays the same. The form's
+optional email, once verified, gives the node its network identity at once — the only way to one
+on a Nano node, which never earns it by computing. The code dies with the account's creation. To
+start over, stop the stack, empty that folder and start it again: the node
+writes a new code. A node whose database names the key it signed with —
+every node that started with one — then asks for that identity's nickname and
+password, which bring it back (its key is made again, in the background, for
+some minutes), or takes its identity file (`./sautium identity import FILE`; an
+identity with no password comes back only that way), and makes another
+identity only when told to.
+
+(`/openapi.json` sits behind the request signing like the rest of the API,
+so a bare browser tab gets 401 there. FastAPI's interactive `/docs` pages
+are not served: they load their scripts from a CDN.)
+
+The backend is also reachable from phones/tablets on the same Wi-Fi at
+`http://<host-LAN-IP>:8800/` — list that address in `SAUTIUM_HOST_IPS`.
+
+## Troubleshooting
+
+- **GPU not detected** — verify the runtime:
+  `docker run --rm --gpus all nvidia/cuda:12.0.0-base-ubuntu22.04 nvidia-smi`.
+- **Phone can't reach the Web UI** — confirm `SAUTIUM_HOST_IPS` lists the host's
+  LAN IP (the Host guard answers 421 to any address that is not the node's
+  own), then `docker compose up -d`: Compose reads `.env` when it makes the
+  container, so a `docker restart` keeps the old value.
+- **"Claude Code is signed out" / "Codex is signed out"** (the assistant
+  says so, gear research waits for Claude Code, a notice names it and an
+  amber trail leads to the Sign in button) — the node's own `data/claude` or
+  `data/codex` holds no working sign-in: its tokens expired or were revoked,
+  or the node has not been signed in yet. Sign in from More › AI assistant;
+  the node picks it up without a restart.
