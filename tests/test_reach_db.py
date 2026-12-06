@@ -1805,7 +1805,7 @@ def test_a_record_read_for_the_output_a_switch_leaves_is_read_again_for_the_one_
     monkeypatch.setattr(mgr, "_reresolve", attaching)
     try:
         with mgr.output_change():
-            mgr.activate("browser")
+            mgr.activate("browser", again=True)         # the stub's own kind, attached afresh
         waiting[0].join(10)
         assert not waiting[0].is_alive()
         assert all(_streams(it) for it in mgr.queue.snapshot())
