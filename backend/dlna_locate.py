@@ -47,8 +47,8 @@ def probe(ip: str, wait: float = 2.5) -> set:
     s.settimeout(0.5)
     try:
         s.sendto(MSEARCH.format(ip=ip).encode(), (ip, 1900))
-        deadline = time.time() + wait
-        while time.time() < deadline:
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
             try:
                 data, _ = s.recvfrom(4096)
             except socket.timeout:

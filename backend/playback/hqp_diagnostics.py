@@ -1754,7 +1754,10 @@ def bundle_view(source: dict, info: dict) -> dict:
     track named by its ids, format and length, never by its title, artist or
     album, even when the person sends it —, the client's failed commands and
     a fresh tail of HQPlayer's log, every path cut to its last two
-    components."""
+    components. The moments in a trace (its facts' `started`, `t0`,
+    `closed`, a step's time) and a failed command's `ts`/`sent` are this
+    process's monotonic clock, to be compared with each other; the
+    attempt's own `started` and a failed command's `at` are times of day."""
     from hqplayer_client import HQPlayerClient
     return _redacted({
         "attempts": [_by_id(public(a, redact=False)) for a in attempts()],

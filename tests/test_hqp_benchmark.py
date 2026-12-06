@@ -1789,17 +1789,17 @@ def test_the_end_the_restore_reads_is_the_one_its_row_and_its_words_hold(run):
         return rid
     restarted = slow_run()
     from types import SimpleNamespace
-    assert bench._watch_build(restarted, 5, lambda m: SimpleNamespace(track_serial=0)) == "ended"
+    assert bench._watch_build(restarted, 5, time.monotonic(), lambda m: SimpleNamespace(track_serial=0)) == "ended"
     assert run.q("SELECT build_end::text FROM hqp_benchmark_points WHERE run_id = %s", restarted) == [("ended",)]
     words = bench._SlowStartRun(bench.Point(4, 768000, 0, 0, 0, "pcm44", "", (768000, "sinc-L", "TPDF", 44100, 2)),
-                                "prepared", marked=True)
+                                "prepared", marked=True, began=time.monotonic())
     words.ended = True
     assert "marked as too heavy here" in words.words(reached=True)
 
     def silent(method):
         raise bench._Lost("no answer")
     unread = slow_run()
-    assert bench._watch_build(unread, 5, silent) is None and unread not in bench._watched
+    assert bench._watch_build(unread, 5, time.monotonic(), silent) is None and unread not in bench._watched
     assert run.q("SELECT build_end FROM hqp_benchmark_points WHERE run_id = %s", unread) == [(None,)]
 
 

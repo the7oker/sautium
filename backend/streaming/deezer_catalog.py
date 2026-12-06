@@ -221,7 +221,7 @@ class DeezerCatalog:
         if known is not None:
             return known
         found = self._find_album(group)
-        now = time.time()
+        now = time.monotonic()
         with self._albums_lock:
             for k, (ts, _m) in list(self._albums.items()):
                 if now - ts >= self._ALBUM_TTL_S:
@@ -232,7 +232,7 @@ class DeezerCatalog:
     def _album_cached(self, album_id: str):
         with self._albums_lock:
             hit = self._albums.get(album_id)
-        if hit and time.time() - hit[0] < self._ALBUM_TTL_S:
+        if hit and time.monotonic() - hit[0] < self._ALBUM_TTL_S:
             return hit[1]
         return None
 

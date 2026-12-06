@@ -13881,6 +13881,55 @@ def test_a_cue_slices_look_for_its_cut_holds_no_reader_of_the_queue(fake, monkey
     assert [it.opener().get("prepare") for it in q.snapshot()] == ["cut", "cut"]
 
 
+def test_a_mirrors_read_lands_nothing_once_its_hqplayer_is_detached(fake, monkeypatch):
+    """B-243: HQPlayer's read of every slot's way in is made outside the
+    queue's lock, so it may outlive its output — a detach through a build
+    does not wait the mirror out (HqpLink's lock, detaching) — while the next
+    output's attach reads every slot for itself (PlaybackManager._reresolve).
+    The old read lands nothing then: not on a slot the attach has yet to land
+    on, nor, read again, on one the lane settled under it — a read made for
+    another output is no one's (_reread_ways_in)."""
+    from types import SimpleNamespace
+    from playback import substitute
+    mgr = PlaybackManager()
+    q = mgr.queue
+    q.replace([_item("E:/Music/B/01.flac", 11), _item("E:/Music/B/02.flac", 12)])
+    one, settled = q.snapshot()
+    b = HqpBackend(emit=lambda *_: None, queue=q)
+    nxt = SimpleNamespace(id="browser")
+    asked = {o: threading.Event() for o in (b.id, nxt.id)}
+    answer = {o: threading.Event() for o in (b.id, nxt.id)}
+
+    def native_plays(items, output_id, endpoint_id):
+        asked[output_id].set()
+        assert answer[output_id].wait(10)
+        return [{"kind": "proxy", "token": f"{output_id}:{it.track_id}"} for it in items]
+    monkeypatch.setattr(substitute, "native_plays", native_plays)
+    old = threading.Thread(target=b._ways_in)
+    new = threading.Thread(target=lambda: mgr._reresolve(nxt))
+    old.start()
+    try:
+        assert asked[b.id].wait(5), "HQPlayer's read never began"
+        assert q.swap_play(settled, settled.play, {"kind": "proxy", "token": "landed"}, bump=False)
+        b.shutdown()
+        new.start()
+        assert asked[nxt.id].wait(5), "the attach's read never began"
+        answer[b.id].set()                  # the old read answers first ...
+        old.join(5)
+        assert not old.is_alive()
+        answer[nxt.id].set()                # ... the attach's after it
+        new.join(5)
+        assert not new.is_alive()
+    finally:
+        for gate in answer.values():
+            gate.set()
+        old.join(5)
+        if new.ident is not None:
+            new.join(5)
+    assert [it.play for it in (one, settled)] == [
+        {"kind": "proxy", "token": "browser:track-11"}, {"kind": "proxy", "token": "browser:track-12"}]
+
+
 @pytest.mark.parametrize("position", ["end", "next"])
 def test_a_file_hqplayer_refuses_of_an_added_batch_is_a_gap(fake, output, position):
     """An album added — at the end, or to play next — of whose files HQPlayer

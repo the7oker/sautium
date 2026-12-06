@@ -1028,8 +1028,7 @@ class _SlowStartRun(_Lost):
     (_Silenced)."""
 
     def __init__(self, p: "Point", verb: str, *, restarted: bool = False, marked: bool = False,
-                 ended: bool = False, serial: Optional[int] = None,
-                 began: Optional[float] = None):
+                 ended: bool = False, serial: Optional[int] = None, began: float):
         rate_hz, filt, _, src_rate, _ = p.key
         rate = rate_name(rate_hz) if rate_hz else "its automatic rate"
         self.what = (f"{filt} at {rate} from a {rate_name(src_rate)} source"
@@ -1778,7 +1777,7 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
                     # silent past the limit starting the control again, or
                     # restarted out of it, or gone — no mark on either point
                     raise _SlowStartRun(c, "started", restarted=again.get("restarted", False),
-                                        ended=again.get("ended") is not None)
+                                        ended=again.get("ended") is not None, began=again["began"])
                 if not again.get("started"):
                     raise _Abort(f"HQPlayer stopped starting anything: {c.label} started "
                                  f"earlier in this run and did not start again within "
@@ -2338,10 +2337,10 @@ def _ledger(run_id: int, p: Point, result: str, note: Optional[str] = None,
 # moment less the silence's start. In memory: a node that restarts
 # meanwhile leaves that end unknown, never guessed — and no other process's
 # clock is ever read against this one's.
-_watched: Dict[int, Tuple[Optional[int], Optional[float]]] = {}
+_watched: Dict[int, Tuple[Optional[int], float]] = {}
 
 
-def _end_point(run_id: int, end: str, seconds: Optional[float]) -> Optional[dict]:
+def _end_point(run_id: int, end: str, seconds: float) -> Optional[dict]:
     """The run's slow start ended so (BENCH-GUARD-1 Gap 2): 'answered' with
     the seconds from its silence's start to HQPlayer's answer — measured on
     the monotonic clock of the process that saw both (B-272) — 'ended' with
@@ -2354,11 +2353,6 @@ def _end_point(run_id: int, end: str, seconds: Optional[float]) -> Optional[dict
          WHERE run_id = %(run)s AND result = 'slow_start' AND build_end IS NULL
         RETURNING filter, build_s
     """, {"run": run_id, "end": end, "s": seconds})
-
-
-def _since(began: Optional[float]) -> Optional[float]:
-    """Seconds since a silence `began` (monotonic), or None: not known."""
-    return None if began is None else time.monotonic() - began
 
 
 def _build_end(before: Optional[int], now: Optional[int]) -> Optional[str]:
@@ -2378,7 +2372,7 @@ def _build_end(before: Optional[int], now: Optional[int]) -> Optional[str]:
     return None
 
 
-def _watch_build(run_id: int, serial: Optional[int], began: Optional[float],
+def _watch_build(run_id: int, serial: Optional[int], began: float,
                  reached) -> Optional[str]:
     """A run that ended on a slow start whose silence `began` then: the
     restore reached HQPlayer (`reached`, its link) — its answer says now
@@ -2397,7 +2391,7 @@ def _watch_build(run_id: int, serial: Optional[int], began: Optional[float],
         return None
     end = None if status is None else _build_end(serial, status.track_serial)
     if end is not None:
-        _end_point(run_id, end, _since(began))
+        _end_point(run_id, end, time.monotonic() - began)
     return end
 
 
@@ -2412,7 +2406,8 @@ def _end_read(run: dict, link) -> Optional[tuple]:
             return None
         serial, began = _watched[run["id"]]
     status = link("get_status")
-    return None if status is None else (_build_end(serial, status.track_serial), _since(began))
+    return None if status is None else (_build_end(serial, status.track_serial),
+                                        time.monotonic() - began)
 
 
 def _end_said(run: dict, read: Optional[tuple]) -> Optional[str]:

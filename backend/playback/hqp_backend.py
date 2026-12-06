@@ -2127,8 +2127,10 @@ class HqpBackend(PlayerBackend):
         over, one that left is a gap — the queue's own slots, read outside
         the queue's own lock and applied under it (CanonicalQueue.reresolve:
         a CUE slice's look for its cut is a stat on a disk that may answer
-        slowly, B-243), or `items` it does not hold yet (a new queue, an
-        append).
+        slowly, B-243; nothing of it lands once this backend is detached: a
+        detach through a build does not wait the mirror out, and the next
+        output's attach reads every slot for itself), or `items` it does not
+        hold yet (a new queue, an append).
         `plays_on`: the slot HQPlayer goes on playing at its second once the
         mirror is done (a rebuild around it) keeps its way in — one read
         under it would be that slot started over another way, or, a stream
@@ -2139,7 +2141,7 @@ class HqpBackend(PlayerBackend):
         def resolve(its: list) -> list:
             return native_plays(its, self.id, self.endpoint_id)
         if items is None:
-            self._queue.reresolve(resolve, hold=plays_on)
+            self._queue.reresolve(resolve, hold=plays_on, live=lambda: not self._detached)
             return
         for it, play in zip(items, resolve(items)):
             it.play = play

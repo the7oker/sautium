@@ -2125,6 +2125,10 @@ same failure three plays in a row is the `hqplayer.failing` notice (a run
 ends on HQPlayer's first answer after an `unreachable`, or on that slot
 playing). API: `GET /api/player/diagnostics/hqplayer` (attempts, the failing
 run, `client_errors`), `…/hqplayer/{id}` (one whole trace), `…/hqplayer/log`.
+Since 2026-12-06 (B-272) the moments inside a trace (its facts' `started`,
+`t0`, `closed`, a step's time) and a failed command's `ts`/`sent` are the
+backend process's monotonic clock — compared with each other, never a time of
+day; the attempt's own `started` (ISO) and a failed command's `at` say when.
 
 **The start, on the meter stream** (since 2026-10-22). Every attempt opens
 the meter's socket for its start window — from the intent, or HQPlayer's
@@ -2856,7 +2860,9 @@ cooling — so Sautium measures it instead of predicting it
   HQPlayer starts: lower than the run last read it, HQPlayer was started
   again out of the build (ended); as high or higher, it built on and
   answered — with the seconds from its Play to that answer (`build_s`, the
-  sheet's "it took …"). A connection the hop drops changes no serial;
+  sheet's "it took …"; on the backend's monotonic clock since 2026-12-06,
+  B-272 — the database's clock less this process's before). A connection
+  the hop drops changes no serial;
   without one (HQPlayer 5), or with nothing ever played, the end is not
   known and stays unsaid.
   A `slow_start` point is not asked again on that engine, CUDA state and

@@ -126,6 +126,37 @@ def test_reresolve_reads_outside_the_queues_lock_and_lands_as_a_read_of_the_reac
     assert (changed, owed, raced) == ([], True, [])
 
 
+def test_a_rebind_with_no_output_attached_is_read_again_by_the_attach_under_way():
+    """A slot's file leaves the library while an output's attach reads every
+    slot — the switch's own moment, no output attached (PlaybackManager.
+    rebind_files): the rebind clears its way in, and the attach reads it again
+    for the output it attaches, never leaves it cleared. Liveness rides the
+    re-read: a read for an output detached meanwhile lands nothing."""
+    q = CanonicalQueue()
+    kept, gone = _file(1), _file(2)
+    q.replace([kept, gone])
+    reads = []
+
+    def resolve(items):
+        reads.append([it.track_id for it in items])
+        if len(reads) == 1:
+            assert q.rebind(lambda its: [{"source": {"kind": "track"}, "media_file_id": None}
+                                         if it is gone else None for it in its], None) == [gone]
+        return [{"kind": "pending", "for": it.track_id} for it in items]
+    assert q.reresolve(resolve) == 2
+    assert reads == [["file-1", "file-2"], ["file-2"]]
+    assert gone.play == {"kind": "pending", "for": "file-2"}
+
+    alive = [True]
+
+    def detached_meanwhile(items):
+        alive[0] = False
+        return [{"kind": "proxy", "token": "old"} for _ in items]
+    v = q.version
+    assert q.reresolve(detached_meanwhile, live=lambda: alive[0]) == 0
+    assert q.version == v and kept.play == {"kind": "pending", "for": "file-1"}
+
+
 def test_a_streamed_slot_is_a_preview_row_from_the_tap_with_its_state():
     q = CanonicalQueue()
     q.replace([_file(1), _track(2)])

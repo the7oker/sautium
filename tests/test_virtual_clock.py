@@ -225,10 +225,12 @@ WALL_READS = {
     # DLNA's position clock is the wall's by measurement: WSL2's monotonic
     # clock ran 4.9 % slow there (its own comment)
     "playback.dlna_backend": {"DlnaBackend._clock"},
+    "playback.hqp_backend": {"HqpBackend._rate_notice_now"},   # the rate notice's `since`
     "playback.hqp_diagnostics": {"Attempt",              # Attempt.at: when it began, for a person
                                  "note_refused",          # the notice's `since`
                                  "read_log"},             # when HQPlayer's log was read
     "playback.hqp_link": {"_since_now"},                  # _Since.at: the moment a line names
+    "routers.player": {"_now_iso"},                       # an Output scan's start and end, said
 }
 
 
@@ -237,26 +239,37 @@ def test_the_playback_road_reads_the_wall_clock_only_for_when():
     process's, and the diagnostics' windows were judged on `time.time()` —
     a step of the wall clock (the lab VM's time sync steps it back 1.3 s
     every 32 s) moved them. Every moment the road compares is monotonic;
-    the wall is read only where a person is told when, each named here."""
+    the wall is read only where a person is told when, each named here —
+    `time.time` and `datetime`'s now alike, and no module of the road takes
+    a clock by another name (clock_escapes)."""
     import ast
     from pathlib import Path
     backend = Path(__file__).resolve().parent.parent / "backend"
     road = playback_clocks.CLOCKED + ("playback.hqp_benchmark", "streaming.proxy", "routers.player")
+
+    def wall(call):
+        f = call.func
+        if not isinstance(f, ast.Attribute):
+            return False
+        if f.attr in ("time", "time_ns"):
+            return isinstance(f.value, ast.Name) and f.value.id == "time"
+        return f.attr in ("now", "utcnow", "today") and (
+            isinstance(f.value, ast.Name) and f.value.id in ("datetime", "date")
+            or isinstance(f.value, ast.Attribute) and f.value.attr in ("datetime", "date"))
     found: dict = {}
     for name in road:
-        tree = ast.parse((backend / (name.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
+        source = (backend / (name.replace(".", "/") + ".py")).read_text(encoding="utf-8")
+        assert playback_clocks.clock_escapes(source) == [], name
 
         def visit(node, scope, name=name):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     visit(child, scope + [child.name])
                     continue
-                if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                        and child.func.attr == "time" and isinstance(child.func.value, ast.Name)
-                        and child.func.value.id == "time"):
+                if isinstance(child, ast.Call) and wall(child):
                     found.setdefault(name, set()).add(".".join(scope))
                 visit(child, scope)
-        visit(tree, [])
+        visit(ast.parse(source), [])
     assert found == WALL_READS
 
 
