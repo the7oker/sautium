@@ -85,11 +85,18 @@ def test_reresolve_reads_outside_the_queues_lock_and_lands_as_a_read_of_the_reac
     reads, free = [], []
     newer = {}
 
-    def resolve(items):
-        took = q._lock.acquire(blocking=False)
+    def probe():
+        # another thread: the lock is an RLock, its holder's own thread
+        # would take it again whatever
+        took = q._lock.acquire(timeout=1.0)
         if took:
             q._lock.release()
         free.append(took)
+
+    def resolve(items):
+        reader = threading.Thread(target=probe)
+        reader.start()
+        reader.join()
         reads.append([it.track_id for it in items])
         if len(reads) == 1:
             # meanwhile: the lane lands on a slot, a slot joins, and a read
