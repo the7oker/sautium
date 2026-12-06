@@ -415,7 +415,11 @@ the save locks the track's row as the rewrite does
 is the one writer's of finished listens, which waits out such a rewrite
 itself: the tick that ended the listen hands it over and returns, so no
 output's thread — for DLNA the loop a person's Next or Stop waits on —
-waits on the canon (`tracker._write_ended`, since 2026-12-06, B-275); and
+waits on the canon for a listen's write (`tracker._write_ended`, since
+2026-12-06, B-275). It writes them one at a time in the order they ended:
+a write that waits out a rewrite holds the later listens' rows, stats and
+end-of-listen reports as long, and an import of the history stops short of
+the first unwritten one; and
 what else names a listen's track reads it as its row does, its file's
 track else the map's (`play_stats.listen_track_sql`): the ListenBrainz
 submission's MBIDs and the listening-session archive's slots (B-276). The stored

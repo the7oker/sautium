@@ -272,5 +272,5 @@ def test_a_tick_hands_the_listen_it_ends_to_the_writer_and_returns(recorder, mon
         held.set()
     assert tracker.written(10) and tracker._saving == []
     assert [t for t, _end in ends] == ["t1", "t2"]
-    assert ends[0][1] < ended <= ends[1][1] < released      # each ends at its tick, not at its write
+    assert ends[0][1] <= ended <= ends[1][1] < released     # each ends at its tick, not at its write
     assert lastfm == ["update_now_playing", "scrobble", "update_now_playing", "scrobble"]

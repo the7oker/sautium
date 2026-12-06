@@ -460,13 +460,14 @@ def written(timeout: Optional[float] = None) -> bool:
 def stop(timeout: float) -> None:
     """At the backend's stop, once its output says no more: the listens the
     last ticks ended are written before the connections close — `timeout` at
-    most (what is left of the stop's bound); one whose write is held past it
-    (a rewrite of its track still in flight) goes with the process, said."""
+    most (what is left of the stop's bound). A write held past it (a rewrite
+    of its track still in flight) is written only if that rewrite ends
+    before the connections close, said."""
     if not written(timeout):
         with _lock:
             left = len(_saving)
-        logger.warning("%d finished listen(s) not written within the stop's bound (%.1f s left of it): "
-                       "lost with the stop", left, timeout)
+        logger.error("%d finished listen(s) not written within the stop's bound (%.1f s left of it): "
+                     "lost unless written before the connections close", left, timeout)
 
 
 def _track_play_event(state_name: str, position: float, length: float, item, *,
