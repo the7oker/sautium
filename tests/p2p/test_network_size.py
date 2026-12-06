@@ -3,7 +3,6 @@ promises: a floor between initiations, and half the lane to each side when
 both are waiting."""
 
 import asyncio
-import time
 
 import pytest
 
@@ -46,8 +45,7 @@ def test_lane_spaces_initiations_and_alternates_sides():
 
         async def caller(side, n):
             for _ in range(n):
-                await lane.slot(side)
-                grants.append((side, time.monotonic()))
+                grants.append((side, await lane.slot(side)))   # the grant's instant
 
         await asyncio.gather(caller("tail", 3), caller("search", 3))
         await lane.stop()
@@ -55,8 +53,7 @@ def test_lane_spaces_initiations_and_alternates_sides():
 
     grants = _run(scenario())
     assert len(grants) == 6
-    gaps = [b - a for (_, a), (_, b) in zip(grants, grants[1:])]
-    assert all(gap >= 0.02 * 0.9 for gap in gaps), gaps          # the floor
+    assert all(b >= a + 0.02 for (_, a), (_, b) in zip(grants, grants[1:])), grants   # the floor
     sides = [side for side, _ in grants]
     assert sides == ["tail", "search"] * 3                         # half each
 
@@ -66,21 +63,19 @@ def test_lane_is_work_conserving_and_pace_stretches_it():
         pace = {"x": 1.0}
         lane = _TraversalLane(0.01, lambda: pace["x"])
         lane.start()
-        t0 = time.monotonic()
-        for _ in range(3):
-            await lane.slot("search")                              # alone: every slot
-        alone = time.monotonic() - t0
+        first = await lane.slot("search")
+        for _ in range(2):
+            third = await lane.slot("search")                      # alone: every slot
+        alone = third - first
         pace["x"] = 4.0
-        t1 = time.monotonic()
-        await lane.slot("search")
-        await lane.slot("search")
-        stretched = time.monotonic() - t1
+        fourth = await lane.slot("search")
+        fifth = await lane.slot("search")
         await lane.stop()
-        return alone, stretched
+        return alone, fourth, fifth
 
-    alone, stretched = _run(scenario())
+    alone, fourth, fifth = _run(scenario())
     assert alone < 0.1
-    assert stretched >= 0.04 * 0.9
+    assert fifth >= fourth + 0.01 * 4.0                            # the pace's floor, at the grants
 
 
 def test_lane_stop_cancels_waiters():

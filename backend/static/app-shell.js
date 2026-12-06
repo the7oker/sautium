@@ -17233,6 +17233,16 @@
         <span class="${v.className}">${v.html}</span>
       </div>`;
   }
+  /* The line under the Features row: of the tracks the Embeddings and
+     Features rows count as not done, those whose analysis the sonic pass
+     makes anew — a record of another copy (provenance.pending_sql; GET
+     /api/settings/library → analyse_again). Draft words (WORDS-SITTING
+     Group 4, SUITE-FLAKES-1). */
+  function _analyseAgainLine(n) {
+    if (!n) return '';
+    return n === 1 ? '1 track to analyse again: its analysis is of another copy.'
+                   : `${fmtNum(n)} tracks to analyse again: their analysis is of another copy.`;
+  }
   /* The line under "Recognise instruments": what the instrument pass has
      left on this machine, at its pace (GET /api/settings/library →
      instruments). Hours below two days, days above. */
@@ -21207,6 +21217,7 @@
       <div class="form-group">
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
         ${_enrichRow('features',   'Features',   lib.features_done,   lib.analysable_tracks)}
+        <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again))}</div></div>
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
@@ -21483,6 +21494,13 @@
       paintLibraryFolders(lib);
       _refreshEnrichRow(root, 'embeddings', lib.embeddings_done, lib.analysable_tracks);
       _refreshEnrichRow(root, 'features',   lib.features_done,   lib.analysable_tracks);
+      const againRow = root.querySelector('[data-again-row]');
+      if (againRow) {
+        const line = _analyseAgainLine(lib.analyse_again);
+        const againLine = againRow.querySelector('[data-again-line]');
+        if (againLine.textContent !== line) againLine.textContent = line;
+        againRow.hidden = !line;
+      }
       _refreshEnrichRow(root, 'instruments', lib.instruments_done, lib.analysable_tracks);
       const instrumentsLine = root.querySelector('[data-instruments-line]');
       if (instrumentsLine && lib.instruments) {

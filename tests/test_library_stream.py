@@ -397,11 +397,24 @@ def test_what_moved_while_no_page_was_open_reaches_the_next_page(trail, monkeypa
     — its connect says what the trail said last, and the first connection
     after the gap has the trail's thread compute it (review round 2, M1)."""
     monkeypatch.setattr(trail, "PACE_S", 0.01)
+    # The first page's connect moves the trail, and its thread computes while
+    # the page is open: the page leaves once that computation is done, or a
+    # thread late under load reads the release below and says it before the
+    # gap (a full suite's red, SUITE-FLAKES-1)
+    connect_taken, compute = threading.Event(), trail.compute
+
+    def computed():
+        answer = compute()
+        if threading.current_thread() is trail._thread:
+            connect_taken.set()
+        return answer
+    monkeypatch.setattr(trail, "compute", computed)
     trail.start()
 
     async def scenario():
         first = await Page().open()
         assert (await first.named("guidance"))["tasks"] == ["audio_output"]
+        assert await asyncio.to_thread(connect_taken.wait, 5)
         await first.close()
         trail.rules.append("update")                     # a release offered overnight
         trail.moved()

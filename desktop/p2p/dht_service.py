@@ -240,12 +240,14 @@ class _TraversalLane:
                 if not fut.done():
                     fut.cancel()
 
-    async def slot(self, side: str) -> None:
-        """Return when this caller may initiate ONE traversal."""
+    async def slot(self, side: str) -> float:
+        """Return when this caller may initiate ONE traversal: the loop time
+        of its grant, the instant the next grant's floor counts from — when
+        the caller resumes (late, on a loaded machine) is not the lane's."""
         fut = asyncio.get_event_loop().create_future()
         self._waiting[side].append(fut)
         self._kick.set()
-        await fut
+        return await fut
 
     def _ready(self, side: str) -> bool:
         queue = self._waiting[side]
@@ -302,11 +304,11 @@ class _TraversalLane:
                     await self._kick.wait()
                 continue
             side, fut = granted
-            fut.set_result(None)
             now = loop.time()
             self._next_any = now + self._spacing
             if side not in self.KEYS:
                 self._next_other = now + self._spacing * self._pace()
+            fut.set_result(now)
 
 
 class DHTService:

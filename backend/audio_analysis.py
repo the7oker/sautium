@@ -583,11 +583,10 @@ class AudioAnalyzer:
         prefetch_workers = _hw().prefetch_workers
 
         with get_db_context() as db:
-            from embeddings import _reanalyze_imported
             query_sql = (analysis_pace.INSTRUMENTS_ROWS_SQL if force
                          else analysis_pace.INSTRUMENTS_PENDING_SQL)
             params = {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
-                      "reanalyze": _reanalyze_imported()}
+                      "reanalyze": provenance.reanalyze_imported()}
             if track_ids is not None:
                 query_sql += " AND mf.track_id = ANY(:track_ids)"
                 params["track_ids"] = track_ids

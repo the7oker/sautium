@@ -376,6 +376,18 @@ every track's sonic pass, the **instrument pass**
 (`audio_analysis.AudioAnalyzer.instrument_pass`) behind the owner's switch
 `enrichment.instruments`; each registers before it computes and skips what
 the material group holds at a rank no lower (`provenance.held_in_group`).
+What a pass still has to make is one rule per kind, `provenance.pending_sql`
+(since 2026-12-06, SUITE-FLAKES-1, B-281): the passes' queues, the guidance
+trail and the Library's Embeddings, Features and Instruments rows read it —
+analysed is not pending, so a record of another copy (a library moved whose
+files did not relink, an imported record `enrichment.reanalyze_imported`
+re-derives) counts as the pass's work, said under the rows as the tracks to
+analyse again. What a pass can analyse at all is one fragment too,
+`provenance.analysable_file_sql` (the analysis source, its copy here, its
+decode not refused, at least one grid window long): the queues, the trail and
+the rows' denominator read it, so a file whose decode was refused is neither
+pending nor counted. Before it the rows counted any record: a moved library's
+read 13 874 / 13 874 while the sonic pass worked on 884 tracks.
 
 ### A binding names its matcher
 

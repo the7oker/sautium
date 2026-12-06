@@ -16000,6 +16000,37 @@ def test_a_previous_while_a_restarted_hqplayer_gets_the_queue_back_moves_nothing
     assert _start_sent(fake, n) == [] and fake.state == int(PlaybackState.STOPPED)
 
 
+def test_a_restarted_hqplayer_gets_the_queue_back_once_the_manager_holds_its_status(fake, output,
+                                                                                     monkeypatch):
+    """B-282: the poller's pass starts the reconverge only after it says what
+    it read — the hand-over holds a person's word until its end, and the
+    word is decided on the status said last. Started first, a Previous
+    pressed in that window read the track HQPlayer played before its restart
+    ("playing" at 42 s: restart the track) and its Seek 0 reached the
+    restarted HQPlayer after the hand-over. The restart's own status
+    advances nothing: no slot, no start, the queue as it was."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    held = []
+    start = hb.HqpBackend._start_reconverge
+
+    def started(self, press=False):
+        held.append((mgr._latest_status.get("state"), mgr._latest_status.get("track_index")))
+        return start(self, press)
+    monkeypatch.setattr(hb.HqpBackend, "_start_reconverge", started)
+    queue = [it.track_id for it in mgr.queue.snapshot()]
+    n = _slow_adds(fake)
+    fake.restart()
+    assert _poked(lambda: b, lambda: b._inflight is not None, timeout=10)
+    assert held[0] == ("stopped", 0)
+    assert _quick(player_router.previous_track)["ok"]
+    _settled(fake)
+    assert _wait(lambda: fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)])
+    assert _start_sent(fake, n) == [] and fake.state == int(PlaybackState.STOPPED)
+    assert [it.track_id for it in mgr.queue.snapshot()] == queue
+    assert mgr._latest_status.get("state") == "stopped"
+
+
 def test_a_tap_held_by_a_new_queue_hqplayer_refused_whole_is_said_with_its_refusal(
         fake, output, monkeypatch):
     """HQPlayer refuses every file of a new queue — nothing commits — and a
