@@ -120,7 +120,7 @@ design records live in their area's doc:
 - **A slice's dated facts go to its area's doc, never into this file**: a
   "(since DATE, SLICE)" clause, a mechanism, a record goes where the table
   says, and the slice's PROPOSAL names that doc. Only a new RULE comes here,
-  in a line or two (`tests/test_docs_budget.py`: under 32 KB).
+  in a line or two (`tests/test_docs_budget.py`: under 33 KB).
 - **Log at the right level.** `logger.debug` for per-row noise, `logger.info`
   for lifecycle events, `logger.warning` for recoverable anomalies,
   `logger.error` for actual failures. Don't log stack traces at `info`.
@@ -371,7 +371,12 @@ below bind with or without it.
    classifies networks as Public surprisingly often (Wi-Fi hand-off
    bugs, user clicks "Public" by mistake) — a profile-locked rule
    would silently break phone access at the worst moment. The
-   bind-address layer is enough.
+   bind-address layer is enough. The launcher's own rule for its Web UI
+   port (18000) is the exception, on purpose: profile private, because a
+   laptop goes to cafés and hotels — on a Wi-Fi Windows calls Public
+   neither the phone nor the strangers there reach it, while its media pair
+   (8832/8833) stays `profile=any` for the renderers (SECURITY-PRE-RELEASE
+   Q4, 2026-11-18).
 8. **The Web UI is plain HTTP — no browser certificate, ever.**
    A certificate a stock phone trusts cannot exist for a LAN address
    (public CAs may not issue one since 2015; a public name resolving
@@ -439,16 +444,26 @@ below bind with or without it.
    requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
    verifies with its own roots, outside this policy (O2).
 
-**Before any public release, multi-user deployment, or remote-access
-feature** (Tailscale exposure, "headless mode", reverse proxy), the
-rules above are no longer sufficient. HMAC over plain HTTP as
-currently deployed is LAN-only by design: a node has exactly ONE
-account — device tokens tell browsers apart, never people, so there
-is nothing to grant, revoke or audit per user. Public exposure needs:
-real per-user credentials, TLS from a front with a real name
-(Tailscale Serve, a reverse proxy, a CA-signed cert), and a token
-lifetime shorter than "forever, until someone bumps the epoch".
-Revisit this section then.
+**Where a node may be reached** (the owner's C1 of 2026-11-18,
+SECURITY-PRE-RELEASE §5.2). A node has exactly ONE account and ONE device
+token, held by every browser paired with it until Sign out › "All other
+devices" or a password change — nothing to grant, revoke or audit per person or per
+device. Four classes of reach, one rule each:
+1. **The owner's LAN** — the rules above.
+2. **The owner's own tailnet, by address** — the same rules (rule 3,
+   2026-11-15): WireGuard carries the LAN's trust. Reach is revoked per
+   device in the tailnet's console; the token, by Sign out › "All other
+   devices".
+3. **A tailnet shared with other people** — a LAN with those people on it,
+   as the home Wi-Fi with the same people on it is. Allowed and said, never
+   detected or refused; the tailnet's access policy is the owner's way to
+   narrow it.
+4. **Any public route** — Tailscale Funnel, a forward of the Web UI's or the
+   media ports, a reverse proxy on a public name, a "headless" mode — is
+   outside this model and unsupported. It needs real per-user credentials,
+   TLS from a front with a real name, a token lifetime shorter than
+   "forever, until someone bumps the epoch", and limits per client. Revisit
+   this section before building any of it.
 
 ---
 

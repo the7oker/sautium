@@ -245,7 +245,7 @@ def test_a_start_left_out_starts_at_the_next_kept_and_none_after_it_is_refused(n
     with pytest.raises(HTTPException) as e:
         player.play_phantom_album(player.PlayPhantomAlbumRequest(
             album_id=node["streamed"], start_track_id=node["phantoms"][1]))
-    assert (e.value.status_code, e.value.detail) == (404, "Nothing from this track on streams here")
+    assert (e.value.status_code, e.value.detail) == (404, "None of the tracks from this one on can play here.")
     assert node["mgr"].queue.snapshot() == before
 
 

@@ -2318,8 +2318,9 @@ def cmd_setup(args) -> int:
         say(".env: " + ", ".join(k for k in changed if k != "POSTGRES_PASSWORD")
             + (" (and the database's password)" if "POSTGRES_PASSWORD" in changed else ""))
     if "HQPLAYER_DATA_DIR" in changed:
-        say(f"HQPlayer's folder {plan['HQPLAYER_DATA_DIR']}: Sautium reads its log there, read-only, to say why a "
-            "track did not play (HQPLAYER_DATA_DIR in .env; an empty value there turns it off).")
+        say(f"HQPlayer's folder {plan['HQPLAYER_DATA_DIR']}: Sautium reads its log and its settings there, "
+            "read-only, to say why a track did not play, which DAC it plays to, and whether its filters run on "
+            "the graphics card (HQPLAYER_DATA_DIR in .env; an empty value there turns it off).")
 
     env = agent.read_env(ROOT / ".env")
     build(state, env, image_plan(env))

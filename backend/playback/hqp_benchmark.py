@@ -1060,8 +1060,8 @@ class _SlowStartRun(_Lost):
             # The build outlives the run (BENCH-GUARD-1 Gap 3): HQPlayer takes
             # no command until it is done, and a restart brings it back on the
             # test setting it saved — put back at its first answer (recover)
-            words = (f"HQPlayer is still preparing {self.what}. Between rate families some filters take "
-                     "a very long time to prepare — hours, for some — and HQPlayer goes on after the "
+            words = (f"HQPlayer is still preparing {self.what}. Some filters take a very long time to "
+                     "prepare — hours, for some, between rate families — and HQPlayer goes on after the "
                      "run, answering nothing until it is done. While your processor stays busy, it is "
                      "still working on it; if it sits idle, HQPlayer has stopped. Restarting HQPlayer "
                      "ends it: HQPlayer comes back on this test setting, and Sautium puts your filter, "

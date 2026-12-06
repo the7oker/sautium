@@ -103,7 +103,7 @@ def test_the_line_the_toasts_and_the_identity_rows_states():
     assert lines["needs_email"] == ("This node has no network identity yet. Verify your email to "
                                     "connect with friends and Support.")
     # PI-NODE-2C §10: Support met this account on another machine — the
-    # state is the same, the words say what the node reaches (§18.3's drafts)
+    # state is the same, the words say what the node reaches (§18.3)
     known = ("This node has no network identity of its own yet. Support answers, because it met this "
              "account on another machine. Other Sautium nodes will not know this one until you verify "
              "your email (More › Profile).")

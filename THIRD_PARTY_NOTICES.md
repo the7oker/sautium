@@ -71,16 +71,25 @@ with a list of every package in it with its version (Ubuntu's, with their
 source packages; Python's; npm's; Node.js, Deno and CPython) and the sources
 of its GPL and LGPL packages at those exact versions — Ubuntu's source
 packages from the Ubuntu archive, and the Python packages' source
-distributions from PyPI — and, for the shared libraries its Python packages'
-wheels carry, each one's licence (the GCC runtime libraries libgomp,
-libgfortran and libquadmath, libsndfile, libxcrypt, libkeyutils and the GNU
-C Library's loader with the source of the very build carried, a
-distribution's source package or the upstream release; the permissive ones
-with their licence texts): one artifact in the same registry repository as
-the image, tagged `<variant>-<key>-sources`, its digest named beside the
-image's in `desktop/release_images.json` (`sources`), the list at its
-`/packages.json`, the wheels' libraries' sources and texts under
-`/bundled/`.
+distributions from PyPI — and, for the libraries its Python packages' wheels
+carry, each one's licence (the GCC runtime libraries libgomp, libgfortran and
+libquadmath, libsndfile, libxcrypt, libkeyutils and the GNU C Library's
+loader with the source of the very build carried, a distribution's source
+package or the upstream release; the permissive ones with their licence
+texts). The libsndfile that `soundfile`'s wheel carries (1.2.2) has six
+libraries linked into it: mpg123 1.32.3 (LGPL-2.1) and LAME 3.100
+(LGPL-2.0-or-later), whose sources go with libsndfile's own, and FLAC 1.4.3,
+libogg 1.3.5, libvorbis 1.3.7 and Opus 1.4 (BSD-3-Clause, Xiph.Org
+Foundation), whose licence texts go with the image. All of this is one
+artifact in the same registry repository as the image, tagged
+`<variant>-<key>-sources`, its digest named beside the image's in
+`desktop/release_images.json` (`sources`): the list at its `/packages.json`,
+Ubuntu's sources under `/ubuntu/`, PyPI's under `/pypi/`, the wheels'
+libraries' sources and texts under `/bundled/`. Each image says so itself:
+`/usr/local/share/doc/sautium/NOTICE` names where every component's licence
+lies in the image and the reference of its sources artifact, and
+`/usr/local/share/doc/sautium/licences/` holds the licence texts of the
+libraries inside the wheels whose wheels do not bring them.
 
 ## Carried in the tree (Web UI)
 

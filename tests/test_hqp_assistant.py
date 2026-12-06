@@ -515,7 +515,7 @@ NOTHING = {"slot": "both", "by": "nothing"}
 def test_filter_facts_adds_the_rate_checks_lines_for_the_name_as_if_set(tmp_path):
     read = _read(_dated(tmp_path), adaptive="not checked", sources=Sources({48000: 2}, first=48000), slot=NOTHING)
     text = _say("filter_facts", read, name="demo-gauss-xa").split("\n")
-    at = text.index("With demo-gauss-xa in both slots, 1x and Nx — nothing plays or waits in the queue —, at this "
+    at = text.index("With demo-gauss-xa in both slots, 1x and Nx (nothing plays or waits in the queue), at this "
                     "output rate and queue:")
     assert text[at + 1].startswith("  HQPlayer describes demo-gauss-xa as 2^x up: 705.6 kHz is no power-of-two "
                                    "multiple of 48 kHz")
@@ -523,7 +523,7 @@ def test_filter_facts_adds_the_rate_checks_lines_for_the_name_as_if_set(tmp_path
     # is above 705.6 kHz (B-32)
     for adaptive in ("grayed", "checked"):
         picked = _say("filter_facts", read._replace(adaptive=adaptive), name="demo-gauss-xa").split("\n")
-        at = picked.index("With demo-gauss-xa in both slots, 1x and Nx — nothing plays or waits in the queue —, "
+        at = picked.index("With demo-gauss-xa in both slots, 1x and Nx (nothing plays or waits in the queue), "
                           "at this output rate and queue:")
         assert picked[at + 1:at + 3] == [
             "  HQPlayer picks the output rate itself, up to 705.6 kHz (adaptive output rate): the 48k family's rate "
@@ -546,22 +546,22 @@ def test_filter_facts_checks_the_filter_in_the_slot_hqplayer_set_filter_sets(tmp
     stop = ("  HQPlayer describes demo-gauss-xa as 2^x up: 705.6 kHz is no power-of-two multiple of 48 kHz, so "
             "HQPlayer will stop on the 48 kHz tracks in the queue.")
     for slot, head in (
-            ({"slot": "1x", "by": "next"}, "With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources) — the one "
-                                           "the next track uses —, at this output rate and queue:"),
-            ({"slot": "both", "by": "unknown"}, "With demo-gauss-xa in both slots, 1x and Nx — the track's rate is "
-                                                "known only once HQPlayer plays it —, at this output rate and queue:"),
+            ({"slot": "1x", "by": "next"}, "With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources; the one "
+                                           "the next track uses), at this output rate and queue:"),
+            ({"slot": "both", "by": "unknown"}, "With demo-gauss-xa in both slots, 1x and Nx (the track's rate is "
+                                                "known only once HQPlayer plays it), at this output rate and queue:"),
             ({"slot": "both", "by": "unreported"}, "With demo-gauss-xa as the filter, at this output rate and queue:")):
         text = _say("filter_facts", read._replace(slot=slot), name="demo-gauss-xa").split("\n")
         assert text[text.index(head) + 1] == stop
     text = _say("filter_facts", read._replace(slot={"slot": "nx", "by": "playing"}), name="demo-gauss-xa").split("\n")
-    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above) — the one this track uses —, at this "
+    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above; the one this track uses), at this "
                     "output rate and queue:")
     assert text[at + 1:at + 3] == ["  The tracks in the queue that run the 1x slot (44.1 and 48 kHz sources) are not "
                                    "checked here.", "Measured properties: https://sautium.net/hqplayer/filters/"
                                                     "demo-gauss-xa/"]
     # compare checks each name where it would go, with the same words
     playing = read._replace(slot={"slot": "1x", "by": "playing"})
-    assert ("With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources) — the one this track uses —, at this "
+    assert ("With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources; the one this track uses), at this "
             "output rate and queue:") in _say("compare", playing, name_a="demo-gauss-x", name_b="demo-gauss-xa").split("\n")
 
 
@@ -579,7 +579,7 @@ def test_a_filter_set_in_one_slot_is_checked_on_that_slots_tracks_alone(tmp_path
                  sources=Sources({48000: 2, 96000: 1}, first=48000), slot={"slot": "1x", "by": "playing"})
     other = "  The tracks in the queue that run the Nx slot (88.2 kHz and above) are not checked here."
     text = _say("filter_facts", read, name="demo-gauss-xa").split("\n")
-    at = text.index("With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources) — the one this track uses —, at this "
+    at = text.index("With demo-gauss-xa in the 1x slot (44.1 and 48 kHz sources; the one this track uses), at this "
                     "output rate and queue:")
     assert text[at + 1] == ("  HQPlayer describes demo-gauss-xa as 2^x up: 705.6 kHz is no power-of-two multiple of "
                             "48 kHz, so HQPlayer will stop on the 48 kHz tracks in the queue.")
@@ -593,21 +593,21 @@ def test_a_filter_set_in_one_slot_is_checked_on_that_slots_tracks_alone(tmp_path
     unset = read._replace(state={**read.state, "filter": 14, "filterNx": 14, "filter1x": -1},
                           slot={"slot": "nx", "by": "next"})
     text = _say("filter_facts", unset, name="demo-gauss-xa").split("\n")
-    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above) — the one the next track uses —, at "
+    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above; the one the next track uses), at "
                     "this output rate and queue:")
     assert "48 kHz and 96 kHz tracks" in text[at + 1] and "not checked here" not in "\n".join(text)
     # the Nx slot with a 1x filter set (demo-gauss-x, Any): the 96 kHz track's finding, the 48 kHz ones the 1x slot's
     nx = read._replace(state={**read.state, "filter": 14, "filterNx": 14, "filter1x": 14},
                        slot={"slot": "nx", "by": "playing"})
     text = _say("filter_facts", nx, name="demo-gauss-xa").split("\n")
-    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above) — the one this track uses —, at this "
+    at = text.index("With demo-gauss-xa in the Nx slot (88.2 kHz and above; the one this track uses), at this "
                     "output rate and queue:")
     assert text[at + 1] == ("  HQPlayer describes demo-gauss-xa as 2^x up: 705.6 kHz is no power-of-two multiple of "
                             "96 kHz, so HQPlayer will stop on the 96 kHz tracks in the queue.")
     assert "  The tracks in the queue that run the 1x slot (44.1 and 48 kHz sources) are not checked here." in text[at:]
     # the slot checked clean (demo-gauss-x, Any, in the 1x slot): the other slot's tracks said alone
     text = _say("filter_facts", read, name="demo-gauss-x").split("\n")
-    at = text.index("With demo-gauss-x in the 1x slot (44.1 and 48 kHz sources) — the one this track uses —, at this "
+    at = text.index("With demo-gauss-x in the 1x slot (44.1 and 48 kHz sources; the one this track uses), at this "
                     "output rate and queue:")
     assert text[at + 1] == other and not text[at + 2].startswith("  ")
 

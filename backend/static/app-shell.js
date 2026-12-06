@@ -80,8 +80,7 @@
   // What a streamed row shows of its stream (the `slots` message on the
   // event stream, the playlist row's `stream`): waiting, buffering with its
   // progress, ready (nothing said), failed with why — by the code the node
-  // sends (playback.substitute.REASONS). Drafts for the words sitting
-  // (QUEUE-STREAM-DESIGN §7).
+  // sends (playback.substitute.REASONS; QUEUE-STREAM-DESIGN §7).
   const STREAM_REASONS = {
     region: 'not available in this region',
     no_match: 'no recording of this length',
@@ -116,8 +115,7 @@
   // (`why` 'disk': its folder does not answer) or its copy away (a Rescan
   // found none of its files): what the album says of it, and what a refused
   // tap says as a toast (a route's 409 `not_here`); `mark` is a tile's
-  // one-word mark for such an album. Drafts for the words sitting
-  // (PI-NODE-2D-DESIGN §9.1).
+  // one-word mark for such an album (PI-NODE-2D-DESIGN §9.1).
   const NOT_HERE = {
     disk: {
       title: 'On a disk that is not connected',
@@ -4461,18 +4459,16 @@
   }
 
   // A query that reached an AI scope on a node where no model runs (a link
-  // carried it; the chips are hidden there). Draft words for the owner's
-  // words review.
+  // carried it; the chips are hidden there).
   const DISCOVERY_NO_MODELS = 'This search needs AI models, and none runs on this node.'
     + ' Search by names and titles instead.';
   // While the models a search needs load: the results follow by themselves
-  // (rerunWarmedDiscovery). Draft words for the owner's words review.
+  // (rerunWarmedDiscovery).
   const DISCOVERY_MODEL_LOADING = 'Loading the AI model for this search — the results follow by themselves.';
 
   // Why the MusicBrainz scope cannot be searched now, by the chip's state.
   // `offered`: this node offers the offline databases (dumpsOffered) — where
-  // it does not, the network's road is the only one named. Draft words for
-  // the owner's words review: 'off', and every Nano sentence.
+  // it does not, the network's road is the only one named.
   function mbScopeWords(state, offered) {
     if (state === 'off') {
       return 'P2P sharing is off, so this node asks no other node about artists. Turn it on in '
@@ -7297,8 +7293,7 @@
      before — on that status or on any later one, an event that left the
      status under a newer one or an outage and came back. So a page opened
      after the event, a reload and a stream that reconnects (a phone tab
-     back from the background) get no stale toast. The words are drafts for
-     the owner's words review. */
+     back from the background) get no stale toast. */
 
   // A condition the status says while it lasts, as one lasting toast under
   // `key`. `say(tag, spec)`: the status says it — `tag` names the instance,
@@ -7452,8 +7447,8 @@
   // the status, playback.manager._slot_failed): its first slots failed with
   // nothing played — said at once, with why, while the queue goes on to the
   // first slot that does; once more when every slot failed. Told once per
-  // page: an id above this connection's floor not met before. Drafts for the
-  // words sitting (QUEUE-STREAM-DESIGN §7).
+  // page: an id above this connection's floor not met before
+  // (QUEUE-STREAM-DESIGN §7).
   const streamEventsMet = new Set();
   let streamEventFloor = 0;
   function onStreamEvent(data) {
@@ -7493,7 +7488,7 @@
   // A silent build past this host's usual one (BENCH-GUARD-1, the backend's
   // `building.long`): what such a build took here, as the Benchmark
   // measured it — never guessed — how to leave it, and, across rate
-  // families, what avoids it. Words: BENCH-GUARD-1 §4 C4, for the words sitting.
+  // families, what avoids it. Words: BENCH-GUARD-1 §4 C4.
   const HQP_LEAVE = 'To leave now, restart HQPlayer, then choose a lighter filter before you press Play — HQPlayer comes back on this setting.';
   function hqpLongBuildText(f) {
     const own = f.own;
@@ -8711,10 +8706,10 @@
   // message, never a presence — "offline" reads as "nobody will get this",
   // and Support answers when a person does (row.reach, the server's word:
   // this node can deliver or deposit; row.support_wait, what a message waits
-  // for before either — SUPPORT-FIRST). Draft words for the owner's review.
+  // for before either — SUPPORT-FIRST).
   function supportLine(friend) {
     if (friend.support_wait === 'handshake') {
-      return "Support isn't online yet — write now, and your message goes when it is";
+      return 'Not connected to Support yet — write now, and your message goes once it is';
     }
     if (friend.support_wait === 'key') {
       return 'Support has not learned your new key yet — your message goes once it has';
@@ -8732,8 +8727,7 @@
   // not. A node that waits for a verified email may still be known to
   // Support (support_known: the master met this account on another machine
   // and answers it — one peer's memory, not an identity): the line says what
-  // the node reaches and what it does not. Draft words for the owner's words
-  // review.
+  // the node reaches and what it does not.
   const nodeIdentity = {
     state: null,
     _saidWaiting: false,
@@ -10957,7 +10951,7 @@
   // is in: the owner's own setting, then that entry with the rest of it.
   // The points across rate families (BENCH-GUARD-1): planned only at the
   // owner's ask, after a word of what they may cost here and of what avoids
-  // them. Words: BENCH-GUARD-1 §4 C1, for the words sitting.
+  // them. Words: BENCH-GUARD-1 §4 C1.
   async function runHqpBenchmarkAcross(s) {
     const b = s.benchmark || {};
     const across = b.estimate && b.estimate.across;
@@ -10965,7 +10959,7 @@
     const conversions = across.conversions.map(c =>
       `a ${escapeHtml(fmtRateLabel(c.source))} source at ${escapeHtml(fmtRateLabel(c.rate))}`);
     const which = [...new Set(conversions)].join(' and ');
-    const cost = 'For that conversion HQPlayer prepares some filters for minutes, some for hours, and answers nothing meanwhile; on a machine short of memory one can use it all and end HQPlayer — on a 16 GB Raspberry Pi one took 15 GB.';
+    const cost = 'For that conversion HQPlayer prepares some filters for minutes, some for hours, and answers nothing meanwhile; on a machine short of memory one can use it all and end HQPlayer — on a 16 GB Raspberry Pi one took over 15 GB.';
     const lines = across.auto
       ? [`At Auto, HQPlayer plays ${which} here — another rate family. ${cost}`,
          `${across.points} setting${across.points === 1 ? ' is' : 's are'} left to measure this way.`,
@@ -11178,8 +11172,7 @@
      requests (GET /api/host) which act is under way. Read when a screen that
      shows it opens and at every `hqplayer_here` among the Library's words —
      HQPlayer itself asked (`look`) while one shows it — never on a timer.
-     Every read also tells a restart the node made by itself, once. Draft
-     words (level C). */
+     Every read also tells a restart the node made by itself, once. */
   // The node's own ISO times, one form: they order as strings
   // A request waits for its answer while none came after it — and no longer
   // than the agent's slowest act could take (a stop systemd bounds at five
@@ -11351,7 +11344,7 @@
         <div class="hqp-section-label">HQPlayer on this computer</div>
         <div class="hqp-row"><span class="hqp-row-label">State</span>
           <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : '—'}</span></div>
-        ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding (often after its DAC was unplugged). Restart brings it back.</p>' : ''}
+        ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding. Restart brings it back.</p>' : ''}
         ${dacRow}
         ${noticeState('hqplayer-dac')}
         ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
@@ -11520,7 +11513,7 @@
       } else if (act === 'restart' && !stuck && hqpPlaysThrough(here)) {
         const ok = await window.confirmDestructive({
           title: 'Restart HQPlayer?',
-          message: 'Playback stops for a few seconds; Sautium puts its queue back.',
+          message: 'Playback stops for a few seconds; Sautium puts its own queue back; music another app was playing stays stopped until it is started there again.',
           confirmText: 'Restart',
         });
         if (!ok) return;
@@ -12654,7 +12647,7 @@
   }
 
   // Their filter starts slowly here (B-131): the sitting keeps it and says
-  // its pauses are long (C3, a draft for the words sitting)
+  // its pauses are long (C3)
   function abOwnSlow(v) {
     return v.own_slow != null
       ? `<p class="ab-warn">Your filter takes ${abNum(`${v.own_slow} s`)} to start here, so the pause before it is long.</p>` : '';
@@ -13700,7 +13693,6 @@
   // What a node without a verified email cannot do, beside the row (B-96):
   // one line, and on a node that runs no model — it never earns its identity
   // by computing — the heavier one. Gone once the address is verified.
-  // Draft words for the owner's words review.
   function paintEmailLine(root, emailStatus) {
     const line = root.querySelector('[data-email-line]');
     if (!line) return;
@@ -14176,7 +14168,7 @@
      none its host's pairing code, where the gate says it is (`st`:
      /api/auth/status, null where it could not be read). All other devices:
      the node's epoch moves (/api/auth/logout-all) and this browser takes the
-     new token. Draft words for the owner's words sitting. */
+     new token. */
   function signOutWords(st) {
     const back = !st ? 'the account password — or, if it has none, a pairing code from the computer that '
                      + 'runs Sautium.'
@@ -14199,7 +14191,7 @@
         <div class="confirm-sheet">
           <h2 class="confirm-title">Sign out</h2>
           <div class="confirm-choice">
-            <button class="profile-btn destructive" type="button" data-here>This device</button>
+            <button class="profile-btn secondary" type="button" data-here>This device</button>
             <p class="confirm-message">${window.Sautium.say(w.here, w.hereMore, { about: 'signing out here' })}</p>
           </div>
           <div class="confirm-choice">
@@ -14761,7 +14753,7 @@
       title: 'Last.fm paused',
       text: `Rate-limited${noticeStrikes(n)} — bios, tags and similar artists resume ${fmtUntil(n.until)}.`,
     }),
-    // Draft words for the words sitting (NOTICES-HOME-1 C1): the source is
+    // NOTICES-HOME-1 C1: the source is
     // shared by the artist photos and the catalog's 30-second excerpts
     'cooldown.deezer': n => ({
       title: 'Photos and excerpts paused',
@@ -14785,7 +14777,6 @@
       // nothing about when it arrives.
       const sched = n.until ? `, and on schedule ${fmtUntil(n.until)}` : '';
       switch (d.reason) {
-        // Draft words for the owner's words review.
         case 'sharing_off':
           return { title: 'P2P sharing is off',
                    text: `${who} wait for their albums: with sharing off this node asks no other node for catalog data. Turn sharing on in More → Sync &amp; P2P to recognise them.` };
@@ -14809,7 +14800,6 @@
       const who = `<span class="num">${fmtNum(d.unserved || 0)}${capped ? '+' : ''}</span> artist${d.unserved === 1 ? '' : 's'}`;
       const sched = n.until ? `, and on schedule ${fmtUntil(n.until)}` : '';
       switch (d.reason) {
-        // Draft words for the owner's words review.
         case 'sharing_off':
           return { title: 'P2P sharing is off',
                    text: `${who} wait for their listening statistics: with sharing off this node asks no other node for them. Turn sharing on in More → Sync &amp; P2P to fetch them.` };
@@ -14849,7 +14839,7 @@
   });
   // A comparison by ear whose put-back HQPlayer refused twice alike
   // (playback/hqp_ab.py, AB-1-DESIGN §17): left to the person, who sets it in
-  // HQPlayer — a report, gone once seen. Drafted words (level C, §7.3's sitting).
+  // HQPlayer — a report, gone once seen.
   NOTICE_COPY['hqplayer.ab_refused'] = n => {
     const d = n.data || {};
     const where = `${escapeHtml(String(d.mode || '').toUpperCase())} ${escapeHtml(d.slot || '')}`;
@@ -14976,7 +14966,7 @@
   // HQPlayer's DAC left and has not come back (backend/hqp_here.py, the
   // kernel's word): its standing state is the HQPlayer screen's DAC row.
   // The restart is promised only where the node makes it (`restarts`: a
-  // host agent and the unit it recorded — B-235). Draft words (level C).
+  // host agent and the unit it recorded — B-235).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
     title: `The DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
     text: n.data && n.data.restarts
@@ -14985,11 +14975,10 @@
   });
   NOTICE_COPY['tools.missing'] = n => ({
     title: 'Media tools missing',
-    text: `${escapeHtml(((n.data && n.data.tools) || []).join(', '))} not found — audio analysis and fingerprinting are skipped until installed.`,
+    text: `${escapeHtml(((n.data && n.data.tools) || []).join(', '))} not found — audio analysis and fingerprinting are skipped until they are installed.`,
   });
   // fpcalc is there but failed its self-test on the shipped probe signal
   // (backend/provenance.py fingerprinter): analysis refuses while it lasts.
-  // Draft words, for the words review.
   NOTICE_COPY['tools.fingerprint'] = n => {
     const d = n.data || {};
     const why = d.state === 'mismatch'
@@ -15053,7 +15042,7 @@
   // every sign-out (routers/settings.py report_change; STEP-UP-PIN-1
   // §7: nothing asks for it, so it is said): what, when, from where when the
   // node sees the real address, and where it is undone. A report, gone once
-  // seen. Draft words for the owner's words review.
+  // seen.
   function changeWhen(d) {
     const from = d.address ? ` (from <span class="num">${escapeHtml(d.address)}</span>)` : '';
     const count = Number(d.count) || 1;
@@ -15121,8 +15110,7 @@
     };
   };
   // A Raspberry Pi whose supply dropped under its voltage since the node's
-  // start (backend/power_watch.py): a report, gone once seen. Draft words
-  // for the owner's words review.
+  // start (backend/power_watch.py): a report, gone once seen.
   NOTICE_COPY['power.undervoltage'] = () => ({
     title: 'The power supply is too weak',
     text: 'This machine\'s supply dropped under its voltage: under load it can switch off, ' +
@@ -15130,7 +15118,7 @@
   });
   // A signed release newer than the one this node runs, found by the host
   // agent's check (backend/routers/host.py), and how the last update ended
-  // (a report, gone once seen). Draft words for the owner's words review.
+  // (a report, gone once seen).
   NOTICE_COPY['update.available'] = n => {
     const release = escapeHtml(String((n.data && n.data.release) || '').replace(/^v/, ''));
     return { title: `Sautium ${release} is available`,
@@ -15239,7 +15227,7 @@
     }
     // A folder of the library not connected (its disk pulled): a warning at
     // its onset, its standing state the folder's row in Settings › Library
-    // (LIBRARY-FOLDERS-1 Q9). Drafts for the words sitting.
+    // (LIBRARY-FOLDERS-1 Q9).
     if (n.key.startsWith('library.folder_out.')) {
       const d = n.data || {};
       const albums = Number(d.albums) || 0;
@@ -15669,8 +15657,8 @@
   /* A state the notices channel holds, shown on its own domain's screen as
      that screen's state: an element `data-notice-state="<name>"` is drawn
      from the channel, and drawn again in place at every snapshot
-     (sautium:notices-changed) — the screen keeps its DOM. Draft words for
-     the words sitting (NOTICES-HOME-1 C2, C3). */
+     (sautium:notices-changed) — the screen keeps its DOM (NOTICES-HOME-1
+     C2, C3). */
   const NOTICE_STATES = {
     // Settings › Library, beside the disks offered: a volume nothing mounted
     // (the automount's word, disk.unread.*) — as the folder sheet says it
@@ -16071,7 +16059,6 @@
       if (!result.ok) { confirmBtn.disabled = false; return fail(result.error); }
       close();
       if (result.deriving) {
-        // Draft words for the owner's words review
         await notifyDialog({
           title: 'Your new key is being made',
           kind: 'info',
@@ -16192,8 +16179,7 @@
      sent through the credential box (auth.js boxed; the Web UI is plain
      HTTP), checked with ListenBrainz before it is kept; the switch for
      submitting listens set here, at the connection. A connected account's
-     sheet takes a new token or disconnects. Draft words for the owner's
-     words review. */
+     sheet takes a new token or disconnects. */
   function openListenBrainzSheet(state) {
     const on = !!(state && state.connected);
     const overlay = document.createElement('div');
@@ -16941,7 +16927,7 @@
           <button class="profile-btn secondary" data-action="add-friend">Add as friend</button>
         </div>
 
-        <p class="gear-visibility-note" style="margin-top:calc(28*var(--px));">Your audio chain is not shared.</p>
+        <p class="gear-visibility-note" style="margin-top:calc(28*var(--px));">Audio chains are not shared between nodes.</p>
       </section>
     `;
 
@@ -17422,8 +17408,7 @@
      disambiguation, which tells the namesake picked — the decision this tier
      exists for, so such rows are told one by one, never folded into a
      count; a pick the name guard refused, with the guard's reason); and the
-     model's own reason, smaller. A row opens its details (openCanonDetails).
-     The words are drafts for the owner's words review. */
+     model's own reason, smaller. A row opens its details (openCanonDetails). */
   let _aiCanonShown = [];
   function canonWhat(it) {
     if (it.verdict === 'guard-rejected') {
@@ -17614,8 +17599,8 @@
   }
 
   // An image that fetches Claude Code at its first pick (backend/agent_install.py):
-  // offered with its size and whose package it is, its download in MB, a
-  // failure and its Try again. Draft words.
+  // offered with whose package it is and its version, its download in MB, a
+  // failure and its Try again.
   function _claudeFetchBlock(ai) {
     const mb = n => `<span class="num">${Math.round((n || 0) / 1e6)}</span>`;
     const version = escapeProfileHtml(ai.version || '');
@@ -17636,7 +17621,7 @@
       line = `Claude Code ${version} was not installed: ${escapeProfileHtml(e.detail || 'an error')}.`;
       button = 'Try again';
     } else {
-      line = `Not on this machine yet. Sautium downloads it from npm when you pick it — Anthropic's own package, version ${version}, about <span class="num">150</span> MB.`;
+      line = `Not on this machine yet. Sautium downloads it from npm when you pick it — Anthropic's own package, version ${version}.`;
       button = 'Install';
     }
     return `
@@ -17892,8 +17877,7 @@
   // stands in place of "Idle" — while the pass works on (lyrics, the
   // embeddings: steps Last.fm does not gate), its own line under it; Deezer's
   // — artist photos and the 30-second excerpts, fetched as they are needed —
-  // whatever the switch says.
-  // Draft words for the words sitting (NOTICES-HOME-1 C1).
+  // whatever the switch says (NOTICES-HOME-1 C1).
   function _cooldownLine(n, what) {
     return `${what} · ${escapeHtml(n.data.source === 'lastfm' ? 'Last.fm' : n.data.source === 'deezer' ? 'Deezer'
       : n.data.source)} asked to slow down${noticeStrikes(n)} — ${what.includes(' and ') ? 'resume' : 'resumes'} ${fmtUntil(n.until)}`;
@@ -17978,8 +17962,8 @@
     return _renderNoticeRows() + _renderSyncSettings(sync);
   }
 
-  // What the switch does, both ways — draft words for the owner's words
-  // review: a node that does not give does not take.
+  // What the switch does, both ways: a node that does not give does not
+  // take.
   const SHARING_ON_LINE = 'This node shares the analysis and the catalog facts it holds, and asks other '
     + 'nodes for what it lacks. Its background questions name artists and tracks of your catalog, '
     + 'mixed, in random order — never when or how often you played; a search or an artist you open '
@@ -18038,8 +18022,7 @@
 
     // "Pass on what this node holds": the serving side of sharing, a switch
     // of its own — shown only where it is off or the node is Nano (born with
-    // it on since 2026-11-22), so no other node's screen grows a row. Draft
-    // words.
+    // it on since 2026-11-22), so no other node's screen grows a row.
     const passOnRow = (sync.pass_on && !sync.nano) ? '' : `
         <div class="form-row">
           <span class="form-label">Pass on what this node holds</span>
@@ -18264,8 +18247,7 @@
      typed — the file is keyed on the node's own key (SEC-S5); it stays on
      the node — said where it is, with what that means — and nothing here
      downloads it. The job's progress follows the Library's wakes. Old backups are counted, and
-     "Keep the newest" is the owner's confirmed act, never the node's rule.
-     Draft words for the owner's words review. */
+     "Keep the newest" is the owner's confirmed act, never the node's rule. */
   function backupLine(b) {
     if (!b) return '—';
     if (b.job.running) return 'running…';
@@ -18383,8 +18365,7 @@
      links with the pairing code it holds (while that still pairs), and any
      other page says where that code is shown (WIZARD-WORDS-1 §7.3). Nothing
      is minted here. The codes are drawn as inline SVG from the matrix the
-     node sends: no image is fetched. Draft words for the owner's words
-     sitting. */
+     node sends: no image is fetched. */
   // What pairing gives: backend/pairing.PAIRED_DEVICE's words, said wherever
   // a device is paired (STEP-UP-PIN-1 §7.3; tests/test_pairing_words.py)
   const PAIRED_DEVICE = 'A paired device can do everything you can here. Pair your own devices, ' +
@@ -18489,8 +18470,7 @@
      the disk, the containers' last lines, the agent's own log (setup codes
      scrubbed by the agent). "Collect" asks the agent; its report comes back
      as text, shown as text and never parsed — part of it is what a
-     container logged — with Copy, to paste into a message to Support.
-     Draft words for the owner's words review. */
+     container logged — with Copy, to paste into a message to Support. */
   function openHostDiagnosticsSheet() {
     if (document.querySelector('[data-host-diag-sheet]')) return;
     const overlay = document.createElement('div');
@@ -18574,7 +18554,7 @@
   // up again — or a making a stop cut short, made again on the password. Both
   // on the person's own word, the account's password through the box
   // (routers/auth: new-identity, resume-key). Closing the sheet decides
-  // nothing: the next load asks again. Draft words for the owner's words review.
+  // nothing: the next load asks again.
   let keySheetOpen = false;
   async function askAboutTheKey(status) {
     if (keySheetOpen) return;
@@ -18652,7 +18632,6 @@
 
   // The key's making in words: its estimate and when it began, said once —
   // Argon2 has no progress to tell, and a clock here would be a timer.
-  // Draft words for the owner's words review.
   function keyBirthWords(st) {
     const mins = Math.max(1, Math.round((st.expected_s || 0) / 60));
     const since = st.started_at ? ` · since ${new Date(st.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
@@ -18863,7 +18842,7 @@
   // An HQPlayer row's dot and its word
   function _hqpDot(state) {
     const cls = state === 'online' ? 'green' : 'dim';
-    const text = { online: 'Online', offline: 'Offline', silent: 'Not answering',
+    const text = { online: 'Online', offline: 'Offline', silent: 'Found, but its control is closed',
                    asleep: 'Not answering now', checking: 'checking…' }[state];
     return `<span class="status-dot ${cls}"></span>${text}`;
   }
@@ -18992,7 +18971,8 @@
       const where = h.here ? 'this computer' : `${h.host}${h.port && h.port !== 4321 ? ':' + h.port : ''}`;
       // The scan's word is discovery AND control: a box that answers the
       // datagram but closes its control port (an Embedded past its trial
-      // half-hour) is "Not answering" here as it is when selected.
+      // half-hour) is "Found, but its control is closed" here; selected, its
+      // live check says "Not answering".
       // The selected row starts from the scan's word too and the live
       // check refines it — a control port that closes at once takes
       // seconds to give up on, and "checking…" that long reads as broken.
@@ -19963,7 +19943,7 @@
   // A node the setup made Nano is told what it is and that nothing is
   // missing before how to change it (the figures: the image and the models
   // of desktop/machine_tier.py's NANO_BELOW_* rule, the disk the setup asks
-  // for the full node). Draft words for the owner's words review.
+  // for the full node).
   function hwModelsRow(hw) {
     const dumps = dumpsOffered(hw) ? ''
       : `<div class="row-stack-sub">${escapeProfileHtml(DUMPS_ON_A_FULL_NODE)}</div>`;
@@ -19994,8 +19974,7 @@
   // The "Models in memory" row: whether the models stay loaded or are given
   // back at the end of the work that loaded them (compute.models_kept), and
   // which are in memory now. Only where they run. No confirmation: nothing
-  // is removed and the change is instant. Draft words for the owner's words
-  // review (MODELS-ON-DEMAND-1 §7).
+  // is removed and the change is instant (MODELS-ON-DEMAND-1 §7).
   function hwModelsKeptRow(hw) {
     if (hw.models !== 'on' || !hw.models_switch) return '';
     const kept = !!hw.models_kept;
@@ -20018,7 +19997,7 @@
 
   // The "Sautium" row: what runs here, and the one control the host agent's
   // last answers leave (backend/routers/host.py). Its sentences for a
-  // refusal are the agent's own, shown as text. Draft words for the review.
+  // refusal are the agent's own, shown as text.
   function hwSoftwareRow(hw, host) {
     const sw = hw.software || {};
     // The release's version is what a person reads. The commit is support's
@@ -20256,8 +20235,7 @@
      import over the Library's shared wake, in place: the counts, the
      progress line and the bar change; a block re-renders only when an
      import starts or ends. Remove is the owner's explicit, confirmed
-     removal of everything that source brought in. Draft words for
-     ListenBrainz's for the owner's words review. */
+     removal of everything that source brought in. */
   const HISTORY_SOURCES = {
     lastfm: {
       name: 'Last.fm',
@@ -20494,8 +20472,8 @@
   /* "Radio plays tracks you don't own" (radio.streamed, QUEUE-STREAM Q12):
      under Discover new, which it needs — off there, it is shown off and
      disabled, its line saying why. Painted in place when Discover new flips
-     (no render, as that toggle's own flip). Drafts for the words sitting
-     (QUEUE-STREAM-DESIGN §7, with Q11's consequence). */
+     (no render, as that toggle's own flip; QUEUE-STREAM-DESIGN §7, with
+     Q11's consequence). */
   function _radioStreamedToggleHTML(ph) {
     const on = !!ph.enabled && !!ph.radio_streamed;
     return `<button class="toggle ${on ? 'on' : ''}${ph.enabled ? '' : ' disabled'}" data-action="radio-streamed-toggle" data-want="${ph.radio_streamed ? '1' : ''}" aria-pressed="${on ? 'true' : 'false'}"${ph.enabled ? '' : ' disabled'}><span class="knob"></span></button>`;
@@ -20658,7 +20636,7 @@
   // that are away, which takes their albums when nothing else holds them.
   // "folder": "Forget this disk (folder) and its albums" — what it alone
   // holds, its disk out or in (LIBRARY-FOLDERS-1 §4.4), or the copies under
-  // no folder ("Elsewhere"). Drafts for the words sitting.
+  // no folder ("Elsewhere").
   function _prunePlanTitle(p) {
     // a folder that is no disk goes by its path, said as the folder list says it
     if (p.kind === 'folder') return p.elsewhere ? 'Forget the albums elsewhere?'
@@ -20698,7 +20676,7 @@
     if (p.albums) also.push(_count(p.albums, 'album', 'albums'));
     const lines = [];
     if (p.files)  lines.push(`Rescan did not find ${_count(p.files, 'file', 'files')} in your music folder.`);
-    if (p.copies) lines.push(`${_count(p.copies, 'album copy was', 'album copies were')} found again in another copy of the same album — here or in an HQPlayer's library: the old entries go, the albums stay.`);
+    if (p.copies) lines.push(`${_count(p.copies, 'album copy was', 'album copies were')} not found where ${p.copies === 1 ? 'it was' : 'they were'}, but each album has another copy — here or in an HQPlayer's library: the old entries go, the albums stay.`);
     if (also.length) lines.push(`Removing them also deletes ${_listed(also)} that nothing else holds.`);
     if (p.away)   lines.push(`${_count(p.away, 'album copy whose files were all missing was', 'album copies whose files were all missing were')} set aside as away; they stay.`);
     lines.push('Tracks you have played or analysed stay.');
@@ -20780,8 +20758,7 @@
   // is forgotten (the owner, Q9). Who gives this node its folders
   // (lib.music_folder) decides the line in place of "Add a folder": the
   // owner here, under the roots the node's setup mounted ('pick'); the
-  // launcher's window; the node's .env ('setup'). Drafts for the words
-  // sitting (LIBRARY-FOLDERS-1 §8.1).
+  // launcher's window; the node's .env ('setup') (LIBRARY-FOLDERS-1 §8.1).
   const FOLDERS_ADDED_ELSEWHERE = {
     launcher: 'Folders are added in the Sautium window on this computer.',
     setup: 'Named where this node was set up (MUSIC_LIBRARY_PATH in its .env). '
@@ -20905,7 +20882,6 @@
   // (`unknown`); such a volume gave no label, and `named` is what the row
   // calls it. The label is a stranger's text: escaped, as every string
   // returned is HTML.
-  // Draft words for the owner's words review.
   function unreadDiskCopy(d) {
     const title = 'A disk could not be read';
     if (d.unclear) {
@@ -20991,8 +20967,7 @@
      folder's name): escaped, never part of a path the page builds — the
      server hands each row's path, and resolves it again when it is sent.
      The list of places follows the mount table live: a disk plugged in
-     while the sheet is open appears in it (a Library wake reads it).
-     Draft words for the owner's words review. */
+     while the sheet is open appears in it (a Library wake reads it). */
   function openMusicFolderSheet(onChosen, startAt) {
     if (document.querySelector('[data-folder-sheet]')) return;
     const overlay = document.createElement('div');
@@ -21146,7 +21121,7 @@
 
     // Copies a Rescan found none of the files of stay in the library, away,
     // until they come back or the owner removes them — here, or at the
-    // Rescan's question for a copy found again in another copy.
+    // Rescan's question for a copy whose album another copy holds.
     const away = lib.away || {};
     const awayRow = !away.copies ? '' : `
       <div class="form-group">
@@ -22032,7 +22007,7 @@
     // The account made in the Web UI on a launcher's node: its window makes
     // the key. The act is the person's, on that computer — a launcher's node
     // is not restartable from here — so the title names it and the button
-    // only closes (WIZARD-WORDS-1 §7.1; draft words for his words sitting)
+    // only closes (WIZARD-WORDS-1 §7.1)
     if (window.Sautium.auth.takeKeyInLauncher()) {
       window.notifyDialog({
         title: 'One step left, on the computer that runs Sautium',
