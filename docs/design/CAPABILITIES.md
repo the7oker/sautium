@@ -257,7 +257,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 - [L] Self-update takes signed release tags only (SSH signatures by a key on the installed tree's list, a touch and the PIN for a security key, only a release that descends from what is installed, never a lower version; a rewritten history is refused and needs a reinstall); hand edits in an installed tree are set aside as a patch; a Docker node does not update itself — `desktop/updater.py: survey`, `reset_to_release`, `is_managed_install`; `desktop/release_verify.py`; `scripts/release.py`
 - [auto] Hardware tier is detected, never picked: CUDA ≥ 7.5 GiB or MPS ≥ 23 GiB is Curator, ≥ 5.5 / ≥ 15 GiB Standard, the rest and every CPU-only machine Lite; under 12 GB of RAM drops one tier — `hardware_profile.py: _auto_tier`
 - [auto] A tier decides what the node computes (pre-warm, thread caps, whether instruments are recognised by default), never what it stores — `hardware_profile.py: _PREWARM`, `instruments_by_default`
-- [UI] Sign-in by account password, by a pairing code, or by creating the account on a fresh node with the setup code it wrote at its start; sign out everywhere — `POST /api/auth/login`, `/pair`, `/create-account`, `/logout-all`
+- [UI] Sign-in by account password, by a pairing code, or by creating the account on a fresh node with the setup code it wrote at its start; sign out of this device (the browser forgets the token; nothing is revoked, since 2026-12-06) or of every other device — `POST /api/auth/login`, `/pair`, `/create-account`, `/logout-all`; `static/auth.js: signOutHere`
 - [L] The pairing code reaches a phone as a QR code or link from its host — the launcher's window, a Docker node's console (`./sautium pair`, `python -m pairing`), the link printed under the QR — never as text to type: 140 bits, valid 5 minutes, never burned; wrong codes are a notice, an older link the node minted not one (kept across a restart, since 2026-12-01) — `desktop/launcher.py: _draw_pairing_qr`; `device_auth.py: PIN_GROUPS`, `PIN_TTL_SECONDS`, `pin_refused`
 - [UI] A new password (setup, change, the launcher's wizard) is offered a drawn phrase first and shows the time one GPU would take to find it; under an hour it is refused, under a year kept only on the person's word; an existing account is told its time once at a sign-in — `desktop/password_strength.py`; `device_auth.py: check_new_password`, `told_once`; `static/auth.js: newPassword`
 - [auto] Every request is signed (HMAC-SHA256, 60 s window) with a device token that is derived, never stored — `auth_hmac.py: HMACAuthMiddleware`, `REPLAY_WINDOW_SECONDS`; `device_auth.py: current_token`
@@ -335,7 +335,7 @@ any doc.
 | Lock-screen controls for outputs other than the browser | `mediaSession` | `static/player.js` only, inside the browser renderer |
 | Interface languages other than English | `i18n\|gettext` | 0; `ui.language` exists with nothing that writes it |
 | Stop generation in the chat; message feedback | `feedback` in `static/app-shell.js` | 3 hits, all comments: no control for either, though `POST /api/chat/messages/{id}/feedback` exists |
-| Last.fm disconnect; sign out of this device only | routes of `lastfm_auth.py`; `Sautium.auth.forget` | no route; defined, never called |
+| Last.fm disconnect | routes of `lastfm_auth.py` | no route |
 
 ## 14. Discrepancies between the docs and the code
 
