@@ -462,8 +462,8 @@ def test_the_phone_design_is_one_picture_at_every_width():
     follows the viewport's width up to the frame's breakpoint, so a screen
     under 600 shows the 360 design scaled to its width, and a check at 360
     is a check of every such width; under 360 it holds at 13 px, so a page
-    zoom grows the page; from 600 the frame's own fixed base (16 px), where
-    nothing scales with the width. That holds while every length the design
+    zoom grows the page; from 600 the frame's own base (16 px) to a laptop's
+    1280, then growing with the width to its limit, 1920. That holds while every length the design
     draws is in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
     width attribute) stays the same on a wider phone while all around it
     grows, and a breakpoint inside the phone range would switch to another
@@ -489,10 +489,13 @@ def test_the_phone_design_is_one_picture_at_every_width():
     root = _rule(tokens, ":root")
     # fluid from 360 to the frame's breakpoint, never under --base: a zoom that narrows the CSS width grows the page
     assert " ".join(root["font-size"].split()) == "max(var(--base) * 1px, 100vw / var(--design-viewport) * var(--base))"
-    assert (root["--base"], root["--design-viewport"], root["--frame-base"]) == ("13", "360", "16")
-    # the tablet and desktop frame has its own base, one knob
+    assert (root["--base"], root["--design-viewport"], root["--frame-base"], root["--frame-viewport"],
+            root["--frame-max"]) == ("13", "360", "16", "1280", "1920")
+    # the tablet and desktop frame: its base to a laptop's width, then the phone rule's shape up to a limit
     frame = re.search(r"@media \(min-width: 600px\) \{(.*)", tokens, re.S).group(1)
-    assert _rule(frame, ":root")["font-size"] == "calc(var(--frame-base) * 1px)"
+    assert " ".join(_rule(frame, ":root")["font-size"].split()) == (
+        "max(var(--frame-base) * 1px, min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) "
+        "* var(--frame-base))")
     css = _css()
     adjusts = {}
     for selector, body in re.findall(r"(?:^|(?<=[{};]))\s*(html|body)\s*\{([^{}]*)\}", css):

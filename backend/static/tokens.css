@@ -12,11 +12,14 @@
  *   from 360 to 599px: root font-size = 100vw ÷ 360 × --base
  *   below 360px: --base px (13px), the floor — a zoom that narrows
  *     the page's CSS width grows the page instead of being undone
- *   600px and up (the tablet frame): --frame-base px (16px), fixed —
- *     nothing scales with the width there. 600 is the compact/medium
- *     boundary (Material 3): phones in portrait below it; a foldable's
- *     inner screen, a 7–8" or mini tablet in portrait and every phone
- *     in landscape from it up (FLUID-SCALE-1, 2026-12-07; 768 before)
+ *   600px and up (the tablet frame): --frame-base px (16px) up to
+ *     --frame-viewport (1280px, a laptop); above it the frame grows
+ *     with the width as the phone does, up to --frame-max (1920px:
+ *     24px), and holds there — a bigger screen is watched from
+ *     farther away, up to a limit. 600 is the compact/medium boundary
+ *     (Material 3): phones in portrait below it; a foldable's inner
+ *     screen, a 7–8" or mini tablet in portrait and every phone in
+ *     landscape from it up (FLUID-SCALE-1, 2026-12-07; 768 before)
  *
  * Every size token uses --px (= 1rem / --base), so tokens read as
  * "design-pixels": 1 * --px is 1/360 of a phone's width, and
@@ -42,6 +45,8 @@
   --base:             13;             /* px at design-viewport = 1rem  */
   --design-viewport: 360;             /* Claude Design mocks at 360px  */
   --frame-base:       16;             /* px root of the 600+ frame     */
+  --frame-viewport: 1280;             /* the frame grows from here     */
+  --frame-max:      1920;             /* … and holds from here         */
   --px: calc(1rem / var(--base));     /* helper: 1 "design-pixel"      */
 
   /* --- Root font-size ---------------------------------------------
@@ -185,12 +190,16 @@
 
 /* Tablet and up: the frame changes — a nav rail takes the left edge, the
  * mini-player becomes a bar beside it, sheets open as centred cards — and
- * the root is the frame's own base, --frame-base px: every --px length of
- * the frame is --frame-base / --base screen pixels. The chrome geometry
- * lives in style.css, driven by these variables. */
+ * the root is the frame's own: --frame-base px to --frame-viewport, then
+ * growing with the width to --frame-max, the phone rule's shape. Every
+ * --px length of the frame is the root / --base screen pixels. The three
+ * knobs can be set live on <html> (style.setProperty) to tune the limit
+ * on a screen. The chrome geometry lives in style.css, driven by these
+ * variables. */
 @media (min-width: 600px) {
   :root {
-    font-size: calc(var(--frame-base) * 1px);
+    font-size: max(var(--frame-base) * 1px,
+                   min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) * var(--frame-base));
     --layout-mode: tablet;
     --nav-h: 0px;
     --nav-w: calc(80 * var(--px));
