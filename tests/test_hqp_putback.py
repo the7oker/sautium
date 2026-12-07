@@ -30,6 +30,7 @@ class Selection:
         self.fake = fake
         self.at = {"mode": 1, "rate": 3, "nx": 6, "x1": 5, "shaper": 3}
         self.filters_taken = True
+        self.rates = list(_RATES)
         orig = fake._dispatch
 
         def dispatch(cmd, attrs):
@@ -52,7 +53,7 @@ class Selection:
                                           for i, (n, v) in enumerate(_MODES)) + "</GetModes>"
         if cmd == "GetRates":
             return "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>'
-                                          for i, r in enumerate(_RATES)) + "</GetRates>"
+                                          for i, r in enumerate(self.rates)) + "</GetRates>"
         if cmd == "GetFilters":
             return "<GetFilters>" + "".join(f'<FiltersItem index="{i}" name="{n}" value="{40 + i}" arg="0"/>'
                                             for i, n in enumerate(_FILTERS)) + "</GetFilters>"
@@ -110,6 +111,20 @@ def test_a_put_back_hqplayer_accepted_and_did_not_take_is_said_with_both_names(s
         "LNS15, 768 kHz, it reads PCM, 1x poly-sinc-lp, Nx poly-sinc-lp, LNS15, 768 kHz (nothing refused)")
 
 
+def test_the_rate_is_put_back_by_hz_when_the_restart_moved_its_list(selection, caplog):
+    """A setting that restarts HQPlayer (48k DSD, the SDM pack, the device)
+    moves its rate list with no mode moved: the rate goes back as what it
+    is, at its place in the list read after the restart."""
+    caplog.set_level(logging.INFO, logger="hqp_here")
+    hqp_here.remember_dsp()
+    selection.start_defaults()
+    selection.rates = [0, 44100, 48000, 88200, 96000, 768000]
+    hqp_here.after_restart("done", {"answering": True})
+    assert selection.at["rate"] == 5
+    assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
+        "HQPlayer restarted; its DSP put back: PCM, 1x aclean-sinc-short, Nx aclean-sinc-long, LNS15, 768 kHz"]
+
+
 def test_held_reads_of_a_moved_mode_keep_no_lists_to_name_it_by(fake, output):
     mgr, b = output
     state = {"mode": 1, "rate": 3, "filter1x": 5, "filterNx": 6, "shaper": 3}
@@ -141,6 +156,29 @@ def test_source_mode_is_refused_with_words(selection):
     selection.at = {"mode": 0, "rate": 0, "nx": 2, "x1": 2, "shaper": 1, "active_mode": 1, "active_rate": 11289600}
     with pytest.raises(hqp_here.NotRead, match="choose PCM or SDM first"):
         hqp_here.start_settings()
+
+
+def test_an_unset_1x_slot_and_hqplayer_5_leave_the_files_1x_filter(selection, fake):
+    selection.at = {"mode": 1, "rate": 3, "nx": 6, "x1": -1, "shaper": 3}
+    assert "start-filter1x" not in hqp_here.start_settings()
+    orig = fake._dispatch
+
+    def no_slots(cmd, attrs):           # HQPlayer 5: State reports no slots
+        answer = orig(cmd, attrs)
+        return answer.replace(' filterNx="6"', "") if cmd == "State" else answer
+    fake._dispatch = no_slots
+    selection.at["x1"] = 5
+    assert hqp_here.start_settings() == {"start-mode": "0", "start-filter": "46", "start-dither": "3",
+                                         "start-samplerate": "768000"}
+
+
+def test_a_run_lent_the_output_is_never_made_the_start_settings(selection, monkeypatch):
+    from playback.manager import manager
+    monkeypatch.setattr(type(manager), "held", property(lambda self: {"label": "The benchmark is running"}))
+    asked = len(selection.fake.commands)
+    with pytest.raises(hqp_here.NotRead, match="The benchmark is running"):
+        hqp_here.start_settings()
+    assert "GetFilters" not in [c for c, _ in selection.fake.commands[asked:]]
 
 
 def test_no_hqplayer_here_or_none_answering_is_said(selection, monkeypatch):

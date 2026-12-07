@@ -7004,13 +7004,16 @@ def test_cuda_offload_is_a_row_only_where_it_says_something(monkeypatch):
     monkeypatch.setattr(hqp_benchmark, "summary", lambda ep: {"job": {"running": True}, "last_run": None})
     monkeypatch.setattr(hqp_benchmark, "left_on", lambda *a: None)
 
-    def row(here, read, cuda, nvidia):
+    def row(here, read, cuda, nvidia, before_setup=False):
         monkeypatch.setattr(hqp_backend, "_stream_mode", lambda: not here)
         monkeypatch.setattr(hqp_library, "local_cuda", lambda: (read, cuda))
         monkeypatch.setattr(hqp_library, "nvidia_here", lambda: nvidia)
+        monkeypatch.setattr(hqp_library, "awaits_host_setup", lambda: before_setup)
         return hqp_router._benchmark_block({"id": 7}, None, {}, None).get("cuda_read", "no row")
     assert row(False, False, None, True) is False                  # elsewhere: asked
-    assert row(True, False, None, True) == "no row"                # not read yet: nothing asked
+    assert row(True, False, None, True) is False                   # its file out of reach: asked
+    assert row(True, False, None, True, before_setup=True) == "no row"   # before ./sautium hqplayer
+    assert row(True, False, None, False) == "no row"               # no NVIDIA GPU: nothing to ask
     assert row(True, True, "off", False) == "no row"               # a Pi: nothing to say
     assert row(True, True, "off", True) is True
     assert row(True, True, "full", False) is True

@@ -685,8 +685,11 @@ def test_on_a_host_agent_node_hqplayers_file_is_read_by_the_agents_view(tmp_path
     assert hqp_library.local_engine() == (True, "full", "checked", "Standa")
     # the same answer is the same object: the poller's rate check tells a moved setting by identity
     assert hqp_library.local_engine() is hqp_library.local_engine()
-    view["settings"] = {"cuda": None, "auto-family": None, "alsa-device": None, "output": "network"}
+    view["settings"] = {"cuda": "2", "auto-family": None, "alsa-device": None, "output": "network"}
     assert hqp_library.local_engine() == (True, None, None, None)
+    # the agent did not read the file (HQPlayer never ran here): not read, the stored answer stands
+    view["settings"] = {"cuda": None, "auto-family": None, "alsa-device": None, "output": None}
+    assert hqp_library.local_engine().read is False
     # no unit recorded yet (before `./sautium hqplayer`): its file, as before
     view["unit"] = None
     assert hqp_library.local_engine().cuda == "off"

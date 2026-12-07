@@ -519,6 +519,10 @@ def start_settings() -> Dict[str, str]:
     address = here()
     if address is None:
         raise NotRead("HQPlayer is not on this computer")
+    from playback.manager import OutputHeld, manager
+    # a run lent the output plays its own test selection: never one to start with
+    if manager.held is not None:
+        raise NotRead(str(OutputHeld(manager.held)))
     from playback import hqp_link
     try:
         with hqp_link.link_for(*address).asking() as c:
@@ -538,11 +542,15 @@ def start_settings() -> Dict[str, str]:
     if mode["value"] not in _START_KEYS:
         raise NotRead("HQPlayer is on [source], which keeps a selection per mode: choose PCM or SDM first")
     nx, x1, shaper, rate = _START_KEYS[mode["value"]]
-    picked = {nx: item(lists["filters"], state["filterNx"]),
-              x1: item(lists["filters"], state["filter1x"] if state["slots_reported"] else state["filterNx"]),
-              shaper: item(lists["shapers"], state["shaper"])}
+    picked = {nx: item(lists["filters"], state["filterNx"]), shaper: item(lists["shapers"], state["shaper"])}
     if None in picked.values():
-        raise NotRead("HQPlayer's filters or shaper are not in its own lists")
+        raise NotRead("HQPlayer's filter or shaper is not in its own lists")
+    # the 1x slot only where HQPlayer reports it set: HQPlayer 5 has none (its exit would drop the key), and an
+    # unset one leaves the file's
+    if state["slots_reported"] and state["filter1x"] >= 0:
+        picked[x1] = item(lists["filters"], state["filter1x"])
+        if picked[x1] is None:
+            raise NotRead("HQPlayer's 1x filter is not in its own lists")
     settings = {"start-mode": str(mode["value"]), **{k: str(v["value"]) for k, v in picked.items()}}
     hz = (item(lists["rates"], state["rate"]) or {}).get("rate")
     if hz:
@@ -603,6 +611,9 @@ def after_restart(outcome: str, view: Optional[Dict[str, Any]]) -> None:
         return
     from playback import hqp_backend
     wanted = dsp.pop("names")
+    # the rate by what it is, not by its place: a setting that restarts HQPlayer (48k DSD, the SDM pack, the
+    # device) moves its rate list with no mode moved
+    dsp["rate"], dsp["rate_in_hz"] = wanted["rate"], wanted["rate"] is not None
     try:
         said = hqp_backend.change_dsp(dsp, whole=True)
         back = read_back()

@@ -224,6 +224,22 @@ class _DspChange:
         if self.spot is not None and status is not None and status.state == PlaybackState.STOPPED:
             self._resume(*self.spot)
 
+    def _rate_by_hz(self, hqp: HQPlayerClient) -> Optional[Dict[str, Any]]:
+        """A rate named in Hz (`rate_in_hz`: the put-back after a restart), sent as the index HQPlayer's list gives
+        it here, after the mode: the list moves with no mode moved — 48k DSD, the SDM pack, the device (B-32) — and
+        an index read before a restart names another rate after it."""
+        rows = hqp.get_rates()
+        if rows is None and not hqp.answered:
+            raise _Unanswered(f"HQPlayer did not answer ({hqp.refusal()})")
+        if rows is None:
+            self.failed["rate"] = f"HQPlayer did not list its rates ({hqp.refusal()})"
+            return None
+        index = next((r["index"] for r in rows if r["rate"] == self.knobs["rate"]), None)
+        if index is None:
+            self.failed["rate"] = f"HQPlayer does not list {self.knobs['rate']} Hz now"
+            return None
+        return {"rate": index}
+
     def _knob(self, hqp: HQPlayerClient, knob: str) -> Optional[Dict[str, Any]]:
         """The Set* `knob` asks for, its value as HQPlayer takes it — or None
         when the change does not name it, names what HQPlayer does not list
@@ -240,6 +256,8 @@ class _DspChange:
         here: the change ends as at a held Status it did not answer."""
         if knob not in self.knobs:
             return None
+        if knob == "rate" and self.knobs.get("rate_in_hz"):
+            return self._rate_by_hz(hqp)
         names = _NAMED.get(knob)
         if names is None:
             return {knob: self.knobs[knob]}

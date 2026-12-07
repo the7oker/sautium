@@ -1763,6 +1763,7 @@ def verb_hqplayer(state: dict, now: float, root: Path = None) -> Tuple[str, str,
 def _hqp_act(action: str, state: dict, now: float, root: Path) -> Tuple[str, str, Optional[str], Optional[str]]:
     root = root or ROOT
     record, show = _hqp_unit_or_refuse(root)
+    ran = show.get("ActiveState") == "active"
     if action != "start":
         floor = _hqp_floor(state, now)
         if floor:
@@ -1780,7 +1781,8 @@ def _hqp_act(action: str, state: dict, now: float, root: Path) -> Tuple[str, str
     said = f"{action}: {record['unit']} {_hqp_said(after)}"
     if answering is not None:
         said += "; HQPlayer answers" if answering else f"; {HQP_SILENT}"
-    wrote = state.pop("hqplayer_wrote", None) if action in ("stop", "restart") else None
+    # only an HQPlayer that ran has exited
+    wrote = state.pop("hqplayer_wrote", None) if action in ("stop", "restart") and ran else None
     if wrote:
         # HQPlayer writes its files at its exit: the first exit after a write says what it kept of it
         held = hqp_settings(record)
@@ -1918,6 +1920,12 @@ def glob_escape(name: str) -> str:
     return re.sub(r"([*?\[])", r"[\1]", name)
 
 
+def _wrote(state: dict, edits) -> None:
+    """What a write left for HQPlayer's next exit to keep, beside what earlier writes left unchecked: the next Stop
+    or Restart the agent makes reads them all back (_hqp_act)."""
+    state["hqplayer_wrote"] = {**state.get("hqplayer_wrote", {}), **{key: value for key, value, _ in edits}}
+
+
 def verb_hqplayer_set(state: dict, now: float, root: Path = None,
                       names: Optional[List[str]] = None) -> Tuple[str, str, Optional[str], Optional[str]]:
     """The asked settings written to HQPlayer's files, HQPlayer stopped first
@@ -1965,7 +1973,7 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
                 _replace_keeping_mode(files[file], after)
         held = hqp_settings(record)
         if all(held.get(key) == value for key, value, _ in edits):
-            state["hqplayer_wrote"] = {key: value for key, value, _ in edits}
+            _wrote(state, edits)
             return "done", f"{said} written; HQPlayer is stopped and takes it at its next start", None, \
                 _hqp_state_or_none("hqplayer", root)
         return "failed", f"{said} did not read back from HQPlayer's files", None, _hqp_state_or_none("hqplayer", root)
@@ -1975,8 +1983,6 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
         done = _systemctl("stop", record["unit"], timeout=300)
         return done.returncode == 0 and hqp_show(record["unit"]).get("ActiveState") in ("inactive", "failed")
 
-    # this stop's exit is the one a write before it waited for: what it kept is read again with this write's
-    state.pop("hqplayer_wrote", None)
     if not stop():
         return "failed", f"HQPlayer did not stop ({_hqp_said(hqp_show(record['unit']))}): nothing written", \
             None, _hqp_state_or_none("hqplayer", root)
@@ -2000,7 +2006,7 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
         and hqp_wait_answering()
     held = hqp_settings(record)
     if answering and all(held.get(key) == value for key, value, _ in edits):
-        state["hqplayer_wrote"] = {key: value for key, value, _ in edits}
+        _wrote(state, edits)
         return "done", f"HQPlayer took {said}", None, _hqp_state_or_none("hqplayer", root, True)
     if answering:
         why = "did not keep it"

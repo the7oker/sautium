@@ -3103,8 +3103,9 @@ lists of the mode in force (`hqp_here.start_settings`) and writes that mode
 and its selection — the two filter slots, the shaper or modulator, the rate
 when not Auto — as `start-*` keys through the same file road; the other
 mode's keys stay. [source] is refused: which mode's lists its State points
-into is not proved. HQPlayer writes its files only at its exit; the agent's
-next stop or restart after a write says whether the exit kept it. Nothing
+into is not proved. HQPlayer writes its files only at its exit; the next Stop
+or Restart the agent makes of a running HQPlayer says whether its exit kept
+what was written since the last such check. Nothing
 but this action asks for a `start-*` key: the settings route refuses them.
 
 **Never a question on a screen nobody sees.** HQPlayer 6.3 asks, in a box on

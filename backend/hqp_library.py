@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import psycopg2
 from sqlalchemy import text
 
 from caa import fill_held_album_covers
@@ -452,9 +453,17 @@ def local_engine() -> EngineSettings:
     import hqp_here
     import host_channel
     if host_channel.available():
-        view = hqp_here.host_view()
+        try:
+            view = hqp_here.host_view()
+        except psycopg2.Error as e:
+            # read on the poller's rate check too: a database that does not answer is a file not read
+            logger.warning("the host agent's view of HQPlayer not read: %s", e)
+            return _NOT_READ
         if hqp_here.controllable(view):
             settings = view.get("settings") or {}
+            if settings.get("cuda") is None:
+                # the agent did not read it (HQPlayer never ran here yet): not read keeps what is stored
+                return _NOT_READ
             return _engine_of_view(settings.get("cuda"), settings.get("auto-family"),
                                    settings.get("alsa-device"), settings.get("output"))
     from playback.hqp_diagnostics import local_log_dir
@@ -482,6 +491,14 @@ def _engine_of_view(cuda: Optional[str], auto_family: Optional[str], device: Opt
     by identity (HqpBackend._rate_check)."""
     return EngineSettings(True, _CUDA_SETTING.get(cuda), _ADAPTIVE_OF_VIEW.get(auto_family),
                           device.rsplit("-", 1)[0] if device and output == "alsa" else None)
+
+
+def awaits_host_setup() -> bool:
+    """A host-agent node whose host has not recorded HQPlayer's unit yet (before `./sautium hqplayer`): its files
+    are the agent's to read, and none is read yet."""
+    import hqp_here
+    import host_channel
+    return host_channel.available() and not hqp_here.controllable(hqp_here.host_view())
 
 
 def nvidia_here() -> bool:

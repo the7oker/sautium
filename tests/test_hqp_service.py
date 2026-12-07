@@ -239,12 +239,21 @@ def test_the_next_exit_after_a_write_says_what_it_kept(checkout, hqp, monkeypatc
             path.write_text(path.read_text().replace('filter="67"', 'filter="40"'))
         return done
 
+    # a later write adds its keys to those still unchecked
+    assert ha.verb_hqplayer_set(state, 200.0, checkout, names=["hqplayer-set.log.on"])[0] == "done"
+    assert state["hqplayer_wrote"] == {"start-filter": "67", "dac-bits": "20", "log": "on"}
     monkeypatch.setattr(ha, "_systemctl", exit_drops)
-    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 200.0, checkout)
+    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 300.0, checkout)
     assert outcome == "done" and "its exit did not keep start-filter 67 (now 40)" in detail
     assert "hqplayer_wrote" not in state
-    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 300.0, checkout)
+    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 400.0, checkout)
     assert "its exit" not in detail
+    # a stop of an HQPlayer that was not running: no exit to judge, the record stays
+    monkeypatch.setattr(ha, "_systemctl", systemctl)
+    assert ha.verb_hqplayer_set(state, 500.0, checkout, names=["hqplayer-set.log.off"])[0] == "done"
+    hqp["unit"]["ActiveState"] = "inactive"
+    outcome, detail, _, _ = ha.verb_hqplayer_stop(state, 600.0, checkout)
+    assert "its exit" not in detail and state["hqplayer_wrote"] == {"log": "off"}
 
 
 # -- the files -------------------------------------------------------------------

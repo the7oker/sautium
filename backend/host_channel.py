@@ -83,8 +83,6 @@ HQP_ROWS = (
 )
 HQP_SETTINGS = {**{row["key"]: tuple(v for v, _ in row["values"]) for row in HQP_ROWS},
                 "alsa-device": None}
-# What the view says of HQPlayer's files beside them, never written: its
-# output backend, and its CUDA offload (the benchmark's context)
 # The start settings, settings.xml's <defaults> (scripts/host_agent.HQP_START — a test holds the two together): each
 # a value of HQPlayer's lists, in the bounded form the agent takes
 HQP_START = {
@@ -94,6 +92,8 @@ HQP_START = {
     "start-oversampling": r"\d{1,3}", "start-oversampling1x": r"\d{1,3}", "start-modulator": r"\d{1,3}",
     "start-bitrate": r"[1-9]\d{6,8}",
 }
+# What the view says of HQPlayer's files beside them, never written: its
+# output backend, and its CUDA offload (the benchmark's context)
 HQP_READ_ONLY = ("output", "cuda")
 HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-\d{1,2}")
 HQP_SET_PREFIX = "hqplayer-set."
