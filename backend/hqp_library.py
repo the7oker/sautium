@@ -454,7 +454,9 @@ def local_engine() -> EngineSettings:
     if host_channel.available():
         view = hqp_here.host_view()
         if hqp_here.controllable(view):
-            return _engine_of_view(view.get("settings") or {})
+            settings = view.get("settings") or {}
+            return _engine_of_view(settings.get("cuda"), settings.get("auto-family"),
+                                   settings.get("alsa-device"), settings.get("output"))
     from playback.hqp_diagnostics import local_log_dir
     d = local_log_dir()
     if d is None:
@@ -468,26 +470,35 @@ def local_engine() -> EngineSettings:
 
 
 NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
+KERNEL_RELEASE = Path("/proc/sys/kernel/osrelease")
 # The host agent's words for "Auto rate family" (host_agent.HQP_SETTINGS)
 _ADAPTIVE_OF_VIEW = {"on": "checked", "grayed": "grayed", "off": "not checked"}
 
 
-def _engine_of_view(settings: Dict[str, Any]) -> EngineSettings:
-    device = settings.get("alsa-device")
-    return EngineSettings(True, _CUDA_SETTING.get(settings.get("cuda")),
-                          _ADAPTIVE_OF_VIEW.get(settings.get("auto-family")),
-                          device.rsplit("-", 1)[0] if device and settings.get("output") == "alsa" else None)
+@functools.lru_cache(maxsize=4)
+def _engine_of_view(cuda: Optional[str], auto_family: Optional[str], device: Optional[str],
+                    output: Optional[str]) -> EngineSettings:
+    """One object per answer, as _read_engine's per file version: the poller's rate check tells a moved setting
+    by identity (HqpBackend._rate_check)."""
+    return EngineSettings(True, _CUDA_SETTING.get(cuda), _ADAPTIVE_OF_VIEW.get(auto_family),
+                          device.rsplit("-", 1)[0] if device and output == "alsa" else None)
 
 
 def nvidia_here() -> bool:
     """Whether this machine may have an NVIDIA GPU, HQPlayer's CUDA
     offload's only kind: on Linux its driver loaded in the kernel (a Docker
     node sees the host's /proc/driver); never on macOS; on Windows not
-    known without a driver query, so yes."""
+    known without a driver query, so yes — and so in WSL2's kernel too (a
+    Docker Desktop node on Windows), whose GPU is the Windows driver's,
+    with no /proc/driver/nvidia."""
     if sys.platform == "darwin":
         return False
     if sys.platform.startswith("linux"):
-        return NVIDIA_DRIVER.exists()
+        try:
+            windows = "microsoft" in KERNEL_RELEASE.read_text().lower()
+        except OSError:
+            windows = False
+        return windows or NVIDIA_DRIVER.exists()
     return True
 
 

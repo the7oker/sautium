@@ -183,7 +183,7 @@ def test_hqplayers_settings_are_left_as_names_one_each(node):
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text FROM host_requests")
         assert cur.fetchall() == [("hqplayer-set",)]
-    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
+    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"start-filter": "67"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
         assert _signed(client, "/api/host/hqplayer-set", {"settings": bad}, TOKEN.encode()).status_code == 422, bad
     assert len(list(requests.iterdir())) == 2
     # The settings' bare verb is no request of its own: names alone carry them

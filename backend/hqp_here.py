@@ -520,8 +520,11 @@ def start_settings() -> Dict[str, str]:
     if address is None:
         raise NotRead("HQPlayer is not on this computer")
     from playback import hqp_link
-    with hqp_link.link_for(*address).asking() as c:
-        reads = _lists(c)
+    try:
+        with hqp_link.link_for(*address).asking() as c:
+            reads = _lists(c)
+    except (ConnectionError, OSError) as e:
+        raise NotRead(f"HQPlayer did not answer ({e}): what it plays with is read off it") from e
     if reads is None:
         raise NotRead("HQPlayer did not answer: what it plays with is read off it")
     state, lists = reads

@@ -3092,7 +3092,7 @@ settings under 5's name), HQPlayer stopped first and started again to take
 them. DAC bits, 48k DSD, SDM pack and the buffer time are kept per output
 backend: written on the element `engine@type` names. Each key was read from
 Desktop 6.3.0's window after a write and kept by its exit (2026-12-07);
-DAC correction waits for the owner's word. The licence is still registered
+DAC correction was left for a later slice by the owner (2026-12-07). The licence is still registered
 in HQPlayer's own window.
 
 **Its start settings** (since 2026-12-07, B-305). HQPlayer starts from
@@ -3104,7 +3104,8 @@ and its selection — the two filter slots, the shaper or modulator, the rate
 when not Auto — as `start-*` keys through the same file road; the other
 mode's keys stay. [source] is refused: which mode's lists its State points
 into is not proved. HQPlayer writes its files only at its exit; the agent's
-first stop or restart after a write says whether the exit kept it.
+next stop or restart after a write says whether the exit kept it. Nothing
+but this action asks for a `start-*` key: the settings route refuses them.
 
 **Never a question on a screen nobody sees.** HQPlayer 6.3 asks, in a box on
 its own screen, about Adaptive rate with SDM as the default mode and the
@@ -3118,10 +3119,12 @@ question on its own screen.
 
 **The DSP after a restart the node asked for** is put back and judged by
 reading HQPlayer back by name (since 2026-12-07): the log says what was asked
-and what HQPlayer reads, never only that the commands were accepted. Five
-put-backs on a Pi logged "ok" while the filters came back as the file's
-defaults; on Desktop 6.3.0 for Windows, a filter set while stopped held
-through the next Play's build, so the Pi's cause is not reproduced there.
+and what HQPlayer reads right after, never only that the commands were
+accepted. Five put-backs on a Pi logged "ok" while the filters came back as
+the file's defaults. On Desktop 6.3.0 for Windows a filter set while stopped
+held through the next Play's build; a build that put the defaults back on
+the Pi would still read as put back, since the read comes before any Play —
+the start settings are the road that survives a restart whatever the cause.
 
 **A DAC unplugged while HQPlayer plays wedges it** (Desktop 6.2.1, engine
 6.3.3 on ALSA, read on a Pi 2026-11-30): `ALSA output error: No such

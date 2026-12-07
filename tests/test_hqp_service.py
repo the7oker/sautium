@@ -207,6 +207,8 @@ def test_a_combination_hqplayer_stops_to_ask_about_is_never_written(checkout, hq
     # one the file holds already does not stop another setting
     (hqp["folder"] / "settings.xml").write_text(sdm.replace('any_dsd="1"', 'any_dsd="0"'))
     assert ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])[0] == "done"
+    # an output's 48k DSD not said is taken as off
+    assert ha.hqp_conflicts(sdm.replace(' any_dsd="1"', "")) != []
     # nor where Adaptive rate is off
     assert ha.hqp_conflicts(sdm.replace('any_dsd="1"', 'any_dsd="0"').replace('adaptive_rate="1"',
                                                                              'adaptive_rate="0"')) == []

@@ -1816,9 +1816,10 @@ def hqp_conflicts(xml: str) -> List[str]:
     """The combinations of settings.xml HQPlayer 6.3 warns about in a box on its own screen, in words. Seen on the lab
     (HQP-HERE-2 § 2.5): Adaptive rate on, SDM the default mode, the output's 48k DSD off — "may lead to 48k source
     rate family being unplayable". Held as that one observation states it, adaptive's family switch aside."""
+    # an output's 48k DSD not said "1" (absent, or no output named) is taken as off: the box is the cost of a guess
     element = _element(xml, OUTPUT)
     if (_xml_value(xml, "engine", "adaptive_rate") == "1" and _xml_value(xml, "defaults", "mode") == "1"
-            and element is not None and _xml_value(xml, element, "any_dsd") == "0"):
+            and (element is None or _xml_value(xml, element, "any_dsd") != "1")):
         return ["Adaptive rate with SDM as the default mode and 48k DSD off — HQPlayer warns that 48k sources may "
                 "then be unplayable"]
     return []
@@ -1974,6 +1975,8 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
         done = _systemctl("stop", record["unit"], timeout=300)
         return done.returncode == 0 and hqp_show(record["unit"]).get("ActiveState") in ("inactive", "failed")
 
+    # this stop's exit is the one a write before it waited for: what it kept is read again with this write's
+    state.pop("hqplayer_wrote", None)
     if not stop():
         return "failed", f"HQPlayer did not stop ({_hqp_said(hqp_show(record['unit']))}): nothing written", \
             None, _hqp_state_or_none("hqplayer", root)

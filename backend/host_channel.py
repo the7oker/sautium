@@ -170,7 +170,7 @@ def ask_settings(names: list) -> None:
     logger.info("asked the host agent: %s", ", ".join(names))
 
 
-def settings_names(settings: dict) -> list:
+def settings_names(settings: dict, start: bool = False) -> list:
     """The names of HQPlayer's settings, `hqplayer-set.<key>.<value>`, each
     key and value checked as the agent checks it — a page's mistake is a 422
     and not a refusal from the host."""
@@ -180,6 +180,9 @@ def settings_names(settings: dict) -> list:
     for key, value in settings.items():
         value = str(value)
         if key in HQP_START:
+            # only as read off HQPlayer's own lists (hqp_here.start_settings), never a page's number
+            if not start:
+                raise ValueError(f"{key} is read off HQPlayer, not asked")
             if not re.fullmatch(HQP_START[key], value):
                 raise ValueError(f"{key} does not take {value!r}")
         elif key not in HQP_SETTINGS:

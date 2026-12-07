@@ -683,11 +683,32 @@ def test_on_a_host_agent_node_hqplayers_file_is_read_by_the_agents_view(tmp_path
     monkeypatch.setattr(host_channel, "available", lambda: True)
     monkeypatch.setattr(hqp_here, "host_view", lambda: view)
     assert hqp_library.local_engine() == (True, "full", "checked", "Standa")
+    # the same answer is the same object: the poller's rate check tells a moved setting by identity
+    assert hqp_library.local_engine() is hqp_library.local_engine()
     view["settings"] = {"cuda": None, "auto-family": None, "alsa-device": None, "output": "network"}
     assert hqp_library.local_engine() == (True, None, None, None)
     # no unit recorded yet (before `./sautium hqplayer`): its file, as before
     view["unit"] = None
     assert hqp_library.local_engine().cuda == "off"
+
+
+def test_an_nvidia_gpu_is_known_absent_only_on_a_linux_kernel_without_its_driver(tmp_path, monkeypatch):
+    import sys
+    import hqp_library
+    release = tmp_path / "osrelease"
+    monkeypatch.setattr(hqp_library, "KERNEL_RELEASE", release)
+    monkeypatch.setattr(hqp_library, "NVIDIA_DRIVER", tmp_path / "nvidia")
+    monkeypatch.setattr(sys, "platform", "linux")
+    release.write_text("6.6.51+rpt-rpi-2712\n")
+    assert hqp_library.nvidia_here() is False
+    (tmp_path / "nvidia").write_text("NVRM version")
+    assert hqp_library.nvidia_here() is True
+    (tmp_path / "nvidia").unlink()
+    # a Docker Desktop node on Windows: WSL2's kernel, the GPU the Windows driver's
+    release.write_text("5.15.167.4-microsoft-standard-WSL2\n")
+    assert hqp_library.nvidia_here() is True
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert hqp_library.nvidia_here() is False
 
 
 def test_this_computer_is_named_by_its_board_where_the_kernel_names_no_cpu(monkeypatch):

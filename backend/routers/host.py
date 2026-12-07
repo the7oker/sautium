@@ -234,8 +234,7 @@ async def hqplayer_here(look: bool = False) -> dict:
 
 
 class HqpSettings(BaseModel):
-    settings: Dict[str, str] = Field(..., min_length=1,
-                                     max_length=len(host_channel.HQP_SETTINGS) + len(host_channel.HQP_START))
+    settings: Dict[str, str] = Field(..., min_length=1, max_length=len(host_channel.HQP_SETTINGS))
 
 
 @router.post("/hqplayer-set")
@@ -260,7 +259,7 @@ async def hqplayer_start_settings() -> dict:
     import hqp_here
     try:
         settings = await asyncio.to_thread(hqp_here.start_settings)
-        names = host_channel.settings_names(settings)
+        names = host_channel.settings_names(settings, start=True)
         await asyncio.to_thread(hqp_here.remember_dsp)
         host_channel.ask_settings(names)
     except (hqp_here.NotRead, host_channel.NoChannel) as e:
