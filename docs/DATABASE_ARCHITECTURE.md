@@ -328,7 +328,8 @@ logged and taken again at once, then with the worker's next round; a canon
 merge racing the derive can fail its own artist delete on the RESTRICT key
 and roll back (it is run again; ALBUM-CREDITS-1 O1). An artist row only a
 credit made goes when no credit names it, as the composer derive's does
-(no MBID, no similar edge). A node that deleted its dump, or reads a dump
+(no MBID, refuted binding, similar edge or compound membership), under
+the derives' lock (`lock_credits`), taken before the batch writes. A node that deleted its dump, or reads a dump
 that lacks the group, keeps the credit it read until MusicBrainz's answer
 for the group replaces it (rule 6's meaning: a slice's rows only nominate;
 the design session, 2026-12-07). Its word to the pages

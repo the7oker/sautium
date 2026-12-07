@@ -2629,8 +2629,8 @@ header, 208 of them to a credit of several names.
   (the design session's Q1): MusicBrainz writes him before its `;`, the
   album's tags name him a composer, and he performs on none of its tracks.
   The test the prompt first gave — any credited name on no track who
-  composes — dropped performers too (Polachek, Einaudi, Floex, Hoff, Dobos
-  shapes on the master's copy); those stay, as tests.
+  composes — dropped performers too (five shapes on the master's copy, a
+  singer-songwriter's own credit among them); those stay, as tests.
 - **A credited artist on no track is owned and lists the album** (rule 5)
   but engages nothing: no gate reads the table. His page asks Last.fm for
   his bio when opened, as a composer's does (Q4); the background step's

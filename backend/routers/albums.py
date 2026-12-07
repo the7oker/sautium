@@ -409,9 +409,10 @@ _PEOPLE_SQL = f"""
          GROUP BY ta.track_id),
     -- Every track by the same artists, all of them the header's ("Stalker":
     -- Robert Rich on each, the header Robert Rich & B. Lustmord): saying it
-    -- on every row repeats one fact (the design session, 2026-12-07)
+    -- on every row repeats one fact (the design session, 2026-12-07). One
+    -- track is no repetition: a single by A under "A & B" says A
     uniform AS (
-        SELECT count(DISTINCT who) = 1 AND bool_and(within)
+        SELECT count(*) > 1 AND count(DISTINCT who) = 1 AND bool_and(within)
                AND count(*) = (SELECT count(*) FROM t) AS quiet
           FROM lines),
     members AS (
@@ -465,7 +466,7 @@ def _album_people(album: dict, credit: list, owned: bool) -> list:
     head = list(dict.fromkeys(h["id"] for h in header if h["id"]))
     # a header name with no artist here (a phantom's) is still a name no
     # track's artists are: they are never "the header's" then
-    rows = db_query(_PEOPLE_SQL, {**base, "head": head, "head_n": len(header)})
+    rows = db_query(_PEOPLE_SQL, {**base, "head": head, "head_n": len(head) + sum(1 for h in header if not h["id"])})
     lines = {r["id"]: r for r in rows if r["kind"] == "line"}
     for t in album["tracks"]:
         line = lines.get(t["track_id"])

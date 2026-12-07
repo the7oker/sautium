@@ -233,19 +233,38 @@ def test_a_named_credit_with_no_row_is_minted_by_the_identity_rule_and_no_bindin
 
 def test_an_artist_only_the_credit_made_goes_with_it_and_one_known_otherwise_stays(node):
     from uuid_utils import artist_uuid
-    a, b, c = _gid(), _gid(), _gid()
+    a, b, c, d, e = _gid(), _gid(), _gid(), _gid(), _gid()
     old = node.group("Kept Apart", [("Ivo Brandt", a, "Ivo Brandt", " & "), ("Mika Sato", b, "Mika Sato", " & "),
-                                    ("Rhea Voss", c, "Rhea Voss", "")])
+                                    ("Rhea Voss", c, "Rhea Voss", " & "), ("Lio Kant", d, "Lio Kant", " & "),
+                                    ("Nell Ardo", e, "Nell Ardo", "")])
     new = node.group("Kept Apart", [("Ivo Brandt", a, "Ivo Brandt", "")])
     album, _ = node.album("Kept Apart", [("I", ["Ivo Brandt"], [])], old)
     _derive(album)
     sato, voss = str(artist_uuid("Mika Sato")), str(artist_uuid("Rhea Voss"))
+    kant, ardo = str(artist_uuid("Lio Kant")), str(artist_uuid("Nell Ardo"))
+    brandt = node.artist("Ivo Brandt")
     node.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
                      (c, voss))
+    node.cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                     "VALUES (%s, %s, 0.5, 'lastfm')", (brandt, kant))
+    node.cur.execute("INSERT INTO artist_members (compound_artist_id, member_artist_id) VALUES (%s, %s)",
+                     (brandt, ardo))
     node.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (new, album))
     _derive(album)
-    node.cur.execute("SELECT id::text FROM artists WHERE id IN (%s, %s)", (sato, voss))
-    assert node.cur.fetchall() == [(voss,)]
+    # only the row nothing but the credit knew goes: an MBID, a similar edge,
+    # a compound's membership keep theirs
+    node.cur.execute("SELECT id::text FROM artists WHERE id IN (%s, %s, %s, %s) ORDER BY name",
+                     (sato, voss, kant, ardo))
+    assert [r[0] for r in node.cur.fetchall()] == [kant, ardo, voss]
+
+
+def test_a_single_by_one_of_the_header_names_says_who_plays_it(node):
+    """One track is no repetition: the uniform-rows rule needs two."""
+    a, b = _gid(), _gid()
+    rg = node.group("Lantern", [("Ida Wren", a, "Ida Wren", " & "), ("Oto Vale", b, "Oto Vale", "")])
+    album, _ = node.album("Lantern", [("Lantern", ["Ida Wren"], [])], rg)
+    _derive(album)
+    assert _lines(_page(album)) == ["Ida Wren"]
 
 
 def test_a_name_a_renamed_row_holds_is_that_artist_and_nothing_is_minted(node):

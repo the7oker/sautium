@@ -79,6 +79,17 @@ _PLACEHOLDERS = frozenset({"various", "various composers", "unknown"})
 CREDITS_LOCK_KEY = 0x636D7073  # "cmps"
 
 
+# What keeps an artist row a derive's sweep would otherwise remove: a fact
+# about it beyond the credits that named it — an MBID, a refuted binding, a
+# Last.fm similar edge, a compound's membership (canon.split's member rows)
+_KNOWN_BEYOND_CREDITS = """NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+              AND NOT EXISTS (SELECT 1 FROM mb_refuted_bindings rb WHERE rb.artist_id = a.id)
+              AND NOT EXISTS (SELECT 1 FROM similar_artists sa
+                              WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)
+              AND NOT EXISTS (SELECT 1 FROM artist_members m
+                              WHERE m.compound_artist_id = a.id OR m.member_artist_id = a.id)"""
+
+
 def lock_credits(db: Session) -> None:
     """Take the derives' lock for the rest of this transaction (re-entrant
     in a session); call it at the start of every transaction that will
@@ -375,9 +386,7 @@ def _derive(db: Session, tids: List[str], sweep: bool) -> Set[str]:
         # happened to name keeps its row, with its bio and its edges).
         gone = db.execute(text(f"""
             DELETE FROM artists a WHERE a.id = ANY(CAST(:a AS uuid[])) AND {ARTIST_UNCREDITED.format(a='a')}
-              AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-              AND NOT EXISTS (SELECT 1 FROM similar_artists sa
-                              WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)"""),
+              AND {_KNOWN_BEYOND_CREDITS}"""),
             {"a": sorted(dropped)}).rowcount
         if gone:
             logger.info("composer credits: %d composer(s) no file names any more removed", gone)
@@ -607,6 +616,10 @@ def _derive_albums(ids: List[str]) -> Derived:
     # One transaction: what is read — the albums' groups, their performers,
     # the artists named — is what the rows are written against
     with transaction(cursor_factory=RealDictCursor) as cur:
+        # The derives' lock first, before any row it writes (lock_credits):
+        # a scan batch naming an artist this derive would sweep commits
+        # before the sweep reads, or waits for it
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
         pairs = [(r["album_id"], r["rg"]) for r in _rows(
             cur, _OWNED_BOUND_SQL + " AND al.id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": ids})]
         rows, waiting = _read_credits(cur, pairs, ask=True) if pairs else ([], set())
@@ -666,9 +679,7 @@ def _derive_albums(ids: List[str]) -> Derived:
             # never one an MBID or a Last.fm similar edge names
             cur.execute(f"""
                 DELETE FROM artists a WHERE a.id = ANY(CAST(%(a)s AS uuid[])) AND {ARTIST_UNCREDITED.format(a='a')}
-                  AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-                  AND NOT EXISTS (SELECT 1 FROM similar_artists sa
-                                  WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)""", {"a": dropped})
+                  AND {_KNOWN_BEYOND_CREDITS}""", {"a": dropped})
             if cur.rowcount:
                 logger.info("album credits: %d artist(s) no credit names any more removed", cur.rowcount)
     return out
@@ -746,7 +757,7 @@ class AlbumCredits:
             self._wake.wait()
             with self._lock:
                 self._wake.clear()
-                due, sweep, every = self._due | self._failed, self._sweep, self._every
+                due, sweep, asked_every = self._due | self._failed, self._sweep, self._every
                 self._due, self._failed, self._sweep, self._every = set(), set(), False, False
             try:
                 import mb_answers
@@ -754,20 +765,22 @@ class AlbumCredits:
                 # album's credit from it again; one that deleted it keeps
                 # what it has, each album asked for MusicBrainz's answer when
                 # its own event comes (the rows are MusicBrainz's own facts)
-                every = every and not mb_answers.required()
+                every = asked_every and not mb_answers.required()
                 if every or sweep:
                     load_meter.listening.hold()
                     due |= {r["album_id"] for r in db_query(_OWNED_BOUND_SQL if every else _DUE_SQL)}
                 done = derive_album_credits(due, between=load_meter.listening.hold)
             except Exception:
                 # The round failed whole (the database restarts, a connection
-                # broke): it is the next round's, which the database's next
-                # word — or the listener's sweep when it connects again —
-                # starts; the thread lives on
+                # broke): it is the next round's, what it was asked included,
+                # which the database's next word — or the listener's sweep
+                # when it connects again — starts; the thread lives on
                 logger.exception("album credits: a round of %d album(s) failed; taken again with the next",
                                  len(due))
                 with self._lock:
                     self._failed |= due
+                    self._sweep |= sweep
+                    self._every |= asked_every
                 continue
             with self._lock:
                 # A failed album (an artist merged away meanwhile) is taken
