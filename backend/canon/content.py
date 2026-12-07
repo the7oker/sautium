@@ -889,10 +889,11 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
 
 
 # An album's group the cascade's apply may write (B-299): its own
-# ('overlap_verified'), or none anyone set. The mint's (no confidence: the
-# album holds its tracklist), the positional tier's, the AI canon's, the
-# person's and one another node sealed stay as they are, even where the plan
-# agrees — a re-labelled group would shed its seal for nothing.
+# ('overlap_verified'), or none anyone set — and only with a group the plan
+# verified, never NULL. The mint's (no confidence: the album holds its
+# tracklist), the positional tier's, the AI canon's, the person's and one
+# another node sealed stay as they are, even where the plan agrees — a
+# re-labelled group would shed its seal for nothing.
 _APPLY_OWNS_GROUP = ("(({a}.mb_match_confidence IS NOT DISTINCT FROM 'overlap_verified'"
                      " OR ({a}.musicbrainz_id IS NULL AND {a}.mb_match_confidence IS NULL))"
                      f" AND NOT {SEALED_ELSEWHERE})")
@@ -921,21 +922,27 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                 for a in plan["albums"]:
                     if not a["verified"]:
                         continue
-                    # The group as the plan finds it, cleared too where the
-                    # plan finds none: a re-apply drops a wrong or a
-                    # compilation's group this pass set. Only its own (B-299).
-                    cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
-                                           mb_match_confidence = CASE WHEN %(rg)s::uuid IS NULL THEN NULL
-                                                ELSE 'overlap_verified'::mb_match_confidence END
-                                     WHERE a.id = %(al)s::uuid AND {_APPLY_OWNS_GROUP.format(a='a')}
-                                       AND a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid""",
-                                {"rg": a["rg_mbid"], "al": a["album_id"]})
+                    # The group as the plan verifies it, over its own alone
+                    # (B-299) — and never NULL over a group: a plan that
+                    # finds none is no evidence against the one the album
+                    # holds (a copy whose tags matched nothing), which stays,
+                    # counted; a verified other group replaces its own.
                     if a["rg_mbid"]:
+                        cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
+                                               mb_match_confidence = 'overlap_verified'
+                                         WHERE a.id = %(al)s::uuid AND {_APPLY_OWNS_GROUP.format(a='a')}
+                                           AND a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid""",
+                                    {"rg": a["rg_mbid"], "al": a["album_id"]})
                         st["albums"] += cur.rowcount
-                    if a["held_rg"] and a["held_rg"] != a["rg_mbid"]:
+                        kept = bool(a["held_rg"]) and a["held_rg"] != a["rg_mbid"]
+                    else:
+                        cur.execute("SELECT 1 FROM albums WHERE id = %s::uuid AND musicbrainz_id IS NOT NULL",
+                                    (a["album_id"],))
+                        kept = bool(cur.rowcount)
+                    if kept:
                         st["held_groups_kept"] += 1
-                        logger.debug("canon: %s keeps its group %s, the plan's is %s",
-                                     a["album_id"], a["held_rg"], a["rg_mbid"])
+                        logger.debug("canon: %s keeps its group, the plan's is %s",
+                                     a["album_id"], a["rg_mbid"])
                     if a["release_mbid"] and checked:
                         # The release that covered the album: kept on every copy
                         # of it that names no release of this group yet — the

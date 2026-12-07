@@ -1055,16 +1055,21 @@ def _credit_slot_track(db, key: dict, featured: bool = True) -> None:
     """A track a slot's key names, credited as the mint credits it: the
     credit's head its one primary (a row of its own name made where none
     is), the others featured — and, where `featured`, no featured credit
-    the key does not name."""
+    the key does not name. A key read off a track that stands
+    (canon.occurrence.slots_onto_copies: a copy's file's) names all its
+    primaries, and keeps them: a co-credit is the file's, not the slot's."""
     from sqlalchemy import text
     from transliterate import latinize
     for aid, name in [(key["head_id"], key["head"])] + key["featured"]:
         db.execute(text("INSERT INTO artists (id, name, name_latin) VALUES (:id, :n, :nl) "
                         "ON CONFLICT (id) DO NOTHING"), {"id": aid, "n": name, "nl": latinize(name)})
-    db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'primary' AND artist_id <> :a"),
-               {"t": key["track_id"], "a": key["head_id"]})
-    db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'primary', :a) "
-                    "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": key["head_id"]})
+    primaries = key.get("primaries") or [key["head_id"]]
+    db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'primary' "
+                    "AND NOT artist_id = ANY(CAST(:a AS uuid[]))"),
+               {"t": key["track_id"], "a": primaries})
+    for aid in primaries:
+        db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'primary', :a) "
+                        "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": aid})
     if featured:
         db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'featured' "
                         "AND NOT artist_id = ANY(CAST(:f AS uuid[]))"),

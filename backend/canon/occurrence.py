@@ -1017,14 +1017,16 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
 
 # A slot MusicBrainz wrote on an album with a copy, whose recording the
 # copies' files hold — on tracks none of which is the slot's: those tracks;
-# and whether the album's tracklist holds that recording at another place too.
+# and whether the album's tracklist holds that recording (by the same
+# sameness: a merged MBID is one) at another place too.
 _ONTO_COPIES_SQL = """
     SELECT s.track_id::text AS track_id, s.album_id::text AS album_id, s.disc, s.position,
            array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto,
            bool_or(EXISTS (SELECT 1 FROM album_tracks s2
                             WHERE s2.album_id = s.album_id AND s2.source = 'mb'
-                              AND s2.recording_mbid = s.recording_mbid
-                              AND (s2.disc, s2.position) <> (s.disc, s.position))) AS repeated
+                              AND s2.recording_mbid IS NOT NULL
+                              AND (s2.disc, s2.position) <> (s.disc, s.position)
+                              AND (s2.recording_mbid = s.recording_mbid OR NOT {same_slot}))) AS repeated
       FROM album_tracks s
       JOIN album_variants av ON av.album_id = s.album_id
       JOIN owned_files o ON o.album_variant_id = av.id AND o.recording_mbid IS NOT NULL
@@ -1046,17 +1048,21 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     whatever position the copy numbers it: a copy may be another edition.
     A recording the copies hold on several tracks, or the tracklist at
     several places (two positions are two tracks: which one the file is
-    is no one's to say here), leaves its slots where they are
-    (`ambiguous`). The mirror of `slots_off_owned`, and a state as it is:
-    idempotent, a slot on its file's track is not one."""
+    is no one's to say here; a merged MBID is the same recording), leaves
+    its slots where they are (`ambiguous`). The file's track keeps its
+    credits (its primaries are the file's). A moved slot another node
+    sealed is this node's own after (`made_own`). The mirror of
+    `slots_off_owned`, and a state as it is: idempotent, a slot on its
+    file's track is not one."""
     from credits import lock_credits
     from discography import move_slots
     if albums is not None and not albums:
-        return {**move_slots(db, []), "ambiguous": 0}
+        return {**move_slots(db, []), "ambiguous": 0, "made_own": 0}
     lock_credits(db)
     rows = db.execute(text(_ONTO_COPIES_SQL.format(
         scope="AND s.album_id = ANY(CAST(:albums AS uuid[]))" if albums is not None else "",
-        same_not=_SAME_RECORDING_NOT.format(a="s.recording_mbid", b="o.recording_mbid"))),
+        same_not=_SAME_RECORDING_NOT.format(a="s.recording_mbid", b="o.recording_mbid"),
+        same_slot=_SAME_RECORDING_NOT.format(a="s2.recording_mbid", b="s.recording_mbid"))),
         {"albums": sorted(albums or [])}).mappings().all()
     parts: Dict[str, Optional[dict]] = {}
     moves = []
@@ -1077,8 +1083,19 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
         moves.append((r["track_id"], r["album_id"], r["disc"], r["position"],
                       {"track_id": onto, "title": pt["title"], "occurrence": pt["occurrence"],
                        "head_id": pt["head"]["id"], "head": pt["head"]["name"],
-                       "featured": pt["featured"]}))
+                       "primaries": pt["primaries"], "featured": pt["featured"]}))
     st = {**move_slots(db, moves), "ambiguous": ambiguous}
+    # A slot another node sealed (the seed's, a peer's) and this one moved is
+    # this node's from here: its seal went with the move and no node re-seals
+    # another's row, so its copy's track would travel on no sealed slot. The
+    # place and the recording stay MusicBrainz's; the track is its file's.
+    st["made_own"] = db.execute(text("""
+        UPDATE album_tracks a SET imported = false
+          FROM unnest(CAST(:al AS uuid[]), CAST(:d AS int[]), CAST(:p AS int[])) AS m(album_id, disc, position)
+         WHERE a.imported AND a.signature IS NULL
+           AND a.album_id = m.album_id AND a.disc = m.disc AND a.position = m.position"""),
+        {"al": [m[1] for m in moves], "d": [m[2] for m in moves], "p": [m[3] for m in moves]}).rowcount \
+        if moves else 0
     if st["slots"]:
         logger.info("MusicBrainz's slots onto their copies' tracks: %s", st)
     return st
@@ -1096,6 +1113,7 @@ def _key_parts(db: Session, track: str) -> Optional[dict]:
     if head is None:
         return None
     return {"title": t["title"], "occurrence": t["occurrence"], "head": head,
+            "primaries": [c["id"] for c in credits if c["role"] == "primary"],
             "featured": [(c["id"], c["name"]) for c in credits if c["role"] == "featured"]}
 
 

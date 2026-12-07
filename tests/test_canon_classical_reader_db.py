@@ -233,7 +233,9 @@ def test_a_split_takes_the_files_own_slots_and_leaves_musicbrainzs_and_a_peers(c
     cur.execute("SELECT position, source::text, imported, track_id::text = %s FROM album_tracks ORDER BY 1",
                 (merged,))
     assert cur.fetchall() == [(1, "mb", False, True), (2, "mb", True, True)]
-    # and the freed position is the movement's
-    assert len(sign_audio._materialize_owned_tracklists(slots)) == 1
-    cur.execute("SELECT at.position FROM album_tracks at JOIN media_files mf ON mf.track_id = at.track_id")
-    assert cur.fetchall() == [(3,)]
+    # and every movement's file holds a row: the freed position, and past
+    # the places MusicBrainz's and the peer's slots hold (COPY-SLOTS-1)
+    assert len(sign_audio._materialize_owned_tracklists(slots)) == 3
+    cur.execute("SELECT at.position FROM album_tracks at JOIN media_files mf ON mf.track_id = at.track_id "
+                "ORDER BY 1")
+    assert cur.fetchall() == [(3,), (4,), (5,)]

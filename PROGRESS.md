@@ -2659,23 +2659,34 @@ and doubled tracks on the tracklist. The design session's answers (record
   fold — informational, never a gate.
 - **Two file tracks of one recording leave its slot where it is**, counted
   (Q3): which one the slot is is no one's to say here — nor which place a
-  file is of a recording the tracklist holds twice.
+  file is of a recording the tracklist holds twice (a merged MBID's too).
+  A seed's or a peer's slot this node moves is its own from then on: the
+  move shed the author's seal, and the copy's track must travel on one.
 - **The cascade's apply writes only its own group, and only a change**
   (Q4): a minted, positional, AI, person's or sealed-elsewhere group stays
   even where the plan agrees — a relabel would shed the seal for nothing —
-  and the plan's other group is counted (Q5). A minted group cleared
-  before comes back from the tracklist the album holds, never from a
-  search.
-- **A disc MusicBrainz numbers whole is one numbering** (Q6 A): the copy's
-  rows only extend it — a second disc numbered on from the first (19–36)
-  is MusicBrainz's numbering too. A disc where MusicBrainz's slots are a
-  part (another edition's leftovers) is the copy's numbering, its rows kept
-  and filled, a leftover slot's track at its file's place too: the first
-  build took any broken numbering for the copy's fault and a track's second
-  place for one too much, and on the master's copy left holes in four
-  copies' tracklists and took a 15-file album's tag rows whole; the second
-  read a disc numbered on from the first as a part and wrote a copy's 18
-  rows beside it.
+  and the plan's other group is counted (Q5). Since round 3 it never writes
+  NULL over a group: a plan that finds none is a copy that matched nothing,
+  and the destructive write wants positive evidence — a group it set wrongly
+  goes only when a plan verifies another (the narrower risk of the two; Q4
+  had let it clear its own). A minted group cleared before comes back from
+  the tracklist the album holds, never from a search.
+- **Every tagged file keeps a row, and a disc MusicBrainz numbers whole
+  keeps its numbering** (Q6 A, and the design session's answer to review
+  round 3): the carry pushes only a track with a sealed slot, and the seed
+  exports a pick's numbering whole, so the copy's rows on such a disc are
+  laid past MusicBrainz's last place in the copy's order, compacted, never
+  dropped — a place is no identity. Whole is read by MusicBrainz's track
+  count where the node holds the group's media (the slots as many as the
+  tracks of the medium they hold most recordings of), by places only where
+  it holds none; a misread costs order, never a row. The way there: the
+  first build took any broken numbering for the copy's fault and on the
+  master's copy left holes in four copies' tracklists and took a 15-file
+  album's tag rows whole; the second read a disc numbered on from the first
+  (19–36) as a part and wrote a copy's 18 rows beside it; rounds 1–2 refused
+  a row past a hole, a pregap and a file whose place a leftover held, and
+  read a leftover slot at 1 as a tracklist — files with no row, their
+  analysis off the carry (the 2026-09-03 loss's class).
 - **A seed's slot takes the place of the node's track of its recording**
   (Q10, A in this slice): seed v4's nodes held the old phantom track at the
   place, and `ON CONFLICT DO NOTHING` would have left them with two tracks
@@ -2683,7 +2694,7 @@ and doubled tracks on the tracklist. The design session's answers (record
   rule — the author's tracklist over the node's own derivation — at the
   same album id; where the node holds a copy, its own settle governs.
 - **A track merge carries `demo_plays`** (Q9): a fold never opens a second
-  full stream.
+  full stream; and an A/B sitting's passage and the gate's refusals.
 - **The repair only wakes** (Q7 A, `copy_slots_v1`): the background canon
   does the work at its seams, quiet hours included.
 - **Open**: `normalize("#4") == normalize("4")` — two songs of one artist

@@ -130,6 +130,18 @@ def _slots(cur, album):
     return [(r["disc"], r["position"], r["source"], r["title"], r["owned"]) for r in cur.fetchall()]
 
 
+def _rowless(cur):
+    """The copy's tagged files whose track holds no row of their album: the
+    carry pushes only a track with a sealed slot (round 3, Medium 1)."""
+    cur.execute("""SELECT f.raw_track_name AS t FROM media_files f
+                     JOIN album_variants av ON av.id = f.album_variant_id
+                    WHERE f.track_number IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM album_tracks at
+                                       WHERE at.album_id = av.album_id AND at.track_id = f.track_id)
+                    ORDER BY 1""")
+    return [r["t"] for r in cur.fetchall()]
+
+
 def _artist(s: Slice):
     """MusicBrainz's artist, its credit, and the node's row of it."""
     Library(s.cur, ARTIST)
@@ -220,6 +232,76 @@ def test_a_recording_at_two_places_of_the_tracklist_leaves_both_slots_where_they
             (1, "Harbour Song"), (2, "Low Tide"), (3, "Ferry"), (4, "Gulls")]
 
 
+def test_a_recording_at_two_places_under_a_merged_mbid_leaves_both_slots_where_they_are(node):
+    """MusicBrainz merged the recording at 4 into the one at 1 since the
+    mint: one recording at two places by its redirect, which the join to
+    the copy's file reads — both stay, as under one MBID. Red before: the
+    test of the second place read the MBIDs alone, and both slots folded
+    onto the file's one track (review round 3, L4)."""
+    from canon import occurrence
+    import database
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        merged = mbid()
+        cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                    "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, recs[0]))
+        cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 4",
+                    (merged, album))
+        _bind(cur, "Harbour Song" + SUFFIX, recs[0])
+        with database.SessionLocal() as db:
+            st = occurrence.slots_onto_copies(db)
+            db.commit()
+        assert (st["slots"], st["ambiguous"]) == (0, 2)
+        assert [(s[1], s[3]) for s in _slots(cur, album)] == [
+            (1, "Harbour Song"), (2, "Low Tide"), (3, "Ferry"), (4, "Gulls")]
+
+
+def test_a_seed_slot_the_settle_moves_is_this_node_s_own_to_seal(node):
+    """On a node whose phantom came from the seed the slots are the
+    master's, sealed. The move onto the copy's file's track sheds that seal
+    and no node re-seals another's row, so the moved slot becomes this
+    node's own — the next signing pass seals it and the copy's track
+    travels; the slots it did not move stay the master's, sealed. Red
+    before: the moved slot stayed imported, unsealed for good (review
+    round 3, L6)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        cur.execute("UPDATE album_tracks SET imported = true, author_pubkey = %s, signature = %s "
+                    "WHERE album_id = %s", ("aa" * 32, "5e" * 64, album))
+        _bind(cur, "Harbour Song" + SUFFIX, recs[0])
+        assert _settle()["slots_onto_copies"] == 1
+        cur.execute("SELECT position, imported, signature IS NULL AS bare FROM album_tracks "
+                    "WHERE album_id = %s ORDER BY 1", (album,))
+        assert [(r["position"], r["imported"], r["bare"]) for r in cur.fetchall()] == [
+            (1, False, True), (2, True, False), (3, True, False), (4, True, False)]
+
+
+def test_a_copy_s_co_credited_track_keeps_both_primaries_when_its_slot_folds_in(node):
+    """The copy's file credits two primaries (file_identity's co-credit);
+    the phantom track of its slot folds into the file's track, and the
+    file's two primaries stand — a slot's credit is not the file's to
+    rewrite. Red before: the fold kept the first primary of the two
+    (review round 3, L8)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        co = str(uuid.uuid4())
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Marrow Choir')", (co,))
+        cur.execute("SELECT track_id::text AS t FROM media_files WHERE raw_track_name = %s",
+                    ("Harbour Song" + SUFFIX,))
+        track = cur.fetchone()["t"]
+        cur.execute("INSERT INTO track_artists (track_id, role, artist_id) VALUES (%s, 'primary', %s)", (track, co))
+        cur.execute("SELECT artist_id::text AS a FROM track_artists WHERE track_id = %s AND role = 'primary' "
+                    "ORDER BY 1", (track,))
+        primaries = [r["a"] for r in cur.fetchall()]
+        assert len(primaries) == 2
+        _bind(cur, "Harbour Song" + SUFFIX, recs[0])
+        assert _settle()["slots_onto_copies"] == 1
+        cur.execute("SELECT artist_id::text AS a FROM track_artists WHERE track_id = %s AND role = 'primary' "
+                    "ORDER BY 1", (track,))
+        assert [r["a"] for r in cur.fetchall()] == primaries
+        assert _slots(cur, album)[0] == (1, 1, "mb", "Harbour Song" + SUFFIX, True)
+
+
 # -- D3: one numbering on MusicBrainz's discs ------------------------------------
 
 def _studies(cur):
@@ -258,15 +340,20 @@ def _studies_whole(cur, album):
     rest = [n for n in range(14, 26) if n != 19]
     assert _slots(cur, album) == (
         [(1, n, "mb", f"#{n}", True) for n in range(1, 13)]
+        + [(1, 13, "tag", "#19 (Stone Take)", True), (1, 14, "tag", "Th1 [Evening]", True),
+           (1, 15, "tag", "Room Orc. 19.53", True)]
         + [(2, 1, "mb", "Opal Calx", True)] + [(2, k, "mb", f"#{n}", True) for k, n in zip(range(2, 13), rest)])
+    assert _rowless(cur) == []
 
 
 def test_a_copy_numbering_two_discs_as_one_leaves_musicbrainz_s_tracklist_whole(node):
     """The second disc's slots go onto the copy's tracks #14–#25, and the
     copy's rows never stand beside them: no second place of a track the
-    tracklist holds, no row past a hole (#19, 26, 27 hold none). Red
-    before: the second disc stayed on its phantom tracks and the copy's
-    rows #14–#27 opened a hole at 13 of the first."""
+    tracklist holds, and #19 (a take MusicBrainz lacks), 26 and 27 laid
+    past the first disc's last place, 13–15 — every file on a row, no hole.
+    Red before: the second disc stayed on its phantom tracks and the copy's
+    rows #14–#27 opened a hole at 13 of the first; on the round-2 rule #19,
+    26 and 27 held no row (review round 3, Medium 1)."""
     with _cur(node) as cur:
         album = _studies(cur)
         _settle()
@@ -303,9 +390,9 @@ def test_a_tracklist_numbering_on_across_discs_stays_musicbrainz_s_numbering(nod
 
 def test_the_rows_a_copy_broke_a_pick_s_tracklist_with_go_at_the_next_signing(node):
     """The master's state as 0.3.5 left it — the copy's rows #14–#27 on the
-    first disc beside MusicBrainz's, the album a pick of the seed — goes:
-    the second places, and the rows past the hole, a pick's too (its
-    tracklist is the seed's export, whole)."""
+    first disc beside MusicBrainz's, the album a pick of the seed: the
+    second places go, and the rows past the hole are laid on from 13, a
+    pick's too (its tracklist is the seed's export, whole)."""
     with _cur(node) as cur:
         album = _studies(cur)
         cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (album,))
@@ -318,34 +405,111 @@ def test_the_rows_a_copy_broke_a_pick_s_tracklist_with_go_at_the_next_signing(no
         _studies_whole(cur, album)
 
 
-def test_a_bonus_track_past_the_last_place_extends_the_disc_and_one_past_a_hole_is_refused(node):
-    """The bonus at 5 takes it; one at 7 past the hole is refused, and so is
-    a pregap file at 0 before MusicBrainz's first place — which no longer
-    counts in the bonus's rank (review round 2: it pushed 5 to "the second
-    past the last")."""
+@pytest.mark.parametrize("minted", ("as it stands", "under a merged MBID", "under a merged MBID, answered",
+                                    "with another release's recording"))
+def test_the_copy_s_files_past_musicbrainz_s_last_place_are_laid_after_it_in_the_copy_s_order(
+        node, monkeypatch, minted):
+    """A pregap file at 0, a bonus at 5 and a hidden track at 7 past a hole:
+    each keeps a row, laid past MusicBrainz's last place in the copy's
+    order, compacted — 5, 6, 7. Red on the round-2 rule: the pregap and the
+    hidden track held no row, their analysis off every sealed slot (review
+    round 3, Medium 1). A slot minted under an MBID MusicBrainz has merged
+    since is the medium's recording still, on the dump (its redirect) and
+    on a node fed by slices (the answer's forward), and a slot whose
+    recording is another release's holds its place still: the slots are
+    as many as the medium's tracks, the disc MusicBrainz's numbering — the
+    copy's file of the slot's song, a track of its own, laid with the rest.
+    Red on the first round-3 build, which read a merged MBID as another
+    recording, and asked every slot's recording of the medium: on the
+    master's copy a box numbered on across two discs, a third of its slots
+    on compilations' recordings, went to the copy's numbering, 18 of its
+    tracks at two places."""
     with _cur(node) as cur:
         album, recs = _lanterns(cur)
+        if minted == "with another release's recording":
+            cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 2",
+                        (mbid(), album))
+        elif minted != "as it stands":
+            merged = mbid()
+            cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 2",
+                        (merged, album))
+            if minted == "under a merged MBID":
+                cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                            "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, recs[1]))
+            else:
+                cur.execute("INSERT INTO mbws_answers (kind, mbid, status, target) "
+                            "VALUES ('recording', %s, 'forwarded', %s)", (merged, recs[1]))
         _scan("Lanterns", [(1, 0, "Pregap Hiss", 4.0), (1, 5, "Pier Bonus", 180.0), (1, 7, "Hidden Track", 90.0)])
         for (t, _), r in zip(SONGS, recs):
             _bind(cur, t + SUFFIX, r)
         _settle()
+        if minted == "under a merged MBID, answered":
+            import mb_answers
+            cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE id = %s", (album,))
+            release = mbid()
+            cur.execute("INSERT INTO mbws_releases (mbid, title, release_group) VALUES (%s, 'Lanterns', %s)",
+                        (release, cur.fetchone()["g"]))
+            for n, ((t, ms), r) in enumerate(zip(SONGS, recs), 1):
+                cur.execute("INSERT INTO mbws_tracks (release, disc, position, title, length_ms, recording) "
+                            "VALUES (%s, 1, %s, %s, %s, %s)", (release, n, t, ms, r))
+            cur.execute("TRUNCATE mb_track")
+            monkeypatch.setattr(mb_answers, "required", lambda: True)
         _materialise(node)
-        assert [s[:4] for s in _slots(cur, album)][4:] == [(1, 5, "tag", "Pier Bonus")]
+        laid = ["Pregap Hiss", "Pier Bonus", "Hidden Track"]
+        if minted == "with another release's recording":
+            laid[1:1] = ["Low Tide" + SUFFIX]
+        assert [s[:4] for s in _slots(cur, album)][4:] == [
+            (1, n, "tag", t) for n, t in enumerate(laid, 5)]
+        assert _rowless(cur) == []
         assert _materialise(node) == []
+
+
+def test_a_deluxe_copy_over_a_standard_tracklist_keeps_a_row_for_each_file(node):
+    """A deluxe copy of 20, reordered, over MusicBrainz's standard 12: the
+    twelve on MusicBrainz's slots, the eight others laid 13–20 in the
+    copy's order, every file on a row, and the next signing changes
+    nothing. Red on the round-2 rule: the copy's 11 and 17–20 held no row
+    (the reviewer's shape, round 3)."""
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        artist_mbid, credit = _artist(s)
+        group = mbid()
+        std = [(f"Shore {n}", 200000 + n * 1000, mbid()) for n in range(1, 13)]
+        s.release(mbid(), "Shores", s.release_group(group, "Shores", credit), credit, std)
+        album = _mint(group, "Shores", artist_mbid)
+        at = list(range(1, 11)) + [13, 12]          # the copy swaps the last two
+        extras = [11] + list(range(14, 21))
+        files = [(1, n, f"Shore {k}" + SUFFIX, (ms + 300) / 1000) for k, ((_, ms, _), n) in enumerate(zip(std, at), 1)]
+        files += [(1, n, f"Extra {n}", 150.0) for n in extras]
+        _scan("Shores", files)
+        for k, (_, _, rec) in enumerate(std, 1):
+            _bind(cur, f"Shore {k}" + SUFFIX, rec)
+        _settle()
+        _materialise(node)
+        held = _slots(cur, album)
+        assert [h[:4] for h in held] == (
+            [(1, k, "mb", f"Shore {k}" + SUFFIX) for k in range(1, 13)]
+            + [(1, 12 + i, "tag", f"Extra {n}") for i, n in enumerate(extras, 1)])
+        assert _rowless(cur) == []
+        assert _materialise(node) == [] and _slots(cur, album) == held
 
 
 def test_a_disc_where_musicbrainz_s_slots_are_a_part_stays_the_copy_s_to_fill(node):
     """MusicBrainz's slots at 2 and 4 alone — another edition's leftovers
     (on the master's copy, 3 of them beside a copy of 15) — number no disc:
-    the copy's rows fill the places they leave, and stay at the next
-    signing."""
+    the copy's rows fill the places they leave, its files whose places the
+    leftovers hold are laid past the disc's last (their tracks are not the
+    leftovers': nothing bound them), and all stay at the next signing."""
     with _cur(node) as cur:
         album, _recs = _lanterns(cur)
         cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position IN (1, 3)", (album,))
-        assert len(_materialise(node)) == 2
-        assert [s[:3] for s in _slots(cur, album)] == [(1, 1, "tag"), (1, 2, "mb"), (1, 3, "tag"), (1, 4, "mb")]
+        assert len(_materialise(node)) == 4
+        assert [s[:4] for s in _slots(cur, album)] == [
+            (1, 1, "tag", "Harbour Song" + SUFFIX), (1, 2, "mb", "Low Tide"), (1, 3, "tag", "Ferry" + SUFFIX),
+            (1, 4, "mb", "Gulls"), (1, 5, "tag", "Low Tide" + SUFFIX), (1, 6, "tag", "Gulls" + SUFFIX)]
+        assert _rowless(cur) == []
         assert _materialise(node) == []
-        assert len(_slots(cur, album)) == 4
+        assert len(_slots(cur, album)) == 6
 
 
 def test_a_leftover_slot_on_a_file_s_track_leaves_the_copy_s_numbering_whole(node):
@@ -353,7 +517,8 @@ def test_a_leftover_slot_on_a_file_s_track_leaves_the_copy_s_numbering_whole(nod
     holds: the settle puts it on the file's track, and the copy's own row of
     that track stays at 1 — the disc is the copy's numbering; taking the row
     would leave a hole there (four such discs on the master's copy with the
-    first build). File 3's place is the leftover's."""
+    first build). File 3's place is the leftover's: its row is laid past
+    the disc's last place (round 2 left it none)."""
     with _cur(node) as cur:
         album, recs = _lanterns(cur)
         cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position > 1", (album,))
@@ -364,8 +529,52 @@ def test_a_leftover_slot_on_a_file_s_track_leaves_the_copy_s_numbering_whole(nod
         _materialise(node)
         held = _slots(cur, album)
         assert [s[:4] for s in held] == [(1, 1, "tag", "Harbour Song" + SUFFIX), (1, 2, "tag", "Low Tide" + SUFFIX),
-                                         (1, 3, "mb", "Harbour Song" + SUFFIX), (1, 4, "tag", "Gulls" + SUFFIX)]
+                                         (1, 3, "mb", "Harbour Song" + SUFFIX), (1, 4, "tag", "Gulls" + SUFFIX),
+                                         (1, 5, "tag", "Ferry" + SUFFIX)]
+        assert _rowless(cur) == []
         assert _materialise(node) == [] and _slots(cur, album) == held
+
+
+@pytest.mark.parametrize("held", ("the release", "the release, answered", "nothing of the group"))
+def test_a_leftover_slot_at_the_first_place_is_no_tracklist_and_costs_no_file_its_row(node, monkeypatch, held):
+    """Another edition's one slot, at 1, of the recording the copy's file 3
+    holds. Where the node holds the group's release (a medium of four: the
+    dump's, or on a node fed by slices MusicBrainz's answer), the slot is a
+    part, read exactly: the disc is the copy's, file 1's place the
+    leftover's and its row laid at 5. Where it holds nothing of the group,
+    the slot's places read as a whole tracklist of one: the copy's other
+    rows laid after it, 2–4 — their order the cost, never a row. Red on the
+    round-2 rule: files 1 and 4 held no row (review round 3, Medium 2)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position <> 3", (album,))
+        cur.execute("UPDATE album_tracks SET position = 1 WHERE album_id = %s", (album,))
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        assert _settle()["slots_onto_copies"] == 1
+        if held != "the release":
+            cur.execute("TRUNCATE mb_track")
+        if held == "the release, answered":
+            import mb_answers
+            cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE id = %s", (album,))
+            release = mbid()
+            cur.execute("INSERT INTO mbws_releases (mbid, title, release_group) VALUES (%s, 'Lanterns', %s)",
+                        (release, cur.fetchone()["g"]))
+            for n, ((t, ms), r) in enumerate(zip(SONGS, recs), 1):
+                cur.execute("INSERT INTO mbws_tracks (release, disc, position, title, length_ms, recording) "
+                            "VALUES (%s, 1, %s, %s, %s, %s)", (release, n, t, ms, r))
+            monkeypatch.setattr(mb_answers, "required", lambda: True)
+        _materialise(node)
+        held_rows = [s[:4] for s in _slots(cur, album)]
+        if held != "nothing of the group":
+            assert held_rows == [(1, 1, "mb", "Ferry" + SUFFIX), (1, 2, "tag", "Low Tide" + SUFFIX),
+                                 (1, 3, "tag", "Ferry" + SUFFIX), (1, 4, "tag", "Gulls" + SUFFIX),
+                                 (1, 5, "tag", "Harbour Song" + SUFFIX)]
+        else:
+            assert held_rows == [(1, 1, "mb", "Ferry" + SUFFIX), (1, 2, "tag", "Harbour Song" + SUFFIX),
+                                 (1, 3, "tag", "Low Tide" + SUFFIX), (1, 4, "tag", "Gulls" + SUFFIX)]
+        assert _rowless(cur) == []
+        assert _materialise(node) == []
 
 
 # -- D2: the group the album holds -----------------------------------------------
@@ -399,24 +608,24 @@ def _group(cur, album):
 
 
 def test_the_cascade_s_apply_writes_only_its_own_group_and_only_a_change(node):
-    """Its own ('overlap_verified') or none: written where the plan differs
-    — another group, or cleared (a compilation's it once set) — its
-    updated_at moved; the same group again is no write at all. Before, every
-    verified album took the plan's group, NULL included, its updated_at
-    left as it was."""
+    """Its own ('overlap_verified') or none: written where the plan verifies
+    another group, its updated_at moved; a plan that finds none leaves the
+    group it holds, counted (round 3: never NULL over a group); the same
+    group again is no write at all. Before, every verified album took the
+    plan's group, NULL included, its updated_at left as it was."""
     with _cur(node) as cur:
         own, _ = _grouped(cur, "overlap_verified")
-        cleared, _ = _grouped(cur, "overlap_verified")
+        cleared, cleared_group = _grouped(cur, "overlap_verified")
         same, same_group = _grouped(cur, "overlap_verified")
         bare = Library(cur.connection.cursor(), ARTIST).album("Bare", [("Song", 200.0)])
         before = {a: _group(cur, a)[2] for a in (own, cleared, same, bare)}
         other = mbid()
         _apply([(own, None)], other)
-        _apply([(cleared, None)], None)
+        assert _apply([(cleared, None)], None)["held_groups_kept"] == 1
         _apply([(same, None)], same_group)
         _apply([(bare, None)], other)
         assert _group(cur, own)[:2] == (other, "overlap_verified") and _group(cur, own)[2] > before[own]
-        assert _group(cur, cleared)[:2] == (None, None) and _group(cur, cleared)[2] > before[cleared]
+        assert _group(cur, cleared) == (cleared_group, "overlap_verified", before[cleared])
         assert _group(cur, same) == (same_group, "overlap_verified", before[same])
         assert _group(cur, bare)[:2] == (other, "overlap_verified")
 
@@ -669,3 +878,31 @@ def test_a_fold_keeps_the_demo_channel_s_one_full_play(node, new_played):
     with _cur(node) as cur:
         cur.execute("SELECT track_id::text AS t, played_at::date::text AS d FROM demo_plays")
         assert [(r["t"], r["d"]) for r in cur.fetchall()] == [(new, "2026-03-01")]
+
+
+def test_a_fold_carries_the_track_s_sittings_and_the_gate_s_refusals(node):
+    """A phantom track folded into the copy's keeps an A/B sitting's
+    passage of it (its link was SET NULL) and the gate's refusal of a
+    peer's seal of it (it went with the old track). Red before: the sitting
+    lost its track, the refusal was gone (review round 3, L10)."""
+    import database
+    from canon.identity import _update_track_uuid
+    old, new = str(uuid.uuid4()), str(uuid.uuid4())
+    with _cur(node) as cur:
+        for t in (old, new):
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Gulls')", (t,))
+        cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('Bench') RETURNING id")
+        endpoint = cur.fetchone()["id"]
+        cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
+                                                    track_id, from_s, length_s, tolerance_s)
+                       VALUES (%s, '5.0', 'pcm', '1x', false, 'pair', %s, 10, 8, 0.15)""", (endpoint, old))
+        cur.execute("INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason) "
+                    "VALUES (%s, %s, 1, 'a test')", (old, "d" * 32))
+    with database.SessionLocal() as db:
+        _update_track_uuid(db, old, new)
+        db.commit()
+    with _cur(node) as cur:
+        cur.execute("SELECT track_id::text AS t FROM hqp_ab_sittings")
+        assert [r["t"] for r in cur.fetchall()] == [new]
+        cur.execute("SELECT track_id::text AS t, seal_digest AS d FROM sync_refusals")
+        assert [(r["t"], r["d"]) for r in cur.fetchall()] == [(new, "d" * 32)]
