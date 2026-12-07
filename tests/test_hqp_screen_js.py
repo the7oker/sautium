@@ -220,3 +220,42 @@ def test_before_the_setup_the_intro_says_what_it_gives_where_and_as_whom():
             "Sautium runs as: <code>cd ~/sautium &amp;&amp; ./sautium hqplayer</code>") in text
     assert 'data-copy-text="cd ~/sautium &amp;&amp; ./sautium hqplayer"' in text
     assert out["none"] == ""
+
+
+HERE_ROWS_DRIVER = r"""
+'use strict';
+const escapeHtml = (s) => String(s);
+const copyButtonHtml = (attr, label) => `<button ${attr}>${label}</button>`;
+const hqpHereWaits = () => false;
+const hqpHereFailure = () => '';
+const hqpHereState = () => 'running';
+const noticeState = () => '';
+const HQP_HERE_ACTS = [];
+const HQP_HERE_WORDS = { running: 'Running' };
+%(setup)s
+%(switch)s
+%(here)s
+const rows = %(rows)s;
+const settings = { 'auto-family': 'grayed', 'dac-bits': '24', 'dsd-48k': 'on', log: 'off',
+                   network: 'on', 'short-buffer': null };
+process.stdout.write(JSON.stringify(hqpHereHtml({ agent: true, here: true, controllable: true, rows,
+  host: { settings, cards: [] }, requests: {}, dac: {} }, {})));
+"""
+
+
+def test_the_settings_block_draws_the_nodes_one_list():
+    """HQP-HERE-2 item 3: the block's rows are host_channel.HQP_ROWS — a
+    switch for on/off, a picker with HQPlayer's values in their words —
+    each only where HQPlayer's files say it; Control from network only to
+    be turned on."""
+    import host_channel
+    rows = json.dumps([{**r, "values": [list(v) for v in r["values"]]} for r in host_channel.HQP_ROWS])
+    html = " ".join(_run(HERE_ROWS_DRIVER % {"setup": _const("HQP_HERE_SETUP"),
+                                             "switch": _const("hqpHereSwitch"),
+                                             "here": _function("hqpHereHtml(said, refused)"),
+                                             "rows": rows}).split())
+    assert 'data-here-set="auto-family">Default or lower</button>' in html
+    assert 'data-here-set="dac-bits">24</button>' in html
+    assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
+    assert 'data-here-set="log" aria-pressed="false"' in html
+    assert 'data-here-set="network"' not in html and 'data-here-set="short-buffer"' not in html

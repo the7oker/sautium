@@ -1453,6 +1453,12 @@ ALSA_CARD_LINE = re.compile(r"\s*(\d+)\s+\[([A-Za-z0-9_]{1,15})\s*\]:\s*(.*)")
 ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
 
 
+# The element of the output backend HQPlayer uses (`engine@type`: alsa,
+# network, …): its DAC bits, DSD packing, buffer and 48k DSD are kept per
+# backend, as its window shows them for the one selected
+OUTPUT = "@output"
+
+
 class _Edit:
     """One attribute of one element of settings.xml, or one key of a section
     of the .conf, as the file holds it."""
@@ -1465,18 +1471,38 @@ def _flag(file: str, element: str, attribute: str, on: str = "1", off: str = "0"
     return {"on": [_Edit(file, element, attribute, on)], "off": [_Edit(file, element, attribute, off)]}
 
 
+def _element(text: str, element: str) -> Optional[str]:
+    """The element an edit names, OUTPUT resolved against `text`'s own
+    `engine@type`; None where that is not one of HQPlayer's backend names."""
+    if element != OUTPUT:
+        return element
+    kind = _xml_value(text, "engine", "type")
+    return kind if kind is not None and re.fullmatch(r"[a-z][a-z0-9_]{0,15}", kind) else None
+
+
 # The allowlist: a key → its values → what each writes. Nothing of volume
 # (its ceiling raised could hurt ears or speakers — §9 Q7); the device only
 # among the cards this machine has (_device_edits). The node's own copy of
 # the keys and values is host_channel.HQP_SETTINGS (a test holds the two
 # together).
+#
+# Each key is a control of HQPlayer Desktop's Settings dialog (manual 6.2.0
+# § 4; HQP-HERE-2 § 0.4 lists every control, in or out, with its reason),
+# its values as the window offers them.
 HQP_SETTINGS = {
+    # Outputs › Adaptive rate, a three-state box: (adaptive_rate, auto_family)
     "auto-family": {"on": [_Edit("xml", "engine", "adaptive_rate", "1"), _Edit("xml", "engine", "auto_family", "1")],
+                    "grayed": [_Edit("xml", "engine", "adaptive_rate", "1"),
+                               _Edit("xml", "engine", "auto_family", "0")],
                     "off": [_Edit("xml", "engine", "adaptive_rate", "0"), _Edit("xml", "engine", "auto_family", "0")]},
+    "dsd-48k": _flag("xml", OUTPUT, "any_dsd"),
+    "short-buffer": _flag("xml", "engine", "short_buffer"),
+    "quick-pause": _flag("xml", "engine", "quick_pause"),
+    "dsd-6db": _flag("xml", "engine", "dsd_6db"),
     "direct-sdm": _flag("xml", "engine", "direct_sdm"),
     "log": _flag("xml", "log", "enabled"),
     "network": _flag("conf", "MainWindow", "network", "true", "false"),
-    "dac-bits": {bits: [_Edit("xml", "alsa", "dac_bits", bits)] for bits in ("0", "16", "24", "32")},
+    "dac-bits": {bits: [_Edit("xml", OUTPUT, "dac_bits", bits)] for bits in ("0", "16", "24", "32")},
     "alsa-device": None,            # a card of this machine's: _device_edits
 }
 
@@ -1601,7 +1627,7 @@ def hqp_settings(record: dict) -> Dict[str, Optional[str]]:
             continue
         found[key] = None
         for value, edits in values.items():
-            held = [(_xml_value(xml, e.element, e.attribute) if e.file == "xml"
+            held = [(_xml_value(xml, _element(xml, e.element) or "", e.attribute) if e.file == "xml"
                      else _conf_value(conf, e.element, e.attribute)) for e in edits]
             if all(h == e.value for h, e in zip(held, edits)):
                 found[key] = value
@@ -1775,10 +1801,12 @@ def _apply(text: str, file: str, edits: List[_Edit]) -> str:
     HQPlayer keeps that setting elsewhere, or not at all."""
     for e in (e for e in edits if e.file == file):
         if file == "xml":
-            tag = _start_tag(text, e.element)
+            element = _element(text, e.element)
+            tag = _start_tag(text, element) if element else None
             found = list(re.finditer(rf'(\s{re.escape(e.attribute)}=")([^"<>&]*)(")', tag.group(0))) if tag else []
             if len(found) != 1:
-                raise Refusal("refused", f"this HQPlayer does not keep {e.element}@{e.attribute} in settings.xml")
+                raise Refusal("refused", f"this HQPlayer does not keep {element or 'its output'}@{e.attribute} "
+                                         "in settings.xml")
             start = tag.start() + found[0].start(2)
             text = text[:start] + e.value + text[tag.start() + found[0].end(2):]
         else:

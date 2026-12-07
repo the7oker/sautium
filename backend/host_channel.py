@@ -53,17 +53,30 @@ OUTCOMES = {
     "diagnostics": {"done", "floor", "failed"},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
-# The settings of HQPlayer's the agent writes to its files, and their values
-# (scripts/host_agent.HQP_SETTINGS — a test holds the two together). The
-# device is a card of the host's, by its id: `<id>-<device number>`.
-HQP_SETTINGS = {
-    "auto-family": ("on", "off"),
-    "direct-sdm": ("on", "off"),
-    "log": ("on", "off"),
-    "network": ("on", "off"),
-    "dac-bits": ("0", "16", "24", "32"),
-    "alsa-device": None,
-}
+# The settings of HQPlayer's the agent writes to its files: the one list the
+# HQPlayer screen's "HQPlayer's own settings" draws (each row: the key, the
+# label HQPlayer's Settings dialog gives it, and its values with their
+# words — on/off alone is a switch), and the names the node may ask
+# (scripts/host_agent.HQP_SETTINGS holds the same keys and values: a test
+# holds the two together). The Output row is a card of the host's, by its
+# id: `<id>-<device number>`.
+_ONOFF = (("on", "On"), ("off", "Off"))
+HQP_ROWS = (
+    {"key": "auto-family", "label": "Adaptive rate",
+     "values": (("off", "Off — the rate set"), ("grayed", "Default or lower"),
+                ("on", "A multiple of the source's"))},
+    {"key": "dac-bits", "label": "DAC bits",
+     "values": (("0", "Auto"), ("16", "16"), ("24", "24"), ("32", "32"))},
+    {"key": "dsd-48k", "label": "48k DSD", "values": _ONOFF},
+    {"key": "short-buffer", "label": "Short buffer", "values": _ONOFF},
+    {"key": "quick-pause", "label": "Quick pause", "values": _ONOFF},
+    {"key": "dsd-6db", "label": "DSD sources: 6 dB gain", "values": _ONOFF},
+    {"key": "direct-sdm", "label": "DirectSDM", "values": _ONOFF},
+    {"key": "log", "label": "Log file", "values": _ONOFF},
+    {"key": "network", "label": "Control from network", "values": _ONOFF},
+)
+HQP_SETTINGS = {**{row["key"]: tuple(v for v, _ in row["values"]) for row in HQP_ROWS},
+                "alsa-device": None}
 # What the view says of HQPlayer's files beside them, never written: its
 # output backend, and its CUDA offload (the benchmark's context)
 HQP_READ_ONLY = ("output", "cuda")

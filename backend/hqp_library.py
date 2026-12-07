@@ -469,7 +469,7 @@ def local_engine() -> EngineSettings:
 
 NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
 # The host agent's words for "Auto rate family" (host_agent.HQP_SETTINGS)
-_ADAPTIVE_OF_VIEW = {"on": "checked", "off": "not checked"}
+_ADAPTIVE_OF_VIEW = {"on": "checked", "grayed": "grayed", "off": "not checked"}
 
 
 def _engine_of_view(settings: Dict[str, Any]) -> EngineSettings:

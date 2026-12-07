@@ -103,8 +103,25 @@ def test_the_agent_and_the_node_agree_on_the_settings():
         if values is not None:
             assert set(values) == set(host_channel.HQP_SETTINGS[key]), key
     assert set(host_channel.HQP_VERBS) <= set(host_channel.VERBS)
-    assert not any("volume" in e.attribute for values in ha.HQP_SETTINGS.values() if values
-                   for edits in values.values() for e in edits)
+    assert not any("volume" in e.attribute or e.attribute == "gain_comp"
+                   for values in ha.HQP_SETTINGS.values() if values for edits in values.values() for e in edits)
+    # the screen's rows are the node's list: every key once, each value with its words
+    keys = [row["key"] for row in host_channel.HQP_ROWS]
+    assert len(keys) == len(set(keys)) and set(keys) | {"alsa-device"} == set(host_channel.HQP_SETTINGS)
+    assert all(label for row in host_channel.HQP_ROWS for _, label in row["values"])
+
+
+def test_a_backends_own_setting_goes_to_the_backend_hqplayer_uses():
+    """DAC bits and 48k DSD are kept per output backend: written where
+    `engine@type` names, as HQPlayer's window shows the selected one's."""
+    nets = PI_XML.replace('type="alsa"', 'type="network"').replace(
+        "  <alsa ", '  <network any_dsd="0" dac_bits="32" device="x"/>\n  <alsa ')
+    after = ha._apply(nets, "xml", ha.HQP_SETTINGS["dac-bits"]["24"])
+    assert after == nets.replace('<network any_dsd="0" dac_bits="32"', '<network any_dsd="0" dac_bits="24"')
+    after = ha._apply(PI_XML, "xml", ha.HQP_SETTINGS["dsd-48k"]["off"])
+    assert after == PI_XML.replace('<alsa any_dsd="1"', '<alsa any_dsd="0"')
+    with pytest.raises(ha.Refusal, match="its output"):
+        ha._apply(PI_XML.replace(' type="alsa"', ""), "xml", ha.HQP_SETTINGS["dac-bits"]["24"])
 
 
 @pytest.mark.parametrize("name", [
@@ -159,7 +176,8 @@ def test_a_setting_this_hqplayer_does_not_keep_there_is_refused():
 def test_the_settings_are_read_in_the_allowlists_words(hqp):
     found = ha.hqp_settings(hqp["record"])
     assert found == {"auto-family": "on", "direct-sdm": "off", "log": "off", "network": "on",
-                     "dac-bits": "0", "alsa-device": "Standa-0", "output": "alsa", "cuda": "0"}
+                     "dac-bits": "0", "dsd-48k": "on", "short-buffer": None, "quick-pause": None,
+                     "dsd-6db": None, "alsa-device": "Standa-0", "output": "alsa", "cuda": "0"}
 
 
 # -- the verbs -------------------------------------------------------------------

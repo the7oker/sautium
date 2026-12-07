@@ -11341,9 +11341,9 @@
     running: 'Running', stopped: 'Stopped', not_answering: 'Not answering',
     starting: 'Starting…', stopping: 'Stopping…', restarting: 'Restarting…',
   };
-  const HQP_ONOFF = [['auto-family', 'Auto rate family'], ['direct-sdm', 'Direct SDM'],
-                     ['log', 'Log'], ['network', 'Control from network']];
-  const HQP_DAC_BITS = { 0: 'Auto', 16: '16', 24: '24', 32: '32' };
+  // A row of "HQPlayer's own settings" (the node's one list, host_channel
+  // HQP_ROWS) is a switch when its values are on and off alone
+  const hqpHereSwitch = (row) => row.values.length === 2 && row.values.every(([v]) => v === 'on' || v === 'off');
   // The block of the HQPlayer screen, drawn only where the HQPlayer this
   // node drives is on this computer and a host agent is installed.
   // `refused`: a request the node did not take, { act, set }.
@@ -11391,23 +11391,23 @@
           <div class="hqp-row"><span class="hqp-row-label">Output</span>
             <button class="hqp-select" type="button" data-here-set="alsa-device"${cards.length ? off : ' disabled'}>${
               escapeHtml(card ? card.name || card.id : device || '—')}</button></div>` : '';
-      // "Control from network" is offered only to be turned on: whether
-      // HQPlayer answers this node on loopback with it off is not read yet
-      // (HQP-SERVICE-1 §9's first point, E-1) — off, the node may lose it
-      const onOff = HQP_ONOFF.filter(([key]) => v[key] != null && (key !== 'network' || v[key] === 'off'))
-        .map(([key, label]) => `
-          <div class="hqp-row"><span class="hqp-row-label">${label}</span>
-            <button class="toggle${v[key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${key}"
-                    aria-pressed="${v[key] === 'on'}"${off}><span class="knob"></span></button></div>`).join('');
-      const bits = v['dac-bits'] == null ? '' : `
-          <div class="hqp-row"><span class="hqp-row-label">DAC bits</span>
-            <button class="hqp-select" type="button" data-here-set="dac-bits"${off}>${
-              escapeHtml(HQP_DAC_BITS[v['dac-bits']] || v['dac-bits'])}</button></div>`;
+      // Each row of the one list this HQPlayer's files say. "Control from
+      // network" is offered only to be turned on: whether HQPlayer answers
+      // this node on loopback with it off is not read yet (HQP-SERVICE-1 §9's
+      // first point, E-1) — off, the node may lose it
+      const rows = (said.rows || []).filter(r => v[r.key] != null && (r.key !== 'network' || v[r.key] === 'off'))
+        .map(r => hqpHereSwitch(r) ? `
+          <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
+            <button class="toggle${v[r.key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${r.key}"
+                    aria-pressed="${v[r.key] === 'on'}"${off}><span class="knob"></span></button></div>` : `
+          <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
+            <button class="hqp-select" type="button" data-here-set="${r.key}"${off}>${
+              escapeHtml((r.values.find(([id]) => id === v[r.key]) || [null, v[r.key]])[1])}</button></div>`).join('');
       const setFailure = refused.set || hqpHereFailure(req, ['hqplayer-set']);
       settings = `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer's own settings</div>
-          ${outputRow}${onOff}${bits}
+          ${outputRow}${rows}
           <p class="hqp-row-hint is-left">HQPlayer restarts to take it.</p>
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
         </section>`;
@@ -11608,14 +11608,14 @@
           options: (host.cards || []).map(c => ({ id: c.id === card ? current : `${c.id}-0`, label: c.name || c.id })),
           currentId: current,
         });
-      } else if (key === 'dac-bits') {
-        value = await openSettingsPicker({
-          title: 'DAC bits',
-          options: Object.entries(HQP_DAC_BITS).map(([id, label]) => ({ id, label })),
-          currentId: current,
-        });
       } else {
-        value = el.classList.contains('on') ? 'off' : 'on';
+        const row = (here.rows || []).find(r => r.key === key);
+        value = hqpHereSwitch(row) ? (el.classList.contains('on') ? 'off' : 'on')
+          : await openSettingsPicker({
+            title: row.label,
+            options: row.values.map(([id, label]) => ({ id, label })),
+            currentId: current,
+          });
       }
       if (value == null || value === current) return;
       if (hqpPlaysThrough(here)) {

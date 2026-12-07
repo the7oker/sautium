@@ -635,6 +635,6 @@ def summary(asked: bool = False) -> Dict[str, Any]:
     view = host_view() if host_channel.available() else None
     address = here()
     return {"agent": host_channel.available(), "here": address is not None,
-            "host": view, "controllable": controllable(view),
+            "host": view, "controllable": controllable(view), "rows": host_channel.HQP_ROWS,
             "dac": dac_state(), "answer": look() if asked and address is not None else None,
             "restarted_by_node": restarted_by_node(), "plays": plays()}
