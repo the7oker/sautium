@@ -825,6 +825,11 @@ async def lifespan(app: FastAPI):
     # starts: one inside them holds from its first seam
     from routers.settings import start_quiet_hours
     start_quiet_hours()
+    # The models' give-backs on a thread of this one's making: one a
+    # background thread made would run in the background's share at nice 19,
+    # and a person's next load waits on its give-back (QUIET-PI-1)
+    import model_cache
+    model_cache.start_residency()
 
     # The fingerprint self-test, before anything could analyse: its verdict
     # is logged now and kept for the analysis passes and the notices.
@@ -2974,10 +2979,10 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
     def _cancel_flag():
         return state["cancel_requested"]
 
-    # Nobody waits on an item of it: the background's share, before any model
-    import hardware_profile
-    hardware_profile.into_the_share()
     try:
+        # Nobody waits on an item of it: the background's share, before any model
+        import hardware_profile
+        hardware_profile.into_the_share()
         state["step"] = "running"
         _notify_library_subs_safe()
         # Imported inside the try: anything raised before `finally` leaves

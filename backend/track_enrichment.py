@@ -173,13 +173,18 @@ def run_parallel_enrichment(
         _update_progress()
 
     def _seam():
-        from device import give_way
+        from device import give_way, step_out
         # Between two batches, the last one committed: wait while HQPlayer
-        # plays here (LISTEN-YIELD-1) or the quiet hours are on (QUIET-PI-1).
-        # The lane stays the run's: what else takes it — the text half, a
-        # stream's analysis — waits the same. A Stop while it waits for its
-        # turn again ends the run there
-        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
+        # plays here (LISTEN-YIELD-1), the lane the run's — what else takes
+        # it, a stream's analysis among them, waits for the music the same —;
+        # then for the quiet hours' end (QUIET-PI-1) outside it: a stream's
+        # analysis does not wait for them (Q2), and the run asks for its turn
+        # again at their end. A Stop while it waits for a turn ends the run there
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said)
+        if (not left_the_lane and load_meter.listening.holds(quiet=True)
+                and not step_out(lambda: load_meter.listening.hold(
+                    stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True), stop=cancel_flag)):
+            left_the_lane.append(True)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
         if not left_the_lane and not give_way(stop=cancel_flag):

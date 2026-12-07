@@ -182,6 +182,54 @@ def test_a_change_of_the_setting_wakes_the_thread_at_once(night):
     p.items.put(None)
 
 
+def test_a_step_of_the_wall_clock_wakes_the_thread_to_read_the_hours_again(night):
+    """A Pi with no RTC battery boots on the clock its last shutdown wrote —
+    00:03, inside the hours — and NTP steps it to 09:05: the kernel's word
+    wakes the thread, which would else hold the night's work until 08:00 by
+    the monotonic clock, 17:00 by the real one."""
+    n = night()
+    n.to(0, 3)
+    n.hours.start()
+    n.step.rest()
+    assert n.switch.quiet and n.step.passes == 1
+    offset = n.clock.time() - n.clock.monotonic()
+    n.clock.jump(0.004, monotonic=0)                    # a hypervisor's resync: no step
+    offset = load_meter._heard_set(offset)
+    n.step.wake_if_due(n.clock.monotonic())
+    assert n.step.passes == 1
+    n.clock.jump(9 * 3600 + 2 * 60, monotonic=0)        # the step: the wall alone
+    n.step.wake_if_due(n.clock.monotonic())
+    assert n.switch.quiet and n.step.passes == 1        # nothing by the monotonic clock
+    load_meter._heard_set(offset)
+    n.step.rest()
+    assert not n.switch.quiet and n.step.passes == 2
+    assert n.step.deadline == pytest.approx(n.clock.monotonic() + (23 * 60 - 9 * 60 - 5) * 60, abs=1)
+    n.hours.stop()
+    assert n.hours.changed not in load_meter._clock_subs
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the kernel's clock-set word is Linux's")
+def test_the_kernel_is_asked_to_say_when_the_wall_clock_is_set():
+    """The watcher's timer: CLOCK_REALTIME, armed absolute with
+    TFD_TIMER_CANCEL_ON_SET (settime flags 3), whose read fails with
+    ECANCELED at a set of the clock — setting it is the root's alone."""
+    off = load_meter.on_clock_step(lambda: None)
+    try:
+        def armed():
+            for fd in os.listdir("/proc/self/fdinfo"):
+                try:
+                    info = open(f"/proc/self/fdinfo/{fd}").read()
+                except OSError:
+                    continue
+                if "clockid: 0" in info and "settime flags: 03" in info:
+                    return True
+            return False
+        assert _until(armed)
+        assert load_meter._clock_thread.is_alive()
+    finally:
+        off()
+
+
 def test_the_hours_end_on_their_own_clock_in_the_persons_zone(night):
     """Kyiv's 23:00–08:00 is 21:00–06:00 UTC in December; the line says Kyiv's 08:00."""
     n = night(load_meter.Window(23, 9, "Europe/Kyiv"))
@@ -300,7 +348,9 @@ HOLD_SITES = {
     # A stream's analysis: in the share, never held by the hours (Q2)
     ("backend/streaming/enrichment.py", "_StreamWorker._accelerator", "active"): {"music"},
     ("backend/streaming/enrichment.py", "_StreamWorker._turn", "hold"): {"music"},
-    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"quiet"},
+    # The music's wait inside the lane; the hours' outside it (device.step_out)
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "quiet"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"quiet"},
     ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"quiet"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "active"): {"music"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "hold_async"): {"music"},
@@ -523,6 +573,33 @@ def test_the_row_names_the_hours_ends_by_their_offset(routes, monkeypatch):
     assert q["on"] and q["by_default"] and (q["start"], q["hours"], q["zone"]) == (23, 9, "Europe/Kyiv")
     assert (q["starts_at"], q["starts_utc_offset_min"]) == ("2026-12-01T21:00:00+00:00", 120)
     assert (q["ends_at"], q["ends_utc_offset_min"]) == ("2026-12-02T06:00:00+00:00", 120)
+
+
+def test_the_first_page_says_the_persons_zone_once(routes):
+    """A node keeping the hours by default knows no zone until a page says
+    its own: the first one that connects; a later one changes nothing."""
+    s = routes.s
+    assert s.put_quiet_zone(s.QuietZone(zone="Europe/Kyiv")) == {"zone": "Europe/Kyiv"}
+    assert routes.store["quiet.window_zone"] == "Europe/Kyiv" and routes.woke == ["quiet", "night"]
+    assert s.put_quiet_zone(s.QuietZone(zone="America/New_York")) == {"zone": "Europe/Kyiv"}
+    assert routes.woke == ["quiet", "night"]
+
+
+def test_the_connection_asks_for_the_zone_while_the_node_knows_none(routes, monkeypatch):
+    import asyncio
+    s = routes.s
+    monkeypatch.setattr(s, "_guidance_word", lambda stream: None)
+    monkeypatch.setattr(s._guidance, "said", {"seq": 1})
+    stream = types.SimpleNamespace(id="ab12")
+    assert asyncio.run(s.library_connect_words(stream))[1] == ("stream", {"id": "ab12", "asks_zone": True})
+    routes.store["quiet.window_zone"] = "Europe/Kyiv"
+    assert asyncio.run(s.library_connect_words(stream))[1] == ("stream", {"id": "ab12", "asks_zone": False})
+
+
+def test_hours_merged_from_a_backup_are_resolved_again(routes):
+    s = routes.s
+    s._on_sync_notify([types.SimpleNamespace(channel=load_meter.HOURS_CHANNEL, payload="")])
+    assert routes.said == [f"NOTIFY {load_meter.QUIET_CHANNEL}"] and routes.woke == ["quiet", "night"]
 
 
 def test_the_hours_are_the_machines_switch_and_the_persons_hours():

@@ -170,7 +170,7 @@ mutagen (GPL-2.0-or-later) · soundfile (BSD-3-Clause) · audioread (MIT) ·
 sounddevice (MIT) · async-upnp-client (Apache-2.0) · defusedxml (PSF-2.0) · Pillow (MIT-CMU) ·
 imagehash (BSD-2-Clause) · torch, torchvision, torchaudio (BSD-3-Clause) ·
 transformers (Apache-2.0) · sentence-transformers (Apache-2.0) · hear21passt
-(Apache-2.0) · librosa (ISC) · ctranslate2 (MIT) · anthropic (MIT) · openai
+(Apache-2.0) · librosa (ISC) · threadpoolctl (BSD-3-Clause; librosa's, through scikit-learn) · ctranslate2 (MIT) · anthropic (MIT) · openai
 (Apache-2.0) · mcp (MIT) · pylast (Apache-2.0) · lyricsgenius (MIT) ·
 argon2-cffi (MIT) · PyNaCl (Apache-2.0) · zxcvbn (MIT) · cryptography (Apache-2.0 OR BSD-3-Clause) · python-dotenv
 (BSD-3-Clause) · psutil (BSD-3-Clause) · click (BSD-3-Clause) · tqdm (MPL-2.0

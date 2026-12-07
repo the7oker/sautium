@@ -158,7 +158,9 @@ def _waiting(held: bool) -> None:
     if held:
         _end_the_drain()
     else:
-        _set(waiting=None)
+        # The music stopped inside the quiet hours: their line again
+        from desktop.p2p import load_meter
+        _set(waiting=load_meter.listening.wait_line(quiet=True))
         from routers.settings import notify_library_subscribers
         notify_library_subscribers()
 
@@ -780,9 +782,15 @@ def _on_listening(active: bool) -> None:
 
 
 def _on_quiet(on: bool) -> None:
-    """The quiet hours ended: the text half and the DB steps they deferred
-    run now, not at the interval."""
-    if not on:
+    """The quiet hours began: the line says until when from now, an idle
+    loop's too. They ended: the text half and the DB steps they deferred run
+    now, not at the interval."""
+    if on:
+        from desktop.p2p import load_meter
+        from routers.settings import notify_library_subscribers
+        _set(waiting=load_meter.listening.wait_line(quiet=True))
+        notify_library_subscribers()
+    else:
         _db_wake.set()
         wake("the quiet hours ended")
 

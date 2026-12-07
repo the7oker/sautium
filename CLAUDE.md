@@ -134,8 +134,6 @@ design records live in their area's doc:
 
 ## Data Model Conventions
 
-The records, with mechanics and dates: `docs/DATABASE_ARCHITECTURE.md`.
-
 - **The Last.fm layer is LOCAL-ONLY** (`artist_bios`, `artist_tags`,
   `similar_artists`, `genre_descriptions`): no seal, no `imported` flag, out
   of sync, holdings, carry, the share export and the seed — its terms forbid
@@ -209,10 +207,12 @@ The records, with mechanics and dates: `docs/DATABASE_ARCHITECTURE.md`.
 - **Background work waits while HQPlayer plays on this machine**
   (`load_meter.listening`): every self-initiated pass and new loop, at an
   item boundary (`hold()`/`hold_async()`), never in a transaction or under a
-  lock another party needs. Playback, the queue, the tracker and scrobbles,
-  the Web UI, the assistant, a person's own Scan or backup, an artist page's
-  LB request, serving peers (carry too), chat, Support and the DHT key
-  re-announce never wait (HARDWARE-TIERS § 7).
+  lock another party needs; a heavy one the quiet hours too (`quiet=True`,
+  `test_quiet_hours`), on a CPU node in `into_the_share()`. Playback, the
+  queue, the tracker and scrobbles, the Web UI, the assistant, a person's
+  own Scan or backup, an artist page's LB request, serving peers (carry
+  too), chat, Support and the DHT key re-announce never wait
+  (HARDWARE-TIERS § 7).
 - **Streaming is a demo channel; an excerpt is nothing.** The core provider
   streams a track in full at most ONCE (`demo_plays`), then a 30 s excerpt,
   which gets no analysis, listen or scrobble. No toggle: it is the product's
@@ -221,8 +221,6 @@ The records, with mechanics and dates: `docs/DATABASE_ARCHITECTURE.md`.
 ---
 
 ## Docker & Runtime Layout
-
-Records: `docs/design/NODE-RUNTIME.md`; images: `docs/RELEASING.md`.
 
 - **The LAN-only ports publish on IPv4 alone** (`0.0.0.0:8800:8000`, 8830,
   8831), but in `docker-compose.yml`: the Windows host's forward holds them.

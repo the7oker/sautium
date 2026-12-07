@@ -294,7 +294,7 @@ wiring, not new machinery):
 | Phantom layer (similars / missing albums) | **owner's switch, on in all profiles** — `discovery.phantom_layer` (off = nothing new minted, existing rows stay); removal only by the explicit Settings action, never by tier | | |
 | Background enrichment | on | on | on — since 2026-09-05 the manual button is analysis-only, so the loop is the sole network path on every profile |
 | Player status loop | owned by the active output backend (§2.6) — no configured output, no loop | | |
-| torch threads (CPU and MPS; on CUDA torch's default on every tier) / I/O pool | max(2,cores−2) / max(2,min(16,cores)) | max(2,cores−2) / max(2,min(8,cores)) | max(2,cores/2) / max(2,min(4,cores)) |
+| torch threads (CPU and MPS; on CUDA torch's default on every tier) / I/O pool | max(2,cores−2) / max(2,min(16,cores)) | max(2,cores−2) / max(2,min(8,cores)) | max(1,cores/2) — the background's share since 2026-12-07 (§ 7) / max(2,min(4,cores)) |
 | P2P sync + chat + DHT | **on in all profiles** — sync is the lite node's lifeline | | |
 
 The MB dump is **not** in the matrix: it is already an independent opt-in today
@@ -652,13 +652,79 @@ while it waits: its part removed, the person's file its result, standing
 for the week — B-244), an artist page's LB request, serving peers (a
 carry push included), chat and Support, the DHT's key re-announce.
 
+### A CPU node's background work runs in its share and waits through the quiet hours
+
+**The share** (since 2026-12-07, QUIET-PI-1, B-291): on a node whose models
+run on the processor (`HardwareProfile.models_on_cpu`), on Linux, each
+thread whose work no person waits on — the background loop, the analysis
+run, the CLI's analysis, a stream's analysis — first moves itself into the
+background's share (`hardware_profile.into_the_share`): the last half, at
+least one, of the CPUs the node may use (`machine_tier.background_cpus`:
+the affinity cut to the CFS quota), at nice 19. Linux copies both into
+every thread and process that thread makes after it: torch's OpenMP team,
+the Arm Compute Library's teams the arm64 torch's oneDNN sends fp32
+matmuls to (they run at every CPU whatever torch's cap, and libgomp makes
+their extra workers again for each — the Pi master's 340 % of 2026-12-06),
+the sonic pass's decode pool, ffmpeg. numpy's OpenBLAS pool, made by the
+main thread at numpy's import, does one thread of work there
+(`threadpoolctl`); lite's torch team is the share's size. A person's thread
+— a search's or the assistant's query encode — keeps every CPU at nice 0.
+PostgreSQL's processes are not reached: the quiet hours are their lever.
+Windows (a thread's priority and affinity are not copied into the threads
+it makes) and macOS (no thread affinity) keep the torch cap and the quiet
+hours: B-294.
+Measured 2026-12-07 on an x86 lab node held to four CPUs (lite): the
+analysis run's sonic pass 291 → 179 % of one CPU, every thread of it at
+nice 19 on the share's two; beside four busy loops at normal priority
+(HQPlayer's stand-in) the bio pass 125 → 31 %, and a person's bio search
+during it 626 → 352 ms at the median; with the pass alone the search took
+204–219 ms against 205–210 once the VM's idle CPUs were kept awake
+(Hyper-V's wake of a halted vCPU made it 230–250 ms otherwise).
+
+**The quiet hours** (since 2026-12-07, QUIET-PI-1): a second reason on the
+same switch. A hold of the heavy class (`hold(quiet=True)`,
+`hold_async(quiet=True)`) waits for the music or the hours, and its line
+says which ("Waits for the quiet hours to end at 08:00"), again when the
+reason changes; `active` and the load meter stay the music's. Heavy: the
+background loop's text half and DB steps (in the hours each ends at its
+seam, `_heavy_seam`, and the hours' end wakes the loop for them; its
+network steps — a lyric, a paced Last.fm call — go on), the analysis
+run's seams and turns (a person's "Analyse library" pressed at night runs
+from the hours' end; one under way waits for their end outside the
+accelerator's lane, `device.step_out`, so a stream's analysis is never
+held behind it), the canon trigger, AI canon, the gear research
+drain, the dump jobs, the walk. Not held by them: a stream's analysis (a
+person is listening; it runs in the share), the CLI's analysis (a command
+a person types; its process keeps no hours), the slice cycles, the history
+imports, the notary, `mb_answers`, the album credits' derive, and what
+never waits for the music (above). `tests/test_quiet_hours.py` classifies
+every hold on the switch in the tree: a new one fails it until it is
+classified. One thread (`load_meter.QuietHours`) sleeps to the hours' next
+boundary — the boundary is the event —, and a change of the setting wakes
+it, and so does a set of the wall clock (an NTP step at the boot of a Pi
+whose clock came from a file; on Linux the kernel's word, a timerfd armed
+with `TFD_TIMER_CANCEL_ON_SET`, `load_meter.on_clock_step`, passed on for
+a set of a second or more — WSL2's time sync sets the clock every ~34 s by
+milliseconds —; the dumps' night hears it too). A pass's start inside the hours is honoured at the
+pass's own seam: a batch of the instrument pass on a Pi's CPU may run on
+into them (B-295). A launcher's process keeps the hours its backend says (`quiet.kept`,
+`NOTIFY sautium_quiet`; its walk holds for them). Settings › Profile ›
+"Quiet hours": whether they are kept is the machine's (`quiet.enabled`; by
+default where the models run on the processor), the hours the person's
+(`quiet.window_start`/`_hours`/`_zone`, 23:00 for nine hours in the zone
+of the first page that connects while the node knows none — a container's
+own clock is UTC — or of the page that set them; a life merge's hours are
+resolved again at its `NOTIFY sautium_hours`).
+
 ### A dump's automatic update runs at night
 
 **A dump's automatic update runs at night** (since 2026-11-30,
 DUMP-NIGHT-1; before it, once at the backend's start): one window for both
-families (`dumps.window_start`/`_hours`/`_zone`, 03:00 for four hours in
-the IANA zone the person's browser named when they set it — none yet: the
-machine's own time), one thread (`dump_job.NightlyCheck`) that sleeps to
+families (`dumps.window_start`/`_hours`/`_zone`, four hours from the
+quiet hours' end in their zone where the node keeps them, else 03:00 —
+since 2026-12-07, QUIET-PI-1; a start the person set stands, in the IANA
+zone their browser named then —, the jobs waiting the quiet hours out and
+the window's row saying when it lies wholly inside them), one thread (`dump_job.NightlyCheck`) that sleeps to
 its start — the time the person chose is the event — asks each family's
 mirror once and queues what is newer to begin only inside the window; a
 load running at its end goes on. A backend started inside the window

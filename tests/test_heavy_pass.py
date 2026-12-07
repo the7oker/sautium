@@ -479,6 +479,54 @@ def test_a_streams_analysis_waits_one_batch_of_the_run_not_the_run(run):
     assert events == ["batch 1", ("stream", True, "a stream's analysis"), "batch 2", "batch 3"]
 
 
+def test_a_run_leaves_the_accelerator_for_the_quiet_hours_and_a_streams_analysis_takes_it(run):
+    """QUIET-PI-1 Q2: a stream's analysis is not held by the hours. The run
+    under way when they begin waits for their end outside the lane — the
+    stream's analysis takes it meanwhile — and asks for its turn again at
+    the end."""
+    from desktop.p2p import load_meter
+    events = []
+
+    def stream():
+        with device.heavy_pass("a stream's analysis") as held:
+            events.append(("stream", held, _holder()))
+
+    run.steps["sonic"] = _batches(events, 3, after_first=lambda: load_meter.listening.set_quiet("08:00"))
+    go = threading.Thread(target=run.go, daemon=True)
+    try:
+        go.start()
+        _until(lambda: events == ["batch 1"] and _holder() is None)
+        job = threading.Thread(target=stream, daemon=True)
+        job.start()
+        job.join(WAIT)
+        assert events == ["batch 1", ("stream", True, "a stream's analysis")] and _holder() is None
+        load_meter.listening.set_quiet(None)
+        go.join(WAIT)
+    finally:
+        load_meter.listening.set_quiet(None)
+    assert events == ["batch 1", ("stream", True, "a stream's analysis"), "batch 2", "batch 3"]
+
+
+def test_a_pass_steps_out_for_a_wait_and_asks_its_turn_again_behind_the_one_that_came(lane):
+    second = Pass("second")
+    back = []
+
+    def run():
+        with device.heavy_pass("the run") as held:
+            assert held
+            back.append(device.step_out(second.begin))
+            back.append(_holder())
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    _until(second.inside.is_set)
+    assert second.held and _holder() == "second" and back == []
+    second.finish()
+    t.join(WAIT)
+    assert back == [True, "the run"] and _holder() is None
+    assert lane == ["the run", "second", "the run"]         # each leave gives back
+
+
 def test_a_stopping_node_ends_the_run_at_its_next_batch(run):
     """Its seam gave the accelerator up: no stage after it begins, and the
     instrument pair, which a stream's analysis let in at that seam may be

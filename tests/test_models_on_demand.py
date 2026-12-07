@@ -426,11 +426,17 @@ def test_a_drain_held_while_hqplayer_plays_gives_its_encoder_back(mc, monkeypatc
     be._end_the_drain()
 
 
-def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_and_at_its_stop():
+def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_in_the_quiet_hours_and_at_its_stop():
     source = (BACKEND / "background_enrichment.py").read_text(encoding="utf-8")
     loop = source[source.index("def _loop()"):source.index("def start()")]
-    assert loop.index("if backlog:\n                continue") < loop.index("_end_the_drain()")
-    assert loop.count("_end_the_drain()") == 2      # the drain's end, and the loop's finally
+    # The quiet hours' end of it: a pass whose network steps still have a
+    # backlog gives the encoder back for the night too (QUIET-PI-1)
+    night = "if quiet:\n                    _end_the_drain()"
+    quiet = loop.index(night)
+    assert quiet < loop.index("_run_local_model_steps()")
+    tail = loop[quiet + len(night):]
+    assert tail.index("if backlog:\n                continue") < tail.index("_end_the_drain()")
+    assert loop.count("_end_the_drain()") == 3      # the night's, the drain's end, and the loop's finally
 
 
 # -- the stream enrichers' queues ---------------------------------------------------------

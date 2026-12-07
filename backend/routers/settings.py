@@ -636,6 +636,8 @@ codex_cli.auth.on_version_refused(_version_refused("codex"))
 #   sautium_load — the load meter's band change, with its snapshot
 #     (desktop/p2p/load_meter.message): the Library's word `load`, to the
 #     connections whose page shows the load.
+#   sautium_hours — the person's quiet hours moved outside this process (a
+#     life merge): they are resolved again (quiet_changed).
 #
 # The guidance trail reads the identity state and the notices, so those two
 # also have it computed again; a page hears of it only when its set changed.
@@ -666,6 +668,8 @@ def _on_sync_notify(notifies: list) -> None:
     if "sautium_identity" in channels:
         notify_identity_subscribers()
         _guidance.moved()
+    if load_meter.HOURS_CHANNEL in channels:
+        quiet_changed()
     loads = [note.payload for note in notifies if note.channel == load_meter.CHANNEL]
     if loads:
         said = json.loads(loads[-1])
@@ -676,7 +680,7 @@ def _on_sync_notify(notifies: list) -> None:
 
 _sync_listener = Listener("sync-sse-listener",
                           ("sautium_sync_done", "sautium_library", "sautium_identity",
-                           "sautium_notices", load_meter.CHANNEL),
+                           "sautium_notices", load_meter.CHANNEL, load_meter.HOURS_CHANNEL),
                           _on_sync_notify)
 
 
@@ -1018,6 +1022,8 @@ def start_quiet_hours() -> None:
     Settings row's "quiet now"; a held pass's line is its own), and the
     hours said for a launcher's process."""
     load_meter.listening.subscribe_quiet(lambda _on: _tell_library_streams("quiet"))
+    # The night's window sleeps to a time of day too: a set clock wakes it
+    load_meter.on_clock_step(nightly.changed)
     quiet_hours.start()
     quiet_changed()
 
@@ -2528,8 +2534,10 @@ def _guidance_word(stream: _LibraryStream) -> Optional[Tuple[str, Any]]:
 
 async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
     """What a connection is told at its start: a wake (it may have missed
-    some), its name, the trail."""
-    words: List[Tuple[str, Any]] = [("wake", None), ("stream", {"id": stream.id})]
+    some), its name — and, while the node knows no zone for the person's
+    hours, that it asks the page's (put_quiet_zone) —, the trail."""
+    asks_zone = not await asyncio.to_thread(_read, "quiet.window_zone")
+    words: List[Tuple[str, Any]] = [("wake", None), ("stream", {"id": stream.id, "asks_zone": asks_zone})]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -3856,8 +3864,26 @@ def put_quiet_hours(req: QuietPrefs) -> Dict[str, Any]:
     return _hardware_state()
 
 
+class QuietZone(BaseModel):
+    zone: str = Field(..., max_length=64, pattern=_ZONE_PATTERN)
+
+
+@router.put("/hardware/quiet/zone")
+def put_quiet_zone(req: QuietZone) -> Dict[str, Any]:
+    """The person's zone, said by the first page that connects while the
+    node knows none: the quiet hours are kept on by default where the models
+    run on the CPU, and a node's own clock is no word for the person's — a
+    container's is UTC. Kept only where none was; the hours set from a page
+    take that page's zone (put_quiet_hours)."""
+    if not _read("quiet.window_zone"):
+        _write("quiet.window_zone", req.zone)
+        quiet_changed()
+    return {"zone": _read("quiet.window_zone")}
+
+
 class DumpWindow(BaseModel):
-    start: int = Field(..., ge=0, le=23)
+    # None: the window opens at the quiet hours' end, as one never set does
+    start: Optional[int] = Field(..., ge=0, le=23)
     hours: int = Field(..., ge=1, le=12)
     zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
 

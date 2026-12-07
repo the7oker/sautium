@@ -1019,6 +1019,17 @@
         body: JSON.stringify({ stream: this.id, on, seq: this._loadSeq }),
       }).catch(err => console.debug('load interest not delivered; the next connection says it again:', err));
     },
+    /* The person's zone, while the node knows none (QUIET-PI-1): the quiet
+       hours it keeps by default are read in it, never in a container's UTC. */
+    _sayZone() {
+      const zone = _browserZone();
+      if (!zone) return;
+      fetch('/api/settings/hardware/quiet/zone', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ zone }),
+      }).catch(err => console.debug('zone not delivered; the next connection asks again:', err));
+    },
     /* The page's search session, said when it changes and once to each
        new connection while there is one — the words ordered as the load's. */
     sayModels(word) {
@@ -1051,6 +1062,7 @@
         this.id = data.id;
         this._sayLoad();
         this._sendModels();
+        if (data.asks_zone) this._sayZone();
       }
       if (event === 'models') this.models = data;
       const subs = this.named.get(event);
@@ -19907,10 +19919,12 @@
       const id = await openSettingsPicker({ title: 'Opens at', options, currentId: w.start });
       if (id != null) await put({ start: Number(id) });
     }));
+    // A window that follows the quiet hours keeps following them when only
+    // its length changes
     onA('[data-action="dump-window-hours"]', (e) => onceInFlight(e.currentTarget, async () => {
       const options = DUMP_WINDOW_HOURS.map(h => ({ id: h, label: h === 1 ? '1 hour' : `${h} hours` }));
       const id = await openSettingsPicker({ title: 'Stays open', options, currentId: w.hours });
-      if (id != null) await put({ hours: Number(id) });
+      if (id != null) await put({ hours: Number(id), start: w.follows_quiet ? null : w.start });
     }));
   }
 

@@ -52,9 +52,12 @@ process: `install()` / `current()`; one switch per process: `listening`.
 
 import asyncio
 import contextlib
+import ctypes
+import errno
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -92,6 +95,9 @@ QUIET_WAIT = "Waits for the quiet hours to end at {end}"
 # it at its start and at each change, and says it on QUIET_CHANNEL)
 QUIET_SETTING = "quiet.kept"
 QUIET_CHANNEL = "sautium_quiet"
+# The person's hours moved outside the backend (a life merge): the backend
+# resolves them again, and says them on QUIET_CHANNEL
+HOURS_CHANNEL = "sautium_hours"
 
 _current: Optional["LoadMeter"] = None
 
@@ -428,6 +434,95 @@ class Window:
         return self._local(at).strftime("%H:%M")
 
 
+# The wall clock set — an NTP step at the boot of a machine whose clock came
+# from a file (a Pi with no RTC battery), a resume — while a wait to a time
+# of day runs on the monotonic clock: the waiters read the time again. On
+# Linux the kernel says it (a timerfd armed with TFD_TIMER_CANCEL_ON_SET, the
+# one thread "clock-steps"); elsewhere nothing does.
+_clock_subs: list = []
+_clock_lock = threading.Lock()
+_clock_thread: Optional[threading.Thread] = None
+_TFD_TIMER_ABSTIME, _TFD_TIMER_CANCEL_ON_SET = 1, 2
+# A set that moved the wall by less is no step to a wait whose boundary is an
+# hour's: WSL2's and Hyper-V's time sync sets the clock every ~34 s by
+# milliseconds, and each word would wake every waiter and its pages
+CLOCK_STEP_S = 1.0
+
+
+class _Timespec(ctypes.Structure):
+    _fields_ = [("tv_sec", ctypes.c_long), ("tv_nsec", ctypes.c_long)]
+
+
+class _Itimerspec(ctypes.Structure):
+    _fields_ = [("it_interval", _Timespec), ("it_value", _Timespec)]
+
+
+def on_clock_step(fn: Callable[[], None]) -> Callable[[], None]:
+    """`fn()`, on the watcher's thread, whenever the wall clock is set; it
+    only hands the word on. Returns the call that unsubscribes."""
+    global _clock_thread
+    with _clock_lock:
+        _clock_subs.append(fn)
+        if _clock_thread is None and sys.platform.startswith("linux"):
+            _clock_thread = threading.Thread(target=_watch_clock_steps, name="clock-steps", daemon=True)
+            _clock_thread.start()
+
+    def off() -> None:
+        with _clock_lock:
+            if fn in _clock_subs:
+                _clock_subs.remove(fn)
+    return off
+
+
+def _clock_stepped() -> None:
+    with _clock_lock:
+        subs = list(_clock_subs)
+    for fn in subs:
+        try:
+            fn()
+        except Exception:
+            logger.exception("a clock step's subscriber failed")
+
+
+def _heard_set(offset: float) -> float:
+    """The kernel said the wall clock was set: the waiters hear it when it
+    moved by CLOCK_STEP_S or more against the monotonic clock since
+    `offset`, the two's last difference. Returns the difference now."""
+    now = time.time() - time.monotonic()
+    if abs(now - offset) < CLOCK_STEP_S:
+        logger.debug("the wall clock was set by %+.3f s: no step", now - offset)
+        return now
+    logger.info("the wall clock was set by %+.0f s: the waits to a time of day read it again", now - offset)
+    _clock_stepped()
+    return now
+
+
+def _watch_clock_steps() -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.timerfd_create(time.CLOCK_REALTIME, os.O_CLOEXEC)
+    if fd < 0:
+        logger.error("no timerfd (%s): a step of the wall clock is not heard",
+                     os.strerror(ctypes.get_errno()))
+        return
+    far = _Itimerspec()
+    offset = time.time() - time.monotonic()
+    while True:
+        # A moment ten years on, which never comes: a set of the clock
+        # cancels the timer, and the read says so
+        far.it_value.tv_sec = int(time.time()) + 10 * 365 * 86400
+        if libc.timerfd_settime(fd, _TFD_TIMER_ABSTIME | _TFD_TIMER_CANCEL_ON_SET,
+                                ctypes.byref(far), None) < 0:
+            logger.error("the clock-step timer was not armed (%s): a step of the wall clock is not "
+                         "heard", os.strerror(ctypes.get_errno()))
+            return
+        try:
+            os.read(fd, 8)
+        except OSError as e:
+            if e.errno != errno.ECANCELED:
+                raise
+        offset = _heard_set(offset)
+
+
 class QuietHours:
     """The quiet hours' one thread (QUIET-PI-1): it reads the hours
     (`read`: a Window, or None while they are off), sets the switch's quiet
@@ -447,11 +542,14 @@ class QuietHours:
         self._wake = threading.Event()
         self._stopped = False
         self._thread: Optional[threading.Thread] = None
+        self._off_clock: Optional[Callable[[], None]] = None
 
     def start(self) -> None:
         """The hours read and set before it returns — a pass started after
-        it holds from its first seam —, then the thread to their boundary."""
+        it holds from its first seam —, then the thread to their boundary,
+        which a step of the wall clock wakes too."""
         self._stopped = False
+        self._off_clock = on_clock_step(self.changed)
         first = self._look()
         self._thread = threading.Thread(target=self._run, args=(first,), name="quiet-hours", daemon=True)
         self._thread.start()
@@ -460,6 +558,9 @@ class QuietHours:
         """No thread keeps the hours' boundary from here on: nothing is held
         for them."""
         self._stopped = True
+        if self._off_clock is not None:
+            self._off_clock()
+            self._off_clock = None
         self._wake.set()
         if self._thread is not None:
             self._thread.join()

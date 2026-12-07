@@ -170,6 +170,26 @@ def test_in_the_quiet_hours_the_network_steps_run_and_the_heavy_halves_end_at_th
     assert not bg._heavy_seam() and not bg._model_cancel()
 
 
+def test_the_loop_says_the_hours_from_their_start_and_again_after_a_music_wait_inside_them(bg):
+    """An idle loop's line says until when at the hours' start, not at its
+    next pass; a wait for the music that ends inside them gives their line
+    back."""
+    load_meter.listening.set_quiet("08:00")
+    try:
+        bg._on_quiet(True)
+        assert bg.status()["waiting"] == "Waits for the quiet hours to end at 08:00" and bg.told
+        load_meter.listening.set(True)
+        t, _ = _thread(bg._seam)
+        assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
+        load_meter.listening.set(False)
+        t.join(WAIT)
+        assert bg.status()["waiting"] == "Waits for the quiet hours to end at 08:00"
+    finally:
+        load_meter.listening.set(False)
+        load_meter.listening.set_quiet(None)
+        bg._db_wake.clear()
+
+
 def test_a_night_s_pass_defers_the_heavy_halves_says_until_when_and_their_end_runs_them(bg, monkeypatch):
     """The loop in the hours: its network steps, then the line; the hours'
     end wakes it, and that pass runs the text half and the DB steps."""

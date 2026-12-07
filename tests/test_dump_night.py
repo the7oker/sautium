@@ -413,6 +413,16 @@ def test_a_load_under_way_holds_at_its_next_item_when_the_hours_begin(monkeypatc
     assert not hold.due() and hold() is False
 
 
+def test_a_window_set_to_follow_the_hours_follows_them_again(routes):
+    """"Stays open" on a window that follows the quiet hours sends no start:
+    stored as none, the window opens at the hours' end still."""
+    s = routes.s
+    s.put_dump_window(s.DumpWindow(start=None, hours=6, zone="Europe/Kyiv"))
+    assert routes.store["dumps.window_start"] is None and routes.store["dumps.window_hours"] == 6
+    n = dump_job.NightlyCheck((), routes.store.get, quiet=lambda: load_meter.Window(23, 9, KYIV))
+    assert (n.window().start, n.window().hours) == (8, 6)
+
+
 def test_the_window_row_says_when_the_window_lies_inside_the_hours(routes, monkeypatch):
     s = routes.s
     monkeypatch.setattr(s.time, "time", lambda: _utc(2026, 12, 1, 12))
