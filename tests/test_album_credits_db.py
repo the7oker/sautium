@@ -186,8 +186,9 @@ def test_the_header_writes_the_groups_credit_and_a_credited_artist_on_no_track_i
     page = _page(album)
     assert _header(page) == "Vela Strand & K. Morrow"
     assert [h["id"] for h in page["credit"]] == [node.artist("Vela Strand"), morrow_id]
-    # each row's artists are not the header's two: it says its own
-    assert _lines(page) == ["Vela Strand", "Vela Strand"]
+    # every row by the same one of the header's two: the rows say nothing
+    # (the design session's word, 2026-12-07)
+    assert _lines(page) == [None, None]
     assert _row(page) == ["Vela Strand", "Kael Morrow"]
     assert all(a["is_owned"] for a in page["artists"])
     # rule 1: nothing about a file's identity moved
@@ -228,6 +229,23 @@ def test_a_named_credit_with_no_row_is_minted_by_the_identity_rule_and_no_bindin
     assert node.count("artist_mbids") == 0
     node.cur.execute("SELECT mbid::text FROM album_credits WHERE position = 1")
     assert node.cur.fetchone() == (b,)
+
+
+def test_an_artist_only_the_credit_made_goes_with_it_and_one_known_otherwise_stays(node):
+    from uuid_utils import artist_uuid
+    a, b, c = _gid(), _gid(), _gid()
+    old = node.group("Kept Apart", [("Ivo Brandt", a, "Ivo Brandt", " & "), ("Mika Sato", b, "Mika Sato", " & "),
+                                    ("Rhea Voss", c, "Rhea Voss", "")])
+    new = node.group("Kept Apart", [("Ivo Brandt", a, "Ivo Brandt", "")])
+    album, _ = node.album("Kept Apart", [("I", ["Ivo Brandt"], [])], old)
+    _derive(album)
+    sato, voss = str(artist_uuid("Mika Sato")), str(artist_uuid("Rhea Voss"))
+    node.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                     (c, voss))
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (new, album))
+    _derive(album)
+    node.cur.execute("SELECT id::text FROM artists WHERE id IN (%s, %s)", (sato, voss))
+    assert node.cur.fetchall() == [(voss,)]
 
 
 def test_a_name_a_renamed_row_holds_is_that_artist_and_nothing_is_minted(node):
@@ -456,6 +474,19 @@ def test_a_node_that_deleted_its_dump_keeps_the_dumps_credit_until_the_answer(no
     assert _header(_page(album)) == "Ash Tove & Bo Rask"
 
 
+def test_a_node_whose_dump_is_gone_with_no_slice_keeps_the_credit_it_read(node, monkeypatch):
+    import mb_backend
+    a, b = _gid(), _gid()
+    rg = node.group("Ember", [("Ash Tove", a, "Ash Tove", " & "), ("Bo Rask", b, "Bo Rask", "")])
+    album, _ = node.album("Ember", [("i", ["Ash Tove"], [])], rg)
+    _derive(album)
+    node.dump(False)
+    node.cur.execute("TRUNCATE mb_release_group, mb_artist_credit, mb_artist_credit_name, mb_artist")
+    monkeypatch.setattr(mb_backend, "LOCAL_DUMP", False)
+    assert _derive(album) == 0
+    assert _header(_page(album)) == "Ash Tove & Bo Rask"
+
+
 # ─── a phantom album ─────────────────────────────────────────────────────
 
 def test_a_phantom_album_reads_its_credit_live_and_mints_nobody(node):
@@ -468,6 +499,8 @@ def test_a_phantom_album_reads_its_credit_live_and_mints_nobody(node):
     assert page["is_owned"] is False
     assert _header(page) == "Cass Ondre & Ny Belo"
     assert page["credit"][1]["id"] is None                # no row: text, no tile
+    # the header's second name is text: no row is "the header's names"
+    assert _lines(page) == ["Cass Ondre", "Cass Ondre feat. Ivy Ross"]
     assert _row(page) == ["Cass Ondre", "Ivy Ross"]
     assert [a["is_owned"] for a in page["artists"]] == [False, False]
     assert node.count("artists") == artists and node.count("album_credits") == 0

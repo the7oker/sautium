@@ -324,9 +324,16 @@ minted. A name's artist is resolved when its album is derived: a binding
 or a performer that changes later moves it at the album's next event or
 sweep, not before. The derive is one transaction a batch, an album's write
 its own savepoint: one that fails (an artist merged away meanwhile) is
-logged and taken again with the worker's next round. Its word to the pages
+logged and taken again at once, then with the worker's next round; a canon
+merge racing the derive can fail its own artist delete on the RESTRICT key
+and roll back (it is run again; ALBUM-CREDITS-1 O1). An artist row only a
+credit made goes when no credit names it, as the composer derive's does
+(no MBID, no similar edge). A node that deleted its dump, or reads a dump
+that lacks the group, keeps the credit it read until MusicBrainz's answer
+for the group replaces it (rule 6's meaning: a slice's rows only nominate;
+the design session, 2026-12-07). Its word to the pages
 (`albums` on the Library stream) names the albums and the artists their
-credits named: only a page among them reads again. Local: no seal, no sync,
+credits named (past 500, "all"): only a page among them reads again. Local: no seal, no sync,
 not in the seed or the share.
 
 ### Genre is album-grain

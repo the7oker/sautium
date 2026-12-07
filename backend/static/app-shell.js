@@ -5793,14 +5793,17 @@
   window.addEventListener('sautium:reach', e => reachChanged(e.detail));
   // The node derived albums' MusicBrainz credits again (the Library stream's
   // `albums`: a group bound, a copy come, an answer arrived), naming the
-  // albums and the artists their credits name: an open album or artist page
-  // among them asks its payload again and redraws only when it differs.
+  // albums and the artists their credits name (or `all`, a round of the
+  // whole library): an open album or artist page among them asks its payload
+  // again and redraws only when it differs.
   libraryWake.onEvent('albums', said => {
+    const every = !!(said && said.all);
     const ids = new Set((said && said.ids) || []);
     _reachScreens.forEach(ref => {
       const screen = ref.deref();
       if (!screen) _reachScreens.delete(ref);
-      else if (screen.isConnected && ids.has(screen.dataset.creditsOf)) refreshReach(screen);
+      else if (screen.isConnected && screen.dataset.creditsOf
+               && (every || ids.has(screen.dataset.creditsOf))) refreshReach(screen);
     });
   });
 

@@ -512,7 +512,11 @@ def _read_credits(cur, pairs: List[tuple], ask: bool) -> tuple:
     import mb_answers
     params = {"a": [p[0] for p in pairs], "g": [p[1] for p in pairs]}
     if not mb_answers.required():
-        return _rows(cur, _DUMP_CREDIT_SQL, params), set()
+        # an album whose group the node's rows lack (a group newer than the
+        # dump, or the dump deleted with no slice to ask by) keeps what it has
+        rows = _rows(cur, _DUMP_CREDIT_SQL, params)
+        held = {r["album_id"] for r in rows}
+        return rows, {a for a, _g in pairs if a not in held}
     waiting = _rows(cur, _UNANSWERED_SQL, params)
     if ask:
         for r in waiting:
@@ -654,6 +658,19 @@ def _derive_albums(ids: List[str]) -> Derived:
             cur.execute("RELEASE SAVEPOINT album_credit")
             out.changed.append(album)
             out.artists.update(t[6] for t in old.get(album, []) + new.get(album, []) if t[6])
+        dropped = sorted({t[6] for a in out.changed for t in old.get(a, []) if t[6]}
+                         - {t[6] for a in out.changed for t in new.get(a, []) if t[6]})
+        if dropped:
+            # The derive is no confirmed act of the owner: it removes only a
+            # row its own credit alone made, as the composer derive does —
+            # never one an MBID or a Last.fm similar edge names
+            cur.execute(f"""
+                DELETE FROM artists a WHERE a.id = ANY(CAST(%(a)s AS uuid[])) AND {ARTIST_UNCREDITED.format(a='a')}
+                  AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+                  AND NOT EXISTS (SELECT 1 FROM similar_artists sa
+                                  WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)""", {"a": dropped})
+            if cur.rowcount:
+                logger.info("album credits: %d artist(s) no credit names any more removed", cur.rowcount)
     return out
 
 
@@ -683,6 +700,7 @@ class AlbumCredits:
         self._wake = threading.Event()
         self._due: Set[str] = set()
         self._failed: Set[str] = set()
+        self._retried: Set[str] = set()
         self._sweep = False
         self._every = False
         self._thread: Optional[threading.Thread] = None
@@ -701,14 +719,11 @@ class AlbumCredits:
             self._listener.stop()
 
     def _heard(self, notifies: list) -> None:
-        # sautium_mb_dump: a dump job ended or the dump was deleted. A node
-        # holding it reads every owned album's credit from it again; one that
-        # deleted it keeps what it has, each album asked for MusicBrainz's
-        # answer only when its own event comes (the rows are the same facts)
-        import mb_answers
-        if any(n.channel == "sautium_mb_dump" for n in notifies) and not mb_answers.required():
-            self.everything()
+        # sautium_mb_dump: a dump job ended or the dump was deleted — the
+        # worker reads whether the node holds one (_run)
         self.due(n.payload for n in notifies if n.channel == ALBUM_CREDITS_CHANNEL)
+        if any(n.channel == "sautium_mb_dump" for n in notifies):
+            self.everything()
 
     def due(self, album_ids: Iterable[str]) -> None:
         with self._lock:
@@ -734,6 +749,12 @@ class AlbumCredits:
                 due, sweep, every = self._due | self._failed, self._sweep, self._every
                 self._due, self._failed, self._sweep, self._every = set(), set(), False, False
             try:
+                import mb_answers
+                # After a dump job a node holding the dump reads every owned
+                # album's credit from it again; one that deleted it keeps
+                # what it has, each album asked for MusicBrainz's answer when
+                # its own event comes (the rows are MusicBrainz's own facts)
+                every = every and not mb_answers.required()
                 if every or sweep:
                     load_meter.listening.hold()
                     due |= {r["album_id"] for r in db_query(_OWNED_BOUND_SQL if every else _DUE_SQL)}
@@ -749,8 +770,15 @@ class AlbumCredits:
                     self._failed |= due
                 continue
             with self._lock:
-                # asked again with the next round the database's word starts
-                self._failed |= set(done.failed)
+                # A failed album (an artist merged away meanwhile) is taken
+                # again at once, once — its next read resolves to what the
+                # merge left; failing again, it waits for the next round
+                again = set(done.failed) - self._retried
+                self._failed |= set(done.failed) & self._retried
+                self._retried = again
+                if again:
+                    self._due |= again
+                    self._wake.set()
             if done.changed:
                 logger.info("album credits: %d album(s) derived again", len(done.changed))
                 from routers.settings import tell_albums

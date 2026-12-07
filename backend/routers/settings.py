@@ -163,11 +163,18 @@ def _tell_library_streams(kind: str) -> None:
             # finally block.
             continue
 
+# Past this many ids `albums` says "every one": a dump job's or a first
+# sweep's round would send every page the whole library's ids.
+_ALBUMS_WORD_MAX = 500
+
+
 def tell_albums(ids: set) -> None:
     """The albums whose MusicBrainz credit was derived again, and the artists
     their credit named before or after (credits.AlbumCredits): each page's
-    connection is sent `albums` with the ids, and an open album or artist page
-    among them asks its payload again."""
+    connection is sent `albums` with the ids — or `all`, past
+    _ALBUMS_WORD_MAX — and an open album or artist page among them asks its
+    payload again."""
+    ids = set(ids) if len(ids) <= _ALBUMS_WORD_MAX else {"*"}
     with _library_sse_lock:
         streams = list(_library_streams)
     for stream in streams:
@@ -2498,8 +2505,10 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:
-        words.append(("albums", {"ids": sorted(stream.albums_owed)}))
+        owed_ids = stream.albums_owed
         stream.albums_owed = set()
+        words.append(("albums", {"all": True} if "*" in owed_ids or len(owed_ids) > _ALBUMS_WORD_MAX
+                      else {"ids": sorted(owed_ids)}))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))

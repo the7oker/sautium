@@ -382,7 +382,8 @@ _NO_CREDIT_SQL = f"""
      LIMIT 1"""
 
 # Each track's own artists (primary, featured), the header's first in its
-# order; `same` where they are the header's names exactly. And the album's
+# order; `same` where they are the header's names exactly, or where every
+# track has the same artists and all are the header's. And the album's
 # artists (rule 4's row): the header's, in its order, then every artist of
 # its tracks, most tracks first, ties in tracklist order. `shown`: the row is
 # drawn — two artists or more.
@@ -400,10 +401,19 @@ _PEOPLE_SQL = f"""
                array_agg(a.name ORDER BY h.hpos NULLS LAST, a.name) FILTER (WHERE ta.role = 'featured')
                    AS featured_names,
                bool_and(h.artist_id IS NOT NULL)
-                   AND count(DISTINCT ta.artist_id) = (SELECT count(*) FROM h) AS same
+                   AND count(DISTINCT ta.artist_id) = %(head_n)s AS same,
+               bool_and(h.artist_id IS NOT NULL) AS within,
+               array_agg(DISTINCT ta.role::text || ta.artist_id::text) AS who
           FROM ta JOIN artists a ON a.id = ta.artist_id
           LEFT JOIN h ON h.artist_id = ta.artist_id
          GROUP BY ta.track_id),
+    -- Every track by the same artists, all of them the header's ("Stalker":
+    -- Robert Rich on each, the header Robert Rich & B. Lustmord): saying it
+    -- on every row repeats one fact (the design session, 2026-12-07)
+    uniform AS (
+        SELECT count(DISTINCT who) = 1 AND bool_and(within)
+               AND count(*) = (SELECT count(*) FROM t) AS quiet
+          FROM lines),
     members AS (
         SELECT artist_id, 0 AS grp, hpos AS k1, 0 AS k2 FROM h
         UNION ALL
@@ -414,7 +424,8 @@ _PEOPLE_SQL = f"""
         SELECT a.id::text AS id, a.name, {ARTIST_OWNED} AS is_owned,
                m.grp, m.k1, m.k2, count(*) OVER () >= 2 AS shown
           FROM members m JOIN artists a ON a.id = m.artist_id)
-    SELECT 'line' AS kind, track_id AS id, NULL AS name, primary_names, featured_names, same,
+    SELECT 'line' AS kind, track_id AS id, NULL AS name, primary_names, featured_names,
+           same OR (SELECT quiet FROM uniform) AS same,
            NULL::boolean AS is_owned, NULL::boolean AS shown, 0 AS grp, 0::bigint AS k1, 0::bigint AS k2
       FROM lines
     UNION ALL
@@ -452,7 +463,9 @@ def _album_people(album: dict, credit: list, owned: bool) -> list:
                   else [{"id": None, "name": "Various Artists", "join": ""}])
     album["credit"] = header
     head = list(dict.fromkeys(h["id"] for h in header if h["id"]))
-    rows = db_query(_PEOPLE_SQL, {**base, "head": head})
+    # a header name with no artist here (a phantom's) is still a name no
+    # track's artists are: they are never "the header's" then
+    rows = db_query(_PEOPLE_SQL, {**base, "head": head, "head_n": len(header)})
     lines = {r["id"]: r for r in rows if r["kind"] == "line"}
     for t in album["tracks"]:
         line = lines.get(t["track_id"])
