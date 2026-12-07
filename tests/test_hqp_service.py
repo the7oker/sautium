@@ -159,7 +159,7 @@ def test_a_setting_this_hqplayer_does_not_keep_there_is_refused():
 def test_the_settings_are_read_in_the_allowlists_words(hqp):
     found = ha.hqp_settings(hqp["record"])
     assert found == {"auto-family": "on", "direct-sdm": "off", "log": "off", "network": "on",
-                     "dac-bits": "0", "alsa-device": "Standa-0", "output": "alsa"}
+                     "dac-bits": "0", "alsa-device": "Standa-0", "output": "alsa", "cuda": "0"}
 
 
 # -- the verbs -------------------------------------------------------------------

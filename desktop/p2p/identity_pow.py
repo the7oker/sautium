@@ -192,7 +192,8 @@ def _peak_rss_mib() -> Optional[float]:
 
 def cpu_label() -> str:
     """The CPU's model name, where each OS keeps it: /proc/cpuinfo (a Docker
-    node reads the host's), the registry on Windows, sysctl on macOS.
+    node reads the host's; on an ARM board, the board's), the registry on
+    Windows, sysctl on macOS.
     platform.processor() is the last resort — on Windows it is a family
     code ("Intel64 Family 6 Model 183 …"), not a name."""
     import sys
@@ -214,13 +215,20 @@ def cpu_label() -> str:
         except (OSError, subprocess.SubprocessError):
             pass
     else:
+        # An ARM board's kernel names no CPU model, only the board ("Model",
+        # a Raspberry Pi's): the name a person knows, never `aarch64`
+        board = None
         try:
             with open("/proc/cpuinfo") as f:
                 for line in f:
                     if line.startswith("model name"):
                         return line.split(":", 1)[1].strip()
+                    if line.startswith("Model") and board is None:
+                        board = line.split(":", 1)[1].strip() or None
         except OSError:
             pass
+        if board is not None:
+            return board[:80]
     import platform
     return platform.processor() or platform.machine()
 

@@ -492,12 +492,21 @@ def _benchmark_block(ep: Optional[dict], state: Optional[dict], lists: dict,
     out["left"] = hqp_benchmark.left_on((ep or {}).get("id"), state, lists)
     here = not _stream_mode()
     out.update(cuda=(ep or {}).get("cuda"),
-               cuda_read=here and hqp_library.local_cuda()[0],
                volume_control=bool(state) and hqp_benchmark.mute_level(
                    volume_range, state["volume"]) is not None,
                host=({k: ep.get(f"host_{k}") for k in ("cpu", "cores", "gpu", "ram_gb")}
                      if here and ep else None),
                estimate=None, no_estimate=None, other_modes=[])
+    # CUDA offload: a question only of an HQPlayer elsewhere. Here it is
+    # read from its settings, and no row at all where there is nothing to
+    # say — its file not read yet (before `./sautium hqplayer` on a host-
+    # agent node), or off on a machine with no NVIDIA GPU (B-305)
+    if not here:
+        out["cuda_read"] = False
+    else:
+        read, cuda = hqp_library.local_cuda()
+        if read and (cuda not in (None, "off") or hqp_library.nvidia_here()):
+            out["cuda_read"] = True
     if out["job"]["running"]:
         return out
     out["no_estimate"] = ("unregistered" if not ep or not ep.get("hqp_engine")

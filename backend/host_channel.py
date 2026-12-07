@@ -64,6 +64,9 @@ HQP_SETTINGS = {
     "dac-bits": ("0", "16", "24", "32"),
     "alsa-device": None,
 }
+# What the view says of HQPlayer's files beside them, never written: its
+# output backend, and its CUDA offload (the benchmark's context)
+HQP_READ_ONLY = ("output", "cuda")
 HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-\d{1,2}")
 HQP_SET_PREFIX = "hqplayer-set."
 ANSWER_PATH = "/api/host/answer"
@@ -184,7 +187,7 @@ def read_hqplayer(text: Optional[str]) -> Optional[dict]:
              if isinstance(c, dict) and isinstance(c.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_]{1,15}", c["id"])]
     settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     kept = {}
-    for key in (*HQP_SETTINGS, "output"):
+    for key in (*HQP_SETTINGS, *HQP_READ_ONLY):
         value = settings.get(key)
         kept[key] = value[:32] if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value) else None
     answering = data.get("answering")

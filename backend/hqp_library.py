@@ -40,10 +40,12 @@ import logging
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy import text
@@ -444,7 +446,15 @@ def local_engine() -> EngineSettings:
     seen (_CUDA_SETTING, _ADAPTIVE_SETTING) reads as not known (None)
     rather than leaving an older answer standing. Not read at all — no such
     file here, a data folder that is not mounted or not readable, HQPlayer
-    rewriting it this very moment — `read` is False."""
+    rewriting it this very moment — `read` is False. Where a host agent
+    records HQPlayer's unit (`./sautium hqplayer`), its file is the agent's
+    to read: its view, as its newest HQPlayer answer carried it."""
+    import hqp_here
+    import host_channel
+    if host_channel.available():
+        view = hqp_here.host_view()
+        if hqp_here.controllable(view):
+            return _engine_of_view(view.get("settings") or {})
     from playback.hqp_diagnostics import local_log_dir
     d = local_log_dir()
     if d is None:
@@ -455,6 +465,30 @@ def local_engine() -> EngineSettings:
     except OSError:               # absent, or a drvfs mount that dropped (ENODEV, EIO, ESTALE)
         return _NOT_READ
     return _read_engine(str(path), mtime)
+
+
+NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
+# The host agent's words for "Auto rate family" (host_agent.HQP_SETTINGS)
+_ADAPTIVE_OF_VIEW = {"on": "checked", "off": "not checked"}
+
+
+def _engine_of_view(settings: Dict[str, Any]) -> EngineSettings:
+    device = settings.get("alsa-device")
+    return EngineSettings(True, _CUDA_SETTING.get(settings.get("cuda")),
+                          _ADAPTIVE_OF_VIEW.get(settings.get("auto-family")),
+                          device.rsplit("-", 1)[0] if device and settings.get("output") == "alsa" else None)
+
+
+def nvidia_here() -> bool:
+    """Whether this machine may have an NVIDIA GPU, HQPlayer's CUDA
+    offload's only kind: on Linux its driver loaded in the kernel (a Docker
+    node sees the host's /proc/driver); never on macOS; on Windows not
+    known without a driver query, so yes."""
+    if sys.platform == "darwin":
+        return False
+    if sys.platform.startswith("linux"):
+        return NVIDIA_DRIVER.exists()
+    return True
 
 
 def local_cuda() -> Tuple[bool, Optional[str]]:
@@ -494,6 +528,9 @@ def note_info(endpoint_id: int, info: Dict[str, str], *, here: bool) -> None:
              "ram_gb": None}
     if here:
         cuda_read, cuda = local_cuda()
+        if not cuda_read and not nvidia_here():
+            # No NVIDIA GPU here: no offload, whatever a file not read says
+            cuda_read, cuda = True, "off"
         facts.update(_this_machine(), cuda_read=cuda_read, cuda=cuda)
     db_execute("""
         UPDATE hqp_endpoints

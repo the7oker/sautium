@@ -1610,6 +1610,8 @@ def hqp_settings(record: dict) -> Dict[str, Optional[str]]:
     m = ALSA_DEVICE.fullmatch(device or "")
     found["alsa-device"] = f"{m.group(1)}-{m.group(2)}" if m else None
     found["output"] = _xml_value(xml, "engine", "type")
+    # Read, never written: the node's benchmark keeps its runs under it
+    found["cuda"] = _xml_value(xml, "engine", "cuda")
     return found
 
 
