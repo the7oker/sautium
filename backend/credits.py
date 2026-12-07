@@ -12,11 +12,14 @@ relations) are CREDITS-MB's; nothing here touches them."""
 
 import logging
 import re
-from typing import Dict, Iterable, List, Set
+import threading
+from typing import Dict, Iterable, List, Optional, Set
 
+from psycopg2.extras import execute_values
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from db_pool import db_query, transaction
 from sql_queries import ARTIST_UNCREDITED
 from transliterate import latinize
 from uuid_utils import artist_uuid, normalize
@@ -422,3 +425,279 @@ def rederive_commas(db: Session) -> int:
     for i in range(0, len(changed), 500):
         derive_composers(db, changed[i:i + 500])
     return len(changed)
+
+
+# ─── An album's MusicBrainz credit (ALBUM-CREDITS-1, B-278) ──────────────
+#
+# What MusicBrainz credits an owned album to — "Robert Rich & B. Lustmord",
+# "Johann Sebastian Bach; Shelley Katz" — is a local derived fact
+# (album_credits): the album page's header and its "Artists on this album"
+# row read it, and an artist it names is owned and lists the album on his
+# page, though no file names him. It never names a file's identity: the
+# tracks' artists stay the reading's (track_artists), and no binding is
+# written — a credited name with no row is minted by the identity rule
+# alone, its MBID kept beside it. A dump node reads the group's credit from
+# the dump; a node fed by slices from MusicBrainz's answer for the group
+# (mb_answers), never a slice's rows, which only nominate.
+
+ALBUM_CREDITS_CHANNEL = "sautium_album_credits"
+_ALBUM_BATCH = 200
+
+# The albums with a copy (a variant here or at an HQPlayer) bound to a group.
+_OWNED_BOUND_SQL = """
+    SELECT al.id::text AS album_id, al.musicbrainz_id::text AS rg
+      FROM albums al
+     WHERE al.musicbrainz_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)"""
+
+# The albums whose credit of their current group is not here, and those
+# holding rows of another group or with no copy left: the sweep's.
+_DUE_SQL = f"""
+    SELECT o.album_id FROM ({_OWNED_BOUND_SQL}) o
+     WHERE NOT EXISTS (SELECT 1 FROM album_credits ac
+                        WHERE ac.album_id = o.album_id::uuid AND ac.release_group = o.rg::uuid)
+    UNION
+    SELECT ac.album_id::text FROM album_credits ac JOIN albums al ON al.id = ac.album_id
+     WHERE ac.release_group IS DISTINCT FROM al.musicbrainz_id
+        OR NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)"""
+
+_PAIRS = "unnest(CAST(%(a)s AS uuid[]), CAST(%(g)s AS uuid[])) AS x(album_id, rg)"
+
+_DUMP_CREDIT_SQL = f"""
+    SELECT x.album_id::text AS album_id, x.rg::text AS release_group, acn.position,
+           acn.name, COALESCE(acn.join_phrase, '') AS join_phrase,
+           ma.gid::text AS mbid, ma.name AS mb_name
+      FROM {_PAIRS}
+      JOIN mb_release_group rg ON rg.gid = x.rg
+      JOIN mb_artist_credit_name acn ON acn.artist_credit = rg.artist_credit
+      JOIN mb_artist ma ON ma.id = acn.artist
+     ORDER BY 1, 3"""
+
+# MusicBrainz's answer for the group: a merged MBID's credit is kept under
+# the group it leads to (its target).
+_ANSWER_CREDIT_SQL = f"""
+    SELECT x.album_id::text AS album_id, x.rg::text AS release_group, c.position,
+           c.credited_as AS name, c.join_phrase, c.artist::text AS mbid, c.artist_name AS mb_name
+      FROM {_PAIRS}
+      JOIN mbws_answers an ON an.kind = 'release_group' AND an.mbid = x.rg AND an.status <> 'unknown'
+      JOIN mbws_credits c ON c.owner_kind = 'release_group' AND c.owner = an.target
+     ORDER BY 1, 3"""
+
+_UNANSWERED_SQL = f"""
+    SELECT x.album_id::text AS album_id, x.rg::text AS rg
+      FROM {_PAIRS}
+     WHERE NOT EXISTS (SELECT 1 FROM mbws_answers an
+                        WHERE an.kind = 'release_group' AND an.mbid = x.rg)"""
+
+
+def _special(mbid: str) -> bool:
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
+    return mbid in SPECIAL_PURPOSE_ARTISTS
+
+
+def _read_credits(pairs: List[tuple], ask: bool) -> tuple:
+    """The credit rows of each (album, group) — the dump's, or on a node fed
+    by slices MusicBrainz's kept answer — and the albums whose group's answer
+    is not here yet. With `ask`, those are asked for (subject `album_credit`,
+    the album its key), and the answer's arrival wakes their derive; an
+    answer older than mb_answers.FRESH is used as it is: a credit seldom
+    changes, and re-asking every owned group a month is not worth
+    MusicBrainz's pace."""
+    import mb_answers
+    params = {"a": [p[0] for p in pairs], "g": [p[1] for p in pairs]}
+    if not mb_answers.required():
+        return db_query(_DUMP_CREDIT_SQL, params), set()
+    waiting = db_query(_UNANSWERED_SQL, params)
+    if ask:
+        for r in waiting:
+            mb_answers.enqueue([("release_group", r["rg"])], mb_answers.PRIORITY_OWNED,
+                               "album_credit", r["album_id"])
+    return db_query(_ANSWER_CREDIT_SQL, params), {r["album_id"] for r in waiting}
+
+
+def _resolve(rows: List[dict], performers: Dict[str, Set[str]], mint: bool) -> Dict[str, str]:
+    """Each credit row's artist (`artist_id` set on the row, None for a
+    special-purpose name or, without `mint`, a name with no row): the row
+    bound to its MBID; else a performer of the album's tracks the credited or
+    MusicBrainz's name is (a tag's spelling, the orchestra's featured row);
+    else the row of MusicBrainz's name. Returns the rows to mint, id → name."""
+    mbids = sorted({r["mbid"] for r in rows})
+    bound = {r["mbid"]: r["artist_id"] for r in db_query(
+        "SELECT mbid::text AS mbid, artist_id::text AS artist_id FROM artist_mbids "
+        "WHERE mbid = ANY(CAST(%(m)s AS uuid[]))", {"m": mbids})} if mbids else {}
+    named: Dict[str, str] = {}
+    for r in rows:
+        r["artist_id"] = None
+        if _special(r["mbid"]):
+            continue
+        if r["mbid"] in bound:
+            r["artist_id"] = bound[r["mbid"]]
+            continue
+        mb_name = (r["mb_name"] or r["name"])[:NAME_MAX]
+        own = performers.get(r["album_id"], set())
+        r["artist_id"] = next((i for i in (str(artist_uuid(r["name"][:NAME_MAX])), str(artist_uuid(mb_name)))
+                               if i in own), None) or str(artist_uuid(mb_name))
+        if r["artist_id"] not in own:
+            named[r["artist_id"]] = mb_name
+    if not named:
+        return {}
+    held = {r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE id = ANY(CAST(%(i)s AS uuid[]))",
+                                      {"i": sorted(named)})}
+    missing = {i: n for i, n in named.items() if i not in held}
+    if not mint:
+        for r in rows:
+            if r["artist_id"] in missing:
+                r["artist_id"] = None
+        return {}
+    return missing
+
+
+def derive_album_credits(album_ids: Iterable[str]) -> int:
+    """The MusicBrainz credit of each of `album_ids` written again: an owned
+    album bound to a group gets that group's credit (none while a slice-fed
+    node waits for MusicBrainz's answer), any other loses its rows. Idempotent:
+    a second derive of the same facts writes the same rows. Returns how many
+    albums' rows changed."""
+    ids = sorted({str(a) for a in album_ids})
+    changed = 0
+    for i in range(0, len(ids), _ALBUM_BATCH):
+        changed += _derive_albums(ids[i:i + _ALBUM_BATCH])
+    return changed
+
+
+def _derive_albums(ids: List[str]) -> int:
+    pairs = [(r["album_id"], r["rg"]) for r in db_query(
+        _OWNED_BOUND_SQL + " AND al.id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": ids})]
+    rows, waiting = _read_credits(pairs, ask=True) if pairs else ([], set())
+    performers: Dict[str, Set[str]] = {}
+    for r in db_query("""
+            SELECT DISTINCT av.album_id::text AS album_id, ta.artist_id::text AS artist_id
+              FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+              JOIN track_artists ta ON ta.track_id = f.track_id
+             WHERE av.album_id = ANY(CAST(%(ids)s AS uuid[]))""", {"ids": [p[0] for p in pairs]}) if pairs else []:
+        performers.setdefault(r["album_id"], set()).add(r["artist_id"])
+    mint = _resolve(rows, performers, mint=True)
+    new: Dict[str, list] = {}
+    for r in rows:
+        new.setdefault(r["album_id"], []).append(
+            (r["album_id"], r["release_group"], r["position"], r["name"], r["join_phrase"] or "",
+             r["mbid"], r["artist_id"]))
+    with transaction() as cur:
+        cur.execute("""SELECT album_id::text, release_group::text, position, name, join_phrase,
+                              mbid::text, artist_id::text
+                         FROM album_credits WHERE album_id = ANY(%s::uuid[])
+                        ORDER BY album_id, position""", (ids,))
+        old: Dict[str, list] = {}
+        for o in cur.fetchall():
+            old.setdefault(o[0], []).append(tuple(o))
+        # The reads order each album's rows by position, as this one does. An
+        # album waiting for MusicBrainz's answer keeps what it has (the dump's
+        # credit of a node that deleted its dump: the same facts, until the
+        # answer says otherwise; a former group's rows no reader takes).
+        changed = sorted(a for a in old.keys() | new.keys()
+                         if a not in waiting and old.get(a, []) != new.get(a, []))
+        if not changed:
+            return 0
+        if mint:
+            execute_values(cur, "INSERT INTO artists (id, name, name_latin) VALUES %s ON CONFLICT DO NOTHING",
+                           [(i, n, latinize(n)) for i, n in mint.items()], template="(%s::uuid, %s, %s)")
+        cur.execute("DELETE FROM album_credits WHERE album_id = ANY(%s::uuid[])", (changed,))
+        written = [t for a in changed for t in new.get(a, [])]
+        if written:
+            execute_values(cur, """INSERT INTO album_credits (album_id, release_group, position, name,
+                                                             join_phrase, mbid, artist_id)
+                                   VALUES %s""", written,
+                           template="(%s::uuid, %s::uuid, %s, %s, %s, %s::uuid, %s::uuid)")
+    return len(changed)
+
+
+def album_credit_live(album_id: str, rg: str, performers: Set[str]) -> List[dict]:
+    """A phantom album's credit, read as the derive reads an owned one's but
+    kept nowhere: nothing asked, nothing minted — a name with no row is text
+    (artist_id None). `performers`: the artists of its tracklist."""
+    rows, _waiting = _read_credits([(album_id, rg)], ask=False)
+    _resolve(rows, {album_id: performers}, mint=False)
+    return rows
+
+
+class AlbumCredits:
+    """The album credits' one writer: a thread that derives the albums the
+    database names on `sautium_album_credits` (a group set or changed on an
+    owned album, a copy that arrives or goes), the sweep at every (re)connect
+    of its listener — what was said while nobody listened, and the first
+    derive after the delta — every owned album again after a dump job
+    (sautium_mb_dump), and the albums whose MusicBrainz answer arrived
+    (mb_answers.on_ready). Held while HQPlayer plays here, before each
+    round (background work, HARDWARE-TIERS § 7). Nothing polls: it sleeps on
+    its event."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._due: Set[str] = set()
+        self._sweep = False
+        self._every = False
+        self._thread: Optional[threading.Thread] = None
+        self._listener = None
+
+    def start(self) -> None:
+        from db_pool import Listener
+        self._thread = threading.Thread(target=self._run, daemon=True, name="album-credits")
+        self._thread.start()
+        self._listener = Listener("album-credits-listen", (ALBUM_CREDITS_CHANNEL, "sautium_mb_dump"),
+                                  on_notify=self._heard, on_connect=self.sweep)
+        self._listener.start()
+
+    def stop(self) -> None:
+        if self._listener is not None:
+            self._listener.stop()
+
+    def _heard(self, notifies: list) -> None:
+        # sautium_mb_dump: a dump job ended or the dump was deleted. A node
+        # holding it reads every owned album's credit from it again; one that
+        # deleted it keeps what it has, each album asked for MusicBrainz's
+        # answer only when its own event comes (the rows are the same facts)
+        import mb_answers
+        if any(n.channel == "sautium_mb_dump" for n in notifies) and not mb_answers.required():
+            self.everything()
+        self.due(n.payload for n in notifies if n.channel == ALBUM_CREDITS_CHANNEL)
+
+    def due(self, album_ids: Iterable[str]) -> None:
+        with self._lock:
+            self._due.update(str(a) for a in album_ids)
+        self._wake.set()
+
+    def sweep(self) -> None:
+        with self._lock:
+            self._sweep = True
+        self._wake.set()
+
+    def everything(self) -> None:
+        with self._lock:
+            self._every = True
+        self._wake.set()
+
+    def _run(self) -> None:
+        from desktop.p2p import load_meter
+        while True:
+            self._wake.wait()
+            load_meter.listening.hold()
+            with self._lock:
+                self._wake.clear()
+                due, sweep, every = self._due, self._sweep, self._every
+                self._due, self._sweep, self._every = set(), False, False
+            try:
+                if every or sweep:
+                    due |= {r["album_id"] for r in db_query(_OWNED_BOUND_SQL if every else _DUE_SQL)}
+                changed = derive_album_credits(due) if due else 0
+            except Exception:
+                logger.exception("album credits: the derive of %d album(s) failed; the listener's next "
+                                 "connect sweeps them", len(due))
+                continue
+            if changed:
+                logger.info("album credits: %d album(s) derived again", changed)
+                from routers.settings import _tell_library_streams
+                _tell_library_streams("albums")
+
+
+album_credits = AlbumCredits()

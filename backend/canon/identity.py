@@ -672,10 +672,13 @@ def delete_orphan_tracks(db: Session) -> int:
     return res.rowcount
 
 
-def repoint_track_credits(db: Session, source: str, target: str) -> None:
-    """An artist merging into another takes its credits along. A credit the
-    target already holds for the same track, role and source is the same
-    credit: the source's copy goes."""
+def repoint_credits(db: Session, source: str, target: str) -> None:
+    """An artist merging into another takes its credits along: a track's
+    (track_credits) and an album's (album_credits, a name of the album's
+    MusicBrainz credit). A track credit the target already holds for the same
+    track, role and source is the same credit: the source's copy goes. An
+    album credit is a place in the album's credit, which the target simply
+    takes."""
     p = {"s": source, "t": target}
     db.execute(text("""
         UPDATE track_credits SET artist_id = :t WHERE artist_id = :s
@@ -684,6 +687,7 @@ def repoint_track_credits(db: Session, source: str, target: str) -> None:
               AND x.role = track_credits.role AND x.source = track_credits.source)
     """), p)
     db.execute(text("DELETE FROM track_credits WHERE artist_id = :s"), p)
+    db.execute(text("UPDATE album_credits SET artist_id = :t WHERE artist_id = :s"), p)
 
 
 def names_a_file(db: Session, artist_id) -> bool:
@@ -767,7 +771,7 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
               AND x.role = album_artists.role)
     """), {"t": canonical_id, "s": source_str})
     db.execute(text("DELETE FROM album_artists WHERE artist_id = :s"), {"s": source_str})
-    repoint_track_credits(db, source_str, canonical_id)
+    repoint_credits(db, source_str, canonical_id)
     db.execute(text("DELETE FROM artists WHERE id = :s"), {"s": source_str})
 
     _stamp()

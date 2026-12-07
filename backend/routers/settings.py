@@ -2470,7 +2470,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "albums"):
         if screen in owed:
             words.append((screen, {}))
     if "outputs" in owed:

@@ -5791,6 +5791,14 @@
     });
   }
   window.addEventListener('sautium:reach', e => reachChanged(e.detail));
+  // The node derived albums' MusicBrainz credits again (the Library stream's
+  // `albums`: a group bound, a copy come, an answer arrived): an open album
+  // or artist page asks its payload again and redraws only when it differs.
+  libraryWake.onEvent('albums', () => _reachScreens.forEach(ref => {
+    const screen = ref.deref();
+    if (!screen) _reachScreens.delete(ref);
+    else if (screen.isConnected && screen.classList.contains('detail-screen')) refreshReach(screen);
+  }));
 
   async function renderArtist(root, artistId, selectedMbid) {
     const screen = document.createElement('div');
@@ -6301,6 +6309,55 @@
     });
   }
 
+  // Who an album is by (albums.py _album_people, B-278). The header writes
+  // MusicBrainz's credit as it stands — "Robert Rich & B. Lustmord" — each
+  // name opening its artist, the joins muted; a name with no artist here
+  // ("Various Artists") is text.
+  function albumCreditHtml(credit) {
+    if (!credit || !credit.length) return '';
+    const parts = credit.map(c => (c.id
+      ? `<button class="credit-name" type="button" data-artist-id="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>`
+      : `<span class="credit-name is-text">${escapeHtml(c.name)}</span>`)
+      + (c.join ? `<span class="credit-join">${escapeHtml(c.join)}</span>` : '')).join('');
+    return `<div class="album-artist-line credit-line">${parts}</div>`;
+  }
+  function albumCreditText(credit) {
+    return (credit || []).map(c => c.name + (c.join || '')).join('').trim();
+  }
+  // A row's own artists, where they are not the header's: "X feat. Y, Z",
+  // several primary artists joined by " & ". Plain text: the row plays.
+  function trackArtistsLine(t) {
+    const a = t.artists;
+    if (!a || !(a.primary || []).length && !(a.featured || []).length) return '';
+    const text = (a.primary || []).join(' & ')
+      + ((a.featured || []).length ? ' feat. ' + a.featured.join(', ') : '');
+    return `<div class="track-artist-line">${escapeHtml(text.trim())}</div>`;
+  }
+  // "Artists on this album": the artist page's Similar artists row, its
+  // tiles and their photos — the header's artists first, then the tracks'.
+  // The server sends none under two.
+  function albumArtistsHtml(artists) {
+    if (!artists || !artists.length) return '';
+    const tiles = artists.map(a => {
+      const ph = avatarPlaceholder(a.name || '?');
+      const initials = `<div class="similar-avatar-fallback"
+              style="--cover-bg-1: ${ph.bg}; --cover-bg-2: var(--color-foundation);">${
+                escapeHtml(ph.initials)}</div>`;
+      return `
+        <button class="similar-artist${a.is_owned === false ? ' is-phantom' : ''}" type="button"
+                data-artist-id="${escapeHtml(a.id)}">
+          <div class="similar-avatar">${artistAvatarInner(a.id, initials)}</div>
+          <div class="similar-name">${escapeHtml(a.name || '')}</div>
+        </button>`;
+    }).join('');
+    return `
+        <div class="album-artists">
+          <div class="section-sep"></div>
+          <div class="section-head"><h3>Artists on this album</h3></div>
+          <div class="similar-row">${tiles}</div>
+        </div>`;
+  }
+
   async function renderAlbum(root, albumId) {
     const screen = document.createElement('div');
     screen.className = 'detail-screen';
@@ -6420,8 +6477,7 @@
       const buyPage = bandcampShopPage(d.buy && d.buy.url);
       const buy = (d.buy && (buyPage || !d.buy.url)) ? d.buy : { state: 'unknown', url: null };
       const buyUrl = buyPage || ('https://bandcamp.com/search?q='
-        + encodeURIComponent((((d.primary_artist && d.primary_artist.name) || '')
-            + ' ' + (d.title || '')).trim())
+        + encodeURIComponent((albumCreditText(d.credit) + ' ' + (d.title || '')).trim())
         + '&item_type=a');
 
       // Streaming source quality for the phantom badge — the preferred provider
@@ -6476,6 +6532,7 @@
               <span class="track-rank">${t.track_number || ''}</span>
               <div class="track-info">
                 <div class="track-title-line">${escapeHtml(t.title || '')}</div>
+                ${trackArtistsLine(t)}
                 ${psub ? `<div class="track-sub">${escapeHtml(psub)}</div>` : ''}
                 <div class="track-buffering" hidden></div>
               </div>
@@ -6493,8 +6550,8 @@
         // _composer_lines); names only — the row is the play control
         // " · " between names: a name keeps its own comma ("Earth, Wind & Fire")
         const composers = (t.composers || []).map(c => c.name).join(' · ');
-        const composersLine = composers
-          ? `<div class="track-artist-line track-composers">${escapeHtml(composers)}</div>` : '';
+        const composersLine = trackArtistsLine(t)
+          + (composers ? `<div class="track-artist-line track-composers">${escapeHtml(composers)}</div>` : '');
         // his own track with no file of it here now: its row streams, or waits
         const outRow = albumOutRow(t, albumRowKind(t, out), albumId,
           `${composersLine}${sub ? `<div class="track-sub">${escapeHtml(sub)}</div>` : ''}`);
@@ -6538,8 +6595,7 @@
       }
       const tracksHtml = trackParts.join('');
 
-      const artistName = d.primary_artist ? d.primary_artist.name : '';
-      const artistId = d.primary_artist ? d.primary_artist.id : '';
+      const creditHtml = albumCreditHtml(d.credit);
       const totalDuration = fmtDurationLong(d.total_duration);
       // The composers every shown track has (albums.py _composer_lines),
       // each a link to his page.
@@ -6596,9 +6652,7 @@
         </div>
         <div class="album-meta-block">
           <h1 class="album-title-line">${escapeHtml(d.title || '')}</h1>
-          ${artistName ? `<button class="album-artist-line"
-                                  style="background:none;border:0;padding:0;cursor:pointer;text-align:left;"
-                                  data-artist-id="${escapeHtml(artistId)}">${escapeHtml(artistName)}</button>` : ''}
+          ${creditHtml}
           ${composerHtml}
           ${variantHtml}
           <div class="album-meta-row">
@@ -6640,6 +6694,7 @@
         </div>
         </div>
         <div class="album-tracklist">${tracksHtml}</div>
+        ${albumArtistsHtml(d.artists)}
         <div class="album-similar" data-similar-slot hidden></div>
         <div style="height: calc(24 * var(--px));"></div>
       `;

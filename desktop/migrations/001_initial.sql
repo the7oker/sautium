@@ -323,6 +323,32 @@ CREATE TABLE IF NOT EXISTS track_credits (
     PRIMARY KEY (track_id, role, artist_id, source)
 );
 
+-- What MusicBrainz credits an owned album to (ALBUM-CREDITS-1, B-278,
+-- 2026-12-07): its release group's credit, name by name with the joins, and
+-- the artist each name is here. A local derived fact (credits.
+-- derive_album_credits; on a slice-fed node MusicBrainz's answer for the
+-- group, never a slice's rows): no seal, no sync, not in the seed or the share.
+-- It never names a file's identity — track_artists stays the reading's — and
+-- an artist it names engages nothing, as a composer; it makes him owned
+-- (ARTIST_OWNED) and lists the album on his page. Readers take the rows of the
+-- album's current group (release_group = albums.musicbrainz_id): a derive
+-- that raced a rebind wrote rows nobody reads, and the rebind's own event
+-- writes the new group's. artist_id NULL: a special-purpose name (Various
+-- Artists, [unknown] …), written as credited and naming no one. artist_id
+-- RESTRICTs, as track_credits: every sweep and merge of artists names it.
+CREATE TABLE IF NOT EXISTS album_credits (
+    album_id UUID NOT NULL REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    release_group UUID NOT NULL,
+    position SMALLINT NOT NULL,
+    name TEXT NOT NULL,                    -- as credited
+    join_phrase TEXT NOT NULL DEFAULT '',
+    mbid UUID NOT NULL,                    -- MusicBrainz's artist: which namesake
+    artist_id UUID REFERENCES artists(id) ON DELETE RESTRICT ON UPDATE CASCADE,
+    PRIMARY KEY (album_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_album_credits_artist ON album_credits(artist_id)
+    WHERE artist_id IS NOT NULL;
+
 -- The tracks whose composer derive failed (credits._derive rolled back alone:
 -- a race no lock covers): the next transaction that derives takes them with
 -- its own, so no file row is touched to make them come again.
@@ -2510,6 +2536,40 @@ AFTER UPDATE OF musicbrainz_id ON albums
 FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
 EXECUTE FUNCTION albums_group_wakes_track_layer();
 
+-- An owned album's credit is derived again when its group is set, changed or
+-- cleared, and when an album gains or loses a copy (a variant inserted,
+-- moved, removed): the NOTIFY wakes the derive (credits.AlbumCredits), whose sweep at
+-- every (re)connect takes what was said while nobody listened.
+CREATE OR REPLACE FUNCTION album_credits_due() RETURNS trigger AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = NEW.id) THEN
+        PERFORM pg_notify('sautium_album_credits', NEW.id::text);
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION album_credits_copy_due() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP <> 'DELETE' THEN
+        PERFORM pg_notify('sautium_album_credits', NEW.album_id::text);
+    END IF;
+    IF TG_OP <> 'INSERT' THEN
+        PERFORM pg_notify('sautium_album_credits', OLD.album_id::text);
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_albums_group_credits_due ON albums;
+CREATE TRIGGER trg_albums_group_credits_due
+AFTER UPDATE OF musicbrainz_id ON albums
+FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
+EXECUTE FUNCTION album_credits_due();
+
+DROP TRIGGER IF EXISTS trg_album_variants_credits_due ON album_variants;
+CREATE TRIGGER trg_album_variants_credits_due
+AFTER INSERT OR UPDATE OF album_id OR DELETE ON album_variants
+FOR EACH ROW EXECUTE FUNCTION album_credits_copy_due();
+
 -- Cover art indexes
 CREATE INDEX IF NOT EXISTS idx_covers_phash ON covers(perceptual_hash)
     WHERE perceptual_hash IS NOT NULL;
@@ -4565,7 +4625,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     CREATE TYPE mbws_subject AS ENUM ('owned_artist', 'discography', 'phantom', 'credit_head',
-                                      'scrobble_name', 'slice_check', 'ai_canon');
+                                      'scrobble_name', 'slice_check', 'ai_canon', 'album_credit');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS mbws_answers (

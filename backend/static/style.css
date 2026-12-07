@@ -2636,6 +2636,23 @@ body.sautium-base {
   font-weight: 500;
   color: var(--color-text);
 }
+/* The album's header as MusicBrainz credits it (B-278): each name opens its
+   artist, the joins between them ("&", "; ", " feat. ") muted; a name with
+   no artist here ("Various Artists") is text. */
+.credit-line .credit-name {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.credit-line .credit-name.is-text { cursor: default; }
+.credit-line .credit-join { color: var(--color-text-muted); white-space: pre; }
+/* "Artists on this album": the artist page's Similar artists row */
+.album-artists { padding-bottom: calc(4 * var(--px)); }
 /* The artist page's tags + bio and its source credit sit in wrappers a late
    bio patches in place; they take no box, so the screen lays their children
    out as its own (a child selector still needs the wrapper named: the wide

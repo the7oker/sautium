@@ -22,7 +22,7 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_BIO_DUE, ARTIST_COMPOSER_ONLY, HERE, album_away, best_rip_order, owned_rank
+from sql_queries import ARTIST_BIO_DUE, ARTIST_UNPERFORMED, HERE, album_away, best_rip_order, owned_rank
 
 logger = logging.getLogger(__name__)
 
@@ -67,15 +67,17 @@ def _wake_artist_clients() -> None:
 
 
 def _composer_bio_due(artist_id: str) -> bool:
-    """Whether an opened page fetches this artist's bio: one who only
-    composes here, a bio due from Last.fm (the background step's own
+    """Whether an opened page fetches this artist's bio: one on no owned
+    track — he only composes here, or MusicBrainz credits an owned album to
+    him (B-278, the design session's Q4) — whom the background bio step,
+    gated on engagement, never takes; a bio due from Last.fm (that step's own
     precondition), and Last.fm not cooling down."""
     from api_cooldown import cooling_down
     if cooling_down("lastfm"):
         return False
     return db_query_one(f"""
         SELECT 1 AS x FROM artists a
-         WHERE a.id = %(id)s::uuid AND {ARTIST_COMPOSER_ONLY} AND {ARTIST_BIO_DUE}
+         WHERE a.id = %(id)s::uuid AND {ARTIST_UNPERFORMED} AND {ARTIST_BIO_DUE}
     """, {"id": artist_id}) is not None
 
 
@@ -85,9 +87,9 @@ def _fetch_composer_bio(artist_id: str, name: str) -> None:
     try:
         with get_db_context() as db:
             result = LastFmService().enrich_artist(db, artist_id, name)
-        logger.info("Opened composer page %r: Last.fm bio %s", name, result["status"])
+        logger.info("Opened page of %r (on no owned track): Last.fm bio %s", name, result["status"])
     except Exception:
-        logger.error("Opened composer page %r: the bio fetch failed", name, exc_info=True)
+        logger.error("Opened page of %r (on no owned track): the bio fetch failed", name, exc_info=True)
     finally:
         with _bio_lock:
             _bio_inflight.discard(artist_id)
@@ -95,7 +97,8 @@ def _fetch_composer_bio(artist_id: str, name: str) -> None:
 
 
 def _composer_bio(artist_id: str, name: str) -> bool:
-    """Start the fetch an opened composer page asks for, once per process;
+    """Start the fetch an opened page of an artist on no owned track asks
+    for (_composer_bio_due), once per process;
     True while one is on its way."""
     with _bio_lock:
         if artist_id in _bio_inflight:
@@ -347,12 +350,21 @@ def get_artist(
         lastfm_mbid = lf["m"] if lf else None
         is_external = lastfm_mbid is not None and selected_mbid == lastfm_mbid
 
+        # An album MusicBrainz credits to him names its namesake by MBID too;
+        # one naming none of the owned namesakes is the dominant's
         album_ids = [r["album_id"] for r in db_query("""
-            SELECT DISTINCT aa.album_id::text AS album_id
+            SELECT aa.album_id::text AS album_id
             FROM album_artists aa
             WHERE aa.artist_id = %(id)s::uuid
               AND (aa.mbid = %(sel)s::uuid OR (%(dom)s AND aa.mbid IS NULL))
-        """, {"id": artist_id, "sel": selected_mbid, "dom": is_dominant})]
+            UNION
+            SELECT ac.album_id::text
+            FROM album_credits ac
+            JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
+            WHERE ac.artist_id = %(id)s::uuid
+              AND (ac.mbid = %(sel)s::uuid OR (%(dom)s AND ac.mbid <> ALL(CAST(%(ns)s AS uuid[]))))
+        """, {"id": artist_id, "sel": selected_mbid, "dom": is_dominant,
+              "ns": [n["mbid"] for n in namesakes]})]
         album_filter_al = "AND al.id = ANY(%(album_ids)s::uuid[])"
         album_filter_av = "AND av.album_id = ANY(%(album_ids)s::uuid[])"
         album_filter_at = "AND at.album_id = ANY(%(album_ids)s::uuid[])"
@@ -413,7 +425,8 @@ def get_artist(
             LIMIT 12
         """, {"album_ids": album_ids})
 
-    # Discography: every album where the artist appears in any role.
+    # Discography: every album where the artist appears in any role, and
+    # every one MusicBrainz credits to him (album_credits, B-278).
     # role_priority sorts the list so genuine solo records lead, true
     # collabs (multiple primary artists) follow, and featured-only
     # appearances close out the grid. is_primary feeds a small
@@ -428,7 +441,34 @@ def get_artist(
     sort_expr = ALBUM_SORT_EXPR[sort]
 
     rows = db_query(f"""
-        WITH track_pop AS (
+        WITH mine AS (
+            -- the albums he performs on, and those MusicBrainz credits to him
+            -- (album_credits, the album's current group) that he did not
+            -- compose: a credited composer's album stands on Composed alone
+            SELECT av2.album_id
+              FROM album_variants av2
+              JOIN owned_files mf2 ON mf2.album_variant_id = av2.id
+              JOIN track_artists ta2 ON ta2.track_id = mf2.track_id
+             WHERE ta2.artist_id = %(id)s::uuid
+            UNION
+            SELECT ac.album_id
+              FROM album_credits ac
+              JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
+             WHERE ac.artist_id = %(id)s::uuid
+               AND EXISTS (SELECT 1 FROM album_variants cav JOIN owned_files cf ON cf.album_variant_id = cav.id
+                            WHERE cav.album_id = ac.album_id)
+               AND NOT EXISTS (SELECT 1 FROM album_variants cav
+                                 JOIN owned_files cf ON cf.album_variant_id = cav.id
+                                 JOIN track_credits tc ON tc.track_id = cf.track_id
+                                WHERE cav.album_id = ac.album_id AND tc.artist_id = %(id)s::uuid
+                                  AND tc.role = 'composer')
+        ),
+        credited AS (
+            SELECT ac.album_id FROM album_credits ac
+              JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
+             WHERE ac.artist_id = %(id)s::uuid
+        ),
+        track_pop AS (
             -- ListenBrainz listens per track: a track binds to every
             -- recording of the song, so the recordings' counts sum.
             SELECT tm.track_id, SUM(lr.listen_count) AS listens
@@ -459,13 +499,7 @@ def get_artist(
             LEFT JOIN listening_history lh ON lh.track_id = t.id
             LEFT JOIN album_pop ap ON ap.album_id = al.id
             WHERE al.id IN (
-                SELECT DISTINCT av2.album_id
-                FROM album_variants av2
-                JOIN owned_files mf2 ON mf2.album_variant_id = av2.id
-                JOIN tracks t2 ON t2.id = mf2.track_id
-                JOIN track_artists ta2 ON ta2.track_id = t2.id
-                WHERE ta2.artist_id = %(id)s::uuid
-            )
+                SELECT album_id FROM mine)
             {album_filter_al}
             GROUP BY al.id
         )
@@ -493,13 +527,16 @@ def get_artist(
                 WHERE av2.album_id = al.id
                 ORDER BY mf2.disc_number, mf2.track_number
                 LIMIT 1) AS media_file_id,
+               -- headlining: a primary artist of a track, or a name of the
+               -- album's MusicBrainz credit (on "Stalker" both of its two)
                BOOL_OR(ta.role = 'primary' AND ta.artist_id = %(id)s::uuid)
-                   AS is_primary,
+                   OR al.id IN (SELECT album_id FROM credited) AS is_primary,
                CASE
                  WHEN BOOL_OR(ta.role = 'primary' AND ta.artist_id = %(id)s::uuid)
                       AND NOT BOOL_OR(ta.role = 'primary' AND ta.artist_id <> %(id)s::uuid)
                    THEN 1
                  WHEN BOOL_OR(ta.role = 'primary' AND ta.artist_id = %(id)s::uuid)
+                      OR al.id IN (SELECT album_id FROM credited)
                    THEN 2
                  ELSE 3
                END AS role_priority,
@@ -513,14 +550,7 @@ def get_artist(
         JOIN tracks t ON t.id = mf.track_id
         JOIN track_artists ta ON ta.track_id = t.id
         JOIN metrics m ON m.album_id = al.id
-        WHERE al.id IN (
-            SELECT DISTINCT av2.album_id
-            FROM album_variants av2
-            JOIN owned_files mf2 ON mf2.album_variant_id = av2.id
-            JOIN tracks t2 ON t2.id = mf2.track_id
-            JOIN track_artists ta2 ON ta2.track_id = t2.id
-            WHERE ta2.artist_id = %(id)s::uuid
-        )
+        WHERE al.id IN (SELECT album_id FROM mine)
         {album_filter_al}
         GROUP BY al.id, al.title, al.musicbrainz_id, al.release_year, al.created_at,
                  al.cover_url, m.time_listened_seconds, m.popularity
@@ -801,12 +831,13 @@ def get_artist(
     # slice; until then the discography sync answers no_source and the
     # card stays bare. Say so on the card instead of looking broken — the
     # notices channel carries when the network is asked next.
-    # An artist who only composes here engages nothing, so no slice of his
-    # name is ever asked for: the card promises nothing it will not get.
+    # An artist on no owned track — he composes, or an album's credit names
+    # him — engages nothing, so no slice of his name is ever asked for: the
+    # card promises nothing it will not get.
     from discography import _mb_source_covers
-    composer_only = db_query_one(f"SELECT {ARTIST_COMPOSER_ONLY} AS x FROM artists a "
-                                 "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
-    artist["discography_pending"] = not composer_only and not _mb_source_covers(artist["name"])
+    unperformed = db_query_one(f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a "
+                               "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
+    artist["discography_pending"] = not unperformed and not _mb_source_covers(artist["name"])
 
     # Namesake split metadata for the screen: the selected namesake's caption +
     # flags (dominant landing? owns the external photo/similar block?), plus the

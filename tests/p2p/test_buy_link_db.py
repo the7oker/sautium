@@ -59,7 +59,7 @@ def _page(c, release, url_id, url):
 def test_only_a_shop_page_is_ever_the_buy_link(albums):
     module, c = albums
     _page(c, 1, 10, "https://elsewhere.example/album/lp")
-    assert module._buy_link(RG, "Artist")["url"] is None
+    assert module._buy_link(RG, ["Artist"])["url"] is None
     _page(c, 2, 11, "http://artist.bandcamp.com/album/lp")
-    assert module._buy_link(RG, "Artist") == {"state": "album",
+    assert module._buy_link(RG, ["Artist"]) == {"state": "album",
                                               "url": "https://artist.bandcamp.com/album/lp"}
