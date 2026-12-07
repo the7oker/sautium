@@ -898,9 +898,10 @@ def quiet_on() -> bool:
 
 
 def _quiet_hours_set() -> load_meter.Window:
-    """The hours as the person set them, kept or not."""
+    """The hours as the person set them, kept or not: "Ends at" is an hour
+    of the clock, the night the clocks change too."""
     return load_meter.Window(int(_read("quiet.window_start")), int(_read("quiet.window_hours")),
-                             _read("quiet.window_zone"))
+                             _read("quiet.window_zone"), ends_by_clock=True)
 
 
 def quiet_window() -> Optional[load_meter.Window]:
@@ -924,6 +925,17 @@ _WRITE = """
         SET value = EXCLUDED.value,
             updated_at = CURRENT_TIMESTAMP
         WHERE user_settings.value IS DISTINCT FROM EXCLUDED.value
+"""
+
+
+# A value only where none is stored (no row, or JSON null); the row when written
+_WRITE_IF_NONE = """
+    INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+    ON CONFLICT (key) DO UPDATE
+        SET value = EXCLUDED.value,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE user_settings.value = 'null'::jsonb
+    RETURNING key
 """
 
 
@@ -1005,8 +1017,10 @@ quiet_hours = load_meter.QuietHours(read=quiet_window)
 
 # Whether the person's zone for the hours is known, as quiet_changed last
 # read it — None before the start resolved them: a connection asks the page
-# for its zone only while it is False (library_connect_words)
+# for its zone only while it is False (library_connect_words). Read and set
+# under the lock: the last setter is the one that read last
 _hours_zone_known: Optional[bool] = None
+_hours_zone_lock = threading.Lock()
 
 
 def quiet_changed() -> None:
@@ -1015,7 +1029,8 @@ def quiet_changed() -> None:
     launcher's process (load_meter.QUIET_SETTING on QUIET_CHANNEL), which
     runs no profile to resolve the default with."""
     global _hours_zone_known
-    _hours_zone_known = bool(_read("quiet.window_zone"))
+    with _hours_zone_lock:
+        _hours_zone_known = bool(_read("quiet.window_zone"))
     window = quiet_window()
     _write(load_meter.QUIET_SETTING,
            None if window is None else {"start": window.start, "hours": window.hours, "zone": window.zone})
@@ -3881,11 +3896,17 @@ def put_quiet_zone(req: QuietZone) -> Dict[str, Any]:
     """The person's zone, said by the first page that connects while the
     node knows none: the quiet hours are kept on by default where the models
     run on the CPU, and a node's own clock is no word for the person's — a
-    container's is UTC. Kept only where none was; the hours set from a page
-    take that page's zone (put_quiet_hours)."""
-    if not _read("quiet.window_zone"):
-        _write("quiet.window_zone", req.zone)
+    container's is UTC. Kept only where none is, in one statement: a page
+    that set the hours meanwhile (put_quiet_hours, its own zone) or another
+    first page keeps its zone. A zone this machine's tz database lacks is
+    kept as the hours' own is (load_meter._zone: the machine's time)."""
+    global _hours_zone_known
+    if db_query_one(_WRITE_IF_NONE, ("quiet.window_zone", json.dumps(req.zone))):
         quiet_changed()
+    else:
+        # One is stored: a flag a slower read left False asks no page again
+        with _hours_zone_lock:
+            _hours_zone_known = True
     return {"zone": _read("quiet.window_zone")}
 
 
@@ -3912,11 +3933,13 @@ def _window_state() -> Dict[str, Any]:
     if quiet is not None:
         quiet_start, quiet_end = quiet.around(opens)
         inside = quiet_start <= opens and opens + w.hours * 3600 <= quiet_end
-    return {"start": w.start, "hours": w.hours, "zone": w.zone,
+    # Never set, the start is the default's — the quiet hours' end where the
+    # node keeps them: a change of the length alone keeps it so
+    start_set = _read("dumps.window_start") is not None
+    return {"start": w.start, "hours": w.hours, "zone": w.zone, "start_set": start_set,
             "opens_at": datetime.fromtimestamp(opens, timezone.utc).isoformat(),
             "opens_utc_offset_min": w.utc_offset_min(opens),
             "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None,
-            "follows_quiet": quiet is not None and _read("dumps.window_start") is None,
             "inside_quiet": inside}
 
 

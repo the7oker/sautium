@@ -19919,12 +19919,12 @@
       const id = await openSettingsPicker({ title: 'Opens at', options, currentId: w.start });
       if (id != null) await put({ start: Number(id) });
     }));
-    // A window that follows the quiet hours keeps following them when only
-    // its length changes
+    // A start never set stays the default's when only the length changes:
+    // the quiet hours' end, now or once they are kept
     onA('[data-action="dump-window-hours"]', (e) => onceInFlight(e.currentTarget, async () => {
       const options = DUMP_WINDOW_HOURS.map(h => ({ id: h, label: h === 1 ? '1 hour' : `${h} hours` }));
       const id = await openSettingsPicker({ title: 'Stays open', options, currentId: w.hours });
-      if (id != null) await put({ hours: Number(id), start: w.follows_quiet ? null : w.start });
+      if (id != null) await put({ hours: Number(id), start: w.start_set ? w.start : null });
     }));
   }
 

@@ -414,7 +414,7 @@ def test_a_load_under_way_holds_at_its_next_item_when_the_hours_begin(monkeypatc
 
 
 def test_a_window_set_to_follow_the_hours_follows_them_again(routes):
-    """"Stays open" on a window that follows the quiet hours sends no start:
+    """"Stays open" on a window whose start was never set sends no start:
     stored as none, the window opens at the hours' end still."""
     s = routes.s
     s.put_dump_window(s.DumpWindow(start=None, hours=6, zone="Europe/Kyiv"))
@@ -432,9 +432,11 @@ def test_the_window_row_says_when_the_window_lies_inside_the_hours(routes, monke
         state = s._window_state()
         assert state["inside_quiet"] is inside, (start, hours)
     routes.store["dumps.window_start"] = 3
-    assert s._window_state()["follows_quiet"] is False
+    assert s._window_state()["start_set"] is True
+    # Never set, the start is the default's — the quiet hours' end, now or
+    # once they are kept: "Stays open" sends none
     del routes.store["dumps.window_start"]
-    assert s._window_state()["follows_quiet"] is True
+    assert s._window_state()["start_set"] is False
 
 
 # ── the music ────────────────────────────────────────────────────────────────

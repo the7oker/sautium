@@ -185,16 +185,16 @@ class Listening:
     def set_quiet(self, end: Optional[str]) -> None:
         """The quiet hours begin — `end`, the clock time they end at, as the
         wait line says it — or end (None). Set by `QuietHours` at the
-        boundary; quiet subscribers hear the edges."""
+        boundary; quiet subscribers hear each change of the line — an edge,
+        or an end moved while the hours last."""
         line = None if end is None else QUIET_WAIT.format(end=end)
         with self._cond:
             if line == self._quiet_line:
                 return
-            edge = (line is None) != (self._quiet_line is None)
             self._quiet_line = line
             self._cond.notify_all()
             held = list(self._async)
-            subs = list(self._quiet_subs) if edge else []
+            subs = list(self._quiet_subs)
         self._wake_tasks(held)
         for cb in subs:
             try:
@@ -212,8 +212,9 @@ class Listening:
                 self._subs.remove(cb)
 
     def subscribe_quiet(self, cb: Callable[[bool], None]) -> None:
-        """`cb(on)` at each edge of the quiet hours, on `QuietHours`'s thread:
-        it hands the edge on, as a music subscriber does."""
+        """`cb(on)` at each change of the quiet hours' line — an edge, or
+        their end moved while they last —, on `QuietHours`'s thread: it hands
+        the word on, as a music subscriber does."""
         with self._cond:
             self._quiet_subs.append(cb)
 
@@ -392,26 +393,35 @@ class Window:
     update in (dump_job.NightlyCheck), the quiet hours (QuietHours). A start
     the clocks skip (spring forward) is the moment they skip to; one they
     repeat (fall back) is its first occurrence; the length is elapsed time,
-    whatever the clocks do inside it."""
+    whatever the clocks do inside it — or, ``ends_by_clock``, the end is an
+    hour of the clock as the start is: the quiet hours "end at 08:00" on
+    the nights the clocks change too."""
 
-    def __init__(self, start: int, hours: int, zone: Optional[str] = None):
+    def __init__(self, start: int, hours: int, zone: Optional[str] = None, *, ends_by_clock: bool = False):
         self.start, self.hours, self.zone = start, hours, zone
+        self.ends_by_clock = ends_by_clock
         self._tz = _zone(zone)
 
     def _local(self, at: float) -> datetime:
         return datetime.fromtimestamp(at, self._tz) if self._tz is not None else datetime.fromtimestamp(at)
 
-    def _start_on(self, day: date) -> float:
+    def _hour_on(self, day: date, hour: int) -> float:
         if self._tz is not None:
-            return datetime(day.year, day.month, day.day, self.start, tzinfo=self._tz).timestamp()
-        return time.mktime((day.year, day.month, day.day, self.start, 0, 0, 0, 0, -1))
+            return datetime(day.year, day.month, day.day, hour, tzinfo=self._tz).timestamp()
+        return time.mktime((day.year, day.month, day.day, hour, 0, 0, 0, 0, -1))
+
+    def _span_on(self, day: date) -> Tuple[float, float]:
+        start = self._hour_on(day, self.start)
+        if not self.ends_by_clock:
+            return start, start + self.hours * 3600
+        days, hour = divmod(self.start + self.hours, 24)
+        return start, self._hour_on(day + timedelta(days=days), hour)
 
     def around(self, now: float) -> Tuple[float, float]:
         """(start, end), as epoch seconds, of the window ``now`` is inside,
         else of the next one."""
         today = self._local(now).date()
-        spans = [(s, s + self.hours * 3600)
-                 for s in (self._start_on(today + timedelta(days=d)) for d in (-1, 0, 1, 2))]
+        spans = [self._span_on(today + timedelta(days=d)) for d in (-1, 0, 1, 2)]
         for s, e in spans:
             if s <= now < e:
                 return s, e

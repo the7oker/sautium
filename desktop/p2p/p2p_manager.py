@@ -966,7 +966,8 @@ class P2PManager:
         finally:
             conn.close()
         kept = row[0] if row else None
-        return None if kept is None else load_meter.Window(kept["start"], kept["hours"], kept["zone"])
+        return None if kept is None else load_meter.Window(kept["start"], kept["hours"], kept["zone"],
+                                                           ends_by_clock=True)
 
     def _write_settings_blocking(self, values: dict) -> None:
         """Upsert user_settings keys on a short-lived connection — safe to

@@ -238,6 +238,23 @@ def test_the_hours_end_on_their_own_clock_in_the_persons_zone(night):
     assert n.switch.wait_line(quiet=True) == QUIET_LINE
 
 
+@pytest.mark.parametrize("night_of, ends_after", [
+    ((2026, 10, 24), 10 * 3600),        # the clocks go back at 04:00: 23:00–08:00 lasts ten hours
+    ((2026, 3, 28), 8 * 3600),          # they go forward at 03:00: eight
+])
+def test_the_hours_end_at_their_hour_of_the_clock_the_night_the_clocks_change(night_of, ends_after):
+    """"Ends at 08:00" is 08:00 on the bedroom's clock; the dumps' window
+    keeps its elapsed length ("Stays open 4 hours")."""
+    from zoneinfo import ZoneInfo
+    kyiv = ZoneInfo("Europe/Kyiv")
+    starts = datetime(*night_of, 23, tzinfo=kyiv).timestamp()
+    hours = load_meter.Window(23, 9, "Europe/Kyiv", ends_by_clock=True)
+    start, end = hours.around(starts + 60)
+    assert start == starts and end - start == ends_after
+    assert datetime.fromtimestamp(end, kyiv).hour == 8 and hours.clock(end) == "08:00"
+    assert load_meter.Window(23, 9, "Europe/Kyiv").around(starts + 60) == (starts, starts + 9 * 3600)
+
+
 # ── the switch's two reasons ─────────────────────────────────────────────────
 
 def _held(switch, **kw):
@@ -283,15 +300,16 @@ def test_a_hold_of_the_musics_class_never_waits_for_the_hours_and_the_meter_read
     assert not meter.playback_active
 
 
-def test_the_hours_quiet_subscribers_hear_each_edge_once():
+def test_the_hours_quiet_subscribers_hear_each_change_of_their_line_once():
     switch = load_meter.Listening()
     heard = []
-    switch.subscribe_quiet(heard.append)
+    switch.subscribe_quiet(lambda on: heard.append((on, switch.wait_line(quiet=True))))
     switch.set_quiet("08:00")
     switch.set_quiet("08:00")
-    switch.set_quiet("09:00")                           # moved, still on: no edge
+    switch.set_quiet("09:00")                           # moved while on: the line says the new end
     switch.set_quiet(None)
-    assert heard == [True, False]
+    assert heard == [(True, "Waits for the quiet hours to end at 08:00"),
+                     (True, "Waits for the quiet hours to end at 09:00"), (False, None)]
 
 
 def test_an_async_heavy_hold_waits_for_the_hours_and_a_closed_switch_lets_it_go():
@@ -528,6 +546,17 @@ def routes(monkeypatch):
     monkeypatch.setattr(s, "_read", lambda k: store.get(k, s._DEFAULTS.get(k)))
     monkeypatch.setattr(s, "db_execute", said.append)
     monkeypatch.setattr(s, "_hours_zone_known", None)
+
+    def write_if_none(sql, params):
+        # _WRITE_IF_NONE as the store has it; the statement itself is
+        # tested on a database (test_the_zone_is_written_only_where_none_is)
+        assert sql is s._WRITE_IF_NONE
+        key, value = params
+        if store.get(key) is not None:
+            return None
+        store[key] = json.loads(value)
+        return {"key": key}
+    monkeypatch.setattr(s, "db_query_one", write_if_none)
     monkeypatch.setattr(s.nightly, "changed", lambda: woke.append("night"))
     monkeypatch.setattr(s.quiet_hours, "changed", lambda: woke.append("quiet"))
     monkeypatch.setattr(s, "_hardware_state", lambda: {"quiet": s._quiet_state()})
@@ -584,6 +613,40 @@ def test_the_first_page_says_the_persons_zone_once(routes):
     assert routes.store["quiet.window_zone"] == "Europe/Kyiv" and routes.woke == ["quiet", "night"]
     assert s.put_quiet_zone(s.QuietZone(zone="America/New_York")) == {"zone": "Europe/Kyiv"}
     assert routes.woke == ["quiet", "night"]
+
+
+def test_a_flag_left_false_by_a_slower_read_is_set_where_a_zone_is_found(routes, monkeypatch):
+    s = routes.s
+    routes.store["quiet.window_zone"] = "Europe/Kyiv"
+    monkeypatch.setattr(s, "_hours_zone_known", False)
+    assert s.put_quiet_zone(s.QuietZone(zone="UTC")) == {"zone": "Europe/Kyiv"}
+    assert s._hours_zone_known is True and routes.woke == []
+
+
+def test_the_zone_is_written_only_where_none_is(scratch_dsn):
+    """The one statement: no row, or a JSON null, takes the zone; a zone a
+    page set the hours with (or another first page) keeps it."""
+    import psycopg2
+    s = pytest.importorskip("routers.settings")
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    try:
+        def put(zone):
+            with conn.cursor() as cur:
+                cur.execute(s._WRITE_IF_NONE, ("quiet.window_zone", json.dumps(zone)))
+                return cur.fetchone()
+
+        def stored():
+            with conn.cursor() as cur:
+                cur.execute("SELECT value FROM user_settings WHERE key = 'quiet.window_zone'")
+                return cur.fetchone()[0]
+        assert put("Europe/Kyiv") == ("quiet.window_zone",) and stored() == "Europe/Kyiv"
+        assert put("UTC") is None and stored() == "Europe/Kyiv"
+        with conn.cursor() as cur:
+            cur.execute("UPDATE user_settings SET value = 'null'::jsonb WHERE key = 'quiet.window_zone'")
+        assert put("UTC") == ("quiet.window_zone",) and stored() == "UTC"
+    finally:
+        conn.close()
 
 
 def test_the_connection_asks_for_the_zone_while_the_node_knows_none(routes, monkeypatch):

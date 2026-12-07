@@ -782,15 +782,14 @@ def _on_listening(active: bool) -> None:
 
 
 def _on_quiet(on: bool) -> None:
-    """The quiet hours began: the line says until when from now, an idle
-    loop's too. They ended: the text half and the DB steps they deferred run
-    now, not at the interval."""
-    if on:
-        from desktop.p2p import load_meter
-        from routers.settings import notify_library_subscribers
-        _set(waiting=load_meter.listening.wait_line(quiet=True))
-        notify_library_subscribers()
-    else:
+    """The quiet hours' line changed: the loop's says it from now, an idle
+    loop's too — until when, or nothing once they ended. At their end the
+    text half and the DB steps they deferred run now, not at the interval."""
+    from desktop.p2p import load_meter
+    from routers.settings import notify_library_subscribers
+    _set(waiting=load_meter.listening.wait_line(quiet=True))
+    notify_library_subscribers()
+    if not on:
         _db_wake.set()
         wake("the quiet hours ended")
 
@@ -802,15 +801,16 @@ def _loop() -> None:
     idles until the interval elapses or a wake lands. Exits when cancel is
     set."""
     logger.info("Background enrichment loop started")
-    import hardware_profile
-    hardware_profile.into_the_share()
     from desktop.p2p import load_meter
-    load_meter.listening.subscribe(_on_listening)
-    load_meter.listening.subscribe_quiet(_on_quiet)
     db_due_at = 0.0        # the first pass runs the DB steps too
     minted = False         # canon work created since the last NOTIFY
     grew = False           # new phantom tracks minted since the last sync request
     try:
+        # Inside the try: a loop that cannot begin ends as one that stopped
+        import hardware_profile
+        hardware_profile.into_the_share()
+        load_meter.listening.subscribe(_on_listening)
+        load_meter.listening.subscribe_quiet(_on_quiet)
         while not _cancel_flag():
             backlog = False
             db_ran = False

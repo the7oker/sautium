@@ -665,18 +665,22 @@ every thread and process that thread makes after it: torch's OpenMP team,
 the Arm Compute Library's teams the arm64 torch's oneDNN sends fp32
 matmuls to (they run at every CPU whatever torch's cap, and libgomp makes
 their extra workers again for each — the Pi master's 340 % of 2026-12-06),
-the sonic pass's decode pool, ffmpeg. numpy's OpenBLAS pool, made by the
-main thread at numpy's import, does one thread of work there
-(`threadpoolctl`); lite's torch team is the share's size. A person's thread
-— a search's or the assistant's query encode — keeps every CPU at nice 0.
-PostgreSQL's processes are not reached: the quiet hours are their lever.
+the sonic pass's decode pool, ffmpeg. numpy's and scipy's OpenBLAS pools,
+made by the main thread at the backend's import (both libraries are loaded
+by then), do one thread of work there (`threadpoolctl`); lite's torch team
+is the share's size. A person's thread — a search's or the assistant's
+query encode — keeps every CPU at nice 0. PostgreSQL's processes are not
+reached: the quiet hours are their lever. Nice ranks the share against the
+threads of its own control group — the container's, on a Docker node —;
+against a process outside it (HQPlayer on the host) what leaves CPUs free
+is the share's affinity, the other half kept whole.
 Windows (a thread's priority and affinity are not copied into the threads
 it makes) and macOS (no thread affinity) keep the torch cap and the quiet
 hours: B-294.
 Measured 2026-12-07 on an x86 lab node held to four CPUs (lite): the
 analysis run's sonic pass 291 → 179 % of one CPU, every thread of it at
-nice 19 on the share's two; beside four busy loops at normal priority
-(HQPlayer's stand-in) the bio pass 125 → 31 %, and a person's bio search
+nice 19 on the share's two; beside four busy loops at normal priority in
+the same container (HQPlayer's stand-in) the bio pass 125 → 31 %, and a person's bio search
 during it 626 → 352 ms at the median; with the pass alone the search took
 204–219 ms against 205–210 once the VM's idle CPUs were kept awake
 (Hyper-V's wake of a halted vCPU made it 230–250 ms otherwise). The
