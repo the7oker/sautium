@@ -8336,10 +8336,12 @@ html { -webkit-tap-highlight-color: transparent; }
   /* Album, release group, session: the cover sits beside its metadata,
      the tracklist below — the phone's full-width square would be 688px
      tall here. Prose keeps a readable measure; form-like screens sit
-     in a centred column. */
+     in a centred column. The text keeps the width the frame was drawn
+     with at 768; narrower than that (from 600) the cover yields, so the
+     title and the buttons never squeeze past their column. */
   .album-side {
     display: grid;
-    grid-template-columns: calc(280 * var(--px)) minmax(0, 1fr);
+    grid-template-columns: minmax(0, calc(280 * var(--px))) minmax(calc(192 * var(--px)), 1fr);
     column-gap: var(--space-5);
     padding: var(--space-5) var(--space-5) 0;
     align-items: start;
