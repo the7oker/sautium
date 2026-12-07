@@ -340,11 +340,14 @@ def _materialize_owned_tracklists(cur) -> int:
     it go first, a pick's too (its tracklist is the seed's export, whole):
     a row past a hole there, and, anywhere on the album, the copy's place
     of a track such a disc holds (canon.occurrence.slots_onto_copies) — a
-    track has MusicBrainz's place there. A disc where MusicBrainz's slots
-    are a part (another edition's leftovers, a numbering that starts past
-    the first) is the copy's numbering, as a disc of its rows alone is:
-    its rows fill it, a leftover slot's track at its own place too, so
-    nothing a copy numbers leaves a hole."""
+    track has MusicBrainz's place there; a tracklist numbering on across
+    discs (a second disc from 19) is MusicBrainz's numbering all the same.
+    A disc where MusicBrainz's slots are a part (another edition's
+    leftovers) is the copy's, as a disc of its rows alone is: its rows
+    fill the places the leftovers leave, a leftover slot's track at its
+    file's place too (on its leftover place as well: the leftover's place
+    stays MusicBrainz's row). A copy's disc can still keep a hole where its
+    file's track has its place on a disc MusicBrainz numbers whole."""
     cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_HOLDS_MB_TRACK}")
     cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_PAST_A_HOLE}")
     cur.execute(f"""
@@ -366,12 +369,12 @@ def _materialize_owned_tracklists(cur) -> int:
                                  AND at3.disc = coalesce(mf.disc_number, 1)
                                  AND at3.position = mf.track_number)),
         numbered AS (
-            SELECT album_id, disc, max(position) AS top,
-                   count(*) = max(position) - least(min(position), 1) + 1 AS whole
-              FROM album_tracks
-             WHERE album_id IN (SELECT album_id FROM cand)
+            SELECT n.album_id, n.disc, max(n.position) AS top,
+                   count(*) = max(n.position) - min(n.position) + 1 AS whole
+              FROM album_tracks n
+             WHERE n.album_id IN (SELECT album_id FROM cand)
              GROUP BY 1, 2
-            HAVING {_mb_whole('source', 'position')})
+            HAVING {_mb_whole('n', 'n.album_id', 'n.disc')})
         INSERT INTO album_tracks
             (album_id, track_id, disc, position, recording_mbid, length_ms, source)
         SELECT c.album_id, c.track_id, c.disc, c.position, c.recording_mbid, c.length_ms, 'tag'
@@ -383,26 +386,30 @@ def _materialize_owned_tracklists(cur) -> int:
     return [r["track_id"] for r in cur.fetchall()]
 
 
-def _mb_whole(source: str, position: str) -> str:
-    """A HAVING over one disc's rows: MusicBrainz's slots there hold every
-    place from the first (a pregap's 0 or 1) to their last."""
-    mb = f"FILTER (WHERE {source} = 'mb')"
-    return (f"min({position}) {mb} <= 1 AND count(*) {mb} = "
-            f"max({position}) {mb} - least(min({position}) {mb}, 1) + 1")
+def _mb_whole(a: str, album: str, disc: str) -> str:
+    """A HAVING over the rows `a` of one disc (`album`, `disc`): MusicBrainz's
+    slots there hold every place from the disc's first — a pregap's 0 or 1,
+    or the place after the last of the disc before where its tracklist
+    numbers on across discs — to their last."""
+    mb = f"FILTER (WHERE {a}.source = 'mb')"
+    start = f"min({a}.position) {mb}"
+    return (f"({start} <= 1 OR {start} = (SELECT max(p.position) + 1 FROM album_tracks p"
+            f" WHERE p.album_id = {album} AND p.disc = {disc} - 1 AND p.source = 'mb'))"
+            f" AND count(*) {mb} = max({a}.position) {mb} - {start} + 1")
 
 
 _OWN_TAG_ROW = "t.source = 'tag' AND NOT t.imported"
 # slot {s} on a disc MusicBrainz numbers whole
 _ON_MB_DISC = f"""EXISTS (SELECT 1 FROM album_tracks w WHERE w.album_id = {{s}}.album_id AND w.disc = {{s}}.disc
-                           HAVING {_mb_whole('w.source', 'w.position')})"""
+                           HAVING {_mb_whole('w', '{s}.album_id', '{s}.disc')})"""
 _HOLDS_MB_TRACK = f"""EXISTS (SELECT 1 FROM album_tracks m WHERE m.album_id = t.album_id
                                  AND m.track_id = t.track_id AND m.source = 'mb'
                                  AND {_ON_MB_DISC.format(s='m')})"""
 # a row of a disc MusicBrainz numbers whole, with a place before it that no row holds
 _PAST_A_HOLE = f"""EXISTS (SELECT 1 FROM album_tracks d WHERE d.album_id = t.album_id AND d.disc = t.disc
-                            HAVING {_mb_whole('d.source', 'd.position')}
+                            HAVING {_mb_whole('d', 't.album_id', 't.disc')}
                                AND count(*) FILTER (WHERE d.position < t.position)
-                                   <> t.position - least(min(d.position), 1))"""
+                                   <> t.position - min(d.position))"""
 
 
 def _collect_enrichment(cur, author, key, pending, chunk=20000,

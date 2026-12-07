@@ -457,6 +457,9 @@ def _take_places(conn, db, held: list) -> int:
             logger.info("seed slots at a place this node holds for another recording, kept: %d", other)
         if not taking:
             return 0
+        # a merge carries credits: the order every writer of credits and
+        # slots takes (move_slots), the lock before the slots
+        lock_credits(db)
         for h in taking:
             cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid AND disc = %s "
                         "AND position = %s AND track_id = %s::uuid",
@@ -469,8 +472,6 @@ def _take_places(conn, db, held: list) -> int:
         into: dict = {}
         for h in taking:
             into.setdefault(h["held"], set()).add(h["track_id"])
-        # a merge carries credits: the order every writer of credits takes
-        lock_credits(db)
         merged = 0
         for old in sorted(into):
             cur.execute("""SELECT (SELECT count(*) FROM album_tracks WHERE track_id = %(t)s::uuid)

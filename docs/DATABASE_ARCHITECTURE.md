@@ -282,13 +282,14 @@ seed's) holds those slots on its own tracks:
   group, as the mint wrote it.
 - **A disc MusicBrainz numbers whole is one numbering**
   (`sign_audio._materialize_owned_tracklists`): where the `mb` slots of a
-  disc hold every place from the first, a file's `tag` row only extends the
-  disc contiguously past its last place, and the node's own `tag` rows that
-  stand past a hole there, or anywhere on the album as a second place of a
-  track such a disc holds, go — a seed pick's too. A disc where
-  MusicBrainz's slots are a part (another edition's leftovers, a numbering
-  from past the first) is the copy's numbering: its rows fill it, a
-  leftover slot's track at its own place too, so a copy leaves no hole.
+  disc hold every place from the first (or from the one after the disc
+  before's last: a tracklist numbering on across discs), a file's `tag` row
+  only extends the disc contiguously past its last place, and the node's own
+  `tag` rows that stand past a hole there, or anywhere on the album as a
+  second place of a track such a disc holds, go — a seed pick's too. A disc
+  where MusicBrainz's slots are a part (another edition's leftovers) is the
+  copy's numbering: its rows fill the places the leftovers leave, a leftover
+  slot's track at its file's place too (and at the leftover's).
 - **A seed's or a share's slot takes the place of this node's track of its
   recording** (`seed_import._take_places`): where an incoming row finds its
   place held for another track of the same recording by an imported row or

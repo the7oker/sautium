@@ -28,7 +28,7 @@ from sqlalchemy import text as _sql
 import mb_backend as mb
 from database import SessionLocal
 from album_identity import dir_disc as _dir_disc
-from db_pool import db_execute, db_query, db_query_one, get_conn
+from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
 from discography import release_match_key, title_residual
 import mb_answers
 from canon import confirm
@@ -936,12 +936,15 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                         st["held_groups_kept"] += 1
                         logger.debug("canon: %s keeps its group %s, the plan's is %s",
                                      a["album_id"], a["held_rg"], a["rg_mbid"])
-                    if a["release_mbid"] and checked and a["held_rg"] in (None, a["rg_mbid"]):
+                    if a["release_mbid"] and checked:
                         # The release that covered the album: kept on every copy
                         # of it that names no release of this group yet — the
-                        # evidence a node without the dump re-checks.
+                        # evidence a node without the dump re-checks. Only where
+                        # the album holds that group (one another tier set stays).
                         cur.execute("""UPDATE album_variants av SET release_mbid = %(rel)s
                                        WHERE av.album_id = %(al)s
+                                         AND EXISTS (SELECT 1 FROM albums al WHERE al.id = av.album_id
+                                                        AND al.musicbrainz_id = %(rg)s::uuid)
                                          AND (av.release_mbid IS NULL OR NOT EXISTS (
                                              SELECT 1 FROM mb_release r
                                                JOIN mb_release_group g ON g.id = r.release_group
@@ -2573,6 +2576,7 @@ _REGROUP_SQL = """
 WITH al AS (
     SELECT a.id FROM albums a
      WHERE a.musicbrainz_id IS NULL AND a.mb_match_confidence IS NULL
+       AND NOT """ + SEALED_ELSEWHERE.format(a="a") + """
        AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id AND aa.role = 'primary'
                       AND aa.artist_id = ANY(%(artists)s::uuid[]))
        AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)),
@@ -2609,11 +2613,14 @@ def regroup_minted_tracklists(artist_ids: list) -> int:
     if not artist_ids:
         return 0
     tracks = _REGROUP_SLICE_TRACKS if confirm.required() else _REGROUP_DUMP_TRACKS
-    rows = db_query(_REGROUP_SQL.format(tracks=tracks), {"artists": [str(a) for a in artist_ids]})
+    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(f"""UPDATE albums a SET musicbrainz_id = r.rg::uuid
+                          FROM ({_REGROUP_SQL.format(tracks=tracks)}) r
+                         WHERE a.id = r.album_id::uuid
+                           AND a.musicbrainz_id IS NULL AND a.mb_match_confidence IS NULL
+                        RETURNING a.id::text AS album_id, r.rg""", {"artists": [str(a) for a in artist_ids]})
+        rows = cur.fetchall()
     for r in rows:
-        db_execute("UPDATE albums SET musicbrainz_id = %(rg)s::uuid "
-                   "WHERE id = %(al)s::uuid AND musicbrainz_id IS NULL AND mb_match_confidence IS NULL",
-                   {"rg": r["rg"], "al": r["album_id"]})
         logger.debug("canon: %s takes back its tracklist's group %s", r["album_id"], r["rg"])
     if rows:
         logger.info("canon: %d albums took back the group of the tracklist they hold", len(rows))

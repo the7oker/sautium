@@ -255,6 +255,32 @@ def test_a_copy_numbering_two_discs_as_one_leaves_musicbrainz_s_tracklist_whole(
         assert _materialise(node) == []
 
 
+def test_a_tracklist_numbering_on_across_discs_stays_musicbrainz_s_numbering(node):
+    """MusicBrainz's second disc numbered on from the first (13–24, as the
+    master's copy holds a 36-track album: 1–18, 19–36), and a copy of one
+    disc 1–24: the second disc's slots go onto the copy's tracks and the
+    copy's rows #13–#24 never stand beside them as the first disc's. With
+    the second disc read as a part, the first build wrote all twelve."""
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        artist_mbid, credit = _artist(s)
+        group = mbid()
+        discs = [[(f"Tide {d}.{n}", 200000 + n * 1000, mbid()) for n in range(1, 13)] for d in (1, 2)]
+        _release(s, mbid(), "Tides", s.release_group(group, "Tides", credit), credit, discs)
+        album = _mint(group, "Tides", artist_mbid)
+        cur.execute("UPDATE album_tracks SET position = position + 12 WHERE album_id = %s AND disc = 2", (album,))
+        tracks = discs[0] + discs[1]
+        _scan("Tides", [(1, n, f"Tide {n:02d}", (ms + 300) / 1000) for n, (_, ms, _) in enumerate(tracks, 1)])
+        for n, (_, _, rec) in enumerate(tracks, 1):
+            _bind(cur, f"Tide {n:02d}", rec)
+        _settle()
+        _materialise(node)
+        assert [s[:5] for s in _slots(cur, album)] == (
+            [(1, n, "mb", f"Tide {n:02d}", True) for n in range(1, 13)]
+            + [(2, n, "mb", f"Tide {n:02d}", True) for n in range(13, 25)])
+        assert _materialise(node) == []
+
+
 def test_the_rows_a_copy_broke_a_pick_s_tracklist_with_go_at_the_next_signing(node):
     """The master's state as 0.3.5 left it — the copy's rows #14–#27 on the
     first disc beside MusicBrainz's, the album a pick of the seed — goes:
@@ -330,10 +356,10 @@ def _grouped(cur, confidence, sealed=False):
     return album, group
 
 
-def _apply(albums, rg):
+def _apply(albums, rg, release=None):
     from canon import content
     from uuid_utils import artist_uuid
-    plan = {"albums": [{"album_id": a, "verified": True, "rg_mbid": rg, "held_rg": h, "release_mbid": None,
+    plan = {"albums": [{"album_id": a, "verified": True, "rg_mbid": rg, "held_rg": h, "release_mbid": release,
                         "artist_mbid": None, "recordings": {}} for a, h in albums],
             "artist_mbids": []}
     return content.apply_artist(str(artist_uuid(ARTIST)), ARTIST, plan)
@@ -393,11 +419,35 @@ def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence
         assert [r["rg"] for r in cur.fetchall()] == [group]
 
 
+def test_the_release_of_the_plan_s_group_lands_only_where_the_album_holds_that_group(node, monkeypatch):
+    """On a node fed by slices the apply keeps the release that covered the
+    album on its copies — of the group the album then holds: none where a
+    minted group stays against the plan's other one, none where an album
+    another node sealed keeps no group, the release where the plan agrees."""
+    from canon import confirm
+    monkeypatch.setattr(confirm, "required", lambda: True)
+    with _cur(node) as cur:
+        minted, group = _grouped(cur, None)
+        sealed, _ = _grouped(cur, None, sealed=True)
+        cur.execute("UPDATE albums SET musicbrainz_id = NULL, signature = %s WHERE id = %s", ("6f" * 64, sealed))
+        _apply([(minted, group)], mbid(), release=mbid())
+        _apply([(sealed, None)], mbid(), release=mbid())
+        assert _group(cur, sealed)[0] is None
+        cur.execute("SELECT count(*) AS n FROM album_variants WHERE release_mbid IS NOT NULL")
+        assert cur.fetchone()["n"] == 0
+        release = mbid()
+        _apply([(minted, group)], group, release=release)
+        cur.execute("SELECT album_id::text AS a, release_mbid::text AS r FROM album_variants "
+                    "WHERE release_mbid IS NOT NULL")
+        assert [(r["a"], r["r"]) for r in cur.fetchall()] == [(minted, release)]
+
+
 def test_a_minted_group_the_apply_cleared_comes_back_from_the_tracklist_the_album_holds(node):
     """The master's seed pick: the mint's group cleared, its
     slots MusicBrainz's one release's whole tracklist. The canon pass takes
     the group back, as the mint wrote it (no confidence); an album whose
-    slots are a part of a release's stays without."""
+    slots are a part of a release's stays without, and so does one another
+    node sealed without a group (its seal is its author's)."""
     from canon import content
     from uuid_utils import artist_uuid
     with _cur(node) as cur:
@@ -408,7 +458,10 @@ def test_a_minted_group_the_apply_cleared_comes_back_from_the_tracklist_the_albu
         assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 1
         assert _group(cur, album)[:2] == (group, None)
         assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
-        cur.execute("UPDATE albums SET musicbrainz_id = NULL WHERE id = %s", (album,))
+        cur.execute("UPDATE albums SET musicbrainz_id = NULL, imported = true, signature = %s WHERE id = %s",
+                    ("5e" * 64, album))
+        assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
+        cur.execute("UPDATE albums SET imported = false, signature = NULL WHERE id = %s", (album,))
         cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position = 4", (album,))
         assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
 
