@@ -599,6 +599,30 @@ def test_a_row_another_node_laid_on_the_copy_s_track_never_takes_the_place_of_it
         assert _materialise(node) == []
 
 
+def test_a_row_another_node_laid_keeps_the_copy_s_track_a_row_when_none_of_its_own_is_there(node):
+    """The common order on a fresh node: the seed first — the master's
+    tracklist, MusicBrainz's four and its copy's bonus laid at 5, all
+    imported and sealed — then a scan of the same CD, the bonus file on
+    that track. The first pass finds the author's row of the track: it
+    keeps the track, and no second row is laid. Red on round 5: the
+    author's row past the last kept nothing, and the bonus was laid again
+    at 6 — two rows of one track for good (no pass moves either, the
+    shared-slots settle skips a copy's track) (review round 5, M1)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        _scan("Lanterns", [(1, 5, "Pier Bonus", 180.0)])
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        _settle()
+        cur.execute("UPDATE album_tracks SET imported = true, author_pubkey = %s, signature = %s "
+                    "WHERE album_id = %s", ("aa" * 32, "5e" * 64, album))
+        _carried(cur, album, _track_of(cur, "Pier Bonus"), 5)
+        assert _materialise(node) == []
+        assert [s[:4] for s in _slots(cur, album)] == [
+            (1, n, "mb", t + SUFFIX) for n, (t, _) in enumerate(SONGS, 1)] + [(1, 5, "mb", "Pier Bonus")]
+        assert _rowless(cur) == []
+
+
 def test_a_slot_this_node_minted_past_musicbrainz_s_last_place_keeps_its_track(node):
     """This node's own mint wrote a fifth slot where the medium its slots
     share most with has four (on the master's data, a 12-slot disc over an

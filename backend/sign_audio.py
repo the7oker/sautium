@@ -347,7 +347,9 @@ def _materialize_owned_tracklists(cur) -> list:
     track holds MusicBrainz's place on such a disc (the copy's second place
     of it: canon.occurrence.slots_onto_copies), a pick's too; a row another
     node laid past the last, which arrives as MusicBrainz's, is no such
-    place, and the copy's row of its track stands beside it. Every other
+    place, and the copy's row of its track stands beside it. Any row on
+    such a disc keeps its track a row: a file whose track holds one, the
+    seed's own laid there included, gets no second. Every other
     disc is the copy's numbering: a file's row at its own place, beside
     another edition's leftover slots — a leftover slot's track at its
     file's place too — and a file whose place another track holds is laid
@@ -363,11 +365,12 @@ def _materialize_owned_tracklists(cur) -> list:
     tracklists from judging between its read and its write."""
     _numbered_discs(cur)
     numbered = "(SELECT album_id, disc FROM copy_numbered)"
-    # MusicBrainz's place on a disc it numbers: an `mb` slot up to
-    # MusicBrainz's last (none lies before the disc's first); past it, only
-    # a slot this node wrote itself (its mint) — an imported one there is a
-    # row another node laid (a row's source does not travel), and an
-    # imported record never takes the place of this node's own.
+    # MusicBrainz's place on a disc it numbers, which alone takes the
+    # node's own row of its track: an `mb` slot up to MusicBrainz's last
+    # (none lies before the disc's first); past it, only a slot this node
+    # wrote itself (its mint) — an imported one there is a row another node
+    # laid (a row's source does not travel), and an imported record never
+    # takes the place of this node's own.
     mb_place = ("({s}.source = 'mb' AND ({s}.album_id, {s}.disc) IN " + numbered
                 + " AND (NOT {s}.imported OR {s}.position <= (SELECT n.last FROM copy_numbered n"
                 + " WHERE n.album_id = {s}.album_id AND n.disc = {s}.disc)))")
@@ -382,8 +385,10 @@ def _materialize_owned_tracklists(cur) -> list:
                         WHERE m.album_id = t.album_id AND m.track_id = t.track_id
                           AND {mb_place.format(s='m')})""")
     # The tagged files whose track holds no row of the album that keeps it
-    # (the node's own, or MusicBrainz's place on a disc it numbers): the one read
-    # of every file against the slots; what follows reads these alone.
+    # (the node's own, or any row on a disc MusicBrainz numbers — a row
+    # another node laid past the last keeps the track it holds: a second
+    # row would stand beside it for good): the one read of every file
+    # against the slots; what follows reads these alone.
     cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_files (
                        album_id uuid NOT NULL, track_id uuid NOT NULL, disc int NOT NULL, position int NOT NULL,
                        recording_mbid uuid, length_ms int, numbered boolean NOT NULL)""")
@@ -397,7 +402,7 @@ def _materialize_owned_tracklists(cur) -> list:
           FROM (SELECT DISTINCT album_id FROM album_variants) o
          CROSS JOIN LATERAL (
                SELECT coalesce(array_agg(x.track_id) FILTER (
-                                   WHERE x.source = 'tag' OR {mb_place.format(s='x')}), '{{}}') AS kept
+                                   WHERE x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}), '{{}}') AS kept
                  FROM album_tracks x WHERE x.album_id = o.album_id) k
           JOIN album_variants av ON av.album_id = o.album_id
           JOIN media_files mf ON mf.album_variant_id = av.id
@@ -412,7 +417,7 @@ def _materialize_owned_tracklists(cur) -> list:
         RETURNING track_id::text""")
     written = [r["track_id"] for r in cur.fetchall()]
     # What is laid past a disc's last place: on a numbered disc the node's
-    # own rows and every file's track that holds no MusicBrainz place there,
+    # own rows and every file's track that holds no row there,
     # after MusicBrainz's last and the run of rows that follows it; on
     # another, a file's track whose place another track took and that holds
     # no row of the album, after the disc's last row. Each takes the next
@@ -439,7 +444,8 @@ def _materialize_owned_tracklists(cur) -> list:
                FROM copy_files f
               WHERE NOT EXISTS (SELECT 1 FROM album_tracks x
                                  WHERE x.album_id = f.album_id AND x.track_id = f.track_id
-                                   AND (x.source = 'tag' OR {mb_place.format(s='x')} OR NOT f.numbered))
+                                   AND (x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}
+                                        OR NOT f.numbered))
               ORDER BY f.album_id, f.track_id, f.disc, f.position)),
         top AS (
             SELECT k.album_id, k.disc, k.n, coalesce(

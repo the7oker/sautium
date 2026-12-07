@@ -313,7 +313,11 @@ seed's) holds those slots on its own tracks:
   too: an `mb` slot up to the last, or past it a slot this node wrote (its
   mint). An imported row past the last is a row another node laid, never
   MusicBrainz's place: the copy's row of its track stands beside it (review
-  round 5, 2026-12-07: round 4 let it take the node's own sealed row). Any other disc is
+  round 5, 2026-12-07: round 4 let it take the node's own sealed row). Yet
+  any row on such a disc keeps its track a row: where the copy holds none of
+  that track, the author's row is it, and none is laid beside it (round 6,
+  2026-12-07: the seed first, then the scan, left two rows of one track for
+  good). Any other disc is
   the copy's numbering: a file's row at its place, beside another edition's
   leftover slots (a leftover slot's track at its file's place too), and a
   file whose place another track holds laid past the disc's last place. A
