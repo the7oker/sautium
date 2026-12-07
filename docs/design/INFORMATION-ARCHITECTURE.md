@@ -917,9 +917,9 @@ or is a thin query over existing data.
 | Block | MVP source | Evolution |
 |-------|------------|-----------|
 | Hero photo | uploaded artist photo (manual curation step), or fallback gradient | + auto-fetch from Last.fm `artist.getInfo` images |
-| Bio prose | `artist_bios.bio` (Last.fm imported); an artist who only composes here engages nothing, so his is fetched once when the page opens (`bio_pending`, the `artist` event patches it in place; since 2026-11-21) | — |
+| Bio prose | `artist_bios.bio` (Last.fm imported); an artist on no owned track — he only composes here (since 2026-11-21), or MusicBrainz credits an owned album to him (`album_credits`, since 2026-12-07, B-278) — engages nothing, so the background bio step never takes him and his is fetched once when the page opens (`bio_pending`, the `artist` event patches it in place); that step's gate is unchanged | — |
 | Tag chips | `artist_tags` (Last.fm) ranked by weight, top 4 | — |
-| Albums | albums where this artist appears in `track_artists`, sorted by year | — |
+| Albums | albums where this artist appears in `track_artists`, and those MusicBrainz credits to him (`album_credits`, since 2026-12-07) unless he composed them (Composed holds those) — headlining there, so no "feat." badge; sorted by year | — |
 | Composed | owned albums he wrote a held track of (`track_credits`) and performs on nowhere (an album he heads as its ALBUMARTIST included — Albums is built from performing credits), in the Albums sort, one tile per release group; hidden when empty (since 2026-11-21) | conductor, performer shelves on the same shape |
 | Popular tracks | ListenBrainz listen counts (`track_mbids ⋈ lb_recording`, owned and phantom tracks alike) first, then `local_play_stats` for tracks ListenBrainz does not know; a phantom artist's slice is asked of the network when the page opens and the block fills in place | — |
 | Similar artists | `similar_artists` (Last.fm imported) | + BGE-M3 vector similarity on bios |
@@ -931,9 +931,11 @@ or is a thin query over existing data.
 |-------|------------|-----------|
 | Cover hero | `media_files` cover, embedded or via `cover_id` | — |
 | Metadata row | `albums.release_year`, sum of `media_files.duration_seconds`, `media_files.is_lossless` + `bit_depth` for badge; a phantom album: `[demo]` always, the streamed mix (`/phantom-availability` `quality`) for the badge, its `excerpt` list for the row tags | — |
-| Genre chips | `album_genres` + `genres.name`, top 3 by count; none → the primary artist's genres (`genre_queries.album_genre_chips`) | — |
-| Composer line | `track_credits` (the files' composer tags): "Composer: …" / "Composers: …" under the artist line, the ones every shown track has, each a link to his page; none when no file names one (since 2026-11-21) | MusicBrainz's work relations (CREDITS-MB) |
-| Tracklist | `tracks` ordered by `track_number`; a track's composers beyond the album line under its title | — |
+| Artist line | MusicBrainz's credit of the album's release group (`album_credits`, derived for an owned album, read live for a phantom; since 2026-12-07, B-278): the names as credited with their joins ("Robert Rich & B. Lustmord", "Various Artists"), each opening its artist, a special-purpose name text; a composer MusicBrainz writes before its `;` whom the tags name and who performs nowhere stays on the Composer line instead. No credit: the one primary artist of the tracks, or of several the one on more than half, else "Various Artists" | — |
+| Genre chips | `album_genres` + `genres.name`, top 3 by count; none → the artist line's first artist's genres (`genre_queries.album_genre_chips`), none for "Various Artists" | — |
+| Composer line | `track_credits` (the files' composer tags): "Composer: …" / "Composers: …" under the artist line, the ones every shown track has, each a link to his page; none when no file names one (since 2026-11-21), nor when every one of them is an artist of the album — the artist line's or a track's (since 2026-12-07) | MusicBrainz's work relations (CREDITS-MB) |
+| Tracklist | `tracks` ordered by `track_number`; a track's own artists under its title where they are not the artist line's ("X & Y feat. Z", plain text; since 2026-12-07), then its composers beyond the album line | — |
+| Artists on this album | the artist page's Similar artists row: the artist line's artists in its order, then every primary and featured artist of the tracks, most tracks first, ties in tracklist order; a phantom artist dimmed, no counts, no "+N"; not drawn under two (since 2026-12-07, B-278) | — |
 | Play all / + Queue | the transport calls in `app-shell.js` (`/api/player/play-tracks`, `/api/player/queue-tracks`; by the album's uuid through `/play-entities` / `/queue-entities` when a file is not here now or a pick is held at the HQPlayer); "▶ From here" is the same Play all with `start_track_id` | + queue history snapshot before replace |
 
 ### Genre

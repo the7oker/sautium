@@ -291,6 +291,36 @@ read otherwise are derived again whenever MB rows arrive or go. Owned through a 
 **Album has no `artist_id`.** Artists derived via `track_artists` —
 compilations, features and collaborations work without nullable FKs.
 
+### An album's MusicBrainz credit is derived, never an identity
+
+**`album_credits`** (since 2026-12-07, ALBUM-CREDITS-1, B-278; delta 092):
+the credit of an OWNED album's release group, name by name — as credited,
+its join, the MusicBrainz artist (which namesake), the local artist —
+read by the album page's artist line and its "Artists on this album" row.
+It is no identity: nothing it does writes `track_artists`, a track's id or
+a binding. A name resolves to the artist its MBID is bound to, else a
+performer of the album whose name it is (the credited spelling or
+MusicBrainz's), else the row of MusicBrainz's name, minted by the identity
+rule if none (12 on the master's copy); a special-purpose name (Various
+Artists) has no artist. `artist_id` RESTRICTs as `track_credits`'s does:
+the sweeps carry it in `ARTIST_UNCREDITED`, the phantom discard and the
+un-split GC name it, a merge carries it (`canon.identity.repoint_credits`).
+An artist it names is OWNED (`sql_queries.ARTIST_OWNED`) and his page
+lists the album — Composed holds it where he composed it — but he engages
+nothing: no gate reads the table (`ARTIST_UNPERFORMED`: no slice promised,
+his bio fetched when his page opens). Readers take the rows of the album's
+CURRENT group (`release_group = albums.musicbrainz_id`). One writer,
+`credits.AlbumCredits`, wakes on `sautium_album_credits` (row triggers on a
+group set, changed or cleared and on a copy that comes, moves or goes),
+sweeps at its listener's every connect — the backfill too, no marker — and
+derives every owned album after a dump job (`sautium_mb_dump`); held while
+HQPlayer plays here. A dump node reads the dump's credit; a node fed by
+slices MusicBrainz's answer for the group through `mb_answers` (subject
+`album_credit`, the album's key), never a slice's rows, and keeps an
+album's rows untouched while it waits (a node that deleted its dump keeps
+the dump's). A phantom album's credit is read live, nothing asked or
+minted. Local: no seal, no sync, not in the seed or the share.
+
 ### Genre is album-grain
 
 **Genre is album-grain** (`album_genres`, since 2026-06-17): the filetag

@@ -2614,6 +2614,32 @@ sharing the card HQPlayer's CUDA offload uses.
   no route, token, proxy path or way in of the queue opens it, a test pins
   it, and an excerpt is never written.
 
+### An album page names every artist of the album (2026-12-07)
+
+ALBUM-CREDITS-1 (B-278): the header named the most frequent primary artist,
+so "Stalker" showed Robert Rich alone and nothing on its page led to
+Lustmord. On the master's copy 249 of 3 208 bound owned albums change
+header, 208 of them to a credit of several names.
+
+- **The header is MusicBrainz's credit of the group**, as credited, joins
+  kept; a derived local fact (`album_credits`), not an identity — tracks
+  keep the reading's artists, and no binding is written (the design
+  session, rule 1).
+- **A composer leaves the header only on three conditions together**
+  (the design session's Q1): MusicBrainz writes him before its `;`, the
+  album's tags name him a composer, and he performs on none of its tracks.
+  The test the prompt first gave — any credited name on no track who
+  composes — dropped performers too (Polachek, Einaudi, Floex, Hoff, Dobos
+  shapes on the master's copy); those stay, as tests.
+- **A credited artist on no track is owned and lists the album** (rule 5)
+  but engages nothing: no gate reads the table. His page asks Last.fm for
+  his bio when opened, as a composer's does (Q4); the background step's
+  gate is unchanged.
+- **A slice-fed node asks MusicBrainz for the group** — a slice's rows only
+  nominate — and the answer's arrival is the event (rule 6).
+- **Open**: the canon's defects the measure met (§ 0.8 of the record) are
+  BACKLOG's, not this slice's.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build
