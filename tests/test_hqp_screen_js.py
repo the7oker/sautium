@@ -228,16 +228,16 @@ const escapeHtml = (s) => String(s);
 const copyButtonHtml = (attr, label) => `<button ${attr}>${label}</button>`;
 const hqpHereWaits = () => false;
 const hqpHereFailure = () => '';
-const hqpHereState = () => 'running';
+const hqpHereState = () => %(state)s;
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
-const HQP_HERE_WORDS = { running: 'Running' };
+const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
 %(setup)s
 %(switch)s
 %(here)s
 const rows = %(rows)s;
-const settings = { 'auto-family': 'grayed', 'dac-bits': '24', 'dsd-48k': 'on', log: 'off',
-                   network: 'on', 'short-buffer': null };
+const settings = { 'auto-family': 'grayed', 'dac-bits': '20', 'dsd-48k': 'on', log: 'off',
+                   network: 'on', 'short-buffer': 'grayed', blocks: null, 'buffer-time': '10' };
 process.stdout.write(JSON.stringify(hqpHereHtml({ agent: true, here: true, controllable: true, rows,
   host: { settings, cards: [] }, requests: {}, dac: {} }, {})));
 """
@@ -248,14 +248,29 @@ def test_the_settings_block_draws_the_nodes_one_list():
     switch for on/off, a picker with HQPlayer's values in their words —
     each only where HQPlayer's files say it; Control from network only to
     be turned on."""
+    html = _here_rows("'running'")
+    assert 'data-here-set="auto-family">Default or lower</button>' in html
+    assert 'data-here-set="dac-bits">20</button>' in html
+    assert 'data-here-set="short-buffer">Grayed, as HQPlayer\'s window shows it</button>' in html
+    assert 'data-here-set="buffer-time">10 ms</button>' in html
+    assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
+    assert 'data-here-set="log" aria-pressed="false"' in html
+    assert 'data-here-set="network"' not in html and 'data-here-set="blocks"' not in html
+
+
+def test_the_start_settings_are_offered_while_hqplayer_runs():
+    """B-305 item 1: what it plays with is read off HQPlayer, so the action
+    is there only while it runs, and says when HQPlayer starts with them."""
+    html = _here_rows("'running'")
+    assert '<button type="button" class="hqp-chip-btn" data-here-start><span>Use what it plays with now</span>' in html
+    assert "HQPlayer starts with these after a restart or a reboot of this computer." in html
+    assert "data-here-start" not in _here_rows("'stopped'")
+
+
+def _here_rows(state: str) -> str:
     import host_channel
     rows = json.dumps([{**r, "values": [list(v) for v in r["values"]]} for r in host_channel.HQP_ROWS])
-    html = " ".join(_run(HERE_ROWS_DRIVER % {"setup": _const("HQP_HERE_SETUP"),
+    return " ".join(_run(HERE_ROWS_DRIVER % {"setup": _const("HQP_HERE_SETUP"), "state": state,
                                              "switch": _const("hqpHereSwitch"),
                                              "here": _function("hqpHereHtml(said, refused)"),
                                              "rows": rows}).split())
-    assert 'data-here-set="auto-family">Default or lower</button>' in html
-    assert 'data-here-set="dac-bits">24</button>' in html
-    assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
-    assert 'data-here-set="log" aria-pressed="false"' in html
-    assert 'data-here-set="network"' not in html and 'data-here-set="short-buffer"' not in html

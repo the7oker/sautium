@@ -11404,10 +11404,16 @@
             <button class="hqp-select" type="button" data-here-set="${r.key}"${off}>${
               escapeHtml((r.values.find(([id]) => id === v[r.key]) || [null, v[r.key]])[1])}</button></div>`).join('');
       const setFailure = refused.set || hqpHereFailure(req, ['hqplayer-set']);
+      // B-305 item 1: its start settings are what it plays with, read off it
+      // by the node — so only while it answers
+      const startRow = state === 'running' ? `
+          <div class="hqp-row"><span class="hqp-row-label">Start settings</span>
+            <button type="button" class="hqp-chip-btn" data-here-start${off}><span>Use what it plays with now</span></button></div>
+          <p class="hqp-row-hint is-left">HQPlayer starts with these after a restart or a reboot of this computer.</p>` : '';
       settings = `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer's own settings</div>
-          ${outputRow}${rows}
+          ${startRow}${outputRow}${rows}
           <p class="hqp-row-hint is-left">HQPlayer restarts to take it.</p>
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
         </section>`;
@@ -11630,9 +11636,24 @@
       paintHere();
       await hqpHere.read();
     }
+    async function hereStart() {
+      if (hqpPlaysThrough(here)) {
+        const ok = await window.confirmDestructive({
+          title: "Make these HQPlayer's start settings?",
+          message: 'HQPlayer restarts to take them — whatever plays through it stops.',
+          confirmText: 'Make them',
+        });
+        if (!ok) return;
+      }
+      hereRefused.set = await askHqpHere('hqplayer-start-settings');
+      paintHere();
+      await hqpHere.read();
+    }
     function onHereClick(e) {
       const act = e.target.closest('[data-here-act]');
       if (act) { onceInFlight(act, () => hereAct(act.dataset.hereAct)); return; }
+      const start = e.target.closest('[data-here-start]');
+      if (start && !start.disabled) { onceInFlight(start, hereStart); return; }
       const set = e.target.closest('[data-here-set]');
       if (set && !set.disabled) onceInFlight(set, () => hereSet(set));
     }

@@ -194,6 +194,35 @@ def test_hqplayers_settings_are_left_as_names_one_each(node):
         host_channel.ask("hqplayer-set")
 
 
+def test_the_start_settings_are_left_as_names_read_off_hqplayer(node, monkeypatch):
+    """B-305 item 1: what HQPlayer plays with, read off it by the node,
+    asked of the agent as `hqplayer-set` names; a selection that cannot be
+    read is said and asks nothing."""
+    client, requests, conn, _ = node
+    import hqp_here
+    monkeypatch.setattr(hqp_here, "remember_dsp", lambda: None)
+    monkeypatch.setattr(hqp_here, "start_settings", lambda: {"start-mode": "0", "start-filter": "67"})
+    response = _signed(client, "/api/host/hqplayer-start-settings", {}, TOKEN.encode())
+    assert response.status_code == 200, response.text
+    assert sorted(p.name for p in requests.iterdir()) == ["hqplayer-set.start-filter.67", "hqplayer-set.start-mode.0"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT verb::text FROM host_requests")
+        assert cur.fetchall() == [("hqplayer-set",)]
+    for p in requests.iterdir():
+        p.unlink()
+
+    def not_read():
+        raise hqp_here.NotRead("HQPlayer did not answer: what it plays with is read off it")
+
+    monkeypatch.setattr(hqp_here, "start_settings", not_read)
+    response = _signed(client, "/api/host/hqplayer-start-settings", {}, TOKEN.encode())
+    assert response.status_code == 409 and response.json()["detail"].startswith("HQPlayer did not answer")
+    monkeypatch.setattr(hqp_here, "start_settings", lambda: {"start-mode": "1", "start-bitrate": "768000"})
+    response = _signed(client, "/api/host/hqplayer-start-settings", {}, TOKEN.encode())
+    assert response.status_code == 409 and "start-bitrate does not take" in response.json()["detail"]
+    assert list(requests.iterdir()) == []
+
+
 def test_what_the_host_sees_of_hqplayer_is_kept_by_its_fields_and_form(node, monkeypatch):
     client, _, _, _ = node
     import hqp_here

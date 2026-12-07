@@ -1442,16 +1442,36 @@ HQP_LOOK_FLOOR = 5
 # §11.5) and says nothing when it is up: the one bounded wait of the agent's,
 # a connect tried at a growing interval until this
 HQP_ANSWER_WAIT = 20
+# HQPlayer 6.3 asks about a conflicting combination in a box on its own screen and answers nobody meanwhile (its
+# control port closed: HQP-HERE-2 § 2.5) — on a machine with no screen, until someone attaches one
+HQP_SILENT = (f"HQPlayer did not answer within {HQP_ANSWER_WAIT} s — it may be waiting on a question on its own "
+              "screen")
 HQP_SETTINGS_MAX = 1024 * 1024
 HQP_COPIES = 3
 # `hqplayer-set.<key>.<value>`: one fixed grammar, at most 64 bytes, a value
 # of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2)
-HQP_SET_NAME = re.compile(r"hqplayer-set\.([a-z][a-z-]{0,23})\.([A-Za-z0-9_-]{1,32})")
+HQP_SET_NAME = re.compile(r"hqplayer-set\.([a-z][a-z0-9-]{0,23})\.([A-Za-z0-9_-]{1,32})")
 HQP_SET_MAX = 64
 ALSA_CARDS = Path("/proc/asound/cards")
 ALSA_CARD_LINE = re.compile(r"\s*(\d+)\s+\[([A-Za-z0-9_]{1,15})\s*\]:\s*(.*)")
 ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
 
+
+# The start settings (B-305 item 1): settings.xml's <defaults>, the selection HQPlayer starts with — each a value of
+# HQPlayer's own lists as it keeps them (the item's `value`, not its place: H1, proved on the lab, HQP-HERE-2 § 2.2),
+# a rate in Hz, the mode -1 [source] / 0 PCM / 1 SDM. The node reads them off HQPlayer's lists; the agent takes only
+# these bounded forms.
+HQP_START = {
+    "start-mode": ("mode", r"-1|0|1"),
+    "start-filter": ("filter", r"\d{1,3}"),
+    "start-filter1x": ("filter1x", r"\d{1,3}"),
+    "start-dither": ("dither", r"\d{1,3}"),
+    "start-samplerate": ("samplerate", r"[1-9]\d{4,6}"),
+    "start-oversampling": ("oversampling", r"\d{1,3}"),
+    "start-oversampling1x": ("oversampling1x", r"\d{1,3}"),
+    "start-modulator": ("modulator", r"\d{1,3}"),
+    "start-bitrate": ("bitrate", r"[1-9]\d{6,8}"),
+}
 
 # The element of the output backend HQPlayer uses (`engine@type`: alsa,
 # network, …): its DAC bits, DSD packing, buffer and 48k DSD are kept per
@@ -1463,8 +1483,11 @@ class _Edit:
     """One attribute of one element of settings.xml, or one key of a section
     of the .conf, as the file holds it."""
 
-    def __init__(self, file: str, element: str, attribute: str, value: str):
+    def __init__(self, file: str, element: str, attribute: str, value: str, may_add: bool = False):
         self.file, self.element, self.attribute, self.value = file, element, attribute, value
+        # an attribute the element may not hold yet, added to it: <defaults> keeps only what a window once saved (a
+        # Pi's: bitrate, filter, mode, samplerate), and HQPlayer reads each it knows (HQP-HERE-2 § 2.2)
+        self.may_add = may_add
 
 
 def _flag(file: str, element: str, attribute: str, on: str = "1", off: str = "0"):
@@ -1496,13 +1519,22 @@ HQP_SETTINGS = {
                                _Edit("xml", "engine", "auto_family", "0")],
                     "off": [_Edit("xml", "engine", "adaptive_rate", "0"), _Edit("xml", "engine", "auto_family", "0")]},
     "dsd-48k": _flag("xml", OUTPUT, "any_dsd"),
-    "short-buffer": _flag("xml", "engine", "short_buffer"),
+    "sdm-pack": {"none": [_Edit("xml", OUTPUT, "pack_sdm", "0")], "dop": [_Edit("xml", OUTPUT, "pack_sdm", "1")]},
+    "buffer-time": {ms: [_Edit("xml", OUTPUT, "period_time", ms)]
+                    for ms in ("0", "1", "2", "5", "10", "20", "50", "100", "250")},
+    # a three-state box, as the window draws 0, 1 and 2 (HQP-HERE-2 § 2.5)
+    "short-buffer": {"off": [_Edit("xml", "engine", "short_buffer", "0")],
+                     "grayed": [_Edit("xml", "engine", "short_buffer", "1")],
+                     "on": [_Edit("xml", "engine", "short_buffer", "2")]},
     "quick-pause": _flag("xml", "engine", "quick_pause"),
     "dsd-6db": _flag("xml", "engine", "dsd_6db"),
     "direct-sdm": _flag("xml", "engine", "direct_sdm"),
+    "multicore": _flag("xml", "engine", "multicore"),
+    "blocks": {n: [_Edit("xml", "engine", "nblocks", n)] for n in map(str, range(17))},
     "log": _flag("xml", "log", "enabled"),
     "network": _flag("conf", "MainWindow", "network", "true", "false"),
-    "dac-bits": {bits: [_Edit("xml", OUTPUT, "dac_bits", bits)] for bits in ("0", "16", "24", "32")},
+    # the window's range: Default (0), 8 … 32 — 20 for an R2R DAC such as Holo Audio's Cyan (manual 5.7.3)
+    "dac-bits": {bits: [_Edit("xml", OUTPUT, "dac_bits", bits)] for bits in ("0", *map(str, range(8, 33)))},
     "alsa-device": None,            # a card of this machine's: _device_edits
 }
 
@@ -1638,6 +1670,8 @@ def hqp_settings(record: dict) -> Dict[str, Optional[str]]:
     found["output"] = _xml_value(xml, "engine", "type")
     # Read, never written: the node's benchmark keeps its runs under it
     found["cuda"] = _xml_value(xml, "engine", "cuda")
+    for key, (attribute, _) in HQP_START.items():
+        found[key] = _xml_value(xml, "defaults", attribute)
     return found
 
 
@@ -1745,7 +1779,13 @@ def _hqp_act(action: str, state: dict, now: float, root: Path) -> Tuple[str, str
         answering = hqp_wait_answering()
     said = f"{action}: {record['unit']} {_hqp_said(after)}"
     if answering is not None:
-        said += "; HQPlayer answers" if answering else f"; HQPlayer did not answer within {HQP_ANSWER_WAIT} s"
+        said += "; HQPlayer answers" if answering else f"; {HQP_SILENT}"
+    wrote = state.pop("hqplayer_wrote", None) if action in ("stop", "restart") else None
+    if wrote:
+        # HQPlayer writes its files at its exit: the first exit after a write says what it kept of it
+        held = hqp_settings(record)
+        lost = [f"{key} {value} (now {held.get(key)})" for key, value in wrote.items() if held.get(key) != value]
+        said += f"; its exit did not keep {', '.join(lost)}" if lost else "; its exit kept what was written"
     return "done", said[:DETAIL_MAX], None, _hqp_state_or_none("hqplayer", root, answering)
 
 
@@ -1772,6 +1812,18 @@ def _device_edits(value: str) -> List[_Edit]:
             _Edit("xml", "alsa", "device", f"hw:CARD={m.group(1)},DEV={m.group(2)}")]
 
 
+def hqp_conflicts(xml: str) -> List[str]:
+    """The combinations of settings.xml HQPlayer 6.3 warns about in a box on its own screen, in words. Seen on the lab
+    (HQP-HERE-2 § 2.5): Adaptive rate on, SDM the default mode, the output's 48k DSD off — "may lead to 48k source
+    rate family being unplayable". Held as that one observation states it, adaptive's family switch aside."""
+    element = _element(xml, OUTPUT)
+    if (_xml_value(xml, "engine", "adaptive_rate") == "1" and _xml_value(xml, "defaults", "mode") == "1"
+            and element is not None and _xml_value(xml, element, "any_dsd") == "0"):
+        return ["Adaptive rate with SDM as the default mode and 48k DSD off — HQPlayer warns that 48k sources may "
+                "then be unplayable"]
+    return []
+
+
 def hqp_edits(names: List[str]) -> List[Tuple[str, str, List[_Edit]]]:
     """The asked names as edits — the whole batch refused on any name the
     allowlist does not know, a value it does not take, or one key asked
@@ -1779,7 +1831,7 @@ def hqp_edits(names: List[str]) -> List[Tuple[str, str, List[_Edit]]]:
     out, seen = [], set()
     for name in sorted(names):
         m = HQP_SET_NAME.fullmatch(name) if len(name.encode()) <= HQP_SET_MAX else None
-        if m is None or m.group(1) not in HQP_SETTINGS:
+        if m is None or (m.group(1) not in HQP_SETTINGS and m.group(1) not in HQP_START):
             raise Refusal("refused", f"no such setting of HQPlayer's: {name[:HQP_SET_MAX]!r}")
         key, value = m.group(1), m.group(2)
         if key in seen:
@@ -1787,6 +1839,11 @@ def hqp_edits(names: List[str]) -> List[Tuple[str, str, List[_Edit]]]:
         seen.add(key)
         if key == "alsa-device":
             edits = _device_edits(value)
+        elif key in HQP_START:
+            attribute, form = HQP_START[key]
+            if not re.fullmatch(form, value):
+                raise Refusal("refused", f"{key} takes a value of HQPlayer's lists, not {value!r}")
+            edits = [_Edit("xml", "defaults", attribute, value, may_add=True)]
         else:
             edits = (HQP_SETTINGS[key] or {}).get(value)
             if edits is None:
@@ -1804,6 +1861,10 @@ def _apply(text: str, file: str, edits: List[_Edit]) -> str:
             element = _element(text, e.element)
             tag = _start_tag(text, element) if element else None
             found = list(re.finditer(rf'(\s{re.escape(e.attribute)}=")([^"<>&]*)(")', tag.group(0))) if tag else []
+            if tag and not found and e.may_add:
+                end = tag.end() - (2 if tag.group(0).endswith("/>") else 1)
+                text = text[:end] + f' {e.attribute}="{e.value}"' + text[end:]
+                continue
             if len(found) != 1:
                 raise Refusal("refused", f"this HQPlayer does not keep {element or 'its output'}@{e.attribute} "
                                          "in settings.xml")
@@ -1874,6 +1935,8 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
     wanted = [e for _, _, es in edits for e in es]
     used = sorted({e.file for e in wanted})
 
+    said = ", ".join(f"{key} {value}" for key, value, _ in edits)
+
     def edited() -> Dict[str, Tuple[str, str]]:
         texts = {}
         for file in used:
@@ -1881,9 +1944,12 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
             if text is None:
                 raise Refusal("refused", f"{files[file]} is not there")
             texts[file] = (text, _apply(text, file, wanted))
+            # never a combination HQPlayer would stop on to ask about: a screenless machine could not answer it
+            made = [c for c in hqp_conflicts(texts[file][1]) if c not in hqp_conflicts(text)] if file == "xml" else []
+            if made:
+                raise Refusal("refused", f"{said} would make a combination HQPlayer stops to ask about: {made[0]}")
         return texts
 
-    said = ", ".join(f"{key} {value}" for key, value, _ in edits)
     if all(before == after for before, after in edited().values()):     # every refusal before anything stops
         return "done", f"HQPlayer holds {said} already", None, _hqp_state_or_none("hqplayer", root)
     was_active = hqp_show(record["unit"]).get("ActiveState") == "active"
@@ -1898,6 +1964,7 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
                 _replace_keeping_mode(files[file], after)
         held = hqp_settings(record)
         if all(held.get(key) == value for key, value, _ in edits):
+            state["hqplayer_wrote"] = {key: value for key, value, _ in edits}
             return "done", f"{said} written; HQPlayer is stopped and takes it at its next start", None, \
                 _hqp_state_or_none("hqplayer", root)
         return "failed", f"{said} did not read back from HQPlayer's files", None, _hqp_state_or_none("hqplayer", root)
@@ -1930,8 +1997,12 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
         and hqp_wait_answering()
     held = hqp_settings(record)
     if answering and all(held.get(key) == value for key, value, _ in edits):
+        state["hqplayer_wrote"] = {key: value for key, value, _ in edits}
         return "done", f"HQPlayer took {said}", None, _hqp_state_or_none("hqplayer", root, True)
-    why = "did not start" if not answering else "did not keep it"
+    if answering:
+        why = "did not keep it"
+    else:
+        why = f"did not start ({HQP_SILENT})" if started.returncode == 0 else "did not start"
     if not stop():
         return "failed", (f"HQPlayer {why} with {said}, and did not stop to have the previous settings put "
                           f"back: the copies are beside its files ({stamp})"), None, _hqp_state_or_none("hqplayer", root)
@@ -1941,7 +2012,7 @@ def verb_hqplayer_set(state: dict, now: float, root: Path = None,
     _systemctl("start", record["unit"], timeout=300)
     back = hqp_wait_answering()
     return "failed", (f"HQPlayer {why} with {said}: the previous settings are back"
-                      f"{'' if back else f', and HQPlayer did not answer within {HQP_ANSWER_WAIT} s'}"), \
+                      f"{'' if back else f'; {HQP_SILENT}'}"), \
         None, _hqp_state_or_none("hqplayer", root, back)
 
 

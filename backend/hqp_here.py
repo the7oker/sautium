@@ -500,6 +500,53 @@ def read_back() -> Optional[Dict[str, Any]]:
     return None if reads is None else _named(*reads)
 
 
+class NotRead(Exception):
+    """HQPlayer's start settings cannot be read off it now: the words say why."""
+
+
+# The <defaults> keys of a mode's selection, by GetModes' value (0 PCM, 1 SDM): (Nx, 1x, shaper, rate)
+_START_KEYS = {0: ("start-filter", "start-filter1x", "start-dither", "start-samplerate"),
+               1: ("start-oversampling", "start-oversampling1x", "start-modulator", "start-bitrate")}
+
+
+def start_settings() -> Dict[str, str]:
+    """What HQPlayer here plays with now, as its start settings (B-305 item 1): settings.xml's <defaults> keys of
+    the mode and of that mode's selection, each the `value` HQPlayer's own lists give the item State points to — the
+    file keeps values, not places (H1, proved on the lab: HQP-HERE-2 § 2.2). The other mode's keys stay as the file
+    holds them; an Auto rate leaves the file's rate (its limit). [source] is refused: which mode's lists its State
+    points into is not proved (the shapers of PCM and the modulators of SDM differ), and a guess written is a start
+    with another selection."""
+    address = here()
+    if address is None:
+        raise NotRead("HQPlayer is not on this computer")
+    from playback import hqp_link
+    with hqp_link.link_for(*address).asking() as c:
+        reads = _lists(c)
+    if reads is None:
+        raise NotRead("HQPlayer did not answer: what it plays with is read off it")
+    state, lists = reads
+
+    def item(rows, index):
+        return next((r for r in rows if r["index"] == index), None)
+
+    mode = item(lists["modes"], state["mode"])
+    if mode is None:
+        raise NotRead("HQPlayer's mode is not one of its own list")
+    if mode["value"] not in _START_KEYS:
+        raise NotRead("HQPlayer is on [source], which keeps a selection per mode: choose PCM or SDM first")
+    nx, x1, shaper, rate = _START_KEYS[mode["value"]]
+    picked = {nx: item(lists["filters"], state["filterNx"]),
+              x1: item(lists["filters"], state["filter1x"] if state["slots_reported"] else state["filterNx"]),
+              shaper: item(lists["shapers"], state["shaper"])}
+    if None in picked.values():
+        raise NotRead("HQPlayer's filters or shaper are not in its own lists")
+    settings = {"start-mode": str(mode["value"]), **{k: str(v["value"]) for k, v in picked.items()}}
+    hz = (item(lists["rates"], state["rate"]) or {}).get("rate")
+    if hz:
+        settings[rate] = str(hz)
+    return settings
+
+
 def answered_on_the_host() -> None:
     """The host's agent heard HQPlayer here answer: the node's link to it
     dials at once again (HqpLink.answered_elsewhere)."""
