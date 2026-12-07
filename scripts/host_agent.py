@@ -1450,11 +1450,11 @@ HQP_SILENT = (f"HQPlayer did not answer within {HQP_ANSWER_WAIT} s — it may be
               "screen")
 HQP_SETTINGS_MAX = 1024 * 1024
 HQP_COPIES = 3
-# `hqplayer-set.<key>.<value>`: one fixed grammar, at most 64 bytes, a value
-# of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2)
-# One request a batch (HQP-HERE-2 O1): `hqplayer-set` and `.<key>.<value>` for each setting of it. The node makes the
-# name in one open, so a drain sees a batch whole or not at all — one that comes while a run drains waits for the next
-# run; the name is the request, never a file's content
+# One request a batch (HQP-HERE-2 O1): `hqplayer-set` and `.<key>.<value>` for each setting of it — one fixed grammar,
+# a key of lower-case letters, digits and `-`, a value of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2), at most
+# HQP_SET_MAX bytes. The node makes the name in one open, so a drain sees a batch whole or not at all — one that comes
+# while a run drains waits for the next run; the name is the request, never a file's content. The batches one run
+# takes are one write, refused together on any pair the allowlist refuses
 HQP_SET_NAME = re.compile(r"hqplayer-set(?:\.[a-z][a-z0-9-]{0,23}\.[A-Za-z0-9_-]{1,32})+")
 HQP_SET_MAX = 240
 ALSA_CARDS = Path("/proc/asound/cards")
@@ -1468,14 +1468,14 @@ ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
 # these bounded forms.
 HQP_START = {
     "start-mode": ("mode", r"-1|0|1"),
-    "start-filter": ("filter", r"\d{1,3}"),
-    "start-filter1x": ("filter1x", r"\d{1,3}"),
-    "start-dither": ("dither", r"\d{1,3}"),
-    "start-samplerate": ("samplerate", r"[1-9]\d{4,6}"),
-    "start-oversampling": ("oversampling", r"\d{1,3}"),
-    "start-oversampling1x": ("oversampling1x", r"\d{1,3}"),
-    "start-modulator": ("modulator", r"\d{1,3}"),
-    "start-bitrate": ("bitrate", r"[1-9]\d{6,8}"),
+    "start-filter": ("filter", r"[0-9]{1,3}"),
+    "start-filter1x": ("filter1x", r"[0-9]{1,3}"),
+    "start-dither": ("dither", r"[0-9]{1,3}"),
+    "start-samplerate": ("samplerate", r"[1-9][0-9]{4,6}"),
+    "start-oversampling": ("oversampling", r"[0-9]{1,3}"),
+    "start-oversampling1x": ("oversampling1x", r"[0-9]{1,3}"),
+    "start-modulator": ("modulator", r"[0-9]{1,3}"),
+    "start-bitrate": ("bitrate", r"[1-9][0-9]{6,8}"),
 }
 
 # The element of the output backend HQPlayer uses (`engine@type`: alsa,

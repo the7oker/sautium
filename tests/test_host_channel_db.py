@@ -173,7 +173,7 @@ def _hqp_report(active="active", log="off", at=1.0):
                                     "network": "<script>", "volume-limit": "9"}})
 
 
-def test_hqplayers_settings_are_left_as_names_one_each(node):
+def test_hqplayers_settings_are_left_as_one_name_a_batch(node):
     client, requests, conn, _ = node
     response = _signed(client, "/api/host/hqplayer-set",
                        {"settings": {"log": "on", "alsa-device": "Standa-0"}}, TOKEN.encode())
@@ -183,7 +183,7 @@ def test_hqplayers_settings_are_left_as_names_one_each(node):
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text FROM host_requests")
         assert cur.fetchall() == [("hqplayer-set",)]
-    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"start-filter": "67"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
+    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"start-filter": "67"}, {"alsa-device": "Standa-\u0663"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
         assert _signed(client, "/api/host/hqplayer-set", {"settings": bad}, TOKEN.encode()).status_code == 422, bad
     assert len(list(requests.iterdir())) == 1
     # The settings' bare verb is no request of its own: names alone carry them
