@@ -152,9 +152,9 @@ def _cancel_flag() -> bool:
 
 def _waiting(held: bool) -> None:
     """The pass is held at a seam, or goes on. A drain held holds no model
-    through it: the wait lasts as long as the listening or the night, the
-    time this machine's memory is the music's or nobody's, and the next text
-    half takes the encoder again (MODELS-ON-DEMAND-1, beside B-175)."""
+    through it: the wait lasts as long as the listening, the time this
+    machine's memory is the music's, and the next text half takes the
+    encoder again (MODELS-ON-DEMAND-1, beside B-175)."""
     if held:
         _end_the_drain()
     else:
@@ -165,21 +165,33 @@ def _waiting(held: bool) -> None:
 
 def _said(line: str) -> None:
     """Why the pass waits, on the Sync screen's line through the Library
-    channel: the music, or the quiet hours (and which, when it changes)."""
+    channel (LISTENING_WAIT; the quiet hours' line is the loop's own)."""
     _set(waiting=line)
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()
 
 
 def _seam() -> bool:
-    """Between two items: wait while HQPlayer plays on this machine or the
-    quiet hours are on, then whether the loop was stopped. Every item loop of
-    the pass calls it where no transaction is open. The loop is one pass on
-    one thread, its model half heavy: it holds whole for the hours, its
-    network steps with it (QUIET-PI-1)."""
+    """Between two items: wait while HQPlayer plays on this machine, then
+    whether the loop was stopped. Every item loop of the pass calls it where
+    no transaction is open."""
     from desktop.p2p import load_meter
-    load_meter.listening.hold(stop=_cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
+    load_meter.listening.hold(stop=_cancel_flag, on_wait=_waiting, on_line=_said)
     return _cancel_flag()
+
+
+def _quiet() -> bool:
+    from desktop.p2p import load_meter
+    return load_meter.listening.quiet
+
+
+def _heavy_seam() -> bool:
+    """A seam of the heavy halves — the text half, the DB steps: the music's,
+    then whether the loop was stopped or the quiet hours are on. In the hours
+    a heavy half ends there and the loop goes on with its network steps,
+    which a night does not hold (QUIET-PI-1 § 0.4); the hours' end wakes it
+    for the rest (_on_quiet)."""
+    return _seam() or _quiet()
 
 
 # A wake that lands while a pass is running stays set, so the next wait()
@@ -442,7 +454,7 @@ def _step_sync_discographies(limit: int) -> Dict[str, int]:
     logger.info(f"Background: {len(rows)} canonized artists queued for discography reconcile")
 
     for row in rows:
-        if _seam():
+        if _heavy_seam():
             break
         stats["processed"] += 1
         try:
@@ -485,14 +497,14 @@ def _step_backfill_name_latin(limit: int) -> Dict[str, int]:
 
     out: Dict[str, int] = {}
     for tbl in ("artists", "albums", "tracks"):
-        if _seam():
+        if _heavy_seam():
             break
         try:
             out[tbl] = backfill_phantom(tbl, limit=limit)
         except Exception as e:
             logger.error(f"name_latin backfill failed for {tbl}: {e}")
             out[tbl] = 0
-    if not _seam():
+    if not _heavy_seam():
         try:
             out["aliases"] = backfill_aliases(limit=limit)                   # 0b: CJK alt readings
             out["filetag_aliases"] = backfill_filetag_aliases(limit=limit)   # 0b: human file tags
@@ -522,7 +534,8 @@ def _model_cancel() -> bool:
     (load_meter.listening), or another heavy pass waiting for the
     accelerator (the analysis run, a stream's analysis). The generators
     stamp every batch they finish, so yielding here costs the current
-    batch's tail and nothing else; the next seam holds."""
+    batch's tail and nothing else; the next seam holds, or in the hours ends
+    the half."""
     import device
     from desktop.p2p import load_meter
     return _cancel_flag() or load_meter.listening.holds(quiet=True) or device.heavy_pass_wanted()
@@ -628,7 +641,7 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
     profile = hardware_profile.resolve()
     if not profile.ml_available:
         return summary, False
-    if _seam():
+    if _heavy_seam():
         return summary, False
     # The profile governs compute (CLAUDE.md): lite encodes on the CPU,
     # where the same slice costs an order of magnitude more wall-clock.
@@ -692,7 +705,7 @@ def _run_db_steps() -> Dict[str, Any]:
     summary: Dict[str, Any] = {}
     # Held here, before algo_canon: never inside it, where the wait would
     # hold the canon's lock and the dump's across the whole listen
-    if _seam():
+    if _heavy_seam():
         return summary
 
     # Layer 2: distill uncanonized artists (content + phantom) BEFORE
@@ -716,7 +729,7 @@ def _run_db_steps() -> Dict[str, Any]:
                 if summary["canonize"].get("retry_soon"):
                     summary["retry_soon"] = True
 
-    if _seam():
+    if _heavy_seam():
         return summary
 
     # NOTE: the AI canonization tier is NOT run on this timer — it's LLM-slow
@@ -735,7 +748,7 @@ def _run_db_steps() -> Dict[str, Any]:
     if summary["discography"].get("retry_soon"):
         summary["retry_soon"] = True
 
-    if _seam():
+    if _heavy_seam():
         return summary
 
     # Phase 0a: drain pre-0a phantom rows into name_latin so cross-script search
@@ -766,6 +779,14 @@ def _on_listening(active: bool) -> None:
         wake("HQPlayer stopped")
 
 
+def _on_quiet(on: bool) -> None:
+    """The quiet hours ended: the text half and the DB steps they deferred
+    run now, not at the interval."""
+    if not on:
+        _db_wake.set()
+        wake("the quiet hours ended")
+
+
 def _loop() -> None:
     """One pass = a batch of every network step, then — when the interval
     timer says so — the DB-only steps. A pass that left a network backlog
@@ -777,6 +798,7 @@ def _loop() -> None:
     hardware_profile.into_the_share()
     from desktop.p2p import load_meter
     load_meter.listening.subscribe(_on_listening)
+    load_meter.listening.subscribe_quiet(_on_quiet)
     db_due_at = 0.0        # the first pass runs the DB steps too
     minted = False         # canon work created since the last NOTIFY
     grew = False           # new phantom tracks minted since the last sync request
@@ -789,14 +811,20 @@ def _loop() -> None:
                 from routers import host as host_router
                 host_router.check_if_due()
                 batch, backlog = _run_network_steps()
+                # In the quiet hours the heavy halves wait for their end: the
+                # encoder goes back for the night, and the line says until when
+                quiet = _quiet()
+                if quiet:
+                    _end_the_drain()
+                _set(waiting=load_meter.listening.wait_line(quiet=True) if quiet else None)
                 # After the network steps, so a bio or lyric fetched in this
                 # pass is embedded in this pass.
-                if not _cancel_flag():
+                if not _cancel_flag() and not quiet:
                     local, local_backlog = _run_local_model_steps()
                     batch.update(local)
                     backlog = backlog or local_backlog
-                if not _cancel_flag() and (time.time() >= db_due_at
-                                           or _db_wake.is_set()):
+                if not _cancel_flag() and not quiet and (time.time() >= db_due_at
+                                                         or _db_wake.is_set()):
                     _db_wake.clear()
                     batch.update(_run_db_steps())
                     db_due_at = time.time() + (
@@ -867,6 +895,7 @@ def _loop() -> None:
     finally:
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
+        load_meter.listening.unsubscribe_quiet(_on_quiet)
         _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
         logger.info("Background enrichment loop stopped")
 

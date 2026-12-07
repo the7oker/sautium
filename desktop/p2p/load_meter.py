@@ -211,6 +211,11 @@ class Listening:
         with self._cond:
             self._quiet_subs.append(cb)
 
+    def unsubscribe_quiet(self, cb: Callable[[bool], None]) -> None:
+        with self._cond:
+            if cb in self._quiet_subs:
+                self._quiet_subs.remove(cb)
+
     def _line(self, quiet: bool) -> Optional[str]:
         """Called under the lock. Why a hold of this class waits now — the
         music before the hours — or None."""

@@ -273,7 +273,9 @@ def test_an_async_heavy_hold_waits_for_the_hours_and_a_closed_switch_lets_it_go(
 # re-announce — has no heavy hold here.
 HOLD_SITES = {
     ("backend/background_enrichment.py", "_model_cancel", "holds"): {"quiet"},
-    ("backend/background_enrichment.py", "_seam", "hold"): {"quiet"},
+    # The loop's network steps: a night does not hold them (§ 0.4); its heavy
+    # halves end at _heavy_seam in the hours, and their end wakes the loop
+    ("backend/background_enrichment.py", "_seam", "hold"): {"music"},
     ("backend/canon/ai_canon.py", "ai_canonize_stream", "hold"): {"quiet"},
     ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
     ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},
