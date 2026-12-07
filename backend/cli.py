@@ -195,6 +195,7 @@ def sonic_pass(limit, batch_size, newest_first, max_duration,
     """The sonic pass: CLAP segments and librosa features, one decode a track."""
     import hardware_profile
     hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
+    hardware_profile.into_the_share()      # and in the background's share, where they are kept
     from embeddings import sonic_pass as do_generate
 
     click.echo("🎵 Starting the sonic pass...")
@@ -758,6 +759,7 @@ def instrument_pass(limit, force, newest_first, max_duration,
     the Recognise instruments switch says (a run by hand is the owner's)."""
     import hardware_profile
     hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
+    hardware_profile.into_the_share()      # and in the background's share, where they are kept
     from audio_analysis import AudioAnalyzer
 
     click.echo("🎵 Starting the instrument pass...")
@@ -872,6 +874,7 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
     """
     import hardware_profile
     hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
+    hardware_profile.into_the_share()      # and in the background's share, where they are kept
     from track_enrichment import refused_said, run_parallel_enrichment
 
     # Validate worker parameters
@@ -1670,6 +1673,7 @@ def bench(tracks):
     decision (docs/design/HARDWARE-TIERS.md)."""
     import hardware_profile
     hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
+    hardware_profile.into_the_share()      # and in the background's share, where they are kept
     import time as _time
 
     from sqlalchemy import text as sql_text

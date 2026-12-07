@@ -288,6 +288,7 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
     heard.autocommit = True
     with heard.cursor() as cur:
         cur.execute("LISTEN sautium_sharing")
+        cur.execute("LISTEN sautium_hours")
         cur.execute("LISTEN sautium_merge_test_end")
 
     # A dry run reports the merge and leaves the database as it was.
@@ -307,7 +308,7 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
             heard.notifies.clear()
     finally:
         heard.close()
-    assert said == ["sautium_sharing", "sautium_merge_test_end"]
+    assert said == ["sautium_sharing", "sautium_hours", "sautium_merge_test_end"]
     assert {e for e in events} >= {"unlocking", "reading", "loading", "merging"}
     assert got["merged"] == plan["merged"]
     m = got["merged"]

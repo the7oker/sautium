@@ -565,13 +565,22 @@ def _wake_residency_if_owed() -> None:
         _wake_residency()
 
 
-def _wake_residency() -> None:
+def start_residency() -> None:
+    """The give-backs' thread: the backend makes it at its start, on its
+    main thread — a thread inherits its maker's CPUs and nice, and the
+    background's threads run in their share at nice 19 (QUIET-PI-1). A
+    process that never calls it (the CLI) has it made at its first
+    give-back."""
     global _residency
     with _lock:
         if _residency is None:
             _residency = threading.Thread(target=_residency_loop, daemon=True,
                                           name="model-residency")
             _residency.start()
+
+
+def _wake_residency() -> None:
+    start_residency()
     _wake.set()
 
 

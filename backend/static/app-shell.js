@@ -1019,6 +1019,17 @@
         body: JSON.stringify({ stream: this.id, on, seq: this._loadSeq }),
       }).catch(err => console.debug('load interest not delivered; the next connection says it again:', err));
     },
+    /* The person's zone, while the node knows none (QUIET-PI-1): the quiet
+       hours it keeps by default are read in it, never in a container's UTC. */
+    _sayZone() {
+      const zone = _browserZone();
+      if (!zone) return;
+      fetch('/api/settings/hardware/quiet/zone', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ zone }),
+      }).catch(err => console.debug('zone not delivered; the next connection asks again:', err));
+    },
     /* The page's search session, said when it changes and once to each
        new connection while there is one — the words ordered as the load's. */
     sayModels(word) {
@@ -1051,6 +1062,7 @@
         this.id = data.id;
         this._sayLoad();
         this._sendModels();
+        if (data.asks_zone) this._sayZone();
       }
       if (event === 'models') this.models = data;
       const subs = this.named.get(event);
@@ -18012,7 +18024,8 @@
     //   - on + Last.fm cooled down → "Paused · Last.fm asked to slow down — resumes at …"
     //   - on + busy → "Working on track stats · 17 stats, 4 lyrics so far"
     //   - on + draining a backlog → "Catching up · fetching lyrics"
-    //   - on + held while HQPlayer plays here → "Waiting while HQPlayer plays · resumes when it stops"
+    //   - on + held while HQPlayer plays here or in the quiet hours → the node's line
+    //     ("Waiting while HQPlayer plays · resumes when it stops", "Waits for the quiet hours to end at 08:00")
     // and under it, whatever the switch, every other service's pause.
     if (!enabled || !s) return _bgPauseLines(enabled, false);
     const totals = s.totals || {};
@@ -18046,9 +18059,10 @@
     const lastfm = notices.get('cooldown.lastfm');
     const pauses = _bgPauseLines(enabled, isWorking);
     let primary;
-    if (s.waiting === 'listening') {
+    if (s.waiting) {
       // Held at a seam while HQPlayer plays on this machine (LISTEN-YIELD-1)
-      primary = 'Waiting while HQPlayer plays · resumes when it stops';
+      // or the quiet hours are on (QUIET-PI-1): the hold's own line
+      primary = escapeHtml(s.waiting);
     } else if (lastfm && !isWorking) {
       primary = _cooldownLine(lastfm, 'Paused');
     } else if (isWorking) {
@@ -19756,7 +19770,11 @@
   // both families: its words, and what a family's last check found
   const DUMP_WINDOW_NOTE = 'With Automatic update on, the node looks for a newer version once a night, '
     + 'when this window opens, and begins a download only inside it — one still running when the window '
-    + 'closes goes on. While HQPlayer plays on this machine, a download or load waits and goes on when the music stops.';
+    + 'closes goes on. While HQPlayer plays on this machine or the quiet hours last, a download or load waits, '
+    + 'and goes on after.';
+  // A window wholly inside the quiet hours never begins an update (QUIET-PI-1)
+  const DUMP_WINDOW_INSIDE_QUIET = 'This window lies inside the quiet hours: no update begins in it. '
+    + 'Open it after they end.';
   const DUMP_CHECK_OUTCOMES = {
     current: 'up to date',
     newer: 'a newer version found',
@@ -19804,6 +19822,7 @@
           </button>
         </div>
         <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMP_WINDOW_NOTE)}</div></div>
+        ${w.inside_quiet ? `<div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMP_WINDOW_INSIDE_QUIET)}</div></div>` : ''}
       </div>`;
   }
 
@@ -19900,10 +19919,12 @@
       const id = await openSettingsPicker({ title: 'Opens at', options, currentId: w.start });
       if (id != null) await put({ start: Number(id) });
     }));
+    // A start never set stays the default's when only the length changes:
+    // the quiet hours' end, now or once they are kept
     onA('[data-action="dump-window-hours"]', (e) => onceInFlight(e.currentTarget, async () => {
       const options = DUMP_WINDOW_HOURS.map(h => ({ id: h, label: h === 1 ? '1 hour' : `${h} hours` }));
       const id = await openSettingsPicker({ title: 'Stays open', options, currentId: w.hours });
-      if (id != null) await put({ hours: Number(id) });
+      if (id != null) await put({ hours: Number(id), start: w.start_set ? w.start : null });
     }));
   }
 
@@ -20106,6 +20127,44 @@
         <div class="row-stack-sub">${escapeProfileHtml(now)}</div></div>`;
   }
 
+  // The "Quiet hours" row (QUIET-PI-1): inside them the heavy background
+  // work — analysis, the canon's passes, the walk, a database update — waits
+  // as it waits for the music; what a person asks for never does. Kept by
+  // default where the models run on the processor. Each hour is named as the
+  // dump window's is: bare where this browser's clock reads the same, else
+  // with its zone's offset (WINDOW-ZONE-1).
+  function hwQuietRow(hw) {
+    const q = hw.quiet;
+    const starts = _dumpWindowStartLabel({ start: q.start, opens_at: q.starts_at,
+                                           opens_utc_offset_min: q.starts_utc_offset_min });
+    const ends = _dumpWindowStartLabel({ start: (q.start + q.hours) % 24, opens_at: q.ends_at,
+                                         opens_utc_offset_min: q.ends_utc_offset_min });
+    const sub = q.on
+      ? 'Analysis and other heavy background work wait in these hours, as they wait while HQPlayer plays. '
+        + 'Playback, searches and the assistant are never held.'
+      : 'Analysis and other heavy background work run at any hour, and wait only while HQPlayer plays.';
+    const lines = [sub];
+    if (q.on && q.by_default) lines.push('On by default: this machine runs its AI models on its processor.');
+    if (q.on && q.now) lines.push(`Quiet now, until ${ends}.`);
+    const picker = (action, label, value) => `<div class="form-row">
+          <span class="form-label">${label}</span>
+          <button class="select-trigger" data-action="${action}">
+            ${escapeProfileHtml(value)}
+            <span class="chev">${SETTINGS_ICONS.chev}</span>
+          </button>
+        </div>`;
+    return `<div class="form-row stacked">
+        <div class="row-stack">
+          <div class="row-stack-pair">
+            <span class="row-stack-label">Quiet hours</span>
+            <span class="row-stack-value">${q.on ? 'On' : 'Off'}</span>
+          </div>
+          <button class="profile-btn secondary" type="button" data-action="quiet-switch" data-on="${q.on ? '0' : '1'}">${q.on ? 'Turn off' : 'Turn on'}</button>
+        </div>
+        ${lines.map(l => `<div class="row-stack-sub">${escapeProfileHtml(l)}</div>`).join('')}</div>
+      ${q.on ? picker('quiet-start', 'Starts at', starts) + picker('quiet-end', 'Ends at', ends) : ''}`;
+  }
+
   // The "Sautium" row: what runs here, and the one control the host agent's
   // last answers leave (backend/routers/host.py). Its sentences for a
   // refusal are the agent's own, shown as text.
@@ -20171,10 +20230,13 @@
     // state again only when that moved (an update ended, the node
     // restarted: the stream's first word after it reconnects is a wake).
     // The block is drawn again only where what it shows has changed.
-    _hwBlockSub = libraryWake.on(() => {
+    const here = (fn) => () => {
       if (!document.contains(holder)) { _hwBlockSub.abort(); _hwBlockSub = null; return; }
-      paint(false);
-    });
+      fn();
+    };
+    // The quiet hours' edges are words of their own: the row's "Quiet now"
+    const subs = [libraryWake.on(here(() => paint(false))), libraryWake.onEvent('quiet', here(() => paint()))];
+    _hwBlockSub = { abort: () => subs.forEach(sub => sub.abort()) };
     let hw = null, host = { available: false, requests: {}, offered: null }, shown = null;
 
     async function paint(whole = true) {
@@ -20209,6 +20271,7 @@
             : 'Scales analysis, model pre-warm and background load.'}</div></div>
           ${hwModelsRow(hw)}
           ${hwModelsKeptRow(hw)}
+          ${hwQuietRow(hw)}
           ${cache ? `<div class="form-row stacked"><div class="row-stack">
             <div class="row-stack-pair">
               <span class="row-stack-label">Downloaded models</span>
@@ -20283,6 +20346,33 @@
           return;
         }
         paint();
+      });
+      // The hours are the person's, read in this browser's zone from the
+      // first switch on (routers/settings.put_quiet_hours)
+      const putQuiet = (change) => serialized('quiet.hours', async () => {
+        const r = await fetch('/api/settings/hardware/quiet', {
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ zone: _browserZone(), ...change }),
+        });
+        if (!r.ok) {
+          const data = await r.json().catch(() => ({}));
+          notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+          return;
+        }
+        paint();
+      });
+      act('[data-action="quiet-switch"]', el => putQuiet({ enabled: el.dataset.on === '1' }));
+      act('[data-action="quiet-start"]', async () => {
+        const q = hw.quiet, end = (q.start + q.hours) % 24;
+        const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) })).filter(o => o.id !== end);
+        const id = await openSettingsPicker({ title: 'Starts at', options, currentId: q.start });
+        if (id != null) await putQuiet({ start: Number(id), hours: (end - Number(id) + 24) % 24 });
+      });
+      act('[data-action="quiet-end"]', async () => {
+        const q = hw.quiet, end = (q.start + q.hours) % 24;
+        const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) })).filter(o => o.id !== q.start);
+        const id = await openSettingsPicker({ title: 'Ends at', options, currentId: end });
+        if (id != null) await putQuiet({ start: q.start, hours: (Number(id) - q.start + 24) % 24 });
       });
       act('[data-action="models-cache-remove"]', async () => {
         const ok = await confirmDestructive({

@@ -676,7 +676,9 @@ def test_the_block_reads_the_node_again_when_the_hosts_side_moved_and_draws_only
     second: it costs one read of the host's side and no redraw. An update
     that ended, or another run of the node answering (a restart the block's
     own button asked for), has the node's own state read again — the version
-    and the models' state the block shows are that run's."""
+    and the models' state the block shows are that run's. The quiet hours'
+    edge, the stream's word `quiet`, reads the node's state again too: the
+    row's "Quiet now"."""
     driver = r"""
 'use strict';
 const calls = [];
@@ -691,11 +693,13 @@ const holder = { set innerHTML(v) { draws += 1; html = v; }, get innerHTML() { r
                  querySelector: () => null };
 const root = { querySelector: sel => sel === '[data-hw-block]' ? holder : null };
 const document = { contains: () => true };
-const libraryWake = { on(fn) { wake = fn; return { abort() {} }; } };
+let quietWord = null;
+const libraryWake = { on(fn) { wake = fn; return { abort() {} }; },
+                      onEvent(name, fn) { if (name === 'quiet') quietWord = fn; return { abort() {} }; } };
 const guide = { paint() {}, seen() {} };
 const escapeProfileHtml = s => String(s), fmtBytes = n => n + ' B', onceInFlight = (el, fn) => fn();
 const _hwMachineLine = () => 'a machine', hwProfileName = h => h.profile;
-const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwSoftwareRow = (h, o) => `sautium:${h.software.version}:${o.run}`;
+const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwQuietRow = h => `quiet:${JSON.stringify(h.quiet)}`, hwSoftwareRow = (h, o) => `sautium:${h.software.version}:${o.run}`;
 const paintEmailLine = () => {};
 let _hwBlockSub = null;
 %(fn)s
@@ -721,6 +725,8 @@ const settle = () => new Promise(r => setTimeout(r, 0));
   failing = false;
   await step('the node restarted', () => wake());
   await step('quiet again', () => wake());
+  hw = { ...hw, quiet: { on: true, now: true } };
+  await step('the quiet hours began', () => quietWord());
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -741,7 +747,8 @@ const settle = () => new Promise(r => setTimeout(r, 0));
         # not drawn, and not taken as seen: the next wake reads the node's state again
         ["restarted, its state not read yet", ["/api/host", "/api/settings/hardware"], 0, False, False],
         ["the node restarted", ["/api/host", "/api/settings/hardware"], 1, True, True],
-        ["quiet again", host_only, 0, True, True]]
+        ["quiet again", host_only, 0, True, True],
+        ["the quiet hours began", both, 1, True, True]]
 
 
 def test_an_offer_is_dated_by_its_first_answer_and_a_daily_check_is_no_news(agent, monkeypatch):

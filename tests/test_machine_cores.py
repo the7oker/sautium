@@ -84,6 +84,23 @@ def test_a_container_reads_the_top_it_sees_where_its_named_group_is_not_there(tm
     assert machine_tier.usable_cores(root, member) == min(_affinity(), 2)
 
 
+@linux
+@pytest.mark.parametrize("quota, affinity, share", [
+    (None, [0, 1, 2, 3], [2, 3]),
+    ("200000 100000", [0, 1, 2, 3], [3]),           # `docker update --cpus 2`: half is one
+    ("400000 100000", [4, 5, 6, 7], [6, 7]),
+    (None, [5, 9, 11], [11]),                       # three CPUs: one, the last of them
+    (None, [3], [3]),                               # one CPU: the share is all of it
+])
+def test_the_background_share_is_half_of_what_the_node_may_use_and_at_least_one(
+        tmp_path, monkeypatch, quota, affinity, share):
+    """QUIET-PI-1: the CPUs a node's background model work runs on — half
+    the affinity cut to the CFS quota, the last of the process's affinity."""
+    root, member = _tree(tmp_path, "0::/\n", {"cpu.max": (quota or "max 100000") + "\n"})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(affinity) if pid == os.getpid() else {0})
+    assert machine_tier.background_cpus(root, member) == share
+
+
 def test_the_smallest_memory_limit_on_the_way_up_is_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: 16000000)
     root, member = _tree(tmp_path, "0::/a/b\n", {"a/b/memory.max": "max\n", "a/memory.max": f"{4 << 30}\n",
@@ -181,12 +198,14 @@ def test_the_translator_takes_one_thread_on_one_core():
     assert out["intra"] == 1
 
 
-def test_a_two_core_node_keeps_the_floors_of_two():
+def test_a_two_core_node_keeps_the_pools_floors_of_two_and_a_torch_team_of_its_share():
+    """Lite's torch team is the background share's size (QUIET-PI-1): one
+    CPU of two, two of four — a pass's team fills its CPUs and no more."""
     sys.path.insert(0, str(BACKEND))
     pytest.importorskip("sqlalchemy")
     import hardware_profile
     lite = hardware_profile.HardwareProfile("lite", "auto", "cpu", None, 4.0, 4.0, 2)
-    assert (lite.torch_cpu_threads, lite.io_workers, lite.prefetch_workers) == (2, 2, 2)
+    assert (lite.torch_cpu_threads, lite.io_workers, lite.prefetch_workers) == (1, 2, 2)
     four = hardware_profile.HardwareProfile("lite", "auto", "cpu", None, 4.0, 4.0, 4)
     assert (four.torch_cpu_threads, four.io_workers, four.prefetch_workers) == (2, 4, 2)
 

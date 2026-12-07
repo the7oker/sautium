@@ -1067,9 +1067,9 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     enriched, remembered, kept = [], [], 0
     for a in residue:
         # Each name's context under the dump lock of its own; between names
-        # no lock is held: wait while HQPlayer plays on this machine, and
-        # give way to the algorithmic canon.
-        load_meter.listening.hold()
+        # no lock is held: wait while HQPlayer plays on this machine or the
+        # quiet hours are on, and give way to the algorithmic canon.
+        load_meter.listening.hold(quiet=True)
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon while gathering")
             yield {**done, "yielded": True, **st}
@@ -1152,7 +1152,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     # the guard now takes): landed as they were remembered, asked of no
     # model again, a batch's worth at a time.
     for s in range(0, len(remembered), _BATCH):
-        load_meter.listening.hold()
+        load_meter.listening.hold(quiet=True)
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)
             yield {**done, "yielded": True, **st}
@@ -1183,8 +1183,8 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
 
     for s in range(0, len(enriched), _BATCH):
         # Between batches no lock is held: wait here while HQPlayer plays on
-        # this machine (LISTEN-YIELD-1)
-        load_meter.listening.hold()
+        # this machine or the quiet hours are on (LISTEN-YIELD-1, QUIET-PI-1)
+        load_meter.listening.hold(quiet=True)
         # Algorithmic canon has priority — yield the run to it between batches.
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)

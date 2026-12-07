@@ -353,6 +353,26 @@ def give_way(stop: Optional[Callable[[], bool]] = None) -> bool:
         return lane.wait_turn(name, stop=stop)
 
 
+def step_out(wait: Callable[[], None], stop: Optional[Callable[[], bool]] = None) -> bool:
+    """At a batch seam of the pass that holds the accelerator, for a wait
+    the other passes do not share — the quiet hours, which a stream's
+    analysis does not keep (QUIET-PI-1): the accelerator is given back for
+    `wait()`, what asks meanwhile takes it, and this pass asks for its turn
+    again after it, behind those already waiting. False as give_way's: the
+    node stops, or the pass's own `stop()` is set while it waits for its
+    turn — it ends there, holding nothing."""
+    lane = _lane
+    with lane.cv:
+        name = lane.holder if lane.thread == threading.get_ident() else None
+    if name is None:
+        wait()
+        return not lane.closed
+    _leave(lane)
+    wait()
+    with lane.cv:
+        return lane.wait_turn(name, stop=stop)
+
+
 def _leave(lane: _Lane) -> None:
     try:
         _give_back()

@@ -158,6 +158,9 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 # scrobbling switch there).
 MACHINE_SETTINGS = frozenset({
     "compute.models", "compute.models_kept", "enrichment.reanalyze_imported", "enrichment.instruments",
+    # Whether this box keeps quiet hours — a bedroom Pi, an office desktop
+    # (QUIET-PI-1) —, and the hours as its backend resolved them
+    "quiet.enabled", "quiet.kept",
     "hqplayer.host", "hqplayer.port",
     "output.type", "output.local_device", "output.local_exclusive", "output.dlna_renderer",
     "output.dlna_pinned", "output.stream_quality",
@@ -183,6 +186,8 @@ PERSON_SETTINGS = frozenset({
     # The night's window: when the person does not use the node, in their
     # time zone — their use, not the machine's (DUMP-NIGHT-1)
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
+    # The quiet hours themselves: when the person sleeps (QUIET-PI-1)
+    "quiet.window_start", "quiet.window_hours", "quiet.window_zone",
     "lastfm.scrobbling_enabled", "listenbrainz.submit",
 })
 # The migration step that applies this machine's birth preset (db_migrate):

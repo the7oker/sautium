@@ -349,6 +349,96 @@ def test_the_windows_end_lets_go_of_a_job_waiting_for_the_music_to_begin(monkeyp
         n.stop()
 
 
+# ── the quiet hours (QUIET-PI-1) ─────────────────────────────────────────────
+
+def test_a_window_the_person_never_set_opens_at_the_quiet_hours_end_in_their_zone():
+    quiet = load_meter.Window(23, 9, KYIV)
+    values = {dump_job.WINDOW_START: None, dump_job.WINDOW_HOURS: 4, dump_job.WINDOW_ZONE: "UTC"}
+    n = dump_job.NightlyCheck((), values.get, quiet=lambda: quiet)
+    w = n.window()
+    assert (w.start, w.hours, w.zone) == (8, 4, KYIV)
+    assert w.around(_utc(2026, 12, 1, 12)) == (_utc(2026, 12, 2, 6), _utc(2026, 12, 2, 10))
+    # No hours kept: 03:00 in the window's own zone; a window the person set: theirs
+    n = dump_job.NightlyCheck((), values.get)
+    assert (n.window().start, n.window().zone) == (3, "UTC")
+    values[dump_job.WINDOW_START] = 1
+    n = dump_job.NightlyCheck((), values.get, quiet=lambda: quiet)
+    assert (n.window().start, n.window().zone) == (1, "UTC")
+
+
+@pytest.fixture
+def quiet_hours():
+    load_meter.listening.set_quiet("08:00")
+    yield load_meter.listening
+    load_meter.listening.set_quiet(None)
+
+
+def test_a_job_queued_in_the_quiet_hours_begins_at_their_end_and_says_until_when(monkeypatch, quiet_hours):
+    """A window the person set at 07:00 for four hours, the hours ending at
+    08:00: the job queued at 07:00 waits, its row says so, and begins at 08:00."""
+    loader = _Loader("_night_loader_quiet", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    t = threading.Thread(target=job.run, args=(False, time.time() + 60), daemon=True)
+    t.start()
+    assert _until(lambda: job.state["progress"] == "Waits for the quiet hours to end at 08:00")
+    assert job.state["phase"] == "queued" and not job.load_active() and loader.loads == []
+    ended = time.time()
+    quiet_hours.set_quiet(None)
+    t.join(WAIT)
+    assert loader.loads and loader.loads[0] >= ended and job.state["phase"] == "done"
+
+
+def test_a_job_queued_for_a_window_inside_the_quiet_hours_never_begins(monkeypatch, quiet_hours):
+    """A window the person set wholly inside the hours: its end lets the job
+    go unbegun, as the music's would (NightlyCheck interrupts the switch)."""
+    loader = _Loader("_night_loader_inside", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    store["test.last_check"] = {"at": "x", "outcome": "newer"}
+    end = time.time() + 0.3
+    t = threading.Thread(target=job.run, args=(False, end), daemon=True)
+    t.start()
+    assert _until(lambda: job.state["waiting"])
+    while time.time() < end:
+        time.sleep(0.01)
+    quiet_hours.interrupt()                     # the window's end, as NightlyCheck says it
+    t.join(WAIT)
+    assert not t.is_alive() and loader.loads == []
+    assert store["test.last_check"]["outcome"] == "deferred"
+
+
+def test_a_load_under_way_holds_at_its_next_item_when_the_hours_begin(monkeypatch, quiet_hours):
+    hold = dump_job.Music(types.SimpleNamespace(_paused=lambda held: None, _said=lambda line: None))
+    assert hold.due()
+    quiet_hours.set_quiet(None)
+    assert not hold.due() and hold() is False
+
+
+def test_a_window_set_to_follow_the_hours_follows_them_again(routes):
+    """"Stays open" on a window whose start was never set sends no start:
+    stored as none, the window opens at the hours' end still."""
+    s = routes.s
+    s.put_dump_window(s.DumpWindow(start=None, hours=6, zone="Europe/Kyiv"))
+    assert routes.store["dumps.window_start"] is None and routes.store["dumps.window_hours"] == 6
+    n = dump_job.NightlyCheck((), routes.store.get, quiet=lambda: load_meter.Window(23, 9, KYIV))
+    assert (n.window().start, n.window().hours) == (8, 6)
+
+
+def test_the_window_row_says_when_the_window_lies_inside_the_hours(routes, monkeypatch):
+    s = routes.s
+    monkeypatch.setattr(s.time, "time", lambda: _utc(2026, 12, 1, 12))
+    monkeypatch.setattr(s, "quiet_window", lambda: load_meter.Window(23, 9, KYIV))
+    for start, hours, inside in ((3, 4, True), (7, 4, False), (8, 4, False), (22, 2, False)):
+        monkeypatch.setattr(s.nightly, "window", lambda: dump_job.Window(start, hours, KYIV))
+        state = s._window_state()
+        assert state["inside_quiet"] is inside, (start, hours)
+    routes.store["dumps.window_start"] = 3
+    assert s._window_state()["start_set"] is True
+    # Never set, the start is the default's — the quiet hours' end, now or
+    # once they are kept: "Stays open" sends none
+    del routes.store["dumps.window_start"]
+    assert s._window_state()["start_set"] is False
+
+
 # ── the music ────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -577,6 +667,7 @@ def routes(monkeypatch):
     monkeypatch.setattr(s, "_read", lambda k: store.get(k, s._DEFAULTS.get(k)))
     monkeypatch.setattr(s.nightly, "changed", lambda: woke.append(True))
     monkeypatch.setattr(s.mb_job, "section", lambda: {})
+    monkeypatch.setattr(s, "quiet_window", lambda: None)
     return SimpleNamespace(s=s, store=store, woke=woke)
 
 

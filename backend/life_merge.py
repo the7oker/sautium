@@ -77,6 +77,7 @@ SETTINGS_ALLOWLIST = frozenset({
     "lastfm.scrobbling_enabled", "listenbrainz.submit", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
+    "quiet.window_start", "quiet.window_hours", "quiet.window_zone",
 })
 
 ProgressFn = Callable[..., None]
@@ -686,8 +687,10 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
             ON CONFLICT DO NOTHING""", {"allow": sorted(SETTINGS_ALLOWLIST)})
         # A backend's sharing switch is moved by this event alone
         # (routers/sync), a launcher's at once by it: sent at the commit, a
-        # rollback sends none
+        # rollback sends none. The quiet hours merged are the backend's to
+        # resolve again, and the dumps' window that follows them
         run("NOTIFY sautium_sharing")
+        run("NOTIFY sautium_hours")
     return {"merged": merged, "waiting": waiting}
 
 
