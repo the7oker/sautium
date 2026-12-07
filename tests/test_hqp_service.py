@@ -110,6 +110,8 @@ def test_the_agent_and_the_node_agree_on_the_settings():
     keys = [row["key"] for row in host_channel.HQP_ROWS]
     assert len(keys) == len(set(keys)) and set(keys) | {"alsa-device"} == set(host_channel.HQP_SETTINGS)
     assert all(label for row in host_channel.HQP_ROWS for _, label in row["values"])
+    # a key that changes a level says so in its row (HQP-HERE-2 § 0.4)
+    assert "hint" in next(row for row in host_channel.HQP_ROWS if row["key"] == "dsd-6db")
     # the start settings: the same keys, of the same forms, every one in <defaults>
     assert host_channel.HQP_START == {key: form for key, (_, form) in ha.HQP_START.items()}
     assert {attribute for attribute, _ in ha.HQP_START.values()} == {

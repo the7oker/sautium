@@ -11396,13 +11396,15 @@
       // this node on loopback with it off is not read yet (HQP-SERVICE-1 §9's
       // first point, E-1) — off, the node may lose it
       const rows = (said.rows || []).filter(r => v[r.key] != null && (r.key !== 'network' || v[r.key] === 'off'))
-        .map(r => hqpHereSwitch(r) ? `
+        .map(r => (hqpHereSwitch(r) ? `
           <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
             <button class="toggle${v[r.key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${r.key}"
                     aria-pressed="${v[r.key] === 'on'}"${off}><span class="knob"></span></button></div>` : `
           <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
             <button class="hqp-select" type="button" data-here-set="${r.key}"${off}>${
-              escapeHtml((r.values.find(([id]) => id === v[r.key]) || [null, v[r.key]])[1])}</button></div>`).join('');
+              escapeHtml((r.values.find(([id]) => id === v[r.key]) || [null, v[r.key]])[1])}</button></div>`)
+          // a row's own caution, as the node's list words it (HQP_ROWS `hint`)
+          + (r.hint ? `<p class="hqp-row-hint is-left">${escapeHtml(r.hint)}</p>` : '')).join('');
       const setFailure = refused.set || hqpHereFailure(req, ['hqplayer-set']);
       // B-305 item 1: its start settings are what it plays with, read off it
       // by the node — so only while it answers

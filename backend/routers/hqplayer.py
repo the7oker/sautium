@@ -509,7 +509,8 @@ def _benchmark_block(ep: Optional[dict], state: Optional[dict], lists: dict,
         if read and (cuda not in (None, "off") or hqp_library.nvidia_here()):
             out["cuda_read"] = True
         elif not read and hqp_library.nvidia_here() and not hqp_library.awaits_host_setup():
-            # its file out of the node's reach (no data folder mounted): asked, as of an HQPlayer elsewhere
+            # its setting out of the node's reach — no data folder mounted, or an agent's view that does not say
+            # it yet: asked, as of an HQPlayer elsewhere, until a read says it
             out["cuda_read"] = False
     if out["job"]["running"]:
         return out

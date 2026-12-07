@@ -236,7 +236,8 @@ class _DspChange:
             return None
         index = next((r["index"] for r in rows if r["rate"] == self.knobs["rate"]), None)
         if index is None:
-            self.failed["rate"] = f"HQPlayer does not list {self.knobs['rate']} Hz now"
+            hz = self.knobs["rate"]
+            self.failed["rate"] = f"HQPlayer does not list {'its Auto rate' if hz == 0 else f'{hz} Hz'} now"
             return None
         return {"rate": index}
 

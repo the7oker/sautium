@@ -651,7 +651,7 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
     import hqp_library
     from playback import hqp_diagnostics
     monkeypatch.setattr(hqp_diagnostics, "local_log_dir", lambda: tmp_path)
-    assert hqp_library.local_engine() == (False, None, None, None)
+    assert hqp_library.local_engine()[:4] == (False, None, None, None)
     # each state as Desktop 6.2.4 writes it, named as the manual names it;
     # a pair never seen, half of one, and none at all: not known
     for i, (attr, expect) in enumerate((('adaptive_rate="0" auto_family="0"', "not checked"),
@@ -662,11 +662,11 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
         path = tmp_path / "settings.xml"
         path.write_text(f'<?xml version="1.0"?><hqplayer><engine cuda="1" {attr} type="asio"/></hqplayer>')
         os.utime(path, ns=(0, i * 1000))                            # a new version of the file
-        assert hqp_library.local_engine() == (True, "full", expect, None)
+        assert hqp_library.local_engine()[:4] == (True, "full", expect, None)
         assert hqp_library.local_cuda() == (True, "full")
     path.write_text('<?xml version="1.0"?><hqplayer><output/></hqplayer>')
     os.utime(path, ns=(0, 9000))
-    assert hqp_library.local_engine() == (True, None, None, None)
+    assert hqp_library.local_engine()[:4] == (True, None, None, None)
 
 
 def test_on_a_host_agent_node_hqplayers_file_is_read_by_the_agents_view(tmp_path, monkeypatch):
@@ -682,14 +682,15 @@ def test_on_a_host_agent_node_hqplayers_file_is_read_by_the_agents_view(tmp_path
             "settings": {"cuda": "1", "auto-family": "on", "alsa-device": "Standa-0", "output": "alsa"}}
     monkeypatch.setattr(host_channel, "available", lambda: True)
     monkeypatch.setattr(hqp_here, "host_view", lambda: view)
-    assert hqp_library.local_engine() == (True, "full", "checked", "Standa")
+    assert hqp_library.local_engine()[:4] == (True, "full", "checked", "Standa")
     # the same answer is the same object: the poller's rate check tells a moved setting by identity
     assert hqp_library.local_engine() is hqp_library.local_engine()
     view["settings"] = {"cuda": "2", "auto-family": None, "alsa-device": None, "output": "network"}
-    assert hqp_library.local_engine() == (True, None, None, None)
-    # the agent did not read the file (HQPlayer never ran here): not read, the stored answer stands
-    view["settings"] = {"cuda": None, "auto-family": None, "alsa-device": None, "output": None}
-    assert hqp_library.local_engine().read is False
+    assert hqp_library.local_engine()[:4] == (True, None, None, None)
+    # no CUDA value in the view (the agent did not read it, or an older agent): CUDA not read, the rest said
+    view["settings"] = {"cuda": None, "auto-family": "grayed", "alsa-device": None, "output": None}
+    assert hqp_library.local_engine()[:3] == (True, None, "grayed")
+    assert hqp_library.local_cuda() == (False, None)
     # no unit recorded yet (before `./sautium hqplayer`): its file, as before
     view["unit"] = None
     assert hqp_library.local_engine().cuda == "off"

@@ -453,7 +453,8 @@ def _words(names: Dict[str, Any]) -> str:
         f"1x {names['filter1x']}" if names.get("filter1x") else None,
         f"Nx {names['filter']}" if names.get("filter") else None,
         names.get("shaper"),
-        None if rate is None else "Auto rate" if rate == 0 else f"{rate / 1000:g} kHz") if w)
+        None if rate is None else "Auto rate" if rate == 0
+        else f"{rate / 1e6:g} MHz" if rate >= 1_000_000 else f"{rate / 1000:g} kHz") if w)
 
 
 def dsp_snapshot() -> Optional[Dict[str, Any]]:

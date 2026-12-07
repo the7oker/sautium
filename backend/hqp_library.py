@@ -434,6 +434,7 @@ class EngineSettings(NamedTuple):
     cuda: Optional[str]
     adaptive_rate: Optional[str]      # "not checked", "grayed", "checked"
     alsa_card: Optional[str] = None   # its ALSA output's card by id (`hw:CARD=<id>,…`): HQPlayer's DAC
+    cuda_read: bool = True            # the CUDA setting itself was read (an agent's view may say the rest alone)
 
 
 _NOT_READ = EngineSettings(False, None, None)
@@ -461,9 +462,6 @@ def local_engine() -> EngineSettings:
             return _NOT_READ
         if hqp_here.controllable(view):
             settings = view.get("settings") or {}
-            if settings.get("cuda") is None:
-                # the agent did not read it (HQPlayer never ran here yet): not read keeps what is stored
-                return _NOT_READ
             return _engine_of_view(settings.get("cuda"), settings.get("auto-family"),
                                    settings.get("alsa-device"), settings.get("output"))
     from playback.hqp_diagnostics import local_log_dir
@@ -489,8 +487,9 @@ def _engine_of_view(cuda: Optional[str], auto_family: Optional[str], device: Opt
                     output: Optional[str]) -> EngineSettings:
     """One object per answer, as _read_engine's per file version: the poller's rate check tells a moved setting
     by identity (HqpBackend._rate_check)."""
+    # a view with no CUDA value (the agent did not read it, or an agent older than the key) says the rest
     return EngineSettings(True, _CUDA_SETTING.get(cuda), _ADAPTIVE_OF_VIEW.get(auto_family),
-                          device.rsplit("-", 1)[0] if device and output == "alsa" else None)
+                          device.rsplit("-", 1)[0] if device and output == "alsa" else None, cuda is not None)
 
 
 def awaits_host_setup() -> bool:
@@ -523,7 +522,7 @@ def local_cuda() -> Tuple[bool, Optional[str]]:
     """CUDA offload as this machine's HQPlayer saved it (local_engine):
     (read, value) — not read keeps what is stored (note_info)."""
     engine = local_engine()
-    return engine.read, engine.cuda
+    return engine.read and engine.cuda_read, engine.cuda
 
 
 @functools.lru_cache(maxsize=4)

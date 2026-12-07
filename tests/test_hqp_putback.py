@@ -118,6 +118,7 @@ def test_the_rate_is_put_back_by_hz_when_the_restart_moved_its_list(selection, c
     caplog.set_level(logging.INFO, logger="hqp_here")
     hqp_here.remember_dsp()
     selection.start_defaults()
+    selection.at["mode"] = 1                 # it came back in the same mode: only the list moved
     selection.rates = [0, 44100, 48000, 88200, 96000, 768000]
     hqp_here.after_restart("done", {"answering": True})
     assert selection.at["rate"] == 5

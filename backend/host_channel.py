@@ -74,7 +74,9 @@ HQP_ROWS = (
     {"key": "short-buffer", "label": "Short buffer",
      "values": (("off", "Off"), ("grayed", "Grayed, as HQPlayer's window shows it"), ("on", "On"))},
     {"key": "quick-pause", "label": "Quick pause", "values": _ONOFF},
-    {"key": "dsd-6db", "label": "DSD sources: 6 dB gain", "values": _ONOFF},
+    {"key": "dsd-6db", "label": "DSD sources: 6 dB gain", "values": _ONOFF,
+     "hint": "Plays DSD files 6 dB louder, as loud as PCM. Some recordings may then distort: turn the volume down "
+             "if they do."},
     {"key": "direct-sdm", "label": "DirectSDM", "values": _ONOFF},
     {"key": "multicore", "label": "Multicore DSP", "values": _ONOFF},
     {"key": "blocks", "label": "Blocks per cycle", "values": (("0", "Default"), *((str(n), str(n)) for n in range(1, 17)))},

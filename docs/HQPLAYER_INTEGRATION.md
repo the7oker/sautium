@@ -3100,9 +3100,11 @@ in HQPlayer's own window.
 reboot — and on a Pi with no screen its window is out of reach. "Use what it
 plays with now" (HQPlayer's own settings, while it runs) reads State and the
 lists of the mode in force (`hqp_here.start_settings`) and writes that mode
-and its selection — the two filter slots, the shaper or modulator, the rate
-when not Auto — as `start-*` keys through the same file road; the other
-mode's keys stay. [source] is refused: which mode's lists its State points
+and its selection — the Nx filter, the 1x filter where HQPlayer reports that
+slot set (HQPlayer 5 has none, and an unset slot leaves the file's), the
+shaper or modulator, the rate when not Auto — as `start-*` keys through the
+same file road; the other mode's keys stay. Refused while a benchmark or a
+blind comparison holds the output: its test selection is no start. [source] is refused: which mode's lists its State points
 into is not proved. HQPlayer writes its files only at its exit; the next Stop
 or Restart the agent makes of a running HQPlayer says whether its exit kept
 what was written since the last such check. Nothing

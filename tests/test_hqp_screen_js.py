@@ -236,7 +236,7 @@ const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
 %(switch)s
 %(here)s
 const rows = %(rows)s;
-const settings = { 'auto-family': 'grayed', 'dac-bits': '20', 'dsd-48k': 'on', log: 'off',
+const settings = { 'auto-family': 'grayed', 'dac-bits': '20', 'dsd-48k': 'on', log: 'off', 'dsd-6db': 'off',
                    network: 'on', 'short-buffer': 'grayed', blocks: null, 'buffer-time': '10' };
 process.stdout.write(JSON.stringify(hqpHereHtml({ agent: true, here: true, controllable: true, rows,
   host: { settings, cards: [] }, requests: {}, dac: {} }, {})));
@@ -256,6 +256,9 @@ def test_the_settings_block_draws_the_nodes_one_list():
     assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
     assert 'data-here-set="log" aria-pressed="false"' in html
     assert 'data-here-set="network"' not in html and 'data-here-set="blocks"' not in html
+    # a level the row changes says its cost where it is changed (the manual: "may cause overloads")
+    assert ('data-here-set="dsd-6db" aria-pressed="false"><span class="knob"></span></button></div>'
+            '<p class="hqp-row-hint is-left">Plays DSD files 6 dB louder') in html
 
 
 def test_the_start_settings_are_offered_while_hqplayer_runs():
