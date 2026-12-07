@@ -214,7 +214,10 @@ of another recording off the owned track it sits on to its own key — what
 `copy_slots_v1` (COPY-SLOTS-1, 2026-12-07, B-299) only wakes the owned
 artists of the albums with a copy that hold a tracklist MusicBrainz wrote:
 their canon pass and its settle put the slots on the copy's tracks and take
-back a minted group the apply had cleared; it removes nothing.
+back a minted group the apply had cleared. The step removes nothing; the
+next signing pass's materializer takes back the copy's `tag` rows that broke
+such a numbering (rows it derives, on no page: an owned album's page is its
+files).
 
 The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
 the text of the Last.fm bios that were none — an artist Last.fm knows and no

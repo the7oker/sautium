@@ -354,9 +354,7 @@ def _materialize_owned_tracklists(cur) -> int:
         WITH cand AS (
             SELECT av.album_id, mf.track_id, coalesce(mf.disc_number, 1) AS disc,
                    mf.track_number AS position, mf.recording_mbid,
-                   (mf.duration_seconds * 1000)::int AS length_ms,
-                   dense_rank() OVER (PARTITION BY av.album_id, coalesce(mf.disc_number, 1)
-                                      ORDER BY mf.track_number) AS nth
+                   (mf.duration_seconds * 1000)::int AS length_ms
             FROM media_files mf
             JOIN album_variants av ON av.id = mf.album_variant_id
             WHERE mf.track_number IS NOT NULL
@@ -374,13 +372,20 @@ def _materialize_owned_tracklists(cur) -> int:
               FROM album_tracks n
              WHERE n.album_id IN (SELECT album_id FROM cand)
              GROUP BY 1, 2
-            HAVING {_mb_whole('n', 'n.album_id', 'n.disc')})
+            HAVING {_mb_whole('n', 'n.album_id', 'n.disc')}),
+        -- on such a disc a file's place is the next past its last, in the
+        -- copy's order: the n-th file past it at top + n
+        placed AS (
+            SELECT c.*, d.album_id IS NOT NULL AS numbered, d.whole, d.top,
+                   dense_rank() OVER (PARTITION BY c.album_id, c.disc, c.position > d.top
+                                      ORDER BY c.position) AS nth
+              FROM cand c
+              LEFT JOIN numbered d ON d.album_id = c.album_id AND d.disc = c.disc)
         INSERT INTO album_tracks
             (album_id, track_id, disc, position, recording_mbid, length_ms, source)
-        SELECT c.album_id, c.track_id, c.disc, c.position, c.recording_mbid, c.length_ms, 'tag'
-          FROM cand c
-          LEFT JOIN numbered d ON d.album_id = c.album_id AND d.disc = c.disc
-         WHERE d.album_id IS NULL OR (d.whole AND c.position = d.top + c.nth)
+        SELECT album_id, track_id, disc, position, recording_mbid, length_ms, 'tag'
+          FROM placed
+         WHERE NOT numbered OR (whole AND position > top AND position = top + nth)
         ON CONFLICT (album_id, disc, position) DO NOTHING
         RETURNING track_id::text""")
     return [r["track_id"] for r in cur.fetchall()]

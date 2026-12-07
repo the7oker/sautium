@@ -200,6 +200,26 @@ def test_two_tracks_of_one_recording_leave_its_slot_where_it_is(node):
         assert _slots(cur, album)[0] == (1, 1, "mb", "Harbour Song", False)
 
 
+def test_a_recording_at_two_places_of_the_tracklist_leaves_both_slots_where_they_are(node):
+    """MusicBrainz's tracklist holds one recording at 1 and at 4 (a reprise
+    of one take), the copy one file of it: two positions are two tracks, and
+    which one the file is is no one's to say here — both stay, counted;
+    neither slot's track is folded into the file's (review round 2)."""
+    from canon import occurrence
+    import database
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 4",
+                    (recs[0], album))
+        _bind(cur, "Harbour Song" + SUFFIX, recs[0])
+        with database.SessionLocal() as db:
+            st = occurrence.slots_onto_copies(db)
+            db.commit()
+        assert (st["slots"], st["ambiguous"]) == (0, 2)
+        assert [(s[1], s[3]) for s in _slots(cur, album)] == [
+            (1, "Harbour Song"), (2, "Low Tide"), (3, "Ferry"), (4, "Gulls")]
+
+
 # -- D3: one numbering on MusicBrainz's discs ------------------------------------
 
 def _studies(cur):
@@ -299,14 +319,19 @@ def test_the_rows_a_copy_broke_a_pick_s_tracklist_with_go_at_the_next_signing(no
 
 
 def test_a_bonus_track_past_the_last_place_extends_the_disc_and_one_past_a_hole_is_refused(node):
+    """The bonus at 5 takes it; one at 7 past the hole is refused, and so is
+    a pregap file at 0 before MusicBrainz's first place — which no longer
+    counts in the bonus's rank (review round 2: it pushed 5 to "the second
+    past the last")."""
     with _cur(node) as cur:
         album, recs = _lanterns(cur)
-        _scan("Lanterns", [(1, 5, "Pier Bonus", 180.0), (1, 7, "Hidden Track", 90.0)])
+        _scan("Lanterns", [(1, 0, "Pregap Hiss", 4.0), (1, 5, "Pier Bonus", 180.0), (1, 7, "Hidden Track", 90.0)])
         for (t, _), r in zip(SONGS, recs):
             _bind(cur, t + SUFFIX, r)
         _settle()
         _materialise(node)
         assert [s[:4] for s in _slots(cur, album)][4:] == [(1, 5, "tag", "Pier Bonus")]
+        assert _materialise(node) == []
 
 
 def test_a_disc_where_musicbrainz_s_slots_are_a_part_stays_the_copy_s_to_fill(node):

@@ -1016,10 +1016,15 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
 
 
 # A slot MusicBrainz wrote on an album with a copy, whose recording the
-# copies' files hold — on tracks none of which is the slot's: those tracks.
+# copies' files hold — on tracks none of which is the slot's: those tracks;
+# and whether the album's tracklist holds that recording at another place too.
 _ONTO_COPIES_SQL = """
     SELECT s.track_id::text AS track_id, s.album_id::text AS album_id, s.disc, s.position,
-           array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto
+           array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto,
+           bool_or(EXISTS (SELECT 1 FROM album_tracks s2
+                            WHERE s2.album_id = s.album_id AND s2.source = 'mb'
+                              AND s2.recording_mbid = s.recording_mbid
+                              AND (s2.disc, s2.position) <> (s.disc, s.position))) AS repeated
       FROM album_tracks s
       JOIN album_variants av ON av.album_id = s.album_id
       JOIN owned_files o ON o.album_variant_id = av.id AND o.recording_mbid IS NOT NULL
@@ -1039,9 +1044,11 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     slot alone held it (its listens, analysis and spent demo play with it),
     else the slot re-pointed (discography.move_slots). Within the album, at
     whatever position the copy numbers it: a copy may be another edition.
-    A recording the copies hold on several tracks leaves its slot where it
-    is (`ambiguous`). The mirror of `slots_off_owned`, and a state as it
-    is: idempotent, a slot on its file's track is not one."""
+    A recording the copies hold on several tracks, or the tracklist at
+    several places (two positions are two tracks: which one the file is
+    is no one's to say here), leaves its slots where they are
+    (`ambiguous`). The mirror of `slots_off_owned`, and a state as it is:
+    idempotent, a slot on its file's track is not one."""
     from credits import lock_credits
     from discography import move_slots
     if albums is not None and not albums:
@@ -1055,10 +1062,11 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     moves = []
     ambiguous = 0
     for r in rows:
-        if len(r["onto"]) > 1:
+        if len(r["onto"]) > 1 or r["repeated"]:
             ambiguous += 1
-            logger.debug("slot %s %s/%s: its recording on %d tracks of the copies, left where it is",
-                         r["album_id"], r["disc"], r["position"], len(r["onto"]))
+            logger.debug("slot %s %s/%s: its recording on %d tracks of the copies%s, left where it is",
+                         r["album_id"], r["disc"], r["position"], len(r["onto"]),
+                         " and at another place of the tracklist" if r["repeated"] else "")
             continue
         onto = r["onto"][0]
         if onto not in parts:
