@@ -44,17 +44,19 @@
  *               run it at 360
  *   --static    a directory that answers the page's /static/ requests in
  *               the node's place (another tree's backend/static): a before
- *               and an after from one running node, its state unchanged
+ *               and an after from one running node, its state unchanged. The
+ *               page's own HTML (/) is still the node's
  *   --text-zoom a factor (1.5): Chrome for iOS's Zoom Text, set as Chrome
  *               sets it (-webkit-text-size-adjust on the body): every text
  *               grows, the boxes in --px stay. Phone widths only (Blink
  *               honours it under the mobile emulation set below 768)
  *
  *   node scripts/ui-shots.mjs --proportion <dir at 360> <dir at 430> [--tolerance 2]
- *               the phone design is one picture: every element's box in the
- *               wider frame is its box at 360 times the widths' ratio, within
+ *               the phone design is one picture: in the wider frame the root,
+ *               every element's size and font and its place in the box
+ *               around it are the 360 frame's times the widths' ratio, within
  *               the tolerance (CSS px). Shoot both with --boxes at the same
- *               design height: 430 × 768 beside 360 × 643
+ *               design height (430 × 768 beside 360 × 643), one width a folder
  *
  * Never waits for network idle: the SSE stream keeps a connection open
  * forever. A route counts as rendered when fonts are ready and the DOM has
@@ -69,7 +71,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -137,10 +139,11 @@ const OVERLAYS = {
 // each child's index): the same element in two frames has the same key. An
 // SVG counts as one box (its parts scale with it); an endless animation's
 // box is wherever its clock is, and is left out; a box is read at the
-// frame's own size, in document coordinates.
+// frame's own size, in document coordinates, with its font size and the key
+// of the nearest recorded box around it.
 const BOXES = `(() => {
-  const keys = new Map(), boxes = {};
-  const keyOf = el => {
+  const keys = new Map(), boxes = {}, keyOfEl = new Map();
+  const pathOf = el => {
     const parts = [];
     for (let n = el; n && n !== document.body; n = n.parentElement) {
       if (n.id) { parts.unshift('#' + n.id); break; }
@@ -160,12 +163,15 @@ const BOXES = `(() => {
     if (el.getAnimations().some(a => a.effect?.getTiming().iterations === Infinity)) continue;
     const r = el.getBoundingClientRect();
     if (!r.width && !r.height) continue;
-    let key = keyOf(el);
-    if (keys.has(key)) key += '~' + keys.get(key);
-    keys.set(key, (keys.get(key) || 0) + 1);
+    const path = pathOf(el), n = keys.get(path) || 0;
+    keys.set(path, n + 1);
+    const key = n ? path + '~' + n : path;
+    keyOfEl.set(el, key);
+    let up = el.parentElement;
+    while (up && !keyOfEl.has(up)) up = up.parentElement;
     const cs = getComputedStyle(el);
     boxes[key] = [+(r.left + scrollX).toFixed(2), +(r.top + scrollY).toFixed(2), +r.width.toFixed(2),
-                  +r.height.toFixed(2), parseFloat(cs.fontSize), labelOf(el)];
+                  +r.height.toFixed(2), parseFloat(cs.fontSize), labelOf(el), up ? keyOfEl.get(up) : null];
   }
   return { vw: innerWidth, vh: innerHeight, root: parseFloat(getComputedStyle(document.documentElement).fontSize),
            boxes };
@@ -173,7 +179,8 @@ const BOXES = `(() => {
 
 // What does not fit across: a drawn element past the viewport's edge that no
 // box around it clips or scrolls within the screen (a shelf's tiles past the
-// edge are the shelf's scroll), a box that cuts its text — along x by an
+// edge are the shelf's scroll), a list that scrolls down and across, a box
+// that cuts its text — along x by an
 // ellipsis or a hard cut, along y by a clamp or a fixed height — and one
 // whose text spills out of it over what lies beside (a fixed-height row whose
 // label wrapped).
@@ -184,9 +191,9 @@ const OVERFLOW = `(() => {
     return el.localName + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '');
   };
   const clips = v => v !== 'visible';
-  // Text of the box's own that is drawn outside it: not a descendant's that
-  // clips, scrolls or is placed on its own (a badge), and by more than the
-  // 2 px a glyph's line box may pass a tight button
+  // Text of the box's own drawn outside it, in the frame: not a descendant's
+  // that clips, scrolls or is placed on its own (a badge), and by more than
+  // the 2 px a glyph's line box may pass a tight button
   const spillOf = (el, r) => {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {
@@ -200,6 +207,7 @@ const OVERFLOW = `(() => {
       const range = document.createRange();
       range.selectNodeContents(t);
       for (const q of range.getClientRects()) {
+        if (q.top >= innerHeight || q.bottom <= 0) continue;        // out of the frame: a scroller's to show
         const how = q.bottom > r.bottom + 2 ? 'spills down' : (q.right > r.right + 2 || q.left < r.left - 2) ? 'spills out' : '';
         if (how) return { how, needs: Math.round(how === 'spills down' ? q.bottom - r.top : q.right - r.left),
                           has: Math.round(how === 'spills down' ? r.height : r.width), text: t.textContent.trim().slice(0, 60) };
@@ -233,6 +241,13 @@ const OVERFLOW = `(() => {
     } else if (clips(cs.overflowY) && !scrolls(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
       cut.push({ el: labelOf(el), how: cs.webkitLineClamp !== 'none' ? 'clamp' : 'cut down',
                  needs: el.scrollHeight, has: el.clientHeight, text: text.split('\\n')[0].slice(0, 60) });
+    } else if (scrolls(cs.overflowX) || scrolls(cs.overflowY)) {
+      // A list that scrolls down and also across: content wider than its
+      // sheet (a shelf scrolls across alone)
+      if (el.scrollHeight > el.clientHeight + 1 && el.scrollWidth > el.clientWidth + 1) {
+        past.push({ el: labelOf(el), left: Math.round(r.left), right: Math.round(r.left + el.scrollWidth),
+                    text: 'scrolls sideways inside: ' + text.split('\\n')[0].slice(0, 40) });
+      }
     } else if (el.clientHeight && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)) {
       const spill = spillOf(el, r);
       if (spill) cut.push({ el: labelOf(el), ...spill });
@@ -504,10 +519,10 @@ const TYPES = { css: 'text/css', js: 'text/javascript', html: 'text/html', svg: 
 
 // The page's /static/ files from a directory, every other request the node's
 async function serveStatic(page, origin, dir) {
-  page.cdp.on('Fetch.requestPaused', page.sessionId, async ({ requestId, request }) => {
-    const path = decodeURIComponent(new URL(request.url).pathname.slice('/static/'.length));
+  const answer = async (requestId, url) => {
+    const path = decodeURIComponent(new URL(url).pathname.slice('/static/'.length));
     const file = join(dir, path);
-    if (!existsSync(file) || !file.startsWith(dir + '/')) {
+    if (!file.startsWith(dir + '/') || !existsSync(file) || !statSync(file).isFile()) {
       await page.send('Fetch.continueRequest', { requestId });
       return;
     }
@@ -516,8 +531,15 @@ async function serveStatic(page, origin, dir) {
       responseHeaders: [{ name: 'Content-Type', value: TYPES[path.split('.').pop()] || 'application/octet-stream' },
                         { name: 'Cache-Control', value: 'no-store' }],
     });
+  };
+  page.cdp.on('Fetch.requestPaused', page.sessionId, ({ requestId, request }) => {
+    answer(requestId, request.url).catch(async e => {
+      console.error(`--static could not answer ${request.url}: ${e.message}`);
+      process.exitCode = 1;
+      await page.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+    });
   });
-  await page.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}/static/*` }] });
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: `${origin.replace(/\/+$/, '')}/static/*` }] });
 }
 
 async function shootRoute(page, route, vp, out) {
@@ -576,57 +598,68 @@ function overflowReport(results) {
   return lines.join('\n');
 }
 
-// The phone design as one picture: the wider frame's boxes are the 360
-// frame's times the widths' ratio. A box whose own size differs is a cause
-// (a raw px, an attribute, a wrap); one that only moved follows a cause
-// above it, and is counted — listed only where no box is sized otherwise.
+// The phone design as one picture: the wider frame is the 360 frame times
+// the widths' ratio k — its root, and every box's size, font and place in
+// the box around it. A box's place is read within its parent's, so a kept
+// hairline's unscaled pixel never adds up down a list; a box placed
+// otherwise has a cause of its own (a raw px margin, a gap), as does one
+// sized otherwise (a raw px, an attribute, a wrap).
 function proportion(dirA, dirB, tolerance) {
-  const files = readdirSync(dirA).filter(f => f.endsWith('.boxes.json')).sort();
-  const slug = f => f.replace(/@\d+x\d+\.boxes\.json$/, '');
-  const others = new Map(readdirSync(dirB).filter(f => f.endsWith('.boxes.json')).map(f => [slug(f), f]));
+  if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error(`--tolerance: not a length in px`);
+  const shotsIn = dir => {
+    const bySlug = new Map();
+    for (const f of readdirSync(dir).filter(f => f.endsWith('.boxes.json')).sort()) {
+      const slug = f.replace(/@\d+x\d+\.boxes\.json$/, '');
+      if (bySlug.has(slug)) throw new Error(`${dir}: ${slug} at two widths — one width a folder`);
+      bySlug.set(slug, f);
+    }
+    if (!bySlug.size) throw new Error(`${dir}: no .boxes.json — shoot it with --boxes`);
+    return bySlug;
+  };
+  const mine = shotsIn(dirA), others = shotsIn(dirB);
   let failing = 0;
-  for (const file of files) {
-    const other = others.get(slug(file));
-    if (!other) { console.log(`MISSING  ${slug(file)} in ${dirB}`); failing++; continue; }
+  for (const [slug, file] of mine) {
+    const other = others.get(slug);
+    if (!other) { console.log(`MISSING  ${slug} in ${dirB}`); failing++; continue; }
     const a = JSON.parse(readFileSync(join(dirA, file), 'utf8'));
     const b = JSON.parse(readFileSync(join(dirB, other), 'utf8'));
+    if (a.vw === b.vw) throw new Error(`${slug}: both at ${a.vw} wide — nothing to scale`);
     const k = b.vw / a.vw;
-    const sized = [], moved = [];
+    const rootOff = Math.abs(b.root / a.root - k) > 1e-3;
+    const causes = [];
     let compared = 0, onlyA = 0, worst = 0;
-    for (const [key, [x, y, w, h, , label]] of Object.entries(a.boxes)) {
+    const within = (boxes, parent, x, y) => (parent && boxes[parent] ? [x - boxes[parent][0], y - boxes[parent][1]] : [x, y]);
+    for (const [key, [x, y, w, h, font, label, parent]] of Object.entries(a.boxes)) {
       const box = b.boxes[key];
       if (!box) { onlyA++; continue; }
       compared++;
-      const [x2, y2, w2, h2] = box;
-      const dw = w2 - w * k, dh = h2 - h * k, dx = x2 - x * k, dy = y2 - y * k;
-      worst = Math.max(worst, Math.abs(dw), Math.abs(dh), Math.abs(dx), Math.abs(dy));
-      if (Math.abs(dw) > tolerance || Math.abs(dh) > tolerance) {
-        sized.push({ key, label, a: [x, y, w, h], b: [x2, y2, w2, h2], off: Math.max(Math.abs(dw), Math.abs(dh)) });
-      } else if (Math.abs(dx) > tolerance || Math.abs(dy) > tolerance) {
-        moved.push({ key, label, a: [x, y], b: [x2, y2] });
-      }
+      const [x2, y2, w2, h2, font2, , parent2] = box;
+      const [px, py] = within(a.boxes, parent, x, y), [px2, py2] = within(b.boxes, parent2, x2, y2);
+      const off = { size: Math.max(Math.abs(w2 - w * k), Math.abs(h2 - h * k)),
+                    place: parent === parent2 ? Math.max(Math.abs(px2 - px * k), Math.abs(py2 - py * k)) : Infinity,
+                    font: Math.abs(font2 - font * k) };
+      worst = Math.max(worst, off.size, off.place);
+      const how = off.size > tolerance ? 'sized' : off.place > tolerance ? 'placed' : off.font > 0.1 ? 'font' : '';
+      if (how) causes.push({ key, label, how, off: Math.max(off.size, off.place === Infinity ? 0 : off.place, off.font),
+                             a: how === 'font' ? [font] : how === 'placed' ? [px, py] : [w, h],
+                             b: how === 'font' ? [font2] : how === 'placed' ? [px2, py2] : [w2, h2] });
     }
     const onlyB = Object.keys(b.boxes).filter(key => !(key in a.boxes)).length;
-    const ok = !sized.length && !moved.length && !onlyA && !onlyB;
+    const ok = !rootOff && !causes.length && !onlyA && !onlyB;
     if (!ok) failing++;
-    console.log(`${ok ? 'one picture' : 'DIFFERS    '}  ${slug(file)}  ×${k.toFixed(4)} (root ${a.root} → ${b.root}): `
-      + `${compared} boxes, ${sized.length} sized otherwise, ${moved.length} moved only, the worst off by ${worst.toFixed(2)} px`
+    const count = how => causes.filter(c => c.how === how).length;
+    console.log(`${ok ? 'one picture' : 'DIFFERS    '}  ${slug}  ×${k.toFixed(4)} (root ${a.root} → ${b.root}`
+      + `${rootOff ? `, not ×${k.toFixed(4)}` : ''}): ${compared} boxes, ${count('sized')} sized otherwise, `
+      + `${count('placed')} placed otherwise, ${count('font')} with another font size, the worst off by ${worst.toFixed(2)} px`
       + `${onlyA || onlyB ? `, ${onlyA} only at ${a.vw}, ${onlyB} only at ${b.vw}` : ''}`);
-    sized.sort((p, q) => q.off - p.off);
-    for (const s of sized.slice(0, 25)) {
-      const f = v => v.map(n => Math.round(n)).join(',');
-      console.log(`    ${s.label}  ${a.vw}: ${f(s.a)}  ${b.vw}: ${f(s.b)}  want ${f(s.a.map(n => n * k))}  (${s.key})`);
+    causes.sort((p, q) => q.off - p.off);
+    const f = v => v.map(n => +n.toFixed(1)).join(',');
+    for (const c of causes.slice(0, 25)) {
+      console.log(`    ${c.how.padEnd(6)} ${c.label}  ${a.vw}: ${f(c.a)}  ${b.vw}: ${f(c.b)}  want ${f(c.a.map(n => n * k))}  (${c.key})`);
     }
-    if (sized.length > 25) console.log(`    … ${sized.length - 25} more`);
-    // A box that moved with no box sized otherwise has a cause of its own (a position in raw px, a scroll)
-    if (!sized.length) {
-      for (const m of moved.slice(0, 5)) {
-        const f = v => v.map(n => Math.round(n)).join(',');
-        console.log(`    moved: ${m.label}  ${a.vw}: ${f(m.a)}  ${b.vw}: ${f(m.b)}  want ${f(m.a.map(n => n * k))}  (${m.key})`);
-      }
-    }
+    if (causes.length > 25) console.log(`    … ${causes.length - 25} more`);
   }
-  console.log(`${files.length} screens, ${failing} not one picture (tolerance ${tolerance} px)`);
+  console.log(`${mine.size} screens, ${failing} not one picture (tolerance ${tolerance} px; a font 0.1 px)`);
   process.exitCode = failing ? 1 : 0;
 }
 

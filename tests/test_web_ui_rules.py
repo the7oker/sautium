@@ -416,7 +416,17 @@ _RAW_PX_KEPT = {
     (".home-row-sentinel", "height"): "the shelf's end marker an observer watches, never drawn",
     (".gadv-target-sep", "width"): "a divider: a hairline",
 }
-_SHADOWS = ("box-shadow", "text-shadow", "filter", "--own-filter")
+# A text's shadow and the cover buttons' drop-shadows: offsets of a pixel or two and a blur, no box drawn. A
+# box-shadow is a ring or a lift, sized in --px like the box it draws around
+_SHADOWS = ("text-shadow", "--own-filter")
+# A px length the scripts set at run time, each from a measurement of the page or not drawn (a line holding it)
+_RUNTIME_PX_KEPT = {
+    "puck.offsetHeight / 2) + 'px'": "the guide's puck, placed from two measured boxes",
+    "row.style.top = dy + 'px'": "the queue row under the finger: the finger's own travel",
+    "rootMargin: '0px 200px 0px 0px'": "the shelf observer's prefetch distance, never drawn",
+    "`${strip.offsetHeight}px`": "the status strip's measured height",
+}
+_RUNTIME_PX = re.compile(r"""\+\s*['"]px['"]|\}px|\dpx['"`]""")
 
 
 def _raw_px_in(css: str, sheet: str) -> list:
@@ -463,21 +473,29 @@ def test_the_phone_design_is_one_picture_at_every_width():
     found = []
     for sheet in ("tokens.css", "style.css"):
         css = re.sub(r"/\*.*?\*/", "", (STATIC / sheet).read_text(encoding="utf-8"), flags=re.S)
-        for query in re.findall(r"@media[^{]*", css):
-            for width in re.findall(r"(?:min|max)-width:\s*([\d.]+)px", query):
-                assert float(width) >= 768, f"{sheet}: a breakpoint inside the phone range: {query.strip()}"
+        # any length a query names (min-/max-width, a range, em at the browser's 16 px), never one a phone has
+        for query in re.findall(r"@(?:media|container)[^{]*", css):
+            for size, unit in re.findall(r"([\d.]+)(px|r?em)\b", query):
+                assert float(size) * (1 if unit == "px" else 16) >= 768, \
+                    f"{sheet}: a breakpoint inside the phone range: {query.strip()}"
         found += _raw_px_in(css, sheet)
     tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
     root = _rule(tokens, ":root")
     assert root["font-size"] == ("calc(min(100vw, var(--phone-max) * 1px) / var(--design-viewport) "
                                  "* var(--base))")
-    assert (root["--base"], root["--design-viewport"]) == ("13", "360")
+    assert (root["--base"], root["--design-viewport"], root["--phone-max"]) == ("13", "360", "440")
+    # the tablet and desktop frame keeps its base: --px is one screen pixel there
+    frame = re.search(r"@media \(min-width: 768px\) \{(.*)", tokens, re.S).group(1)
+    assert _rule(frame, ":root")["font-size"] == "calc(var(--base) * 1px)"
     css = _css()
     for page in ("app-shell.js", "index.html", "auth.js", "player.js"):
         src = (STATIC / page).read_text(encoding="utf-8")
         for style in re.findall(r'style="([^"]*)"', src):
             found += [f"{page}: style=\"{style}\"" for n in _RAW_PX.findall(re.sub(r"\b1px solid\b", "", style))
                       if float(n)]
+        for line in src.splitlines():
+            if _RUNTIME_PX.search(line) and not any(kept in line for kept in _RUNTIME_PX_KEPT):
+                found.append(f"{page}: a px length set at run time: {line.strip()}")
         # an icon's width and height attributes are CSS px: each size has its rule in design-pixels
         for tag in re.findall(r"<svg\b[^>]*>", src):
             for attr, size in re.findall(r'\s(width|height)="(\d+(?:\.\d+)?)"', tag):

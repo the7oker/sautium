@@ -55,6 +55,14 @@ a { color: inherit; text-decoration: none; }
 :where(svg[height="24"]) { height: calc(24 * var(--px)); }
 :where(svg[width="28"]) { width: calc(28 * var(--px)); }
 :where(svg[height="28"]) { height: calc(28 * var(--px)); }
+/* A native checkbox is drawn at the browser's own CSS-px size and margins
+   (Chrome's 13 and 3 3 3 4): the same here in design-pixels, so it is the
+   browser's box at 360 and grows with its label on a wider phone. */
+:where(input[type="checkbox"]) {
+  width: calc(13 * var(--px));
+  height: calc(13 * var(--px));
+  margin: calc(3 * var(--px)) calc(3 * var(--px)) calc(3 * var(--px)) calc(4 * var(--px));
+}
 
 /* The status strip (#noticeStrip) is fixed to the top of the viewport so
    a phone waking mid-page still sees that the link is down. Its height is
