@@ -299,8 +299,15 @@ assistant tool, no control in the Web UI (as of 2026-11-18):
   `matrix_profile`, `volume`, and since 2026-10-11 `filter_20k`,
   `filter_junk`, `random`, `repeat` (`None` from a build that does not report
   them); no mute flag. HQPlayer keeps one selection per mode (its `settings.xml`
-  `<defaults>` hold `filter`/`dither`/`samplerate` for PCM and
-  `oversampling`/`modulator`/`bitrate` for SDM)
+  `<defaults>` hold `filter`/`filter1x`/`dither`/`samplerate` for PCM and
+  `oversampling`/`oversampling1x`/`modulator`/`bitrate` for SDM, and `mode`:
+  -1 [source], 0 PCM, 1 SDM). The file holds each list item's `value`, never
+  its index — State and the `Set*` commands speak indices, so the two meet
+  only through the lists (proved both ways on Desktop 6.3.0, 2026-12-07);
+  rates are in Hz, and with Adaptive rate on `samplerate` is the window's
+  "Limit". `GetModes` lists only the modes the output takes (no SDM on a
+  WASAPI endpoint without DSD), and a `SetMode` while stopped loads that
+  mode's `<defaults>` selection at once
 
 ### The atlas: measured facts of filters and modulators (since 2026-10-17)
 `backend/hqp_atlas.py` reads Sautium's measurements of HQPlayer's filters and
@@ -3073,11 +3080,48 @@ whether HQPlayer starts with the machine. An HQPlayer of another user or a
 system service is said and left alone. The HQPlayer screen then starts,
 stops and restarts it, and writes the settings its control protocol does
 not reach — the output DAC (by its ALSA card's name, `hw:CARD=<id>`, which
-survives the card's number moving), DAC bits, Auto rate family, Direct
-SDM, the log and "Allow control from network" — to `~/.hqplayer/settings.xml`
-and `~/.config/Signalyst/HQPlayer 5 Desktop.conf` (HQPlayer 6 keeps its Qt
+survives the card's number moving), and since 2026-12-07 (HQP-HERE-2) one
+list the agent's table and the screen share (`host_channel.HQP_ROWS`):
+Adaptive rate (off, grayed, on), DAC bits (Default, 8–32: 20 for an R2R DAC
+the manual names), 48k DSD, SDM pack (none, DoP), the hardware buffer time,
+Short buffer (three states, as the window draws them), Quick pause, DSD
+sources' 6 dB gain, Direct SDM, Multicore DSP, blocks per cycle, the log and
+"Allow control from network" — to `~/.hqplayer/settings.xml` and
+`~/.config/Signalyst/HQPlayer 5 Desktop.conf` (HQPlayer 6 keeps its Qt
 settings under 5's name), HQPlayer stopped first and started again to take
-them. The licence is still registered in HQPlayer's own window.
+them. DAC bits, 48k DSD, SDM pack and the buffer time are kept per output
+backend: written on the element `engine@type` names. Each key was read from
+Desktop 6.3.0's window after a write and kept by its exit (2026-12-07);
+DAC correction waits for the owner's word. The licence is still registered
+in HQPlayer's own window.
+
+**Its start settings** (since 2026-12-07, B-305). HQPlayer starts from
+`<defaults>`, so a filter set from Sautium is gone after a restart or a
+reboot — and on a Pi with no screen its window is out of reach. "Use what it
+plays with now" (HQPlayer's own settings, while it runs) reads State and the
+lists of the mode in force (`hqp_here.start_settings`) and writes that mode
+and its selection — the two filter slots, the shaper or modulator, the rate
+when not Auto — as `start-*` keys through the same file road; the other
+mode's keys stay. [source] is refused: which mode's lists its State points
+into is not proved. HQPlayer writes its files only at its exit; the agent's
+first stop or restart after a write says whether the exit kept it.
+
+**Never a question on a screen nobody sees.** HQPlayer 6.3 asks, in a box on
+its own screen, about Adaptive rate with SDM as the default mode and the
+output's 48k DSD off ("may lead to 48k source rate family being
+unplayable") — and while the box is up its engine and control port answer
+nobody (seen after the window's OK, Desktop 6.3.0 on Windows, 2026-12-07; at
+start, with the same file, no box there; Linux not yet read). The file road
+refuses a write that makes that combination, by name, and a start that does
+not answer within its 20 s is said as HQPlayer possibly waiting on a
+question on its own screen.
+
+**The DSP after a restart the node asked for** is put back and judged by
+reading HQPlayer back by name (since 2026-12-07): the log says what was asked
+and what HQPlayer reads, never only that the commands were accepted. Five
+put-backs on a Pi logged "ok" while the filters came back as the file's
+defaults; on Desktop 6.3.0 for Windows, a filter set while stopped held
+through the next Play's build, so the Pi's cause is not reproduced there.
 
 **A DAC unplugged while HQPlayer plays wedges it** (Desktop 6.2.1, engine
 6.3.3 on ALSA, read on a Pi 2026-11-30): `ALSA output error: No such
@@ -3115,11 +3159,11 @@ a live one.
 - 🔒 **Encrypted Commands** - ChaCha20Poly1305 encryption for file paths
 - 💾 **Playlist Load/Save** - Saved playlists management
 - 🖼️ **Album Art** - Cover art retrieval
-- 🔊 **Output Device Selection** - not in the control protocol. On a Linux
-  node with the host agent the HQPlayer screen writes it to HQPlayer's own
-  settings, HQPlayer stopped first (since 2026-12-01, § "HQPlayer Desktop
-  beside Sautium on one Raspberry Pi"); elsewhere it is chosen in HQPlayer's
-  own window
+- 🔊 **Output Device Selection** and **start settings** - not in the control
+  protocol. On a Linux node with the host agent the HQPlayer screen writes
+  them to HQPlayer's own settings, HQPlayer stopped first (since 2026-12-01,
+  the start settings since 2026-12-07, § "HQPlayer Desktop beside Sautium on
+  one Raspberry Pi"); elsewhere they are chosen in HQPlayer's own window
 
 ### Workarounds
 - **Authentication**: Not required for basic playback control
