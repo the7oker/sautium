@@ -375,6 +375,13 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
                                WHERE x.track_id = :new AND x.model_id = le.model_id
                                  AND x.chunk_index = le.chunk_index)"""), p)
         db.execute(text("UPDATE session_tracks SET track_id = :new WHERE track_id = :old"), p)
+        # an A/B sitting's passage, and the gate's word on a peer's seal of
+        # the old track (a re-offer is read under the new one)
+        db.execute(text("UPDATE hqp_ab_sittings SET track_id = :new WHERE track_id = :old"), p)
+        db.execute(text("""
+            INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason, refused_at)
+            SELECT :new, seal_digest, gate_rev, reason, refused_at FROM sync_refusals WHERE track_id = :old
+            ON CONFLICT (track_id, seal_digest) DO NOTHING"""), p)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
         # The demo channel's ledger: one full stream per track, ever

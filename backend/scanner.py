@@ -2829,9 +2829,9 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
 # every deleter spares a pick — the mint, the album merges, the reconcile —
 # so its slots hold the album behind its copy, as every album's did before
 # 2026-11-24; `seed_picks` is emptied only by "Remove phantom layer". The one
-# writer of these rows takes back, a pick's too, a row that broke the
-# numbering of MusicBrainz's tracklist beside it — a second place of its
-# track, a place past a hole (B-299): what the gate exports is that whole.
+# writer of these rows takes back, a pick's too, a second place of a track
+# MusicBrainz's numbering holds, and lays the copy's others past its last
+# place (B-299): what the gate exports is that numbering, whole.
 OWN_SLOT = """{at}.source = 'tag' AND NOT {at}.imported
            AND NOT EXISTS (SELECT 1 FROM seed_picks o_sp WHERE o_sp.album_id = {at}.album_id)"""
 

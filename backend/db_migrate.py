@@ -215,8 +215,9 @@ of another recording off the owned track it sits on to its own key — what
 artists of the albums with a copy that hold a tracklist MusicBrainz wrote:
 their canon pass and its settle put the slots on the copy's tracks and take
 back a minted group the apply had cleared. The step removes nothing; the
-next signing pass's materializer takes back the copy's `tag` rows that broke
-such a numbering (rows it derives, on no page: an owned album's page is its
+next signing pass's materializer lays the copy's `tag` rows that broke such
+a numbering past its last place, taking only a second place of a track the
+numbering holds (rows it derives, on no page: an owned album's page is its
 files).
 
 The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
@@ -396,9 +397,9 @@ def _wake_copy_slots(conn) -> int:
     canon pass takes back a minted group the apply had cleared, reads the
     copy against the album's group, and its settle puts the album's slots
     on the copy's tracks (canon.occurrence.slots_onto_copies); the
-    materializer's next signing pass takes the copy's rows that broke such a
-    tracklist. Nothing is removed here, and the work waits where the
-    canon's passes wait."""
+    materializer's next signing pass lays the copy's rows that broke such a
+    tracklist past its last place. Nothing is removed here, and the work
+    waits where the canon's passes wait."""
     with conn.cursor() as cur:
         cur.execute("""
             UPDATE artists ar SET last_mb_sync = NULL
