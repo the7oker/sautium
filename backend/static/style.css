@@ -13,6 +13,15 @@
 *, *::before, *::after { box-sizing: border-box; }
 * { margin: 0; }
 html, body { height: 100%; }
+/* The text is the design's size: no browser rescales it on its own (the
+   owner's word, 2026-12-07, FLUID-SCALE-1 — the design system decides the
+   sizes, and the root already follows the phone's width). Chrome for iOS's
+   Zoom Text writes `-webkit-text-size-adjust: N%` inline on <body> (its
+   font_size.ts), which only an !important rule outranks: this is the one
+   !important for it. Page zoom and pinch zoom scale the CSS pixel, not the
+   text, and stay the person's. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }
 img, picture, video, canvas, svg { display: block; max-width: 100%; }
 input, button, textarea, select { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; }

@@ -468,8 +468,11 @@ def test_the_phone_design_is_one_picture_at_every_width():
     picture between two phones. Kept
     in px: a zero, a hairline's 1px, a shadow, an SVG viewBox origin, the
     root's own rule and the few in _RAW_PX_KEPT, each with its reason. The
-    rendered proof is `scripts/ui-shots.mjs --proportion` (static CLAUDE.md
-    § "Scaling model")."""
+    text is the design's size too (the owner's word, 2026-12-07): no
+    browser's own text zoom rescales it, Chrome for iOS's inline one on
+    <body> included, and no script writes one. The rendered proof is
+    `scripts/ui-shots.mjs --proportion`, wider against 360 and --text-zoom
+    1.5 against none (static CLAUDE.md § "Scaling model")."""
     found = []
     for sheet in ("tokens.css", "style.css"):
         css = re.sub(r"/\*.*?\*/", "", (STATIC / sheet).read_text(encoding="utf-8"), flags=re.S)
@@ -488,8 +491,19 @@ def test_the_phone_design_is_one_picture_at_every_width():
     frame = re.search(r"@media \(min-width: 768px\) \{(.*)", tokens, re.S).group(1)
     assert _rule(frame, ":root")["font-size"] == "calc(var(--base) * 1px)"
     css = _css()
+    adjusts = {}
+    for selector, body in re.findall(r"(?:^|(?<=[{};]))\s*(html|body)\s*\{([^{}]*)\}", css):
+        for decl in body.split(";"):
+            if "text-size-adjust" in decl:
+                prop, value = (part.strip() for part in decl.split(":", 1))
+                adjusts[(selector, prop)] = value
+    assert adjusts == {("html", "-webkit-text-size-adjust"): "100%", ("html", "text-size-adjust"): "100%",
+                       ("body", "-webkit-text-size-adjust"): "100% !important",
+                       ("body", "text-size-adjust"): "100% !important"}, adjusts
+    assert css.count("text-size-adjust") == 4, "a text-size-adjust beside the lock"
     for page in ("app-shell.js", "index.html", "auth.js", "player.js"):
         src = (STATIC / page).read_text(encoding="utf-8")
+        assert not re.search(r"text-?size-?adjust", src, re.I), f"{page} writes a text size adjust"
         for style in re.findall(r'style="([^"]*)"', src):
             found += [f"{page}: style=\"{style}\"" for n in _RAW_PX.findall(re.sub(r"\b1px solid\b", "", style))
                       if float(n)]

@@ -46,17 +46,20 @@
  *               the node's place (another tree's backend/static): a before
  *               and an after from one running node, its state unchanged. The
  *               page's own HTML (/) is still the node's
- *   --text-zoom a factor (1.5): Chrome for iOS's Zoom Text, set as Chrome
- *               sets it (-webkit-text-size-adjust on the body): every text
- *               grows, the boxes in --px stay. Phone widths only (Blink
- *               honours it under the mobile emulation set below 768)
+ *   --text-zoom a factor (1.5): Chrome for iOS's Zoom Text, written as
+ *               Chrome writes it (-webkit-text-size-adjust inline on the
+ *               body). The page's lock (style.css) outranks it: the frame
+ *               must not change. Phone widths only (Blink honours it under
+ *               the mobile emulation set below 768)
  *
  *   node scripts/ui-shots.mjs --proportion <dir at 360> <dir at 430> [--tolerance 2]
  *               the phone design is one picture: in the wider frame the root,
  *               every element's size and font and its place in the box
  *               around it are the 360 frame's times the widths' ratio, within
  *               the tolerance (CSS px). Shoot both with --boxes at the same
- *               design height (430 × 768 beside 360 × 643), one width a folder
+ *               design height (430 × 768 beside 360 × 643), one width a folder.
+ *               Two folders of one width, one shot with --text-zoom: the
+ *               text-size lock holds when the zoomed frame is the same picture
  *
  * Never waits for network idle: the SSE stream keeps a connection open
  * forever. A route counts as rendered when fonts are ready and the DOM has
@@ -258,9 +261,10 @@ const OVERFLOW = `(() => {
 })()`;
 
 // Chrome for iOS's Zoom Text, as Chrome itself does it (its font_size.ts):
-// the body's -webkit-text-size-adjust at the percentage, which scales every
-// text's used size while the root, and so every --px length, stays. Blink
-// honours it under mobile emulation, which the harness sets below 768.
+// the body's -webkit-text-size-adjust at the percentage, inline. Unlocked it
+// scales every text's used size while the root, and so every --px length,
+// stays; the page's lock outranks it. Blink honours it under mobile
+// emulation, which the harness sets below 768.
 const TEXT_ZOOM = factor => `document.body.style.webkitTextSizeAdjust = '${Math.round(factor * 100)}%'`;
 
 const TOKEN_KEY = 'sautium.device_token';
@@ -563,7 +567,10 @@ async function shootRoute(page, route, vp, out) {
   if (page.boxes || page.overflow) {
     await page.eval(IMAGES_READY, true);
     await page.eval(TWO_FRAMES, true);
-    if (page.boxes) writeFileSync(file.replace(/\.png$/, '.boxes.json'), JSON.stringify(await page.eval(BOXES)));
+    if (page.boxes) {
+      writeFileSync(file.replace(/\.png$/, '.boxes.json'),
+                    JSON.stringify({ ...(await page.eval(BOXES)), textZoom: page.textZoom || 1 }));
+    }
     if (page.overflow) overflow = await page.eval(OVERFLOW);
   }
   await page.shoot(file, vp, !overlay && !page.viewport);
@@ -623,7 +630,8 @@ function proportion(dirA, dirB, tolerance) {
     if (!other) { console.log(`MISSING  ${slug} in ${dirB}`); failing++; continue; }
     const a = JSON.parse(readFileSync(join(dirA, file), 'utf8'));
     const b = JSON.parse(readFileSync(join(dirB, other), 'utf8'));
-    if (a.vw === b.vw) throw new Error(`${slug}: both at ${a.vw} wide — nothing to scale`);
+    const zoomA = a.textZoom || 1, zoomB = b.textZoom || 1;
+    if (a.vw === b.vw && zoomA === zoomB) throw new Error(`${slug}: both at ${a.vw} wide, text ×${zoomA} — nothing differs`);
     const k = b.vw / a.vw;
     const rootOff = Math.abs(b.root / a.root - k) > 1e-3;
     const causes = [];
@@ -648,7 +656,8 @@ function proportion(dirA, dirB, tolerance) {
     const ok = !rootOff && !causes.length && !onlyA && !onlyB;
     if (!ok) failing++;
     const count = how => causes.filter(c => c.how === how).length;
-    console.log(`${ok ? 'one picture' : 'DIFFERS    '}  ${slug}  ×${k.toFixed(4)} (root ${a.root} → ${b.root}`
+    console.log(`${ok ? 'one picture' : 'DIFFERS    '}  ${slug}  ×${k.toFixed(4)}`
+      + `${zoomA !== zoomB ? ` (text zoom ${zoomA} → ${zoomB})` : ''} (root ${a.root} → ${b.root}`
       + `${rootOff ? `, not ×${k.toFixed(4)}` : ''}): ${compared} boxes, ${count('sized')} sized otherwise, `
       + `${count('placed')} placed otherwise, ${count('font')} with another font size, the worst off by ${worst.toFixed(2)} px`
       + `${onlyA || onlyB ? `, ${onlyA} only at ${a.vw}, ${onlyB} only at ${b.vw}` : ''}`);
