@@ -403,3 +403,85 @@ def test_every_section_draws_its_header_before_its_first_read():
             assert "sectionFrame(root" in body[:first_await] or "gearFrame(root" in body[:first_await], name
             assert "root.innerHTML" not in body, name
         assert "Loading…" not in body, name       # HQPlayer's load() is inside its renderer
+
+
+# -- FLUID-SCALE-1: the phone design is one picture at every phone width ---------------------------
+
+_RAW_PX = re.compile(r"(?<![\w.#-])-?(\d*\.?\d+)px\b")
+
+# A raw px length the design keeps, each for its reason (selector, property)
+_RAW_PX_KEPT = {
+    (".home-row-sentinel", "flex"): "the shelf's end marker an observer watches, never drawn",
+    (".home-row-sentinel", "width"): "the shelf's end marker an observer watches, never drawn",
+    (".home-row-sentinel", "height"): "the shelf's end marker an observer watches, never drawn",
+    (".gadv-target-sep", "width"): "a divider: a hairline",
+}
+_SHADOWS = ("box-shadow", "text-shadow", "filter", "--own-filter")
+
+
+def _raw_px_in(css: str, sheet: str) -> list:
+    """Every raw px length of a stylesheet that is not a zero, a hairline, a
+    shadow, an SVG viewBox origin, the root's own size or a kept one."""
+    found = []
+    for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        selector = head.strip()
+        for decl in body.split(";"):
+            if ":" not in decl:
+                continue
+            prop, value = (part.strip() for part in decl.split(":", 1))
+            for number in _RAW_PX.findall(value):
+                if float(number) == 0:
+                    continue
+                if (prop.startswith(("border", "outline")) and not prop.endswith(("radius", "offset"))
+                        and float(number) == 1):
+                    continue                    # a hairline stays one device-crisp pixel
+                if prop in _SHADOWS or prop.startswith(("--shadow", "--glow")):
+                    continue                    # a shadow draws no box; its blur reads the same
+                if prop == "transform-origin" and "view-box" in body:
+                    continue                    # the SVG viewBox's own units
+                if selector == ":root" and prop == "font-size":
+                    continue                    # the root's rule: --base and the width make the px
+                if (selector, prop) in _RAW_PX_KEPT:
+                    continue
+                found.append(f"{sheet}: {selector} {{ {prop}: {value} }}")
+    return found
+
+
+def test_the_phone_design_is_one_picture_at_every_width():
+    """FLUID-SCALE-1 (the owner's decision of 2026-12-07): the root font-size
+    follows the viewport's width up to the widest phone, so a phone of any
+    width shows the 360 design scaled to its width, and a check at 360 is a
+    check of every phone. That holds while every length the design draws is
+    in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
+    width attribute) stays the same on a wider phone while all around it
+    grows, and a breakpoint inside the phone range would switch to another
+    picture between two phones. Kept
+    in px: a zero, a hairline's 1px, a shadow, an SVG viewBox origin, the
+    root's own rule and the few in _RAW_PX_KEPT, each with its reason. The
+    rendered proof is `scripts/ui-shots.mjs --proportion` (static CLAUDE.md
+    § "Scaling model")."""
+    found = []
+    for sheet in ("tokens.css", "style.css"):
+        css = re.sub(r"/\*.*?\*/", "", (STATIC / sheet).read_text(encoding="utf-8"), flags=re.S)
+        for query in re.findall(r"@media[^{]*", css):
+            for width in re.findall(r"(?:min|max)-width:\s*([\d.]+)px", query):
+                assert float(width) >= 768, f"{sheet}: a breakpoint inside the phone range: {query.strip()}"
+        found += _raw_px_in(css, sheet)
+    tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
+    root = _rule(tokens, ":root")
+    assert root["font-size"] == ("calc(min(100vw, var(--phone-max) * 1px) / var(--design-viewport) "
+                                 "* var(--base))")
+    assert (root["--base"], root["--design-viewport"]) == ("13", "360")
+    css = _css()
+    for page in ("app-shell.js", "index.html", "auth.js", "player.js"):
+        src = (STATIC / page).read_text(encoding="utf-8")
+        for style in re.findall(r'style="([^"]*)"', src):
+            found += [f"{page}: style=\"{style}\"" for n in _RAW_PX.findall(re.sub(r"\b1px solid\b", "", style))
+                      if float(n)]
+        # an icon's width and height attributes are CSS px: each size has its rule in design-pixels
+        for tag in re.findall(r"<svg\b[^>]*>", src):
+            for attr, size in re.findall(r'\s(width|height)="(\d+(?:\.\d+)?)"', tag):
+                rule = f':where(svg[{attr}="{size}"]) {{ {attr}: calc({size} * var(--px)); }}'
+                if rule not in css:
+                    found.append(f"{page}: <svg {attr}=\"{size}\"> has no `{rule}`")
+    assert not found, "\n".join(found)
