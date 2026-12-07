@@ -291,23 +291,29 @@ seed's) holds those slots on its own tracks:
 - **Every tagged file keeps a row, and a disc MusicBrainz numbers whole
   keeps its numbering** (`sign_audio._materialize_owned_tracklists`; the
   carry pushes only a track with a sealed slot, the seed exports a pick's
-  numbering whole). A disc is MusicBrainz's numbering (`_numbered_discs`)
-  where its `mb` slots hold every place, from the disc's first, of the
-  medium of the album's group they hold most recordings of, where the node
-  holds such media (the dump's, a slice node's release answers; a merged
-  MBID is the recording it was merged into, and a slot whose recording is
-  another release's since its mint still holds its place) — slots past the
-  medium's last place leave it whole: a data track's (both mints write one,
-  the medium's count is its audio's) and the rows another node laid there,
-  which arrive as `mb` (a row's `source` does not travel; review round 4,
-  2026-12-07) — or, where the node holds none of that group's, where they
-  hold every place from the disc's first (a pregap's 0 or 1, or the one
-  after the disc before's last: numbering on across discs) to the last.
-  On such a disc the copy's rows are laid past MusicBrainz's last
-  place in the copy's order, compacted (a bonus, a take MusicBrainz lacks, a
-  pregap, whatever number the copy gives it), and laid again when one before
-  them goes; a node's own `tag` row goes only where its track holds
-  MusicBrainz's place on such a disc — a seed pick's too. Any other disc is
+  numbering whole). A disc is MusicBrainz's numbering (`_numbered_discs`,
+  which keeps its last place) where its `mb` slots hold every place, from
+  the disc's first (a pregap's 0 or 1, or the one after the disc before's
+  last: numbering on across discs), of the medium of the album's group they
+  hold most recordings of, where the node holds such media (the dump's, a
+  slice node's release answers; a merged MBID is the recording it was
+  merged into, a slot whose recording is another release's since its mint
+  still holds its place, and of two media sharing as many the shorter is
+  the last) — slots past the medium's last place leave it whole: a data
+  track's (both mints write one, the medium's count is its audio's) and the
+  rows another node laid there, which arrive as `mb` (a row's `source` does
+  not travel; review round 4, 2026-12-07) — or, where the node holds none
+  of that group's, where they hold every place from the disc's first to the
+  last, which is then MusicBrainz's. On such a disc the copy's rows are
+  laid past MusicBrainz's last place and the rows that follow it there, in
+  the copy's order, each at the next place no other row holds (a bonus, a
+  take MusicBrainz lacks, a pregap, whatever number the copy gives it), and
+  laid again when one before them goes. A node's own `tag` row goes only
+  where its track holds MusicBrainz's place on such a disc — a seed pick's
+  too: an `mb` slot up to the last, or past it a slot this node wrote (its
+  mint). An imported row past the last is a row another node laid, never
+  MusicBrainz's place: the copy's row of its track stands beside it (review
+  round 5, 2026-12-07: round 4 let it take the node's own sealed row). Any other disc is
   the copy's numbering: a file's row at its place, beside another edition's
   leftover slots (a leftover slot's track at its file's place too), and a
   file whose place another track holds laid past the disc's last place. A
@@ -318,8 +324,10 @@ seed's) holds those slots on its own tracks:
   and 2 dropped rows here: past a hole, a pregap, a file whose place a
   leftover held (round 3, 2026-12-07). The pass writes the rows in a short
   transaction of its own under the derives' lock (`credits.lock_credits`,
-  which a removal of files and its `drop_tag_slots` hold), committed before
-  it signs: a removal never judges between its read and its write.
+  which a removal of files and its `drop_tag_slots` hold, and the seed's
+  and a share's import from before its first row), committed before it
+  signs: a removal never judges between its read and its write, and an
+  import never waits on the lock holding a slot the pass waits on.
 - **A seed's or a share's slot takes the place of this node's track of its
   recording** (`seed_import._take_places`): where an incoming row finds its
   place held for another track of the same recording by an imported row or

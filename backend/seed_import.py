@@ -50,6 +50,7 @@ import sqlalchemy.exc
 
 from canon.occurrence import settle_slots
 from config import settings
+from credits import CREDITS_LOCK_KEY
 from desktop import tls_trust
 from desktop.p2p import record_sig as rs
 from uuid_utils import IDENTITY_RULE
@@ -336,6 +337,12 @@ def insert_structural(conn, structural: dict, fold: bool = True) -> list:
     slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
     from desktop.sync_client import SyncClient
     with conn.cursor() as cur:
+        # The derives' lock before the first row, the order every writer of
+        # slots keeps (credits.lock_credits): the signing pass writes the
+        # copies' rows under it, and would wait on a slot written here
+        # uncommitted while this transaction waited for the lock to take a
+        # place (_take_places) — a deadlock
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
         batches = structural.get("batches") or {}
         SyncClient._insert_batches(cur, batches, set(batches))
         for section, sql, template, columns in _STRUCTURAL_INSERTS:
@@ -380,14 +387,17 @@ def _held_places(cur, rows: list) -> list:
 
 
 def land_tracklists(conn, album_ids, held=()) -> None:
-    """The imported tracklists of `album_ids` landed: the places `held`
+    """The imported tracklists of `album_ids` landed, under the derives'
+    lock taken first: the places `held`
     (insert_structural's) judged (_take_places), this node's own mint of
     each one's group folded in (fold_phantom_mints, through a Session over
     `conn`), the slots settled, and `conn` committed — what the caller's
     cursors wrote in the same transaction."""
+    from credits import lock_credits
     from database import session_on
     db = session_on(conn)
     try:
+        lock_credits(db)
         took = _take_places(conn, db, held)
         if fold_phantom_mints(db, album_ids)["pairs"] or took:
             with conn.cursor() as cur:
@@ -428,13 +438,13 @@ def _take_places(conn, db, held: list) -> int:
     credit stays the one). The seed of before a slot changed its track
     (COPY-SLOTS-1) thus converges on the new one; an import of the same
     bundle again finds no place held. A place another recording holds keeps
-    its row (counted, said). On `conn`'s transaction. Returns how many
+    its row (counted, said). On `conn`'s transaction, under the derives'
+    lock its caller took first (a merge carries credits). Returns how many
     places were taken."""
     if not held:
         return 0
     from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
     from canon.occurrence import _SAME_RECORDING_NOT
-    from credits import lock_credits
     section = next(x for x in _STRUCTURAL_INSERTS if x[0] == "album_tracks")
     _, insert_sql, template, columns = section
     with conn.cursor() as cur:
@@ -457,9 +467,6 @@ def _take_places(conn, db, held: list) -> int:
             logger.info("seed slots at a place this node holds for another recording, kept: %d", other)
         if not taking:
             return 0
-        # a merge carries credits: the order every writer of credits and
-        # slots takes (move_slots), the lock before the slots
-        lock_credits(db)
         for h in taking:
             cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid AND disc = %s "
                         "AND position = %s AND track_id = %s::uuid",

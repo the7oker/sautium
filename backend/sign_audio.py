@@ -338,34 +338,51 @@ def _materialize_owned_tracklists(cur) -> list:
     of its album — the carry pushes only a track with a sealed slot — and a
     disc MusicBrainz numbers whole (_numbered_discs) keeps that numbering
     whole, as the seed exports it. On such a disc the copy's rows are laid
-    past MusicBrainz's last place in the copy's order, compacted — a bonus
+    past MusicBrainz's last place and the rows that follow it there, in the
+    copy's order, each at the next place no other row holds — a bonus
     track, a take MusicBrainz lacks, a pregap, whatever number the copy
     gives it — and laid again when a row before them goes; a place is no
     identity (a track's is its occurrence, read off its files), so this
     renumbering changes no id. A row of the copy's goes only where its
     track holds MusicBrainz's place on such a disc (the copy's second place
-    of it: canon.occurrence.slots_onto_copies), a pick's too. Every other
+    of it: canon.occurrence.slots_onto_copies), a pick's too; a row another
+    node laid past the last, which arrives as MusicBrainz's, is no such
+    place, and the copy's row of its track stands beside it. Every other
     disc is the copy's numbering: a file's row at its own place, beside
     another edition's leftover slots — a leftover slot's track at its
     file's place too — and a file whose place another track holds is laid
     past the disc's last place rather than left without a row.
 
-    One pass in SQL over the session's tables: the discs MusicBrainz
-    numbers (`copy_numbered`), the files with no row that keeps their track
-    (`copy_files`, the one read of every file against the slots), the rows
-    to lay (`copy_laid`); only a pass that moves a row writes one. Its
-    caller holds the derives' lock (sign)."""
+    One pass in SQL over the session's tables, each emptied at the pass's
+    start: the discs MusicBrainz numbers (`copy_numbered`), the files with
+    no row that keeps their track (`copy_files`, the one read of every file
+    against the slots), the rows to lay (`copy_laid`); only a pass that
+    moves a row writes one. Its caller runs it in a transaction of its own
+    under the derives' lock and commits it before reading anything to sign
+    (sign): the lock is what keeps a removal of files or an import of
+    tracklists from judging between its read and its write."""
     _numbered_discs(cur)
     numbered = "(SELECT album_id, disc FROM copy_numbered)"
+    # MusicBrainz's place on a disc it numbers: an `mb` slot up to
+    # MusicBrainz's last (none lies before the disc's first); past it, only
+    # a slot this node wrote itself (its mint) — an imported one there is a
+    # row another node laid (a row's source does not travel), and an
+    # imported record never takes the place of this node's own.
+    mb_place = ("({s}.source = 'mb' AND ({s}.album_id, {s}.disc) IN " + numbered
+                + " AND (NOT {s}.imported OR {s}.position <= (SELECT n.last FROM copy_numbered n"
+                + " WHERE n.album_id = {s}.album_id AND n.disc = {s}.disc)))")
+    # The rows that hold their places through a lay: all but this node's
+    # own on a disc MusicBrainz numbers, which are laid again
+    staying = "NOT ({s}.source = 'tag' AND NOT {s}.imported AND ({s}.album_id, {s}.disc) IN " + numbered + ")"
     cur.execute(f"""
         DELETE FROM album_tracks t
          WHERE t.album_id IN (SELECT album_id FROM copy_numbered)
            AND t.source = 'tag' AND NOT t.imported
            AND EXISTS (SELECT 1 FROM album_tracks m
                         WHERE m.album_id = t.album_id AND m.track_id = t.track_id
-                          AND m.source = 'mb' AND (m.album_id, m.disc) IN {numbered})""")
+                          AND {mb_place.format(s='m')})""")
     # The tagged files whose track holds no row of the album that keeps it
-    # (the node's own, or one on a disc MusicBrainz numbers): the one read
+    # (the node's own, or MusicBrainz's place on a disc it numbers): the one read
     # of every file against the slots; what follows reads these alone.
     cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_files (
                        album_id uuid NOT NULL, track_id uuid NOT NULL, disc int NOT NULL, position int NOT NULL,
@@ -380,7 +397,7 @@ def _materialize_owned_tracklists(cur) -> list:
           FROM (SELECT DISTINCT album_id FROM album_variants) o
          CROSS JOIN LATERAL (
                SELECT coalesce(array_agg(x.track_id) FILTER (
-                                   WHERE x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}), '{{}}') AS kept
+                                   WHERE x.source = 'tag' OR {mb_place.format(s='x')}), '{{}}') AS kept
                  FROM album_tracks x WHERE x.album_id = o.album_id) k
           JOIN album_variants av ON av.album_id = o.album_id
           JOIN media_files mf ON mf.album_variant_id = av.id
@@ -395,11 +412,13 @@ def _materialize_owned_tracklists(cur) -> list:
         RETURNING track_id::text""")
     written = [r["track_id"] for r in cur.fetchall()]
     # What is laid past a disc's last place: on a numbered disc the node's
-    # own rows and every file's track that has no row there; on another, a
-    # file's track whose place another track took and that holds no row of
-    # the album. The copy's place of a row is its track's first file's. A
-    # row moves by its delete and a new row: a place another moving row
-    # leaves can be the one this row takes.
+    # own rows and every file's track that holds no MusicBrainz place there,
+    # after MusicBrainz's last and the run of rows that follows it; on
+    # another, a file's track whose place another track took and that holds
+    # no row of the album, after the disc's last row. Each takes the next
+    # place no staying row holds, in the copy's order (its track's first
+    # file's number). A row moves by its delete and a new row: a place
+    # another moving row leaves can be the one this row takes.
     cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_laid (
                        row_id bigint, album_id uuid NOT NULL, disc int NOT NULL, track_id uuid NOT NULL,
                        place int NOT NULL, recording_mbid uuid, length_ms int)""")
@@ -420,23 +439,39 @@ def _materialize_owned_tracklists(cur) -> list:
                FROM copy_files f
               WHERE NOT EXISTS (SELECT 1 FROM album_tracks x
                                  WHERE x.album_id = f.album_id AND x.track_id = f.track_id
-                                   AND (x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}
-                                        OR NOT f.numbered))
+                                   AND (x.source = 'tag' OR {mb_place.format(s='x')} OR NOT f.numbered))
               ORDER BY f.album_id, f.track_id, f.disc, f.position)),
         top AS (
-            SELECT k.album_id, k.disc,
-                   (SELECT max(x.position) FROM album_tracks x
-                     WHERE x.album_id = k.album_id AND x.disc = k.disc
-                       AND NOT (x.source = 'tag' AND NOT x.imported
-                                AND (x.album_id, x.disc) IN {numbered})) AS top
-              FROM (SELECT DISTINCT album_id, disc FROM lay) k),
+            SELECT k.album_id, k.disc, k.n, coalesce(
+                     (SELECT min(p) - 1 FROM copy_numbered n
+                       CROSS JOIN generate_series(n.last + 1, n.last + 1 + (
+                                 SELECT count(*) FROM album_tracks x
+                                  WHERE x.album_id = n.album_id AND x.disc = n.disc AND x.position > n.last)) p
+                       WHERE n.album_id = k.album_id AND n.disc = k.disc
+                         AND NOT EXISTS (SELECT 1 FROM album_tracks x
+                                          WHERE x.album_id = k.album_id AND x.disc = k.disc
+                                            AND x.position = p AND {staying.format(s='x')})),
+                     (SELECT max(x.position) FROM album_tracks x
+                       WHERE x.album_id = k.album_id AND x.disc = k.disc), 0) AS top
+              FROM (SELECT album_id, disc, count(*) AS n FROM lay GROUP BY 1, 2) k),
+        free AS (
+            SELECT t.album_id, t.disc, p AS place,
+                   row_number() OVER (PARTITION BY t.album_id, t.disc ORDER BY p) AS k
+              FROM top t
+             CROSS JOIN generate_series(t.top + 1, t.top + t.n
+                        + (SELECT count(*) FROM album_tracks x
+                            WHERE x.album_id = t.album_id AND x.disc = t.disc AND x.position > t.top)) p
+             WHERE NOT EXISTS (SELECT 1 FROM album_tracks x
+                                WHERE x.album_id = t.album_id AND x.disc = t.disc
+                                  AND x.position = p AND {staying.format(s='x')})),
         placed AS (
-            SELECT l.*, coalesce(top.top, 0) + row_number() OVER (
-                       PARTITION BY l.album_id, l.disc ORDER BY l.copy_at, l.track_id, l.now) AS place
-              FROM lay l LEFT JOIN top ON top.album_id = l.album_id AND top.disc = l.disc)
+            SELECT l.*, row_number() OVER (
+                       PARTITION BY l.album_id, l.disc ORDER BY l.copy_at, l.track_id, l.now) AS k
+              FROM lay l)
         INSERT INTO copy_laid (row_id, album_id, disc, track_id, place, recording_mbid, length_ms)
-        SELECT row_id, album_id, disc, track_id, place, recording_mbid, length_ms
-          FROM placed WHERE now IS DISTINCT FROM place""")
+        SELECT l.row_id, l.album_id, l.disc, l.track_id, f.place, l.recording_mbid, l.length_ms
+          FROM placed l JOIN free f ON f.album_id = l.album_id AND f.disc = l.disc AND f.k = l.k
+         WHERE l.now IS DISTINCT FROM f.place""")
     if cur.rowcount:
         cur.execute("DELETE FROM album_tracks a USING copy_laid l WHERE a.id = l.row_id")
         cur.execute("""
@@ -450,28 +485,29 @@ def _materialize_owned_tracklists(cur) -> list:
 
 
 def _numbered_discs(cur) -> None:
-    """Into the session's `copy_numbered`, emptied first (its rows outlive
-    a statement: a caller may run in autocommit): (album, disc) of
-    each owned album's disc MusicBrainz's slots number whole, one numbering
-    with no hole. Where the node holds MusicBrainz's media of the album's
-    group at that disc that share a recording with the slots (a dump node's
-    catalogue, a slice node's release answers), by MusicBrainz's track
-    count: the slots hold every place of the medium they hold most
-    recordings of, from the disc's first (a slot's recording can be another
-    release's since its mint: what it holds is the place). Slots past the
-    medium's last place leave it whole: a data track's (both mints write
-    one; the medium's count is its audio's), and the rows another node laid
-    past it there (an `mb` slot here: the source of a row does not travel,
-    the seed's and the carry's arrive as MusicBrainz's). Where it holds
-    none, by their places — every place from the disc's first (a pregap's 0
-    or 1, or the place after the disc before's last where the tracklist
-    numbers on across discs) to the last. Another edition's leftover slots
-    are a part — fewer than the medium's tracks, or not from its first
-    place — whatever lies past. A recording is read as canon.occurrence
-    reads its sameness: a slot minted under an MBID MusicBrainz has since
-    merged is the recording it was merged into. Read either way wrongly, a
-    disc costs its copy's rows their order, never a row
-    (_materialize_owned_tracklists)."""
+    """Into the session's `copy_numbered`, emptied first: each owned
+    album's disc MusicBrainz's slots number whole, one numbering with no
+    hole from the disc's first place (a pregap's 0 or 1, or the place
+    after the disc before's last where the tracklist numbers on across
+    discs), with MusicBrainz's last place (`last`). Where the node holds
+    MusicBrainz's media of the album's group at that disc that share a
+    recording with the slots (a dump node's catalogue, a slice node's
+    release answers), by MusicBrainz's track count: the slots hold every
+    place of the medium they hold most recordings of, from the first (a
+    slot's recording can be another release's since its mint: what it
+    holds is the place), and the medium's last is the last (of two media
+    that share as many, the shorter's). Slots past it leave the disc whole:
+    a data track's (both mints write one; the medium's count is its
+    audio's), and the rows another node laid past it there (an `mb` slot
+    here: the source of a row does not travel, the seed's and the carry's
+    arrive as MusicBrainz's). Where it holds none, by their places — every
+    place from the first to the last, which is MusicBrainz's. Another
+    edition's leftover slots are a part — fewer than the medium's tracks,
+    or not from the disc's first place — whatever lies past. A recording
+    is read as canon.occurrence reads its sameness: a slot minted under an
+    MBID MusicBrainz has since merged is the recording it was merged into.
+    Read either way wrongly, a disc costs its copy's rows their order,
+    never a row (_materialize_owned_tracklists)."""
     import mb_answers
     if mb_answers.required():
         forwarded = """coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording'
@@ -490,7 +526,8 @@ def _numbered_discs(cur) -> None:
                                  (SELECT y.new_id FROM mb_recording_gid_redirect y
                                    WHERE y.gid = x.recording_mbid))::text"""
     cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_numbered (
-                       album_id uuid NOT NULL, disc int NOT NULL, PRIMARY KEY (album_id, disc))""")
+                       album_id uuid NOT NULL, disc int NOT NULL, last int NOT NULL,
+                       PRIMARY KEY (album_id, disc))""")
     cur.execute("TRUNCATE copy_numbered")
     # Each owned album's slots, and each disc's media of its group, are read
     # by their keys (LATERAL): no estimate turns the read of a few hundred
@@ -507,10 +544,8 @@ def _numbered_discs(cur) -> None:
                      FROM album_tracks x
                     WHERE x.album_id = o.album_id AND x.source = 'mb'
                     GROUP BY x.disc) k),
-        d AS (SELECT s.*, CASE WHEN lag(s.disc) OVER w = s.disc - 1 THEN lag(s.hi) OVER w END AS prev_hi
-                FROM s WINDOW w AS (PARTITION BY s.album_id ORDER BY s.disc)),
         fit AS (
-            SELECT d.album_id, d.disc, e.tracks, e.shared FROM d
+            SELECT d.album_id, d.disc, e.tracks, e.shared FROM s d
              CROSS JOIN LATERAL (
                    SELECT m.n AS tracks, (SELECT count(*) FROM unnest(d.recs) r WHERE r = ANY(m.recs)) AS shared
                      FROM (SELECT count(*) AS n, array_agg(t.recording) AS recs
@@ -518,17 +553,29 @@ def _numbered_discs(cur) -> None:
                     WHERE m.recs && d.recs) e),
         best AS (SELECT album_id, disc, tracks FROM (
                     SELECT f.*, rank() OVER (PARTITION BY f.album_id, f.disc ORDER BY f.shared DESC) AS k
-                      FROM fit f) r WHERE k = 1)
-        INSERT INTO copy_numbered (album_id, disc)
-        SELECT b.album_id, b.disc FROM best b JOIN d ON d.album_id = b.album_id AND d.disc = b.disc
-         WHERE b.tracks <= d.n
-           AND (SELECT count(*) FROM album_tracks x
-                 WHERE x.album_id = d.album_id AND x.disc = d.disc AND x.source = 'mb'
-                   AND x.position BETWEEN d.lo AND d.lo + b.tracks - 1) = b.tracks
-        UNION
-        SELECT d.album_id, d.disc FROM d
-         WHERE NOT EXISTS (SELECT 1 FROM fit f WHERE f.album_id = d.album_id AND f.disc = d.disc)
-           AND d.n = d.hi - d.lo + 1 AND (d.lo <= 1 OR d.lo = d.prev_hi + 1)""")
+                      FROM fit f) r WHERE k = 1),
+        exact AS (
+            SELECT b.album_id, b.disc, min(b.tracks) AS tracks
+              FROM best b JOIN s d ON d.album_id = b.album_id AND d.disc = b.disc
+             WHERE b.tracks <= d.n
+               AND (SELECT count(*) FROM album_tracks x
+                     WHERE x.album_id = d.album_id AND x.disc = d.disc AND x.source = 'mb'
+                       AND x.position BETWEEN d.lo AND d.lo + b.tracks - 1) = b.tracks
+             GROUP BY 1, 2),
+        whole AS (
+            SELECT d.album_id, d.disc, d.lo, d.hi,
+                   CASE WHEN e.tracks IS NOT NULL THEN d.lo + e.tracks - 1
+                        WHEN h.album_id IS NULL AND d.n = d.hi - d.lo + 1 THEN d.hi END AS last
+              FROM s d
+              LEFT JOIN exact e ON e.album_id = d.album_id AND e.disc = d.disc
+              LEFT JOIN (SELECT DISTINCT album_id, disc FROM fit) h ON h.album_id = d.album_id AND h.disc = d.disc),
+        chained AS (
+            SELECT w.*, CASE WHEN lag(w.disc) OVER v = w.disc - 1
+                             THEN coalesce(lag(w.last) OVER v, lag(w.hi) OVER v) END AS prev_last
+              FROM whole w WINDOW v AS (PARTITION BY w.album_id ORDER BY w.disc))
+        INSERT INTO copy_numbered (album_id, disc, last)
+        SELECT album_id, disc, last FROM chained
+         WHERE last IS NOT NULL AND (lo <= 1 OR lo = prev_last + 1)""")
     cur.execute("ANALYZE copy_numbered")
 
 
@@ -649,8 +696,10 @@ def sign(conn, full=False, limit=None, dry_run=False,
     # its drop_tag_slots, under the same lock) judges between the two, never
     # between the read and the write — where it left a row for a file that
     # was gone (PI-NODE-2D's phantom built from tags), or swept the track a
-    # row was about to name and failed the pass. Never held across the
-    # signing; a dry run's rows roll back with it, nothing a removal misses.
+    # row was about to name and failed the pass — and an import of
+    # tracklists (seed_import, the lock before its first row) lands before
+    # the read or after the write. Never held across the signing; a dry
+    # run's rows roll back with it, nothing a removal misses.
     if not dry_run:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
     minted = _materialize_owned_tracklists(cur)

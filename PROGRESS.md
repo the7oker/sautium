@@ -2675,16 +2675,21 @@ and doubled tracks on the tracklist. The design session's answers (record
   keeps its numbering** (Q6 A, and the design session's answer to review
   round 3): the carry pushes only a track with a sealed slot, and the seed
   exports a pick's numbering whole, so the copy's rows on such a disc are
-  laid past MusicBrainz's last place in the copy's order, compacted, never
-  dropped — a place is no identity. Whole is read by MusicBrainz's track
-  count where the node holds the group's media (the slots hold every place
-  of the medium they hold most recordings of, from the disc's first; slots
-  past its last — a data track's, rows the seed or the carry brought, which
-  land as `mb` — leave it whole: review round 4), by places only where it
-  holds none; a misread costs order, never a row. The pass runs in SQL by
-  the owned albums' keys and commits under the derives' lock before it
-  signs: on a clone of the master's data, 6.1 s a wake before, 0.12 s
-  after (round 4, 2026-12-07). The way there: the
+  laid past MusicBrainz's last place (and the rows that follow it) in the
+  copy's order, at the next free places, never dropped — a place is no
+  identity. Whole is read by MusicBrainz's track count where the node holds
+  the group's media (the slots hold every place of the medium they hold
+  most recordings of, from the disc's first; slots past its last — a data
+  track's, rows the seed or the carry brought, which land as `mb` — leave
+  it whole: review round 4), by places only where it holds none; a misread
+  costs order, never a row. Past the last an imported row is another
+  node's, never MusicBrainz's place: it never takes the copy's own row of
+  its track (review round 5: round 4 let the master's laid bonus, carried
+  to a node owning the same CD, take that node's sealed row). The pass runs
+  in SQL by the owned albums' keys and commits under the derives' lock
+  before it signs, the lock the seed's and a share's import take before
+  their first row: on a clone of the master's data, 6.1 s a wake before,
+  0.12 s after (round 4, 2026-12-07). The way there: the
   first build took any broken numbering for the copy's fault and on the
   master's copy left holes in four copies' tracklists and took a 15-file
   album's tag rows whole; the second read a disc numbered on from the first
