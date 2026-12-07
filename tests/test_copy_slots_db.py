@@ -405,21 +405,61 @@ def test_the_rows_a_copy_broke_a_pick_s_tracklist_with_go_at_the_next_signing(no
         _studies_whole(cur, album)
 
 
-def test_the_copy_s_files_past_musicbrainz_s_last_place_are_laid_after_it_in_the_copy_s_order(node):
+@pytest.mark.parametrize("minted", ("as it stands", "under a merged MBID", "under a merged MBID, answered",
+                                    "with another release's recording"))
+def test_the_copy_s_files_past_musicbrainz_s_last_place_are_laid_after_it_in_the_copy_s_order(
+        node, monkeypatch, minted):
     """A pregap file at 0, a bonus at 5 and a hidden track at 7 past a hole:
     each keeps a row, laid past MusicBrainz's last place in the copy's
     order, compacted — 5, 6, 7. Red on the round-2 rule: the pregap and the
     hidden track held no row, their analysis off every sealed slot (review
-    round 3, Medium 1)."""
+    round 3, Medium 1). A slot minted under an MBID MusicBrainz has merged
+    since is the medium's recording still, on the dump (its redirect) and
+    on a node fed by slices (the answer's forward), and a slot whose
+    recording is another release's holds its place still: the slots are
+    as many as the medium's tracks, the disc MusicBrainz's numbering — the
+    copy's file of the slot's song, a track of its own, laid with the rest.
+    Red on the first round-3 build, which read a merged MBID as another
+    recording, and asked every slot's recording of the medium: on the
+    master's copy a box numbered on across two discs, a third of its slots
+    on compilations' recordings, went to the copy's numbering, 18 of its
+    tracks at two places."""
     with _cur(node) as cur:
         album, recs = _lanterns(cur)
+        if minted == "with another release's recording":
+            cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 2",
+                        (mbid(), album))
+        elif minted != "as it stands":
+            merged = mbid()
+            cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = 2",
+                        (merged, album))
+            if minted == "under a merged MBID":
+                cur.execute("INSERT INTO mb_recording_gid_redirect (gid, new_id) "
+                            "SELECT %s, id FROM mb_recording WHERE gid = %s", (merged, recs[1]))
+            else:
+                cur.execute("INSERT INTO mbws_answers (kind, mbid, status, target) "
+                            "VALUES ('recording', %s, 'forwarded', %s)", (merged, recs[1]))
         _scan("Lanterns", [(1, 0, "Pregap Hiss", 4.0), (1, 5, "Pier Bonus", 180.0), (1, 7, "Hidden Track", 90.0)])
         for (t, _), r in zip(SONGS, recs):
             _bind(cur, t + SUFFIX, r)
         _settle()
+        if minted == "under a merged MBID, answered":
+            import mb_answers
+            cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE id = %s", (album,))
+            release = mbid()
+            cur.execute("INSERT INTO mbws_releases (mbid, title, release_group) VALUES (%s, 'Lanterns', %s)",
+                        (release, cur.fetchone()["g"]))
+            for n, ((t, ms), r) in enumerate(zip(SONGS, recs), 1):
+                cur.execute("INSERT INTO mbws_tracks (release, disc, position, title, length_ms, recording) "
+                            "VALUES (%s, 1, %s, %s, %s, %s)", (release, n, t, ms, r))
+            cur.execute("TRUNCATE mb_track")
+            monkeypatch.setattr(mb_answers, "required", lambda: True)
         _materialise(node)
+        laid = ["Pregap Hiss", "Pier Bonus", "Hidden Track"]
+        if minted == "with another release's recording":
+            laid[1:1] = ["Low Tide" + SUFFIX]
         assert [s[:4] for s in _slots(cur, album)][4:] == [
-            (1, 5, "tag", "Pregap Hiss"), (1, 6, "tag", "Pier Bonus"), (1, 7, "tag", "Hidden Track")]
+            (1, n, "tag", t) for n, t in enumerate(laid, 5)]
         assert _rowless(cur) == []
         assert _materialise(node) == []
 

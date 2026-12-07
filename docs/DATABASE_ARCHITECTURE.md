@@ -292,9 +292,11 @@ seed's) holds those slots on its own tracks:
   keeps its numbering** (`sign_audio._materialize_owned_tracklists`; the
   carry pushes only a track with a sealed slot, the seed exports a pick's
   numbering whole). A disc is MusicBrainz's numbering (`_numbered_discs`)
-  where its `mb` slots are a whole medium of a release of the album's group
-  that the node holds (the dump's media, a slice node's release answers: as
-  many slots as tracks, each a recording of it), or — where the node holds
+  where its `mb` slots, contiguous, are as many as the tracks of the medium
+  of the album's group they hold most recordings of, where the node holds
+  such media (the dump's, a slice node's release answers; a merged MBID is
+  the recording it was merged into, and a slot whose recording is another
+  release's since its mint still holds its place), or — where the node holds
   none of that group's — where they hold every place from the disc's first
   (a pregap's 0 or 1, or the one after the disc before's last: numbering on
   across discs). There the copy's rows are laid past MusicBrainz's last

@@ -2676,8 +2676,9 @@ and doubled tracks on the tracklist. The design session's answers (record
   round 3): the carry pushes only a track with a sealed slot, and the seed
   exports a pick's numbering whole, so the copy's rows on such a disc are
   laid past MusicBrainz's last place in the copy's order, compacted, never
-  dropped — a place is no identity. Whole is read exactly where the node
-  holds the group's media (the slots a whole medium), by places only where
+  dropped — a place is no identity. Whole is read by MusicBrainz's track
+  count where the node holds the group's media (the slots as many as the
+  tracks of the medium they hold most recordings of), by places only where
   it holds none; a misread costs order, never a row. The way there: the
   first build took any broken numbering for the copy's fault and on the
   master's copy left holes in four copies' tracklists and took a 15-file

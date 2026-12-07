@@ -426,29 +426,42 @@ def _materialize_owned_tracklists(cur) -> list:
 def _numbered_discs(cur) -> list:
     """(album, disc) of each owned album's disc MusicBrainz's slots number
     whole, one numbering with no hole: where the node holds MusicBrainz's
-    rows of the album's group for that disc (a dump node's catalogue, a
-    slice node's release answers), exactly — the slots are a whole medium
-    of one of its releases, as many as its tracks and each of its
-    recordings; where it holds none, by their places — every place from
-    the disc's first (a pregap's 0 or 1, or the place after the disc
-    before's last where the tracklist numbers on across discs) to the last.
-    Another edition's leftover slots are a part, whatever their places.
+    media of the album's group at that disc that share a recording with
+    the slots (a dump node's catalogue, a slice node's release answers),
+    by MusicBrainz's track count — the slots are as many as the tracks of
+    the medium they hold most recordings of (a slot's recording can be
+    another release's since its mint: what it holds is the place); where
+    it holds none, by their places — every place from the disc's first (a
+    pregap's 0 or 1, or the place after the disc before's last where the
+    tracklist numbers on across discs) to the last. Another edition's
+    leftover slots are a part, whatever their places. A recording is read
+    as canon.occurrence reads its sameness: a slot minted under an MBID
+    MusicBrainz has since merged is the recording it was merged into.
     Read either way wrongly, a disc costs its copy's rows their order,
     never a row (_materialize_owned_tracklists)."""
     import mb_answers
-    tracks = ("""(SELECT rl.release_group AS grp, t.release::text AS release, t.disc, t.recording
-                    FROM mbws_tracks t JOIN mbws_releases rl ON rl.mbid = t.release
-                   WHERE NOT t.is_data)""" if mb_answers.required() else
-              """(SELECT g.gid AS grp, md.release::text AS release, md.position AS disc, r.gid AS recording
-                    FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
-                    JOIN mb_recording r ON r.id = mt.recording
-                    JOIN mb_release rl ON rl.id = md.release
-                    JOIN mb_release_group g ON g.id = rl.release_group
-                   WHERE NOT coalesce(mt.is_data_track, false))""")
+    if mb_answers.required():
+        forwarded = """coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording'
+                                     AND w.mbid = {r} AND w.status = 'forwarded'), {r})::text"""
+        tracks = f"""(SELECT rl.release_group AS grp, t.release::text AS release, t.disc,
+                             {forwarded.format(r="t.recording")} AS recording
+                        FROM mbws_tracks t JOIN mbws_releases rl ON rl.mbid = t.release
+                       WHERE NOT t.is_data)"""
+        recording = forwarded.format(r="s.recording_mbid")
+    else:
+        tracks = """(SELECT g.gid AS grp, md.release::text AS release, md.position AS disc,
+                            mt.recording::text AS recording
+                       FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
+                       JOIN mb_release rl ON rl.id = md.release
+                       JOIN mb_release_group g ON g.id = rl.release_group
+                      WHERE NOT coalesce(mt.is_data_track, false))"""
+        recording = """coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = s.recording_mbid),
+                                 (SELECT x.new_id FROM mb_recording_gid_redirect x
+                                   WHERE x.gid = s.recording_mbid))::text"""
     cur.execute(f"""
         WITH d AS (
             SELECT s.album_id, s.disc, min(s.position) AS lo, max(s.position) AS hi, count(*) AS n,
-                   coalesce(array_agg(s.recording_mbid) FILTER (WHERE s.recording_mbid IS NOT NULL),
+                   coalesce(array_agg({recording}) FILTER (WHERE s.recording_mbid IS NOT NULL),
                             '{{}}') AS recs
               FROM album_tracks s
              WHERE s.source = 'mb'
@@ -458,13 +471,18 @@ def _numbered_discs(cur) -> list:
         m AS (SELECT t.grp, t.release, t.disc, count(*) AS n, array_agg(t.recording) AS recs
                 FROM {tracks} t
                WHERE t.grp IN (SELECT grp FROM dg)
-               GROUP BY 1, 2, 3)
+               GROUP BY 1, 2, 3),
+        fit AS (SELECT dg.album_id, dg.disc, m.n AS tracks,
+                       (SELECT count(*) FROM unnest(dg.recs) r WHERE r = ANY(m.recs)) AS shared
+                  FROM dg JOIN m ON m.grp = dg.grp AND m.disc = dg.disc AND m.recs && dg.recs),
+        best AS (SELECT album_id, disc, tracks FROM (
+                    SELECT f.*, rank() OVER (PARTITION BY f.album_id, f.disc ORDER BY f.shared DESC) AS k
+                      FROM fit f) r WHERE k = 1)
         SELECT dg.album_id::text AS album_id, dg.disc FROM dg
          WHERE dg.n = dg.hi - dg.lo + 1
-           AND CASE WHEN EXISTS (SELECT 1 FROM m WHERE m.grp = dg.grp AND m.disc = dg.disc
-                                    AND m.recs && dg.recs)
-                    THEN EXISTS (SELECT 1 FROM m WHERE m.grp = dg.grp AND m.disc = dg.disc
-                                    AND m.n = dg.n AND dg.recs <@ m.recs)
+           AND CASE WHEN EXISTS (SELECT 1 FROM best b WHERE b.album_id = dg.album_id AND b.disc = dg.disc)
+                    THEN EXISTS (SELECT 1 FROM best b WHERE b.album_id = dg.album_id AND b.disc = dg.disc
+                                    AND b.tracks = dg.n)
                     ELSE dg.lo <= 1 OR dg.lo = (SELECT p.hi + 1 FROM d p
                                                  WHERE p.album_id = dg.album_id AND p.disc = dg.disc - 1)
                END""")
