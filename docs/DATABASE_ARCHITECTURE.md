@@ -252,6 +252,61 @@ The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.
 
+### A copy of an album holds the album's MusicBrainz slots
+
+Since 2026-12-07 (COPY-SLOTS-1, B-299) an owned copy of an album whose
+tracklist MusicBrainz wrote (`album_tracks.source = 'mb'`: the mint's, a
+seed's) holds those slots on its own tracks:
+
+- **The settle ends with `occurrence.slots_onto_copies`**, after
+  `slots_off_owned`: a slot whose recording a file of the album's copies is
+  bound to (`_SAME_RECORDING_NOT`: merged recordings are one) moves onto that
+  file's track by `discography.move_slots` — the slot's track merged in
+  where the slot alone held it (its listens, analysis and spent demo play
+  go along), else the slot re-pointed. The file's track is the reading's
+  (`file_identity`); the slot takes its title, a store's suffix included.
+  Two file tracks of one recording leave the slot where it is, counted
+  (`ambiguous`), and so does a recording the tracklist holds at two places
+  (two positions are two tracks). Within the album only; nothing reads a
+  title.
+- **The cascade's apply writes only its own group** (`apply_artist`,
+  `_APPLY_OWNS_GROUP`): an album's `musicbrainz_id` with
+  `mb_match_confidence` `overlap_verified`, or none at all, and only where
+  the plan's differs. The mint's (no confidence: the album holds its
+  tracklist), the positional tier's, the AI canon's, the person's and one
+  another node sealed stay; the plan's other group is counted
+  (`held_groups_kept`). The resolve reads the copy against the group the
+  album holds (`_HELD_GROUP_SQL` → the re-pick's `_agroup`). A minted group
+  an apply of before cleared comes back at the start of the canon pass
+  (`regroup_minted_tracklists`): an owned album with no group and no
+  confidence whose `mb` slots are one release's whole tracklist — each its
+  track at its place, the release no other — under that release's one
+  group, as the mint wrote it.
+- **A disc MusicBrainz numbers whole is one numbering**
+  (`sign_audio._materialize_owned_tracklists`): where the `mb` slots of a
+  disc hold every place from the first (or from the one after the disc
+  before's last: a tracklist numbering on across discs), a file's `tag` row
+  only extends the disc contiguously past its last place, and the node's own
+  `tag` rows that stand past a hole there, or anywhere on the album as a
+  second place of a track such a disc holds, go — a seed pick's too. A disc
+  where MusicBrainz's slots are a part (another edition's leftovers) is the
+  copy's numbering: its rows fill the places the leftovers leave, a leftover
+  slot's track at its file's place too (and at the leftover's).
+- **A seed's or a share's slot takes the place of this node's track of its
+  recording** (`seed_import._take_places`): where an incoming row finds its
+  place held for another track of the same recording by an imported row or
+  this node's own mint, on an album with no copy here, the author's row
+  lands whole (its seal with it) and the held track merges into the
+  incoming one where nothing else holds it. A place another recording holds
+  keeps its row, counted. A node that took seed v4 so converges on v5's
+  tracks.
+- **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
+  the earlier `demo_plays` row of the two on the survivor.
+
+`db_migrate`'s `copy_slots_v1` only wakes the owned artists of the albums
+with a copy that hold `mb` slots; their background canon pass does the
+rest, at its seams.
+
 ### A composer is a credit, never an artist role
 
 **A composer is a credit, never an artist role** (since 2026-11-18,

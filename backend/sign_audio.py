@@ -331,22 +331,90 @@ def _materialize_owned_tracklists(cur) -> int:
 
     Its rows say whose they are (`source = 'tag'`, this function the only
     writer of it): the removal of a copy takes the slots its files alone
-    held (scanner.drop_tag_slots), a slot MusicBrainz wrote stays."""
-    cur.execute("""
+    held (scanner.drop_tag_slots), a slot MusicBrainz wrote stays.
+
+    A disc MusicBrainz's tracklist numbers whole — its slots hold every
+    place from the first — is one numbering, never the copy's beside it
+    (B-299): there a file's row only extends the disc past its last place,
+    contiguously (a rip's bonus track), and the rows of before that broke
+    it go first, a pick's too (its tracklist is the seed's export, whole):
+    a row past a hole there, and, anywhere on the album, the copy's place
+    of a track such a disc holds (canon.occurrence.slots_onto_copies) — a
+    track has MusicBrainz's place there; a tracklist numbering on across
+    discs (a second disc from 19) is MusicBrainz's numbering all the same.
+    A disc where MusicBrainz's slots are a part (another edition's
+    leftovers) is the copy's, as a disc of its rows alone is: its rows
+    fill the places the leftovers leave, a leftover slot's track at its
+    file's place too (on its leftover place as well: the leftover's place
+    stays MusicBrainz's row). A copy's disc can still keep a hole where its
+    file's track has its place on a disc MusicBrainz numbers whole."""
+    cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_HOLDS_MB_TRACK}")
+    cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_PAST_A_HOLE}")
+    cur.execute(f"""
+        WITH cand AS (
+            SELECT av.album_id, mf.track_id, coalesce(mf.disc_number, 1) AS disc,
+                   mf.track_number AS position, mf.recording_mbid,
+                   (mf.duration_seconds * 1000)::int AS length_ms
+            FROM media_files mf
+            JOIN album_variants av ON av.id = mf.album_variant_id
+            WHERE mf.track_number IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM album_tracks at2
+                               WHERE at2.album_id = av.album_id
+                                 AND at2.track_id = mf.track_id
+                                 AND (at2.source = 'tag' OR {_ON_MB_DISC.format(s='at2')}))
+              AND NOT EXISTS (SELECT 1 FROM album_tracks at3
+                               WHERE at3.album_id = av.album_id
+                                 AND at3.disc = coalesce(mf.disc_number, 1)
+                                 AND at3.position = mf.track_number)),
+        numbered AS (
+            SELECT n.album_id, n.disc, max(n.position) AS top,
+                   count(*) = max(n.position) - min(n.position) + 1 AS whole
+              FROM album_tracks n
+             WHERE n.album_id IN (SELECT album_id FROM cand)
+             GROUP BY 1, 2
+            HAVING {_mb_whole('n', 'n.album_id', 'n.disc')}),
+        -- on such a disc a file's place is the next past its last, in the
+        -- copy's order: the n-th file past it at top + n
+        placed AS (
+            SELECT c.*, d.album_id IS NOT NULL AS numbered, d.whole, d.top,
+                   dense_rank() OVER (PARTITION BY c.album_id, c.disc, c.position > d.top
+                                      ORDER BY c.position) AS nth
+              FROM cand c
+              LEFT JOIN numbered d ON d.album_id = c.album_id AND d.disc = c.disc)
         INSERT INTO album_tracks
             (album_id, track_id, disc, position, recording_mbid, length_ms, source)
-        SELECT av.album_id, mf.track_id, COALESCE(mf.disc_number, 1),
-               mf.track_number, mf.recording_mbid,
-               (mf.duration_seconds * 1000)::int, 'tag'
-        FROM media_files mf
-        JOIN album_variants av ON av.id = mf.album_variant_id
-        WHERE mf.track_number IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM album_tracks at2
-                           WHERE at2.album_id = av.album_id
-                             AND at2.track_id = mf.track_id)
+        SELECT album_id, track_id, disc, position, recording_mbid, length_ms, 'tag'
+          FROM placed
+         WHERE NOT numbered OR (whole AND position > top AND position = top + nth)
         ON CONFLICT (album_id, disc, position) DO NOTHING
         RETURNING track_id::text""")
     return [r["track_id"] for r in cur.fetchall()]
+
+
+def _mb_whole(a: str, album: str, disc: str) -> str:
+    """A HAVING over the rows `a` of one disc (`album`, `disc`): MusicBrainz's
+    slots there hold every place from the disc's first — a pregap's 0 or 1,
+    or the place after the last of the disc before where its tracklist
+    numbers on across discs — to their last."""
+    mb = f"FILTER (WHERE {a}.source = 'mb')"
+    start = f"min({a}.position) {mb}"
+    return (f"({start} <= 1 OR {start} = (SELECT max(p.position) + 1 FROM album_tracks p"
+            f" WHERE p.album_id = {album} AND p.disc = {disc} - 1 AND p.source = 'mb'))"
+            f" AND count(*) {mb} = max({a}.position) {mb} - {start} + 1")
+
+
+_OWN_TAG_ROW = "t.source = 'tag' AND NOT t.imported"
+# slot {s} on a disc MusicBrainz numbers whole
+_ON_MB_DISC = f"""EXISTS (SELECT 1 FROM album_tracks w WHERE w.album_id = {{s}}.album_id AND w.disc = {{s}}.disc
+                           HAVING {_mb_whole('w', '{s}.album_id', '{s}.disc')})"""
+_HOLDS_MB_TRACK = f"""EXISTS (SELECT 1 FROM album_tracks m WHERE m.album_id = t.album_id
+                                 AND m.track_id = t.track_id AND m.source = 'mb'
+                                 AND {_ON_MB_DISC.format(s='m')})"""
+# a row of a disc MusicBrainz numbers whole, with a place before it that no row holds
+_PAST_A_HOLE = f"""EXISTS (SELECT 1 FROM album_tracks d WHERE d.album_id = t.album_id AND d.disc = t.disc
+                            HAVING {_mb_whole('d', 't.album_id', 't.disc')}
+                               AND count(*) FILTER (WHERE d.position < t.position)
+                                   <> t.position - min(d.position))"""
 
 
 def _collect_enrichment(cur, author, key, pending, chunk=20000,

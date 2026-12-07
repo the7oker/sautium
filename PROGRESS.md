@@ -2640,6 +2640,55 @@ header, 208 of them to a credit of several names.
 - **Open**: the canon's defects the measure met (§ 0.8 of the record) are
   BACKLOG's, not this slice's.
 
+### A bought copy of a phantom takes its slots, and its album keeps its group (2026-12-07)
+
+COPY-SLOTS-1 (B-299): the owner bought lawful copies of albums the seed had
+as phantoms; scanned and analysed on the master, they left the seed report
+with gaps. The files' tracks (their tags' titles, a store's suffix on every
+one) stood beside the phantom tracks the slots held; the cascade's apply
+wrote NULL over the minted group, and its re-pick, held to no group, took
+three takes off a best-of; a copy numbering two discs as one opened holes
+and doubled tracks on the tracklist. The design session's answers (record
+§ 0.11):
+
+- **The file's track survives; MusicBrainz's slots move onto it** (Q1 A),
+  at the end of the settle (`occurrence.slots_onto_copies`, through
+  `move_slots`). The cost, accepted: a slot carries the tag's words until
+  the store suffix is stripped for every user (B-300); the seed report says
+  per pick how many slot titles differ from MusicBrainz's print beyond the
+  fold — informational, never a gate.
+- **Two file tracks of one recording leave its slot where it is**, counted
+  (Q3): which one the slot is is no one's to say here — nor which place a
+  file is of a recording the tracklist holds twice.
+- **The cascade's apply writes only its own group, and only a change**
+  (Q4): a minted, positional, AI, person's or sealed-elsewhere group stays
+  even where the plan agrees — a relabel would shed the seal for nothing —
+  and the plan's other group is counted (Q5). A minted group cleared
+  before comes back from the tracklist the album holds, never from a
+  search.
+- **A disc MusicBrainz numbers whole is one numbering** (Q6 A): the copy's
+  rows only extend it — a second disc numbered on from the first (19–36)
+  is MusicBrainz's numbering too. A disc where MusicBrainz's slots are a
+  part (another edition's leftovers) is the copy's numbering, its rows kept
+  and filled, a leftover slot's track at its file's place too: the first
+  build took any broken numbering for the copy's fault and a track's second
+  place for one too much, and on the master's copy left holes in four
+  copies' tracklists and took a 15-file album's tag rows whole; the second
+  read a disc numbered on from the first as a part and wrote a copy's 18
+  rows beside it.
+- **A seed's slot takes the place of the node's track of its recording**
+  (Q10, A in this slice): seed v4's nodes held the old phantom track at the
+  place, and `ON CONFLICT DO NOTHING` would have left them with two tracks
+  of one recording, the analysis on the one no album holds. It is B-262's
+  rule — the author's tracklist over the node's own derivation — at the
+  same album id; where the node holds a copy, its own settle governs.
+- **A track merge carries `demo_plays`** (Q9): a fold never opens a second
+  full stream.
+- **The repair only wakes** (Q7 A, `copy_slots_v1`): the background canon
+  does the work at its seams, quiet hours included.
+- **Open**: `normalize("#4") == normalize("4")` — two songs of one artist
+  share a track id (B-301, with B-300's identity slice).
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

@@ -285,7 +285,7 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
 
     Merge moves EVERYTHING the old row holds that the target lacks — files,
     listens, play stats, tracklist slots, recording bindings, stats, lyrics,
-    text embeddings, session rows — and, per analysis kind, the
+    text embeddings, session rows, a spent demo play — and, per analysis kind, the
     better-provenance analysis of the two (a phantom's sealed lossless-stream
     analysis merging into an owned track that was never analyzed moves
     rather than dies: GPU work nobody re-derives without the audio). Seals
@@ -377,6 +377,15 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         db.execute(text("UPDATE session_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
+        # The demo channel's ledger: one full stream per track, ever
+        # (streaming.demo). The survivor keeps the earlier full play of the
+        # two, as life_merge does: a fold never opens a second one.
+        db.execute(text("""
+            INSERT INTO demo_plays (track_id, provider, played_at)
+            SELECT :new, provider, played_at FROM demo_plays WHERE track_id = :old
+            ON CONFLICT (track_id) DO UPDATE
+                    SET played_at = EXCLUDED.played_at, provider = EXCLUDED.provider
+                  WHERE EXCLUDED.played_at < demo_plays.played_at"""), p)
         # Per-user data. Drop the moving files' analysis-source flag first —
         # the target keeps its own single source, so the repoint can't trip
         # uq_media_files_analysis_source with two TRUE rows on one track_id

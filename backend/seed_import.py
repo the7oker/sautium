@@ -308,9 +308,11 @@ def drop_folded_mint_slots(db) -> dict:
     return st
 
 
-def insert_structural(conn, structural: dict, fold: bool = True) -> None:
+def insert_structural(conn, structural: dict, fold: bool = True) -> list:
     """Structural rows in FK order, batches first; every statement is
-    ON CONFLICT DO NOTHING (a node that holds a row keeps its own). Shared
+    ON CONFLICT DO NOTHING (a node that holds a row keeps its own — a slot
+    whose place holds another track of its recording is judged after,
+    _take_places). Shared
     with the share import (backend/share.py), which feeds it one section
     chunk at a time — from a CLI's process, so the rows are said to the
     pages with their commit (NOTIFY sautium_library: the streaming
@@ -328,7 +330,9 @@ def insert_structural(conn, structural: dict, fold: bool = True) -> None:
     slots hold their positions. A caller that gives the rows in pieces (the
     share import: a section at a time, a section in lines of 500 rows, one
     album's slots across two) passes `fold=False` and folds once after the
-    last (land_tracklists)."""
+    last (land_tracklists), handing it what each call returned: the
+    incoming slots whose place this node holds for another track, which
+    that fold judges (_take_places)."""
     slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
     from desktop.sync_client import SyncClient
     with conn.cursor() as cur:
@@ -348,28 +352,148 @@ def insert_structural(conn, structural: dict, fold: bool = True) -> None:
                 psycopg2.extras.execute_values(cur, sql, rows, template=template,
                                                page_size=500)
         cur.execute("NOTIFY sautium_library")
+        held = _held_places(cur, structural.get("album_tracks") or [])
     if fold:
-        land_tracklists(conn, slotted)
-    else:
-        settle_slots(conn, slotted)
-        conn.commit()
+        land_tracklists(conn, slotted, held)
+        return []
+    settle_slots(conn, slotted)
+    conn.commit()
+    return held
 
 
-def land_tracklists(conn, album_ids) -> None:
-    """The imported tracklists of `album_ids` landed: this node's own mint of
+def _held_places(cur, rows: list) -> list:
+    """Of the incoming slots `rows`, the ones whose place this node's row
+    holds for another track (their insert did nothing), each with that
+    track as `held`."""
+    if not rows:
+        return []
+    cur.execute("""
+        SELECT i.n, e.track_id::text AS held
+          FROM unnest(%(al)s::uuid[], %(d)s::int[], %(p)s::int[], %(t)s::uuid[])
+               WITH ORDINALITY AS i(album_id, disc, position, track_id, n)
+          JOIN album_tracks e ON e.album_id = i.album_id AND e.disc = i.disc
+                             AND e.position = i.position AND e.track_id <> i.track_id
+         ORDER BY i.n""",
+                {"al": [r["album_id"] for r in rows], "d": [r["disc"] for r in rows],
+                 "p": [r["position"] for r in rows], "t": [r["track_id"] for r in rows]})
+    return [{**rows[n - 1], "held": held} for n, held in cur.fetchall()]
+
+
+def land_tracklists(conn, album_ids, held=()) -> None:
+    """The imported tracklists of `album_ids` landed: the places `held`
+    (insert_structural's) judged (_take_places), this node's own mint of
     each one's group folded in (fold_phantom_mints, through a Session over
     `conn`), the slots settled, and `conn` committed — what the caller's
     cursors wrote in the same transaction."""
     from database import session_on
     db = session_on(conn)
     try:
-        if fold_phantom_mints(db, album_ids)["pairs"]:
+        took = _take_places(conn, db, held)
+        if fold_phantom_mints(db, album_ids)["pairs"] or took:
             with conn.cursor() as cur:
                 cur.execute("NOTIFY sautium_library")
         settle_slots(conn, album_ids)
         conn.commit()
     finally:
         db.close()
+
+
+# Of the places an incoming slot found held by another track (`held`), the
+# ones its author's row takes: the track there is of the same recording,
+# and the row is an imported one (a seed of before, a peer's) or this
+# node's own mint, on an album with no copy here — B-262's rule, the
+# author's tracklist over the node's own derivation, at the same album id.
+# Where a copy is here, its own slots_onto_copies governs. A slot with no
+# recording is not the same one.
+_TAKES_PLACE_SQL = """
+    SELECT i.n,
+           e.recording_mbid IS NOT NULL AND i.rec IS NOT NULL
+             AND (e.recording_mbid = i.rec OR NOT {same_not}) AS same,
+           (e.imported OR e.source = 'mb')
+             AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = e.album_id) AS yields
+      FROM unnest(%(al)s::uuid[], %(d)s::int[], %(p)s::int[], %(h)s::uuid[], %(r)s::uuid[])
+           WITH ORDINALITY AS i(album_id, disc, position, held, rec, n)
+      JOIN album_tracks e ON e.album_id = i.album_id AND e.disc = i.disc
+                         AND e.position = i.position AND e.track_id = i.held
+     ORDER BY i.n"""
+
+
+def _take_places(conn, db, held: list) -> int:
+    """The incoming slots of `held` whose author's row takes its place
+    (_TAKES_PLACE_SQL) land there whole, their seals with them, and the
+    track this node held there goes into the incoming one where nothing
+    else holds it (`_update_track_uuid`: its listens, analysis — an
+    imported record's seal shed, so the incoming sealed one replaces it —
+    bindings and spent demo play go along; the incoming track's own primary
+    credit stays the one). The seed of before a slot changed its track
+    (COPY-SLOTS-1) thus converges on the new one; an import of the same
+    bundle again finds no place held. A place another recording holds keeps
+    its row (counted, said). On `conn`'s transaction. Returns how many
+    places were taken."""
+    if not held:
+        return 0
+    from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
+    from canon.occurrence import _SAME_RECORDING_NOT
+    from credits import lock_credits
+    section = next(x for x in _STRUCTURAL_INSERTS if x[0] == "album_tracks")
+    _, insert_sql, template, columns = section
+    with conn.cursor() as cur:
+        cur.execute(_TAKES_PLACE_SQL.format(
+            same_not=_SAME_RECORDING_NOT.format(a="e.recording_mbid", b="i.rec")),
+                    {"al": [h["album_id"] for h in held], "d": [h["disc"] for h in held],
+                     "p": [h["position"] for h in held], "h": [h["held"] for h in held],
+                     "r": [h.get("recording_mbid") for h in held]})
+        judged = cur.fetchall()
+        taking, other = [], 0
+        for n, same, yields in judged:
+            h = held[n - 1]
+            if not same:
+                other += 1
+                logger.debug("seed slot %s %s/%s: the place holds another recording's track %s",
+                             h["album_id"], h["disc"], h["position"], h["held"])
+            elif yields:
+                taking.append(h)
+        if other:
+            logger.info("seed slots at a place this node holds for another recording, kept: %d", other)
+        if not taking:
+            return 0
+        # a merge carries credits: the order every writer of credits and
+        # slots takes (move_slots), the lock before the slots
+        lock_credits(db)
+        for h in taking:
+            cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid AND disc = %s "
+                        "AND position = %s AND track_id = %s::uuid",
+                        [h["album_id"], h["disc"], h["position"], h["held"]])
+        psycopg2.extras.execute_values(
+            cur, insert_sql,
+            [tuple(psycopg2.extras.Json(h.get(c)) if c in _JSON_COLUMNS and h.get(c) is not None
+                   else h.get(c) for c in columns) for h in taking],
+            template=template, page_size=500)
+        into: dict = {}
+        for h in taking:
+            into.setdefault(h["held"], set()).add(h["track_id"])
+        merged = 0
+        for old in sorted(into):
+            cur.execute("""SELECT (SELECT count(*) FROM album_tracks WHERE track_id = %(t)s::uuid)
+                                + (SELECT count(*) FROM media_files WHERE track_id = %(t)s::uuid)
+                                + (SELECT count(*) FROM hqp_library_files WHERE track_id = %(t)s::uuid)""",
+                        {"t": old})
+            if len(into[old]) != 1 or cur.fetchone()[0]:
+                continue
+            new = next(iter(into[old]))
+            cur.execute("SELECT array_agg(artist_id::text) FROM track_artists "
+                        "WHERE track_id = %s::uuid AND role = 'primary'", [new])
+            heads = cur.fetchone()[0]
+            _update_track_uuid(db, old, new)
+            if heads:
+                cur.execute("DELETE FROM track_artists WHERE track_id = %s::uuid AND role = 'primary' "
+                            "AND NOT artist_id = ANY(%s::uuid[])", [new, heads])
+            merged += 1
+        cur.execute(f"DELETE FROM tracks t WHERE t.id = ANY(%s::uuid[]) AND {ORPHAN_TRACK_SQL.format(t='t')}",
+                    [sorted(into)])
+        logger.info("seed slots that took the place of this node's track of their recording: %d "
+                    "(%d tracks merged in, %d removed)", len(taking), merged, cur.rowcount)
+    return len(taking)
 
 
 def _count_present(conn, sql: str, ids: list[str]) -> int:
