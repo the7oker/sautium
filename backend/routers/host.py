@@ -241,9 +241,9 @@ class HqpSettings(BaseModel):
 async def hqplayer_set(body: HqpSettings) -> dict:
     import hqp_here
     try:
-        names = host_channel.settings_names(body.settings)
+        name = host_channel.settings_name(body.settings)
         await asyncio.to_thread(hqp_here.remember_dsp)
-        host_channel.ask_settings(names)
+        host_channel.ask_settings(name)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except host_channel.NoChannel as e:
@@ -259,9 +259,9 @@ async def hqplayer_start_settings() -> dict:
     import hqp_here
     try:
         settings = await asyncio.to_thread(hqp_here.start_settings)
-        names = host_channel.settings_names(settings, start=True)
+        name = host_channel.settings_name(settings, start=True)
         await asyncio.to_thread(hqp_here.remember_dsp)
-        host_channel.ask_settings(names)
+        host_channel.ask_settings(name)
     except (hqp_here.NotRead, host_channel.NoChannel) as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
