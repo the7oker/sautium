@@ -2666,10 +2666,12 @@ and doubled tracks on the tracklist. The design session's answers (record
   before comes back from the tracklist the album holds, never from a
   search.
 - **A disc MusicBrainz numbers whole is one numbering** (Q6 A): the copy's
-  rows only extend it. Where MusicBrainz's slots are a part of a disc the
-  copy's rows fill it as before: the first build took a broken numbering
-  anywhere for the copy's fault, and on the master's copy took a 15-file
-  album's whole tracklist off it.
+  rows only extend it. A disc where MusicBrainz's slots are a part is the
+  copy's numbering, its rows kept and filled, a leftover slot's track at
+  its own place too: the first build took any broken numbering for the
+  copy's fault and a track's second place for one too much, and on the
+  master's copy left holes in four copies' tracklists and took a 15-file
+  album's tag rows whole.
 - **A seed's slot takes the place of the node's track of its recording**
   (Q10, A in this slice): seed v4's nodes held the old phantom track at the
   place, and `ON CONFLICT DO NOTHING` would have left them with two tracks

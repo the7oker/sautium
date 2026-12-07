@@ -2602,7 +2602,7 @@ def regroup_minted_tracklists(artist_ids: list) -> int:
     tracklist MusicBrainz minted for it, back as the mint wrote it (no
     confidence): until 2026-12-07 the cascade's apply cleared any group its
     plan found none for, a minted one too (B-299 — a copy whose titles only
-    the timing arm matched left Heaven or Las Vegas without its group). A
+    the timing arm matched left a pick of the seed without its group). A
     state over what the node holds, nothing asked; one release's whole
     tracklist names one group, else the album stays as it is. Before the
     resolve, which then reads the copy against it. Returns the albums."""

@@ -285,7 +285,7 @@ def test_a_bonus_track_past_the_last_place_extends_the_disc_and_one_past_a_hole_
 
 def test_a_disc_where_musicbrainz_s_slots_are_a_part_stays_the_copy_s_to_fill(node):
     """MusicBrainz's slots at 2 and 4 alone — another edition's leftovers
-    (the clone's "Amore": 3 of them beside a copy of 15) — number no disc:
+    (on the master's copy, 3 of them beside a copy of 15) — number no disc:
     the copy's rows fill the places they leave, and stay at the next
     signing."""
     with _cur(node) as cur:
@@ -295,6 +295,26 @@ def test_a_disc_where_musicbrainz_s_slots_are_a_part_stays_the_copy_s_to_fill(no
         assert [s[:3] for s in _slots(cur, album)] == [(1, 1, "tag"), (1, 2, "mb"), (1, 3, "tag"), (1, 4, "mb")]
         assert _materialise(node) == []
         assert len(_slots(cur, album)) == 4
+
+
+def test_a_leftover_slot_on_a_file_s_track_leaves_the_copy_s_numbering_whole(node):
+    """Another edition's one slot, at 3, of the recording the copy's file 1
+    holds: the settle puts it on the file's track, and the copy's own row of
+    that track stays at 1 — the disc is the copy's numbering; taking the row
+    would leave a hole there (four such discs on the master's copy with the
+    first build). File 3's place is the leftover's."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position > 1", (album,))
+        cur.execute("UPDATE album_tracks SET position = 3 WHERE album_id = %s", (album,))
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        assert _settle()["slots_onto_copies"] == 1
+        _materialise(node)
+        held = _slots(cur, album)
+        assert [s[:4] for s in held] == [(1, 1, "tag", "Harbour Song" + SUFFIX), (1, 2, "tag", "Low Tide" + SUFFIX),
+                                         (1, 3, "mb", "Harbour Song" + SUFFIX), (1, 4, "tag", "Gulls" + SUFFIX)]
+        assert _materialise(node) == [] and _slots(cur, album) == held
 
 
 # -- D2: the group the album holds -----------------------------------------------
@@ -356,7 +376,7 @@ def test_the_cascade_s_apply_writes_only_its_own_group_and_only_a_change(node):
     ("overlap_verified", True),     # another node's word, sealed
 ])
 def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence, sealed):
-    """Cleared by a plan that finds none (Heaven or Las Vegas's shape),
+    """Cleared by a plan that finds none (the seed pick's shape, below),
     replaced by one that finds another (a mint of one group, the copy's
     titles voting a second), relabelled by one that finds the same: none
     happens, each counted where the plans differ."""
@@ -374,7 +394,7 @@ def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence
 
 
 def test_a_minted_group_the_apply_cleared_comes_back_from_the_tracklist_the_album_holds(node):
-    """The master's Heaven or Las Vegas: the mint's group cleared, its
+    """The master's seed pick: the mint's group cleared, its
     slots MusicBrainz's one release's whole tracklist. The canon pass takes
     the group back, as the mint wrote it (no confidence); an album whose
     slots are a part of a release's stays without."""
@@ -413,7 +433,7 @@ def test_on_a_node_fed_by_slices_the_group_comes_back_from_the_answers(node, mon
         assert _group(cur, album)[:2] == (group, None)
 
 
-# -- the master's Heaven or Las Vegas, end to end --------------------------------
+# -- the master's seed pick, end to end ------------------------------------------
 
 # Each tag the song and a store's suffix; MusicBrainz's group (G) prints one
 # title with U+2010 where the tag has a hyphen; three of the songs have a

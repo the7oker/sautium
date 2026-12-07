@@ -338,11 +338,13 @@ def _materialize_owned_tracklists(cur) -> int:
     (B-299): there a file's row only extends the disc past its last place,
     contiguously (a rip's bonus track), and the rows of before that broke
     it go first, a pick's too (its tracklist is the seed's export, whole):
-    a row past a hole, and anywhere the copy's place of a track
-    MusicBrainz's tracklist holds (canon.occurrence.slots_onto_copies) — a
-    track has one place on an album. A disc where MusicBrainz's slots are
-    a part (another edition's leftovers, a numbering that starts past the
-    first) is the copy's to fill, as a disc of its rows alone is."""
+    a row past a hole there, and, anywhere on the album, the copy's place
+    of a track such a disc holds (canon.occurrence.slots_onto_copies) — a
+    track has MusicBrainz's place there. A disc where MusicBrainz's slots
+    are a part (another edition's leftovers, a numbering that starts past
+    the first) is the copy's numbering, as a disc of its rows alone is:
+    its rows fill it, a leftover slot's track at its own place too, so
+    nothing a copy numbers leaves a hole."""
     cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_HOLDS_MB_TRACK}")
     cur.execute(f"DELETE FROM album_tracks t WHERE {_OWN_TAG_ROW} AND {_PAST_A_HOLE}")
     cur.execute(f"""
@@ -357,7 +359,8 @@ def _materialize_owned_tracklists(cur) -> int:
             WHERE mf.track_number IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM album_tracks at2
                                WHERE at2.album_id = av.album_id
-                                 AND at2.track_id = mf.track_id)
+                                 AND at2.track_id = mf.track_id
+                                 AND (at2.source = 'tag' OR {_ON_MB_DISC.format(s='at2')}))
               AND NOT EXISTS (SELECT 1 FROM album_tracks at3
                                WHERE at3.album_id = av.album_id
                                  AND at3.disc = coalesce(mf.disc_number, 1)
@@ -389,8 +392,12 @@ def _mb_whole(source: str, position: str) -> str:
 
 
 _OWN_TAG_ROW = "t.source = 'tag' AND NOT t.imported"
-_HOLDS_MB_TRACK = """EXISTS (SELECT 1 FROM album_tracks m WHERE m.album_id = t.album_id
-                                AND m.track_id = t.track_id AND m.source = 'mb')"""
+# slot {s} on a disc MusicBrainz numbers whole
+_ON_MB_DISC = f"""EXISTS (SELECT 1 FROM album_tracks w WHERE w.album_id = {{s}}.album_id AND w.disc = {{s}}.disc
+                           HAVING {_mb_whole('w.source', 'w.position')})"""
+_HOLDS_MB_TRACK = f"""EXISTS (SELECT 1 FROM album_tracks m WHERE m.album_id = t.album_id
+                                 AND m.track_id = t.track_id AND m.source = 'mb'
+                                 AND {_ON_MB_DISC.format(s='m')})"""
 # a row of a disc MusicBrainz numbers whole, with a place before it that no row holds
 _PAST_A_HOLE = f"""EXISTS (SELECT 1 FROM album_tracks d WHERE d.album_id = t.album_id AND d.disc = t.disc
                             HAVING {_mb_whole('d.source', 'd.position')}
