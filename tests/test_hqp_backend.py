@@ -6995,6 +6995,30 @@ def test_the_benchmark_block_says_why_it_has_no_estimate(monkeypatch):
     assert why(ep, {"mode": 0, "volume": -3.0}, {**lists, "filters": []}) == ("source", ["pcm", "sdm"])
 
 
+def test_cuda_offload_is_a_row_only_where_it_says_something(monkeypatch):
+    """A question for an HQPlayer elsewhere; here its own setting, and no
+    row where its file is not read yet or there is no NVIDIA GPU (B-305)."""
+    import hqp_library
+    from playback import hqp_backend, hqp_benchmark
+    from routers import hqplayer as hqp_router
+    monkeypatch.setattr(hqp_benchmark, "summary", lambda ep: {"job": {"running": True}, "last_run": None})
+    monkeypatch.setattr(hqp_benchmark, "left_on", lambda *a: None)
+
+    def row(here, read, cuda, nvidia, before_setup=False):
+        monkeypatch.setattr(hqp_backend, "_stream_mode", lambda: not here)
+        monkeypatch.setattr(hqp_library, "local_cuda", lambda: (read, cuda))
+        monkeypatch.setattr(hqp_library, "nvidia_here", lambda: nvidia)
+        monkeypatch.setattr(hqp_library, "awaits_host_setup", lambda: before_setup)
+        return hqp_router._benchmark_block({"id": 7}, None, {}, None).get("cuda_read", "no row")
+    assert row(False, False, None, True) is False                  # elsewhere: asked
+    assert row(True, False, None, True) is False                   # its file out of reach: asked
+    assert row(True, False, None, True, before_setup=True) == "no row"   # before ./sautium hqplayer
+    assert row(True, False, None, False) == "no row"               # no NVIDIA GPU: nothing to ask
+    assert row(True, True, "off", False) == "no row"               # a Pi: nothing to say
+    assert row(True, True, "off", True) is True
+    assert row(True, True, "full", False) is True
+
+
 def test_the_assistant_is_told_a_list_hqplayer_did_not_give(fake, monkeypatch):
     from routers import settings as settings_router
     from tools import definitions

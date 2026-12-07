@@ -53,17 +53,50 @@ OUTCOMES = {
     "diagnostics": {"done", "floor", "failed"},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
-# The settings of HQPlayer's the agent writes to its files, and their values
-# (scripts/host_agent.HQP_SETTINGS — a test holds the two together). The
-# device is a card of the host's, by its id: `<id>-<device number>`.
-HQP_SETTINGS = {
-    "auto-family": ("on", "off"),
-    "direct-sdm": ("on", "off"),
-    "log": ("on", "off"),
-    "network": ("on", "off"),
-    "dac-bits": ("0", "16", "24", "32"),
-    "alsa-device": None,
+# The settings of HQPlayer's the agent writes to its files: the one list the
+# HQPlayer screen's "HQPlayer's own settings" draws (each row: the key, the
+# label HQPlayer's Settings dialog gives it, and its values with their
+# words — on/off alone is a switch), and the names the node may ask
+# (scripts/host_agent.HQP_SETTINGS holds the same keys and values: a test
+# holds the two together). The Output row is a card of the host's, by its
+# id: `<id>-<device number>`.
+_ONOFF = (("on", "On"), ("off", "Off"))
+HQP_ROWS = (
+    {"key": "auto-family", "label": "Adaptive rate",
+     "values": (("off", "Off — the rate set"), ("grayed", "Default or lower"),
+                ("on", "A multiple of the source's"))},
+    {"key": "dac-bits", "label": "DAC bits",
+     "values": (("0", "Default"), *((str(b), str(b)) for b in range(8, 33)))},
+    {"key": "dsd-48k", "label": "48k DSD", "values": _ONOFF},
+    {"key": "sdm-pack", "label": "SDM pack", "values": (("none", "None"), ("dop", "DoP"))},
+    {"key": "buffer-time", "label": "Hardware buffer time",
+     "values": (("0", "Default"), *((ms, f"{ms} ms") for ms in ("1", "2", "5", "10", "20", "50", "100", "250")))},
+    {"key": "short-buffer", "label": "Short buffer",
+     "values": (("off", "Off"), ("grayed", "Grayed, as HQPlayer's window shows it"), ("on", "On"))},
+    {"key": "quick-pause", "label": "Quick pause", "values": _ONOFF},
+    {"key": "dsd-6db", "label": "DSD sources: 6 dB gain", "values": _ONOFF,
+     "hint": "Plays DSD files 6 dB louder, as loud as PCM. Some recordings may then distort: turn the volume down "
+             "if they do."},
+    {"key": "direct-sdm", "label": "DirectSDM", "values": _ONOFF},
+    {"key": "multicore", "label": "Multicore DSP", "values": _ONOFF},
+    {"key": "blocks", "label": "Blocks per cycle", "values": (("0", "Default"), *((str(n), str(n)) for n in range(1, 17)))},
+    {"key": "log", "label": "Log file", "values": _ONOFF},
+    {"key": "network", "label": "Control from network", "values": _ONOFF},
+)
+HQP_SETTINGS = {**{row["key"]: tuple(v for v, _ in row["values"]) for row in HQP_ROWS},
+                "alsa-device": None}
+# The start settings, settings.xml's <defaults> (scripts/host_agent.HQP_START — a test holds the two together): each
+# a value of HQPlayer's lists, in the bounded form the agent takes
+HQP_START = {
+    "start-mode": r"-1|0|1",
+    "start-filter": r"\d{1,3}", "start-filter1x": r"\d{1,3}", "start-dither": r"\d{1,3}",
+    "start-samplerate": r"[1-9]\d{4,6}",
+    "start-oversampling": r"\d{1,3}", "start-oversampling1x": r"\d{1,3}", "start-modulator": r"\d{1,3}",
+    "start-bitrate": r"[1-9]\d{6,8}",
 }
+# What the view says of HQPlayer's files beside them, never written: its
+# output backend, and its CUDA offload (the benchmark's context)
+HQP_READ_ONLY = ("output", "cuda")
 HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-\d{1,2}")
 HQP_SET_PREFIX = "hqplayer-set."
 ANSWER_PATH = "/api/host/answer"
@@ -139,7 +172,7 @@ def ask_settings(names: list) -> None:
     logger.info("asked the host agent: %s", ", ".join(names))
 
 
-def settings_names(settings: dict) -> list:
+def settings_names(settings: dict, start: bool = False) -> list:
     """The names of HQPlayer's settings, `hqplayer-set.<key>.<value>`, each
     key and value checked as the agent checks it — a page's mistake is a 422
     and not a refusal from the host."""
@@ -148,11 +181,18 @@ def settings_names(settings: dict) -> list:
     names = []
     for key, value in settings.items():
         value = str(value)
-        if key not in HQP_SETTINGS:
+        if key in HQP_START:
+            # only as read off HQPlayer's own lists (hqp_here.start_settings), never a page's number
+            if not start:
+                raise ValueError(f"{key} is read off HQPlayer, not asked")
+            if not re.fullmatch(HQP_START[key], value):
+                raise ValueError(f"{key} does not take {value!r}")
+        elif key not in HQP_SETTINGS:
             raise ValueError(f"no such setting: {key}")
-        allowed = HQP_SETTINGS[key]
-        if (allowed is None and not HQP_DEVICE.fullmatch(value)) or (allowed is not None and value not in allowed):
-            raise ValueError(f"{key} does not take {value!r}")
+        else:
+            allowed = HQP_SETTINGS[key]
+            if (allowed is None and not HQP_DEVICE.fullmatch(value)) or (allowed is not None and value not in allowed):
+                raise ValueError(f"{key} does not take {value!r}")
         names.append(f"{HQP_SET_PREFIX}{key}.{value}")
     return names
 
@@ -184,7 +224,7 @@ def read_hqplayer(text: Optional[str]) -> Optional[dict]:
              if isinstance(c, dict) and isinstance(c.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_]{1,15}", c["id"])]
     settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
     kept = {}
-    for key in (*HQP_SETTINGS, "output"):
+    for key in (*HQP_SETTINGS, *HQP_START, *HQP_READ_ONLY):
         value = settings.get(key)
         kept[key] = value[:32] if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value) else None
     answering = data.get("answering")

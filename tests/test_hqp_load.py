@@ -615,6 +615,12 @@ def test_note_info_keeps_the_build_and_this_machine(db, monkeypatch):
         [("off", "Example CPU", 32, "Example GPU")]
     # settings that could not be read leave the answer standing ...
     monkeypatch.setattr(hqp_library, "local_cuda", lambda: (False, None))
+    monkeypatch.setattr(hqp_library, "nvidia_here", lambda: True)
+    hqp_library.set_cuda(db.endpoint_id, "full")
+    hqp_library.note_info(db.endpoint_id, info, here=True)
+    assert _q(db, "SELECT cuda::text FROM hqp_endpoints") == [("full",)]
+    # ... but on a machine with no NVIDIA GPU there is no offload to read (B-305)
+    monkeypatch.setattr(hqp_library, "nvidia_here", lambda: False)
     hqp_library.note_info(db.endpoint_id, info, here=True)
     assert _q(db, "SELECT cuda::text FROM hqp_endpoints") == [("off",)]
     # ... settings read with a value never seen are not known: not the old answer
@@ -645,7 +651,7 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
     import hqp_library
     from playback import hqp_diagnostics
     monkeypatch.setattr(hqp_diagnostics, "local_log_dir", lambda: tmp_path)
-    assert hqp_library.local_engine() == (False, None, None, None)
+    assert hqp_library.local_engine()[:4] == (False, None, None, None)
     # each state as Desktop 6.2.4 writes it, named as the manual names it;
     # a pair never seen, half of one, and none at all: not known
     for i, (attr, expect) in enumerate((('adaptive_rate="0" auto_family="0"', "not checked"),
@@ -656,11 +662,70 @@ def test_local_engine_reads_hqplayers_adaptive_output_rate_in_its_three_states(t
         path = tmp_path / "settings.xml"
         path.write_text(f'<?xml version="1.0"?><hqplayer><engine cuda="1" {attr} type="asio"/></hqplayer>')
         os.utime(path, ns=(0, i * 1000))                            # a new version of the file
-        assert hqp_library.local_engine() == (True, "full", expect, None)
+        assert hqp_library.local_engine()[:4] == (True, "full", expect, None)
         assert hqp_library.local_cuda() == (True, "full")
     path.write_text('<?xml version="1.0"?><hqplayer><output/></hqplayer>')
     os.utime(path, ns=(0, 9000))
-    assert hqp_library.local_engine() == (True, None, None, None)
+    assert hqp_library.local_engine()[:4] == (True, None, None, None)
+
+
+def test_on_a_host_agent_node_hqplayers_file_is_read_by_the_agents_view(tmp_path, monkeypatch):
+    """Where the host records HQPlayer's unit, the node reads none of its
+    files itself: the agent's view says them (B-305 item 1)."""
+    import host_channel
+    import hqp_here
+    import hqp_library
+    from playback import hqp_diagnostics
+    monkeypatch.setattr(hqp_diagnostics, "local_log_dir", lambda: tmp_path)
+    (tmp_path / "settings.xml").write_text('<hqplayer><engine cuda="0" type="alsa"/></hqplayer>')
+    view = {"unit": {"loaded": True, "runs_hqplayer": True},
+            "settings": {"cuda": "1", "auto-family": "on", "alsa-device": "Standa-0", "output": "alsa"}}
+    monkeypatch.setattr(host_channel, "available", lambda: True)
+    monkeypatch.setattr(hqp_here, "host_view", lambda: view)
+    assert hqp_library.local_engine()[:4] == (True, "full", "checked", "Standa")
+    # the same answer is the same object: the poller's rate check tells a moved setting by identity
+    assert hqp_library.local_engine() is hqp_library.local_engine()
+    view["settings"] = {"cuda": "2", "auto-family": None, "alsa-device": None, "output": "network"}
+    assert hqp_library.local_engine()[:4] == (True, None, None, None)
+    # no CUDA value in the view (the agent did not read it, or an older agent): CUDA not read, the rest said
+    view["settings"] = {"cuda": None, "auto-family": "grayed", "alsa-device": None, "output": None}
+    assert hqp_library.local_engine()[:3] == (True, None, "grayed")
+    assert hqp_library.local_cuda() == (False, None)
+    # no unit recorded yet (before `./sautium hqplayer`): its file, as before
+    view["unit"] = None
+    assert hqp_library.local_engine().cuda == "off"
+
+
+def test_an_nvidia_gpu_is_known_absent_only_on_a_linux_kernel_without_its_driver(tmp_path, monkeypatch):
+    import sys
+    import hqp_library
+    release = tmp_path / "osrelease"
+    monkeypatch.setattr(hqp_library, "KERNEL_RELEASE", release)
+    monkeypatch.setattr(hqp_library, "NVIDIA_DRIVER", tmp_path / "nvidia")
+    monkeypatch.setattr(sys, "platform", "linux")
+    release.write_text("6.6.51+rpt-rpi-2712\n")
+    assert hqp_library.nvidia_here() is False
+    (tmp_path / "nvidia").write_text("NVRM version")
+    assert hqp_library.nvidia_here() is True
+    (tmp_path / "nvidia").unlink()
+    # a Docker Desktop node on Windows: WSL2's kernel, the GPU the Windows driver's
+    release.write_text("5.15.167.4-microsoft-standard-WSL2\n")
+    assert hqp_library.nvidia_here() is True
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert hqp_library.nvidia_here() is False
+
+
+def test_this_computer_is_named_by_its_board_where_the_kernel_names_no_cpu(monkeypatch):
+    import io
+    import sys
+    from desktop.p2p import identity_pow
+    pi = "processor\t: 0\nBogoMIPS\t: 108.00\nRevision\t: d04170\nModel\t\t: Raspberry Pi 5 Model B Rev 1.0\n"
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(identity_pow, "open", lambda *a, **k: io.StringIO(pi), raising=False)
+    assert identity_pow.cpu_label() == "Raspberry Pi 5 Model B Rev 1.0"
+    x86 = "processor\t: 0\nmodel name\t: Example CPU @ 3.00GHz\n"
+    monkeypatch.setattr(identity_pow, "open", lambda *a, **k: io.StringIO(x86), raising=False)
+    assert identity_pow.cpu_label() == "Example CPU @ 3.00GHz"
 
 
 def test_local_engine_reads_hqplayers_alsa_card_by_its_name(tmp_path, monkeypatch):

@@ -10281,8 +10281,8 @@
      One screen at #more/hqplayer that consolidates the settings
      audiophiles actually touch: Connection (read-only — edited in
      the launcher Wizard), Output (Mode/Rate/Bits), Volume (read,
-     adjusted in Now Playing), Filter (with favourites + a modal
-     full-list picker), Matrix profile (only when profiles exist),
+     adjusted in Now Playing), Filter (a row per slot, each opening
+     its picker with the favourites), Matrix profile (only when profiles exist),
      and Advanced (collapsed shaper). State is fetched on mount;
      manual refresh button picks up changes made via HQP Desktop. */
 
@@ -10371,9 +10371,7 @@
   // rows wherever HQPlayer reports its slots, the one in use (the state's
   // `in_use`) badged "playing", or "next" for the track Play would start;
   // one row, "Filter", where it reports none (HQPlayer 5, whose `filterNx` is
-  // the filter it runs). A favourite's chip is lit (`lit`) only while both
-  // slots hold its filter; `line`, under the favourites, says the slot a tap
-  // sets — none while nothing plays or waits in the queue: a tap sets both.
+  // the filter it runs).
   const HQP_SLOT_HINT = { '1x': '44.1 and 48 kHz sources', nx: '88.2 kHz and above' };
   // What the slot in use (the state's `in_use`, read where the screen reads
   // HQPlayer) follows, from the player's status: playing or paused, the
@@ -10390,8 +10388,7 @@
   function hqpFilterSlots(st, filters, inUse, slotWord) {
     if (!st.slots_reported) {
       const f = hqpFilterSet(st, filters);
-      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }],
-               lit: f ? f.name : null, line: '' };
+      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }] };
     }
     const x1 = (filters || []).find(f => f.index === st.filter1x) || null;
     const nx = hqpFilterSet(st, filters);
@@ -10399,9 +10396,6 @@
                                       badge: inUse && inUse.slot === slot ? inUse.by : '' });
     return {
       rows: [row('1x', '1x', x1), row('nx', 'Nx', nx)],
-      lit: x1 && nx && x1.index === nx.index ? nx.name : null,
-      line: inUse ? `a tap sets the ${inUse.slot === '1x' ? '1x' : 'Nx'} filter — the one ${
-        inUse.by === 'playing' ? 'this track' : 'the next track'} uses` : '',
     };
   }
 
@@ -11347,12 +11341,15 @@
     running: 'Running', stopped: 'Stopped', not_answering: 'Not answering',
     starting: 'Starting…', stopping: 'Stopping…', restarting: 'Restarting…',
   };
-  const HQP_ONOFF = [['auto-family', 'Auto rate family'], ['direct-sdm', 'Direct SDM'],
-                     ['log', 'Log'], ['network', 'Control from network']];
-  const HQP_DAC_BITS = { 0: 'Auto', 16: '16', 24: '24', 32: '32' };
+  // A row of "HQPlayer's own settings" (the node's one list, host_channel
+  // HQP_ROWS) is a switch when its values are on and off alone
+  const hqpHereSwitch = (row) => row.values.length === 2 && row.values.every(([v]) => v === 'on' || v === 'off');
   // The block of the HQPlayer screen, drawn only where the HQPlayer this
   // node drives is on this computer and a host agent is installed.
   // `refused`: a request the node did not take, { act, set }.
+  // Where and as whom (B-305 item 2, B-303's class): the node's folder,
+  // `cd ~/sautium` as the console setup makes it
+  const HQP_HERE_SETUP = 'cd ~/sautium &amp;&amp; ./sautium hqplayer';
   function hqpHereHtml(said, refused) {
     if (!said || !said.agent || !said.here) return '';
     const req = said.requests || {};
@@ -11363,8 +11360,8 @@
       return `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer on this computer</div>
-          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start and stop HQPlayer here once it knows how HQPlayer runs. On this computer, run: <code>./sautium hqplayer</code> ${
-            copyButtonHtml('data-copy-text="./sautium hqplayer"', 'Copy')}</p>
+          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
+            copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
         </section>`;
     }
     const state = hqpHereState(said);
@@ -11394,23 +11391,31 @@
           <div class="hqp-row"><span class="hqp-row-label">Output</span>
             <button class="hqp-select" type="button" data-here-set="alsa-device"${cards.length ? off : ' disabled'}>${
               escapeHtml(card ? card.name || card.id : device || '—')}</button></div>` : '';
-      // "Control from network" is offered only to be turned on: whether
-      // HQPlayer answers this node on loopback with it off is not read yet
-      // (HQP-SERVICE-1 §9's first point, E-1) — off, the node may lose it
-      const onOff = HQP_ONOFF.filter(([key]) => v[key] != null && (key !== 'network' || v[key] === 'off'))
-        .map(([key, label]) => `
-          <div class="hqp-row"><span class="hqp-row-label">${label}</span>
-            <button class="toggle${v[key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${key}"
-                    aria-pressed="${v[key] === 'on'}"${off}><span class="knob"></span></button></div>`).join('');
-      const bits = v['dac-bits'] == null ? '' : `
-          <div class="hqp-row"><span class="hqp-row-label">DAC bits</span>
-            <button class="hqp-select" type="button" data-here-set="dac-bits"${off}>${
-              escapeHtml(HQP_DAC_BITS[v['dac-bits']] || v['dac-bits'])}</button></div>`;
+      // Each row of the one list this HQPlayer's files say. "Control from
+      // network" is offered only to be turned on: whether HQPlayer answers
+      // this node on loopback with it off is not read yet (HQP-SERVICE-1 §9's
+      // first point, E-1) — off, the node may lose it
+      const rows = (said.rows || []).filter(r => v[r.key] != null && (r.key !== 'network' || v[r.key] === 'off'))
+        .map(r => (hqpHereSwitch(r) ? `
+          <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
+            <button class="toggle${v[r.key] === 'on' ? ' on' : ''}${waits ? ' disabled' : ''}" type="button" data-here-set="${r.key}"
+                    aria-pressed="${v[r.key] === 'on'}"${off}><span class="knob"></span></button></div>` : `
+          <div class="hqp-row"><span class="hqp-row-label">${escapeHtml(r.label)}</span>
+            <button class="hqp-select" type="button" data-here-set="${r.key}"${off}>${
+              escapeHtml((r.values.find(([id]) => id === v[r.key]) || [null, v[r.key]])[1])}</button></div>`)
+          // a row's own caution, as the node's list words it (HQP_ROWS `hint`)
+          + (r.hint ? `<p class="hqp-row-hint is-left">${escapeHtml(r.hint)}</p>` : '')).join('');
       const setFailure = refused.set || hqpHereFailure(req, ['hqplayer-set']);
+      // B-305 item 1: its start settings are what it plays with, read off it
+      // by the node — so only while it answers
+      const startRow = state === 'running' ? `
+          <div class="hqp-row"><span class="hqp-row-label">Start settings</span>
+            <button type="button" class="hqp-chip-btn" data-here-start${off}><span>Use what it plays with now</span></button></div>
+          <p class="hqp-row-hint is-left">HQPlayer starts with these after a restart or a reboot of this computer.</p>` : '';
       settings = `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer's own settings</div>
-          ${outputRow}${onOff}${bits}
+          ${startRow}${outputRow}${rows}
           <p class="hqp-row-hint is-left">HQPlayer restarts to take it.</p>
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
         </section>`;
@@ -11611,14 +11616,14 @@
           options: (host.cards || []).map(c => ({ id: c.id === card ? current : `${c.id}-0`, label: c.name || c.id })),
           currentId: current,
         });
-      } else if (key === 'dac-bits') {
-        value = await openSettingsPicker({
-          title: 'DAC bits',
-          options: Object.entries(HQP_DAC_BITS).map(([id, label]) => ({ id, label })),
-          currentId: current,
-        });
       } else {
-        value = el.classList.contains('on') ? 'off' : 'on';
+        const row = (here.rows || []).find(r => r.key === key);
+        value = hqpHereSwitch(row) ? (el.classList.contains('on') ? 'off' : 'on')
+          : await openSettingsPicker({
+            title: row.label,
+            options: row.values.map(([id, label]) => ({ id, label })),
+            currentId: current,
+          });
       }
       if (value == null || value === current) return;
       if (hqpPlaysThrough(here)) {
@@ -11633,9 +11638,24 @@
       paintHere();
       await hqpHere.read();
     }
+    async function hereStart() {
+      if (hqpPlaysThrough(here)) {
+        const ok = await window.confirmDestructive({
+          title: "Make these HQPlayer's start settings?",
+          message: 'HQPlayer restarts to take them — whatever plays through it stops.',
+          confirmText: 'Make them',
+        });
+        if (!ok) return;
+      }
+      hereRefused.set = await askHqpHere('hqplayer-start-settings');
+      paintHere();
+      await hqpHere.read();
+    }
     function onHereClick(e) {
       const act = e.target.closest('[data-here-act]');
       if (act) { onceInFlight(act, () => hereAct(act.dataset.hereAct)); return; }
+      const start = e.target.closest('[data-here-start]');
+      if (start && !start.disabled) { onceInFlight(start, hereStart); return; }
       const set = e.target.closest('[data-here-set]');
       if (set && !set.disabled) onceInFlight(set, () => hereSet(set));
     }
@@ -11739,7 +11759,6 @@
         rate: hqpHeadroomMark((hr.rates || {})[String(currentRateHz)], { onlyShort: true }),
       };
       const profiles = s.matrix_profiles || [];
-      const favourites = s.favorite_filters || [];
       // process_speed is HQPlayer's realtime DSP factor, delivered on the
       // player status SSE (player.js mirrors the latest status onto
       // window.currentStatus). Read it live here for the initial paint; the
@@ -11842,19 +11861,11 @@
           escapeHtml(cur ? cur.label : (knob === 'matrix_profile' ? '(none)' : '—'))}</button>`;
       };
 
-      // Active filter row + the favourites strip below it. Tap on the
-      // active filter or the [All filters] button opens the modal.
-      //
-      // Favourites are stored by name and persist across mode/rate
-      // changes, but HQPlayer only offers a subset of filters for the
-      // current output chain (e.g. closed-form-16M isn't available in
-      // PCM 48k). A favourite missing from the live filter list is
-      // dimmed and inert — the chip stays so the user sees it's still
-      // saved, just not selectable here right now.
-      // Without HQPlayer's filter list no favourite is judged unavailable:
-      // the strip only waits, like the Filter row above it.
+      // The filter rows, one per slot: a tap opens that slot's picker, where
+      // the favourites are (its ★ and Favourites group) — none on the screen
+      // itself: a strip under the rows read as the row's above it, and set
+      // the slot in use (B-305, his word 2026-12-07)
       const filtersMissing = missing.has('filters');
-      const availableNames = new Set((s.filters || []).map(f => f.name));
       // HQPlayer's two filter slots (hqpFilterSlots), each row opening the
       // picker for its slot
       const inUse = s.in_use || null;
@@ -11889,24 +11900,6 @@
              <span class="ab-door-text">Compare by ear<span class="ab-door-sub">Yours against others, without seeing names</span></span>
              ${HQP_CHEVRON}
            </button>`
-        : '';
-      const hasUnavailableFav = !filtersMissing && favourites.some(name => !availableNames.has(name));
-      const favouritesStrip = favourites.length
-        ? `<div class="hqp-fav-strip">${favourites.map(name => {
-            const isCurrent = name === slots.lit;
-            const available = filtersMissing || availableNames.has(name);
-            return `<button type="button" class="hqp-fav-chip${
-              isCurrent ? ' is-current' : ''}${available ? '' : ' is-unavailable'}"${
-              available ? '' : ' title="Not available in the current output mode/rate"'}${
-              waits || filtersMissing ? ' disabled' : ''} data-fav="${escapeHtml(name)}">
-              <span class="hqp-fav-star">★</span>
-              <span class="hqp-fav-name">${escapeHtml(name)}</span>
-            </button>`;
-          }).join('')}</div>${
-            slots.line ? `<p class="hqp-fav-note">${slots.line}</p>` : ''}${
-            hasUnavailableFav
-              ? `<p class="hqp-fav-note">Dimmed filters aren't available in the current output mode/rate.</p>`
-              : ''}`
         : '';
 
       // Bits aren't directly exposed by the Control Protocol — leave
@@ -11991,7 +11984,6 @@
           <div class="hqp-section-label">Filter</div>
           ${filterRows}
           ${rateLine('filter')}
-          ${favouritesStrip}
           ${abDoor}
           <div class="hqp-row">
             <label class="hqp-row-label" for="hqpShaper">${escapeHtml(shaperLabel)} ${shortMark.shaper}</label>
@@ -12060,24 +12052,6 @@
           });
         });
       }
-
-      body.querySelectorAll('.hqp-fav-chip').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const name = btn.dataset.fav;
-          const filt = (s.filters || []).find(f => f.name === name);
-          if (!filt) return;
-          // To the slot in use, read by the route at the tap; to both while
-          // none is known — nothing plays or waits in the queue, or a stream
-          // not played yet — said, as no row is marked
-          serialized('hqp.config', async () => {
-            const out = await postHqpFilter(name, null);
-            if (out && (out.by === 'nothing' || out.by === 'unknown') && !Object.keys(out.failed).length) {
-              notices.toast({ kind: 'info', key: 'hqp.slots', title: 'Set for 1x and Nx' });
-            }
-            await load();
-          });
-        });
-      });
 
       body.querySelectorAll('[data-vol]').forEach(btn => {
         btn.addEventListener('click', () => stepVolume(parseFloat(btn.dataset.vol)));

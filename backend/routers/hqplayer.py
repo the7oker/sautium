@@ -492,12 +492,26 @@ def _benchmark_block(ep: Optional[dict], state: Optional[dict], lists: dict,
     out["left"] = hqp_benchmark.left_on((ep or {}).get("id"), state, lists)
     here = not _stream_mode()
     out.update(cuda=(ep or {}).get("cuda"),
-               cuda_read=here and hqp_library.local_cuda()[0],
                volume_control=bool(state) and hqp_benchmark.mute_level(
                    volume_range, state["volume"]) is not None,
                host=({k: ep.get(f"host_{k}") for k in ("cpu", "cores", "gpu", "ram_gb")}
                      if here and ep else None),
                estimate=None, no_estimate=None, other_modes=[])
+    # CUDA offload: a question of an HQPlayer elsewhere, or here whose file
+    # the node cannot read. Here it is read from its settings, and no row at
+    # all where there is nothing to say — its file not read yet on a host-
+    # agent node before `./sautium hqplayer`, or none to ask of a machine
+    # with no NVIDIA GPU (B-305)
+    if not here:
+        out["cuda_read"] = False
+    else:
+        read, cuda = hqp_library.local_cuda()
+        if read and (cuda not in (None, "off") or hqp_library.nvidia_here()):
+            out["cuda_read"] = True
+        elif not read and hqp_library.nvidia_here() and not hqp_library.awaits_host_setup():
+            # its setting out of the node's reach — no data folder mounted, or an agent's view that does not say
+            # it yet: asked, as of an HQPlayer elsewhere, until a read says it
+            out["cuda_read"] = False
     if out["job"]["running"]:
         return out
     out["no_estimate"] = ("unregistered" if not ep or not ep.get("hqp_engine")
@@ -681,7 +695,7 @@ def set_config(req: ConfigRequest) -> Dict[str, Any]:
 @router.post("/filter")
 def set_filter(req: FilterRequest) -> Dict[str, Any]:
     """A filter by name into one of HQPlayer's two slots, or both (B-264) —
-    the HQPlayer screen's rows and favourites, and the assistant's
+    the HQPlayer screen's rows (each slot's picker), and the assistant's
     hqplayer_set_filter on both its surfaces. The change is change_dsp's —
     one slot set with the other as HQPlayer reports it in the change's own
     sequence (`slot`, _DspChange._knob) — and its answer is too, with `slot`,

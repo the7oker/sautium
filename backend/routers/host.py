@@ -252,6 +252,25 @@ async def hqplayer_set(body: HqpSettings) -> dict:
     return {"asked": "hqplayer-set"}
 
 
+@router.post("/hqplayer-start-settings")
+async def hqplayer_start_settings() -> dict:
+    """B-305 item 1: what HQPlayer plays with now made its start settings — read off HQPlayer's own lists here
+    (hqp_here.start_settings), written by hqplayer-set's file road (HQPlayer restarted to take them)."""
+    import hqp_here
+    try:
+        settings = await asyncio.to_thread(hqp_here.start_settings)
+        names = host_channel.settings_names(settings, start=True)
+        await asyncio.to_thread(hqp_here.remember_dsp)
+        host_channel.ask_settings(names)
+    except (hqp_here.NotRead, host_channel.NoChannel) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except ValueError as e:
+        # a value of HQPlayer's own lists outside the form the agent takes: said, never written
+        raise HTTPException(status_code=409, detail=f"HQPlayer's selection cannot be its start settings: {e}") from e
+    _asked("hqplayer-set")
+    return {"asked": "hqplayer-set", "settings": settings}
+
+
 @router.post("/{verb}")
 async def ask(verb: str) -> dict:
     if verb not in host_channel.VERBS or verb == "hqplayer-set":
