@@ -690,7 +690,7 @@ def set_config(req: ConfigRequest) -> Dict[str, Any]:
 @router.post("/filter")
 def set_filter(req: FilterRequest) -> Dict[str, Any]:
     """A filter by name into one of HQPlayer's two slots, or both (B-264) —
-    the HQPlayer screen's rows and favourites, and the assistant's
+    the HQPlayer screen's rows (each slot's picker), and the assistant's
     hqplayer_set_filter on both its surfaces. The change is change_dsp's —
     one slot set with the other as HQPlayer reports it in the change's own
     sequence (`slot`, _DspChange._knob) — and its answer is too, with `slot`,

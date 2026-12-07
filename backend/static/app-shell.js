@@ -10281,8 +10281,8 @@
      One screen at #more/hqplayer that consolidates the settings
      audiophiles actually touch: Connection (read-only — edited in
      the launcher Wizard), Output (Mode/Rate/Bits), Volume (read,
-     adjusted in Now Playing), Filter (with favourites + a modal
-     full-list picker), Matrix profile (only when profiles exist),
+     adjusted in Now Playing), Filter (a row per slot, each opening
+     its picker with the favourites), Matrix profile (only when profiles exist),
      and Advanced (collapsed shaper). State is fetched on mount;
      manual refresh button picks up changes made via HQP Desktop. */
 
@@ -10371,9 +10371,7 @@
   // rows wherever HQPlayer reports its slots, the one in use (the state's
   // `in_use`) badged "playing", or "next" for the track Play would start;
   // one row, "Filter", where it reports none (HQPlayer 5, whose `filterNx` is
-  // the filter it runs). A favourite's chip is lit (`lit`) only while both
-  // slots hold its filter; `line`, under the favourites, says the slot a tap
-  // sets — none while nothing plays or waits in the queue: a tap sets both.
+  // the filter it runs).
   const HQP_SLOT_HINT = { '1x': '44.1 and 48 kHz sources', nx: '88.2 kHz and above' };
   // What the slot in use (the state's `in_use`, read where the screen reads
   // HQPlayer) follows, from the player's status: playing or paused, the
@@ -10390,8 +10388,7 @@
   function hqpFilterSlots(st, filters, inUse, slotWord) {
     if (!st.slots_reported) {
       const f = hqpFilterSet(st, filters);
-      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }],
-               lit: f ? f.name : null, line: '' };
+      return { rows: [{ slot: 'both', label: 'Filter', filter: f, hint: '', badge: '' }] };
     }
     const x1 = (filters || []).find(f => f.index === st.filter1x) || null;
     const nx = hqpFilterSet(st, filters);
@@ -10399,9 +10396,6 @@
                                       badge: inUse && inUse.slot === slot ? inUse.by : '' });
     return {
       rows: [row('1x', '1x', x1), row('nx', 'Nx', nx)],
-      lit: x1 && nx && x1.index === nx.index ? nx.name : null,
-      line: inUse ? `a tap sets the ${inUse.slot === '1x' ? '1x' : 'Nx'} filter — the one ${
-        inUse.by === 'playing' ? 'this track' : 'the next track'} uses` : '',
     };
   }
 
@@ -11739,7 +11733,6 @@
         rate: hqpHeadroomMark((hr.rates || {})[String(currentRateHz)], { onlyShort: true }),
       };
       const profiles = s.matrix_profiles || [];
-      const favourites = s.favorite_filters || [];
       // process_speed is HQPlayer's realtime DSP factor, delivered on the
       // player status SSE (player.js mirrors the latest status onto
       // window.currentStatus). Read it live here for the initial paint; the
@@ -11842,19 +11835,11 @@
           escapeHtml(cur ? cur.label : (knob === 'matrix_profile' ? '(none)' : '—'))}</button>`;
       };
 
-      // Active filter row + the favourites strip below it. Tap on the
-      // active filter or the [All filters] button opens the modal.
-      //
-      // Favourites are stored by name and persist across mode/rate
-      // changes, but HQPlayer only offers a subset of filters for the
-      // current output chain (e.g. closed-form-16M isn't available in
-      // PCM 48k). A favourite missing from the live filter list is
-      // dimmed and inert — the chip stays so the user sees it's still
-      // saved, just not selectable here right now.
-      // Without HQPlayer's filter list no favourite is judged unavailable:
-      // the strip only waits, like the Filter row above it.
+      // The filter rows, one per slot: a tap opens that slot's picker, where
+      // the favourites are (its ★ and Favourites group) — none on the screen
+      // itself: a strip under the rows read as the row's above it, and set
+      // the slot in use (B-305, his word 2026-12-07)
       const filtersMissing = missing.has('filters');
-      const availableNames = new Set((s.filters || []).map(f => f.name));
       // HQPlayer's two filter slots (hqpFilterSlots), each row opening the
       // picker for its slot
       const inUse = s.in_use || null;
@@ -11889,24 +11874,6 @@
              <span class="ab-door-text">Compare by ear<span class="ab-door-sub">Yours against others, without seeing names</span></span>
              ${HQP_CHEVRON}
            </button>`
-        : '';
-      const hasUnavailableFav = !filtersMissing && favourites.some(name => !availableNames.has(name));
-      const favouritesStrip = favourites.length
-        ? `<div class="hqp-fav-strip">${favourites.map(name => {
-            const isCurrent = name === slots.lit;
-            const available = filtersMissing || availableNames.has(name);
-            return `<button type="button" class="hqp-fav-chip${
-              isCurrent ? ' is-current' : ''}${available ? '' : ' is-unavailable'}"${
-              available ? '' : ' title="Not available in the current output mode/rate"'}${
-              waits || filtersMissing ? ' disabled' : ''} data-fav="${escapeHtml(name)}">
-              <span class="hqp-fav-star">★</span>
-              <span class="hqp-fav-name">${escapeHtml(name)}</span>
-            </button>`;
-          }).join('')}</div>${
-            slots.line ? `<p class="hqp-fav-note">${slots.line}</p>` : ''}${
-            hasUnavailableFav
-              ? `<p class="hqp-fav-note">Dimmed filters aren't available in the current output mode/rate.</p>`
-              : ''}`
         : '';
 
       // Bits aren't directly exposed by the Control Protocol — leave
@@ -11991,7 +11958,6 @@
           <div class="hqp-section-label">Filter</div>
           ${filterRows}
           ${rateLine('filter')}
-          ${favouritesStrip}
           ${abDoor}
           <div class="hqp-row">
             <label class="hqp-row-label" for="hqpShaper">${escapeHtml(shaperLabel)} ${shortMark.shaper}</label>
@@ -12060,24 +12026,6 @@
           });
         });
       }
-
-      body.querySelectorAll('.hqp-fav-chip').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const name = btn.dataset.fav;
-          const filt = (s.filters || []).find(f => f.name === name);
-          if (!filt) return;
-          // To the slot in use, read by the route at the tap; to both while
-          // none is known — nothing plays or waits in the queue, or a stream
-          // not played yet — said, as no row is marked
-          serialized('hqp.config', async () => {
-            const out = await postHqpFilter(name, null);
-            if (out && (out.by === 'nothing' || out.by === 'unknown') && !Object.keys(out.failed).length) {
-              notices.toast({ kind: 'info', key: 'hqp.slots', title: 'Set for 1x and Nx' });
-            }
-            await load();
-          });
-        });
-      });
 
       body.querySelectorAll('[data-vol]').forEach(btn => {
         btn.addEventListener('click', () => stepVolume(parseFloat(btn.dataset.vol)));
