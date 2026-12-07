@@ -679,7 +679,9 @@ nice 19 on the share's two; beside four busy loops at normal priority
 (HQPlayer's stand-in) the bio pass 125 → 31 %, and a person's bio search
 during it 626 → 352 ms at the median; with the pass alone the search took
 204–219 ms against 205–210 once the VM's idle CPUs were kept awake
-(Hyper-V's wake of a halted vCPU made it 230–250 ms otherwise).
+(Hyper-V's wake of a halted vCPU made it 230–250 ms otherwise). The
+arm64 torch under qemu on four CPUs, a forward loop on a thread of its
+own: 399 → 209 % of one CPU, its churned teams in the share with it.
 
 **The quiet hours** (since 2026-12-07, QUIET-PI-1): a second reason on the
 same switch. A hold of the heavy class (`hold(quiet=True)`,

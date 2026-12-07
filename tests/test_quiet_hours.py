@@ -527,6 +527,7 @@ def routes(monkeypatch):
     monkeypatch.setattr(s, "_write", store.__setitem__)
     monkeypatch.setattr(s, "_read", lambda k: store.get(k, s._DEFAULTS.get(k)))
     monkeypatch.setattr(s, "db_execute", said.append)
+    monkeypatch.setattr(s, "_hours_zone_known", None)
     monkeypatch.setattr(s.nightly, "changed", lambda: woke.append("night"))
     monkeypatch.setattr(s.quiet_hours, "changed", lambda: woke.append("quiet"))
     monkeypatch.setattr(s, "_hardware_state", lambda: {"quiet": s._quiet_state()})
@@ -586,14 +587,20 @@ def test_the_first_page_says_the_persons_zone_once(routes):
 
 
 def test_the_connection_asks_for_the_zone_while_the_node_knows_none(routes, monkeypatch):
+    """Known as the hours were last resolved — at the start, at every change
+    —, never read from the database on a connection's way in."""
     import asyncio
     s = routes.s
+    monkeypatch.setattr(s, "_hours_zone_known", None)
     monkeypatch.setattr(s, "_guidance_word", lambda stream: None)
     monkeypatch.setattr(s._guidance, "said", {"seq": 1})
     stream = types.SimpleNamespace(id="ab12")
-    assert asyncio.run(s.library_connect_words(stream))[1] == ("stream", {"id": "ab12", "asks_zone": True})
-    routes.store["quiet.window_zone"] = "Europe/Kyiv"
-    assert asyncio.run(s.library_connect_words(stream))[1] == ("stream", {"id": "ab12", "asks_zone": False})
+    words = lambda: asyncio.run(s.library_connect_words(stream))[1]
+    assert words() == ("stream", {"id": "ab12", "asks_zone": False})      # not resolved yet
+    s.quiet_changed()
+    assert words() == ("stream", {"id": "ab12", "asks_zone": True})
+    s.put_quiet_zone(s.QuietZone(zone="Europe/Kyiv"))
+    assert words() == ("stream", {"id": "ab12", "asks_zone": False})
 
 
 def test_hours_merged_from_a_backup_are_resolved_again(routes):

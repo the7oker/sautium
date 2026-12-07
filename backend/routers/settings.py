@@ -1003,11 +1003,19 @@ nightly = NightlyCheck((mb_job, lb_job), read=_read, quiet=quiet_window)
 quiet_hours = load_meter.QuietHours(read=quiet_window)
 
 
+# Whether the person's zone for the hours is known, as quiet_changed last
+# read it — None before the start resolved them: a connection asks the page
+# for its zone only while it is False (library_connect_words)
+_hours_zone_known: Optional[bool] = None
+
+
 def quiet_changed() -> None:
     """The hours as this node keeps them now: read again by the boundary's
     thread and by the night's window that follows them, and said to a
     launcher's process (load_meter.QUIET_SETTING on QUIET_CHANNEL), which
     runs no profile to resolve the default with."""
+    global _hours_zone_known
+    _hours_zone_known = bool(_read("quiet.window_zone"))
     window = quiet_window()
     _write(load_meter.QUIET_SETTING,
            None if window is None else {"start": window.start, "hours": window.hours, "zone": window.zone})
@@ -2536,8 +2544,8 @@ async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]
     """What a connection is told at its start: a wake (it may have missed
     some), its name — and, while the node knows no zone for the person's
     hours, that it asks the page's (put_quiet_zone) —, the trail."""
-    asks_zone = not await asyncio.to_thread(_read, "quiet.window_zone")
-    words: List[Tuple[str, Any]] = [("wake", None), ("stream", {"id": stream.id, "asks_zone": asks_zone})]
+    words: List[Tuple[str, Any]] = [("wake", None),
+                                    ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False})]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
