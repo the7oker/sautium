@@ -1,0 +1,120 @@
+"""The DSP put back after a restart the node asked for, judged by what
+HQPlayer reads back — never by its Set*'s acceptance (HQP-HERE-2, B-305:
+five put-backs on the master each logged ok and the filters stayed
+HQPlayer's start defaults)."""
+import logging
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_hqp_backend import _read_on, fake, listens, output  # noqa: E402,F401
+
+import hqp_here  # noqa: E402
+
+_MODES = (("[source]", -1), ("PCM", 0), ("SDM (DSD)", 1))
+_RATES = (0, 44100, 88200, 768000)
+_FILTERS = ("none", "IIR", "poly-sinc-lp", "poly-sinc-gauss-long", "sinc-L", "aclean-sinc-short",
+            "aclean-sinc-long", "poly-sinc-gauss-hires-lp")
+_SHAPERS = ("none", "TPDF", "NS5", "LNS15")
+
+
+class Selection:
+    """HQPlayer's DSP selection behind the fake's control: one list each,
+    Set* moving the selection — or, `taken=False` for the filters, answering
+    OK and keeping what it had (the master's case, whatever its cause)."""
+
+    def __init__(self, fake):
+        self.fake = fake
+        self.at = {"mode": 1, "rate": 3, "nx": 6, "x1": 5, "shaper": 3}
+        self.filters_taken = True
+        orig = fake._dispatch
+
+        def dispatch(cmd, attrs):
+            answer = self._answer(cmd, attrs)
+            if answer is None:
+                return orig(cmd, attrs)
+            with fake._lock:
+                fake.commands.append((cmd, attrs))
+            return answer
+        fake._dispatch = dispatch
+
+    def start_defaults(self):
+        """What a restart comes back with: the file's defaults."""
+        self.at = {"mode": 0, "rate": 0, "nx": 2, "x1": 2, "shaper": 1}
+
+    def _answer(self, cmd, attrs):
+        at = self.at
+        if cmd == "GetModes":
+            return "<GetModes>" + "".join(f'<ModesItem index="{i}" name="{n}" value="{v}"/>'
+                                          for i, (n, v) in enumerate(_MODES)) + "</GetModes>"
+        if cmd == "GetRates":
+            return "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>'
+                                          for i, r in enumerate(_RATES)) + "</GetRates>"
+        if cmd == "GetFilters":
+            return "<GetFilters>" + "".join(f'<FiltersItem index="{i}" name="{n}" value="{40 + i}" arg="0"/>'
+                                            for i, n in enumerate(_FILTERS)) + "</GetFilters>"
+        if cmd == "GetShapers":
+            return "<GetShapers>" + "".join(f'<ShapersItem index="{i}" name="{n}" value="{i}"/>'
+                                            for i, n in enumerate(_SHAPERS)) + "</GetShapers>"
+        if cmd == "State":
+            return (f'<State mode="{at["mode"]}" rate="{at["rate"]}" filter="{at["nx"]}" filter1x="{at["x1"]}" '
+                    f'filterNx="{at["nx"]}" shaper="{at["shaper"]}" volume="-3"/>')
+        if cmd == "SetMode":
+            at["mode"] = int(attrs["value"])
+        elif cmd == "SetRate":
+            at["rate"] = int(attrs["value"])
+        elif cmd == "SetShaping":
+            at["shaper"] = int(attrs["value"])
+        elif cmd == "SetFilter":
+            if self.filters_taken:
+                at["nx"] = int(attrs["value"])
+                at["x1"] = int(attrs.get("value1x", attrs["value"]))
+        else:
+            return None
+        return f'<{cmd} result="OK"/>'
+
+
+@pytest.fixture
+def selection(fake, output, monkeypatch):
+    monkeypatch.setattr(hqp_here, "here", lambda: ("127.0.0.1", fake.port))
+    return Selection(fake)
+
+
+def _restart(selection):
+    hqp_here.remember_dsp()
+    selection.start_defaults()
+    hqp_here.after_restart("done", {"answering": True})
+
+
+def test_a_put_back_is_judged_by_what_hqplayer_reads_back_and_says_the_names(selection, caplog):
+    caplog.set_level(logging.INFO, logger="hqp_here")
+    _restart(selection)
+    assert selection.at == {"mode": 1, "rate": 3, "nx": 6, "x1": 5, "shaper": 3}
+    said = [r.getMessage() for r in caplog.records if "put back" in r.getMessage()]
+    assert said == ["HQPlayer restarted; its DSP put back: PCM, 1x aclean-sinc-short, Nx aclean-sinc-long, "
+                    "LNS15, 768 kHz"]
+
+
+def test_a_put_back_hqplayer_accepted_and_did_not_take_is_said_with_both_names(selection, caplog):
+    caplog.set_level(logging.INFO, logger="hqp_here")
+    selection.filters_taken = False
+    _restart(selection)
+    said = [r for r in caplog.records if "put back" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING]
+    assert said[0].getMessage() == (
+        "HQPlayer restarted; its DSP put back did not hold: asked PCM, 1x aclean-sinc-short, Nx aclean-sinc-long, "
+        "LNS15, 768 kHz, it reads PCM, 1x poly-sinc-lp, Nx poly-sinc-lp, LNS15, 768 kHz (nothing refused)")
+
+
+def test_held_reads_of_a_moved_mode_keep_no_lists_to_name_it_by(fake, output):
+    mgr, b = output
+    state = {"mode": 1, "rate": 3, "filter1x": 5, "filterNx": 6, "shaper": 3}
+    lists = {"modes": [], "rates": [], "filters": [], "shapers": []}
+    b._rate_reads = (state, lists)
+    b._rate_sampled(dict(state, shaper=2))
+    assert b._rate_reads == (dict(state, shaper=2), lists)
+    b._rate_sampled(dict(state, mode=2))
+    assert b._rate_reads == (dict(state, mode=2), None)

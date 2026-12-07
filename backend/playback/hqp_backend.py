@@ -73,7 +73,7 @@ def _notify_notices() -> None:
     db_execute("NOTIFY sautium_notices")
 
 
-def change_dsp(knobs: Dict[str, Any]) -> Dict[str, Any]:
+def change_dsp(knobs: Dict[str, Any], whole: bool = False) -> Dict[str, Any]:
     """The one DSP change path — the HQPlayer screen's /config and the
     assistant's DSP tools — on the selected HQPlayer's link, as one intent
     (dsp). Each knob's Set*, in DSP_KNOBS' order, then a <Status/> held on
@@ -101,9 +101,12 @@ def change_dsp(knobs: Dict[str, Any]) -> Dict[str, Any]:
     another controller's, or the old queue's while a replace still adds —
     is not ours to resume. Raises OutputHeld or Dropped while the output is
     lent (or its link let go), Building while HQPlayer builds, NotAnswering
-    while it answers nothing past a short silence."""
+    while it answers nothing past a short silence. `whole`: the answer
+    waits for the change's end, its builds included — for a caller with no
+    person waiting (the put-back after a restart, which reads HQPlayer back
+    only then)."""
     return _DspChange(hqp_link.chosen(),
-                      {k: v for k, v in knobs.items() if v is not None}).answer()
+                      {k: v for k, v in knobs.items() if v is not None}).answer(whole)
 
 
 # The knobs a change names, with the list each name is read from
@@ -132,10 +135,11 @@ class _DspChange:
         self.error: Optional[Exception] = None
         self.done = False
         self.ready = threading.Event()
+        self.finished = threading.Event()
 
-    def answer(self) -> Dict[str, Any]:
+    def answer(self, whole: bool = False) -> Dict[str, Any]:
         threading.Thread(target=self._run, daemon=True, name="hqp-dsp-change").start()
-        self.ready.wait()
+        (self.finished if whole else self.ready).wait()
         if self.done and self.error is not None:
             raise self.error
         if self.done:
@@ -152,6 +156,12 @@ class _DspChange:
         self.failed.update({k: f"not sent: {why}" for k in self._pending()})
 
     def _run(self) -> None:
+        try:
+            self._carry_out()
+        finally:
+            self.finished.set()
+
+    def _carry_out(self) -> None:
         from playback.manager import OutputHeld, manager
         link = self.link
         status = None
@@ -3667,7 +3677,10 @@ class HqpBackend(PlayerBackend):
         held = self._rate_reads
         knobs = ("mode", "rate", "filter1x", "filterNx", "shaper")
         if held is not None and any(dsp.get(k) != held[0].get(k) for k in knobs):
-            self._rate_reads = (dsp, held[1])
+            # Another mode's lists number its selection otherwise: none is
+            # held for it until they are read again (a put-back named from
+            # them would name other filters — B-305)
+            self._rate_reads = (dsp, held[1] if dsp.get("mode") == held[0].get("mode") else None)
             self._rate_event(*(("lists",) if dsp.get("mode") != held[0].get("mode") else ()))
 
     def _rate_judge(self, reads: tuple, playing: Optional[tuple]) -> None:
