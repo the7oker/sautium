@@ -460,9 +460,9 @@ def _raw_px_in(css: str, sheet: str) -> list:
 def test_the_phone_design_is_one_picture_at_every_width():
     """FLUID-SCALE-1 (the owner's decision of 2026-12-07): the root font-size
     follows the viewport's width up to the frame's breakpoint, so a screen
-    under 768 shows the 360 design scaled to its width, and a check at 360
+    under 600 shows the 360 design scaled to its width, and a check at 360
     is a check of every such width; under 360 it holds at 13 px, so a page
-    zoom grows the page; from 768 the frame's own fixed base (16 px), where
+    zoom grows the page; from 600 the frame's own fixed base (16 px), where
     nothing scales with the width. That holds while every length the design
     draws is in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
     width attribute) stays the same on a wider phone while all around it
@@ -478,10 +478,11 @@ def test_the_phone_design_is_one_picture_at_every_width():
     found = []
     for sheet in ("tokens.css", "style.css"):
         css = re.sub(r"/\*.*?\*/", "", (STATIC / sheet).read_text(encoding="utf-8"), flags=re.S)
-        # any length a query names (min-/max-width, a range, em at the browser's 16 px), never one a phone has
+        # any length a query names (min-/max-width, a range, em at the browser's 16 px), never one a phone in
+        # portrait has: the frame opens at 600, the compact/medium boundary
         for query in re.findall(r"@(?:media|container)[^{]*", css):
             for size, unit in re.findall(r"([\d.]+)(px|r?em)\b", query):
-                assert float(size) * (1 if unit == "px" else 16) >= 768, \
+                assert float(size) * (1 if unit == "px" else 16) >= 600, \
                     f"{sheet}: a breakpoint inside the phone range: {query.strip()}"
         found += _raw_px_in(css, sheet)
     tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
@@ -490,7 +491,7 @@ def test_the_phone_design_is_one_picture_at_every_width():
     assert " ".join(root["font-size"].split()) == "max(var(--base) * 1px, 100vw / var(--design-viewport) * var(--base))"
     assert (root["--base"], root["--design-viewport"], root["--frame-base"]) == ("13", "360", "16")
     # the tablet and desktop frame has its own base, one knob
-    frame = re.search(r"@media \(min-width: 768px\) \{(.*)", tokens, re.S).group(1)
+    frame = re.search(r"@media \(min-width: 600px\) \{(.*)", tokens, re.S).group(1)
     assert _rule(frame, ":root")["font-size"] == "calc(var(--frame-base) * 1px)"
     css = _css()
     adjusts = {}

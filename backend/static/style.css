@@ -8130,7 +8130,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .album-side { display: contents; }
 
 /* More-section windows exist only on the tablet, but a browser window can
-   shrink beneath 768px with one open: then it is simply the section,
+   shrink beneath 600px with one open: then it is simply the section,
    full-screen, the way the phone shows it. The window is a screen-level
    layer. Tablet layer order, bottom up: mini-player 49, rail 50, the More
    card 52 (over the chrome, as drawn), the window 55, then every task
@@ -8153,12 +8153,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .route-window .guide-puck { bottom: var(--space-4); }
 
 /* =====================================================================
- * Tablet layout mode (>= 768px) — backend/static/CLAUDE.md §"Layout
- * modes". The same DOM: the tab bar becomes a nav rail, the mini-player
- * a bar beside it, every sheet the phone screen in a centred card over
- * a scrim. Nothing here changes a size; only where the chrome sits.
+ * Tablet layout mode (>= 600px, the compact/medium boundary; 768 until
+ * 2026-12-07) — backend/static/CLAUDE.md §"Layout modes". The same DOM:
+ * the tab bar becomes a nav rail, the mini-player a bar beside it,
+ * every sheet the phone screen in a centred card over a scrim. Nothing
+ * here changes a size; only where the chrome sits.
  * ===================================================================== */
-@media (min-width: 768px) {
+@media (min-width: 600px) {
   .bottom-nav {
     top: 0;
     bottom: 0;
