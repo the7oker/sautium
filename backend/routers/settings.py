@@ -122,6 +122,7 @@ class _LibraryStream:
         self.models_hold = None         # its page's search session (put_stream_models), under the same lock
         self.models_seq = 0
         self.guidance_sent = None       # the tasks of the last `guidance` said to it (the loop's alone)
+        self.albums_owed: set = set()   # the albums and artists `albums` is owed for (the loop's alone)
 
     def owe(self, kind: str) -> None:
         self.loop.call_soon_threadsafe(self._owe, kind)
@@ -129,6 +130,13 @@ class _LibraryStream:
     def _owe(self, kind: str) -> None:
         self._owed.add(kind)
         self.evt.set()
+
+    def owe_albums(self, ids: set) -> None:
+        self.loop.call_soon_threadsafe(self._owe_albums, ids)
+
+    def _owe_albums(self, ids: set) -> None:
+        self.albums_owed |= ids
+        self._owe("albums")
 
     def take(self) -> set:
         owed, self._owed = self._owed, set()
@@ -154,6 +162,22 @@ def _tell_library_streams(kind: str) -> None:
             # Loop closed; the stream leaves the list in its generator's
             # finally block.
             continue
+
+def tell_albums(ids: set) -> None:
+    """The albums whose MusicBrainz credit was derived again, and the artists
+    their credit named before or after (credits.AlbumCredits): each page's
+    connection is sent `albums` with the ids, and an open album or artist page
+    among them asks its payload again."""
+    with _library_sse_lock:
+        streams = list(_library_streams)
+    for stream in streams:
+        try:
+            stream.owe_albums(set(ids))
+        except RuntimeError:
+            # Loop closed; the stream leaves the list in its generator's
+            # finally block.
+            continue
+
 
 # AI-canonization run: a background thread resolves the residue, its batch
 # progress and the AI's reasoning said to the More→AI screen as the Library
@@ -2470,9 +2494,12 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here", "albums"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here"):
         if screen in owed:
             words.append((screen, {}))
+    if "albums" in owed:
+        words.append(("albums", {"ids": sorted(stream.albums_owed)}))
+        stream.albums_owed = set()
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))

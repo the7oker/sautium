@@ -5792,13 +5792,17 @@
   }
   window.addEventListener('sautium:reach', e => reachChanged(e.detail));
   // The node derived albums' MusicBrainz credits again (the Library stream's
-  // `albums`: a group bound, a copy come, an answer arrived): an open album
-  // or artist page asks its payload again and redraws only when it differs.
-  libraryWake.onEvent('albums', () => _reachScreens.forEach(ref => {
-    const screen = ref.deref();
-    if (!screen) _reachScreens.delete(ref);
-    else if (screen.isConnected && screen.classList.contains('detail-screen')) refreshReach(screen);
-  }));
+  // `albums`: a group bound, a copy come, an answer arrived), naming the
+  // albums and the artists their credits name: an open album or artist page
+  // among them asks its payload again and redraws only when it differs.
+  libraryWake.onEvent('albums', said => {
+    const ids = new Set((said && said.ids) || []);
+    _reachScreens.forEach(ref => {
+      const screen = ref.deref();
+      if (!screen) _reachScreens.delete(ref);
+      else if (screen.isConnected && ids.has(screen.dataset.creditsOf)) refreshReach(screen);
+    });
+  });
 
   async function renderArtist(root, artistId, selectedMbid) {
     const screen = document.createElement('div');
@@ -5816,6 +5820,7 @@
       const text = await resp.text();
       d = JSON.parse(text);
       followReach(screen, url, text, () => renderArtist(root, artistId, selectedMbid));
+      screen.dataset.creditsOf = artistId;
     } catch (err) {
       screen.innerHTML = `<div class="placeholder-screen">
         <p class="placeholder-body">${unreachableCopy(err, 'Artist not found.')}</p>
@@ -6444,6 +6449,7 @@
         // What opens here may change under the open page (its disk pulled or
         // put back): asked again then, repainted only when it says otherwise
         followReach(screen, url, text, loadAndRender);
+        screen.dataset.creditsOf = albumId;
       } catch (err) {
         if (mySeq !== loadSeq) return;
         screen.innerHTML = `<div class="placeholder-screen">

@@ -494,9 +494,10 @@ def _phantom_credit(album_id: str, rg_mbid: Optional[str]) -> list:
     if not rg_mbid:
         return []
     from credits import album_credit_live
-    performers = {r["artist_id"] for r in db_query("""
-        SELECT DISTINCT ta.artist_id::text AS artist_id FROM album_tracks atr
+    performers = {r["artist_id"]: r["name"] for r in db_query("""
+        SELECT DISTINCT a.id::text AS artist_id, a.name FROM album_tracks atr
           JOIN track_artists ta ON ta.track_id = atr.track_id
+          JOIN artists a ON a.id = ta.artist_id
          WHERE atr.album_id = %(id)s::uuid""", {"id": album_id})}
     return [{"position": r["position"], "name": r["name"], "join_phrase": r["join_phrase"] or "",
              "artist_id": r["artist_id"], "mb_name": r["mb_name"]}

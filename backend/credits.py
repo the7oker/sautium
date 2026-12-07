@@ -13,9 +13,10 @@ relations) are CREDITS-MB's; nothing here touches them."""
 import logging
 import re
 import threading
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set
 
-from psycopg2.extras import execute_values
+import psycopg2
+from psycopg2.extras import RealDictCursor, execute_values
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -495,7 +496,12 @@ def _special(mbid: str) -> bool:
     return mbid in SPECIAL_PURPOSE_ARTISTS
 
 
-def _read_credits(pairs: List[tuple], ask: bool) -> tuple:
+def _rows(cur, sql: str, params: dict) -> List[dict]:
+    cur.execute(sql, params)
+    return [dict(r) for r in cur.fetchall()]
+
+
+def _read_credits(cur, pairs: List[tuple], ask: bool) -> tuple:
     """The credit rows of each (album, group) — the dump's, or on a node fed
     by slices MusicBrainz's kept answer — and the albums whose group's answer
     is not here yet. With `ask`, those are asked for (subject `album_credit`,
@@ -506,26 +512,31 @@ def _read_credits(pairs: List[tuple], ask: bool) -> tuple:
     import mb_answers
     params = {"a": [p[0] for p in pairs], "g": [p[1] for p in pairs]}
     if not mb_answers.required():
-        return db_query(_DUMP_CREDIT_SQL, params), set()
-    waiting = db_query(_UNANSWERED_SQL, params)
+        return _rows(cur, _DUMP_CREDIT_SQL, params), set()
+    waiting = _rows(cur, _UNANSWERED_SQL, params)
     if ask:
         for r in waiting:
             mb_answers.enqueue([("release_group", r["rg"])], mb_answers.PRIORITY_OWNED,
                                "album_credit", r["album_id"])
-    return db_query(_ANSWER_CREDIT_SQL, params), {r["album_id"] for r in waiting}
+    return _rows(cur, _ANSWER_CREDIT_SQL, params), {r["album_id"] for r in waiting}
 
 
-def _resolve(rows: List[dict], performers: Dict[str, Set[str]], mint: bool) -> Dict[str, str]:
-    """Each credit row's artist (`artist_id` set on the row, None for a
-    special-purpose name or, without `mint`, a name with no row): the row
+def _resolve(cur, rows: List[dict], performers: Dict[str, Dict[str, str]], mint: bool) -> None:
+    """Each credit row's artist (`artist_id` on the row; None for a
+    special-purpose name or, without `mint`, a name no row holds): the row
     bound to its MBID; else a performer of the album's tracks the credited or
-    MusicBrainz's name is (a tag's spelling, the orchestra's featured row);
-    else the row of MusicBrainz's name. Returns the rows to mint, id → name."""
+    MusicBrainz's name is, by the identity rule or by the name a row holds (a
+    tag's spelling, the orchestra's featured row); else the row holding
+    MusicBrainz's name, whatever name its id was minted from (artists.name is
+    unique: a canon rename keeps the id); else, with `mint`, a row minted by
+    the identity rule — read back by name in the same transaction, so a row
+    of that name a concurrent writer made is the one taken. `performers`:
+    album → {artist id: name}."""
     mbids = sorted({r["mbid"] for r in rows})
-    bound = {r["mbid"]: r["artist_id"] for r in db_query(
-        "SELECT mbid::text AS mbid, artist_id::text AS artist_id FROM artist_mbids "
-        "WHERE mbid = ANY(CAST(%(m)s AS uuid[]))", {"m": mbids})} if mbids else {}
-    named: Dict[str, str] = {}
+    bound = {r["mbid"]: r["artist_id"] for r in _rows(cur, """
+        SELECT mbid::text AS mbid, artist_id::text AS artist_id FROM artist_mbids
+         WHERE mbid = ANY(CAST(%(m)s AS uuid[]))""", {"m": mbids})} if mbids else {}
+    unresolved = []
     for r in rows:
         r["artist_id"] = None
         if _special(r["mbid"]):
@@ -533,90 +544,126 @@ def _resolve(rows: List[dict], performers: Dict[str, Set[str]], mint: bool) -> D
         if r["mbid"] in bound:
             r["artist_id"] = bound[r["mbid"]]
             continue
-        mb_name = (r["mb_name"] or r["name"])[:NAME_MAX]
-        own = performers.get(r["album_id"], set())
-        r["artist_id"] = next((i for i in (str(artist_uuid(r["name"][:NAME_MAX])), str(artist_uuid(mb_name)))
-                               if i in own), None) or str(artist_uuid(mb_name))
-        if r["artist_id"] not in own:
-            named[r["artist_id"]] = mb_name
-    if not named:
-        return {}
-    held = {r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE id = ANY(CAST(%(i)s AS uuid[]))",
-                                      {"i": sorted(named)})}
-    missing = {i: n for i, n in named.items() if i not in held}
-    if not mint:
-        for r in rows:
-            if r["artist_id"] in missing:
-                r["artist_id"] = None
-        return {}
-    return missing
+        r["mb_name"] = (r["mb_name"] or r["name"])[:NAME_MAX]
+        own = performers.get(r["album_id"], {})
+        names = (r["name"][:NAME_MAX], r["mb_name"])
+        ids = {str(artist_uuid(n)) for n in names}
+        r["artist_id"] = next((i for i, n in own.items() if i in ids or n in names), None)
+        if r["artist_id"] is None:
+            unresolved.append(r)
+    if not unresolved:
+        return
+    names = sorted({r["mb_name"] for r in unresolved})
+    by_name = {r["name"]: r["id"] for r in _rows(
+        cur, "SELECT name, id::text AS id FROM artists WHERE name = ANY(%(n)s)", {"n": names})}
+    missing = sorted(n for n in names if n not in by_name)
+    if missing and mint:
+        execute_values(cur, "INSERT INTO artists (id, name, name_latin) VALUES %s ON CONFLICT DO NOTHING",
+                       [(str(artist_uuid(n)), n, latinize(n)) for n in missing], template="(%s::uuid, %s, %s)")
+        by_name.update({r["name"]: r["id"] for r in _rows(
+            cur, "SELECT name, id::text AS id FROM artists WHERE name = ANY(%(n)s)", {"n": missing})})
+        # A name whose identity-rule id another name's row holds (a rename
+        # kept it): that row is the artist the rule names
+        left = [n for n in missing if n not in by_name]
+        if left:
+            held = {r["id"] for r in _rows(cur, "SELECT id::text AS id FROM artists WHERE id = ANY(CAST(%(i)s AS uuid[]))",
+                                           {"i": [str(artist_uuid(n)) for n in left]})}
+            by_name.update({n: str(artist_uuid(n)) for n in left if str(artist_uuid(n)) in held})
+    for r in unresolved:
+        r["artist_id"] = by_name.get(r["mb_name"])
 
 
-def derive_album_credits(album_ids: Iterable[str]) -> int:
+class Derived(NamedTuple):
+    changed: List[str]      # the albums whose rows were written again
+    artists: Set[str]       # the artists those rows named, before or after
+    failed: List[str]       # the albums whose write failed (logged): asked again
+
+
+def derive_album_credits(album_ids: Iterable[str],
+                         between: Optional[Callable[[], None]] = None) -> Derived:
     """The MusicBrainz credit of each of `album_ids` written again: an owned
     album bound to a group gets that group's credit (none while a slice-fed
-    node waits for MusicBrainz's answer), any other loses its rows. Idempotent:
-    a second derive of the same facts writes the same rows. Returns how many
-    albums' rows changed."""
+    node waits for MusicBrainz's answer), any other loses its rows. Batch by
+    batch, `between` called before each (the worker's hold while HQPlayer
+    plays); album by album, one failure leaving the others written.
+    Idempotent: a second derive of the same facts writes nothing."""
     ids = sorted({str(a) for a in album_ids})
-    changed = 0
+    out = Derived([], set(), [])
     for i in range(0, len(ids), _ALBUM_BATCH):
-        changed += _derive_albums(ids[i:i + _ALBUM_BATCH])
-    return changed
+        if between is not None:
+            between()
+        d = _derive_albums(ids[i:i + _ALBUM_BATCH])
+        out.changed.extend(d.changed)
+        out.artists.update(d.artists)
+        out.failed.extend(d.failed)
+    return out
 
 
-def _derive_albums(ids: List[str]) -> int:
-    pairs = [(r["album_id"], r["rg"]) for r in db_query(
-        _OWNED_BOUND_SQL + " AND al.id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": ids})]
-    rows, waiting = _read_credits(pairs, ask=True) if pairs else ([], set())
-    performers: Dict[str, Set[str]] = {}
-    for r in db_query("""
-            SELECT DISTINCT av.album_id::text AS album_id, ta.artist_id::text AS artist_id
-              FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
-              JOIN track_artists ta ON ta.track_id = f.track_id
-             WHERE av.album_id = ANY(CAST(%(ids)s AS uuid[]))""", {"ids": [p[0] for p in pairs]}) if pairs else []:
-        performers.setdefault(r["album_id"], set()).add(r["artist_id"])
-    mint = _resolve(rows, performers, mint=True)
-    new: Dict[str, list] = {}
-    for r in rows:
-        new.setdefault(r["album_id"], []).append(
-            (r["album_id"], r["release_group"], r["position"], r["name"], r["join_phrase"] or "",
-             r["mbid"], r["artist_id"]))
-    with transaction() as cur:
-        cur.execute("""SELECT album_id::text, release_group::text, position, name, join_phrase,
-                              mbid::text, artist_id::text
-                         FROM album_credits WHERE album_id = ANY(%s::uuid[])
-                        ORDER BY album_id, position""", (ids,))
+def _derive_albums(ids: List[str]) -> Derived:
+    # One transaction: what is read — the albums' groups, their performers,
+    # the artists named — is what the rows are written against
+    with transaction(cursor_factory=RealDictCursor) as cur:
+        pairs = [(r["album_id"], r["rg"]) for r in _rows(
+            cur, _OWNED_BOUND_SQL + " AND al.id = ANY(CAST(%(ids)s AS uuid[]))", {"ids": ids})]
+        rows, waiting = _read_credits(cur, pairs, ask=True) if pairs else ([], set())
+        performers: Dict[str, Dict[str, str]] = {}
+        for r in _rows(cur, """
+                SELECT DISTINCT av.album_id::text AS album_id, a.id::text AS artist_id, a.name
+                  FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+                  JOIN track_artists ta ON ta.track_id = f.track_id
+                  JOIN artists a ON a.id = ta.artist_id
+                 WHERE av.album_id = ANY(CAST(%(ids)s AS uuid[]))""", {"ids": [p[0] for p in pairs]}) if pairs else []:
+            performers.setdefault(r["album_id"], {})[r["artist_id"]] = r["name"]
+        _resolve(cur, rows, performers, mint=True)
+        new: Dict[str, list] = {}
+        for r in rows:
+            new.setdefault(r["album_id"], []).append(
+                (r["album_id"], r["release_group"], r["position"], r["name"], r["join_phrase"] or "",
+                 r["mbid"], r["artist_id"]))
         old: Dict[str, list] = {}
-        for o in cur.fetchall():
-            old.setdefault(o[0], []).append(tuple(o))
+        for o in _rows(cur, """
+                SELECT album_id::text, release_group::text, position, name, join_phrase,
+                       mbid::text, artist_id::text
+                  FROM album_credits WHERE album_id = ANY(CAST(%(ids)s AS uuid[]))
+                 ORDER BY album_id, position""", {"ids": ids}):
+            old.setdefault(o["album_id"], []).append(tuple(o.values()))
         # The reads order each album's rows by position, as this one does. An
         # album waiting for MusicBrainz's answer keeps what it has (the dump's
         # credit of a node that deleted its dump: the same facts, until the
         # answer says otherwise; a former group's rows no reader takes).
-        changed = sorted(a for a in old.keys() | new.keys()
-                         if a not in waiting and old.get(a, []) != new.get(a, []))
-        if not changed:
-            return 0
-        if mint:
-            execute_values(cur, "INSERT INTO artists (id, name, name_latin) VALUES %s ON CONFLICT DO NOTHING",
-                           [(i, n, latinize(n)) for i, n in mint.items()], template="(%s::uuid, %s, %s)")
-        cur.execute("DELETE FROM album_credits WHERE album_id = ANY(%s::uuid[])", (changed,))
-        written = [t for a in changed for t in new.get(a, [])]
-        if written:
-            execute_values(cur, """INSERT INTO album_credits (album_id, release_group, position, name,
-                                                             join_phrase, mbid, artist_id)
-                                   VALUES %s""", written,
-                           template="(%s::uuid, %s::uuid, %s, %s, %s, %s::uuid, %s::uuid)")
-    return len(changed)
+        due = sorted(a for a in old.keys() | new.keys()
+                     if a not in waiting and old.get(a, []) != new.get(a, []))
+        out = Derived([], set(), [])
+        for album in due:
+            cur.execute("SAVEPOINT album_credit")
+            try:
+                cur.execute("DELETE FROM album_credits WHERE album_id = %s::uuid", (album,))
+                if new.get(album):
+                    execute_values(cur, """INSERT INTO album_credits (album_id, release_group, position, name,
+                                                                     join_phrase, mbid, artist_id)
+                                           VALUES %s""", new[album],
+                                   template="(%s::uuid, %s::uuid, %s, %s, %s, %s::uuid, %s::uuid)")
+            except psycopg2.Error:
+                # a row it names went meanwhile (an artist merged away, the
+                # album folded into another): the album is asked again with
+                # the worker's next round, the others stand
+                cur.execute("ROLLBACK TO SAVEPOINT album_credit")
+                logger.exception("album credits: album %s was not written", album)
+                out.failed.append(album)
+                continue
+            cur.execute("RELEASE SAVEPOINT album_credit")
+            out.changed.append(album)
+            out.artists.update(t[6] for t in old.get(album, []) + new.get(album, []) if t[6])
+    return out
 
 
-def album_credit_live(album_id: str, rg: str, performers: Set[str]) -> List[dict]:
+def album_credit_live(album_id: str, rg: str, performers: Dict[str, str]) -> List[dict]:
     """A phantom album's credit, read as the derive reads an owned one's but
     kept nowhere: nothing asked, nothing minted — a name with no row is text
-    (artist_id None). `performers`: the artists of its tracklist."""
-    rows, _waiting = _read_credits([(album_id, rg)], ask=False)
-    _resolve(rows, {album_id: performers}, mint=False)
+    (artist_id None). `performers`: the artists of its tracklist, id → name."""
+    with transaction(cursor_factory=RealDictCursor) as cur:
+        rows, _waiting = _read_credits(cur, [(album_id, rg)], ask=False)
+        _resolve(cur, rows, {album_id: performers}, mint=False)
     return rows
 
 
@@ -627,14 +674,15 @@ class AlbumCredits:
     of its listener — what was said while nobody listened, and the first
     derive after the delta — every owned album again after a dump job
     (sautium_mb_dump), and the albums whose MusicBrainz answer arrived
-    (mb_answers.on_ready). Held while HQPlayer plays here, before each
-    round (background work, HARDWARE-TIERS § 7). Nothing polls: it sleeps on
-    its event."""
+    (mb_answers.on_ready). Held while HQPlayer plays here, before each batch
+    (background work, HARDWARE-TIERS § 7). An album whose write failed is
+    taken again with the next round. Nothing polls: it sleeps on its event."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._due: Set[str] = set()
+        self._failed: Set[str] = set()
         self._sweep = False
         self._every = False
         self._thread: Optional[threading.Thread] = None
@@ -681,23 +729,32 @@ class AlbumCredits:
         from desktop.p2p import load_meter
         while True:
             self._wake.wait()
-            load_meter.listening.hold()
             with self._lock:
                 self._wake.clear()
-                due, sweep, every = self._due, self._sweep, self._every
-                self._due, self._sweep, self._every = set(), False, False
+                due, sweep, every = self._due | self._failed, self._sweep, self._every
+                self._due, self._failed, self._sweep, self._every = set(), set(), False, False
             try:
                 if every or sweep:
+                    load_meter.listening.hold()
                     due |= {r["album_id"] for r in db_query(_OWNED_BOUND_SQL if every else _DUE_SQL)}
-                changed = derive_album_credits(due) if due else 0
+                done = derive_album_credits(due, between=load_meter.listening.hold)
             except Exception:
-                logger.exception("album credits: the derive of %d album(s) failed; the listener's next "
-                                 "connect sweeps them", len(due))
+                # The round failed whole (the database restarts, a connection
+                # broke): it is the next round's, which the database's next
+                # word — or the listener's sweep when it connects again —
+                # starts; the thread lives on
+                logger.exception("album credits: a round of %d album(s) failed; taken again with the next",
+                                 len(due))
+                with self._lock:
+                    self._failed |= due
                 continue
-            if changed:
-                logger.info("album credits: %d album(s) derived again", changed)
-                from routers.settings import _tell_library_streams
-                _tell_library_streams("albums")
+            with self._lock:
+                # asked again with the next round the database's word starts
+                self._failed |= set(done.failed)
+            if done.changed:
+                logger.info("album credits: %d album(s) derived again", len(done.changed))
+                from routers.settings import tell_albums
+                tell_albums(set(done.changed) | done.artists)
 
 
 album_credits = AlbumCredits()

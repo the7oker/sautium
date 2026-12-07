@@ -141,7 +141,9 @@ def node(scratch_dsn, monkeypatch):
 
 def _derive(*albums) -> int:
     import credits
-    return credits.derive_album_credits(albums)
+    done = credits.derive_album_credits(albums)
+    assert done.failed == []
+    return len(done.changed)
 
 
 def _page(album):
@@ -226,6 +228,36 @@ def test_a_named_credit_with_no_row_is_minted_by_the_identity_rule_and_no_bindin
     assert node.count("artist_mbids") == 0
     node.cur.execute("SELECT mbid::text FROM album_credits WHERE position = 1")
     assert node.cur.fetchone() == (b,)
+
+
+def test_a_name_a_renamed_row_holds_is_that_artist_and_nothing_is_minted(node):
+    """artists.name is unique and a canon rename keeps the id: the row that
+    holds MusicBrainz's name is the artist, whatever its id was minted from
+    (review round 1, H1: a mint by the identity rule's id met the name's
+    uniqueness and failed the album's write every time)."""
+    a, b = _gid(), _gid()
+    renamed = _gid()
+    node.cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Kael Morrow')", (renamed,))
+    rg = node.group("Cold Harbour", [("Vela Strand", a, "Vela Strand", " & "),
+                                     ("K. Morrow", b, "Kael Morrow", "")])
+    album, _ = node.album("Cold Harbour", [("i", ["Vela Strand"], [])], rg)
+    artists = node.count("artists")
+    assert _derive(album) == 1
+    assert [h["id"] for h in _page(album)["credit"]][1] == renamed
+    assert node.count("artists") == artists
+
+
+def test_a_performer_a_tag_spells_as_musicbrainz_does_is_the_credits_name(node):
+    a, b = _gid(), _gid()
+    rg = node.group("Tandem", [("Ora Lind", a, "Ora Lind", " & "), ("Ben Ytre", b, "Ben Ytre", "")])
+    oddly = _gid()      # a performer's row whose id is not its name's (renamed)
+    node.cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Ben Ytre')", (oddly,))
+    album, tids = node.album("Tandem", [("i", ["Ora Lind"], [])], rg)
+    node.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'featured')",
+                     (tids[0], oddly))
+    _derive(album)
+    page = _page(album)
+    assert page["credit"][1]["id"] == oddly and _lines(page) == [None]
 
 
 # ─── a compilation ───────────────────────────────────────────────────────
@@ -350,7 +382,10 @@ def test_a_rebind_and_a_copy_are_said_and_the_rows_follow_the_current_group(node
     from db_pool import db_query
     due = [r["album_id"] for r in db_query(credits._DUE_SQL)]
     assert due == [album]
-    _derive(*due)
+    done = credits.derive_album_credits(due)
+    # the pages told: the album, and every artist its credit named before or after
+    assert done.changed == [album]
+    assert done.artists == {node.artist("Sel Arno"), node.artist("Tam Hollis")}
     assert _header(_page(album)) == "Sel Arno & Tam Hollis"
     node.cur.execute("SELECT DISTINCT release_group::text FROM album_credits WHERE album_id = %s", (album,))
     assert node.cur.fetchall() == [(new,)]

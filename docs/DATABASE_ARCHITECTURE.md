@@ -300,8 +300,9 @@ read by the album page's artist line and its "Artists on this album" row.
 It is no identity: nothing it does writes `track_artists`, a track's id or
 a binding. A name resolves to the artist its MBID is bound to, else a
 performer of the album whose name it is (the credited spelling or
-MusicBrainz's), else the row of MusicBrainz's name, minted by the identity
-rule if none (12 on the master's copy); a special-purpose name (Various
+MusicBrainz's), else the row holding MusicBrainz's name (`artists.name` is
+unique, a rename keeps the id), else one minted by the identity rule (12 on
+the master's copy); a special-purpose name (Various
 Artists) has no artist. `artist_id` RESTRICTs as `track_credits`'s does:
 the sweeps carry it in `ARTIST_UNCREDITED`, the phantom discard and the
 un-split GC name it, a merge carries it (`canon.identity.repoint_credits`).
@@ -319,7 +320,14 @@ slices MusicBrainz's answer for the group through `mb_answers` (subject
 `album_credit`, the album's key), never a slice's rows, and keeps an
 album's rows untouched while it waits (a node that deleted its dump keeps
 the dump's). A phantom album's credit is read live, nothing asked or
-minted. Local: no seal, no sync, not in the seed or the share.
+minted. A name's artist is resolved when its album is derived: a binding
+or a performer that changes later moves it at the album's next event or
+sweep, not before. The derive is one transaction a batch, an album's write
+its own savepoint: one that fails (an artist merged away meanwhile) is
+logged and taken again with the worker's next round. Its word to the pages
+(`albums` on the Library stream) names the albums and the artists their
+credits named: only a page among them reads again. Local: no seal, no sync,
+not in the seed or the share.
 
 ### Genre is album-grain
 

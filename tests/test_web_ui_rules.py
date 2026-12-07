@@ -296,7 +296,7 @@ def test_the_variant_picker_has_a_row_of_its_own():
     head = _shell()
     meta = head[head.index('<div class="album-meta-block">'):]
     meta = meta[:meta.index('<div class="album-meta-row">')]
-    assert meta.index("album-artist-line") < meta.index("${composerHtml}") < meta.index("${variantHtml}")
+    assert meta.index("${creditHtml}") < meta.index("${composerHtml}") < meta.index("${variantHtml}")
 
 
 def _specificity(selector: str) -> int:
