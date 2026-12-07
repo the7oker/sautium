@@ -1,7 +1,7 @@
 """
 Album detail endpoint.
 
-Aggregates album-level metadata (title, year, primary artist, format
+Aggregates album-level metadata (title, year, who it is by, format
 quality), top genre chips, the album description, and the full tracklist
 with per-track audio features (key, mode, BPM) into a single roundtrip.
 
@@ -27,7 +27,7 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from genre_queries import album_genre_chips
 from playback import substitute
 from playback.manager import active_hqp_endpoint
-from sql_queries import ALBUM_FILES, album_away, best_rip_order, not_here_why, owned_rank, rip_quality
+from sql_queries import ALBUM_FILES, ARTIST_OWNED, album_away, best_rip_order, not_here_why, owned_rank, rip_quality
 
 
 router = APIRouter(prefix="/api/albums", tags=["albums"])
@@ -53,7 +53,7 @@ _PICKED_FILES = f"""
 """
 
 
-def _buy_link(rg_mbid: Optional[str], artist_name: Optional[str]) -> dict:
+def _buy_link(rg_mbid: Optional[str], artist_names: list) -> dict:
     """The Buy affordance of a phantom album, resolved from the local MB facts
     (docs/design/PHANTOM-DISCOVERY.md D5). Bandcamp is the only store the dump
     keeps (mb_dump_load._ROW_FILTERS). Four states:
@@ -144,8 +144,9 @@ def _buy_link(rg_mbid: Optional[str], artist_name: Optional[str]) -> dict:
                          WHERE key = 'musicbrainz.db_version')
                  AND EXISTS (SELECT 1 FROM mb_url))
                 OR EXISTS (SELECT 1 FROM mb_slice_fetches f
-                           WHERE f.name_key = lower(btrim(%(name)s)))) AS covered
-    """, {"rg": rg_mbid, "name": artist_name, "shop": BANDCAMP_PAGE})
+                           WHERE f.name_key IN (SELECT lower(btrim(n))
+                                                  FROM unnest(CAST(%(names)s AS text[])) AS n))) AS covered
+    """, {"rg": rg_mbid, "names": artist_names, "shop": BANDCAMP_PAGE})
     from canon import confirm
     if (row["album_url"] or row["artist_url"]) and confirm.required():
         return _confirmed_buy(row, rg_mbid)
@@ -257,8 +258,8 @@ def _phantom_album(album_id: str) -> dict:
     """Album-detail payload for a PHANTOM (not-owned) album. Owned albums are
     served from their files (ALBUM_FILES); a phantom has none, so the
     tracklist comes from `album_tracks` (Phantom Discovery) with its MB length,
-    the cover from `albums.cover_url` (Cover Art Archive hotlink), and the
-    primary artist from the track credits. No quality / variant data — a phantom
+    the cover from `albums.cover_url` (Cover Art Archive hotlink), and its
+    people from MusicBrainz's credit and the tracklist's. No quality / variant data — a phantom
     is not a rip. `is_owned=False` lets the UI swap Play/Queue for Listen/Buy."""
     album = db_query_one("""
         SELECT al.id::text AS id,
@@ -286,29 +287,6 @@ def _phantom_album(album_id: str) -> dict:
     album["variants"] = []
     album["selected_variant_id"] = None
 
-    # Most-frequent primary credit across the phantom tracklist (album has no
-    # artist_id; phantom tracks carry track_artists from the MB release).
-    album["primary_artist"] = db_query_one("""
-        SELECT a.id::text AS id, a.name
-        FROM artists a
-        JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-        JOIN album_tracks atr ON atr.track_id = ta.track_id
-        WHERE atr.album_id = %(id)s::uuid
-        GROUP BY a.id, a.name
-        ORDER BY COUNT(*) DESC
-        LIMIT 1
-    """, {"id": album_id})
-
-    # Album-grain genres, falling back to the primary artist's genres when the
-    # phantom album has none (same shared rule as the owned-album page).
-    album["genres"] = album_genre_chips(
-        album_id,
-        album["primary_artist"]["id"] if album["primary_artist"] else None)
-
-    album["buy"] = _buy_link(
-        rg_mbid,
-        album["primary_artist"]["name"] if album["primary_artist"] else None)
-
     # Tracklist from album_tracks. No media_file_id (no local audio → rows are
     # display-only, playback via play-phantom-album), but bpm/key/mode DO appear
     # once a preview has streamed and the enricher analysed the track
@@ -335,14 +313,219 @@ def _phantom_album(album_id: str) -> dict:
     # event stream (`slots`, playback.substitute.Lane.slots) — never this
     # payload's: a fetch's progress re-reads no album.
     album["total_duration"] = float(sum(t["duration"] or 0 for t in album["tracks"]))
+
+    # Who the album is by: the header, the rows' own artists and the
+    # "Artists on this album" row, as an owned album's (_album_people), from
+    # MusicBrainz's credit read live. No Composer line: a phantom's tracks
+    # carry no tags.
+    credit = _phantom_credit(album_id, rg_mbid)
+    _album_people(album, credit, owned=False)
+    for t in album["tracks"]:
+        t["composers"] = []
+    album["composers"] = []
+
+    # Album-grain genres, falling back to the header's first artist's genres
+    # when the phantom album has none (the owned-album page's rule too).
+    album["genres"] = album_genre_chips(album_id, _genre_artist(album))
+    album["buy"] = _buy_link(rg_mbid, _credited_names(album, credit))
     return album
 
 
-def _composer_lines(album: dict) -> None:
+# The tracks an album's people are read over: every owned track of it (the
+# header is the album's, whichever copy shows), or a phantom's tracklist; in
+# the order the page lists them (`ord`, the first place a track takes), a
+# track no shown row is after them all.
+_ALBUM_TRACKS = """
+    t AS (
+        SELECT x.track_id, min(COALESCE(o.ord, 2147483647)) AS ord
+          FROM (SELECT f.track_id FROM album_variants av
+                  JOIN owned_files f ON f.album_variant_id = av.id
+                 WHERE av.album_id = %(id)s::uuid AND %(owned)s
+                UNION
+                SELECT atr.track_id FROM album_tracks atr
+                 WHERE atr.album_id = %(id)s::uuid AND NOT %(owned)s) x
+          LEFT JOIN unnest(CAST(%(order)s AS uuid[])) WITH ORDINALITY AS o(track_id, ord)
+            ON o.track_id = x.track_id
+         GROUP BY x.track_id)"""
+
+# Which names of the credit leave the header (ALBUM-CREDITS-1 Q1): a composer
+# MusicBrainz writes before its ';' ("Johann Sebastian Bach; Shelley Katz")
+# that the album's tags name as a composer and that performs on none of its
+# tracks. A ';' composer the tags do not name keeps the credit whole.
+_HEADER_SQL = f"""
+    WITH {_ALBUM_TRACKS.strip()},
+    cr AS (SELECT * FROM unnest(CAST(%(pos)s AS int[]), CAST(%(aid)s AS uuid[]))
+                      AS cr(position, artist_id)),
+    semi AS (SELECT min(position) AS p FROM unnest(CAST(%(pos)s AS int[]), CAST(%(joins)s AS text[]))
+                                         AS j(position, join_phrase)
+              WHERE join_phrase ~ ';')
+    SELECT cr.position
+      FROM cr
+     WHERE cr.position <= (SELECT p FROM semi)
+       AND EXISTS (SELECT 1 FROM track_credits tc JOIN t ON t.track_id = tc.track_id
+                    WHERE tc.artist_id = cr.artist_id AND tc.role = 'composer')
+       AND NOT EXISTS (SELECT 1 FROM track_artists ta JOIN t ON t.track_id = ta.track_id
+                        WHERE ta.artist_id = cr.artist_id)"""
+
+# An album with no credit (unbound, its group not known here, every name a
+# composer): the one primary artist of its tracks, or of several the one on
+# more than half of them; else none (the page writes "Various Artists").
+_NO_CREDIT_SQL = f"""
+    WITH {_ALBUM_TRACKS.strip()},
+    p AS (SELECT ta.artist_id, count(*) AS n, min(t.ord) AS first
+            FROM track_artists ta JOIN t ON t.track_id = ta.track_id
+           WHERE ta.role = 'primary' GROUP BY ta.artist_id)
+    SELECT a.id::text AS id, a.name
+      FROM p JOIN artists a ON a.id = p.artist_id
+     WHERE (SELECT count(*) FROM p) = 1 OR p.n * 2 > (SELECT count(*) FROM t)
+     ORDER BY p.n DESC, p.first
+     LIMIT 1"""
+
+# Each track's own artists (primary, featured), the header's first in its
+# order; `same` where they are the header's names exactly, or where every
+# track has the same artists and all are the header's. And the album's
+# artists (rule 4's row): the header's, in its order, then every artist of
+# its tracks, most tracks first, ties in tracklist order. `shown`: the row is
+# drawn — two artists or more.
+_PEOPLE_SQL = f"""
+    WITH {_ALBUM_TRACKS.strip()},
+    h AS (SELECT artist_id, ord AS hpos
+            FROM unnest(CAST(%(head)s AS uuid[])) WITH ORDINALITY AS h(artist_id, ord)),
+    ta AS (SELECT ta.track_id, ta.artist_id, ta.role, t.ord
+             FROM track_artists ta JOIN t ON t.track_id = ta.track_id
+            WHERE ta.role IN ('primary', 'featured')),
+    lines AS (
+        SELECT ta.track_id::text AS track_id,
+               array_agg(a.name ORDER BY h.hpos NULLS LAST, a.name) FILTER (WHERE ta.role = 'primary')
+                   AS primary_names,
+               array_agg(a.name ORDER BY h.hpos NULLS LAST, a.name) FILTER (WHERE ta.role = 'featured')
+                   AS featured_names,
+               bool_and(h.artist_id IS NOT NULL)
+                   AND count(DISTINCT ta.artist_id) = %(head_n)s AS same,
+               bool_and(h.artist_id IS NOT NULL) AS within,
+               array_agg(DISTINCT ta.role::text || ta.artist_id::text) AS who
+          FROM ta JOIN artists a ON a.id = ta.artist_id
+          LEFT JOIN h ON h.artist_id = ta.artist_id
+         GROUP BY ta.track_id),
+    -- Every track by the same artists, all of them the header's ("Stalker":
+    -- Robert Rich on each, the header Robert Rich & B. Lustmord): saying it
+    -- on every row repeats one fact (the design session, 2026-12-07). One
+    -- track is no repetition: a single by A under "A & B" says A
+    uniform AS (
+        SELECT count(*) > 1 AND count(DISTINCT who) = 1 AND bool_and(within)
+               AND count(*) = (SELECT count(*) FROM t) AS quiet
+          FROM lines),
+    members AS (
+        SELECT artist_id, 0 AS grp, hpos AS k1, 0 AS k2 FROM h
+        UNION ALL
+        SELECT artist_id, 1, -count(DISTINCT track_id), min(ord)
+          FROM ta WHERE artist_id NOT IN (SELECT artist_id FROM h)
+         GROUP BY artist_id),
+    row_ AS (
+        SELECT a.id::text AS id, a.name, {ARTIST_OWNED} AS is_owned,
+               m.grp, m.k1, m.k2, count(*) OVER () >= 2 AS shown
+          FROM members m JOIN artists a ON a.id = m.artist_id)
+    SELECT 'line' AS kind, track_id AS id, NULL AS name, primary_names, featured_names,
+           same OR (SELECT quiet FROM uniform) AS same,
+           NULL::boolean AS is_owned, NULL::boolean AS shown, 0 AS grp, 0::bigint AS k1, 0::bigint AS k2
+      FROM lines
+    UNION ALL
+    SELECT 'artist', id, name, NULL, NULL, NULL, is_owned, shown, grp, k1, k2 FROM row_
+    ORDER BY kind, grp, k1, k2, name"""
+
+
+def _album_people(album: dict, credit: list, owned: bool) -> list:
+    """What the page names of the album's people (ALBUM-CREDITS-1, B-278):
+    `credit`, the header — MusicBrainz's credit of the album, name by name
+    with its joins ({id, name, join}; id null for a special-purpose name and
+    a phantom's name with no row: text, opening nothing), composers per Q1
+    out, or the no-credit header; each track's `artists` where they are not
+    the header's names ({primary, featured} names, else null); `artists`,
+    the "Artists on this album" row ({id, name, is_owned}, empty under two).
+    `credit` holds the credit's rows: position, name, join_phrase, artist_id.
+    Returns the ids of the album's artists — the row's, before its cut."""
+    base = {"id": album["id"], "owned": owned, "order": [t["track_id"] for t in album["tracks"]]}
+    dropped = set()
+    if credit:
+        dropped = {r["position"] for r in db_query(_HEADER_SQL, {
+            **base, "pos": [c["position"] for c in credit], "aid": [c["artist_id"] for c in credit],
+            "joins": [c["join_phrase"] for c in credit]})}
+    header = []
+    for c in credit:
+        if c["position"] in dropped:
+            continue
+        header.append({"id": c["artist_id"], "name": c["name"], "join": c["join_phrase"]})
+    if credit and header and credit[-1]["position"] in dropped:
+        # the last name left: the previous one takes its join (none)
+        header[-1]["join"] = credit[-1]["join_phrase"]
+    if not header:
+        pick = db_query_one(_NO_CREDIT_SQL, base)
+        header = ([{"id": pick["id"], "name": pick["name"], "join": ""}] if pick
+                  else [{"id": None, "name": "Various Artists", "join": ""}])
+    album["credit"] = header
+    head = list(dict.fromkeys(h["id"] for h in header if h["id"]))
+    # a header name with no artist here (a phantom's) is still a name no
+    # track's artists are: they are never "the header's" then
+    rows = db_query(_PEOPLE_SQL, {**base, "head": head, "head_n": len(head) + sum(1 for h in header if not h["id"])})
+    lines = {r["id"]: r for r in rows if r["kind"] == "line"}
+    for t in album["tracks"]:
+        line = lines.get(t["track_id"])
+        t["artists"] = (None if line is None or line["same"]
+                        else {"primary": line["primary_names"] or [], "featured": line["featured_names"] or []})
+    members = [r for r in rows if r["kind"] == "artist"]
+    album["artists"] = [{"id": r["id"], "name": r["name"], "is_owned": r["is_owned"]}
+                        for r in members if r["shown"]]
+    return [r["id"] for r in members]
+
+
+def _genre_artist(album: dict) -> Optional[str]:
+    """Whose genres an album with none of its own borrows: the header's first
+    artist with a row; none for "Various Artists"."""
+    return next((h["id"] for h in album["credit"] if h["id"]), None)
+
+
+def _credited_names(album: dict, credit: list) -> list:
+    """The names the Buy link's coverage is read by: every name of
+    MusicBrainz's credit, as credited and as MusicBrainz names the artist;
+    else the header's."""
+    names = [n for c in credit for n in (c["name"], c.get("mb_name")) if n]
+    return names or [h["name"] for h in album["credit"] if h["id"]]
+
+
+def _owned_credit(album_id: str) -> list:
+    """An owned album's derived credit (album_credits) of its current group."""
+    return db_query("""
+        SELECT ac.position, ac.name, ac.join_phrase, ac.artist_id::text AS artist_id
+          FROM album_credits ac
+          JOIN albums al ON al.id = ac.album_id AND al.musicbrainz_id = ac.release_group
+         WHERE ac.album_id = %(id)s::uuid
+         ORDER BY ac.position""", {"id": album_id})
+
+
+def _phantom_credit(album_id: str, rg_mbid: Optional[str]) -> list:
+    """A phantom album's credit, read live as the derive reads an owned one's:
+    the dump's, or a kept answer; nothing asked, nothing minted."""
+    if not rg_mbid:
+        return []
+    from credits import album_credit_live
+    performers = {r["artist_id"]: r["name"] for r in db_query("""
+        SELECT DISTINCT a.id::text AS artist_id, a.name FROM album_tracks atr
+          JOIN track_artists ta ON ta.track_id = atr.track_id
+          JOIN artists a ON a.id = ta.artist_id
+         WHERE atr.album_id = %(id)s::uuid""", {"id": album_id})}
+    return [{"position": r["position"], "name": r["name"], "join_phrase": r["join_phrase"] or "",
+             "artist_id": r["artist_id"], "mb_name": r["mb_name"]}
+            for r in album_credit_live(album_id, rg_mbid, performers)]
+
+
+def _composer_lines(album: dict, artists: list) -> None:
     """Who wrote the shown tracks (track_credits, CREDITS-1-DESIGN §3.2):
     `composers` on the album, the ones every shown track has, in the order
     their files name them; `composers` on a track, its own others. Nothing
-    for an album none of whose files names a composer."""
+    for an album none of whose files names a composer, nor for one whose
+    composers are all among its own `artists` (_album_people: the header's
+    and its tracks' — a singer-songwriter's record says nothing twice,
+    ALBUM-CREDITS-1 rule 8)."""
     tids = sorted({t["track_id"] for t in album["tracks"]})
     if not tids:
         album["composers"] = []
@@ -365,6 +548,8 @@ def _composer_lines(album: dict) -> None:
         ORDER BY track_id NULLS FIRST, position, name
     """, {"t": tids})
     album["composers"] = [{"id": r["id"], "name": r["name"]} for r in rows if r["track_id"] is None]
+    if set(c["id"] for c in album["composers"]) <= set(artists):
+        album["composers"] = []
     own: dict = {}
     for r in rows:
         if r["track_id"] is not None:
@@ -433,22 +618,6 @@ def get_album(
     if not album:
         raise HTTPException(status_code=404, detail="album not found")
 
-    # Most-frequent primary artist for this album (always album-level,
-    # independent of variant — composers don't change per remaster).
-    primary = db_query_one("""
-        SELECT a.id::text AS id, a.name
-        FROM artists a
-        JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-        JOIN tracks t ON t.id = ta.track_id
-        JOIN owned_files f ON f.track_id = t.id
-        JOIN album_variants av ON av.id = f.album_variant_id
-        WHERE av.album_id = %(id)s::uuid
-        GROUP BY a.id, a.name
-        ORDER BY COUNT(*) DESC
-        LIMIT 1
-    """, {"id": album_id})
-    album["primary_artist"] = primary
-
     # Quality + total duration over the picked files (one per track, so a
     # second variant never double-counts). `variant_id` is the one variant
     # every picked file came from, NULL when the default mixed several.
@@ -464,12 +633,6 @@ def get_album(
     """, params)
     album["quality"] = qrow["quality"]
     album["total_duration"] = float(qrow["total_duration"] or 0)
-
-    # Album-grain genres (deduped across filetag/mb, ranked by count), falling
-    # back to the primary artist's genres when the album has none — the same
-    # rule the phantom-album page uses, so both render identically.
-    album["genres"] = album_genre_chips(
-        album_id, primary["id"] if primary else None)
 
     # Tracklist of the picked files, ordered by disc / track number. Every
     # track gets a row even when no variant covers the whole album (a disc
@@ -506,7 +669,14 @@ def get_album(
               "streams": substitute.streams()} if out else None)
     album["away"] = reach if whole else None
     album["away_part"] = reach if out and not whole else None
-    _composer_lines(album)
+    # Who the album is by (_album_people): the header, always album-level —
+    # whichever copy shows — the rows' own artists, the artists' row; the
+    # Composer line names no one of them (rule 8)
+    _composer_lines(album, _album_people(album, _owned_credit(album_id), owned=True))
+    # Album-grain genres (deduped across filetag/mb, ranked by count), falling
+    # back to the header's first artist's genres when the album has none — the
+    # same rule the phantom-album page uses, so both render identically.
+    album["genres"] = album_genre_chips(album_id, _genre_artist(album))
 
     # The variants offered for picking, always returned (UI hides the
     # selector when len == 1), best first — the rank the default pick uses

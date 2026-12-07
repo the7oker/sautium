@@ -82,7 +82,7 @@ def _musicbrainz(fake, *, release_urls=(), artist_urls=()):
 def test_buy_opens_the_album_page_only_when_musicbrainz_lists_it_for_the_release(node):
     albums, fake = node
     _musicbrainz(fake, release_urls=["https://hiddenorchestra.bandcamp.com/album/night-walks"])
-    assert albums._buy_link(RG, "Hidden Orchestra") == {
+    assert albums._buy_link(RG, ["Hidden Orchestra"]) == {
         "state": "album", "url": "https://hiddenorchestra.bandcamp.com/album/night-walks"}
     assert ("release", REL) in fake.asked
 
@@ -90,7 +90,7 @@ def test_buy_opens_the_album_page_only_when_musicbrainz_lists_it_for_the_release
 def test_buy_opens_the_shop_only_when_musicbrainz_lists_it_for_the_credited_artist(node):
     albums, fake = node
     _musicbrainz(fake, artist_urls=[SHOP])
-    assert albums._buy_link(RG, "Hidden Orchestra") == {
+    assert albums._buy_link(RG, ["Hidden Orchestra"]) == {
         "state": "artist", "url": "https://hiddenorchestra.bandcamp.com/music"}
 
 
@@ -98,7 +98,7 @@ def test_buy_falls_back_to_the_search_when_musicbrainz_lists_neither_page(node):
     albums, fake = node
     _musicbrainz(fake, release_urls=["https://someone-else.bandcamp.com/album/night-walks"],
                  artist_urls=["https://someone-else.bandcamp.com/"])
-    assert albums._buy_link(RG, "Hidden Orchestra") == {"state": "unknown", "url": None}
+    assert albums._buy_link(RG, ["Hidden Orchestra"]) == {"state": "unknown", "url": None}
 
 
 def test_a_page_musicbrainz_lists_for_a_release_of_another_group_opens_nothing(node):
@@ -123,7 +123,7 @@ def test_a_page_musicbrainz_lists_for_a_release_of_another_group_opens_nothing(n
         cur.execute("INSERT INTO mb_l_release_url (id, link, entity0, entity1) VALUES (3, 1, %s, 3)",
                     (rel,))
 
-    assert albums._buy_link(RG, "Hidden Orchestra") == {"state": "unknown", "url": None}
+    assert albums._buy_link(RG, ["Hidden Orchestra"]) == {"state": "unknown", "url": None}
     assert ("release", OTHER_REL) in fake.asked and ("release_group", RG) in fake.asked
 
 
@@ -143,7 +143,7 @@ def test_a_shop_of_an_artist_only_the_slice_credits_on_the_group_opens_nothing(n
         cur.execute("INSERT INTO mb_l_artist_url (id, link, entity0, entity1) VALUES (3, 1, %s, 3)",
                     (other,))
 
-    assert albums._buy_link(RG, "Hidden Orchestra") == {"state": "unknown", "url": None}
+    assert albums._buy_link(RG, ["Hidden Orchestra"]) == {"state": "unknown", "url": None}
     # The artist asked; the group's credit came with the release's own answer
     # (or a lookup of its own) — MusicBrainz's, not the slice's.
     import mb_answers
@@ -160,5 +160,5 @@ def test_a_release_filed_under_the_group_this_one_was_merged_into_opens_its_page
         # The slice still knows the group under the MBID MusicBrainz merged.
         cur.execute("UPDATE mb_release_group SET gid = %s WHERE gid = %s", (OLD_RG, RG))
 
-    assert albums._buy_link(OLD_RG, "Hidden Orchestra") == {
+    assert albums._buy_link(OLD_RG, ["Hidden Orchestra"]) == {
         "state": "album", "url": "https://hiddenorchestra.bandcamp.com/album/night-walks"}

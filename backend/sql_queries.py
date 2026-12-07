@@ -436,16 +436,27 @@ ARTIST_ENGAGED = f"""a.id IN (
 # ---------------------------------------------------------------------------
 # The product's definition of a phantom artist, and the `is_owned` of the
 # artist/discovery surfaces: any owned file — here or at the HQPlayer
-# (owned_files) — crediting them in ANY role, or naming them as its composer.
-# A featured artist on a track you own is owned — the UI shows them undimmed
-# — so `role = 'primary'` is the wrong line here.
+# (owned_files) — crediting them in ANY role, or naming them as its composer,
+# or an owned album MusicBrainz credits to them (album_credits, B-278: Lustmord
+# on "Stalker", on none of its tracks). A featured artist on a track you own
+# is owned — the UI shows them undimmed — so `role = 'primary'` is the wrong
+# line here.
 
-ARTIST_OWNED = """(EXISTS (SELECT 1 FROM track_artists ta
+# An owned album MusicBrainz credits the artist on: the credit of the album's
+# current group (album_credits' readers' rule).
+ARTIST_ALBUM_CREDITED = """EXISTS (SELECT 1 FROM album_credits ac
+                  JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
+                  JOIN album_variants cav ON cav.album_id = ac.album_id
+                  JOIN owned_files f ON f.album_variant_id = cav.id
+                 WHERE ac.artist_id = a.id)"""
+
+ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
                      JOIN owned_files f ON f.track_id = ta.track_id
                     WHERE ta.artist_id = a.id)
      OR EXISTS (SELECT 1 FROM track_credits tc
                   JOIN owned_files f ON f.track_id = tc.track_id
-                 WHERE tc.artist_id = a.id))"""
+                 WHERE tc.artist_id = a.id)
+     OR {ARTIST_ALBUM_CREDITED})"""
 
 # A credit (track_credits) is no performing credit: the composer of an owned
 # file is owned — no phantom (ARTIST_OWNED) — while every engagement gate
@@ -458,6 +469,18 @@ ARTIST_COMPOSER_ONLY = """(NOT EXISTS (SELECT 1 FROM track_artists ta
      AND EXISTS (SELECT 1 FROM track_credits tc
                    JOIN owned_files f ON f.track_id = tc.track_id
                   WHERE tc.artist_id = a.id))"""
+
+# Owned, and on no owned track: a composer, or an artist MusicBrainz credits
+# an owned album to and no file names. He engages nothing — no slice, no
+# background bio — so what his page has comes from the page itself (an opened
+# page asks Last.fm for his bio, routers/artists._composer_bio).
+ARTIST_UNPERFORMED = f"""(NOT EXISTS (SELECT 1 FROM track_artists ta
+                          JOIN owned_files f ON f.track_id = ta.track_id
+                         WHERE ta.artist_id = a.id)
+     AND (EXISTS (SELECT 1 FROM track_credits tc
+                    JOIN owned_files f ON f.track_id = tc.track_id
+                   WHERE tc.artist_id = a.id)
+          OR {ARTIST_ALBUM_CREDITED}))"""
 
 # How long the source's verdict on an entity keeps it out of a planner
 # (external_metadata `em`, its updated_at the time it was asked). It expires
@@ -490,9 +513,10 @@ ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
     + NEGATIVE_CACHE_WINDOW + ")"
 
-# An artist nothing credits — no track, no album, no credit — correlated
+# An artist nothing credits — no track, no album, no credit, no album credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists
 # carries (track_credits.artist_id RESTRICTs, so one without it fails).
 ARTIST_UNCREDITED = """NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = {a}.id)
               AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = {a}.id)
-              AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = {a}.id)"""
+              AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = {a}.id)
+              AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = {a}.id)"""

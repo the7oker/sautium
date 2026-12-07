@@ -766,7 +766,7 @@ def test_a_composer_the_canon_merged_into_a_performers_spelling_stays_merged(cur
     canon folds (f_unaccent, so "Soren" and "Søren" too — round 2, L1), so it
     leaves the merge as it is; comparing ids it derived the track and minted
     "Bjork" again."""
-    from canon.identity import repoint_track_credits
+    from canon.identity import repoint_credits
     _clean(cur)
     cur.execute("DELETE FROM mb_artist")
     _flac(templates, library / "B" / "Post" / "01.flac", "Army of Me", "Björk", "Post", ["Björk"], 1)
@@ -779,7 +779,7 @@ def test_a_composer_the_canon_merged_into_a_performers_spelling_stays_merged(cur
         tag, performer = _artist_id(cur, spelt), _artist_id(cur, canon)
         assert tag and performer and tag != performer
         with get_db_context() as db:
-            repoint_track_credits(db, tag, performer)
+            repoint_credits(db, tag, performer)
             db.commit()
         cur.execute("DELETE FROM artists WHERE id = %s", (tag,))
     merged = ["Björk", "Søren Bebe", "Sjón Sigurdsson", "Lars von Trier"]

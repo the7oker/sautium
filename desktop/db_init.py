@@ -58,7 +58,7 @@ ASSISTANT_ROLE = "sautium_assistant"
 # A new table is a decision: it goes here or stays private, and
 # tests/test_assistant_role.py fails until it is one or the other.
 ASSISTANT_READS = (
-    "album_artists", "album_descriptions", "album_genres", "album_tracks",
+    "album_artists", "album_credits", "album_descriptions", "album_genres", "album_tracks",
     "album_variants", "albums", "artist_bio_embeddings", "artist_bios",
     "artist_mbids", "artist_members", "artist_name_aliases", "artist_tags",
     "artists", "assistant_settings", "audio_features", "demo_plays", "embedding_models",

@@ -865,6 +865,10 @@ async def lifespan(app: FastAPI):
     _register_mb_wakers()
     import mb_answers
     mb_answers.start()
+    # What MusicBrainz credits each owned album to (album_credits): derived on
+    # the database's word of a group set or a copy come, swept at its start
+    from credits import album_credits
+    album_credits.start()
     _start_slice_rebuilder()
     _start_slice_checker()
 
@@ -1425,10 +1429,12 @@ async def lifespan(app: FastAPI):
         if _playback_signal is not None:
             _playback_signal.close()
 
+    from credits import album_credits
     waits = [asyncio.create_task(asyncio.to_thread(stop)) for stop in (
         _stop_playback, _stop_load_meter, notary.stop, stop_gear_research_worker,
         stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
+        album_credits.stop,
         notary.stop_witness_listener, device_auth.stop_born_listener)]
     if _mailbox_stop:
         _mailbox_stop.set()
@@ -2626,6 +2632,8 @@ def _register_mb_wakers() -> None:
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
     mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
     mb_answers.on_ready("ai_canon", _wake_ai_canon)
+    from credits import album_credits
+    mb_answers.on_ready("album_credit", album_credits.due)
     from canon import on_algo_released
     from routers.settings import resume_deferred_aicanon
     on_algo_released("ai_canon", resume_deferred_aicanon)
