@@ -34,6 +34,17 @@ on full and standard, whose card's memory is the models'; when needed on
 lite, a CPU or a small card sharing memory with everything else. It applies
 without a restart and removes nothing stored.
 
+A node whose models run on the CPU keeps its background model work to half
+of what it may use, at the lowest priority (QUIET-PI-1, B-291: a Pi's
+lite cap leaked to 340 % of four cores): each thread whose work nobody
+waits on — the background loop's, the analysis run's, a stream's analysis,
+the CLI's analysis — calls `into_the_share` at its start, and Linux hands
+its CPUs and its nice to every thread and process it makes after (torch's
+and the Arm Compute Library's OpenMP teams, the decode pool, ffmpeg). A
+person's work — a search's or the assistant's query, a page's warm-up —
+keeps every CPU at normal priority. Such a node keeps quiet hours by
+default too (`quiet_by_default`).
+
 `models` is the separate axis — whether the model stack runs here — and
 `ml_available` is its one reading (`models == 'on'`):
 - 'absent': torch is not installed. The ML wheels do not exist for the
@@ -117,6 +128,18 @@ class HardwareProfile:
         return self.name != "lite"
 
     @property
+    def models_on_cpu(self) -> bool:
+        """The models run here, on the CPU: no accelerator of their own."""
+        return self.ml_available and self.device == "cpu"
+
+    @property
+    def quiet_by_default(self) -> bool:
+        """The quiet hours while the owner never moved their switch
+        (quiet.enabled): kept where the models run on the CPU — a Pi in a
+        bedroom, whose fan the night hears —, off elsewhere."""
+        return self.models_on_cpu
+
+    @property
     def local_analysis(self) -> bool:
         """The sonic pass runs here — the segment grid, CLAP and librosa,
         the cheap part of the analysis — on every profile with the ML
@@ -165,7 +188,9 @@ class HardwareProfile:
         if self.device == "cuda":
             return None
         if self.name == "lite":
-            return min(self.cores, max(2, self.cores // 2))
+            # The background share's size (machine_tier.background_cpus): a
+            # background pass's team fills its CPUs and no more
+            return max(1, self.cores // 2)
         return min(self.cores, max(2, self.cores - 2))
 
     @property
@@ -213,6 +238,41 @@ def cap_torch_threads(profile: Optional["HardwareProfile"] = None) -> Optional[i
     import torch
     torch.set_num_threads(profile.torch_cpu_threads)
     return profile.torch_cpu_threads
+
+
+# The background share's priority: the lowest a thread can take
+BACKGROUND_NICE = 19
+
+
+def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
+    """The calling thread's work is nobody's wait: on a node whose models
+    run on the CPU it runs on the background share (half of what the node
+    may use, machine_tier.background_cpus) at nice 19 from here on — and so
+    does every thread and process it makes after, which Linux copies both
+    into. Called first thing on such a thread, before any model work: a
+    pool it makes before the call keeps the CPUs it was made with. Numpy's
+    and scipy's BLAS, whose threads the importing thread made, do one thread
+    of work from here on (the sonic pass's librosa). True where it applied;
+    False on another node, and on macOS and Windows, which hand neither on
+    (B-294)."""
+    profile = profile or resolve()
+    if not profile.models_on_cpu:
+        return False
+    from desktop.machine_tier import background_cpus
+    cpus = background_cpus()
+    if cpus is None:
+        return False
+    import threading
+    tid = threading.get_native_id()
+    os.sched_setaffinity(tid, cpus)
+    # One way: a thread without privilege may lower its priority, never
+    # raise it again — the threads this is called on are the work's own
+    os.setpriority(os.PRIO_PROCESS, tid, BACKGROUND_NICE)
+    # librosa → scikit-learn brings threadpoolctl wherever the models run
+    from threadpoolctl import ThreadpoolController
+    ThreadpoolController().select(prefix="libscipy_openblas").limit(limits=1)
+    logger.debug("this thread's work is the background's: CPUs %s, nice %d", cpus, BACKGROUND_NICE)
+    return True
 
 
 def _total_ram_gb() -> float:

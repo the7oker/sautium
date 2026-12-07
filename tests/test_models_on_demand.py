@@ -415,7 +415,7 @@ def test_a_drain_held_while_hqplayer_plays_gives_its_encoder_back(mc, monkeypatc
     try:
         t = threading.Thread(target=be._run_network_steps, daemon=True)
         t.start()
-        assert _until(lambda: be.status()["waiting"] == "listening")
+        assert _until(lambda: be.status()["waiting"] == load_meter.LISTENING_WAIT)
         assert _until(lambda: not mc.resident("text")) and be._drain_hold is None
     finally:
         load_meter.listening.set(False)
@@ -775,6 +775,27 @@ def a_run(mc, weights, monkeypatch, listening):
     listening.interrupt()
     if ns.thread.is_alive():
         ns.thread.join(10)
+
+
+def test_a_run_a_person_starts_in_the_quiet_hours_waits_for_their_end_and_says_until_when(
+        mc, weights, a_run, listening):
+    """QUIET-PI-1: "Analyse library" pressed at night waits before its first
+    turn, its line says until when, and it runs from the hours' end — each
+    pass then meeting the music after its first batch, as the fixture plays."""
+    import device
+    listening.set_quiet("08:00")
+    try:
+        a_run.thread.start()
+        assert _until(lambda: a_run.lines and a_run.lines[-1] == "Waits for the quiet hours to end at 08:00")
+        assert a_run.batches == {} and device._lane.holder is None     # no turn taken in the night
+        listening.set_quiet(None)
+        for name in ("sonic", "instruments", "titles"):
+            assert a_run.waits.get(timeout=10) == name
+            listening.set(False)
+        a_run.thread.join(10)
+        assert a_run.result["gpu"] == {"sonic": {"success": 2}, "instruments": {"success": 2}}
+    finally:
+        listening.set_quiet(None)
 
 
 @pytest.mark.parametrize("mode", ["when needed", "kept",

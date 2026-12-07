@@ -90,7 +90,13 @@ class _StreamWorker:
     _why = ""
 
     def __init__(self, name: str) -> None:
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+        # A stream's analysis is nobody's wait: the background's share
+        # (hardware_profile.into_the_share) — beside HQPlayer upsampling on
+        # the same machine —, but never held by the quiet hours: the person
+        # is listening
+        import hardware_profile
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name,
+                                        initializer=hardware_profile.into_the_share)
         self._lock = threading.Lock()
         self._hold = None           # the models' hold, from a job's turn to the drain
         self._jobs: dict = {}       # a queued or running job's future, by its track

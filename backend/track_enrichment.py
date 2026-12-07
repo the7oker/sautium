@@ -154,27 +154,32 @@ def run_parallel_enrichment(
     half = {}
 
     def _waiting(held):
-        # The run's progress line while it waits for the music (Q6)
+        # The run's progress line while it waits for the music or the quiet
+        # hours' end (Q6; _said), and the half's line again after it
         hold = half.get("hold")
         if held:
             if hold is not None:
                 hold.let_go()
             said["gpu"] = pipeline_progress.get("gpu")
-            pipeline_progress["gpu"] = load_meter.LISTENING_WAIT
         else:
             if hold is not None:
                 hold.take_again()
-            if pipeline_progress.get("gpu") == load_meter.LISTENING_WAIT:
+            if pipeline_progress.get("gpu") == said.get("line"):
                 pipeline_progress["gpu"] = said.get("gpu")
+        _update_progress()
+
+    def _said(line):
+        said["line"] = pipeline_progress["gpu"] = line
         _update_progress()
 
     def _seam():
         from device import give_way
         # Between two batches, the last one committed: wait while HQPlayer
-        # plays here (LISTEN-YIELD-1). The lane stays the run's: what else
-        # takes it — the text half, a stream's analysis — waits the same.
-        # A Stop while it waits for its turn again ends the run there
-        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
+        # plays here (LISTEN-YIELD-1) or the quiet hours are on (QUIET-PI-1).
+        # The lane stays the run's: what else takes it — the text half, a
+        # stream's analysis — waits the same. A Stop while it waits for its
+        # turn again ends the run there
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
         if not left_the_lane and not give_way(stop=cancel_flag):
@@ -183,13 +188,14 @@ def run_parallel_enrichment(
 
     def _turn(name):
         """A half's turn on the accelerator, asked once the music is not
-        playing here — the music's wait outside the lane, said, as the
-        background text half's and a stream's are; a pass ahead of it holds
-        the lane for one batch or one analysis at most. A Stop ends either
-        wait (/enrich/cancel wakes both): False inside, as when the node
-        stops."""
+        playing here and the quiet hours are not on — the wait outside the
+        lane, said, as the background text half's and a stream's are (a run
+        a person starts in the hours waits for their end, its line says
+        until when); a pass ahead of it holds the lane for one batch or one
+        analysis at most. A Stop ends either wait (/enrich/cancel wakes
+        both): False inside, as when the node stops."""
         from device import heavy_pass
-        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting)
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
         return heavy_pass(name, stop=cancel_flag)
 
     def _halted():

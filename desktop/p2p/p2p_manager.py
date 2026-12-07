@@ -60,6 +60,7 @@ class P2PManager:
         self._proof_stopping = False
         self._load_meter = None
         self._lock_follower = None
+        self._quiet_hours = None
         self._sync_server: Optional[SyncServer] = None
         self._dht_service: Optional[DHTService] = None
         self._lan_discovery: Optional[LANDiscovery] = None
@@ -159,6 +160,11 @@ class P2PManager:
         # read at each LISTEN (re)connect and each sautium_listening
         self._lock_follower = load_meter.PlaybackLockFollower(self.db_dsn)
         self._lock_follower.start()
+        # The quiet hours the backend keeps — it resolves the profile's
+        # default this process cannot —, kept here by the same class: the
+        # walk holds for them (QUIET-PI-1)
+        self._quiet_hours = load_meter.QuietHours(read=self._kept_quiet_hours)
+        self._quiet_hours.start()
 
         self._proof_stopping = False
         if account_info:
@@ -763,6 +769,8 @@ class P2PManager:
         load_meter.listening.close()
         if self._lock_follower is not None:
             self._lock_follower.stop()
+        if self._quiet_hours is not None:
+            self._quiet_hours.stop()
         if self._load_meter is not None:
             self._load_meter.stop()
 
@@ -945,6 +953,20 @@ class P2PManager:
                 cur.execute("SELECT pg_notify(%s, %s)", (channel, payload))
         finally:
             conn.close()
+
+    def _kept_quiet_hours(self) -> Optional[load_meter.Window]:
+        """The quiet hours as the backend keeps them (load_meter.QUIET_SETTING),
+        read on a short-lived connection: the boundary's thread reads them at
+        its start and at each word of the backend's on QUIET_CHANNEL."""
+        conn = psycopg2.connect(self.db_dsn)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT value FROM user_settings WHERE key = %s", (load_meter.QUIET_SETTING,))
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        kept = row[0] if row else None
+        return None if kept is None else load_meter.Window(kept["start"], kept["hours"], kept["zone"])
 
     def _write_settings_blocking(self, values: dict) -> None:
         """Upsert user_settings keys on a short-lived connection — safe to
@@ -1242,6 +1264,8 @@ class P2PManager:
             "sautium_sharing": lambda: asyncio.create_task(self._sharing_changed()),
             # HQPlayer here started or stopped playing (backup.PlaybackSignal)
             load_meter.LISTENING_CHANNEL: self._lock_follower.check,
+            # The backend's quiet hours moved, or it started
+            load_meter.QUIET_CHANNEL: self._quiet_hours.changed,
         }, lambda: self._running, on_listening=self._listening_again)
 
     def _listening_again(self) -> None:
@@ -1252,6 +1276,7 @@ class P2PManager:
         asyncio.create_task(self._dumps_changed())
         asyncio.create_task(self._lb_cycle.pages_waiting())
         self._lock_follower.check()
+        self._quiet_hours.changed()
 
     def _sharing_on(self) -> bool:
         """The "P2P sharing" switch as this process reads it — the sync

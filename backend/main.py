@@ -821,6 +821,10 @@ async def lifespan(app: FastAPI):
     capped = hardware_profile.cap_torch_threads(_profile)
     if capped:
         logger.info(f"torch CPU threads capped at {capped}")
+    # The quiet hours (QUIET-PI-1), set before any pass that holds for them
+    # starts: one inside them holds from its first seam
+    from routers.settings import start_quiet_hours
+    start_quiet_hours()
 
     # The fingerprint self-test, before anything could analyse: its verdict
     # is logged now and kept for the analysis passes and the notices.
@@ -2800,9 +2804,10 @@ def _canon_trigger_worker():
     global _canon_trigger_running
     from desktop.p2p import load_meter
     while True:
-        # Held while HQPlayer plays here, before the run takes what was asked:
-        # what is asked meanwhile joins it (LISTEN-YIELD-1)
-        load_meter.listening.hold()
+        # Held while HQPlayer plays here or the quiet hours are on, before
+        # the run takes what was asked: what is asked meanwhile joins it
+        # (LISTEN-YIELD-1, QUIET-PI-1)
+        load_meter.listening.hold(quiet=True)
         with _canon_trigger_lock:
             full = _canon_wanted["full"]
             owned, phantom = sorted(_canon_wanted["owned"]), sorted(_canon_wanted["phantom"])
@@ -2969,6 +2974,9 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
     def _cancel_flag():
         return state["cancel_requested"]
 
+    # Nobody waits on an item of it: the background's share, before any model
+    import hardware_profile
+    hardware_profile.into_the_share()
     try:
         state["step"] = "running"
         _notify_library_subs_safe()

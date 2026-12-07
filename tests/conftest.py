@@ -113,6 +113,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "models_switch: the test reads the owner's switch "
                                        '"AI models on this machine" from its own database')
     config.addinivalue_line("markers", "real_key_cost: the product's Argon2 constants, unpatched")
+    config.addinivalue_line("markers", "background_share: the test moves a thread into the "
+                            "background's share (hardware_profile.into_the_share), in a process of its own")
     config.addinivalue_line("markers", "hqp_watch: the test holds the watch of HQPlayer here "
                                        "(hqp_here.follow) itself")
 
@@ -132,6 +134,23 @@ def _models_switch_never_touched(request, monkeypatch):
     except ImportError:
         return                      # a test with no backend on its path resolves no profile
     monkeypatch.setattr(hardware_profile, "models_switch", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _threads_keep_their_cpus(request, monkeypatch):
+    """A pass's thread moves into the background's share on a node whose
+    models run on the CPU — its CPUs halved, its nice 19, numpy's BLAS one
+    thread, none of it undone (hardware_profile.into_the_share). In the
+    suite's process every thread is the next test's: a pass runs where it
+    stands; the share's own tests (`pytest.mark.background_share`) run it in
+    a process of their own."""
+    if request.node.get_closest_marker("background_share") is not None:
+        return
+    try:
+        import hardware_profile
+    except ImportError:
+        return
+    monkeypatch.setattr(hardware_profile, "into_the_share", lambda profile=None: False)
 
 
 @pytest.fixture(autouse=True)

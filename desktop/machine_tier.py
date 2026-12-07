@@ -193,9 +193,11 @@ def machine_cores() -> int:
 def usable_cores(root: Optional[str] = None, membership: Optional[str] = None) -> int:
     """The CPUs this process may use: its affinity where the platform has
     one, cut to the CFS quota of its control group or of any group above it;
-    never under 1. Read when asked — a caller sizes a pool once at its start."""
+    never under 1. Read when asked — a caller sizes a pool once at its start.
+    The affinity is the process's (its main thread's), never a thread's own
+    share (background_cpus)."""
     try:
-        cores = len(os.sched_getaffinity(0))
+        cores = len(os.sched_getaffinity(os.getpid()))
     except AttributeError:      # macOS, Windows: no affinity to read
         cores = machine_cores()
     for directory, version in _cgroup_dirs("cpu", root, membership):
@@ -203,6 +205,18 @@ def usable_cores(root: Optional[str] = None, membership: Optional[str] = None) -
         if quota is not None:
             cores = min(cores, math.ceil(quota))
     return max(1, cores)
+
+
+def background_cpus(root: Optional[str] = None, membership: Optional[str] = None) -> Optional[List[int]]:
+    """The CPUs a node's background model work may run on (QUIET-PI-1): half
+    of what the process may use (`usable_cores`: the affinity cut to the CFS
+    quota — `docker update --cpus 2` on four CPUs leaves one), at least one,
+    the last of its affinity's. None where the platform has no thread
+    affinity (macOS, Windows: B-294)."""
+    if not hasattr(os, "sched_setaffinity"):
+        return None
+    cpus = sorted(os.sched_getaffinity(os.getpid()))
+    return cpus[-max(1, usable_cores(root, membership) // 2):]
 
 
 def cgroup_memory_limit(root: Optional[str] = None,

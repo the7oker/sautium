@@ -713,11 +713,12 @@ class SyncWalk:
             if progress_cb:
                 progress_cb(msg)
 
-        # Held while HQPlayer plays on this machine, before the run's first
-        # dial (LISTEN-YIELD-1; the gap set's SQL holds again, _Plan.full):
-        # the triggers that come meanwhile merge into this run (run_once's
-        # lock), and the deadline counts from its going on
-        await load_meter.listening.hold_async()
+        # Held while HQPlayer plays on this machine or the quiet hours are
+        # on, before the run's first dial (LISTEN-YIELD-1, QUIET-PI-1; the gap
+        # set's SQL holds again, _Plan.full): the triggers that come
+        # meanwhile merge into this run (run_once's lock), and the deadline
+        # counts from its going on
+        await load_meter.listening.hold_async(quiet=True)
         if load_meter.listening.closed:
             return {"status": "stopping"}       # let go by the process's stop
         self._run_deadline = time.monotonic() + RUN_MAX_S
@@ -1229,20 +1230,22 @@ class SyncWalk:
 
     async def hold_for_reads(self) -> bool:
         """Before a read of this node's gaps: wait while HQPlayer plays on
-        this machine (LISTEN-YIELD-1), the run's deadline moved by the wait as
-        `_hold_for_music` moves it. False when the process let go of it."""
+        this machine or the quiet hours are on (LISTEN-YIELD-1, QUIET-PI-1),
+        the run's deadline moved by the wait as `_hold_for_music` moves it.
+        False when the process let go of it."""
         began = time.monotonic()
-        await load_meter.listening.hold_async()
+        await load_meter.listening.hold_async(quiet=True)
         self._run_deadline += time.monotonic() - began
         return not load_meter.listening.closed
 
     def _hold_for_music(self, peer_api) -> None:
         """Executor thread, between two requests to `peer_api`: wait while
-        HQPlayer plays on this machine (LISTEN-YIELD-1). The wait is no time
-        of the peer's session nor of the run: both deadlines move by it, or a
-        listen longer than the session would end every request after it."""
+        HQPlayer plays on this machine or the quiet hours are on
+        (LISTEN-YIELD-1, QUIET-PI-1). The wait is no time of the peer's
+        session nor of the run: both deadlines move by it, or a listen longer
+        than the session would end every request after it."""
         began = time.monotonic()
-        if load_meter.listening.hold():
+        if load_meter.listening.hold(quiet=True):
             waited = time.monotonic() - began
             if peer_api.session_deadline is not None:
                 peer_api.session_deadline += waited

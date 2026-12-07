@@ -20,7 +20,11 @@ party that knows: the backend's PlaybackManager on every status it
 publishes, the launcher's `PlaybackLockFollower` from the backend's
 advisory lock. It is never sampled and never leased: the meter reads it,
 and the background passes wait on it at their item boundaries
-(`listening.hold` / `hold_async`). Memory pressure is not folded into
+(`listening.hold` / `hold_async`). Since 2026-12-07 (QUIET-PI-1) the
+heavy passes hold on the same switch for a second reason, the quiet hours
+(`QuietHours`, one thread that sleeps to the hours' next boundary): the
+person sleeps beside the machine. The meter and every other reader of
+`active` still read the music alone. Memory pressure is not folded into
 headroom: the memory-heavy jobs (2 GiB verification, mining) already guard
 on MemAvailable themselves; the meter exposes it in the snapshot.
 
@@ -53,8 +57,8 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timezone
-from typing import Callable, Dict, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Callable, Dict, Optional, Tuple
 
 from desktop.machine_tier import memory_limit_kib, usable_cores
 
@@ -80,6 +84,14 @@ LISTENING_CHANNEL = "sautium_listening"
 # What a page says of a pass held on the switch (the owner's words, 2026-11-28;
 # the Sync screen's line says the same in app-shell.js)
 LISTENING_WAIT = "Waiting while HQPlayer plays · resumes when it stops"
+# ...and of one held by the quiet hours (QUIET-PI-1; level C, WORDS-SITTING)
+QUIET_WAIT = "Waits for the quiet hours to end at {end}"
+# The hours as the backend resolved them — the person's hours where the
+# machine's switch is on, the profile's default where it was never set —
+# for a launcher's process, which runs no profile (routers/settings writes
+# it at its start and at each change, and says it on QUIET_CHANNEL)
+QUIET_SETTING = "quiet.kept"
+QUIET_CHANNEL = "sautium_quiet"
 
 _current: Optional["LoadMeter"] = None
 
@@ -105,20 +117,33 @@ class Listening:
     stops. The wait has no timeout and nothing samples the flag: the falling
     edge is what wakes it. Subscribers (`subscribe`) are called on the
     setter's thread at each edge and must only hand the edge on (set an
-    event, start a thread): the setter is the status path of the music."""
+    event, start a thread): the setter is the status path of the music.
+
+    The quiet hours are the switch's second reason (QUIET-PI-1): a hold
+    that passes `quiet=True` — a heavy pass, the list in
+    tests/test_quiet_hours.py — waits while they are on too, and goes on at
+    their end, which `QuietHours` sets at the moment it comes. `active` and
+    its subscribers stay the music's alone."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._active = False
         self._sources: Dict[str, bool] = {}
+        self._quiet_line: Optional[str] = None     # the quiet hours' wait line while they are on
         self._closed = False
         self._subs: list = []
+        self._quiet_subs: list = []
         self._async: set = set()            # (loop, asyncio.Event) of held tasks
         self._thread = threading.local()    # .at_wait: this thread's (at_wait)
 
     @property
     def active(self) -> bool:
         return self._active
+
+    @property
+    def quiet(self) -> bool:
+        """The quiet hours are on now."""
+        return self._quiet_line is not None
 
     @property
     def closed(self) -> bool:
@@ -138,11 +163,10 @@ class Listening:
             if active == self._active:
                 return False
             self._active = active
-            if not active:
-                self._cond.notify_all()
-                held = list(self._async)
-            else:
-                held = ()
+            # Both edges: a wait the music ends goes on, and one held by the
+            # quiet hours says the music's line from its start
+            self._cond.notify_all()
+            held = list(self._async)
             subs = list(self._subs)
         self._wake_tasks(held)
         for cb in subs:
@@ -152,6 +176,26 @@ class Listening:
                 logger.exception("listening subscriber failed")
         return True
 
+    def set_quiet(self, end: Optional[str]) -> None:
+        """The quiet hours begin — `end`, the clock time they end at, as the
+        wait line says it — or end (None). Set by `QuietHours` at the
+        boundary; quiet subscribers hear the edges."""
+        line = None if end is None else QUIET_WAIT.format(end=end)
+        with self._cond:
+            if line == self._quiet_line:
+                return
+            edge = (line is None) != (self._quiet_line is None)
+            self._quiet_line = line
+            self._cond.notify_all()
+            held = list(self._async)
+            subs = list(self._quiet_subs) if edge else []
+        self._wake_tasks(held)
+        for cb in subs:
+            try:
+                cb(line is not None)
+            except Exception:
+                logger.exception("quiet hours subscriber failed")
+
     def subscribe(self, cb: Callable[[bool], None]) -> None:
         with self._cond:
             self._subs.append(cb)
@@ -160,6 +204,29 @@ class Listening:
         with self._cond:
             if cb in self._subs:
                 self._subs.remove(cb)
+
+    def subscribe_quiet(self, cb: Callable[[bool], None]) -> None:
+        """`cb(on)` at each edge of the quiet hours, on `QuietHours`'s thread:
+        it hands the edge on, as a music subscriber does."""
+        with self._cond:
+            self._quiet_subs.append(cb)
+
+    def _line(self, quiet: bool) -> Optional[str]:
+        """Called under the lock. Why a hold of this class waits now — the
+        music before the hours — or None."""
+        if self._active:
+            return LISTENING_WAIT
+        return self._quiet_line if quiet else None
+
+    def holds(self, quiet: bool = False) -> bool:
+        """A hold of this class would wait now (the switch closed: none)."""
+        with self._cond:
+            return not self._closed and self._line(quiet) is not None
+
+    def wait_line(self, quiet: bool = False) -> Optional[str]:
+        """What a pass held by a hold of this class says now, or None."""
+        with self._cond:
+            return self._line(quiet)
 
     def interrupt(self) -> None:
         """A held thread's own stop was set: every held thread looks at its
@@ -208,40 +275,53 @@ class Listening:
             fns.remove(fn)
 
     def hold(self, stop: Optional[Callable[[], bool]] = None,
-             on_wait: Optional[Callable[[bool], None]] = None) -> bool:
-        """Wait while HQPlayer plays here. Returns False at once when it
-        does not, True after a wait. `stop()` ends the wait early (its
-        setter calls `interrupt()`); `on_wait(True)` runs before the wait
-        and `on_wait(False)` after it — a pass's "Waiting while HQPlayer
-        plays" — both outside the switch's lock, and so do this thread's
-        `at_wait` functions."""
+             on_wait: Optional[Callable[[bool], None]] = None,
+             quiet: bool = False,
+             on_line: Optional[Callable[[str], None]] = None) -> bool:
+        """Wait while HQPlayer plays here — and, `quiet`, while the quiet
+        hours are on. Returns False at once when neither holds it, True
+        after a wait. `stop()` ends the wait early (its setter calls
+        `interrupt()`); `on_wait(True)` runs before the wait and
+        `on_wait(False)` after it, both outside the switch's lock, and so do
+        this thread's `at_wait` functions; `on_line(line)` at the wait's
+        start and whenever its reason changes during it — the line the pass
+        says (LISTENING_WAIT, QUIET_WAIT's)."""
         def clear() -> bool:
-            return not self._active or self._closed or (stop is not None and stop())
+            return self._closed or (stop is not None and stop()) or self._line(quiet) is None
 
         with self._cond:
             if clear():
                 return False
+            line = self._line(quiet)
         told = ([on_wait] if on_wait is not None else []) + list(
             self._thread.__dict__.get("at_wait", ()))
         for fn in told:
             fn(True)
         try:
-            with self._cond:
-                self._cond.wait_for(clear)
+            while True:
+                if on_line is not None:
+                    on_line(line)
+                with self._cond:
+                    said = line
+                    self._cond.wait_for(lambda: clear() or self._line(quiet) != said)
+                    if clear():
+                        break
+                    line = self._line(quiet)
         finally:
             for fn in told:
                 fn(False)
         return True
 
     async def hold_async(self, on_wait: Optional[Callable[[bool], None]] = None,
-                         until: Optional[asyncio.Event] = None) -> bool:
+                         until: Optional[asyncio.Event] = None,
+                         quiet: bool = False) -> bool:
         """`hold()` for an asyncio task: the edge reaches the task's own loop
         through call_soon_threadsafe. Cancelling the task ends the wait, and
         so does `until` (a person's request the task serves) being set."""
         loop = asyncio.get_running_loop()
 
         def clear() -> bool:
-            return not self._active or self._closed or (until is not None and until.is_set())
+            return self._closed or (until is not None and until.is_set()) or self._line(quiet) is None
 
         with self._cond:
             if clear():
@@ -278,6 +358,143 @@ class Listening:
 
 
 listening = Listening()
+
+
+def _zone(name: Optional[str]):
+    """A window's time zone, or None for the machine's own local time —
+    no zone set yet, or one this machine's zone database does not know (a
+    name newer than the tzdata installed: the machine's time is then the
+    best word for the person's)."""
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.info("time zone %r unknown on this machine: the window keeps its local time", name)
+        return None
+
+
+class Window:
+    """Hours of the day, every day: ``start`` o'clock for ``hours`` hours, in
+    the zone ``zone`` (None: the machine's local time) — the night the dumps
+    update in (dump_job.NightlyCheck), the quiet hours (QuietHours). A start
+    the clocks skip (spring forward) is the moment they skip to; one they
+    repeat (fall back) is its first occurrence; the length is elapsed time,
+    whatever the clocks do inside it."""
+
+    def __init__(self, start: int, hours: int, zone: Optional[str] = None):
+        self.start, self.hours, self.zone = start, hours, zone
+        self._tz = _zone(zone)
+
+    def _local(self, at: float) -> datetime:
+        return datetime.fromtimestamp(at, self._tz) if self._tz is not None else datetime.fromtimestamp(at)
+
+    def _start_on(self, day: date) -> float:
+        if self._tz is not None:
+            return datetime(day.year, day.month, day.day, self.start, tzinfo=self._tz).timestamp()
+        return time.mktime((day.year, day.month, day.day, self.start, 0, 0, 0, 0, -1))
+
+    def around(self, now: float) -> Tuple[float, float]:
+        """(start, end), as epoch seconds, of the window ``now`` is inside,
+        else of the next one."""
+        today = self._local(now).date()
+        spans = [(s, s + self.hours * 3600)
+                 for s in (self._start_on(today + timedelta(days=d)) for d in (-1, 0, 1, 2))]
+        for s, e in spans:
+            if s <= now < e:
+                return s, e
+        return min((s, e) for s, e in spans if s > now)
+
+    def next_start(self, now: float) -> float:
+        """The window's next opening after ``now`` (inside a window: the
+        next day's)."""
+        start, end = self.around(now)
+        return start if start > now else self.around(end)[0]
+
+    def utc_offset_min(self, at: float) -> int:
+        """The window's zone's offset from UTC at ``at``, in minutes."""
+        if self._tz is not None:
+            return int(datetime.fromtimestamp(at, self._tz).utcoffset().total_seconds()) // 60
+        return time.localtime(at).tm_gmtoff // 60
+
+    def clock(self, at: float) -> str:
+        """``at`` on the window's clock, "08:00"."""
+        return self._local(at).strftime("%H:%M")
+
+
+class QuietHours:
+    """The quiet hours' one thread (QUIET-PI-1): it reads the hours
+    (`read`: a Window, or None while they are off), sets the switch's quiet
+    reason inside them, and sleeps to their next boundary — the time the
+    person chose is the event, as the dumps' night is (NightlyCheck). The
+    end's edge wakes every pass held on it (`Listening.set_quiet`); nothing
+    samples the clock between. A change of the setting wakes it
+    (`changed`)."""
+
+    # A read that failed (the database restarting) is tried again after
+    # this, or at the next change
+    RETRY_S = 600.0
+
+    def __init__(self, read: Callable[[], Optional[Window]], switch: Optional[Listening] = None) -> None:
+        self._read = read
+        self._switch = switch if switch is not None else listening
+        self._wake = threading.Event()
+        self._stopped = False
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        """The hours read and set before it returns — a pass started after
+        it holds from its first seam —, then the thread to their boundary."""
+        self._stopped = False
+        first = self._look()
+        self._thread = threading.Thread(target=self._run, args=(first,), name="quiet-hours", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """No thread keeps the hours' boundary from here on: nothing is held
+        for them."""
+        self._stopped = True
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+        self._switch.set_quiet(None)
+
+    def changed(self) -> None:
+        """The hours or their switch moved: the thread reads them again."""
+        self._wake.set()
+
+    def _run(self, target: Optional[float]) -> None:
+        while True:
+            self._wake.wait(None if target is None else max(0.0, target - time.time()))
+            if self._stopped:
+                return
+            self._wake.clear()
+            target = self._look()
+
+    def _look(self) -> Optional[float]:
+        try:
+            return self._pass()
+        except Exception:
+            logger.error("the quiet hours could not be read — read again in %.0f s or at the "
+                         "next change", self.RETRY_S, exc_info=True)
+            return time.time() + self.RETRY_S
+
+    def _pass(self) -> Optional[float]:
+        """The hours now: the switch's reason set or cleared, and the next
+        boundary to wake at (None: off, only a change wakes it)."""
+        window = self._read()
+        if window is None:
+            self._switch.set_quiet(None)
+            return None
+        now = time.time()
+        start, end = window.around(now)
+        if start <= now:
+            self._switch.set_quiet(window.clock(end))
+            return end
+        self._switch.set_quiet(None)
+        return start
 
 
 def install(meter: "LoadMeter") -> "LoadMeter":

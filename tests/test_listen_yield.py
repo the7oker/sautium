@@ -145,11 +145,30 @@ def test_a_network_step_waits_at_its_seam_says_so_and_goes_on_at_the_stop(bg, mo
         ("lyrics", lambda limit: ran.append(time.monotonic()) or {"processed": 0}, 50, "found", False, ()),))
     load_meter.listening.set(True)
     t, _ = _thread(bg._run_network_steps)
-    assert _until(lambda: bg.status()["waiting"] == "listening")
+    assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
     assert ran == [] and bg.told
     stopped = _stop_after(0.1)
     t.join(WAIT)
     assert ran and ran[0] >= stopped[0] and bg.status()["waiting"] is None
+
+
+def test_a_seam_holds_in_the_quiet_hours_says_until_when_and_the_model_half_stops(bg, monkeypatch):
+    """QUIET-PI-1: the loop is one pass on one thread, its model half heavy:
+    it holds whole in the hours, and a text half under way stops at its next
+    batch."""
+    ran = []
+    monkeypatch.setattr(bg, "_NETWORK_STEPS", (
+        ("lyrics", lambda limit: ran.append(time.monotonic()) or {"processed": 0}, 50, "found", False, ()),))
+    load_meter.listening.set_quiet("08:00")
+    try:
+        t, _ = _thread(bg._run_network_steps)
+        assert _until(lambda: bg.status()["waiting"] == "Waits for the quiet hours to end at 08:00")
+        assert ran == [] and bg._model_cancel()
+        load_meter.listening.set_quiet(None)
+        t.join(WAIT)
+        assert ran and bg.status()["waiting"] is None and not bg._model_cancel()
+    finally:
+        load_meter.listening.set_quiet(None)
 
 
 def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
@@ -169,7 +188,7 @@ def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
     monkeypatch.setattr(bg, "_step_backfill_name_latin", lambda n: {})
     load_meter.listening.set(True)
     t, _ = _thread(bg._run_db_steps)
-    assert _until(lambda: bg.status()["waiting"] == "listening")
+    assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
     assert entered == []
     stopped = _stop_after(0.1)
     t.join(WAIT)
@@ -179,7 +198,7 @@ def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
 def test_a_stop_ends_a_seam_s_wait_for_the_music(bg):
     load_meter.listening.set(True)
     t, out = _thread(bg._seam)
-    assert _until(lambda: bg.status()["waiting"] == "listening")
+    assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
     bg.stop()
     t.join(WAIT)
     assert out == [True] and load_meter.listening.active

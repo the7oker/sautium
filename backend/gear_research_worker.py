@@ -694,8 +694,9 @@ def _drain_queue() -> None:
     # Models first (they feed specs/sentiment), then pair-synergy jobs.
     from desktop.p2p import load_meter
     while _worker_running:
-        # Before the claim: held while HQPlayer plays here (LISTEN-YIELD-1)
-        load_meter.listening.hold(stop=lambda: not _worker_running)
+        # Before the claim: held while HQPlayer plays here or the quiet hours
+        # are on (LISTEN-YIELD-1, QUIET-PI-1)
+        load_meter.listening.hold(stop=lambda: not _worker_running, quiet=True)
         if not _worker_running:
             return
         if waits_for_claude():

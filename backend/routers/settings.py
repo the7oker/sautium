@@ -769,6 +769,16 @@ _DEFAULTS: Dict[str, Any] = {
     # (models_kept_by_default): kept on full and standard, when needed on
     # lite. Applies at once (PUT /hardware/models/kept).
     "compute.models_kept":       None,
+    # Quiet hours (QUIET-PI-1): the heavy background passes wait inside them
+    # as they wait for the music (load_meter.QuietHours). Whether this
+    # machine keeps them — None = the profile's (quiet_by_default: kept
+    # where the models run on the CPU) — and the hours: a start hour and a
+    # length in the IANA zone the person's browser named when they set them
+    # (none yet: the machine's own)
+    "quiet.enabled":             None,
+    "quiet.window_start":        23,
+    "quiet.window_hours":        9,
+    "quiet.window_zone":         None,
     # Provider/model default to None so the first-run UI shows
     # "Not selected" instead of pretending Claude is picked when the
     # wizard offered an explicit "no AI" option. An install-time pick
@@ -822,8 +832,10 @@ _DEFAULTS: Dict[str, Any] = {
     "listenbrainz.submit":        False,
     # The night's window both dumps update in (dump_job.NightlyCheck): the
     # start hour, the length in hours, and the IANA zone the person's browser
-    # named when they set it — none: the machine's own local time
-    "dumps.window_start":        3,
+    # named when they set it — none: the machine's own local time. A start
+    # never set opens at the quiet hours' end where the node keeps them,
+    # else at 03:00 (dump_job.WINDOW_DEFAULT_START)
+    "dumps.window_start":        None,
     "dumps.window_hours":        4,
     "dumps.window_zone":         None,
     # AI canonicalization (the judgment tier). null = use the computed default
@@ -869,6 +881,27 @@ def instruments_on() -> bool:
     if value is None:
         return profile.instruments_by_default
     return profile.ml_available and bool(value)
+
+
+def quiet_on() -> bool:
+    """Whether this machine keeps quiet hours: the owner's switch, or the
+    profile's value while it was never moved."""
+    import hardware_profile
+    value = _read("quiet.enabled")
+    if value is None:
+        return hardware_profile.resolve().quiet_by_default
+    return bool(value)
+
+
+def _quiet_hours_set() -> load_meter.Window:
+    """The hours as the person set them, kept or not."""
+    return load_meter.Window(int(_read("quiet.window_start")), int(_read("quiet.window_hours")),
+                             _read("quiet.window_zone"))
+
+
+def quiet_window() -> Optional[load_meter.Window]:
+    """The quiet hours this node keeps, or None while it keeps none."""
+    return _quiet_hours_set() if quiet_on() else None
 
 
 def models_kept() -> bool:
@@ -957,8 +990,36 @@ mb_load_active = mb_job.load_active
 
 
 # The automatic update of both families, at night in the person's window
-# (main.py starts it; a change of the window or a switch wakes it)
-nightly = NightlyCheck((mb_job, lb_job), read=_read)
+# (main.py starts it; a change of the window, a switch or the quiet hours
+# wakes it)
+nightly = NightlyCheck((mb_job, lb_job), read=_read, quiet=quiet_window)
+
+# The quiet hours' boundary (QUIET-PI-1; start_quiet_hours at the backend's
+# start, quiet_changed at each change)
+quiet_hours = load_meter.QuietHours(read=quiet_window)
+
+
+def quiet_changed() -> None:
+    """The hours as this node keeps them now: read again by the boundary's
+    thread and by the night's window that follows them, and said to a
+    launcher's process (load_meter.QUIET_SETTING on QUIET_CHANNEL), which
+    runs no profile to resolve the default with."""
+    window = quiet_window()
+    _write(load_meter.QUIET_SETTING,
+           None if window is None else {"start": window.start, "hours": window.hours, "zone": window.zone})
+    db_execute(f"NOTIFY {load_meter.QUIET_CHANNEL}")
+    quiet_hours.changed()
+    nightly.changed()
+
+
+def start_quiet_hours() -> None:
+    """At the backend's start, before any pass that holds for them: the
+    hours set now, their boundary's thread, the pages told at each edge (the
+    Settings row's "quiet now"; a held pass's line is its own), and the
+    hours said for a launcher's process."""
+    load_meter.listening.subscribe_quiet(lambda _on: _tell_library_streams("quiet"))
+    quiet_hours.start()
+    quiet_changed()
 
 
 # ============================================================
@@ -2501,7 +2562,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet"):
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:
@@ -3208,7 +3269,27 @@ def _hardware_state() -> Dict[str, Any]:
     # Whether an offline database is here: More's list and the pointers to
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
+    state["quiet"] = _quiet_state()
     return state
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).isoformat()
+
+
+def _quiet_state() -> Dict[str, Any]:
+    """The quiet hours as the Settings row shows them: kept or not (and
+    whether by the profile's default), the hours as set, their next (or
+    present) start and end with their zone's offset from UTC then — the
+    screen names the zone by the offset, never by a name the machine words
+    (WINDOW-ZONE-1) —, and whether they are on now."""
+    hours = _quiet_hours_set()
+    start, end = hours.around(time.time())
+    return {"on": quiet_on(), "by_default": _read("quiet.enabled") is None,
+            "start": hours.start, "hours": hours.hours, "zone": hours.zone,
+            "starts_at": _iso(start), "starts_utc_offset_min": hours.utc_offset_min(start),
+            "ends_at": _iso(end), "ends_utc_offset_min": hours.utc_offset_min(end),
+            "now": load_meter.listening.quiet}
 
 
 _CPUINFO = "/proc/cpuinfo"
@@ -3746,6 +3827,35 @@ def _dump_prefs(job: DumpJob, req: DumpPrefs) -> Dict[str, Any]:
     return job.section()
 
 
+class QuietPrefs(BaseModel):
+    """The quiet hours' row: its switch, or the hours (a start hour and a
+    length, the browser's zone with them). The zone with the switch is kept
+    only where none was: the hours are read in it from the first switch on."""
+    enabled: Optional[bool] = None
+    start: Optional[int] = Field(None, ge=0, le=23)
+    hours: Optional[int] = Field(None, ge=1, le=23)
+    zone: Optional[str] = Field(None, max_length=64, pattern=_ZONE_PATTERN)
+
+
+@router.put("/hardware/quiet")
+def put_quiet_hours(req: QuietPrefs) -> Dict[str, Any]:
+    """"Quiet hours": the heavy background work waits inside them as it
+    waits for the music (QUIET-PI-1). Applies at once — a pass under way
+    holds at its next seam, and the hours' end wakes what they held."""
+    if (req.start is None) != (req.hours is None):
+        raise HTTPException(status_code=422, detail="The hours need their start and their length")
+    if req.enabled is not None:
+        _write("quiet.enabled", req.enabled)
+        if req.enabled and req.zone and not _read("quiet.window_zone"):
+            _write("quiet.window_zone", req.zone)
+    if req.start is not None:
+        _write("quiet.window_start", req.start)
+        _write("quiet.window_hours", req.hours)
+        _write("quiet.window_zone", req.zone)
+    quiet_changed()
+    return _hardware_state()
+
+
 class DumpWindow(BaseModel):
     start: int = Field(..., ge=0, le=23)
     hours: int = Field(..., ge=1, le=12)
@@ -3761,10 +3871,19 @@ def _window_state() -> Dict[str, Any]:
     w = nightly.window()
     opens = w.next_start(time.time())
     at = nightly.next_at
+    # A window wholly inside the quiet hours never begins a load: the jobs
+    # wait them out, and its end comes first (QUIET-PI-1)
+    quiet = quiet_window()
+    inside = False
+    if quiet is not None:
+        quiet_start, quiet_end = quiet.around(opens)
+        inside = quiet_start <= opens and opens + w.hours * 3600 <= quiet_end
     return {"start": w.start, "hours": w.hours, "zone": w.zone,
             "opens_at": datetime.fromtimestamp(opens, timezone.utc).isoformat(),
             "opens_utc_offset_min": w.utc_offset_min(opens),
-            "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None}
+            "next_check_at": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None,
+            "follows_quiet": quiet is not None and _read("dumps.window_start") is None,
+            "inside_quiet": inside}
 
 
 @router.put("/databases/window")

@@ -16,8 +16,11 @@ both families, a start hour and a length in the person's time zone
 (``Window``), and one thread (``NightlyCheck``) that sleeps to the window's
 start — the time the person chose is the event — asks each family's mirror
 once, and queues what is newer. A queued job begins only inside its window;
-one running at the window's end goes on. Every job gives way to the music at
-its item boundaries (``Music``, LISTEN-YIELD-1's switch).
+one running at the window's end goes on. Every job gives way to the music
+and to the quiet hours at its item boundaries (``Music``, LISTEN-YIELD-1's
+switch, QUIET-PI-1's second reason), so on a node that keeps them a job begins
+only outside them; where the person never set the window it opens at their
+end (``NightlyCheck.window``).
 
 Settings access and the wake are injected (``read``/``write``/``notify``)
 because this module is imported by routers/settings, which owns them.
@@ -28,19 +31,23 @@ import logging
 import queue
 import threading
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
 import dump_common
+from desktop.p2p.load_meter import Window
 
 logger = logging.getLogger("dump_job")
 
 # The window's settings, one for both families (routers/settings._DEFAULTS:
-# 03:00 for four hours, the zone the person's browser named when they last
-# set it — none yet: the machine's own)
+# four hours from 03:00 — from the quiet hours' end on a node that keeps them
+# —, the zone the person's browser named when they last set it — none yet:
+# the machine's own)
 WINDOW_START = "dumps.window_start"
 WINDOW_HOURS = "dumps.window_hours"
 WINDOW_ZONE = "dumps.window_zone"
+# Where the person never set the window and the node keeps no quiet hours
+WINDOW_DEFAULT_START = 3
 
 
 class DumpBusy(RuntimeError):
@@ -74,19 +81,21 @@ def _ensure_worker() -> None:
 
 
 class Music(dump_common.Hold):
-    """A job's hold on the music: HQPlayer playing here (load_meter.listening)
-    holds the load at its next item boundary, and the job's row says so."""
+    """A job's hold on the music and the quiet hours: HQPlayer playing here,
+    or the hours beginning (load_meter.listening, `quiet`), holds the load at
+    its next item boundary, and the job's row says so."""
 
     def __init__(self, job: "DumpJob"):
         self._job = job
 
     def due(self) -> bool:
         from desktop.p2p import load_meter
-        return load_meter.listening.active and not load_meter.listening.closed
+        return load_meter.listening.holds(quiet=True)
 
     def __call__(self) -> bool:
         from desktop.p2p import load_meter
-        return load_meter.listening.hold(on_wait=self._job._paused)
+        return load_meter.listening.hold(on_wait=self._job._paused, on_line=self._job._said,
+                                         quiet=True)
 
 
 class DumpJob:
@@ -217,12 +226,14 @@ class DumpJob:
             if not budget["can_fit"]:
                 raise RuntimeError(f"insufficient disk: needs ~{budget['required_gb']} GB, "
                                    f"{budget['free_gb']} GB free")
-            # Held before the job while HQPlayer plays here, as "queued": the
-            # scan and the canon go on meanwhile. The window's end ends the
-            # wait of a job a nightly check queued (NightlyCheck interrupts
-            # the switch there), and such a job begins only inside it
+            # Held before the job while HQPlayer plays here or the quiet
+            # hours are on, as "queued": the scan and the canon go on
+            # meanwhile. The window's end ends the wait of a job a nightly
+            # check queued (NightlyCheck interrupts the switch there), and
+            # such a job begins only inside it
             from desktop.p2p import load_meter
-            load_meter.listening.hold(stop=lambda: _past(until), on_wait=self._waiting)
+            load_meter.listening.hold(stop=lambda: _past(until), on_wait=self._waiting,
+                                      on_line=self._said, quiet=True)
             if _past(until):
                 logger.info("%s update not begun: the night's window ended first — "
                             "the next window's check queues it again", self.family)
@@ -246,28 +257,33 @@ class DumpJob:
             self._notify()
 
     def _waiting(self, held: bool) -> None:
-        """Waiting for the music is queued, not loading: the scan, the canon
-        and AI canon read load_active() and must not wait on a job that
-        has not begun."""
-        from desktop.p2p import load_meter
+        """Waiting for the music or the hours' end is queued, not loading:
+        the scan, the canon and AI canon read load_active() and must not
+        wait on a job that has not begun."""
         with self.lock:
-            self.state.update(phase="queued" if held else "checking", waiting=held,
-                              progress=load_meter.LISTENING_WAIT if held else "Starting…")
+            self.state.update(phase="queued" if held else "checking", waiting=held)
+            if not held:
+                self.state["progress"] = "Starting…"
         self._notify()
 
     def _paused(self, held: bool) -> None:
-        """The job waits for the music at an item boundary: its phase stays —
+        """The job waits at an item boundary: its phase stays —
         load_active() is still True, as for the whole job once it began (in
         the load the tables may be half one version; before it, the readers'
         deferral is the job's as it always was) —, the row says why it does
-        not move, and says what it did at the stop."""
-        from desktop.p2p import load_meter
+        not move (`_said`), and says what it did at the end of the wait."""
         with self.lock:
             if held:
                 self._resume_text = self.state["progress"]
-                self.state.update(progress=load_meter.LISTENING_WAIT, waiting=True)
+                self.state["waiting"] = True
             else:
                 self.state.update(progress=self._resume_text, waiting=False)
+        self._notify()
+
+    def _said(self, line: str) -> None:
+        """Why the job waits, from its start and at each change of reason."""
+        with self.lock:
+            self.state["progress"] = line
         self._notify()
 
     def delete(self) -> Dict:
@@ -350,67 +366,6 @@ def _past(until: Optional[float]) -> bool:
     return until is not None and time.time() >= until
 
 
-# ── the night's window ───────────────────────────────────────────────────────
-
-def _zone(name: Optional[str]):
-    """The window's time zone, or None for the machine's own local time —
-    no zone set yet, or one this machine's zone database does not know (a
-    name newer than the tzdata installed: the machine's time is then the
-    best word for the person's)."""
-    if not name:
-        return None
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        logger.info("time zone %r unknown on this machine: the window keeps its local time", name)
-        return None
-
-
-class Window:
-    """The hours of the night the dumps update in: ``start`` o'clock for
-    ``hours`` hours, in the zone ``zone`` (None: the machine's local time).
-    A start the clocks skip (spring forward) is the moment they skip to; one
-    they repeat (fall back) is its first occurrence; the length is elapsed
-    time, whatever the clocks do inside it."""
-
-    def __init__(self, start: int, hours: int, zone: Optional[str] = None):
-        self.start, self.hours, self.zone = start, hours, zone
-        self._tz = _zone(zone)
-
-    def _local_date(self, at: float) -> date:
-        return (datetime.fromtimestamp(at, self._tz) if self._tz is not None
-                else datetime.fromtimestamp(at)).date()
-
-    def _start_on(self, day: date) -> float:
-        if self._tz is not None:
-            return datetime(day.year, day.month, day.day, self.start, tzinfo=self._tz).timestamp()
-        return time.mktime((day.year, day.month, day.day, self.start, 0, 0, 0, 0, -1))
-
-    def around(self, now: float) -> Tuple[float, float]:
-        """(start, end), as epoch seconds, of the window ``now`` is inside,
-        else of the next one."""
-        today = self._local_date(now)
-        spans = [(s, s + self.hours * 3600)
-                 for s in (self._start_on(today + timedelta(days=d)) for d in (-1, 0, 1, 2))]
-        for s, e in spans:
-            if s <= now < e:
-                return s, e
-        return min((s, e) for s, e in spans if s > now)
-
-    def next_start(self, now: float) -> float:
-        """The window's next opening after ``now`` (inside a window: the
-        next night's)."""
-        start, end = self.around(now)
-        return start if start > now else self.around(end)[0]
-
-    def utc_offset_min(self, at: float) -> int:
-        """The window's zone's offset from UTC at ``at``, in minutes."""
-        if self._tz is not None:
-            return int(datetime.fromtimestamp(at, self._tz).utcoffset().total_seconds()) // 60
-        return time.localtime(at).tm_gmtoff // 60
-
-
 class NightlyCheck:
     """The dumps' automatic update, once a night: the thread sleeps to the
     window's start, asks the mirror of each family whose automatic update is
@@ -419,16 +374,20 @@ class NightlyCheck:
     the other family's load: jobs run one at a time) — then to the next
     start. A backend started inside the window checks at once, one started
     outside it waits for the night. A change of the window or of a family's
-    switch wakes it (``changed``); nothing else does but the deadline it
-    handed a job, which it wakes at whatever the window became since."""
+    switch wakes it (``changed``), and so does one of the quiet hours, which
+    the window follows while the person never set it; nothing else does but
+    the deadline it handed a job, which it wakes at whatever the window
+    became since."""
 
     # A pass that failed (the database restarting at 03:00) is tried again
     # after this, or at the next change — never left for the next restart
     RETRY_S = 600.0
 
-    def __init__(self, jobs: Iterable[DumpJob], read: Callable[[str], Any]):
+    def __init__(self, jobs: Iterable[DumpJob], read: Callable[[str], Any],
+                 quiet: Callable[[], Optional[Window]] = lambda: None):
         self._jobs = tuple(jobs)
         self._read = read
+        self._quiet = quiet
         self._changed = threading.Event()
         self._stopped = False
         self._thread: Optional[threading.Thread] = None
@@ -440,8 +399,18 @@ class NightlyCheck:
         self.next_at: Optional[float] = None
 
     def window(self) -> Window:
-        return Window(int(self._read(WINDOW_START)), int(self._read(WINDOW_HOURS)),
-                      self._read(WINDOW_ZONE))
+        """The person's window, or — never set — the one that opens at the
+        quiet hours' end, in their zone, where the node keeps them (the
+        jobs wait them out: a night window inside them would never begin a
+        load), else at WINDOW_DEFAULT_START."""
+        hours = int(self._read(WINDOW_HOURS))
+        start = self._read(WINDOW_START)
+        if start is None:
+            quiet = self._quiet()
+            if quiet is not None:
+                return Window((quiet.start + quiet.hours) % 24, hours, quiet.zone)
+            start = WINDOW_DEFAULT_START
+        return Window(int(start), hours, self._read(WINDOW_ZONE))
 
     def start(self) -> None:
         self._stopped = False

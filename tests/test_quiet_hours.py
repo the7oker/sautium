@@ -1,0 +1,554 @@
+"""Quiet hours and the background's share (QUIET-PI-1, B-291).
+
+- The hours (load_meter.QuietHours): one thread that sleeps to their next
+  boundary on the test's clock — a pass at 22:59 runs, at 23:00 it holds at
+  its next seam and says until when, at 08:00 the boundary's one wake lets it
+  go; a person's hold in them does not wait; a change of the setting wakes
+  the thread at once.
+- The switch's reasons (load_meter.Listening): a hold of the heavy class
+  waits for the music or the hours, says which, and says it again when the
+  reason changes; `active` stays the music's.
+- Which hold sites are heavy: every reference to the switch in the tree is
+  classified here, and a new one is a failure until it is.
+- The share (hardware_profile.into_the_share): a background thread's CPUs
+  are half of the process's at nice 19, and every thread and process it makes
+  after has them; a person's thread made after keeps every CPU at nice 0;
+  numpy's BLAS does one thread of work. In a process of its own.
+- The settings: the row's route, its state, the hours said for a launcher's
+  process, which reads them back."""
+
+import ast
+import json
+import os
+import queue
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import types
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+BACKEND = REPO / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from desktop.p2p import load_meter  # noqa: E402
+from playback_clocks import JumpClock, StepEvent  # noqa: E402
+
+WAIT = 5.0
+QUIET_LINE = "Waits for the quiet hours to end at 08:00"
+
+
+def _until(pred, timeout=WAIT) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _utc(*a) -> float:
+    return datetime(*a, tzinfo=timezone.utc).timestamp()
+
+
+# ── the hours on the test's clock ────────────────────────────────────────────
+
+class _Night:
+    """The hours' thread on a jump clock, its wake the test's StepEvent: the
+    boundary comes only when the clock is moved to it and its due wait woken."""
+
+    def __init__(self, monkeypatch, window):
+        self.clock = JumpClock()
+        self.clock.install(monkeypatch, load_meter)
+        self.switch = load_meter.Listening()
+        self.window = window
+        self.hours = load_meter.QuietHours(read=lambda: self.window, switch=self.switch)
+        self.step = StepEvent(self.clock)
+        self.hours._wake = self.step
+
+    def to(self, hour: int, minute: int = 0) -> None:
+        """The clock on to the next hh:mm UTC; the thread woken if its
+        boundary came, and at rest again."""
+        now = self.clock.time()
+        day = datetime.fromtimestamp(now, timezone.utc).date()
+        at = _utc(day.year, day.month, day.day, hour, minute)
+        if at <= now:
+            at += 86400
+        self.clock.jump(at - now)
+        if self.hours._thread is not None:
+            # A boundary at hh:mm is due by the wait's own reading, taken a
+            # moment after the thread read the time: moved on to it
+            due = self.step.due()
+            if due is not None and 0 < due - self.clock.monotonic() < 1.0:
+                self.clock.jump(due - self.clock.monotonic())
+            self.step.wake_if_due(self.clock.monotonic())
+            self.step.rest()
+
+    def hhmm(self) -> str:
+        return datetime.fromtimestamp(self.clock.time(), timezone.utc).strftime("%H:%M")
+
+
+class _Pass:
+    """A heavy pass: an item when the test gives one, each after its seam."""
+
+    def __init__(self, switch, night):
+        self.items, self.done, self.lines = queue.Queue(), [], []
+        self.thread = threading.Thread(target=self._run, args=(switch, night), daemon=True)
+        self.thread.start()
+
+    def _run(self, switch, night):
+        while (item := self.items.get()) is not None:
+            switch.hold(quiet=True, on_line=self.lines.append)
+            self.done.append((item, night.hhmm()))
+
+
+@pytest.fixture
+def night(monkeypatch):
+    made = []
+
+    def make(window=load_meter.Window(23, 9, "UTC")):
+        n = _Night(monkeypatch, window)
+        made.append(n)
+        return n
+    yield make
+    for n in made:
+        n.switch.close()
+        n.hours.stop()
+
+
+def test_a_pass_runs_at_2259_holds_from_2300_and_goes_on_at_0800_at_the_boundarys_one_wake(night):
+    n = night()
+    n.to(22, 59)
+    n.hours.start()
+    n.step.rest()
+    assert not n.switch.quiet and n.step.passes == 1
+    p = _Pass(n.switch, n)
+    p.items.put(1)
+    assert _until(lambda: p.done == [(1, "22:59")]) and p.lines == []
+
+    n.to(23, 0)
+    assert n.switch.quiet and n.step.passes == 2
+    p.items.put(2)
+    assert _until(lambda: p.lines == [QUIET_LINE])
+    assert not _until(lambda: len(p.done) > 1, timeout=0.3)      # held at its seam
+
+    # A person's search at 23:30: its work holds for nothing heavy
+    n.to(23, 30)
+    assert n.step.passes == 2                                     # not a boundary: no wake
+    assert n.switch.hold() is False and not n.switch.holds()
+    assert n.switch.holds(quiet=True) and not n.switch.active    # the music's readers see none
+    assert len(p.done) == 1
+
+    n.to(8, 0)
+    assert _until(lambda: p.done == [(1, "22:59"), (2, "08:00")])
+    assert not n.switch.quiet
+    # One wait to each boundary, nothing between: the start, 23:00, 08:00
+    assert n.step.passes == 3
+    assert n.step.deadline == pytest.approx(n.clock.monotonic() + 15 * 3600, abs=1)
+    p.items.put(None)
+
+
+def test_a_start_inside_the_hours_holds_the_first_seam_and_waits_to_their_end(night):
+    """A backend started at 02:00: the hours are set before start() returns."""
+    n = night()
+    n.to(2, 0)
+    n.hours.start()
+    assert n.switch.quiet and n.switch.wait_line(quiet=True) == QUIET_LINE
+    n.step.rest()
+    assert n.step.deadline == pytest.approx(n.clock.monotonic() + 6 * 3600, abs=1)
+
+
+def test_a_change_of_the_setting_wakes_the_thread_at_once(night):
+    n = night()
+    n.to(1, 0)
+    n.hours.start()
+    p = _Pass(n.switch, n)
+    p.items.put(1)
+    assert _until(lambda: p.lines == [QUIET_LINE])
+    n.window = None                                               # switched off
+    n.hours.changed()
+    assert _until(lambda: p.done == [(1, "01:00")]) and not n.switch.quiet
+    n.step.rest()
+    assert n.step.deadline is None                                # off: only a change wakes it
+    n.window = load_meter.Window(0, 3, "UTC")                     # on again, ending at 03:00
+    n.hours.changed()
+    assert _until(lambda: n.switch.wait_line(quiet=True) == "Waits for the quiet hours to end at 03:00")
+    p.items.put(None)
+
+
+def test_the_hours_end_on_their_own_clock_in_the_persons_zone(night):
+    """Kyiv's 23:00–08:00 is 21:00–06:00 UTC in December; the line says Kyiv's 08:00."""
+    n = night(load_meter.Window(23, 9, "Europe/Kyiv"))
+    n.to(21, 30)
+    n.hours.start()
+    assert n.switch.wait_line(quiet=True) == QUIET_LINE
+
+
+# ── the switch's two reasons ─────────────────────────────────────────────────
+
+def _held(switch, **kw):
+    lines, waits = [], []
+    t = threading.Thread(target=lambda: waits.append(switch.hold(on_line=lines.append, **kw)), daemon=True)
+    t.start()
+    return t, lines, waits
+
+
+def test_a_heavy_hold_says_its_reason_and_says_it_again_when_the_reason_changes():
+    switch = load_meter.Listening()
+    switch.set_quiet("08:00")
+    t, lines, waits = _held(switch, quiet=True)
+    assert _until(lambda: lines == [QUIET_LINE])
+    switch.set(True)                                    # the person plays at night
+    assert _until(lambda: lines == [QUIET_LINE, load_meter.LISTENING_WAIT])
+    switch.set_quiet(None)                              # 08:00, the music still on
+    assert not _until(lambda: waits, timeout=0.3)
+    switch.set(False)
+    t.join(WAIT)
+    assert waits == [True] and lines == [QUIET_LINE, load_meter.LISTENING_WAIT]
+
+
+def test_the_music_ending_inside_the_hours_says_the_hours():
+    switch = load_meter.Listening()
+    switch.set(True)
+    t, lines, waits = _held(switch, quiet=True)
+    assert _until(lambda: lines == [load_meter.LISTENING_WAIT])
+    switch.set_quiet("08:00")
+    switch.set(False)
+    assert _until(lambda: lines == [load_meter.LISTENING_WAIT, QUIET_LINE])
+    switch.set_quiet(None)
+    t.join(WAIT)
+    assert waits == [True]
+
+
+def test_a_hold_of_the_musics_class_never_waits_for_the_hours_and_the_meter_reads_no_music():
+    switch = load_meter.Listening()
+    switch.set_quiet("08:00")
+    assert switch.hold() is False and not switch.holds() and switch.holds(quiet=True)
+    assert not switch.active and switch.wait_line() is None
+    meter = load_meter.LoadMeter("lite", listening_switch=switch)
+    assert not meter.playback_active
+
+
+def test_the_hours_quiet_subscribers_hear_each_edge_once():
+    switch = load_meter.Listening()
+    heard = []
+    switch.subscribe_quiet(heard.append)
+    switch.set_quiet("08:00")
+    switch.set_quiet("08:00")
+    switch.set_quiet("09:00")                           # moved, still on: no edge
+    switch.set_quiet(None)
+    assert heard == [True, False]
+
+
+def test_an_async_heavy_hold_waits_for_the_hours_and_a_closed_switch_lets_it_go():
+    import asyncio
+    switch = load_meter.Listening()
+    switch.set_quiet("08:00")
+
+    async def run():
+        held = asyncio.ensure_future(switch.hold_async(quiet=True))
+        music_only = await switch.hold_async()
+        await asyncio.sleep(0.05)
+        assert not held.done()
+        threading.Thread(target=switch.set_quiet, args=(None,)).start()
+        return music_only, await asyncio.wait_for(held, WAIT)
+    assert asyncio.run(run()) == (False, True)
+
+
+# ── which passes wait for the hours ──────────────────────────────────────────
+
+# Every reference to the switch's holds and its `active` in the tree, by file,
+# function and name: "quiet" a hold of the heavy class (QUIET-PI-1 § 0.4,
+# the design session's answer Q3), "music" one that waits for the music
+# alone, or a reader of the music, "ref" the hold handed on as a callable
+# (a music hold). What never waits — playback, the queue, the tracker and
+# scrobbles, the Web UI, the assistant, a person's scan or backup, an artist
+# page's ListenBrainz request, serving peers, chat, Support, the DHT's key
+# re-announce — has no heavy hold here.
+HOLD_SITES = {
+    ("backend/background_enrichment.py", "_model_cancel", "holds"): {"quiet"},
+    ("backend/background_enrichment.py", "_seam", "hold"): {"quiet"},
+    ("backend/canon/ai_canon.py", "ai_canonize_stream", "hold"): {"quiet"},
+    ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
+    ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},
+    ("backend/dump_job.py", "DumpJob.run", "hold"): {"quiet"},
+    ("backend/dump_job.py", "Music.__call__", "hold"): {"quiet"},
+    ("backend/dump_job.py", "Music.due", "holds"): {"quiet"},
+    ("backend/gear_research_worker.py", "_drain_queue", "hold"): {"quiet"},
+    ("backend/lastfm_history.py", "_run", "hold"): {"music"},
+    ("backend/listenbrainz_history.py", "_place_export", "hold"): {"music"},
+    ("backend/listenbrainz_history.py", "_walk", "hold"): {"music"},
+    ("backend/main.py", "_canon_trigger_worker", "hold"): {"quiet"},
+    ("backend/main.py", "_scan_loop", "active"): {"music"},
+    ("backend/main.py", "_start_slice_checker.run", "hold"): {"music"},
+    ("backend/main.py", "_start_slice_rebuilder.run", "hold"): {"music"},
+    ("backend/main.py", "_waits_for_music", "active"): {"music"},
+    ("backend/mb_answers.py", "_Worker._run", "active"): {"music"},
+    ("backend/mb_answers.py", "_Worker._run", "hold"): {"music"},
+    ("backend/notary.py", "_Notary._loop", "hold"): {"music"},
+    ("backend/notary.py", "_Notary._sign", "hold"): {"music"},
+    ("backend/routers/home.py", "_listens_written", "hold"): {"music"},
+    ("backend/routers/p2p.py", "identity_proof_task", "hold"): {"ref"},
+    # A stream's analysis: in the share, never held by the hours (Q2)
+    ("backend/streaming/enrichment.py", "_StreamWorker._accelerator", "active"): {"music"},
+    ("backend/streaming/enrichment.py", "_StreamWorker._turn", "hold"): {"music"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"quiet"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"quiet"},
+    ("desktop/p2p/dht_service.py", "_TraversalLane._run", "active"): {"music"},
+    ("desktop/p2p/dht_service.py", "_TraversalLane._run", "hold_async"): {"music"},
+    ("desktop/p2p/lb_slice_cycle.py", "LbSliceCycle.run", "hold_async"): {"music"},
+    ("desktop/p2p/mb_slice_cycle.py", "MbSliceCycle.run", "hold_async"): {"music"},
+    ("desktop/p2p/p2p_manager.py", "P2PManager._start_identity_proof_worker", "hold"): {"ref"},
+    ("desktop/p2p/sync_walk.py", "SyncWalk._hold_for_music", "hold"): {"quiet"},
+    ("desktop/p2p/sync_walk.py", "SyncWalk.hold_for_reads", "hold_async"): {"quiet"},
+    ("desktop/p2p/sync_walk.py", "SyncWalk.run", "hold_async"): {"quiet"},
+    ("desktop/sync_client.py", "SyncClient.__init__", "hold"): {"ref"},
+}
+
+
+def _switch_sites() -> dict:
+    def is_switch(node) -> bool:
+        return ((isinstance(node, ast.Name) and node.id == "listening")
+                or (isinstance(node, ast.Attribute) and node.attr == "listening"))
+
+    found = {}
+    for path in sorted([*(REPO / "backend").rglob("*.py"), *(REPO / "desktop").rglob("*.py")]):
+        rel = path.relative_to(REPO).as_posix()
+        if "/tests/" in rel:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Attribute) and node.attr in ("hold", "hold_async", "holds", "active")
+                    and is_switch(node.value)):
+                continue
+            names, up = [], parents.get(node)
+            while up is not None:
+                if isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    names.append(up.name)
+                up = parents.get(up)
+            call = parents.get(node)
+            if node.attr == "active":
+                kind = "music"
+            elif isinstance(call, ast.Call) and call.func is node:
+                quiet = [k.value for k in call.keywords if k.arg == "quiet"]
+                kind = "quiet" if quiet and isinstance(quiet[0], ast.Constant) and quiet[0].value is True \
+                    else "music"
+            else:
+                kind = "ref"
+            found.setdefault((rel, ".".join(reversed(names)) or "<module>", node.attr), set()).add(kind)
+    return found
+
+
+def test_every_hold_on_the_switch_is_classified_and_holds_as_its_class():
+    found = _switch_sites()
+    new = {k: v for k, v in found.items() if k not in HOLD_SITES}
+    assert not new, f"a hold site this list does not classify — heavy (quiet=True) or the music's: {new}"
+    gone = set(HOLD_SITES) - set(found)
+    assert not gone, f"classified sites no longer in the tree: {gone}"
+    wrong = {k: (found[k], HOLD_SITES[k]) for k in HOLD_SITES if found[k] != HOLD_SITES[k]}
+    assert not wrong, f"sites that hold otherwise than their class (found, classified): {wrong}"
+
+
+def test_a_new_heavy_loop_with_an_unclassified_hold_is_caught(tmp_path, monkeypatch):
+    """The list fails a hold it does not name — a heavy loop added later
+    cannot slip into the night unclassified."""
+    tree = tmp_path / "tree"
+    (tree / "backend").mkdir(parents=True)
+    (tree / "desktop").mkdir()
+    (tree / "backend" / "new_pass.py").write_text(textwrap.dedent("""
+        from desktop.p2p import load_meter
+
+        def a_heavy_loop():
+            while True:
+                load_meter.listening.hold()
+    """))
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tree)
+    assert _switch_sites() == {("backend/new_pass.py", "a_heavy_loop", "hold"): {"music"}}
+
+
+# ── the background's share ───────────────────────────────────────────────────
+
+_SHARE_SCRIPT = textwrap.dedent("""
+    import json, os, subprocess, sys, threading
+    import numpy                                      # its BLAS's threads made by the main thread
+    import hardware_profile
+    cores = len(os.sched_getaffinity(os.getpid()))
+    profile = hardware_profile.HardwareProfile("lite", "auto", sys.argv[1], None, 4.0, 4.0, cores,
+                                               models="on")
+    out = {}
+
+    def state():
+        tid = threading.get_native_id()
+        return sorted(os.sched_getaffinity(tid)), os.getpriority(os.PRIO_PROCESS, tid)
+
+    def made():
+        out["made"] = state()
+
+    def background():
+        out["applied"] = hardware_profile.into_the_share(profile)
+        out["background"] = state()
+        t = threading.Thread(target=made)
+        t.start()
+        t.join()
+        child = subprocess.run([sys.executable, "-c", "import os; print(sorted(os.sched_getaffinity(0)), "
+                                "os.getpriority(os.PRIO_PROCESS, 0))"], capture_output=True, text=True)
+        out["child"] = child.stdout.strip()
+
+    def person():
+        out["person"] = state()
+
+    t = threading.Thread(target=background)
+    t.start()
+    t.join()
+    t = threading.Thread(target=person)
+    t.start()
+    t.join()
+    out["main"] = state()
+    from threadpoolctl import threadpool_info
+    out["blas"] = [i["num_threads"] for i in threadpool_info() if i["prefix"] == "libscipy_openblas"]
+    print(json.dumps(out))
+""")
+
+
+def _share_run(device: str) -> dict:
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(BACKEND), str(REPO)])}
+    done = subprocess.run([sys.executable, "-c", _SHARE_SCRIPT, device], capture_output=True, text=True,
+                          env=env, cwd=BACKEND, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+linux = pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="thread affinity is Linux's")
+
+
+@linux
+@pytest.mark.background_share
+def test_a_background_thread_runs_on_half_the_cpus_at_nice_19_and_so_does_all_it_makes():
+    from desktop import machine_tier
+    cpus = sorted(os.sched_getaffinity(os.getpid()))
+    if len(cpus) < 2:
+        pytest.skip("one CPU: the share is all of it")
+    share = cpus[-max(1, machine_tier.usable_cores() // 2):]
+    out = _share_run("cpu")
+    assert out["applied"] is True
+    assert out["background"] == [share, 19]
+    assert out["made"] == [share, 19]                               # an OpenMP team's worker
+    assert out["child"] == f"{share} 19"                            # ffmpeg
+    # A person's thread made after it: every CPU, normal priority
+    assert out["person"] == [cpus, 0] and out["main"] == [cpus, 0]
+    assert out["blas"] and set(out["blas"]) == {1}
+
+
+@linux
+@pytest.mark.background_share
+def test_a_node_whose_models_have_an_accelerator_keeps_its_threads_as_they_are():
+    out = _share_run("cuda")
+    cpus = sorted(os.sched_getaffinity(os.getpid()))
+    assert out["applied"] is False and out["background"] == [cpus, 0] and out["child"] == f"{cpus} 0"
+
+
+def test_lite_s_torch_team_is_the_share_s_size():
+    import hardware_profile
+    for cores, team in ((1, 1), (2, 1), (3, 1), (4, 2), (8, 4)):
+        p = hardware_profile.HardwareProfile("lite", "auto", "cpu", None, 4.0, 4.0, cores)
+        assert p.torch_cpu_threads == team and p.quiet_by_default
+    gpu = hardware_profile.HardwareProfile("full", "auto", "cuda", "x", 16.0, 32.0, 16)
+    mac = hardware_profile.HardwareProfile("standard", "auto", "mps", "x", 16.0, 16.0, 10)
+    off = hardware_profile.HardwareProfile("lite", "auto", "cpu", None, 4.0, 4.0, 4, models="off")
+    assert not (gpu.quiet_by_default or mac.quiet_by_default or off.quiet_by_default)
+
+
+# ── the settings ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def routes(monkeypatch):
+    s = pytest.importorskip("routers.settings")
+    import hardware_profile
+    store, woke, said = {}, [], []
+    monkeypatch.setattr(s, "_write", store.__setitem__)
+    monkeypatch.setattr(s, "_read", lambda k: store.get(k, s._DEFAULTS.get(k)))
+    monkeypatch.setattr(s, "db_execute", said.append)
+    monkeypatch.setattr(s.nightly, "changed", lambda: woke.append("night"))
+    monkeypatch.setattr(s.quiet_hours, "changed", lambda: woke.append("quiet"))
+    monkeypatch.setattr(s, "_hardware_state", lambda: {"quiet": s._quiet_state()})
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        "lite", "auto", "cpu", None, 4.0, 4.0, 4))
+    return types.SimpleNamespace(s=s, store=store, woke=woke, said=said)
+
+
+def test_a_cpu_node_keeps_the_hours_by_default_and_says_them_for_the_launcher(routes):
+    s = routes.s
+    assert s.quiet_on() and s.quiet_window().start == 23 and s.quiet_window().hours == 9
+    s.quiet_changed()
+    assert routes.store[load_meter.QUIET_SETTING] == {"start": 23, "hours": 9, "zone": None}
+    assert routes.said == [f"NOTIFY {load_meter.QUIET_CHANNEL}"] and routes.woke == ["quiet", "night"]
+
+
+def test_the_switch_is_saved_with_the_browsers_zone_once_and_the_hours_with_theirs(routes):
+    s = routes.s
+    state = s.put_quiet_hours(s.QuietPrefs(enabled=False, zone="Europe/Kyiv"))
+    assert routes.store["quiet.enabled"] is False and "quiet.window_zone" not in routes.store
+    assert state["quiet"]["on"] is False and routes.store[load_meter.QUIET_SETTING] is None
+    s.put_quiet_hours(s.QuietPrefs(enabled=True, zone="Europe/Kyiv"))
+    assert routes.store["quiet.window_zone"] == "Europe/Kyiv"
+    s.put_quiet_hours(s.QuietPrefs(enabled=True, zone="America/New_York"))   # chosen once: kept
+    assert routes.store["quiet.window_zone"] == "Europe/Kyiv"
+    s.put_quiet_hours(s.QuietPrefs(start=22, hours=8, zone="Europe/Warsaw"))
+    assert (routes.store["quiet.window_start"], routes.store["quiet.window_hours"],
+            routes.store["quiet.window_zone"]) == (22, 8, "Europe/Warsaw")
+    assert routes.store[load_meter.QUIET_SETTING] == {"start": 22, "hours": 8, "zone": "Europe/Warsaw"}
+    assert routes.woke.count("quiet") == 4 and routes.woke.count("night") == 4
+    with pytest.raises(Exception):
+        s.put_quiet_hours(s.QuietPrefs(start=22))
+    for bad in ({"start": 24, "hours": 4}, {"start": 3, "hours": 0}, {"start": 3, "hours": 24},
+                {"start": 3, "hours": 4, "zone": "../etc"}):
+        with pytest.raises(Exception):
+            s.QuietPrefs(**bad)
+
+
+def test_the_row_names_the_hours_ends_by_their_offset(routes, monkeypatch):
+    s = routes.s
+    routes.store.update({"quiet.window_zone": "Europe/Kyiv"})
+    monkeypatch.setattr(s.time, "time", lambda: _utc(2026, 12, 1, 12))
+    q = s._quiet_state()
+    assert q["on"] and q["by_default"] and (q["start"], q["hours"], q["zone"]) == (23, 9, "Europe/Kyiv")
+    assert (q["starts_at"], q["starts_utc_offset_min"]) == ("2026-12-01T21:00:00+00:00", 120)
+    assert (q["ends_at"], q["ends_utc_offset_min"]) == ("2026-12-02T06:00:00+00:00", 120)
+
+
+def test_the_hours_are_the_machines_switch_and_the_persons_hours():
+    """Whether the hours are kept is the machine's (a bedroom Pi, an office
+    desktop); the hours themselves are the person's, and travel."""
+    import life_merge
+    from desktop import node_backup as nb
+    assert {"quiet.enabled", "quiet.kept"} <= nb.MACHINE_SETTINGS
+    hours = {"quiet.window_start", "quiet.window_hours", "quiet.window_zone"}
+    assert hours <= nb.PERSON_SETTINGS and hours <= life_merge.SETTINGS_ALLOWLIST
+
+
+def test_a_launchers_process_keeps_the_hours_its_backend_said(scratch_dsn):
+    import psycopg2
+    from desktop.p2p.p2p_manager import P2PManager
+    me = types.SimpleNamespace(db_dsn=scratch_dsn)
+    assert P2PManager._kept_quiet_hours(me) is None                     # nothing said yet
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)",
+                        (load_meter.QUIET_SETTING, json.dumps({"start": 22, "hours": 8, "zone": "UTC"})))
+        w = P2PManager._kept_quiet_hours(me)
+        assert (w.start, w.hours, w.zone) == (22, 8, "UTC")
+        with conn.cursor() as cur:
+            cur.execute("UPDATE user_settings SET value = 'null'::jsonb WHERE key = %s",
+                        (load_meter.QUIET_SETTING,))
+        assert P2PManager._kept_quiet_hours(me) is None                 # off
+    finally:
+        conn.close()
