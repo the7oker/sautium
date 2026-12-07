@@ -2658,7 +2658,8 @@ and doubled tracks on the tracklist. The design session's answers (record
   per pick how many slot titles differ from MusicBrainz's print beyond the
   fold — informational, never a gate.
 - **Two file tracks of one recording leave its slot where it is**, counted
-  (Q3): which one the slot is is no one's to say here.
+  (Q3): which one the slot is is no one's to say here — nor which place a
+  file is of a recording the tracklist holds twice.
 - **The cascade's apply writes only its own group, and only a change**
   (Q4): a minted, positional, AI, person's or sealed-elsewhere group stays
   even where the plan agrees — a relabel would shed the seal for nothing —

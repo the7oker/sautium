@@ -266,7 +266,9 @@ seed's) holds those slots on its own tracks:
   go along), else the slot re-pointed. The file's track is the reading's
   (`file_identity`); the slot takes its title, a store's suffix included.
   Two file tracks of one recording leave the slot where it is, counted
-  (`ambiguous`). Within the album only; nothing reads a title.
+  (`ambiguous`), and so does a recording the tracklist holds at two places
+  (two positions are two tracks). Within the album only; nothing reads a
+  title.
 - **The cascade's apply writes only its own group** (`apply_artist`,
   `_APPLY_OWNS_GROUP`): an album's `musicbrainz_id` with
   `mb_match_confidence` `overlap_verified`, or none at all, and only where
