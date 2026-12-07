@@ -80,6 +80,7 @@ import psycopg2.extras
 import birth_authority
 import record_sig as rs
 from config import settings
+from credits import CREDITS_LOCK_KEY
 from desktop import tls_trust
 from desktop.p2p import sync_queries, witness
 from p2p_identity import load_signing_key
@@ -347,146 +348,188 @@ def _materialize_owned_tracklists(cur) -> list:
     disc is the copy's numbering: a file's row at its own place, beside
     another edition's leftover slots — a leftover slot's track at its
     file's place too — and a file whose place another track holds is laid
-    past the disc's last place rather than left without a row."""
-    numbered = _numbered_discs(cur)
-    p = {"na": [a for a, _ in numbered], "nd": [d for _, d in numbered]}
-    on = ("EXISTS (SELECT 1 FROM unnest(%(na)s::uuid[], %(nd)s::int[]) AS n(album_id, disc)"
-          " WHERE n.album_id = {s}.album_id AND n.disc = {s}.disc)")
-    files = """SELECT av.album_id, mf.track_id, coalesce(mf.disc_number, 1) AS disc,
-                      mf.track_number AS position, mf.recording_mbid,
-                      (mf.duration_seconds * 1000)::int AS length_ms
-                 FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-                WHERE mf.track_number IS NOT NULL"""
+    past the disc's last place rather than left without a row.
+
+    One pass in SQL over the session's tables: the discs MusicBrainz
+    numbers (`copy_numbered`), the files with no row that keeps their track
+    (`copy_files`, the one read of every file against the slots), the rows
+    to lay (`copy_laid`); only a pass that moves a row writes one. Its
+    caller holds the derives' lock (sign)."""
+    _numbered_discs(cur)
+    numbered = "(SELECT album_id, disc FROM copy_numbered)"
     cur.execute(f"""
         DELETE FROM album_tracks t
-         WHERE t.source = 'tag' AND NOT t.imported
+         WHERE t.album_id IN (SELECT album_id FROM copy_numbered)
+           AND t.source = 'tag' AND NOT t.imported
            AND EXISTS (SELECT 1 FROM album_tracks m
                         WHERE m.album_id = t.album_id AND m.track_id = t.track_id
-                          AND m.source = 'mb' AND {on.format(s='m')})""", p)
+                          AND m.source = 'mb' AND (m.album_id, m.disc) IN {numbered})""")
+    # The tagged files whose track holds no row of the album that keeps it
+    # (the node's own, or one on a disc MusicBrainz numbers): the one read
+    # of every file against the slots; what follows reads these alone.
+    cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_files (
+                       album_id uuid NOT NULL, track_id uuid NOT NULL, disc int NOT NULL, position int NOT NULL,
+                       recording_mbid uuid, length_ms int, numbered boolean NOT NULL)""")
+    cur.execute("TRUNCATE copy_files")
+    # By album (LATERAL): an album's slots by its key, never the slots of
+    # every album the planner may choose to scan for a few thousand.
     cur.execute(f"""
-        WITH f AS ({files})
+        INSERT INTO copy_files
+        SELECT o.album_id, mf.track_id, coalesce(mf.disc_number, 1), mf.track_number, mf.recording_mbid,
+               (mf.duration_seconds * 1000)::int, (o.album_id, coalesce(mf.disc_number, 1)) IN {numbered}
+          FROM (SELECT DISTINCT album_id FROM album_variants) o
+         CROSS JOIN LATERAL (
+               SELECT coalesce(array_agg(x.track_id) FILTER (
+                                   WHERE x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}), '{{}}') AS kept
+                 FROM album_tracks x WHERE x.album_id = o.album_id) k
+          JOIN album_variants av ON av.album_id = o.album_id
+          JOIN media_files mf ON mf.album_variant_id = av.id
+         WHERE mf.track_number IS NOT NULL AND mf.track_id <> ALL(k.kept)""")
+    cur.execute("ANALYZE copy_files")
+    cur.execute("""
         INSERT INTO album_tracks
             (album_id, track_id, disc, position, recording_mbid, length_ms, source)
-        SELECT f.album_id, f.track_id, f.disc, f.position, f.recording_mbid, f.length_ms, 'tag'
-          FROM f
-         WHERE NOT {on.format(s='f')}
-           AND NOT EXISTS (SELECT 1 FROM album_tracks x
-                            WHERE x.album_id = f.album_id AND x.track_id = f.track_id
-                              AND (x.source = 'tag' OR {on.format(s='x')}))
+        SELECT album_id, track_id, disc, position, recording_mbid, length_ms, 'tag'
+          FROM copy_files WHERE NOT numbered
         ON CONFLICT (album_id, disc, position) DO NOTHING
-        RETURNING track_id::text""", p)
+        RETURNING track_id::text""")
     written = [r["track_id"] for r in cur.fetchall()]
     # What is laid past a disc's last place: on a numbered disc the node's
     # own rows and every file's track that has no row there; on another, a
     # file's track whose place another track took and that holds no row of
-    # the album. The copy's place of a row is its track's first file's.
+    # the album. The copy's place of a row is its track's first file's. A
+    # row moves by its delete and a new row: a place another moving row
+    # leaves can be the one this row takes.
+    cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_laid (
+                       row_id bigint, album_id uuid NOT NULL, disc int NOT NULL, track_id uuid NOT NULL,
+                       place int NOT NULL, recording_mbid uuid, length_ms int)""")
+    cur.execute("TRUNCATE copy_laid")
     cur.execute(f"""
-        WITH f AS ({files}),
-        lay AS (
+        WITH lay AS (
             SELECT t.album_id, t.disc, t.track_id, t.id AS row_id, t.position AS now,
-                   coalesce((SELECT min(f.position) FROM f WHERE f.album_id = t.album_id
-                                AND f.track_id = t.track_id AND f.disc = t.disc), t.position) AS copy_at,
+                   coalesce((SELECT min(mf.track_number) FROM media_files mf
+                               JOIN album_variants av ON av.id = mf.album_variant_id
+                              WHERE av.album_id = t.album_id AND mf.track_id = t.track_id
+                                AND coalesce(mf.disc_number, 1) = t.disc), t.position) AS copy_at,
                    t.recording_mbid, t.length_ms
-              FROM album_tracks t
-             WHERE t.source = 'tag' AND NOT t.imported AND {on.format(s='t')}
+              FROM album_tracks t JOIN copy_numbered n ON n.album_id = t.album_id AND n.disc = t.disc
+             WHERE t.source = 'tag' AND NOT t.imported
             UNION ALL
             (SELECT DISTINCT ON (f.album_id, f.track_id) f.album_id, f.disc, f.track_id, NULL, NULL,
                     f.position, f.recording_mbid, f.length_ms
-               FROM f
+               FROM copy_files f
               WHERE NOT EXISTS (SELECT 1 FROM album_tracks x
                                  WHERE x.album_id = f.album_id AND x.track_id = f.track_id
-                                   AND (x.source = 'tag' OR {on.format(s='x')} OR NOT {on.format(s='f')}))
+                                   AND (x.source = 'tag' OR (x.album_id, x.disc) IN {numbered}
+                                        OR NOT f.numbered))
               ORDER BY f.album_id, f.track_id, f.disc, f.position)),
         top AS (
-            SELECT x.album_id, x.disc, max(x.position) AS top
-              FROM album_tracks x
-             WHERE (x.album_id, x.disc) IN (SELECT album_id, disc FROM lay)
-               AND NOT (x.source = 'tag' AND NOT x.imported AND {on.format(s='x')})
-             GROUP BY 1, 2)
-        SELECT l.album_id::text AS album_id, l.disc, l.track_id::text AS track_id, l.row_id, l.now,
-               coalesce(top.top, 0) + row_number() OVER (
-                   PARTITION BY l.album_id, l.disc ORDER BY l.copy_at, l.track_id, l.now) AS place,
-               l.recording_mbid::text AS recording_mbid, l.length_ms
-          FROM lay l LEFT JOIN top ON top.album_id = l.album_id AND top.disc = l.disc""", p)
-    laid = [r for r in cur.fetchall() if r["now"] != r["place"]]
-    if laid:
-        cur.execute("DELETE FROM album_tracks WHERE id = ANY(%s)",
-                    ([r["row_id"] for r in laid if r["row_id"] is not None],))
-        written += [r["track_id"] for r in psycopg2.extras.execute_values(cur, """
+            SELECT k.album_id, k.disc,
+                   (SELECT max(x.position) FROM album_tracks x
+                     WHERE x.album_id = k.album_id AND x.disc = k.disc
+                       AND NOT (x.source = 'tag' AND NOT x.imported
+                                AND (x.album_id, x.disc) IN {numbered})) AS top
+              FROM (SELECT DISTINCT album_id, disc FROM lay) k),
+        placed AS (
+            SELECT l.*, coalesce(top.top, 0) + row_number() OVER (
+                       PARTITION BY l.album_id, l.disc ORDER BY l.copy_at, l.track_id, l.now) AS place
+              FROM lay l LEFT JOIN top ON top.album_id = l.album_id AND top.disc = l.disc)
+        INSERT INTO copy_laid (row_id, album_id, disc, track_id, place, recording_mbid, length_ms)
+        SELECT row_id, album_id, disc, track_id, place, recording_mbid, length_ms
+          FROM placed WHERE now IS DISTINCT FROM place""")
+    if cur.rowcount:
+        cur.execute("DELETE FROM album_tracks a USING copy_laid l WHERE a.id = l.row_id")
+        cur.execute("""
             INSERT INTO album_tracks
                 (album_id, track_id, disc, position, recording_mbid, length_ms, source)
-            VALUES %s ON CONFLICT (album_id, disc, position) DO NOTHING
-            RETURNING track_id::text""",
-            [(r["album_id"], r["track_id"], r["disc"], r["place"], r["recording_mbid"], r["length_ms"])
-             for r in laid],
-            template="(%s::uuid, %s::uuid, %s, %s, %s::uuid, %s, 'tag')", fetch=True)]
+            SELECT album_id, track_id, disc, place, recording_mbid, length_ms, 'tag' FROM copy_laid
+            ON CONFLICT (album_id, disc, position) DO NOTHING
+            RETURNING track_id::text""")
+        written += [r["track_id"] for r in cur.fetchall()]
     return written
 
 
-def _numbered_discs(cur) -> list:
-    """(album, disc) of each owned album's disc MusicBrainz's slots number
-    whole, one numbering with no hole: where the node holds MusicBrainz's
-    media of the album's group at that disc that share a recording with
-    the slots (a dump node's catalogue, a slice node's release answers),
-    by MusicBrainz's track count — the slots are as many as the tracks of
-    the medium they hold most recordings of (a slot's recording can be
-    another release's since its mint: what it holds is the place); where
-    it holds none, by their places — every place from the disc's first (a
-    pregap's 0 or 1, or the place after the disc before's last where the
-    tracklist numbers on across discs) to the last. Another edition's
-    leftover slots are a part, whatever their places. A recording is read
-    as canon.occurrence reads its sameness: a slot minted under an MBID
-    MusicBrainz has since merged is the recording it was merged into.
-    Read either way wrongly, a disc costs its copy's rows their order,
-    never a row (_materialize_owned_tracklists)."""
+def _numbered_discs(cur) -> None:
+    """Into the session's `copy_numbered`, emptied first (its rows outlive
+    a statement: a caller may run in autocommit): (album, disc) of
+    each owned album's disc MusicBrainz's slots number whole, one numbering
+    with no hole. Where the node holds MusicBrainz's media of the album's
+    group at that disc that share a recording with the slots (a dump node's
+    catalogue, a slice node's release answers), by MusicBrainz's track
+    count: the slots hold every place of the medium they hold most
+    recordings of, from the disc's first (a slot's recording can be another
+    release's since its mint: what it holds is the place). Slots past the
+    medium's last place leave it whole: a data track's (both mints write
+    one; the medium's count is its audio's), and the rows another node laid
+    past it there (an `mb` slot here: the source of a row does not travel,
+    the seed's and the carry's arrive as MusicBrainz's). Where it holds
+    none, by their places — every place from the disc's first (a pregap's 0
+    or 1, or the place after the disc before's last where the tracklist
+    numbers on across discs) to the last. Another edition's leftover slots
+    are a part — fewer than the medium's tracks, or not from its first
+    place — whatever lies past. A recording is read as canon.occurrence
+    reads its sameness: a slot minted under an MBID MusicBrainz has since
+    merged is the recording it was merged into. Read either way wrongly, a
+    disc costs its copy's rows their order, never a row
+    (_materialize_owned_tracklists)."""
     import mb_answers
     if mb_answers.required():
         forwarded = """coalesce((SELECT w.target FROM mbws_answers w WHERE w.kind = 'recording'
                                      AND w.mbid = {r} AND w.status = 'forwarded'), {r})::text"""
-        tracks = f"""(SELECT rl.release_group AS grp, t.release::text AS release, t.disc,
-                             {forwarded.format(r="t.recording")} AS recording
-                        FROM mbws_tracks t JOIN mbws_releases rl ON rl.mbid = t.release
-                       WHERE NOT t.is_data)"""
-        recording = forwarded.format(r="s.recording_mbid")
+        media = f"""SELECT t.release::text AS release, {forwarded.format(r="t.recording")} AS recording
+                      FROM mbws_releases rl JOIN mbws_tracks t ON t.release = rl.mbid
+                     WHERE rl.release_group = d.grp AND t.disc = d.disc AND NOT t.is_data"""
+        recording = forwarded.format(r="x.recording_mbid")
     else:
-        tracks = """(SELECT g.gid AS grp, md.release::text AS release, md.position AS disc,
-                            mt.recording::text AS recording
-                       FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
-                       JOIN mb_release rl ON rl.id = md.release
-                       JOIN mb_release_group g ON g.id = rl.release_group
-                      WHERE NOT coalesce(mt.is_data_track, false))"""
-        recording = """coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = s.recording_mbid),
-                                 (SELECT x.new_id FROM mb_recording_gid_redirect x
-                                   WHERE x.gid = s.recording_mbid))::text"""
+        media = """SELECT md.release::text AS release, mt.recording::text AS recording
+                     FROM mb_release_group g JOIN mb_release rl ON rl.release_group = g.id
+                     JOIN mb_medium md ON md.release = rl.id JOIN mb_track mt ON mt.medium = md.id
+                    WHERE g.gid = d.grp AND md.position = d.disc
+                      AND NOT coalesce(mt.is_data_track, false)"""
+        recording = """coalesce((SELECT r.id FROM mb_recording r WHERE r.gid = x.recording_mbid),
+                                 (SELECT y.new_id FROM mb_recording_gid_redirect y
+                                   WHERE y.gid = x.recording_mbid))::text"""
+    cur.execute("""CREATE TEMP TABLE IF NOT EXISTS copy_numbered (
+                       album_id uuid NOT NULL, disc int NOT NULL, PRIMARY KEY (album_id, disc))""")
+    cur.execute("TRUNCATE copy_numbered")
+    # Each owned album's slots, and each disc's media of its group, are read
+    # by their keys (LATERAL): no estimate turns the read of a few hundred
+    # discs into a scan of the catalogue's tracks.
     cur.execute(f"""
-        WITH d AS (
-            SELECT s.album_id, s.disc, min(s.position) AS lo, max(s.position) AS hi, count(*) AS n,
-                   coalesce(array_agg({recording}) FILTER (WHERE s.recording_mbid IS NOT NULL),
-                            '{{}}') AS recs
-              FROM album_tracks s
-             WHERE s.source = 'mb'
-               AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = s.album_id)
-             GROUP BY 1, 2),
-        dg AS (SELECT d.*, a.musicbrainz_id AS grp FROM d JOIN albums a ON a.id = d.album_id),
-        m AS (SELECT t.grp, t.release, t.disc, count(*) AS n, array_agg(t.recording) AS recs
-                FROM {tracks} t
-               WHERE t.grp IN (SELECT grp FROM dg)
-               GROUP BY 1, 2, 3),
-        fit AS (SELECT dg.album_id, dg.disc, m.n AS tracks,
-                       (SELECT count(*) FROM unnest(dg.recs) r WHERE r = ANY(m.recs)) AS shared
-                  FROM dg JOIN m ON m.grp = dg.grp AND m.disc = dg.disc AND m.recs && dg.recs),
+        WITH s AS MATERIALIZED (
+            SELECT o.album_id, a.musicbrainz_id AS grp, k.*
+              FROM (SELECT DISTINCT album_id FROM album_variants) o
+              JOIN albums a ON a.id = o.album_id
+             CROSS JOIN LATERAL (
+                   SELECT x.disc, min(x.position) AS lo, max(x.position) AS hi, count(*) AS n,
+                          coalesce(array_agg({recording}) FILTER (WHERE x.recording_mbid IS NOT NULL),
+                                   '{{}}') AS recs
+                     FROM album_tracks x
+                    WHERE x.album_id = o.album_id AND x.source = 'mb'
+                    GROUP BY x.disc) k),
+        d AS (SELECT s.*, CASE WHEN lag(s.disc) OVER w = s.disc - 1 THEN lag(s.hi) OVER w END AS prev_hi
+                FROM s WINDOW w AS (PARTITION BY s.album_id ORDER BY s.disc)),
+        fit AS (
+            SELECT d.album_id, d.disc, e.tracks, e.shared FROM d
+             CROSS JOIN LATERAL (
+                   SELECT m.n AS tracks, (SELECT count(*) FROM unnest(d.recs) r WHERE r = ANY(m.recs)) AS shared
+                     FROM (SELECT count(*) AS n, array_agg(t.recording) AS recs
+                             FROM ({media}) t GROUP BY t.release) m
+                    WHERE m.recs && d.recs) e),
         best AS (SELECT album_id, disc, tracks FROM (
                     SELECT f.*, rank() OVER (PARTITION BY f.album_id, f.disc ORDER BY f.shared DESC) AS k
                       FROM fit f) r WHERE k = 1)
-        SELECT dg.album_id::text AS album_id, dg.disc FROM dg
-         WHERE dg.n = dg.hi - dg.lo + 1
-           AND CASE WHEN EXISTS (SELECT 1 FROM best b WHERE b.album_id = dg.album_id AND b.disc = dg.disc)
-                    THEN EXISTS (SELECT 1 FROM best b WHERE b.album_id = dg.album_id AND b.disc = dg.disc
-                                    AND b.tracks = dg.n)
-                    ELSE dg.lo <= 1 OR dg.lo = (SELECT p.hi + 1 FROM d p
-                                                 WHERE p.album_id = dg.album_id AND p.disc = dg.disc - 1)
-               END""")
-    return [(r["album_id"], r["disc"]) for r in cur.fetchall()]
+        INSERT INTO copy_numbered (album_id, disc)
+        SELECT b.album_id, b.disc FROM best b JOIN d ON d.album_id = b.album_id AND d.disc = b.disc
+         WHERE b.tracks <= d.n
+           AND (SELECT count(*) FROM album_tracks x
+                 WHERE x.album_id = d.album_id AND x.disc = d.disc AND x.source = 'mb'
+                   AND x.position BETWEEN d.lo AND d.lo + b.tracks - 1) = b.tracks
+        UNION
+        SELECT d.album_id, d.disc FROM d
+         WHERE NOT EXISTS (SELECT 1 FROM fit f WHERE f.album_id = d.album_id AND f.disc = d.disc)
+           AND d.n = d.hi - d.lo + 1 AND (d.lo <= 1 OR d.lo = d.prev_hi + 1)""")
+    cur.execute("ANALYZE copy_numbered")
 
 
 def _collect_enrichment(cur, author, key, pending, chunk=20000,
@@ -600,7 +643,19 @@ def sign(conn, full=False, limit=None, dry_run=False,
     witnessed = _sign_witness(conn, key, author, dry_run=dry_run, max_records=max_records)
     cur = conn.cursor()
 
+    # The copies' rows are read off their files and written in a short
+    # transaction of their own under the derives' lock, committed before a
+    # record is read to sign: a removal of files (scanner._prune_files and
+    # its drop_tag_slots, under the same lock) judges between the two, never
+    # between the read and the write — where it left a row for a file that
+    # was gone (PI-NODE-2D's phantom built from tags), or swept the track a
+    # row was about to name and failed the pass. Never held across the
+    # signing; a dry run's rows roll back with it, nothing a removal misses.
+    if not dry_run:
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
     minted = _materialize_owned_tracklists(cur)
+    if not dry_run:
+        conn.commit()
     if minted:
         logger.info("materialized %d owned tracklist row(s)", len(minted))
 
@@ -685,7 +740,7 @@ def sign(conn, full=False, limit=None, dry_run=False,
                     len(pending) + witnessed)
         return SignResult(0, len(pending) + witnessed)
     if not pending:
-        conn.commit()          # the materialized tracklist rows, if any
+        conn.commit()
         return SignResult(witnessed, witnessed)
 
     # Grouped and batched: a statement per record was fine at audio scale and
