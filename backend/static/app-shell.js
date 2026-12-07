@@ -11347,6 +11347,9 @@
   // The block of the HQPlayer screen, drawn only where the HQPlayer this
   // node drives is on this computer and a host agent is installed.
   // `refused`: a request the node did not take, { act, set }.
+  // Where and as whom (B-305 item 2, B-303's class): the node's folder,
+  // `cd ~/sautium` as the console setup makes it
+  const HQP_HERE_SETUP = 'cd ~/sautium &amp;&amp; ./sautium hqplayer';
   function hqpHereHtml(said, refused) {
     if (!said || !said.agent || !said.here) return '';
     const req = said.requests || {};
@@ -11357,8 +11360,8 @@
       return `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer on this computer</div>
-          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start and stop HQPlayer here once it knows how HQPlayer runs. On this computer, run: <code>./sautium hqplayer</code> ${
-            copyButtonHtml('data-copy-text="./sautium hqplayer"', 'Copy')}</p>
+          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
+            copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
         </section>`;
     }
     const state = hqpHereState(said);

@@ -191,3 +191,32 @@ def test_the_filter_rows_are_hqplayers_two_slots():
                  ["nx", "PCM filter · Nx", "sinc-M", "88.2 kHz and above", ""]]}
     assert out["five"] == {"rows": [["both", "Filter", "sinc-M", "", ""]]}
     assert out["heard"] == [None, None, "on 44100", "on 44100", None, "on 96000", "off 1 55 t1"]
+
+
+HERE_INTRO_DRIVER = r"""
+'use strict';
+const escapeHtml = (s) => String(s);
+const copyButtonHtml = (attr, label) => `<button ${attr}>${label}</button>`;
+const hqpHereWaits = () => false;
+%(setup)s
+%(here)s
+process.stdout.write(JSON.stringify({
+  intro: hqpHereHtml({ agent: true, here: true, controllable: false, host: {}, requests: {} }, {}),
+  none: hqpHereHtml({ agent: false, here: true }, {}),
+}));
+"""
+
+
+def test_before_the_setup_the_intro_says_what_it_gives_where_and_as_whom():
+    """B-305 item 2: before `./sautium hqplayer` the block says start and
+    stop, and HQPlayer's own settings — its start settings among them —
+    and where to run the command and as whom (the design session's level-C
+    draft, HQP-HERE-2 § 0.5)."""
+    out = _run(HERE_INTRO_DRIVER % {"setup": _const("HQP_HERE_SETUP"),
+                                    "here": _function("hqpHereHtml(said, refused)")})
+    text = " ".join(out["intro"].split())
+    assert ("Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start "
+            "settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user "
+            "Sautium runs as: <code>cd ~/sautium &amp;&amp; ./sautium hqplayer</code>") in text
+    assert 'data-copy-text="cd ~/sautium &amp;&amp; ./sautium hqplayer"' in text
+    assert out["none"] == ""
