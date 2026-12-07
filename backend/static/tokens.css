@@ -9,13 +9,15 @@
  * The phone design is one picture: a phone of any width shows the 360
  * design scaled to its width (the owner's decision of 2026-12-07).
  *
- *   below --phone-max (440px): root font-size = 100vw ÷ 360 × --base
+ *   from 360 to --phone-max (440px): root font-size = 100vw ÷ 360 × --base
+ *   below 360px: --base px (13px), the floor — a zoom that narrows
+ *     the page's CSS width grows the page instead of being undone
  *   from 440 to 767px: held at the 440 size (15.9px)
- *   768px and up (the tablet frame): --base px (13px)
+ *   768px and up (the tablet frame): --frame-base px (15px)
  *
  * Every size token uses --px (= 1rem / --base), so tokens read as
- * "design-pixels": 1 * --px is 1/360 of a phone's width, and one
- * screen pixel from 768 up. What is sized in --px scales with the
+ * "design-pixels": 1 * --px is 1/360 of a phone's width, and
+ * --frame-base / --base screen pixels from 768 up. What is sized in --px scales with the
  * width; only a hairline, a breakpoint or a shadow stays in raw px
  * (backend/static/CLAUDE.md § "How to write sizes"). Wider viewports
  * get a different LAYOUT (nav rail, cards, docked panels — the layout
@@ -37,6 +39,7 @@
   --base:             13;             /* px at design-viewport = 1rem  */
   --design-viewport: 360;             /* Claude Design mocks at 360px  */
   --phone-max:       440;             /* the widest phone: held above  */
+  --frame-base:       15;             /* px root of the 768+ frame     */
   --px: calc(1rem / var(--base));     /* helper: 1 "design-pixel"      */
 
   /* --- Root font-size ---------------------------------------------
@@ -47,9 +50,14 @@
      on a line. Held at the widest phone's size from --phone-max up
      to the tablet frame, so a foldable or a small tablet in portrait
      is not a 27px-root blow-up of the phone; the 768+ block below
-     sets the frame's own size.
+     sets the frame's own size. Never under --base: a page zoom, a
+     phone's display size or a narrow desktop window at Ctrl + makes
+     the page's CSS width narrower, and a root that followed it under
+     360 would undo the zoom — with Chrome's Zoom Text locked
+     (style.css), zoom is how a person enlarges the text.
      ---------------------------------------------------------------- */
-  font-size: calc(min(100vw, var(--phone-max) * 1px) / var(--design-viewport) * var(--base));
+  font-size: max(var(--base) * 1px,
+                 min(100vw, var(--phone-max) * 1px) / var(--design-viewport) * var(--base));
 
   /* --- Color · foundation ----------------------------------------- */
   --color-foundation:   #1B1714;
@@ -178,11 +186,12 @@
 
 /* Tablet and up: the frame changes — a nav rail takes the left edge, the
  * mini-player becomes a bar beside it, sheets open as centred cards — and
- * the root is the design baseline, 1 * --px one screen pixel. The chrome
- * geometry lives in style.css, driven by these variables. */
+ * the root is the frame's own base, --frame-base px: every --px length of
+ * the frame is --frame-base / --base screen pixels. The chrome geometry
+ * lives in style.css, driven by these variables. */
 @media (min-width: 768px) {
   :root {
-    font-size: calc(var(--base) * 1px);
+    font-size: calc(var(--frame-base) * 1px);
     --layout-mode: tablet;
     --nav-h: 0px;
     --nav-w: calc(80 * var(--px));

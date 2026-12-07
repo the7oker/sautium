@@ -461,7 +461,8 @@ def test_the_phone_design_is_one_picture_at_every_width():
     """FLUID-SCALE-1 (the owner's decision of 2026-12-07): the root font-size
     follows the viewport's width up to the widest phone, so a phone of any
     width shows the 360 design scaled to its width, and a check at 360 is a
-    check of every phone. That holds while every length the design draws is
+    check of every phone; under 360 it holds at 13 px, so a page zoom grows
+    the page; from 768 the frame's own base (15 px). That holds while every length the design draws is
     in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
     width attribute) stays the same on a wider phone while all around it
     grows, and a breakpoint inside the phone range would switch to another
@@ -484,12 +485,14 @@ def test_the_phone_design_is_one_picture_at_every_width():
         found += _raw_px_in(css, sheet)
     tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
     root = _rule(tokens, ":root")
-    assert root["font-size"] == ("calc(min(100vw, var(--phone-max) * 1px) / var(--design-viewport) "
-                                 "* var(--base))")
-    assert (root["--base"], root["--design-viewport"], root["--phone-max"]) == ("13", "360", "440")
-    # the tablet and desktop frame keeps its base: --px is one screen pixel there
+    # fluid from 360 to --phone-max, never under --base: a zoom that narrows the CSS width grows the page
+    assert " ".join(root["font-size"].split()) == ("max(var(--base) * 1px, min(100vw, var(--phone-max) * 1px) "
+                                                   "/ var(--design-viewport) * var(--base))")
+    assert (root["--base"], root["--design-viewport"], root["--phone-max"], root["--frame-base"]) == \
+        ("13", "360", "440", "15")
+    # the tablet and desktop frame has its own base, one knob
     frame = re.search(r"@media \(min-width: 768px\) \{(.*)", tokens, re.S).group(1)
-    assert _rule(frame, ":root")["font-size"] == "calc(var(--base) * 1px)"
+    assert _rule(frame, ":root")["font-size"] == "calc(var(--frame-base) * 1px)"
     css = _css()
     adjusts = {}
     for selector, body in re.findall(r"(?:^|(?<=[{};]))\s*(html|body)\s*\{([^{}]*)\}", css):

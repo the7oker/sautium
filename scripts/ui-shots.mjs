@@ -46,6 +46,11 @@
  *               the node's place (another tree's backend/static): a before
  *               and an after from one running node, its state unchanged. The
  *               page's own HTML (/) is still the node's
+ *   --page-zoom a factor (1.25): the browser's page zoom on the frame — the
+ *               page --widths ÷ the factor CSS px wide, each CSS px the
+ *               factor's screen pixels. --proportion against a run without
+ *               it: the text on the screen must grow (zoom works) — never
+ *               the same picture (ZOOM UNDONE)
  *   --text-zoom a factor (1.5): Chrome for iOS's Zoom Text, written as
  *               Chrome writes it (-webkit-text-size-adjust inline on the
  *               body). The page's lock (style.css) outranks it: the frame
@@ -98,6 +103,7 @@ const DEFAULTS = {
   quiet: '500',
   inject: '',
   'text-zoom': '',
+  'page-zoom': '',
   tolerance: '2',
   static: '',
 };
@@ -491,9 +497,13 @@ class Page {
     await loaded;
   }
 
+  // A page zoom z as a browser makes it: one CSS pixel is z screen pixels,
+  // so the page is the screen's width ÷ z CSS px wide
   metrics({ width, height }) {
+    const z = this.pageZoom || 1, phone = width < 768;
     return this.send('Emulation.setDeviceMetricsOverride',
-      { width, height, deviceScaleFactor: width < 768 ? 2 : 1, mobile: width < 768 });
+      { width: Math.round(width / z), height: Math.round(height / z), deviceScaleFactor: (phone ? 2 : 1) * z,
+        mobile: phone });
   }
 
   async setViewport(vp) {
@@ -505,7 +515,7 @@ class Page {
     let height = vp.height;
     if (fullPage) {
       const scrollHeight = await this.eval('document.documentElement.scrollHeight');
-      height = Math.min(Math.max(scrollHeight, vp.height), 6000);
+      height = Math.min(Math.max(Math.ceil(scrollHeight * (this.pageZoom || 1)), vp.height), 6000);
     }
     if (height !== vp.height) await this.metrics({ width: vp.width, height });
     await this.eval(IMAGES_READY, true);
@@ -569,7 +579,8 @@ async function shootRoute(page, route, vp, out) {
     await page.eval(TWO_FRAMES, true);
     if (page.boxes) {
       writeFileSync(file.replace(/\.png$/, '.boxes.json'),
-                    JSON.stringify({ ...(await page.eval(BOXES)), textZoom: page.textZoom || 1 }));
+                    JSON.stringify({ ...(await page.eval(BOXES)), textZoom: page.textZoom || 1,
+                                     pageZoom: page.pageZoom || 1 }));
     }
     if (page.overflow) overflow = await page.eval(OVERFLOW);
   }
@@ -630,6 +641,19 @@ function proportion(dirA, dirB, tolerance) {
     if (!other) { console.log(`MISSING  ${slug} in ${dirB}`); failing++; continue; }
     const a = JSON.parse(readFileSync(join(dirA, file), 'utf8'));
     const b = JSON.parse(readFileSync(join(dirB, other), 'utf8'));
+    const pageA = a.pageZoom || 1, pageB = b.pageZoom || 1;
+    if (pageA !== pageB) {
+      // A page zoom is the person's: the text on the screen (the root × the
+      // zoom) must grow with it, never be undone by a root that follows the
+      // narrower CSS width
+      const seen = [a.root * pageA, b.root * pageB];
+      // grown by more than a rounding: a hundredth
+      const works = pageB > pageA ? seen[1] > seen[0] * 1.01 : seen[1] < seen[0] / 1.01;
+      if (!works) failing++;
+      console.log(`${works ? 'zoom works ' : 'ZOOM UNDONE'}  ${slug}  page zoom ${pageA} → ${pageB}: the root on `
+        + `the screen ${seen[0].toFixed(2)} → ${seen[1].toFixed(2)} px (×${(seen[1] / seen[0]).toFixed(3)})`);
+      continue;
+    }
     const zoomA = a.textZoom || 1, zoomB = b.textZoom || 1;
     if (a.vw === b.vw && zoomA === zoomB) throw new Error(`${slug}: both at ${a.vw} wide, text ×${zoomA} — nothing differs`);
     const k = b.vw / a.vw;
@@ -668,7 +692,7 @@ function proportion(dirA, dirB, tolerance) {
     }
     if (causes.length > 25) console.log(`    … ${causes.length - 25} more`);
   }
-  console.log(`${mine.size} screens, ${failing} not one picture (tolerance ${tolerance} px; a font 0.1 px)`);
+  console.log(`${mine.size} screens, ${failing} failing (tolerance ${tolerance} px; a font 0.1 px)`);
   process.exitCode = failing ? 1 : 0;
 }
 
@@ -809,6 +833,7 @@ async function main() {
     page.boxes = opts.boxes;
     page.overflow = opts.overflow;
     page.textZoom = opts['text-zoom'] ? Number(opts['text-zoom']) : 0;
+    page.pageZoom = opts['page-zoom'] ? Number(opts['page-zoom']) : 0;
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_WATCH });
