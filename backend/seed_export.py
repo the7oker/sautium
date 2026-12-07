@@ -74,6 +74,7 @@ import psycopg2
 from config import settings
 from desktop.p2p import record_sig as rs, sync_queries as sq
 from caa import CAA_FRONT_URL as _CAA_FRONT_URL
+from canon.occurrence import folded
 from seed_import import RECORD_VERSIONS
 from uuid_utils import IDENTITY_RULE, album_uuid, artist_uuid
 
@@ -169,6 +170,33 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
         if slots["gaps"]:
             fatal.append(f"{label}: tracklist has position gaps (a partial mint) — "
                          "rows the listener would be offered that resolve nothing")
+        # A slot's title is its track's, which a copy's file names
+        # (canon.occurrence.file_identity) — a store's suffix or a tag's own
+        # spelling ships as it stands; said, never a gate (COPY-SLOTS-1).
+        printed = sq.db_query(
+            conn,
+            """SELECT at2.disc, at2.position, t.title,
+                      array_agg(DISTINCT mt.name ORDER BY mt.name)
+                          FILTER (WHERE mt.name IS NOT NULL) AS prints
+               FROM album_tracks at2
+               JOIN tracks t ON t.id = at2.track_id
+               JOIN albums al ON al.id = at2.album_id
+               LEFT JOIN mb_recording r ON r.gid = at2.recording_mbid
+               LEFT JOIN mb_track mt ON mt.recording = r.id AND EXISTS (
+                   SELECT 1 FROM mb_medium md
+                     JOIN mb_release rl ON rl.id = md.release
+                     JOIN mb_release_group g ON g.id = rl.release_group
+                    WHERE md.id = mt.medium AND g.gid = al.musicbrainz_id)
+               WHERE at2.album_id = %s::uuid
+               GROUP BY 1, 2, 3 ORDER BY 1, 2""",
+            [p["album_id"]])
+        unlike = [s for s in printed
+                  if s["prints"] and folded(s["title"]) not in {folded(x) for x in s["prints"]}]
+        if unlike:
+            eg = "; ".join(f"{s['disc']}/{s['position']} '{s['title']}' (MusicBrainz '{s['prints'][0]}')"
+                           for s in unlike[:2])
+            warns.append(f"{label}: {len(unlike)}/{len(printed)} slot titles differ from "
+                         f"MusicBrainz's print beyond the fold, e.g. {eg} (informational)")
         # A slot seals with its track's analysis, and the album row with any
         # analysed track — so under an analysis waiver these are the same gap.
         waivable = warns if p["analysis_waiver"] else fatal

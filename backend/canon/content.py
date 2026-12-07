@@ -33,7 +33,8 @@ from discography import release_match_key, title_residual
 import mb_answers
 from canon import confirm
 from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids
-from canon.identity import _update_album_uuid, recanonicalize_album_variants, recanonicalize_artist
+from canon.identity import (SEALED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
+                            recanonicalize_artist)
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
 from release_groups import release_group_cluster, simplify_edition_name
@@ -835,15 +836,24 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                     rg = {r["album_id"]: (r["rg_mbid"], r["rel_mbid"]) for r in cur.fetchall()}
                     for aid, r in resolved.items():
                         r["rg"], r["rel"] = rg.get(aid, (None, None))
+                        r["held"] = None
+                    # A group apply_artist leaves as it is stays the album's
+                    # whatever this plan finds (B-299): the mint's, whose
+                    # tracklist the album holds, the AI's, the person's, one
+                    # sealed elsewhere — the copy is read against it.
+                    cur.execute(_HELD_GROUP_SQL, {"albums": list(resolved)})
+                    for row in cur.fetchall():
+                        resolved[row["album_id"]]["held"] = row["rg"]
                     # The recordings again, the album's group first (§12.7), under
                     # the tolerances of the pass that verified it: which of a
                     # track's candidates is picked moves, and the group's own
                     # tracks are candidates too (CANON-COST-2 §3.2) — a track no
                     # recording of the artist's fitted may take its group's.
-                    grouped = {aid: r for aid, r in resolved.items() if r["rg"]}
+                    grouped = {aid: r for aid, r in resolved.items() if r["held"] or r["rg"]}
                     if grouped:
                         psycopg2.extras.execute_values(cur, "INSERT INTO _agroup VALUES %s",
-                                                       [(aid, r["rg"]) for aid, r in grouped.items()])
+                                                       [(aid, r["held"] or r["rg"])
+                                                        for aid, r in grouped.items()])
                         cur.execute(_GTRACKS_FILL_SQL)
                         cur.execute("ANALYZE _gtracks")
                         for key in {r["key"] for r in grouped.values()}:
@@ -867,6 +877,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "album_id": aid, "title": title, "ntracks": ntr,
             "matched": r["matched"] if r else 0,
             "rg_mbid": r["rg"] if r else None,
+            "held_rg": r["held"] if r else None,
             "release_mbid": r["rel"] if r else None,
             "artist_mbid": max(r["amb"], key=r["amb"].get) if (r and r["amb"]) else None,
             "recordings": r["recs"] if r else {},
@@ -875,6 +886,20 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     artist_mbids = sorted({a["artist_mbid"] for a in albums if a["artist_mbid"]})
     return {"artist_id": str(artist_id), "name": name,
             "albums": albums, "artist_mbids": artist_mbids}
+
+
+# An album's group the cascade's apply may write (B-299): its own
+# ('overlap_verified'), or none anyone set. The mint's (no confidence: the
+# album holds its tracklist), the positional tier's, the AI canon's, the
+# person's and one another node sealed stay as they are, even where the plan
+# agrees — a re-labelled group would shed its seal for nothing.
+_APPLY_OWNS_GROUP = ("(({a}.mb_match_confidence IS NOT DISTINCT FROM 'overlap_verified'"
+                     " OR ({a}.musicbrainz_id IS NULL AND {a}.mb_match_confidence IS NULL))"
+                     f" AND NOT {SEALED_ELSEWHERE})")
+_HELD_GROUP_SQL = f"""
+    SELECT a.id::text AS album_id, a.musicbrainz_id::text AS rg FROM albums a
+     WHERE a.id = ANY(%(albums)s::uuid[]) AND a.musicbrainz_id IS NOT NULL
+       AND NOT {_APPLY_OWNS_GROUP.format(a='a')}"""
 
 
 def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
@@ -887,7 +912,8 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     plan = plan or resolve_artist(artist_id, name)
     aid = str(artist_id)
     checked = confirm.required()
-    st = {"albums": 0, "album_artists": 0, "files": 0, "artist_mbids": 0, "track_mbids": 0}
+    st = {"albums": 0, "album_artists": 0, "files": 0, "artist_mbids": 0, "track_mbids": 0,
+          "held_groups_kept": 0}
     with get_conn() as conn:
         conn.autocommit = False
         try:
@@ -895,15 +921,22 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                 for a in plan["albums"]:
                     if not a["verified"]:
                         continue
-                    # always set (incl NULL) so re-apply clears a wrong/comp RG
-                    cur.execute("UPDATE albums SET musicbrainz_id=%s, mb_match_confidence=%s "
-                                "WHERE id=%s",
-                                (a["rg_mbid"],
-                                 'overlap_verified' if a["rg_mbid"] else None,
-                                 a["album_id"]))
+                    # The group as the plan finds it, cleared too where the
+                    # plan finds none: a re-apply drops a wrong or a
+                    # compilation's group this pass set. Only its own (B-299).
+                    cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
+                                           mb_match_confidence = CASE WHEN %(rg)s::uuid IS NULL THEN NULL
+                                                ELSE 'overlap_verified'::mb_match_confidence END
+                                     WHERE a.id = %(al)s::uuid AND {_APPLY_OWNS_GROUP.format(a='a')}
+                                       AND a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid""",
+                                {"rg": a["rg_mbid"], "al": a["album_id"]})
                     if a["rg_mbid"]:
                         st["albums"] += cur.rowcount
-                    if a["release_mbid"] and checked:
+                    if a["held_rg"] and a["held_rg"] != a["rg_mbid"]:
+                        st["held_groups_kept"] += 1
+                        logger.debug("canon: %s keeps its group %s, the plan's is %s",
+                                     a["album_id"], a["held_rg"], a["rg_mbid"])
+                    if a["release_mbid"] and checked and a["held_rg"] in (None, a["rg_mbid"]):
                         # The release that covered the album: kept on every copy
                         # of it that names no release of this group yet — the
                         # evidence a node without the dump re-checks.
@@ -2530,6 +2563,63 @@ WAKE_OWNED_SQL = """UPDATE artists ar SET last_mb_sync = NULL
                            SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                             WHERE ta.artist_id = ar.id AND ta.role = 'primary')"""
 
+
+# An owned album with no group, whose tracklist MusicBrainz wrote is one
+# release's whole tracklist — each slot that release's track at its place,
+# and the release no other track: the group of that release. `{tracks}` is
+# the release tracklists the node holds, (release, disc, position,
+# recording, group) — the dump's, or on a node fed by slices the answers'.
+_REGROUP_SQL = """
+WITH al AS (
+    SELECT a.id FROM albums a
+     WHERE a.musicbrainz_id IS NULL AND a.mb_match_confidence IS NULL
+       AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id AND aa.role = 'primary'
+                      AND aa.artist_id = ANY(%(artists)s::uuid[]))
+       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)),
+s AS (SELECT s.album_id, s.disc, s.position, s.recording_mbid
+        FROM album_tracks s JOIN al ON al.id = s.album_id WHERE s.source = 'mb'),
+n AS (SELECT album_id, count(*) AS n FROM s GROUP BY 1 HAVING bool_and(recording_mbid IS NOT NULL)),
+hit AS (SELECT s.album_id, t.release, t.grp, count(*) AS n
+          FROM s JOIN {tracks} t ON t.recording = s.recording_mbid
+           AND t.disc = s.disc AND t.position = s.position
+         GROUP BY 1, 2, 3),
+whole AS (SELECT h.album_id, h.grp FROM hit h JOIN n ON n.album_id = h.album_id AND h.n = n.n
+           WHERE h.n = (SELECT count(*) FROM {tracks} t WHERE t.release = h.release))
+SELECT album_id::text AS album_id, min(grp::text) AS rg FROM whole
+ GROUP BY 1 HAVING count(DISTINCT grp) = 1"""
+_REGROUP_DUMP_TRACKS = """(SELECT md.release, md.position AS disc, mt.position, r.gid AS recording,
+                                  g.gid AS grp
+                             FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
+                             JOIN mb_recording r ON r.id = mt.recording
+                             JOIN mb_release rl ON rl.id = md.release
+                             JOIN mb_release_group g ON g.id = rl.release_group)"""
+_REGROUP_SLICE_TRACKS = """(SELECT t.release, t.disc, t.position, t.recording, rl.release_group AS grp
+                              FROM mbws_tracks t JOIN mbws_releases rl ON rl.mbid = t.release)"""
+
+
+def regroup_minted_tracklists(artist_ids: list) -> int:
+    """The group an owned album of `artist_ids` lost while it held the
+    tracklist MusicBrainz minted for it, back as the mint wrote it (no
+    confidence): until 2026-12-07 the cascade's apply cleared any group its
+    plan found none for, a minted one too (B-299 — a copy whose titles only
+    the timing arm matched left Heaven or Las Vegas without its group). A
+    state over what the node holds, nothing asked; one release's whole
+    tracklist names one group, else the album stays as it is. Before the
+    resolve, which then reads the copy against it. Returns the albums."""
+    if not artist_ids:
+        return 0
+    tracks = _REGROUP_SLICE_TRACKS if confirm.required() else _REGROUP_DUMP_TRACKS
+    rows = db_query(_REGROUP_SQL.format(tracks=tracks), {"artists": [str(a) for a in artist_ids]})
+    for r in rows:
+        db_execute("UPDATE albums SET musicbrainz_id = %(rg)s::uuid "
+                   "WHERE id = %(al)s::uuid AND musicbrainz_id IS NULL AND mb_match_confidence IS NULL",
+                   {"rg": r["rg"], "al": r["album_id"]})
+        logger.debug("canon: %s takes back its tracklist's group %s", r["album_id"], r["rg"])
+    if rows:
+        logger.info("canon: %d albums took back the group of the tracklist they hold", len(rows))
+    return len(rows)
+
+
 def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                          take_arriving: bool = True) -> dict:
     """Incremental canon stage — the post-scan / post-import entry point. For every OWNED
@@ -2609,7 +2699,9 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
           "ids": [str(a) for a in (artist_ids if artist_ids is not None else woken) or ()]})
 
     st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0,
-          "va": va, "errors": 0}
+          "va": va, "errors": 0, "held_groups_kept": 0}
+    # before the resolve, which reads a copy against the group its album holds
+    st["regrouped"] = regroup_minted_tracklists([a["id"] for a in pending])
     done = []
     waiting: set = set()
     from desktop.p2p import mb_slice_queries
@@ -2643,7 +2735,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
             if not plan["albums"]:
                 track_only.append((aid, aname))   # the track layer, after this pass's groups
                 continue
-            apply_artist(aid, aname, plan)   # materialize (reuses the resolve, atomic)
+            # materialize (reuses the resolve, atomic)
+            st["held_groups_kept"] += apply_artist(aid, aname, plan)["held_groups_kept"]
             done.append(aid)
             st["artists"] += 1
         except Exception as e:
@@ -2735,4 +2828,6 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     # the artist again.
     confirm.unstamp(waiting)
     st["waiting"] = len(waiting)
+    if st["held_groups_kept"]:
+        logger.info("canon: %d albums kept the group they hold over the plan's", st["held_groups_kept"])
     return st

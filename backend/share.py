@@ -508,6 +508,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         done = 0
         slotted: set = set()
         landed: set = set()
+        held: list = []
         for obj in read_export(path):
             if cancel.is_set():
                 raise ShareError("import cancelled")
@@ -517,7 +518,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     continue
                 if existing_only and section in _ROW_REFS:
                     rows = keep_existing(_ROW_REFS[section], rows, have)
-                seed_import.insert_structural(conn, {section: rows}, fold=False)
+                held += seed_import.insert_structural(conn, {section: rows}, fold=False)
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
             elif "envelope" in obj:
@@ -525,8 +526,9 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                 # tracklists land before the long analysis import, which a
                 # cancel or a failure may cut short
                 if slotted - landed:
-                    seed_import.land_tracklists(conn, slotted - landed)
+                    seed_import.land_tracklists(conn, slotted - landed, held)
                     landed |= slotted
+                    held = []
                 category, data = obj["envelope"], obj["data"]
                 if existing_only:
                     data = {**data, "items": keep_existing(_ITEM_REFS[category], data["items"], have)}
@@ -542,7 +544,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         # album is (a line of 500 rows can end inside one: B-262) — at the
         # first envelope, or here for a file that carries none
         if slotted - landed:
-            seed_import.land_tracklists(conn, slotted - landed)
+            seed_import.land_tracklists(conn, slotted - landed, held)
     finally:
         client._close_conn()
         conn.close()

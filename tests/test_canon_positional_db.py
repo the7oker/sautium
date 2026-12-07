@@ -804,8 +804,8 @@ def test_the_apply_prunes_its_own_bindings_no_file_carries(node):
                        ('a0000000-0000-4000-8000-00000000000b', %(t)s, 'overlap_verified', FALSE),
                        ('a0000000-0000-4000-8000-00000000000c', %(t)s, 'overlap_verified', TRUE)""",
                     {"t": track})
-    plan = {"albums": [{"album_id": album, "verified": True, "rg_mbid": None, "release_mbid": None,
-                        "artist_mbid": None,
+    plan = {"albums": [{"album_id": album, "verified": True, "rg_mbid": None, "held_rg": None,
+                        "release_mbid": None, "artist_mbid": None,
                         "recordings": {track: "a0000000-0000-4000-8000-00000000000d"}}],
             "artist_mbids": []}
     st = content.apply_artist(lib.id, "Aurora", plan)

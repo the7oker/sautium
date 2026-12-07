@@ -1015,6 +1015,67 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     return {**move_slots(db, moves), "fallback": fallback}
 
 
+# A slot MusicBrainz wrote on an album with a copy, whose recording the
+# copies' files hold — on tracks none of which is the slot's: those tracks.
+_ONTO_COPIES_SQL = """
+    SELECT s.track_id::text AS track_id, s.album_id::text AS album_id, s.disc, s.position,
+           array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto
+      FROM album_tracks s
+      JOIN album_variants av ON av.album_id = s.album_id
+      JOIN owned_files o ON o.album_variant_id = av.id AND o.recording_mbid IS NOT NULL
+       AND (o.recording_mbid = s.recording_mbid OR NOT {same_not})
+     WHERE s.source = 'mb' AND s.recording_mbid IS NOT NULL {scope}
+     GROUP BY 1, 2, 3, 4
+    HAVING NOT bool_or(o.track_id = s.track_id)
+     ORDER BY 2, 3, 4, 1"""
+
+
+def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Dict[str, int]:
+    """Each slot MusicBrainz wrote on an album with a copy (all, or those of
+    `albums`), onto the track the copy's file of its recording is on (B-299):
+    one recording of one album is one track, whatever words its print and
+    its file's tag use. The file's track is `file_identity`'s and stays as
+    it is; the slot comes to it — the slot's own track merged in where the
+    slot alone held it (its listens, analysis and spent demo play with it),
+    else the slot re-pointed (discography.move_slots). Within the album, at
+    whatever position the copy numbers it: a copy may be another edition.
+    A recording the copies hold on several tracks leaves its slot where it
+    is (`ambiguous`). The mirror of `slots_off_owned`, and a state as it
+    is: idempotent, a slot on its file's track is not one."""
+    from credits import lock_credits
+    from discography import move_slots
+    if albums is not None and not albums:
+        return {**move_slots(db, []), "ambiguous": 0}
+    lock_credits(db)
+    rows = db.execute(text(_ONTO_COPIES_SQL.format(
+        scope="AND s.album_id = ANY(CAST(:albums AS uuid[]))" if albums is not None else "",
+        same_not=_SAME_RECORDING_NOT.format(a="s.recording_mbid", b="o.recording_mbid"))),
+        {"albums": sorted(albums or [])}).mappings().all()
+    parts: Dict[str, Optional[dict]] = {}
+    moves = []
+    ambiguous = 0
+    for r in rows:
+        if len(r["onto"]) > 1:
+            ambiguous += 1
+            logger.debug("slot %s %s/%s: its recording on %d tracks of the copies, left where it is",
+                         r["album_id"], r["disc"], r["position"], len(r["onto"]))
+            continue
+        onto = r["onto"][0]
+        if onto not in parts:
+            parts[onto] = _key_parts(db, onto)
+        pt = parts[onto]
+        if pt is None:
+            continue
+        moves.append((r["track_id"], r["album_id"], r["disc"], r["position"],
+                      {"track_id": onto, "title": pt["title"], "occurrence": pt["occurrence"],
+                       "head_id": pt["head"]["id"], "head": pt["head"]["name"],
+                       "featured": pt["featured"]}))
+    st = {**move_slots(db, moves), "ambiguous": ambiguous}
+    if st["slots"]:
+        logger.info("MusicBrainz's slots onto their copies' tracks: %s", st)
+    return st
+
+
 def _key_parts(db: Session, track: str) -> Optional[dict]:
     """A track's title, place and credit, as a slot's key reads them (None
     without a primary credit)."""
@@ -1157,10 +1218,13 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     # artists' facts the hand-on moved are what a key's head is read by
     if vs is None:
         slots_off_owned(db)
+        st["slots_onto_copies"] = slots_onto_copies(db)["slots"]
     else:
         # the copies' own files (a copy is its album's folders and their
         # sibling discs, not only the variants named)
         slots_off_owned(db, sorted(moved_on | {str(f["track_id"]) for fs in copies.values() for f in fs}))
+        st["slots_onto_copies"] = slots_onto_copies(
+            db, sorted({str(f["album_id"]) for fs in copies.values() for f in fs}))["slots"]
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st

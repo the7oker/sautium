@@ -211,6 +211,10 @@ drops the ones an earlier fold had moved (B-267 (a)). `slots_off_owned_v1`
 of another recording off the owned track it sits on to its own key — what
 0.3.4's identity replay carried along, and what no file move ever reached
 (B-267 (d) as a state): a node reaches one state from 0.3.3 and from 0.3.4.
+`copy_slots_v1` (COPY-SLOTS-1, 2026-12-07, B-299) only wakes the owned
+artists of the albums with a copy that hold a tracklist MusicBrainz wrote:
+their canon pass and its settle put the slots on the copy's tracks and take
+back a minted group the apply had cleared; it removes nothing.
 
 The bio step (`lastfm_bio_stubs_v1`, 2026-12-05, P2-CODE-1 B-27) takes once
 the text of the Last.fm bios that were none — an artist Last.fm knows and no
@@ -378,6 +382,29 @@ def _wake_owned_canon(conn) -> int:
     from canon.content import WAKE_OWNED_SQL
     with conn.cursor() as cur:
         cur.execute(WAKE_OWNED_SQL)
+        woken = cur.rowcount
+    conn.commit()
+    return woken
+
+
+def _wake_copy_slots(conn) -> int:
+    """copy_slots_v1 (COPY-SLOTS-1, B-299): the owned artists of every album
+    with a copy that holds a tracklist MusicBrainz wrote, due again. Their
+    canon pass takes back a minted group the apply had cleared, reads the
+    copy against the album's group, and its settle puts the album's slots
+    on the copy's tracks (canon.occurrence.slots_onto_copies); the
+    materializer's next signing pass takes the copy's rows that broke such a
+    tracklist. Nothing is removed here, and the work waits where the
+    canon's passes wait."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE artists ar SET last_mb_sync = NULL
+             WHERE ar.last_mb_sync IS NOT NULL AND ar.id IN (
+                   SELECT ta.artist_id FROM album_tracks s
+                     JOIN album_variants av ON av.album_id = s.album_id
+                     JOIN owned_files f ON f.album_variant_id = av.id
+                     JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                    WHERE s.source = 'mb')""")
         woken = cur.rowcount
     conn.commit()
     return woken
@@ -1346,6 +1373,14 @@ def apply_pending() -> dict:
             logger.info("phantom slots of other recordings off owned tracks, once: %s",
                         out["slots_off_owned"])
             _mark(conn, "slots_off_owned_v1")
+
+        # Wakes only: the canon's own background pass does the work, at its
+        # seams (COPY-SLOTS-1, B-299).
+        if not _marked(conn, "copy_slots_v1"):
+            out["copy_slots_woken"] = _wake_copy_slots(conn)
+            logger.info("owned artists of albums holding MusicBrainz's tracklist, woken once: %s",
+                        out["copy_slots_woken"])
+            _mark(conn, "copy_slots_v1")
 
         if not _marked(conn, "tracklist_leftovers_v1"):
             out["tracklist_leftovers"] = _remove_tracklist_leftovers(conn)
