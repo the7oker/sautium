@@ -2677,9 +2677,14 @@ and doubled tracks on the tracklist. The design session's answers (record
   exports a pick's numbering whole, so the copy's rows on such a disc are
   laid past MusicBrainz's last place in the copy's order, compacted, never
   dropped — a place is no identity. Whole is read by MusicBrainz's track
-  count where the node holds the group's media (the slots as many as the
-  tracks of the medium they hold most recordings of), by places only where
-  it holds none; a misread costs order, never a row. The way there: the
+  count where the node holds the group's media (the slots hold every place
+  of the medium they hold most recordings of, from the disc's first; slots
+  past its last — a data track's, rows the seed or the carry brought, which
+  land as `mb` — leave it whole: review round 4), by places only where it
+  holds none; a misread costs order, never a row. The pass runs in SQL by
+  the owned albums' keys and commits under the derives' lock before it
+  signs: on a clone of the master's data, 6.1 s a wake before, 0.12 s
+  after (round 4, 2026-12-07). The way there: the
   first build took any broken numbering for the copy's fault and on the
   master's copy left holes in four copies' tracklists and took a 15-file
   album's tag rows whole; the second read a disc numbered on from the first
