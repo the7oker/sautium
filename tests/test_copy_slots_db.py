@@ -560,6 +560,182 @@ def test_a_disc_with_a_data_track_s_slot_is_musicbrainz_s_numbering(node, monkey
         assert _materialise(node) == []
 
 
+def _carried(cur, album, track, position, title=None):
+    """A row another node sealed, as the seed and the carry land it: `mb`
+    (a row's source does not travel), imported. A new track when `title`."""
+    if title:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, title))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, length_ms, imported, "
+                "author_pubkey, signature) VALUES (%s, %s, 1, %s, 150000, true, %s, %s)",
+                (album, track, position, "aa" * 32, "5e" * 64))
+
+
+def _track_of(cur, raw_title):
+    cur.execute("SELECT track_id::text AS t FROM media_files WHERE raw_track_name = %s", (raw_title,))
+    return cur.fetchone()["t"]
+
+
+def test_a_row_another_node_laid_on_the_copy_s_track_never_takes_the_place_of_its_own(node):
+    """The master's copy laid its bonus at 5, past MusicBrainz's four, and
+    sealed it; the seed carries it here as MusicBrainz's. This node owns
+    the same CD — the same track — and its own row of it stands at 7. The
+    carried row is not MusicBrainz's place: the node's own row stays, laid
+    after it at 6; both rows of the track stand, as on the copy's numbering.
+    Red on round 4: the carried row read as MusicBrainz's place, and the
+    node's own sealed row went (review round 4, M1)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        _scan("Lanterns", [(1, 7, "Pier Bonus", 180.0)])
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        _settle()
+        bonus = _track_of(cur, "Pier Bonus")
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, source, author_pubkey, "
+                    "signature) VALUES (%s, %s, 1, 7, 'tag', %s, %s)", (album, bonus, "ab" * 32, "cd" * 64))
+        _carried(cur, album, bonus, 5)
+        _materialise(node)
+        assert [s[:4] for s in _slots(cur, album)][4:] == [(1, 5, "mb", "Pier Bonus"), (1, 6, "tag", "Pier Bonus")]
+        assert _rowless(cur) == []
+        assert _materialise(node) == []
+
+
+def test_a_slot_this_node_minted_past_musicbrainz_s_last_place_keeps_its_track(node):
+    """This node's own mint wrote a fifth slot where the medium its slots
+    share most with has four (on the master's data, a 12-slot disc over an
+    11-track medium whose twelfth recording the dump lacks), and the copy's
+    file of that slot's track stands on it: the slot is this node's own, and
+    the track holds no second row. Pins round 5's reading of a place past
+    the last — only an imported row there is another node's."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        _scan("Lanterns", [(1, 5, "Coda", 120.0)])
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, length_ms) "
+                    "VALUES (%s, %s, 1, 5, %s, 120000)", (album, _track_of(cur, "Coda"), mbid()))
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        _settle()
+        _materialise(node)
+        assert [s[:4] for s in _slots(cur, album)][4:] == [(1, 5, "mb", "Coda")]
+        assert _rowless(cur) == []
+        assert _materialise(node) == []
+
+
+def test_a_tracklist_carried_from_its_second_place_numbers_no_disc(node):
+    """A partial carry: MusicBrainz's slots 2–4 of a medium of four and a
+    peer's row at 5 — as many slots as the medium's tracks, every place from
+    2 to 5 held, but not from the disc's first. The disc is the copy's
+    numbering: file 1's row at 1. Red on round 4: read as MusicBrainz's,
+    file 1 laid at 6 past a hole at 1 (review round 4, L3)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position = 1", (album,))
+        _carried(cur, album, str(uuid.uuid4()), 5, "Night Ferry")
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        _settle()
+        _materialise(node)
+        assert [s[:4] for s in _slots(cur, album)] == [(1, 1, "tag", "Harbour Song" + SUFFIX)] + [
+            (1, n, "mb", t + SUFFIX) for n, (t, _) in enumerate(SONGS[1:], 2)] + [(1, 5, "mb", "Night Ferry")]
+        assert _rowless(cur) == []
+        assert _materialise(node) == []
+
+
+def test_a_row_carried_past_musicbrainz_s_last_place_leaves_the_places_before_it_to_the_copy(node):
+    """A peer's row carried at 7, nothing at 5–6: the copy's bonuses are
+    laid at 5 and 6, and the next one past the carried row, at 8 — no hole.
+    Red on round 4: laid after the disc's highest row, 8–10, a hole at 5–6
+    (review round 4, L4)."""
+    with _cur(node) as cur:
+        album, recs = _lanterns(cur)
+        _carried(cur, album, str(uuid.uuid4()), 7, "Night Ferry")
+        _scan("Lanterns", [(1, 5, "Pier Bonus", 180.0), (1, 6, "Hidden Track", 90.0), (1, 9, "Coast Demo", 150.0)])
+        for (t, _), r in zip(SONGS, recs):
+            _bind(cur, t + SUFFIX, r)
+        _settle()
+        _materialise(node)
+        assert [s[:4] for s in _slots(cur, album)][4:] == [
+            (1, 5, "tag", "Pier Bonus"), (1, 6, "tag", "Hidden Track"), (1, 7, "mb", "Night Ferry"),
+            (1, 8, "tag", "Coast Demo")]
+        assert _rowless(cur) == []
+        assert _materialise(node) == []
+
+
+def test_an_import_of_tracklists_and_the_copies_rows_take_the_derives_lock_in_one_order(
+        node, scratch_dsn, monkeypatch):
+    """The seed lands two tracklists: one at a place this node's mint holds
+    for the same recording, which its author's row takes (_take_places, a
+    merge: the derives' lock), and one on an album whose copy has a file
+    with no row yet — the place the signing pass's write takes. The import
+    holds its rows uncommitted while the pass starts. Both finish: the
+    import took the lock before its first row, so the pass waits at its
+    start. Red on round 4: the import took the lock only to take the place,
+    after its rows — the pass held it and waited on the import's row at the
+    copy's place, the import waited on the lock: a deadlock (review round
+    4, L2)."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import seed_import
+    import sign_audio
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    _scan("Harbour Days", [(1, 1, "Shared Song", 200.0)])
+    night, old, new, opening, rec = (str(uuid.uuid4()) for _ in range(5))
+    with _cur(node) as cur:
+        cur.execute("SELECT av.album_id::text AS a FROM album_variants av JOIN albums al ON al.id = av.album_id "
+                    "WHERE al.title = 'Harbour Days'")
+        days = cur.fetchone()["a"]
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Night Lines')", (night,))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Night Line')", (old,))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, length_ms) "
+                    "VALUES (%s, %s, 1, 1, %s, 200000)", (night, old, rec))
+    seal = {"author_pubkey": "aa" * 32, "signature": "5e" * 64}
+    structural = {
+        "tracks": [{"id": new, "title": "Night Line (Single)"}, {"id": opening, "title": "Harbour Opening"}],
+        "album_tracks": [{"album_id": night, "track_id": new, "disc": 1, "position": 1, "recording_mbid": rec,
+                          "length_ms": 200000, **seal},
+                         {"album_id": days, "track_id": opening, "disc": 1, "position": 1,
+                          "length_ms": 200000, **seal}]}
+    monkeypatch.setattr(sign_audio, "load_signing_key", lambda s: Ed25519PrivateKey.generate())
+    written, go = threading.Event(), threading.Event()
+
+    class Held(psycopg2.extensions.cursor):
+        def execute(self, query, args=None):
+            out = super().execute(query, args)
+            if not written.is_set() and "INSERT INTO album_tracks" in str(query):
+                written.set()
+                assert go.wait(20)
+            return out
+
+    importing = psycopg2.connect(scratch_dsn, cursor_factory=Held)
+    signing_conn = psycopg2.connect(scratch_dsn, cursor_factory=psycopg2.extras.RealDictCursor)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            landing = pool.submit(seed_import.insert_structural, importing, structural)
+            try:
+                written.wait(20)
+                assert written.is_set(), landing.exception(0)   # the import's rows written, not committed
+                signing = pool.submit(sign_audio.sign, signing_conn)
+                end = time.monotonic() + 20
+                with _cur(node) as cur:
+                    while not signing.done() and time.monotonic() < end:
+                        cur.execute("SELECT count(*) AS n FROM pg_stat_activity "
+                                    "WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                        if cur.fetchone()["n"]:
+                            break
+                        time.sleep(0.02)
+            finally:
+                go.set()
+            landing.result(30)
+            signing.result(30)
+    finally:
+        importing.close()
+        signing_conn.close()
+    with _cur(node) as cur:
+        cur.execute("SELECT track_id::text AS t FROM album_tracks WHERE album_id = %s", (night,))
+        assert [r["t"] for r in cur.fetchall()] == [new]
+        assert _rowless(cur) == []
+
+
 def test_a_removal_of_files_judges_between_the_materializer_s_read_and_its_commit(node, scratch_dsn, monkeypatch):
     """A copy's file goes (a Rescan's yes) while the signing pass is writing
     the copies' rows: its read saw the file, its write is not committed.
