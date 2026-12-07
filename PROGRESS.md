@@ -2685,7 +2685,9 @@ and doubled tracks on the tracklist. The design session's answers (record
   costs order, never a row. Past the last an imported row is another
   node's, never MusicBrainz's place: it never takes the copy's own row of
   its track (review round 5: round 4 let the master's laid bonus, carried
-  to a node owning the same CD, take that node's sealed row). The pass runs
+  to a node owning the same CD, take that node's sealed row), and where the
+  copy holds no row of that track it is the track's row — none is laid
+  beside it (round 6: seed first, then the scan, doubled it). The pass runs
   in SQL by the owned albums' keys and commits under the derives' lock
   before it signs, the lock the seed's and a share's import take before
   their first row: on a clone of the master's data, 6.1 s a wake before,
