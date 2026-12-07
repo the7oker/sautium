@@ -99,6 +99,7 @@ def hqp(tmp_path, checkout, monkeypatch):
 def test_the_agent_and_the_node_agree_on_the_settings():
     import host_channel
     assert set(ha.HQP_SETTINGS) == set(host_channel.HQP_SETTINGS)
+    assert ha.HQP_SET_MAX == host_channel.HQP_SET_MAX <= 255
     for key, values in ha.HQP_SETTINGS.items():
         assert (values is None) == (host_channel.HQP_SETTINGS[key] is None)
         if values is not None:
@@ -136,6 +137,8 @@ def test_a_backends_own_setting_goes_to_the_backend_hqplayer_uses():
     "hqplayer-set.LOG.on", "hqplayer-set.log." + "a" * 33, "hqplayer-set.dac-bits.33", "hqplayer-set.dac-bits.7",
     "hqplayer-set.blocks.17", "hqplayer-set.start-filter.1000", "hqplayer-set.start-mode.2",
     "hqplayer-set.start-samplerate.0", "hqplayer-set.start-volume.0",
+    "hqplayer-set.network.off.volume-limit.0", "hqplayer-set.network.off.log", "hqplayer-set.network.off..x",
+    "hqplayer-set" + ".log.on" * 35,
 ])
 def test_a_name_the_allowlist_does_not_know_refuses_the_whole_batch(hqp, name):
     with pytest.raises(ha.Refusal):
@@ -145,6 +148,67 @@ def test_a_name_the_allowlist_does_not_know_refuses_the_whole_batch(hqp, name):
 def test_one_key_asked_twice_is_refused(hqp):
     with pytest.raises(ha.Refusal, match="twice"):
         ha.hqp_edits(["hqplayer-set.log.on", "hqplayer-set.log.off"])
+    with pytest.raises(ha.Refusal, match="twice"):
+        ha.hqp_edits(["hqplayer-set.log.on.log.off"])
+
+
+def test_a_batch_past_the_bound_is_refused_whole_on_both_sides():
+    import host_channel
+    every = {"start-mode": "0", "start-filter": "67", "start-filter1x": "67", "start-dither": "5",
+             "start-samplerate": "768000", "start-oversampling": "78", "start-oversampling1x": "78",
+             "start-modulator": "25", "start-bitrate": "49152000", "dac-bits": "20", "multicore": "on",
+             "short-buffer": "grayed", "auto-family": "grayed", "buffer-time": "250"}
+    with pytest.raises(ValueError, match="too many"):
+        host_channel.settings_name(every, start=True)
+    name = "hqplayer-set" + "".join(f".{k}.{v}" for k, v in every.items())
+    assert len(name) > ha.HQP_SET_MAX
+    with pytest.raises(ha.Refusal, match="no request"):
+        ha.hqp_edits([name])
+
+
+def test_a_batch_is_one_name_its_settings_in_it(hqp):
+    edits = ha.hqp_edits(["hqplayer-set.start-mode.0.start-filter.67.dac-bits.20"])
+    assert [(key, value) for key, value, _ in edits] == [("dac-bits", "20"), ("start-filter", "67"),
+                                                        ("start-mode", "0")]
+
+
+def test_a_batch_left_while_a_run_drains_is_taken_whole_by_the_next(checkout, monkeypatch):
+    """The node leaves a batch at any moment, a run of the agent's perhaps
+    draining: it is one name, made in one open, so this run lists it or does
+    not — never a part (HQP-HERE-2 O1; the race the several names a batch
+    lost: start-mode taken alone, its filters at the next run)."""
+    import os
+    import threading
+    requests = checkout / "run" / "requests"
+    (requests / "hqplayer-start").write_text("")
+    batch = "hqplayer-set.start-mode.0.start-filter.67.start-filter1x.67.start-dither.5.start-samplerate.768000"
+    listed, made = threading.Event(), threading.Event()
+    remove = ha._remove_tree
+
+    def drains_while_the_node_asks(dir_fd, name, depth, budget):
+        listed.set()                    # the run has listed the folder: the node's request comes now
+        made.wait(5)
+        return remove(dir_fd, name, depth, budget)
+
+    def node():
+        listed.wait(5)
+        fd = os.open(requests / batch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        made.set()
+
+    monkeypatch.setattr(ha, "_remove_tree", drains_while_the_node_asks)
+    asker = threading.Thread(target=node)
+    asker.start()
+    settings = []
+    asked, left = ha.drain(checkout, settings)
+    asker.join(5)
+    assert asked == ["hqplayer-start"] and settings == [] and left == 1
+    monkeypatch.setattr(ha, "_remove_tree", remove)
+    asked, left = ha.drain(checkout, settings)
+    assert asked == ["hqplayer-set"] and settings == [batch] and left == 0
+    assert [(k, v) for k, v, _ in ha.hqp_edits(settings)] == [
+        ("start-dither", "5"), ("start-filter", "67"), ("start-filter1x", "67"), ("start-mode", "0"),
+        ("start-samplerate", "768000")]
 
 
 def test_the_device_is_a_card_this_machine_has_by_its_name(hqp):

@@ -173,19 +173,19 @@ def _hqp_report(active="active", log="off", at=1.0):
                                     "network": "<script>", "volume-limit": "9"}})
 
 
-def test_hqplayers_settings_are_left_as_names_one_each(node):
+def test_hqplayers_settings_are_left_as_one_name_a_batch(node):
     client, requests, conn, _ = node
     response = _signed(client, "/api/host/hqplayer-set",
                        {"settings": {"log": "on", "alsa-device": "Standa-0"}}, TOKEN.encode())
     assert response.status_code == 200, response.text
-    assert sorted(p.name for p in requests.iterdir()) == ["hqplayer-set.alsa-device.Standa-0",
-                                                          "hqplayer-set.log.on"]
+    # one request a batch: the agent takes it whole or at its next run, never a part (HQP-HERE-2 O1)
+    assert [p.name for p in requests.iterdir()] == ["hqplayer-set.log.on.alsa-device.Standa-0"]
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text FROM host_requests")
         assert cur.fetchall() == [("hqplayer-set",)]
-    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"start-filter": "67"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
+    for bad in ({"volume-limit": "0"}, {"log": "maybe"}, {"start-filter": "67"}, {"alsa-device": "Standa-\u0663"}, {"alsa-device": "a/b-0"}, {"alsa-device": "Standa"}, {}):
         assert _signed(client, "/api/host/hqplayer-set", {"settings": bad}, TOKEN.encode()).status_code == 422, bad
-    assert len(list(requests.iterdir())) == 2
+    assert len(list(requests.iterdir())) == 1
     # The settings' bare verb is no request of its own: names alone carry them
     assert _signed(client, "/api/host/hqplayer-start", {}, TOKEN.encode()).status_code == 200
     names = {p.name for p in requests.iterdir()}
@@ -204,7 +204,7 @@ def test_the_start_settings_are_left_as_names_read_off_hqplayer(node, monkeypatc
     monkeypatch.setattr(hqp_here, "start_settings", lambda: {"start-mode": "0", "start-filter": "67"})
     response = _signed(client, "/api/host/hqplayer-start-settings", {}, TOKEN.encode())
     assert response.status_code == 200, response.text
-    assert sorted(p.name for p in requests.iterdir()) == ["hqplayer-set.start-filter.67", "hqplayer-set.start-mode.0"]
+    assert [p.name for p in requests.iterdir()] == ["hqplayer-set.start-mode.0.start-filter.67"]
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text FROM host_requests")
         assert cur.fetchall() == [("hqplayer-set",)]
