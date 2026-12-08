@@ -334,7 +334,12 @@ def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
     cpus = machine_tier.background_cpus(weak_supply=supply_weak())
     if cpus is None:
         return False
-    machine_tier.remember_process_cpus()
+    if threading.current_thread() is threading.main_thread():
+        # The process's affinity reads as its main thread's: entering the
+        # share, a CLI's analysis keeps the process's CPUs as they were. A
+        # node's main thread never enters, and its reads follow a cpuset
+        # changed under way (docker update --cpuset-cpus)
+        machine_tier.remember_process_cpus()
     tid = threading.get_native_id()
     os.sched_setaffinity(tid, cpus)
     # device.heavy_pass calls reshare on such a thread, so a supply read or a
@@ -399,10 +404,17 @@ def reshare() -> None:
     put in the share: nothing here."""
     if not getattr(_share_threads, "inside", False):
         return
-    from desktop.machine_tier import background_cpus
+    from desktop.machine_tier import background_cpus, process_cpus
     cpus = background_cpus(weak_supply=supply_weak())
     now = os.sched_getaffinity(0)
     if cpus is None or set(cpus) == now:
+        return
+    if now == set(process_cpus()):
+        # On every CPU of the process: a cpuset changed under way took the
+        # thread off its share (the kernel's fallback), and the process's own
+        # threads are on the same CPUs — this thread alone goes back
+        os.sched_setaffinity(0, cpus)
+        logger.info("this background thread's share is CPUs %s again", cpus)
         return
     moved = 0
     for tid in _tasks():

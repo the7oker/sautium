@@ -187,7 +187,8 @@ start with no floor, its answer said on This machine's Power supply row
 again if the node missed it (a read is of its moment). A start's asks —
 `check`, `power`, `hqplayer` — wait for the Web UI's server to listen
 (`main._ask_the_host`): the agent answers within a second over it, and an
-answer refused while the lifespan still ran lost its report. Each is asked by the NAME
+answer refused while the lifespan still ran lost its report; the background
+pass's daily check asks nothing before then either. Each is asked by the NAME
 of an empty file in `./run/requests`,
 the one folder of the agent's a container writes. **The host's side never
 opens a path a container can write**: the folder is emptied by handles

@@ -343,8 +343,15 @@ def test_a_release_is_offered_only_while_the_node_runs_an_older_one(agent, monke
 
 
 def test_the_node_asks_for_a_check_once_a_day_by_itself(agent, monkeypatch):
+    import asyncio
+    import serving
     host = pytest.importorskip("routers.host")
     c, requests = agent
+    monkeypatch.setattr(serving, "WEB_LISTENING", asyncio.Event())
+    # before the server listens (the background pass's first, in the lifespan): its answer
+    # would be refused, and the start asks once it listens (review round 3, L1)
+    assert host.check_if_due() is False and list(requests.iterdir()) == []
+    serving.WEB_LISTENING.set()
     assert host.check_if_due() is True
     assert [p.name for p in requests.iterdir()] == ["check"]
     (requests / "check").unlink()                                    # the agent took it

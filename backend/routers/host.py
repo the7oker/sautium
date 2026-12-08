@@ -135,6 +135,11 @@ def check_if_due() -> bool:
     at the node's start and by the background pass it already runs."""
     if not host_channel.available():
         return False
+    import serving
+    if not serving.WEB_LISTENING.is_set():
+        # Its answer would come before the server takes it, and be lost: the
+        # start asks once it listens (main._ask_the_host)
+        return False
     row = db_query("SELECT 1 FROM host_requests WHERE verb = 'check' "
                    "AND asked_at > now() - make_interval(secs => %s)", (CHECK_EVERY_S,))
     if row:

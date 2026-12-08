@@ -166,6 +166,54 @@ def test_a_background_thread_takes_the_share_as_it_is_now_at_each_model_pass(mon
                     "person": True, "person_share": 2}
 
 
+def test_a_run_holding_the_lane_takes_the_share_again_at_each_batch_seam(lane, monkeypatch):
+    """Review round 3 (H1): an analysis run holds the lane for its whole
+    audio half — hours on a Pi — and steps aside only at its batch seams. A
+    dip or a weak read under way narrows it from its next batch: the seam
+    takes the share as it is now, whether others waited or not; a thread
+    that holds nothing takes nothing."""
+    import hardware_profile
+    calls = []
+    monkeypatch.setattr(hardware_profile, "reshare", lambda: calls.append(threading.get_native_id()))
+    seen = {}
+
+    def run():
+        with device.heavy_pass("the analysis run's audio half") as held:
+            seen["entry"] = (held, len(calls))
+            seen["seam"] = (device.give_way(), len(calls))
+            seen["stepped"] = (device.step_out(lambda: None), len(calls))
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(WAIT)
+    seen["elsewhere"] = (device.give_way(), len(calls))
+    assert seen == {"entry": (True, 1), "seam": (True, 2), "stepped": (True, 3), "elsewhere": (True, 3)}
+
+
+def test_a_share_thread_a_changed_cpuset_moved_goes_back_alone(monkeypatch):
+    """Review round 3 (M1): `docker update --cpuset-cpus` under way moves a
+    share thread off its share onto the process's CPUs (the kernel's
+    fallback) — where every other thread of the process is: that one thread
+    goes back to the share, nothing else moves."""
+    import hardware_profile
+    from desktop import machine_tier
+    moved = []
+    monkeypatch.setattr(hardware_profile.os, "sched_getaffinity", lambda tid: {0, 1})
+    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", lambda tid, cpus: moved.append((tid, list(cpus))))
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 2)
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(models_on_cpu=True, cores=2, name="lite"))
+    monkeypatch.setattr(hardware_profile, "_tasks", lambda: [901, 902])
+
+    def background():
+        hardware_profile._share_threads.inside = True
+        hardware_profile.reshare()
+    t = threading.Thread(target=background)
+    t.start()
+    t.join(WAIT)
+    assert moved == [(0, [1])]
+
+
 def test_a_pass_waits_until_the_one_that_holds_the_accelerator_has_ended(lane):
     first = Pass("first").begin()
     second = Pass("second")

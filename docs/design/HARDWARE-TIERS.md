@@ -713,7 +713,9 @@ read the kept answer of the last one decides (a supply is changed with the
 power off, so it is almost always this one's); this start's answer corrects
 it either way, a dip only narrows; a node with no agent now takes no kept
 read (none would correct it). A background thread takes the share as it is
-now at each model pass (`device.heavy_pass` → `hardware_profile.reshare`):
+now at each model pass's entry and at each of its batch seams
+(`device.heavy_pass`, `give_way`, `step_out` → `hardware_profile.reshare`:
+an analysis run holds the lane for its whole audio half, hours on a Pi):
 what it makes after — a batch's decode pool, ffmpeg — follows, and every
 thread of the process on the old share moves with it, since torch's OpenMP
 team is made at its first parallel region and keeps the CPUs it was made on
@@ -727,7 +729,9 @@ moved it). The share is cut from the process's CPUs as they were before its
 first thread entered it (`machine_tier.remember_process_cpus`): the CLI's
 analysis enters with its main thread, whose affinity is what the process's
 reads as, and read after that the share was half of itself — one CPU on a
-good supply (review of MORE-BUILD-1, 2026-12-08). A node of one or two CPUs,
+good supply (review of MORE-BUILD-1, 2026-12-08); a node's own main thread
+never enters, so its reads follow a cpuset changed under way, and a share
+thread such a change moved onto the process's CPUs goes back alone. A node of one or two CPUs,
 or one capped to them, has a share of one either way: there the row says
 nothing narrowed (`hardware_profile.share_narrowed`). This
 machine's Power supply row says "Background work uses one processor;
