@@ -1423,7 +1423,12 @@ the owner's design.
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
   rate families), and the sheet says its pauses are long. The lead is
-  1 s, one a sitting. Every silence of the pair
+  0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
+  HQPlayer 6.3.1, engine 6.4.2, through the capture stand: 72 of 72
+  pauses held at its start in PCM 1x, PCM 16x and SDM, every mark read,
+  P about 0.45 s shorter; a Stop sent once the last sound has left the
+  output was tried there and dropped — HQPlayer's end showed ~1.9 s after
+  the sound left either way). Every silence of the pair
   played is checked from the same events (0.15 s in PCM, 0.3 s in SDM); a
   fragment whose silence missed plays on (since 2026-12-08, AB-3: until then
   the step was played again), the timings of the filters it played grown

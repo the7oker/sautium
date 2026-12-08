@@ -1982,27 +1982,6 @@ def test_every_chain_step_plays_both_back_to_back_and_the_pool_is_warmed_between
     assert not any(f["slipped"] for f in s.fragments if f["anchor"] >= t0), s.fragments
 
 
-def test_stop_after_the_last_sound_left_the_output_cuts_the_tail(ab, monkeypatch):
-    """P's candidate (ii): a Stop once the last sound has left the output
-    ends a fragment before HQPlayer's own end would — its tail, the part of
-    a two-fragment step's P before the second, shrinks."""
-    for n in TimedHqp.FILTERS:
-        ab.fake.params[n] = Params(extra=1.0)           # HQPlayer's zeros run 1 s past the delay
-    hqp_ab.open_sitting("pair", "ext2")
-    ab.wait_phase("ready")
-    long = {n: t.tail for n, t in hqp_ab._sitting.timings.items()}
-    hqp_ab.close()
-    hqp_ab._sitting = None
-    monkeypatch.setattr(hqp_ab, "STOP_AFTER_OUT_S", 0.05)
-    hqp_ab.open_sitting("pair", "ext2")
-    ab.wait_phase("ready")
-    short = {n: t.tail for n, t in hqp_ab._sitting.timings.items()}
-    assert all(short[n] < long[n] - 0.5 for n in short), (long, short)
-    t0 = _run_pair(ab, ("1",))
-    gaps = _silences(ab, t0)
-    assert gaps and all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
-
-
 def _twin_room(ab, monkeypatch, tmp_path, *, out_rate):
     """A 48 kHz stereo track at `out_rate` (768 kHz: within its family; 705.6
     kHz: across), the screen reading the database's marks."""

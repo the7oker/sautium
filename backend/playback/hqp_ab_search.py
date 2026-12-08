@@ -80,7 +80,10 @@ PAIR_SURE = 0.95
 OTHERS_WEIGHT = 0.5
 
 # The sitting's timing (§15.1, §16)
-LEAD_MIN_S = 1.0                  # the cut's lead (its mark) before the music: the pause holds at its start
+# The cut's lead (its mark) before the music; the pause holds at its start.
+# 0.5 s since AB-3's lab evening (2026-12-08): 72 of 72 pauses held there
+# (PCM 1x, PCM 16x, SDM; engine 6.4.2), every mark read; P ~0.45 s shorter
+LEAD_MIN_S = 0.5
 MARGIN_S = 0.5
 TOLERANCE_S = {"pcm": 0.15, "sdm": 0.3}       # Q10, Q18
 LONG_SILENCE_S = 5.0              # §14's W20 from here

@@ -183,10 +183,6 @@ HELD_THEN_NOT = ("HQPlayer started the music before its pause took hold, so the 
                  "here. Your answers are kept.")
 # The pair's round whose pauses came out uneven (A3-7)
 UNEVEN = "This round is not counted: its pauses came out uneven."
-# P's shortening on trial (AB-3 § 0.11 (ii), the lab evening decides): a Stop
-# this long after the last sound left the output, instead of HQPlayer's own
-# end — None: HQPlayer's end
-STOP_AFTER_OUT_S: Optional[float] = None
 # A frame of the meter whose largest bin is above this sounds; at or below it,
 # not zero, it is the lead's mark (transcode.FRAGMENT_MARK_LSB24: 2.38e-7 on
 # the meter, the lab's frames and a straddling one under it) — twice the
@@ -1221,9 +1217,7 @@ class Sitting:
             self._publish()
             if missed and not late:     # a late one's silence is long by its lateness, not a second slip
                 self._slip(name, "check", r=out_onset - resumed - lead)
-        stop_at = (None if STOP_AFTER_OUT_S is None
-                   else onset + (min(WARM_S, self.length_s) if warm else self.length_s) + d + STOP_AFTER_OUT_S)
-        last, ended = self._end(stop_at=stop_at)
+        last, ended = self._end()
         end_out = last + d
         self.sounding = None
         t = search.Timing(d=d, start=start, r=out_onset - resumed - lead,
@@ -1264,10 +1258,7 @@ class Sitting:
             self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
                              "length_s": self.length_s}
             self._publish()
-        stop_at = (None if STOP_AFTER_OUT_S is None
-                   else onset + (min(WARM_S, self.length_s) if warm else self.length_s) + d
-                   + STOP_AFTER_OUT_S)
-        last, ended = self._end(stop_at=stop_at)
+        last, ended = self._end()
         end_out = last + d
         self.sounding = None
         if warm:
@@ -1367,16 +1358,14 @@ class Sitting:
                 raise Refused("HQPlayer did not report its output delay (HQPlayer 6 does)")
             self._pause(STATUS_TICK_S)
 
-    def _end(self, theirs: bool = False, stop_at: Optional[float] = None) -> Tuple[float, float]:
+    def _end(self, theirs: bool = False) -> Tuple[float, float]:
         """The fragment's end: its last sounding frame's own time, and when
         the end showed — the meter quiet for QUIET_S and Status stopped.
         Status is read at every second of the wait as well: an entry that is
-        not the sitting's playing is another controller's. `stop_at`: a Stop
-        then, once its last sound has left the output (STOP_AFTER_OUT_S)."""
+        not the sitting's playing is another controller's. A Stop once the
+        last sound has left the output ends it no sooner (AB-3's lab
+        evening: the end shows ~1.9 s after the sound left either way)."""
         from hqplayer_client import PlaybackState
-        if stop_at is not None:
-            self._pause(max(stop_at - time.monotonic(), 0.0))
-            self.link("stop")
         deadline = time.monotonic() + END_S
         # What the person heard sends frames through its tail: before the
         # tap's session opened, no read is the meter not there yet, not quiet
