@@ -11344,25 +11344,28 @@
   // A row of "HQPlayer's own settings" (the node's one list, host_channel
   // HQP_ROWS) is a switch when its values are on and off alone
   const hqpHereSwitch = (row) => row.values.length === 2 && row.values.every(([v]) => v === 'on' || v === 'off');
-  // The block of the HQPlayer screen, drawn only where the HQPlayer this
-  // node drives is on this computer and a host agent is installed.
+  // The two blocks of the HQPlayer screen, drawn only where the HQPlayer this
+  // node drives is on this computer and a host agent is installed: `here`
+  // ("HQPlayer on this computer", the screen's last block) and `settings`
+  // ("HQPlayer's own settings", right after Filter; '' until the host has
+  // read HQPlayer's files) — his order of 2026-12-08, HQP-ORDER-1.
   // `refused`: a request the node did not take, { act, set }.
   // Where and as whom (B-305 item 2, B-303's class): the node's folder,
   // `cd ~/sautium` as the console setup makes it
   const HQP_HERE_SETUP = 'cd ~/sautium &amp;&amp; ./sautium hqplayer';
   function hqpHereHtml(said, refused) {
-    if (!said || !said.agent || !said.here) return '';
+    if (!said || !said.agent || !said.here) return { here: '', settings: '' };
     const req = said.requests || {};
     if (!said.controllable) {
       // The host's word is asked at the node's start: until it answers
       // nothing is known to say
-      if (!said.host && hqpHereWaits(req.hqplayer)) return '';
-      return `
+      if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '' };
+      return { settings: '', here: `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer on this computer</div>
           <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
             copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
-        </section>`;
+        </section>` };
     }
     const state = hqpHereState(said);
     const waits = [...HQP_HERE_ACTS, 'hqplayer-set'].some(v => hqpHereWaits(req[v]));
@@ -11420,7 +11423,7 @@
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
         </section>`;
     }
-    return `
+    return { settings, here: `
       <section class="hqp-section">
         <div class="hqp-section-label">HQPlayer on this computer</div>
         <div class="hqp-row"><span class="hqp-row-label">State</span>
@@ -11430,8 +11433,7 @@
         ${noticeState('hqplayer-dac')}
         ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
         ${actFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(actFailure)}</p>` : ''}
-      </section>
-      ${settings}`;
+      </section>` };
   }
 
   // A toast's "HQPlayer settings" (hqpSettingsAction): the HQPlayer screen
@@ -11491,7 +11493,7 @@
     // HQPlayer on this computer, as the last read said it, and a request the
     // node did not take — under the block until the next tap
     let here = null;
-    let hereShown = null;
+    let hereShown = { here: '', settings: '' };
     const hereRefused = { act: '', set: '' };
     // Why the last volume step did not go through, shown under the row until
     // a step does or the owner refreshes: volume gets no toast (CLAUDE.md §
@@ -11559,16 +11561,19 @@
     document.addEventListener('np-update', onDiagnosis);
     window.addEventListener('sautium:route', onRoute);
 
-    // HQPlayer on this computer: its block drawn again in place at every
-    // read, only where what it shows changed — a button being pressed stays
-    // the same element. A connection that opens anew may have missed a word.
+    // HQPlayer on this computer and its own settings: each block drawn again
+    // in place at every read, only where what it shows changed — a button
+    // being pressed stays the same element. A connection that opens anew may
+    // have missed a word.
     function paintHere() {
-      const holder = screen.querySelector('[data-hqp-here]');
-      if (!holder) return;             // the body is not drawn yet: renderBody draws it
-      const html = hqpHereHtml(here, hereRefused);
-      if (html === hereShown) return;
-      hereShown = html;
-      holder.innerHTML = html;
+      const holders = { here: screen.querySelector('[data-hqp-here]'),
+                        settings: screen.querySelector('[data-hqp-here-settings]') };
+      if (!holders.here) return;       // the body is not drawn yet: renderBody draws it
+      const drawn = hqpHereHtml(here, hereRefused);
+      for (const part of ['here', 'settings']) {
+        if (drawn[part] !== hereShown[part]) holders[part].innerHTML = drawn[part];
+      }
+      hereShown = drawn;
     }
     // HQPlayer here started or went: the rest of the screen is read again
     const hereView = hqpHere.watch((said) => {
@@ -11908,7 +11913,8 @@
       // Its library, when it has one of its own — an HQPlayer on another
       // machine (an Embedded box, a Desktop on a second computer); one on
       // this computer reads this node's music and has nothing to import.
-      // Its library — the one block for it, at the bottom: used rarely, but
+      // Its library — the one block for it, at the bottom (HQPlayer on this
+      // computer, below it, is never drawn with it): used rarely, but
       // the guidance trail leads here (More tab → HQPlayer row → the Import
       // chip, with the puck) while a remote HQPlayer chosen as the output
       // has a library never imported. The row states, the chips act: a tap
@@ -11939,6 +11945,7 @@
           ${lib.synced && !libRunning ? `<p class="hqp-row-hint is-left" data-hqp-lib-scan>${escapeHtml(_hqpLibScanHint(s.embedded))}</p>` : ''}
         </section>` : '';
 
+      hereShown = hqpHereHtml(here, hereRefused);
       body.innerHTML = `
         <section class="hqp-section">
           <div class="hqp-section-label">Connection</div>
@@ -11947,8 +11954,6 @@
           <p class="hqp-row-hint is-left" data-hqp-build-note${buildNote ? '' : ' hidden'}>${escapeHtml(buildNote)}</p>
           ${missingNote ? `<p class="hqp-row-hint is-left">${escapeHtml(missingNote)}</p>` : ''}
         </section>
-
-        <div data-hqp-here>${hereShown = hqpHereHtml(here, hereRefused)}</div>
 
         <section class="hqp-section">
           <div class="hqp-section-label">Output</div>
@@ -11992,6 +11997,8 @@
           ${rateLine('modulator')}
         </section>
 
+        <div data-hqp-here-settings>${hereShown.settings}</div>
+
         ${profiles.length ? `
         <section class="hqp-section">
           <div class="hqp-section-label">Matrix profile</div>
@@ -12004,9 +12011,12 @@
         ${hqpBenchmarkBlock({ ...s, building })}
         ${hqpDiagnosticsBlock(s.diagnostics)}
         ${libraryBlock}
+
+        <div data-hqp-here>${hereShown.here}</div>
       `;
 
-      body.querySelector('[data-hqp-here]').addEventListener('click', onHereClick);
+      body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')
+        .forEach(holder => holder.addEventListener('click', onHereClick));
       body.querySelectorAll('[data-attempt]').forEach(row => {
         row.addEventListener('click', () => onceInFlight(row, () => openHqpDiagnosis(row.dataset.attempt)));
       });
