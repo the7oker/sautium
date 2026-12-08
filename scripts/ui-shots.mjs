@@ -17,8 +17,10 @@
  *   --url       backend origin
  *   --out       output directory (tmp/ is git-ignored)
  *   --widths    comma list of WxH viewports
- *   --routes    comma list of hash routes; a `+np`, `+queue`, `+ai` or
- *               `+more` suffix opens that overlay on top of the route
+ *   --routes    comma list of hash routes; a `+np`, `+queue`, `+ai`,
+ *               `+more`, `+confirm` or `+toast` suffix opens that overlay
+ *               on top of the route; on an album, `+addalbum` and
+ *               `+addtrack` open its Queue bar and its first track's
  *   --ids       entity ids, rendered as home/<kind>/<id>
  *   --artboards directory of reference PNGs named <slug>@<width>.png,
  *               shown beside the shots in the contact sheet when present
@@ -35,6 +37,36 @@
  *   --viewport  (a flag) capture every screen at the viewport alone, as a
  *               phone shows it with its fixed bars in place, instead of
  *               full-page — the README's frames
+ *   --boxes     (a flag) beside every shot, <shot>.boxes.json: the box of
+ *               every element drawn, read at the frame's own size — what
+ *               --proportion compares
+ *   --overflow  (a flag) overflow.log: on every screen, what reaches past
+ *               the viewport's edge, what text a box cuts (an ellipsis, a
+ *               clamp, a hard cut) and what text spills out of its box —
+ *               run it at 360
+ *   --static    a directory that answers the page's /static/ requests in
+ *               the node's place (another tree's backend/static): a before
+ *               and an after from one running node, its state unchanged. The
+ *               page's own HTML (/) is still the node's
+ *   --page-zoom a factor (1.25): the browser's page zoom on the frame — the
+ *               page --widths ÷ the factor CSS px wide, each CSS px the
+ *               factor's screen pixels. --proportion against a run without
+ *               it: the text on the screen must grow (zoom works) — never
+ *               the same picture (ZOOM UNDONE)
+ *   --text-zoom a factor (1.5): Chrome for iOS's Zoom Text, written as
+ *               Chrome writes it (-webkit-text-size-adjust inline on the
+ *               body). The page's lock (style.css) outranks it: the frame
+ *               must not change. Phone widths only (Blink honours it under
+ *               the mobile emulation set below 768)
+ *
+ *   node scripts/ui-shots.mjs --proportion <dir at 360> <dir at 430> [--tolerance 2]
+ *               the phone design is one picture: in the wider frame the root,
+ *               every element's size and font and its place in the box
+ *               around it are the 360 frame's times the widths' ratio, within
+ *               the tolerance (CSS px). Shoot both with --boxes at the same
+ *               design height (430 × 768 beside 360 × 643), one width a folder.
+ *               Two folders of one width, one shot with --text-zoom: the
+ *               text-size lock holds when the zoomed frame is the same picture
  *
  * Never waits for network idle: the SSE stream keeps a connection open
  * forever. A route counts as rendered when fonts are ready and the DOM has
@@ -49,7 +81,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -72,6 +104,10 @@ const DEFAULTS = {
   token: process.env.SAUTIUM_TOKEN || '',
   quiet: '500',
   inject: '',
+  'text-zoom': '',
+  'page-zoom': '',
+  tolerance: '2',
+  static: '',
 };
 
 const OVERLAYS = {
@@ -95,7 +131,161 @@ const OVERLAYS = {
     open: `document.querySelector('.nav-tab[data-route="more"]').click()`,
     close: `document.querySelector('.more-scrim')?.click()`,
   },
+  // The album page's two "Add to: [Next] [End]" bars: the album's (its Queue button) and a track's (its +,
+  // with "From here")
+  addalbum: {
+    needs: `!!document.querySelector('[data-action="queue-album"]')`,
+    open: `document.querySelector('[data-action="queue-album"]').click()`,
+    close: `document.querySelector('.album-actions.is-confirming [data-action="queue-album"]')?.click()`,
+  },
+  addtrack: {
+    needs: `!!document.querySelector('.track-row .track-add')`,
+    open: `document.querySelector('.track-row .track-add').click()`,
+    close: `document.querySelector('.track-row.is-confirming .track-add')?.click()`,
+  },
+  // A question (confirmDestructive's sheet) and a toast, as any screen raises them
+  confirm: {
+    needs: 'typeof window.confirmDestructive === "function"',
+    open: `window.confirmDestructive({ title: 'Remove this album from the queue?',
+      message: 'Its eleven tracks leave the queue; the album stays in your library.' })`,
+    close: `document.querySelector('.confirm-overlay [data-cancel]')?.click()`,
+  },
+  toast: {
+    needs: 'typeof window.notices?.toast === "function"',
+    open: `window.notices.toast({ kind: 'info', key: 'ui-shots.toast', lasting: true,
+      title: 'Added to the queue', text: 'Breadcrumbs — eleven tracks after the one playing' })`,
+    close: `document.querySelectorAll('.toast-close').forEach(b => b.click())`,
+  },
 };
+
+// Every element drawn, keyed by its place in the DOM (the nearest id, then
+// each child's index): the same element in two frames has the same key. An
+// SVG counts as one box (its parts scale with it); an endless animation's
+// box is wherever its clock is, and is left out; a box is read at the
+// frame's own size, in document coordinates, with its font size and the key
+// of the nearest recorded box around it.
+const BOXES = `(() => {
+  const keys = new Map(), boxes = {}, keyOfEl = new Map();
+  const pathOf = el => {
+    const parts = [];
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      if (n.id) { parts.unshift('#' + n.id); break; }
+      parts.unshift(n.localName + ':' + [...n.parentElement.children].indexOf(n));
+    }
+    return parts.join('>');
+  };
+  const labelOf = el => {
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).slice(0, 3).join('.') : '';
+    const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).filter(Boolean).join(' ').slice(0, 40);
+    return el.localName + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '') + (own ? ' "' + own + '"' : '');
+  };
+  for (const el of document.body.querySelectorAll('*')) {
+    if (['script', 'style', 'template', 'link', 'meta'].includes(el.localName)) continue;
+    if (el.parentElement.closest('svg')) continue;
+    if (!el.checkVisibility({ checkVisibilityCSS: true })) continue;
+    if (el.getAnimations().some(a => a.effect?.getTiming().iterations === Infinity)) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) continue;
+    const path = pathOf(el), n = keys.get(path) || 0;
+    keys.set(path, n + 1);
+    const key = n ? path + '~' + n : path;
+    keyOfEl.set(el, key);
+    let up = el.parentElement;
+    while (up && !keyOfEl.has(up)) up = up.parentElement;
+    const cs = getComputedStyle(el);
+    boxes[key] = [+(r.left + scrollX).toFixed(2), +(r.top + scrollY).toFixed(2), +r.width.toFixed(2),
+                  +r.height.toFixed(2), parseFloat(cs.fontSize), labelOf(el), up ? keyOfEl.get(up) : null];
+  }
+  return { vw: innerWidth, vh: innerHeight, root: parseFloat(getComputedStyle(document.documentElement).fontSize),
+           boxes };
+})()`;
+
+// What does not fit across: a drawn element past the viewport's edge that no
+// box around it clips or scrolls within the screen (a shelf's tiles past the
+// edge are the shelf's scroll), a list that scrolls down and across, a box
+// that cuts its text — along x by an
+// ellipsis or a hard cut, along y by a clamp or a fixed height — and one
+// whose text spills out of it over what lies beside (a fixed-height row whose
+// label wrapped).
+const OVERFLOW = `(() => {
+  const vw = innerWidth, past = [], cut = [];
+  const labelOf = el => {
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).slice(0, 3).join('.') : '';
+    return el.localName + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '');
+  };
+  const clips = v => v !== 'visible';
+  // Text of the box's own drawn outside it, in the frame: not a descendant's
+  // that clips, scrolls or is placed on its own (a badge), and by more than
+  // the 2 px a glyph's line box may pass a tight button
+  const spillOf = (el, r) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (!t.textContent.trim()) continue;
+      let held = false;
+      for (let a = t.parentElement; a && a !== el && !held; a = a.parentElement) {
+        const c = getComputedStyle(a);
+        held = clips(c.overflowX) || clips(c.overflowY) || ['absolute', 'fixed'].includes(c.position);
+      }
+      if (held) continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      for (const q of range.getClientRects()) {
+        if (q.top >= innerHeight || q.bottom <= 0) continue;        // out of the frame: a scroller's to show
+        const how = q.bottom > r.bottom + 2 ? 'spills down' : (q.right > r.right + 2 || q.left < r.left - 2) ? 'spills out' : '';
+        if (how) return { how, needs: Math.round(how === 'spills down' ? q.bottom - r.top : q.right - r.left),
+                          has: Math.round(how === 'spills down' ? r.height : r.width), text: t.textContent.trim().slice(0, 60) };
+      }
+    }
+    return null;
+  };
+  for (const el of document.body.querySelectorAll('*')) {
+    if (['script', 'style', 'template', 'link', 'meta'].includes(el.localName)) continue;
+    if (el.parentElement.closest('svg')) continue;
+    if (!el.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (r.right > vw + 0.5 || r.left < -0.5) {
+      let held = false;
+      for (let a = el.parentElement; a && a !== document.documentElement && !held; a = a.parentElement) {
+        if (!clips(getComputedStyle(a).overflowX)) continue;
+        const ar = a.getBoundingClientRect();
+        held = ar.right <= vw + 0.5 && ar.left >= -0.5;
+      }
+      if (!held) past.push({ el: labelOf(el), left: Math.round(r.left), right: Math.round(r.right),
+                             text: el.innerText?.trim().split('\\n')[0].slice(0, 60) || '' });
+    }
+    const text = el.innerText?.trim();
+    if (!text) continue;
+    const cs = getComputedStyle(el);
+    const scrolls = v => v === 'auto' || v === 'scroll';
+    if (clips(cs.overflowX) && !scrolls(cs.overflowX) && el.scrollWidth > el.clientWidth + 1) {
+      cut.push({ el: labelOf(el), how: cs.textOverflow === 'ellipsis' ? 'ellipsis' : 'cut across',
+                 needs: el.scrollWidth, has: el.clientWidth, text: text.split('\\n')[0].slice(0, 60) });
+    } else if (clips(cs.overflowY) && !scrolls(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
+      cut.push({ el: labelOf(el), how: cs.webkitLineClamp !== 'none' ? 'clamp' : 'cut down',
+                 needs: el.scrollHeight, has: el.clientHeight, text: text.split('\\n')[0].slice(0, 60) });
+    } else if (scrolls(cs.overflowX) || scrolls(cs.overflowY)) {
+      // A list that scrolls down and also across: content wider than its
+      // sheet (a shelf scrolls across alone)
+      if (el.scrollHeight > el.clientHeight + 1 && el.scrollWidth > el.clientWidth + 1) {
+        past.push({ el: labelOf(el), left: Math.round(r.left), right: Math.round(r.left + el.scrollWidth),
+                    text: 'scrolls sideways inside: ' + text.split('\\n')[0].slice(0, 40) });
+      }
+    } else if (el.clientHeight && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)) {
+      const spill = spillOf(el, r);
+      if (spill) cut.push({ el: labelOf(el), ...spill });
+    }
+  }
+  const sideways = document.documentElement.scrollWidth > vw + 0.5 ? document.documentElement.scrollWidth : 0;
+  return { vw, sideways, past, cut };
+})()`;
+
+// Chrome for iOS's Zoom Text, as Chrome itself does it (its font_size.ts):
+// the body's -webkit-text-size-adjust at the percentage, inline. Unlocked it
+// scales every text's used size while the root, and so every --px length,
+// stays; the page's lock outranks it. Blink honours it under mobile
+// emulation, which the harness sets below 768.
+const TEXT_ZOOM = factor => `document.body.style.webkitTextSizeAdjust = '${Math.round(factor * 100)}%'`;
 
 const TOKEN_KEY = 'sautium.device_token';
 
@@ -164,11 +354,12 @@ const CSP_WATCH = `addEventListener('securitypolicyviolation', e => {
 });`;
 
 function parseArgs(argv) {
-  const opts = { ...DEFAULTS, compare: null, viewport: false };
+  const opts = { ...DEFAULTS, compare: null, proportion: null, viewport: false, boxes: false, overflow: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--compare') { opts.compare = [argv[++i], argv[++i]]; continue; }
-    if (arg === '--viewport') { opts.viewport = true; continue; }
+    if (arg === '--proportion') { opts.proportion = [argv[++i], argv[++i]]; continue; }
+    if (['--viewport', '--boxes', '--overflow'].includes(arg)) { opts[arg.slice(2)] = true; continue; }
     const key = arg.startsWith('--') ? arg.slice(2) : null;
     if (!key || !(key in DEFAULTS)) throw new Error(`unknown option ${arg}`);
     opts[key] = argv[++i];
@@ -320,9 +511,13 @@ class Page {
     await loaded;
   }
 
+  // A page zoom z as a browser makes it: one CSS pixel is z screen pixels,
+  // so the page is the screen's width ÷ z CSS px wide
   metrics({ width, height }) {
+    const z = this.pageZoom || 1, phone = width < 768;
     return this.send('Emulation.setDeviceMetricsOverride',
-      { width, height, deviceScaleFactor: width < 768 ? 2 : 1, mobile: width < 768 });
+      { width: Math.round(width / z), height: Math.round(height / z), deviceScaleFactor: (phone ? 2 : 1) * z,
+        mobile: phone });
   }
 
   async setViewport(vp) {
@@ -334,7 +529,7 @@ class Page {
     let height = vp.height;
     if (fullPage) {
       const scrollHeight = await this.eval('document.documentElement.scrollHeight');
-      height = Math.min(Math.max(scrollHeight, vp.height), 6000);
+      height = Math.min(Math.max(Math.ceil(scrollHeight * (this.pageZoom || 1)), vp.height), 6000);
     }
     if (height !== vp.height) await this.metrics({ width: vp.width, height });
     await this.eval(IMAGES_READY, true);
@@ -346,6 +541,34 @@ class Page {
 }
 
 const slugOf = route => route.replace(/\//g, '_');
+
+const TYPES = { css: 'text/css', js: 'text/javascript', html: 'text/html', svg: 'image/svg+xml', png: 'image/png',
+                woff2: 'font/woff2', json: 'application/json', webmanifest: 'application/manifest+json' };
+
+// The page's /static/ files from a directory, every other request the node's
+async function serveStatic(page, origin, dir) {
+  const answer = async (requestId, url) => {
+    const path = decodeURIComponent(new URL(url).pathname.slice('/static/'.length));
+    const file = join(dir, path);
+    if (!file.startsWith(dir + '/') || !existsSync(file) || !statSync(file).isFile()) {
+      await page.send('Fetch.continueRequest', { requestId });
+      return;
+    }
+    await page.send('Fetch.fulfillRequest', {
+      requestId, responseCode: 200, body: readFileSync(file).toString('base64'),
+      responseHeaders: [{ name: 'Content-Type', value: TYPES[path.split('.').pop()] || 'application/octet-stream' },
+                        { name: 'Cache-Control', value: 'no-store' }],
+    });
+  };
+  page.cdp.on('Fetch.requestPaused', page.sessionId, ({ requestId, request }) => {
+    answer(requestId, request.url).catch(async e => {
+      console.error(`--static could not answer ${request.url}: ${e.message}`);
+      process.exitCode = 1;
+      await page.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+    });
+  });
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: `${origin.replace(/\/+$/, '')}/static/*` }] });
+}
 
 async function shootRoute(page, route, vp, out) {
   const [base, overlay] = route.split('+');
@@ -363,12 +586,128 @@ async function shootRoute(page, route, vp, out) {
     await page.eval(page.inject, true);
     ms += await page.settle();
   }
+  if (page.textZoom) await page.eval(TEXT_ZOOM(page.textZoom));
+  let overflow = null;
+  if (page.boxes || page.overflow) {
+    await page.eval(IMAGES_READY, true);
+    await page.eval(TWO_FRAMES, true);
+    if (page.boxes) {
+      writeFileSync(file.replace(/\.png$/, '.boxes.json'),
+                    JSON.stringify({ ...(await page.eval(BOXES)), textZoom: page.textZoom || 1,
+                                     pageZoom: page.pageZoom || 1 }));
+    }
+    if (page.overflow) overflow = await page.eval(OVERFLOW);
+  }
   await page.shoot(file, vp, !overlay && !page.viewport);
   if (overlay) {
     await page.eval(OVERLAYS[overlay].close);
     await page.settle();
   }
-  return { route, vp, ms, errors: page.takeErrors() };
+  return { route, vp, ms, errors: page.takeErrors(), overflow };
+}
+
+// Each finding once per screen: a list's hundred rows cut alike say it once, with their count
+function overflowReport(results) {
+  const lines = [];
+  for (const r of results) {
+    const o = r.overflow;
+    if (!o || (!o.sideways && !o.past.length && !o.cut.length)) continue;
+    lines.push(`## ${r.route} @ ${r.vp.width}x${r.vp.height}`);
+    if (o.sideways) lines.push(`the page scrolls sideways: ${o.sideways} px wide in ${o.vw}`);
+    const group = (list, say) => {
+      const seen = new Map();
+      for (const f of list) {
+        const key = say(f).replace(/"[^"]*"$/, '');
+        if (seen.has(key)) seen.get(key).n++;
+        else seen.set(key, { f, n: 1 });
+      }
+      for (const { f, n } of seen.values()) lines.push(`${say(f)}${n > 1 ? `  (×${n})` : ''}`);
+    };
+    group(o.past, f => `past the edge  ${f.el}  ${f.left}…${f.right}  "${f.text}"`);
+    group(o.cut, f => `${f.how.padEnd(11)}  ${f.el}  needs ${f.needs} has ${f.has}  "${f.text}"`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+// The phone design as one picture: the wider frame is the 360 frame times
+// the widths' ratio k — its root, and every box's size, font and place in
+// the box around it. A box's place is read within its parent's, so a kept
+// hairline's unscaled pixel never adds up down a list; a box placed
+// otherwise has a cause of its own (a raw px margin, a gap), as does one
+// sized otherwise (a raw px, an attribute, a wrap).
+function proportion(dirA, dirB, tolerance) {
+  if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error(`--tolerance: not a length in px`);
+  const shotsIn = dir => {
+    const bySlug = new Map();
+    for (const f of readdirSync(dir).filter(f => f.endsWith('.boxes.json')).sort()) {
+      const slug = f.replace(/@\d+x\d+\.boxes\.json$/, '');
+      if (bySlug.has(slug)) throw new Error(`${dir}: ${slug} at two widths — one width a folder`);
+      bySlug.set(slug, f);
+    }
+    if (!bySlug.size) throw new Error(`${dir}: no .boxes.json — shoot it with --boxes`);
+    return bySlug;
+  };
+  const mine = shotsIn(dirA), others = shotsIn(dirB);
+  let failing = 0;
+  for (const [slug, file] of mine) {
+    const other = others.get(slug);
+    if (!other) { console.log(`MISSING  ${slug} in ${dirB}`); failing++; continue; }
+    const a = JSON.parse(readFileSync(join(dirA, file), 'utf8'));
+    const b = JSON.parse(readFileSync(join(dirB, other), 'utf8'));
+    const pageA = a.pageZoom || 1, pageB = b.pageZoom || 1;
+    if (pageA !== pageB) {
+      // A page zoom is the person's: the text on the screen (the root × the
+      // zoom) must grow with it, never be undone by a root that follows the
+      // narrower CSS width
+      const seen = [a.root * pageA, b.root * pageB];
+      // grown by more than a rounding: a hundredth
+      const works = pageB > pageA ? seen[1] > seen[0] * 1.01 : seen[1] < seen[0] / 1.01;
+      if (!works) failing++;
+      console.log(`${works ? 'zoom works ' : 'ZOOM UNDONE'}  ${slug}  page zoom ${pageA} → ${pageB}: the root on `
+        + `the screen ${seen[0].toFixed(2)} → ${seen[1].toFixed(2)} px (×${(seen[1] / seen[0]).toFixed(3)})`);
+      continue;
+    }
+    const zoomA = a.textZoom || 1, zoomB = b.textZoom || 1;
+    if (a.vw === b.vw && zoomA === zoomB) throw new Error(`${slug}: both at ${a.vw} wide, text ×${zoomA} — nothing differs`);
+    const k = b.vw / a.vw;
+    const rootOff = Math.abs(b.root / a.root - k) > 1e-3;
+    const causes = [];
+    let compared = 0, onlyA = 0, worst = 0;
+    const within = (boxes, parent, x, y) => (parent && boxes[parent] ? [x - boxes[parent][0], y - boxes[parent][1]] : [x, y]);
+    for (const [key, [x, y, w, h, font, label, parent]] of Object.entries(a.boxes)) {
+      const box = b.boxes[key];
+      if (!box) { onlyA++; continue; }
+      compared++;
+      const [x2, y2, w2, h2, font2, , parent2] = box;
+      const [px, py] = within(a.boxes, parent, x, y), [px2, py2] = within(b.boxes, parent2, x2, y2);
+      const off = { size: Math.max(Math.abs(w2 - w * k), Math.abs(h2 - h * k)),
+                    place: parent === parent2 ? Math.max(Math.abs(px2 - px * k), Math.abs(py2 - py * k)) : Infinity,
+                    font: Math.abs(font2 - font * k) };
+      worst = Math.max(worst, off.size, off.place);
+      const how = off.size > tolerance ? 'sized' : off.place > tolerance ? 'placed' : off.font > 0.1 ? 'font' : '';
+      if (how) causes.push({ key, label, how, off: Math.max(off.size, off.place === Infinity ? 0 : off.place, off.font),
+                             a: how === 'font' ? [font] : how === 'placed' ? [px, py] : [w, h],
+                             b: how === 'font' ? [font2] : how === 'placed' ? [px2, py2] : [w2, h2] });
+    }
+    const onlyB = Object.keys(b.boxes).filter(key => !(key in a.boxes)).length;
+    const ok = !rootOff && !causes.length && !onlyA && !onlyB;
+    if (!ok) failing++;
+    const count = how => causes.filter(c => c.how === how).length;
+    console.log(`${ok ? 'one picture' : 'DIFFERS    '}  ${slug}  ×${k.toFixed(4)}`
+      + `${zoomA !== zoomB ? ` (text zoom ${zoomA} → ${zoomB})` : ''} (root ${a.root} → ${b.root}`
+      + `${rootOff ? `, not ×${k.toFixed(4)}` : ''}): ${compared} boxes, ${count('sized')} sized otherwise, `
+      + `${count('placed')} placed otherwise, ${count('font')} with another font size, the worst off by ${worst.toFixed(2)} px`
+      + `${onlyA || onlyB ? `, ${onlyA} only at ${a.vw}, ${onlyB} only at ${b.vw}` : ''}`);
+    causes.sort((p, q) => q.off - p.off);
+    const f = v => v.map(n => +n.toFixed(1)).join(',');
+    for (const c of causes.slice(0, 25)) {
+      console.log(`    ${c.how.padEnd(6)} ${c.label}  ${a.vw}: ${f(c.a)}  ${b.vw}: ${f(c.b)}  want ${f(c.a.map(n => n * k))}  (${c.key})`);
+    }
+    if (causes.length > 25) console.log(`    … ${causes.length - 25} more`);
+  }
+  console.log(`${mine.size} screens, ${failing} failing (tolerance ${tolerance} px; a font 0.1 px)`);
+  process.exitCode = failing ? 1 : 0;
 }
 
 function writeContactSheet(out, routes, widths, artboards) {
@@ -479,6 +818,7 @@ function compare(dirA, dirB) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.compare) return compare(...opts.compare);
+  if (opts.proportion) return proportion(...opts.proportion, Number(opts.tolerance));
 
   const widths = opts.widths.split(',').map(s => {
     const [width, height] = s.split('x').map(Number);
@@ -504,9 +844,14 @@ async function main() {
     page.quiet = Number(opts.quiet);
     page.inject = opts.inject ? readFileSync(resolve(opts.inject), 'utf8') : '';
     page.viewport = opts.viewport;
+    page.boxes = opts.boxes;
+    page.overflow = opts.overflow;
+    page.textZoom = opts['text-zoom'] ? Number(opts['text-zoom']) : 0;
+    page.pageZoom = opts['page-zoom'] ? Number(opts['page-zoom']) : 0;
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_WATCH });
+    if (opts.static) await serveStatic(page, opts.url, resolve(opts.static));
     for (const vp of widths) {
       await page.setViewport(vp);
       await page.navigate(`${opts.url}/`);
@@ -523,7 +868,10 @@ async function main() {
         results.push(result);
         const errs = result.errors?.length ? `  !! ${result.errors.length} js error(s)` : '';
         const csp = result.violations.length ? `  !! ${result.violations.length} CSP violation(s)` : '';
-        console.log(`${vp.width}x${vp.height}  ${route.padEnd(28)} ${result.note || `${result.ms} ms`}${errs}${csp}`);
+        const o = result.overflow;
+        const fit = o && (o.sideways || o.past.length || o.cut.length)
+          ? `  ${o.sideways ? 'scrolls sideways, ' : ''}${o.past.length} past the edge, ${o.cut.length} cut` : '';
+        console.log(`${vp.width}x${vp.height}  ${route.padEnd(28)} ${result.note || `${result.ms} ms`}${errs}${csp}${fit}`);
       }
       // What the document meets once the last route has settled again: the
       // next width's navigation drops it with the document
@@ -550,6 +898,7 @@ async function main() {
   const cspLog = results.filter(r => r.violations?.length)
     .map(r => `## ${r.route} @ ${r.vp.width}x${r.vp.height}\n${r.violations.join('\n')}\n`).join('\n');
   writeFileSync(join(out, 'csp.log'), cspLog);
+  if (opts.overflow) writeFileSync(join(out, 'overflow.log'), overflowReport(results));
   console.log(`${results.filter(r => !r.note).length} shots in ${out} — open ${join(out, 'index.html')}`
     + (errorLog ? `\nJS errors were thrown — see ${join(out, 'errors.log')}` : '\nno JS errors')
     + (cspLog ? `\nthe Content-Security-Policy was violated — see ${join(out, 'csp.log')}`
@@ -558,7 +907,8 @@ async function main() {
 
 // Importable as a library for ad-hoc probes (the CDP plumbing, Chrome
 // launch, token derivation); runs the CLI only when executed directly.
-export { Cdp, Page, launchChrome, findChrome, deriveToken, GO_TO, IMAGES_READY, TWO_FRAMES, CSP_WATCH, decodePng, pixelDiff };
+export { Cdp, Page, launchChrome, findChrome, deriveToken, GO_TO, IMAGES_READY, TWO_FRAMES, CSP_WATCH, decodePng, pixelDiff,
+         BOXES, OVERFLOW, TEXT_ZOOM };
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(err => { console.error(err.stack || err); process.exit(1); });

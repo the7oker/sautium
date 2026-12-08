@@ -227,36 +227,28 @@ The DS values live in `backend/static/tokens.css`. The methodology
 below governs how Claude Design output must size and type its work
 so that the implementation can render it pixel-perfectly.
 
-### Scaling model — locked above 360px
+### Scaling model — each layout scaled from its base design
 
-```css
-:root {
-  --base: 13;
-  --design-viewport: 360;
-  --px: calc(1rem / var(--base));
-  font-size: calc(100vw / 360 * 13 * 1px);   /* fluid below 360 */
-}
-@media (min-width: 360px) {
-  :root { font-size: calc(var(--base) * 1px); }   /* locked at 13px */
-}
-```
+Since 2026-12-08 (FLUID-SCALE-1) a screen shows its layout's base design
+scaled to its width; a design is drawn at a base width, in design pixels
+(`calc(N * var(--px))`, `--px` = 1rem ÷ 13):
 
-- **Below 360px** the root font-size scales fluidly so tiny screens
-  get a proportionally smaller copy of the design.
-- **At and above 360px** the root locks at 13px. Design-pixel tokens
-  (`19 * --px`, `16 * --px`) therefore render at exactly the same
-  actual-pixel values on any phone width — typography and controls
-  stay pixel-stable across 360 / 390 / 430 / desktop.
-- Containers (`100%`, `aspect-ratio`) still expand naturally with the
-  viewport, so wider phones get more breathing room around same-sized
-  typography.
-- At 768px and above the frame changes, not the scale: a nav rail
-  takes the left edge, the mini-player becomes a bar beside it and
-  every sheet a centred card (the `tablet` mode, shipped 2026-09-11);
-  a `desktop` mode with a docked panel is reserved, not designed.
-  Modes and chrome mapping: `INFORMATION-ARCHITECTURE.md` §"Layout
-  modes"; the variable contract: `backend/static/CLAUDE.md` §"Layout
-  modes".
+- **The phone** (under 600px): drawn at 360 × 760, root 13px at 360 —
+  a 393 phone shows the same picture ×1.09, a 320 screen ×0.89 (no
+  floor).
+- **The tablet frame** (600–1023px): the same screens in the frame (nav
+  rail, mini-player bar, sheets as centred cards), its base 818 wide at
+  16px.
+- **From 1024px**: the frame on a 1280 base at 16px, growing to 24px at
+  1920 and held there.
+
+Typography and controls are therefore proportional, never pixel-stable
+across widths: what fits across the base width fits at every width of
+its band. Until 2026-12-07 the root was locked at 13px from 360 up and
+the frame rendered 1:1. Modes and chrome mapping:
+`INFORMATION-ARCHITECTURE.md` §"Layout modes"; the variable contract and
+the zoom behaviour: `backend/static/CLAUDE.md` §"Scaling model" and
+§"Layout modes".
 
 ### Sizing rules
 
