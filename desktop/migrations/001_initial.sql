@@ -1896,6 +1896,29 @@ CREATE TABLE IF NOT EXISTS seed_picks (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+-- The seed import's attempt, one row per bundle version (bundle.json's):
+-- written open (ended_at NULL) before the bundle is read, closed at its end —
+-- `complete` with the seed_v{N} marker, `incomplete` when it came short with
+-- the process alive. One a start finds open was cut off (killed for memory, a
+-- power cut): not run again at that start, said, and run by the owner's Load
+-- again or once under another `release` (backend/seed_import.py). NULL
+-- `release`: a tree stating none; NULL `memory_mib`: no reading.
+DO $$ BEGIN
+    CREATE TYPE seed_attempt_outcome AS ENUM ('complete', 'incomplete');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS seed_attempts (
+    version SMALLINT PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    outcome seed_attempt_outcome,
+    attempts SMALLINT NOT NULL,
+    release TEXT,
+    memory_mib INTEGER,
+    by_owner BOOLEAN NOT NULL,
+    CONSTRAINT chk_seed_attempt_closed CHECK ((ended_at IS NULL) = (outcome IS NULL))
+);
+
 -- Generic key/value store for app-level user preferences. Keys are
 -- dotted strings (e.g. 'hqplayer.favorite_filters') and the value
 -- carries whatever JSON the feature needs. Single-row-per-key by
