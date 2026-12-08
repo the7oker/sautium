@@ -973,7 +973,8 @@ def test_the_start_says_which_root_is_gone_and_how_to_forget_it(tree, db, monkey
         db.execute("DELETE FROM albums WHERE id = %s", (album,))
     said = [(r.levelname, r.getMessage()) for r in caplog.records if "is empty" in r.getMessage()]
     assert said == [("WARNING", f"music root {gone} is empty: its disk is not mounted, or the folder was removed; "
-                                f"its albums are not connected. Forget it on the machine: ./sautium roots --forget {gone}")]
+                                f"its albums are not connected. Forget it on the machine: ./sautium roots --forget {gone} "
+                                "in the folder Sautium was installed in")]
 
 
 # -- the move re-points its files (PI-NODE-2E §2) ---------------------------------------------------

@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.test_console_command import console_command_js
 
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
@@ -195,15 +196,20 @@ def test_the_filter_rows_are_hqplayers_two_slots():
 
 HERE_INTRO_DRIVER = r"""
 'use strict';
-const escapeHtml = (s) => String(s);
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const copyButtonHtml = (attr, label) => `<button ${attr}>${label}</button>`;
 const hqpHereWaits = () => false;
-%(setup)s
+const window = { Sautium: {} };
+%(console)s
+window.Sautium.consoleCommand = consoleCommand;
+%(html)s
 %(here)s
-process.stdout.write(JSON.stringify({
-  intro: hqpHereHtml({ agent: true, here: true, controllable: false, host: {}, requests: {} }, {}),
-  none: hqpHereHtml({ agent: false, here: true }, {}),
-}));
+const said = { agent: true, here: true, controllable: false, host: {}, requests: {} };
+const out = { unknown: hqpHereHtml(said, {}), none: hqpHereHtml({ agent: false, here: true }, {}) };
+window.Sautium.folder = '/home/u/sautium';
+out.known = hqpHereHtml(said, {});
+process.stdout.write(JSON.stringify(out));
 """
 
 
@@ -211,15 +217,20 @@ def test_before_the_setup_the_intro_says_what_it_gives_where_and_as_whom():
     """B-305 item 2: before `./sautium hqplayer` the block says start and
     stop, and HQPlayer's own settings — its start settings among them —
     and where to run the command and as whom (the design session's level-C
-    draft, HQP-HERE-2 § 0.5)."""
-    out = _run(HERE_INTRO_DRIVER % {"setup": _const("HQP_HERE_SETUP"),
+    draft, HQP-HERE-2 § 0.5). Where: the folder the host agent said, in
+    the command to copy (B-303); before it says one, in words."""
+    out = _run(HERE_INTRO_DRIVER % {"console": console_command_js(), "html": _function("consoleCommandHtml(args)"),
                                     "here": _function("hqpHereHtml(said, refused)")})
-    assert out["intro"]["settings"] == ""
-    text = " ".join(out["intro"]["here"].split())
-    assert ("Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start "
+    assert out["unknown"]["settings"] == ""
+    head = ("Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start "
             "settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user "
-            "Sautium runs as: <code>cd ~/sautium &amp;&amp; ./sautium hqplayer</code>") in text
-    assert 'data-copy-text="cd ~/sautium &amp;&amp; ./sautium hqplayer"' in text
+            "Sautium runs as: ")
+    known = " ".join(out["known"]["here"].split())
+    assert (head + "<code>cd /home/u/sautium &amp;&amp; ./sautium hqplayer</code> "
+            '<button data-copy-text="cd /home/u/sautium &amp;&amp; ./sautium hqplayer">Copy</button></p>') in known
+    unknown = " ".join(out["unknown"]["here"].split())
+    assert (head + "<code>./sautium hqplayer</code> in the folder Sautium was installed in "
+            '<button data-copy-text="./sautium hqplayer">Copy</button></p>') in unknown
     assert out["none"] == {"here": "", "settings": ""}
 
 
@@ -233,7 +244,6 @@ const hqpHereState = () => %(state)s;
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
 const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
-%(setup)s
 %(switch)s
 %(here)s
 const rows = %(rows)s;
@@ -281,8 +291,7 @@ def test_the_start_settings_are_offered_while_hqplayer_runs():
 def _here_rows(state: str, part: str = "settings") -> str:
     import host_channel
     rows = json.dumps([{**r, "values": [list(v) for v in r["values"]]} for r in host_channel.HQP_ROWS])
-    return " ".join(_run(HERE_ROWS_DRIVER % {"setup": _const("HQP_HERE_SETUP"), "state": state,
-                                             "switch": _const("hqpHereSwitch"),
+    return " ".join(_run(HERE_ROWS_DRIVER % {"state": state, "switch": _const("hqpHereSwitch"),
                                              "here": _function("hqpHereHtml(said, refused)"),
                                              "rows": rows})[part].split())
 
@@ -330,7 +339,6 @@ const hqpHereFailure = () => '';
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
 const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
-%(setup)s
 %(switch)s
 %(state)s
 %(here)s
@@ -381,7 +389,7 @@ def test_one_watch_event_paints_both_holders_each_only_where_it_changed():
     element); a node whose host has not read HQPlayer's files leaves the
     settings holder empty."""
     out = _run(HERE_PAINT_DRIVER % {
-        "setup": _const("HQP_HERE_SETUP"), "switch": _const("hqpHereSwitch"),
+        "switch": _const("hqpHereSwitch"),
         "state": _function("hqpHereState(said)"), "here": _function("hqpHereHtml(said, refused)"),
         "paint": _renderer_part("\n    function paintHere() {\n", "\n    }\n"),
         "watch": _renderer_part("\n    const hereView = hqpHere.watch(", "\n    });\n")})
