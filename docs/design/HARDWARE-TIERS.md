@@ -676,7 +676,15 @@ their extra workers again for each — the Pi master's 340 % of 2026-12-06),
 the sonic pass's decode pool, ffmpeg. numpy's and scipy's OpenBLAS pools,
 made by the main thread at the backend's import (both libraries are loaded
 by then), do one thread of work there (`threadpoolctl`); lite's torch team
-is the share's size. A person's thread — a search's or the assistant's
+is the share's size, and since 2026-12-08 (MORE-BUILD-1 § 0.13) every
+profile's whose models run on the CPU where the share exists (Linux): from
+QUIET-PI-1 (B-291) until then standard, curator and full kept a team of the
+cores less two, wider than their share — on an 8-core x86 box a team of 6
+on 4 CPUs, whose spinning workers cost the pass 19 % (7.0 against 5.65 s a
+minute of audio) and a person's search during it 117 against 77 ms at the
+median. The team is process-wide, so a person's search with nothing running
+takes it too: 52 against 44 ms there. macOS and Windows, with no share,
+keep the cores less two. A person's thread — a search's or the assistant's
 query encode — keeps every CPU at nice 0. PostgreSQL's processes are not
 reached: the quiet hours are their lever. Nice ranks the share against the
 threads of its own control group — the container's, on a Docker node —;
@@ -714,6 +722,22 @@ machine's Power supply row says "Background work uses one processor;
 playback and what you ask for are untouched." while it holds; the row
 never says a supply is fine (B-297), only what it offers and whether the
 voltage dipped since Sautium started.
+The narrowing is the affinity alone: torch's team stays the profile's,
+process-wide, so a person's search keeps it (torch 2.12 reads no
+per-thread OpenMP count). Measured 2026-12-08 (MORE-BUILD-1 § 0.12): on
+x86 a team of two on the one CPU costs the instrument pass about 52 % of
+its throughput against a team of one (33–36 against 16–17 s a minute of
+audio: libgomp's spin-wait, two workers time-sharing a CPU); the Pi's torch
+(aarch64, the Arm Compute Library's per-op teams, measured under qemu as a
+Cortex-A76, not on a real board) loses nothing (39–42 forwards a minute
+against 41–42). No x86 path narrows: the power read and the dip flag are a
+Raspberry Pi's. `OMP_WAIT_POLICY=PASSIVE` gave the x86 throughput back but
+slowed a person's search beyond the run's noise (+20 to +30 ms at the
+median during a pass), so it is not set. The check on a real board is the
+product's own: a narrowed share's pace is its own row (`analysis_pace`,
+`share` 1) beside the good supply's, so the first Pi that reads weak
+records its true cost — read there (the owner's or a node in support); a
+loss over a third reopens the question (B-302).
 
 **The quiet hours** (since 2026-12-07, QUIET-PI-1): a second reason on the
 same switch. A hold of the heavy class (`hold(quiet=True)`,

@@ -220,6 +220,28 @@ def test_a_two_core_node_keeps_the_pools_floors_of_two_and_a_torch_team_of_its_s
     assert (four.torch_cpu_threads, four.io_workers, four.prefetch_workers) == (2, 4, 2)
 
 
+@pytest.mark.parametrize("name", ["lite", "standard", "full"])
+def test_a_cpu_profiles_torch_team_never_exceeds_the_background_share(name, monkeypatch):
+    """The invariant MORE-BUILD-1's lab taught (§ 0.13): on x86 a model
+    pass's team wider than its share pays libgomp's spin-wait (a team of 6
+    on 4 CPUs: the pass 19 % slower, a person's search during it 117 against
+    77 ms). Wherever the share exists, every profile's team is its width, on
+    any core count; where it does not (macOS, Windows: B-294) a profile
+    other than lite keeps its own count."""
+    sys.path.insert(0, str(BACKEND))
+    pytest.importorskip("sqlalchemy")
+    import hardware_profile
+    monkeypatch.setattr(hardware_profile, "has_share", lambda: True)
+    for cores in range(1, 65):
+        p = hardware_profile.HardwareProfile(name, "auto", "cpu", None, 8.0, 8.0, cores)
+        monkeypatch.setattr(machine_tier, "usable_cores", lambda *a, n=cores: n)
+        monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid, n=cores: set(range(n)))
+        assert p.torch_cpu_threads == len(machine_tier.background_cpus()), (name, cores)
+    monkeypatch.setattr(hardware_profile, "has_share", lambda: False)
+    eight = hardware_profile.HardwareProfile(name, "auto", "cpu", None, 8.0, 8.0, 8)
+    assert eight.torch_cpu_threads == (4 if name == "lite" else 6)
+
+
 def test_a_capped_container_is_a_node_of_its_cap(monkeypatch):
     sys.path.insert(0, str(BACKEND))
     pytest.importorskip("sqlalchemy")

@@ -188,9 +188,16 @@ class HardwareProfile:
         2026-12-05, B-25), and for what torch still runs there."""
         if self.device == "cuda":
             return None
-        if self.name == "lite":
-            # The background share's size (machine_tier.background_cpus): a
-            # background pass's team fills its CPUs and no more
+        if self.name == "lite" or (self.device == "cpu" and has_share()):
+            # The background share's width (machine_tier.background_cpus:
+            # half the usable cores, at least one): a background pass's team
+            # must not exceed its CPUs. On x86 libgomp's workers spin-wait,
+            # so a team wider than the share pays for it — a team of 6 on a
+            # share of 4 cost a pass 19 % and a person's search during it
+            # 117 against 77 ms (MORE-BUILD-1 § 0.13, Q9). The count is
+            # process-wide (torch reads no per-thread one), so the person's
+            # search takes it too: 52 against 44 ms with nothing running.
+            # A weak supply's one CPU is the exception, on a Pi alone (B-302)
             return max(1, self.cores // 2)
         return min(self.cores, max(2, self.cores - 2))
 
@@ -252,6 +259,13 @@ BACKGROUND_NICE = 19
 SUPPLY_NEEDED_MA = 5000          # a Raspberry Pi 5's official supply
 _supply = {"read_ma": None, "dipped": False}
 _share_threads = threading.local()
+
+
+def has_share() -> bool:
+    """Whether this platform has the background's share: a thread affinity
+    the threads a thread makes inherit (Linux). macOS has none, and Windows
+    copies neither priority nor affinity into new threads (B-294)."""
+    return hasattr(os, "sched_setaffinity")
 
 
 def supply_weak() -> bool:

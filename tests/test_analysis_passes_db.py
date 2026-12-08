@@ -642,7 +642,7 @@ def machine(monkeypatch):
 
 @pytest.mark.parametrize("name,cores,threads,pace", [
     ("lite", 4, 2, 18.9),                                          # the Pi 5 measured
-    ("standard", 6, 4, 18.9 + (2.89 - 18.9) / 3),
+    ("standard", 6, 3, 18.9 + (2.89 - 18.9) * math.log(1.5) / math.log(8)),   # the share's 3 (Linux)
     ("lite", 32, 16, 2.89),                                        # the 32-core x86 measured
 ])
 def test_the_estimate_before_any_batch_is_the_taggers_measured_pace_at_this_machines_threads(
