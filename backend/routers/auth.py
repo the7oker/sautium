@@ -24,12 +24,14 @@ wire (CLAUDE.md Security Posture rule 8). A paired browser is the owner
 import asyncio
 import logging
 import os
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
 import device_auth
 from auth_hmac import ensure_secret, secret_path
+from desktop.console_command import console_command
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +141,13 @@ class IdentityWord(BaseModel):
     pin: str = Field(default="", max_length=PIN_MAX)
 
 
-HOST_CODE_NEEDED = ("This node has no password: open this page from the computer that runs "
-                    "Sautium (on a Docker node, the link ./sautium pair or python -m pairing "
-                    "prints), or scan its QR code, and do it within a few minutes")
+def host_code_needed(folder: Optional[str]) -> str:
+    """The refusal of a decision on who the node is, on an account with no
+    password and no host's code: where the code comes from, said with the
+    node's folder (the paired page's alone, B-303)."""
+    return ("This node has no password: open this page from the computer that runs Sautium (on a Docker node, "
+            f"the link printed by {console_command('pair', folder)}, or by python -m pairing in its "
+            "container), or scan its QR code, and do it within a few minutes")
 
 
 async def vouch_identity(req: IdentityWord) -> None:
@@ -158,7 +164,8 @@ async def vouch_identity(req: IdentityWord) -> None:
         raise HTTPException(status_code=403, detail="That is not this account's password",
                             headers={"X-Sautium-Auth-Error": "step-up"})
     except device_auth.WrongPin:
-        raise HTTPException(status_code=403, detail=HOST_CODE_NEEDED,
+        from routers.host import host_folder
+        raise HTTPException(status_code=403, detail=host_code_needed(await asyncio.to_thread(host_folder)),
                             headers={"X-Sautium-Auth-Error": "step-up"})
     except device_auth.OlderIdentity:
         raise _older()

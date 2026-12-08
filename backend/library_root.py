@@ -56,6 +56,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from config import settings
+from desktop.console_command import console_command
 from db_pool import db_execute, db_query, db_query_one, transaction
 
 logger = logging.getLogger(__name__)
@@ -271,9 +272,10 @@ def apply() -> None:
         if not _gone(root, mounts):
             continue
         if _held(root):
+            # A log line: support reads it, so the folder is never in it (B-303)
             logger.warning("music root %s is empty: its disk is not mounted, or the folder was removed; "
-                           "its albums are not connected. Forget it on the machine: ./sautium roots --forget %s",
-                           root, shlex.quote(root))
+                           "its albums are not connected. Forget it on the machine: %s",
+                           root, console_command(f"roots --forget {shlex.quote(root)}", None))
         else:
             logger.info("music root %s is empty: nothing is in it yet", root)
 

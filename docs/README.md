@@ -217,6 +217,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |
+| `desktop/console_command.py` + auth.js `consoleCommand` | every `./sautium …` a sentence says, with the node's folder or where to run it | NODE-RUNTIME |
 | `desktop/agent_login.py` | headless sign-in of the agent CLIs; their pinned install | NODE-RUNTIME |
 | `backend/agent_install.py` | Claude Code fetched on demand, checked against the lockfile | NODE-RUNTIME |
 | `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |

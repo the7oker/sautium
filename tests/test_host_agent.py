@@ -281,7 +281,7 @@ def test_the_answer_is_signed_as_the_nodes_door_checks_it(node):
     assert hmac.compare_digest(headers["X-Sautium-Sig"], auth_hmac.sign(
         KEY.encode(), "POST", ha.ANSWER_PATH, headers["X-Sautium-Ts"], body, headers["X-Sautium-Nonce"]))
     assert json.loads(body) == {"verb": "check", "outcome": "offered", "detail": "Sautium 0.3.0 is available",
-                                "release": "v0.3.0", "report": None, "replayed": False}
+                                "release": "v0.3.0", "report": None, "replayed": False, "root": str(ha.ROOT)}
 
 
 def test_the_answer_follows_no_redirect(node):
@@ -327,6 +327,9 @@ def test_a_run_answers_each_asked_verb_once_in_its_order(checkout, node, monkeyp
                   start_probe=lambda: None) == 0
     assert ran == ["check", "diagnostics", "update"]
     assert [json.loads(b)["verb"] for _, _, b in handler.seen] == ran
+    # B-303: every answer says the checkout the agent runs from, the folder
+    # the node's words say a console command in
+    assert {json.loads(b)["root"] for _, _, b in handler.seen} == {str(checkout)}
 
 
 def test_a_verbs_failure_is_an_answer_not_a_failed_start(checkout, node, monkeypatch):

@@ -186,6 +186,14 @@ opens a path a container can write**: the folder is emptied by handles
 (bound into no container), the answer goes back through the node's API
 on loopback signed with the channel's key (`./host/agent.env`; the
 middleware admits it on `/api/host/answer` alone), never `.api_secret`.
+Since 2026-12-08 (SAUTIUM-WHERE-1, B-303) every answer says the checkout
+the agent runs from (`root`, kept per verb in `host_requests`): the newest
+is the folder the Web UI says a console command in, `cd <folder> &&
+./sautium pair`, told to a paired page among the Library's words
+(`folder`), never to a log line, the peer surface or a support bundle —
+one helper a side, `desktop/console_command.py` and auth.js
+`consoleCommand`; with no agent the words say "in the folder Sautium was
+installed in".
 User units (a path unit, a one-shot service, the probe and the restore
 units); a starter in `./host/bin/` that runs the checkout's body, updated
 by the body only under PI5-PLAN's four conditions with `OnFailure=` as the

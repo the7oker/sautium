@@ -1935,7 +1935,10 @@ CREATE TABLE IF NOT EXISTS host_requests (
     detail TEXT,
     release TEXT,
     report TEXT,
-    answered_at TIMESTAMPTZ
+    answered_at TIMESTAMPTZ,
+    -- The checkout the agent ran from when it answered (SAUTIUM-WHERE-1,
+    -- B-303): the folder the page's words say a `./sautium` command in
+    root TEXT
 );
 
 -- The pairing codes this node minted (device_auth.issue_pin; SEC-LOWS-1,

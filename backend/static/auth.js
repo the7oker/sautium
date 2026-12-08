@@ -395,13 +395,35 @@
   }
 
   const BUSY = "The node is busy — try again in a moment.";
+  // A command of the console setup as a sentence says it (B-303): the
+  // checkout is the folder `sautium` and its script has the same name, so a
+  // bare `./sautium pair` in the home folder is "Is a directory". With the
+  // node's folder — the host agent's word, which only a paired page hears
+  // (the Library's `folder`, kept in Sautium.folder) — the line is the whole
+  // command; without it (no agent, or the gate, before any pairing) the
+  // words say where. `line` is what to type or copy, `where` what the
+  // sentence adds after it, `said` the two. The node's twin:
+  // desktop/console_command.py.
+  const consoleCommand = (args) => {
+    const line = args ? "./sautium " + args : "./sautium";
+    const folder = window.Sautium.folder;
+    if (!folder) {
+      const where = "in the folder Sautium was installed in";
+      return { line, where, said: line + " " + where };
+    }
+    // As the node's shlex.quote: quoted only where the shell would read it otherwise
+    const quoted = /^[A-Za-z0-9_@%+=:,./-]+$/.test(folder) ? folder
+      : "'" + folder.replace(/'/g, "'\"'\"'") + "'";
+    const whole = "cd " + quoted + " && " + line;
+    return { line: whole, where: "", said: whole };
+  };
   // Where the host shows its pairing code to a node with no password (the
   // status's `launcher`): the gate and Profile's Sign out say the same.
   const pairingPlace = (launcher) => launcher
     ? "On the computer that runs Sautium, press “Open Web UI”, or scan the QR code shown there " +
       "with this device."
-    : "On the machine that runs Sautium, ./sautium pair (or docker compose exec backend python -m " +
-      "pairing) shows a QR code to scan and the link to open.";
+    : "On the machine that runs Sautium, run " + consoleCommand("pair").said + " (or docker compose exec " +
+      "backend python -m pairing): it shows a QR code to scan and the link to open.";
   // Where the node wrote its setup code: a launcher's node has its identity
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
@@ -885,6 +907,7 @@
   window.Sautium.auth.newPassword = newPassword;
   window.Sautium.auth.passwordField = passwordField;
   window.Sautium.say = say;
+  window.Sautium.consoleCommand = consoleCommand;
 
   // -- login gate ------------------------------------------------------------
 

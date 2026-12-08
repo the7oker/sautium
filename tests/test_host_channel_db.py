@@ -252,3 +252,78 @@ def test_an_answer_that_hqplayer_answers_closes_the_nodes_breaker(node, monkeypa
         assert _signed(client, host_channel.ANSWER_PATH, {"verb": "hqplayer-start", "outcome": outcome, "detail": "x",
                                                           "report": json.dumps(report)}, KEY.encode()).status_code == 200
     assert closed == [1]
+
+
+# -- the checkout the agent said (SAUTIUM-WHERE-1, B-303) ---------------------------------------
+
+def test_the_agents_checkout_is_kept_and_a_new_one_told_to_the_pages(node, monkeypatch):
+    """Every answer says the checkout the agent runs from: the newest one
+    said is the folder the pages say a console command in, and an answer
+    that says another tells them (the Library's `folder`) — the same one
+    again tells nobody."""
+    client, _, conn, _ = node
+    from routers import host as host_router, settings as settings_router
+    told = []
+    monkeypatch.setattr(settings_router, "tell_folder", told.append)
+    assert host_router.host_folder() is None
+
+    def answer(verb, root):
+        body = {"verb": verb, "outcome": "current" if verb == "check" else "done", "detail": "x"}
+        if root is not None:
+            body["root"] = root
+        return _signed(client, host_channel.ANSWER_PATH, body, KEY.encode())
+
+    assert answer("check", "/home/<user>/sautium").status_code == 200
+    assert host_router.host_folder() == "/home/<user>/sautium" and told == ["/home/<user>/sautium"]
+    assert answer("diagnostics", "/home/<user>/sautium").status_code == 200
+    assert told == ["/home/<user>/sautium"]
+    # an agent of a release before this one says none: the folder said stands
+    assert answer("hqplayer", None).status_code == 200
+    assert host_router.host_folder() == "/home/<user>/sautium" and told == ["/home/<user>/sautium"]
+    # the checkout moved: its newest answer is the folder
+    assert answer("check", "/srv/music box/sautium").status_code == 200
+    assert host_router.host_folder() == "/srv/music box/sautium"
+    assert told == ["/home/<user>/sautium", "/srv/music box/sautium"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT verb::text, root FROM host_requests ORDER BY verb")
+        assert cur.fetchall() == [("check", "/srv/music box/sautium"), ("diagnostics", "/home/<user>/sautium"),
+                                  ("hqplayer", None)]
+    # no agent on this node (its channel's key gone): nothing is said of a folder
+    monkeypatch.setattr(host_channel, "_KEY", None)
+    assert host_router.host_folder() is None
+
+
+@pytest.mark.parametrize("root", ["sautium", "~/sautium", "/home/u/sau\ntium", "/home/u/\x1b[31m", "/" + "a" * 4096])
+def test_a_checkout_not_an_absolute_line_is_refused(node, root):
+    client, _, conn, _ = node
+    response = _signed(client, host_channel.ANSWER_PATH,
+                       {"verb": "check", "outcome": "current", "detail": "x", "root": root}, KEY.encode())
+    assert response.status_code == 422
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM host_requests")
+        assert cur.fetchone() == (0,)
+
+
+def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
+    """The folder rides the page's one stream: said at connect (a database
+    read), and after it when an answer says another."""
+    import asyncio
+    client, _, _, _ = node
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router._guidance, "said", {"tasks": []})     # the trail is not this test's
+    loop = asyncio.new_event_loop()
+    stream = settings_router.open_library_stream(loop)
+    try:
+        words = dict(loop.run_until_complete(settings_router.library_connect_words(stream)))
+        assert words["folder"] == {"folder": None}
+        settings_router.library_owed_words(stream)
+        assert _signed(client, host_channel.ANSWER_PATH, {"verb": "check", "outcome": "current", "detail": "x",
+                                                          "root": "/home/<user>/sautium"},
+                       KEY.encode()).status_code == 200
+        loop.run_until_complete(asyncio.sleep(0))
+        assert ("folder", {"folder": "/home/<user>/sautium"}) in settings_router.library_owed_words(stream)
+        words = dict(loop.run_until_complete(settings_router.library_connect_words(stream)))
+        assert words["folder"] == {"folder": "/home/<user>/sautium"}
+    finally:
+        settings_router.close_library_stream(stream)
+        loop.close()

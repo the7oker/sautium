@@ -320,6 +320,17 @@ def machine_tier():
     return module
 
 
+def console_command(args: str, root: Path = None) -> str:
+    """`./sautium <args>` said with this checkout's folder
+    (desktop/console_command.py, loaded as machine_tier is): what a refusal
+    tells the person to run, shown on the Web UI's HQPlayer screen."""
+    path = Path(__file__).resolve().parent.parent / "desktop" / "console_command.py"
+    spec = importlib.util.spec_from_file_location("sautium_console_command", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.console_command(args, str(root or ROOT))
+
+
 def release_images():
     """desktop/release_images.py of the tree this body is in, loaded as
     machine_tier is."""
@@ -1554,12 +1565,14 @@ def hqp_record(root: Path = None) -> Optional[dict]:
     try:
         record = json.loads(raw)
     except ValueError:
-        raise Refusal("refused", "host/hqplayer.json is not the setup's: run ./sautium hqplayer again")
+        raise Refusal("refused", "host/hqplayer.json is not the setup's: "
+                                 f"run {console_command('hqplayer', root)} again")
     if (not isinstance(record, dict) or not HQP_UNIT.fullmatch(str(record.get("unit", "")))
             or not HQP_BINARY.fullmatch(str(record.get("binary", "")))
             or not str(record.get("folder", "")).startswith("/")
             or not str(record.get("conf", "")).startswith("/")):
-        raise Refusal("refused", "host/hqplayer.json is not the setup's: run ./sautium hqplayer again")
+        raise Refusal("refused", "host/hqplayer.json is not the setup's: "
+                                 f"run {console_command('hqplayer', root)} again")
     return record
 
 
@@ -1584,15 +1597,16 @@ def _runs(show: Dict[str, str], binary: str) -> bool:
     return (path is not None and path.group(1) == binary) or (argv is not None and binary in argv.group(1).split())
 
 
-def _checked_unit(record: dict) -> Dict[str, str]:
+def _checked_unit(record: dict, root: Path = None) -> Dict[str, str]:
     """The recorded unit as systemd has it — refused unless it is loaded in
     this user's manager and runs the recorded HQPlayer."""
     show = hqp_show(record["unit"])
     if show.get("LoadState") != "loaded":
-        raise Refusal("refused", f"the unit {record['unit']} is not there any more: run ./sautium hqplayer again")
+        raise Refusal("refused", f"the unit {record['unit']} is not there any more: "
+                                 f"run {console_command('hqplayer', root)} again")
     if not _runs(show, record["binary"]):
         raise Refusal("refused", f"the unit {record['unit']} no longer runs {record['binary']}: "
-                                 "run ./sautium hqplayer again")
+                                 f"run {console_command('hqplayer', root)} again")
     if not Path(record["binary"]).is_file():
         raise Refusal("refused", f"HQPlayer is not installed any more ({record['binary']} is gone)")
     return show
@@ -1747,8 +1761,9 @@ def _hqp_floor(state: dict, now: float) -> Optional[str]:
 def _hqp_unit_or_refuse(root: Path) -> Tuple[dict, Dict[str, str]]:
     record = hqp_record(root)
     if record is None:
-        raise Refusal("refused", "Sautium does not know how HQPlayer runs here: run ./sautium hqplayer")
-    return record, _checked_unit(record)
+        raise Refusal("refused", "Sautium does not know how HQPlayer runs here: "
+                                 f"run {console_command('hqplayer', root)}")
+    return record, _checked_unit(record, root)
 
 
 def _hqp_said(show: Dict[str, str]) -> str:
@@ -2077,14 +2092,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def answer(verb: str, outcome: str, detail: str, release: Optional[str], report: Optional[str],
-           key: bytes, api: str = NODE_API, replayed: bool = False) -> bool:
+           key: bytes, api: str = NODE_API, replayed: bool = False, root: Path = None) -> bool:
     """The answer through the node's API, signed as auth_hmac's canonical
     string has it with the channel's key: False when the node did not take it
     (logged). The node may be hostile: no redirect, ten seconds, its body
     unread. `replayed`: an earlier run's answer the node missed, said again
-    — no answer to what the node asks now."""
+    — no answer to what the node asks now. `root`, this checkout's folder:
+    what the node's words say a console command with (B-303)."""
     body = json.dumps({"verb": verb, "outcome": outcome, "detail": detail[:DETAIL_MAX],
-                       "release": release, "report": report, "replayed": replayed}).encode()
+                       "release": release, "report": report, "replayed": replayed,
+                       "root": str(root or ROOT)}).encode()
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     digest = hashlib.sha256(body).hexdigest()
     sig = hmac.new(key, f"POST\n{ANSWER_PATH}\n{ts}\n{nonce}\n{digest}".encode(), hashlib.sha256).hexdigest()
@@ -2194,7 +2211,7 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             failed = failed or (outcome == "failed" and not verb.startswith("hqplayer"))
             log(f"{verb}: {outcome} — {detail}")
             unsent = state.setdefault("unsent", {})
-            if answer(verb, outcome, detail, release, report, key, api, replayed):
+            if answer(verb, outcome, detail, release, report, key, api, replayed, root):
                 unsent.pop(verb, None)
             else:
                 # The node was down (an update that could not start it): the

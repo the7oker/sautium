@@ -93,6 +93,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     agent's answer to an HQPlayer verb, its request left, its DAC heard
 #     leaving or coming back. Payload-free; the HQPlayer screen and the
 #     Output picker read GET /api/host/hqplayer again (HQP-SERVICE-1).
+#   `folder` — the checkout the host agent said last, {"folder"} (None
+#     where no agent said one; routers/host.host_folder): at connect, and
+#     when an answer says another. The page says a console command with it
+#     (`Sautium.consoleCommand`, B-303); only a paired page hears it.
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -162,6 +166,20 @@ def _tell_library_streams(kind: str) -> None:
             # Loop closed; the stream leaves the list in its generator's
             # finally block.
             continue
+
+# The folder the last `folder` word said (tell_folder): a connect reads the
+# database itself, so this is only what changed after a stream was there
+_folder_said: Optional[str] = None
+
+
+def tell_folder(folder: Optional[str]) -> None:
+    """An answer of the host agent said another checkout: every page is told
+    the folder its console commands are said in (`folder`)."""
+    global _folder_said
+    with _library_sse_lock:
+        _folder_said = folder
+    _tell_library_streams("folder")
+
 
 # Past this many ids `albums` says "every one": a dump job's or a first
 # sweep's round would send every page the whole library's ids.
@@ -2558,9 +2576,12 @@ def _guidance_word(stream: _LibraryStream) -> Optional[Tuple[str, Any]]:
 async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
     """What a connection is told at its start: a wake (it may have missed
     some), its name — and, while the node knows no zone for the person's
-    hours, that it asks the page's (put_quiet_zone) —, the trail."""
+    hours, that it asks the page's (put_quiet_zone) —, the folder its console
+    commands are said in, the trail."""
+    from routers.host import host_folder
     words: List[Tuple[str, Any]] = [("wake", None),
-                                    ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False})]
+                                    ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False}),
+                                    ("folder", {"folder": await asyncio.to_thread(host_folder)})]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -2601,6 +2622,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         stream.albums_owed = set()
         words.append(("albums", {"all": True} if "*" in owed_ids or len(owed_ids) > _ALBUMS_WORD_MAX
                       else {"ids": sorted(owed_ids)}))
+    if "folder" in owed:
+        words.append(("folder", {"folder": _folder_said}))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))

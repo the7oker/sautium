@@ -139,7 +139,10 @@ little memory, whose Docker data lies on a memory card or a USB stick, or with u
 **Nano** node, which analyses
 nothing itself and takes sound features from other nodes. It
 never runs `sudo`: a step that needs root is printed for you to paste. Its other commands: `./sautium status`,
-`pair`, `roots`, `identity export|import`, `hqplayer`, `update`, `remove`.
+`pair`, `roots`, `identity export|import`, `hqplayer`, `update`, `remove` — each run in the folder the clone
+made (`cd ~/sautium` first where you cloned in your home folder: from the home folder itself `./sautium` names
+that folder, and the shell answers "Is a directory"). The Web UI says each with its folder where the host agent
+runs.
 
 **Docker by hand** (Windows with WSL and an NVIDIA card, a Linux GPU box, a Mac):
 [docs/DOCKER.md](docs/DOCKER.md).
