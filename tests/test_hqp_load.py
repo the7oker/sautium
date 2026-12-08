@@ -1088,25 +1088,37 @@ def test_priors_this_builds_twin_then_earlier_builds_newest_first_never_another_
 
 
 def test_priors_a_ladder_rung_knows_a_filter_by_its_neighbour(db):
-    """AB-3 (§ 0.1, review round 2): a twin rung no run played but a
-    neighbour on its ladder answered for is known by that answer — "keeps
-    up" carries the neighbour's own speed (a lower bound there); "does not",
-    or a rung asked and refused, decides the filter out, so an earlier
-    build's mark at the track's key admits it no more."""
+    """AB-3 (§ 0.1, review rounds 2 and 3): a twin rung no run played but a
+    neighbour on its ladder answered for is known by that answer, of any
+    age — "keeps up" carries the neighbour's own speed (G, its rows 200 days
+    old: a lower bound there); "does not" (H) or a start slower than the
+    build limit (S) decides the filter out, so an earlier build's mark at
+    the track's key admits it no more. A refusal says nothing of speed (R),
+    nor does an implication its neighbour's mark no longer bears out (T):
+    passed over. A mark at the key beats an answer there (M)."""
     _engine(db, "6.2.4")
     run = _run_row(db, hqp_engine="6.2.4")
-    for name, speed in (("G", 2.0), ("H", 0.8)):
+    for name, speed in (("G", 2.0), ("H", 0.8), ("T", 0.9), ("M", 0.8)):
         hqp_load.write(_sample(db, speed, filter=name, source="benchmark", settled=True,
                                rate_out=11289600, run_id=run))
+    hqp_load.write(_sample(db, 2.2, filter="M", source="benchmark", settled=True,
+                           rate_out=5644800, run_id=run))
     _implied(db, run, 5644800, True, filter="G")
     _implied(db, run, 5644800, False, filter="H")
+    _implied(db, run, 5644800, True, filter="T")
+    _implied(db, run, 5644800, False, filter="M")
     _asked(db, run, "refused", rate=5644800, filter="R")
+    _asked(db, run, "slow_start", rate=5644800, filter="S")
+    with db.cursor() as cur:
+        cur.execute("UPDATE hqp_benchmark_points SET at = now() - interval '200 days' WHERE filter = 'G'")
+        cur.execute("UPDATE hqp_dsp_speed SET last_seen = now() - interval '200 days' WHERE filter = 'G'")
     _engine(db, "6.2.3")
-    for name in ("G", "H", "R"):
+    for name in ("G", "H", "R", "S", "T"):
         hqp_load.write(_sample(db, 3.0, filter=name, source="benchmark", settled=True,
                                src_rate=48000, rate_out=6144000))
     _engine(db, "6.2.4")
     got = hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
                           src_rate=48000, rate_out=6144000)
     assert {n: (p["speed"], p["engine"], p["src"], p["out"], p["dropout"]) for n, p in got.items()} == {
-        "G": (2.0, None, 44100, 5644800, False)}
+        "G": (2.0, None, 44100, 5644800, False), "M": (2.2, None, 44100, 5644800, False),
+        "R": (3.0, "6.2.3", None, None, False), "T": (3.0, "6.2.3", None, None, False)}

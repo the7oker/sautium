@@ -2050,7 +2050,9 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
         # A speed play cut short leaves the benchmark's 120 s signal playing
         # (AB-3): stopped before the volume comes back, as a run's recovery
         # does — known by the entry Status names, else (a build that names
-        # none: HQPlayer 5) by the playlist holding one, as _recover reads it
+        # none: HQPlayer 5) by the playlist holding one, as _recover reads it.
+        # Playing with no entry named either way (a PlaylistGet unanswered)
+        # is stopped too: at the warm-up's level only the sitting played
         from hqplayer_client import PlaybackState
         from playback.hqp_benchmark import _signal_tokens
         status = c.get_status()
@@ -2059,7 +2061,8 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
             return False
         tokens = _signal_tokens()
         uris = [status.uri] if status.uri else [e.get("uri", "") for e in c.get_playlist()]
-        if status.state != PlaybackState.STOPPED and any(t in u for u in uris for t in tokens):
+        if status.state != PlaybackState.STOPPED and (
+                not any(uris) or any(t in u for u in uris for t in tokens)):
             c.stop()
         c.set_volume(float(row["before_volume"]))
     index = {f["name"]: f["index"] for f in filters}

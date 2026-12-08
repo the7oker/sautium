@@ -1358,18 +1358,22 @@ def test_a_sitting_the_process_died_in_is_put_back_at_the_next_answer(ab):
     assert fake.FILTERS[fake.slots["x1"]] == "hires" and fake.volume == -10.0
 
 
-@pytest.mark.parametrize("names_entry", [True, False], ids=["status-uri", "no-status-uri"])
+@pytest.mark.parametrize("names_entry", ["status", "playlist", "neither"])
 def test_a_sitting_that_died_in_a_speed_play_stops_its_signal_before_the_volume_comes_back(
         ab, monkeypatch, tmp_path, names_entry):
     """Review round 1, M1 (AB-3): a speed play cut short leaves the
     benchmark's 120 s signal playing at the warm-up's level — the put-back
     stops it before the owner's volume comes back; on a build whose Status
-    names no entry (HQPlayer 5), by the playlist (review round 2, N3)."""
+    names no entry (HQPlayer 5), by the playlist (review round 2, N3); with
+    no entry named either way (PlaylistGet unanswered), stopped all the same
+    (round 3, L3)."""
     import dataclasses
     import hqplayer_client
     from playback import hqp_benchmark
     monkeypatch.setattr(hqp_benchmark, "_SIGNAL_DIR", tmp_path)
-    if not names_entry:
+    if names_entry == "neither":
+        monkeypatch.setattr(hqplayer_client.HQPlayerClient, "get_playlist", lambda self: [])
+    if names_entry != "status":
         status = hqplayer_client.HQPlayerClient.get_status
         monkeypatch.setattr(hqplayer_client.HQPlayerClient, "get_status",
                             lambda self, *a, **kw: (lambda st: st and dataclasses.replace(st, uri=""))(

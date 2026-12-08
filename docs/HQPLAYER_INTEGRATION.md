@@ -1434,7 +1434,10 @@ the owner's design.
   mark at the twin key (a 48 kHz track by the 44.1 kHz signal's speed at
   the same multiple, 88.2 kHz by 96 kHz's, its margin the load's ratio) or
   on an earlier build's of the same major (an HQPlayer update leaves every
-  mark an earlier build's) — never shown: before it plays, the warm-up reads
+  mark an earlier build's); the first key that knows a filter decides it
+  (this build's twin, then the earlier builds at the track's key, then at
+  their twin), a ladder rung a neighbour answered for known by that answer
+  (`hqp_load.priors`) — never shown: before it plays, the warm-up reads
   its speed with the benchmark's signal, the meter closed, and writes it as
   a `sitting` sample, read wherever a benchmark point is; one too slow
   there, or unread, leaves the sitting.
