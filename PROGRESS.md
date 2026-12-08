@@ -2784,6 +2784,27 @@ band's base width is a check of the band.
   inline on `<body>`, is outranked by one `!important`
   `text-size-adjust: 100%`.
 
+### More is sections by purpose, a tile says its state (2026-12-08)
+
+MORE-BUILD-1 built MORE-IA-2 § 7 (the design of 2026-12-07, the owner's
+answers of -08): More's drawer is two rows (HQPlayer, Audio output) and
+nine tiles; Profile is the person, This machine the box, My gear the chain,
+Support and Network sections of their own; a settings screen is a stack of
+groups one gap (24) apart.
+
+- **A tile's state comes from what the page already hears**: the notices
+  snapshot (`update.available`, `support.request.*`, `hqplayer.dac_gone`),
+  HQPlayer here's reads, the hardware answer at the drawer's build and each
+  open. No new stream word: `update.available` already carries the offer.
+- **The drawer hears HQPlayer here without asking it**: `hqpHere.hear` is
+  an ear, not a view — a view makes a read a "look", which asks HQPlayer
+  itself; a drawer open is no reason to probe it.
+- **HQPlayer on this computer is a page of This machine** (the owner's word,
+  Q6): it is the box's program, reached whatever the output; HQPlayer's
+  screen keeps a row to it under Connection, and HQPlayer's own settings
+  stay there after Filter. The DAC's toast leads to the page.
+- **No shim for `#more/sync`**: the address lands Home, as any unknown one.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

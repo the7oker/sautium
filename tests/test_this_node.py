@@ -18,6 +18,7 @@ On a real PostgreSQL where a row is read; skipped without one.
 """
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -459,13 +460,14 @@ console.warn = () => {};
 const row = { hidden: false };
 const drawer = { el: { querySelector: sel => {
     if (sel !== '[data-go="more/databases"]') throw new Error(sel); return row; } },
+  _paintTiles() {},
   %(method)s };
 (async () => {
   const seen = [];
-  await drawer._syncDatabasesRow(false); seen.push([row.hidden, asked]);   // the drawer's build
-  await drawer._syncDatabasesRow(false); seen.push([row.hidden, asked]);   // the answer shared
-  for (let i = 1; i < answers.length; i++) {                               // each open asks again
-    const painted = drawer._syncDatabasesRow(true);
+  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the drawer's build
+  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the answer shared
+  for (let i = 1; i < answers.length; i++) {                                // each open asks again
+    const painted = drawer._syncDatabasesTile(true);
     const before = row.hidden;                                            // drawn from the answer held
     await painted; seen.push([before, row.hidden, asked]);
   }
@@ -476,7 +478,7 @@ const drawer = { el: { querySelector: sel => {
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them():
-    """A Nano node holding no dump has no "Offline databases" row; one that
+    """A Nano node holding no dump has no "Offline databases" tile; one that
     holds one, and every other node, has it. Read from the hardware answer:
     once at the drawer's build, shared, and again at each open — drawn at
     once from the answer the page holds, so the row does not blink."""
@@ -485,7 +487,7 @@ def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them()
     answers = [NANO, NANO_HOLDING, FULL, "fail", NANO]
     out = subprocess.run([NODE, "-e", MORE_DRIVER % {
         "fns": fns, "answers": json.dumps(answers),
-        "method": _method("async _syncDatabasesRow(fresh) {")}],
+        "method": _method("async _syncDatabasesTile(fresh) {")}],
         capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [
@@ -498,9 +500,9 @@ def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them()
     # the drawer reads it at its build and at each open; the route stays, with its own words
     at = SOURCE.index("\n  const moreDrawer = {")
     drawer = SOURCE[at:SOURCE.index("\n  };\n", at)]
-    assert drawer.count("this._syncDatabasesRow(false);") == 1
-    assert drawer.count("this._syncDatabasesRow(true);") == 1
-    assert "['databases',    root => renderDatabases(root)]," in SOURCE
+    assert drawer.count("this._syncDatabasesTile(false);") == 1
+    assert drawer.count("this._syncDatabasesTile(true);") == 1
+    assert "['databases',        root => renderDatabases(root)]," in SOURCE
 
 
 WORDS_DRIVER = r"""
@@ -540,7 +542,7 @@ def test_the_pointers_to_offline_databases_name_the_network_alone_where_none_is_
     assert all("Offline databases" in words for words in said["true"].values())
     assert said["false"] == {
         "off": ("P2P sharing is off, so this node asks no other node about artists. Turn it on in "
-                "More → Sync & P2P, and it searches the network's catalog nodes."),
+                "More › Network, and it searches the network's catalog nodes."),
         "searching": "Looking for MusicBrainz catalog nodes on the network — give it a minute.",
         "none": "No MusicBrainz catalog nodes are reachable right now.",
         "cooldown": "Network search is rate-limited (shared volunteer nodes) — retry in ~12s.",
@@ -662,23 +664,27 @@ process.stdout.write(JSON.stringify(out));
         "music_folder": [True, False, True, False],
         "support_request": [True, False, False, False],
         "detached": ["gone"]}
-    # The drawer's rows and the controls carry the marks
-    assert 'data-go="more/profile" data-guide="verify_email this_node update"' in SOURCE
-    assert 'data-go="more/library" data-guide="analyse_library music_folder"' in SOURCE
+    # The drawer's tiles and the controls carry the marks: Profile the email,
+    # This machine the preset's block and the update, Library its folder
+    assert re.search(r"\['profile',\s*'more/profile',\s*ICON_PROFILE,\s*'Profile',\s*'verify_email'\]", SOURCE)
+    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*'this_node update'\]", SOURCE)
+    assert re.search(r"\['library',\s*'more/library',\s*ICON_LIBRARY,\s*'Library',\s*'music_folder analyse_library'\]",
+                     SOURCE)
     assert 'data-action="add-folder" data-guide="music_folder"' in SOURCE
-    assert '<div class="form-group" data-guide="this_node">' in SOURCE
+    assert "settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide=\"this_node\"'" in SOURCE
     assert SOURCE.count('data-row="email" data-guide="verify_email"') == 2
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_the_block_reads_the_node_again_when_the_hosts_side_moved_and_draws_only_a_change():
+def test_this_machine_reads_the_node_at_its_words_and_draws_only_a_change():
     """A wake of the Library stream is also a scan's progress, several a
-    second: it costs one read of the host's side and no redraw. An update
-    that ended, or another run of the node answering (a restart the block's
-    own button asked for), has the node's own state read again — the version
-    and the models' state the block shows are that run's. The quiet hours'
-    edge, the stream's word `quiet`, reads the node's state again too: the
-    row's "Quiet now"."""
+    second: on This machine it costs the sharing state's read alone (for
+    Background work), no read of the node or the host, and no redraw. The
+    stream's words read both: `host` (a request asked or answered: an
+    update's end), `stream` (a new connection: the node restarted — the
+    version and the models' state are that run's), `quiet` (the row's "Quiet
+    now"). A read that failed draws nothing; the next word reads again. Each
+    group is drawn only where its words changed (MORE-IA-2 § 0.4.1)."""
     driver = r"""
 'use strict';
 const calls = [];
@@ -688,20 +694,31 @@ const fetch = async url => {
   if (failing && url !== '/api/host') return { ok: false, json: async () => ({}) };
   return { ok: true, json: async () => JSON.parse(JSON.stringify(url === '/api/host' ? host : hw)) };
 };
-let wake = null, draws = 0, html = '';
-const holder = { set innerHTML(v) { draws += 1; html = v; }, get innerHTML() { return html; },
-                 querySelector: () => null };
-const root = { querySelector: sel => sel === '[data-hw-block]' ? holder : null };
+const _fetchSyncState = async () => { calls.push('/api/settings/sync'); return { p2p_enabled: false }; };
+const _fresh = new Map();
+const claimFresh = key => { const n = (_fresh.get(key) || 0) + 1; _fresh.set(key, n); return () => _fresh.get(key) === n; };
+const holders = {};
+let draws = 0;
+const body = { querySelector: sel => {
+  const g = sel.match(/data-machine-group="(\w+)"/)[1];
+  return holders[g] || (holders[g] = { set innerHTML(v) { draws += 1; this.html = v; }, get innerHTML() { return this.html; } });
+} };
+const html = () => Object.values(holders).map(h => h.html).join('|');
+const sectionFrame = () => body, paintBody = () => {};
 const document = { contains: () => true };
-let quietWord = null;
+let wake = null;
+const words = {};
 const libraryWake = { on(fn) { wake = fn; return { abort() {} }; },
-                      onEvent(name, fn) { if (name === 'quiet') quietWord = fn; return { abort() {} }; } };
+                      onEvent(name, fn) { words[name] = fn; return { abort() {} }; } };
+const hqpHere = { watch: () => ({ abort() {} }), read() {} };
 const guide = { paint() {}, seen() {} };
-const escapeProfileHtml = s => String(s), fmtBytes = n => n + ' B', onceInFlight = (el, fn) => fn();
-const _hwMachineLine = () => 'a machine', hwProfileName = h => h.profile;
-const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwQuietRow = h => `quiet:${JSON.stringify(h.quiet)}`, hwSoftwareRow = (h, o) => `sautium:${h.software.version}:${o.run}`;
-const paintEmailLine = () => {};
-let _hwBlockSub = null;
+const settingsGroup = ({ label, rows = '' }) => `${label}:${rows}`;
+const machineSautiumGroup = (h, o) => `sautium:${h.software.version}:${o.run}`;
+const machineHardwareGroup = () => 'hardware', machineHqpGroup = () => '', machineDumpWindowRow = () => '';
+const machineBackgroundGroup = () => 'background', machineDiskGroup = () => '';
+const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwQuietRow = h => `quiet:${JSON.stringify(h.quiet)}`;
+const MACHINE_GROUPS = ['sautium', 'hardware', 'hqplayer', 'models', 'quiet', 'background', 'disk'];
+let _machineSub = null;
 %(fn)s
 const settle = () => new Promise(r => setTimeout(r, 0));
 (async () => {
@@ -709,46 +726,47 @@ const settle = () => new Promise(r => setTimeout(r, 0));
   const step = async (label, act) => {
     calls.length = 0; const before = draws;
     await act(); await settle(); await settle();
-    out.push([label, calls.slice(), draws - before, html.includes('sautium:' + hw.software.version + ':' + host.run),
-              html.includes('models:' + hw.models)]);
+    out.push([label, calls.slice().sort(), draws - before, html().includes('sautium:' + hw.software.version + ':' + host.run),
+              html().includes('models:' + hw.models)]);
   };
-  await step('first', () => _loadHwBlock(root));
+  await step('first', () => renderMachine({}));
   await step('a scan ticks', () => wake());
   await step('a scan ticks again', () => wake());
   host = { ...host, requests: { update: { outcome: 'updated', release: 'v0.3.1' } } };
   hw = { ...hw, software: { version: '0.3.1', commit: 'bbbb' } };
-  await step('an update ended', () => wake());
+  await step('an update ended', () => words.host());
   host = { ...host, run: 'second' };
   hw = { ...hw, models: 'on' };
-  failing = true;                       // the node answers the host's side before its own state
-  await step('restarted, its state not read yet', () => wake());
+  failing = true;                       // the new run answers the host's side before its own state
+  await step('restarted, its state not read yet', () => words.stream());
   failing = false;
-  await step('the node restarted', () => wake());
-  await step('quiet again', () => wake());
+  await step('the node restarted', () => words.stream());
+  await step('nothing moved', () => words.host());
   hw = { ...hw, quiet: { on: true, now: true } };
-  await step('the quiet hours began', () => quietWord());
+  await step('the quiet hours began', () => words.quiet());
   process.stdout.write(JSON.stringify(out));
 })();
 """
     hw = {"profile": "lite", "models": "off", "software": {"version": "0.3.0", "commit": "aaaa"},
-          "restartable": True, "detected": {}}
+          "restartable": True, "detected": {}, "quiet": {"on": False}}
     host = {"available": True, "run": "first", "requests": {}, "offered": None}
     proc = subprocess.run([NODE, "-e", driver % {
         "hw": json.dumps(hw), "host": json.dumps(host),
-        "fn": _block("async function _loadHwBlock(root) {", "\n    await paint();\n  }\n")}],
+        "fn": _block("async function renderMachine(root) {",
+                     "\n    await Promise.all([readHw(), readSync()]);\n  }\n")}],
         capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
-    both, host_only = ["/api/settings/hardware", "/api/host"], ["/api/host"]
+    node, sync = ["/api/host", "/api/settings/hardware"], ["/api/settings/sync"]
     assert json.loads(proc.stdout) == [
-        ["first", both, 1, True, True],
-        ["a scan ticks", host_only, 0, True, True],
-        ["a scan ticks again", host_only, 0, True, True],
-        ["an update ended", ["/api/host", "/api/settings/hardware"], 1, True, True],
-        # not drawn, and not taken as seen: the next wake reads the node's state again
-        ["restarted, its state not read yet", ["/api/host", "/api/settings/hardware"], 0, False, False],
-        ["the node restarted", ["/api/host", "/api/settings/hardware"], 1, True, True],
-        ["quiet again", host_only, 0, True, True],
-        ["the quiet hours began", both, 1, True, True]]
+        ["first", sorted(node + sync), 7, True, True],
+        ["a scan ticks", sync, 0, True, True],
+        ["a scan ticks again", sync, 0, True, True],
+        ["an update ended", node, 1, True, True],
+        # the node's state not read: the host's side alone is drawn, the models' row waits for the next word
+        ["restarted, its state not read yet", node, 0, False, False],
+        ["the node restarted", node, 2, True, True],
+        ["nothing moved", node, 0, True, True],
+        ["the quiet hours began", node, 1, True, True]]
 
 
 def test_an_offer_is_dated_by_its_first_answer_and_a_daily_check_is_no_news(agent, monkeypatch):

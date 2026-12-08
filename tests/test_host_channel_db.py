@@ -44,7 +44,8 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     monkeypatch.setattr(host_channel, "REQUESTS_DIR", requests)
     monkeypatch.setattr(host_channel, "_KEY", KEY.encode())
     woken = []
-    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append(1))
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append("wake"))
+    monkeypatch.setattr(settings_router, "_tell_library_streams", woken.append)
     monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
     app = FastAPI()
     app.include_router(host.router)
@@ -75,7 +76,7 @@ def test_a_request_is_an_empty_file_of_the_verbs_name_and_a_row(node):
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text, asked_at IS NOT NULL, outcome FROM host_requests")
         assert cur.fetchall() == [("update", True, None)]
-    assert woken
+    assert woken[:2] == ["wake", "host"]           # This machine reads the host's side at `host`, not every wake
     assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 404
     assert [p.name for p in requests.iterdir()] == ["update"]
 
@@ -108,7 +109,7 @@ def test_the_answer_is_taken_under_the_channels_key_alone(node):
     assert state["available"] is True
     check = state["requests"]["check"]
     assert (check["outcome"], check["release"], check["has_report"]) == ("offered", "v0.3.0", False)
-    assert woken
+    assert woken == ["wake", "host"]
     # the channel's key signs nothing else
     assert _signed(client, "/api/host/update", {}, KEY.encode()).status_code == 401
 

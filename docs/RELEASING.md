@@ -77,7 +77,8 @@ by hand stops the update as well. A Docker node has no updater of its own:
 on Linux (`docker-compose.pi.yml`) the host agent (`scripts/host_agent.py`,
 since 2026-11-15) moves it to a signed release through the same chain walk
 (`updater.survey_fetched`). Since 2026-11-19 it is asked from the Web UI
-(More › Profile › Hardware profile: "Check for updates", "Update to …") or by
+(More › This machine › Sautium since 2026-12-08, More › Profile until then:
+"Check for updates", "Update to …") or by
 `./sautium update`, and the node asks it for a check itself at its start and
 once a day. Since 2026-11-30 the image it runs on comes from the release
 too: `desktop/release_images.json` of the signed tree names one image per

@@ -21,6 +21,7 @@
     privacy: '/privacy/',
     outputs: '/guides/phone-as-speaker/',
     streaming: '/guides/streaming-library/',
+    guides: '/guides/',
   };
 
   function siteLink(path) {
@@ -964,9 +965,10 @@
      shows moved" and carries nothing: the screen reads its own state again.
      A named word (`onEvent`) carries its payload — `guidance`, the trail;
      `load`, the node's load; `claude`, `codex` and `canonization`, the AI
-     screen's words; `hqplayer_here`, `outputs`; `stream`, a connection's
-     name at its connect — and is no wake: only who asked for it by name
-     hears it.
+     screen's words; `hqplayer_here`, `outputs`; `quiet`, the quiet hours'
+     edge; `host`, a request to the host agent asked or answered; `stream`,
+     a connection's name at its connect — and is no wake: only who asked
+     for it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -1123,7 +1125,7 @@
     has(id) { return id === '*' ? this.tasks.size > 0 : this.tasks.has(id); },
 
     paint() {
-      // A control a screen drew again in place (Sync & P2P's refresh) leaves
+      // A control a screen drew again in place (Network's refresh) leaves
       // its puck behind with the old element: gone with it
       [..._guidePucks.keys()].forEach(target => { if (!target.isConnected) detachGuidePuck(target); });
       document.querySelectorAll('[data-guide]').forEach(el => {
@@ -4488,8 +4490,8 @@
   function mbScopeWords(state, offered) {
     if (state === 'off') {
       return 'P2P sharing is off, so this node asks no other node about artists. Turn it on in '
-        + '<b>More → Sync &amp; P2P</b>' + (offered
-          ? ', or download the catalog yourself in <b>More → Offline databases</b>.'
+        + '<b>More › Network</b>' + (offered
+          ? ', or download the catalog yourself in <b>More › Offline databases</b>.'
           : ', and it searches the network\'s catalog nodes.');
     }
     if (state === 'searching') {
@@ -4554,12 +4556,12 @@
           if (chip.classList.contains('is-disabled')) {
             // Only the MB scope chip disables (no dump) — tapping it says
             // why, as a toast: an explanation asked for, no decision. With
-            // sharing off its one thing to do is the switch on Sync & P2P.
+            // sharing off its one thing to do is the switch on Network.
             if (chip.id === 'discoveryMbChip') {
               const off = chip.dataset.mbState === 'off';
               notices.toast({ kind: 'info', key: 'discovery.mb_scope', title: 'MusicBrainz search',
                               text: mbScopeWords(chip.dataset.mbState, dumpsOffered()),
-                              action: off ? { label: 'Sync & P2P', run: () => navigate('more/sync') } : null });
+                              action: off ? { label: 'Network', run: () => navigate('more/network') } : null });
             }
             return;
           }
@@ -10025,20 +10027,25 @@
      directly (deep link) still works because renderMore dispatches
      to the leaf screen below. */
 
-  // The sections by the segment after #more/. The router (namesScreen)
-  // sends a hash naming none of them Home before it gets here.
+  // The sections by the segment after #more/ (MORE-IA-2 § 3.1). The router
+  // (namesScreen) sends a hash naming none of them Home before it gets here
+  // — `#more/sync`, Network's name until 2026-12-08, among them.
   const MORE_SCREENS = new Map([
-    ['hqplayer',     root => renderHqplayerSettings(root)],
-    ['output',       root => renderOutputSettings(root)],
-    ['profile',      root => renderProfile(root)],
-    ['gear-system',  root => renderGearSystem(root)],
-    ['gear-advisor', root => renderGearAdvisor(root)],
-    ['gear',         (root, id) => renderGearDetail(root, id)],
-    ['library',      root => renderLibrary(root)],
-    ['phantoms',     root => renderPhantoms(root)],
-    ['databases',    root => renderDatabases(root)],
-    ['ai',           root => renderAI(root)],
-    ['sync',         root => renderSync(root)],
+    ['hqplayer',         root => renderHqplayerSettings(root)],
+    ['output',           root => renderOutputSettings(root)],
+    ['profile',          root => renderProfile(root)],
+    ['gear-system',      root => renderGearSystem(root)],
+    ['gear-advisor',     root => renderGearAdvisor(root)],
+    // My gear, and one device's page under it
+    ['gear',             (root, id) => (id ? renderGearDetail(root, id) : renderGear(root))],
+    ['library',          root => renderLibrary(root)],
+    ['phantoms',         root => renderPhantoms(root)],
+    ['databases',        root => renderDatabases(root)],
+    ['ai',               root => renderAI(root)],
+    ['network',          root => renderNetwork(root)],
+    ['machine',          root => renderMachine(root)],
+    ['machine-hqplayer', root => renderMachineHqplayer(root)],
+    ['support',          root => renderSupport(root)],
   ]);
 
   function renderMore(root, hash) {
@@ -10050,6 +10057,9 @@
   // reused across opens, content (the connection-status chip on
   // the HQPlayer row) refreshed every time. Closed by tapping the
   // scrim, the More tab again, the handle, or any other tab.
+  // Composition B (MORE-IA-2 § 4.1): the two daily rows, HQPlayer and Audio
+  // output, with their live values; then the other sections as tiles,
+  // three a line, each with a state line where it has something to say.
   const moreDrawer = {
     el: null,
     isOpen: false,
@@ -10080,7 +10090,12 @@
       // corrected by the event instead of by a re-open.
       document.addEventListener('np-update', () => this._syncOutputRows());
       this._syncOutputRows();
-      this._syncDatabasesRow(false);
+      // The tiles' states follow what the page already hears: the notices'
+      // snapshot (an update offered, a request waiting, the DAC gone),
+      // HQPlayer here's reads, the node's hardware answer
+      window.addEventListener('sautium:notices-changed', () => this._paintTiles());
+      hqpHere.hear(said => { this._here = said; this._paintTiles(); });
+      this._syncDatabasesTile(false);
     },
     open() {
       if (!this.el) this.init();
@@ -10095,7 +10110,8 @@
       });
       updateFabVisibility(currentRoute);
       this._refreshHqpStatus();
-      this._syncDatabasesRow(true);
+      this._syncDatabasesTile(true);
+      hqpHere.read();
       guide.paint();
     },
     close() {
@@ -10122,11 +10138,46 @@
     // "Offline databases" is drawn only where the node offers them
     // (dumpsOffered): at once from the answer the page holds, then from the
     // node's own — read at the drawer's build and again at each open, for a
-    // dump loaded or removed meanwhile.
-    async _syncDatabasesRow(fresh) {
-      const row = this.el.querySelector('[data-go="more/databases"]');
-      row.hidden = !dumpsOffered();
-      row.hidden = !dumpsOffered(await nodeHardware(fresh));
+    // dump loaded or removed meanwhile. The same answer names the board.
+    async _syncDatabasesTile(fresh) {
+      const tile = this.el.querySelector('[data-go="more/databases"]');
+      tile.hidden = !dumpsOffered();
+      const hw = await nodeHardware(fresh);
+      tile.hidden = !dumpsOffered(hw);
+      this._paintTiles();
+    },
+    _here: null,
+    // A tile's state line, the most urgent one (MORE-IA-2 § 4.2): [kind, words],
+    // kind '' (calm), 'attn' (waits for the person), 'bad' (a fault), 'off'
+    _tileState(key) {
+      if (key === 'support') {
+        const n = notices.list().filter(x => x.key.startsWith('support.request.')).length;
+        return n ? ['attn', n === 1 ? '1 request' : `${n} requests`] : null;
+      }
+      if (key !== 'machine') return null;
+      if (notices.get('hqplayer.dac_gone')) return ['bad', 'DAC gone'];
+      const here = this._here;
+      const hqp = here && here.agent && here.here ? hqpHereState(here) : null;
+      if (hqp === 'stopped') return ['off', 'HQPlayer off'];
+      if (hqp === 'not_answering') return ['bad', 'HQPlayer stuck'];
+      const update = notices.get('update.available');
+      if (update) return ['attn', `Update ${String((update.data && update.data.release) || '').replace(/^v/, '')}`];
+      // calm: the board, as a person names it ("Raspberry Pi 5", not its revision)
+      const board = _hardware && _hardware.machine;
+      return board ? ['', board.replace(/\s+Model\b.*$/, '')] : null;
+    },
+    // Drawn again only where its words changed; an empty line keeps its
+    // height, so a state appearing never moves the grid
+    _paintTiles() {
+      if (!this.el) return;
+      this.el.querySelectorAll('[data-tile-state]').forEach(line => {
+        const s = this._tileState(line.dataset.tileState);
+        const html = !s ? '' : (s[0] ? `<span class="more-status-dot ${s[0]}"></span>` : '') + escapeHtml(s[1]);
+        if (line.dataset.drawn === html) return;
+        line.innerHTML = html;
+        line.dataset.drawn = html;
+        line.className = `more-hint more-tile-state${s && s[0] && s[0] !== 'off' ? ' ' + s[0] : ''}`;
+      });
     },
     async _refreshHqpStatus() {
       const hint = this.el && this.el.querySelector('#hqpHint');
@@ -10211,6 +10262,30 @@
           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
           <path d="M15.5 8.5a5 5 0 010 7M18.5 5.5a9 9 0 010 13"/>
         </svg>`;
+      const ICON_GEAR = `
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+             stroke-linejoin="round" aria-hidden="true">
+          <rect x="6" y="3" width="12" height="18" rx="2"/>
+          <circle cx="12" cy="14" r="3.5"/>
+          <circle cx="12" cy="7" r="1.2"/>
+        </svg>`;
+      const ICON_MACHINE = `
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+             stroke-linejoin="round" aria-hidden="true">
+          <rect x="5" y="5" width="14" height="14" rx="2"/>
+          <rect x="9" y="9" width="6" height="6" rx="1"/>
+          <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>
+        </svg>`;
+      const ICON_SUPPORT = `
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+             stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <circle cx="12" cy="12" r="3.5"/>
+          <path d="M5.6 5.6l3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9"/>
+        </svg>`;
       const CHEV = `
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
              stroke="currentColor" stroke-width="2" stroke-linecap="round"
@@ -10243,42 +10318,24 @@
               <span class="more-hint" id="outputHint"></span>
               <span class="more-chev">${CHEV}</span>
             </button>
-            <button class="more-row" type="button" data-go="more/profile" data-guide="verify_email this_node update">
-              <span class="more-icon">${ICON_PROFILE}</span>
-              <span class="more-label">Profile</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
-            <button class="more-row" type="button" data-go="more/library" data-guide="analyse_library music_folder">
-              <span class="more-icon">${ICON_LIBRARY}</span>
-              <span class="more-label">Library</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
-            <button class="more-row" type="button" data-go="more/phantoms">
-              <span class="more-icon">${ICON_PHANTOM}</span>
-              <span class="more-label">Streaming library</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
-            <button class="more-row" type="button" data-go="more/databases">
-              <span class="more-icon">${ICON_DB}</span>
-              <span class="more-label">Offline databases</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
-            <button class="more-row" type="button" data-go="more/ai" data-guide="ai_signin">
-              <span class="more-icon">${ICON_AI}</span>
-              <span class="more-label">AI assistant</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
-            <button class="more-row" type="button" data-go="more/sync" data-guide="support_request">
-              <span class="more-icon">${ICON_SYNC}</span>
-              <span class="more-label">Sync &amp; P2P</span>
-              <span class="more-hint"></span>
-              <span class="more-chev">${CHEV}</span>
-            </button>
+            <div class="more-tiles">
+              ${[
+                ['library',  'more/library',   ICON_LIBRARY, 'Library',           'music_folder analyse_library'],
+                ['phantoms', 'more/phantoms',  ICON_PHANTOM, 'Streaming library', ''],
+                ['db',       'more/databases', ICON_DB,      'Offline databases', ''],
+                ['profile',  'more/profile',   ICON_PROFILE, 'Profile',           'verify_email'],
+                ['gear',     'more/gear',      ICON_GEAR,    'My gear',           ''],
+                ['ai',       'more/ai',        ICON_AI,      'AI assistant',      'ai_signin'],
+                ['network',  'more/network',   ICON_SYNC,    'Network',           ''],
+                ['machine',  'more/machine',   ICON_MACHINE, 'This machine',      'this_node update'],
+                ['support',  'more/support',   ICON_SUPPORT, 'Support',           'support_request'],
+              ].map(([key, go, icon, label, guideIds]) => `
+              <button class="more-tile" type="button" data-go="${go}"${guideIds ? ` data-guide="${guideIds}"` : ''}>
+                <span class="more-icon">${icon}</span>
+                <span class="more-tile-label">${label}</span>
+                <span class="more-hint more-tile-state" data-tile-state="${key}"></span>
+              </button>`).join('')}
+            </div>
           </div>
         </div>
       `;
@@ -11264,10 +11321,17 @@
   const HQP_HERE_ACTS = ['hqplayer-start', 'hqplayer-stop', 'hqplayer-restart'];
   const hqpHere = {
     views: new Set(),           // the screens that show it: each read is theirs
+    ears: new Set(),            // a state shown elsewhere (More's tile): read with the rest, never asked for
     restartSeen: undefined,     // restarted_by_node as this page last read it; undefined before any read
     watch(fn) {
       this.views.add(fn);
       return { abort: () => this.views.delete(fn) };
+    },
+    // A tile's state line needs the host's word, not HQPlayer's own: an ear
+    // makes no read ask HQPlayer (`look`), as a screen showing it does
+    hear(fn) {
+      this.ears.add(fn);
+      return { abort: () => this.ears.delete(fn) };
     },
     async read() {
       const fresh = claimFresh('hqp.here');
@@ -11289,6 +11353,7 @@
       if (!fresh()) return;            // a later read says it
       said.requests = requests;
       this.views.forEach(fn => fn(said));
+      this.ears.forEach(fn => fn(said));
     },
     // A restart the node asked for at the DAC's return, newer than the one
     // this page last read: told once. The first read only records it.
@@ -11354,25 +11419,28 @@
   // A row of "HQPlayer's own settings" (the node's one list, host_channel
   // HQP_ROWS) is a switch when its values are on and off alone
   const hqpHereSwitch = (row) => row.values.length === 2 && row.values.every(([v]) => v === 'on' || v === 'off');
-  // The two blocks of the HQPlayer screen, drawn only where the HQPlayer this
-  // node drives is on this computer and a host agent is installed: `here`
-  // ("HQPlayer on this computer", the screen's last block) and `settings`
-  // ("HQPlayer's own settings", right after Filter; '' until the host has
-  // read HQPlayer's files) — his order of 2026-12-08, HQP-ORDER-1.
+  // What Sautium shows of HQPlayer on this computer, drawn only where the
+  // HQPlayer this node drives is on it and a host agent is installed:
+  // `here` (its state, the DAC, Start / Stop / Restart or the setup line —
+  // the page This machine › HQPlayer on this machine, reached whatever the
+  // output), `link` (the HQPlayer screen's row to that page, under
+  // Connection) and `settings` ("HQPlayer's own settings", the HQPlayer
+  // screen's group right after Filter; '' until the host has read
+  // HQPlayer's files) — the owner's word of 2026-12-08 (MORE-BUILD-1 Q6),
+  // HQP-ORDER-1's order kept for the settings.
   // `refused`: a request the node did not take, { act, set }.
   // Where and as whom (B-305 item 2, B-303's class): the node's folder,
   // `cd ~/sautium` as the console setup makes it
   const HQP_HERE_SETUP = 'cd ~/sautium &amp;&amp; ./sautium hqplayer';
   function hqpHereHtml(said, refused) {
-    if (!said || !said.agent || !said.here) return { here: '', settings: '' };
+    if (!said || !said.agent || !said.here) return { here: '', settings: '', link: '' };
     const req = said.requests || {};
     if (!said.controllable) {
       // The host's word is asked at the node's start: until it answers
       // nothing is known to say
-      if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '' };
-      return { settings: '', here: `
+      if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '', link: '' };
+      return { settings: '', link: hqpHereLinkRow(said), here: `
         <section class="settings-group">
-          <div class="profile-group-label">HQPlayer on this computer</div>
           <section class="hqp-section">
           <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
             copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
@@ -11435,9 +11503,8 @@
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
         </section></section>`;
     }
-    return { settings, here: `
+    return { settings, link: hqpHereLinkRow(said), here: `
       <section class="settings-group">
-        <div class="profile-group-label">HQPlayer on this computer</div>
         <section class="hqp-section">
         <div class="hqp-row"><span class="hqp-row-label">State</span>
           <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : '—'}</span></div>
@@ -11447,6 +11514,74 @@
         ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
         ${actFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(actFailure)}</p>` : ''}
       </section></section>` };
+  }
+
+  // The HQPlayer screen's way to it, under Connection: its state, at a glance
+  function hqpHereLinkRow(said) {
+    const state = hqpHereState(said);
+    return `
+      <button class="hqp-row hqp-row-tap" type="button" data-go-here>
+        <span class="hqp-row-label">HQPlayer on this machine</span>
+        <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : ''}</span>
+        ${HQP_CHEVRON}
+      </button>`;
+  }
+
+  /* This machine › HQPlayer on this machine — #more/machine-hqplayer: its
+     state, the DAC with its standing state, Start / Stop / Restart, or the
+     setup line where the node does not know how HQPlayer runs yet. Reached
+     whatever the output (the owner's word of 2026-12-08), so the Pi's
+     HQPlayer can be stopped while another output plays. Drawn from
+     hqpHere's reads, in place where what it shows changed. */
+  let _machineHqpSub = null;
+  async function renderMachineHqplayer(root) {
+    const body = sectionFrame(root, 'HQPlayer on this machine', { back: 'more/machine' });
+    if (_machineHqpSub) _machineHqpSub.abort();
+    let here = null, shown = null;
+    const hereRefused = { act: '', set: '' };
+    function draw() {
+      if (!here) return;
+      const drawn = hqpHereHtml(here, hereRefused).here || settingsGroup({ rows:
+        '<div class="form-row stacked"><div class="row-stack-sub">The HQPlayer Sautium plays through is not on '
+        + 'this machine, or this node has no host agent to act on it.</div></div>' });
+      if (drawn === shown) return;
+      shown = drawn;
+      paintBody(body, drawn);
+    }
+    async function hereAct(act) {
+      const stuck = hqpHereState(here) === 'not_answering';
+      if (act === 'stop') {
+        const ok = await window.confirmDestructive({
+          title: 'Stop HQPlayer?',
+          message: 'Whatever plays through it stops — Sautium, and any other app that uses it.',
+          confirmText: 'Stop',
+        });
+        if (!ok) return;
+      } else if (act === 'restart' && !stuck && hqpPlaysThrough(here)) {
+        const ok = await window.confirmDestructive({
+          title: 'Restart HQPlayer?',
+          message: 'Playback stops for a few seconds; Sautium puts its own queue back; music another app was playing stays stopped until it is started there again.',
+          confirmText: 'Restart',
+        });
+        if (!ok) return;
+      }
+      hereRefused.act = await askHqpHere('hqplayer-' + act);
+      draw();
+      await hqpHere.read();
+    }
+    // a property, not a listener: a redraw of the section keeps its body
+    body.onclick = (e) => {
+      const act = e.target.closest('[data-here-act]');
+      if (act) onceInFlight(act, () => hereAct(act.dataset.hereAct));
+    };
+    const view = hqpHere.watch((said) => {
+      if (!document.contains(body)) { _machineHqpSub.abort(); _machineHqpSub = null; return; }
+      here = said;
+      draw();
+    });
+    const reconnect = libraryWake.onEvent('stream', () => hqpHere.read());
+    _machineHqpSub = { abort() { view.abort(); reconnect.abort(); } };
+    hqpHere.read();
   }
 
   // A toast's "HQPlayer settings" (hqpSettingsAction): the HQPlayer screen
@@ -11506,7 +11641,7 @@
     // HQPlayer on this computer, as the last read said it, and a request the
     // node did not take — under the block until the next tap
     let here = null;
-    let hereShown = { here: '', settings: '' };
+    let hereShown = { link: '', settings: '' };
     const hereRefused = { act: '', set: '' };
     // Why the last volume step did not go through, shown under the row until
     // a step does or the owner refreshes: volume gets no toast (CLAUDE.md §
@@ -11574,16 +11709,16 @@
     document.addEventListener('np-update', onDiagnosis);
     window.addEventListener('sautium:route', onRoute);
 
-    // HQPlayer on this computer and its own settings: each block drawn again
-    // in place at every read, only where what it shows changed — a button
-    // being pressed stays the same element. A connection that opens anew may
-    // have missed a word.
+    // The row to HQPlayer on this computer and its own settings: each drawn
+    // again in place at every read, only where what it shows changed — a
+    // button being pressed stays the same element. A connection that opens
+    // anew may have missed a word.
     function paintHere() {
-      const holders = { here: screen.querySelector('[data-hqp-here]'),
+      const holders = { link: screen.querySelector('[data-hqp-here-link]'),
                         settings: screen.querySelector('[data-hqp-here-settings]') };
-      if (!holders.here) return;       // the body is not drawn yet: renderBody draws it
+      if (!holders.link) return;       // the body is not drawn yet: renderBody draws it
       const drawn = hqpHereHtml(here, hereRefused);
-      for (const part of ['here', 'settings']) {
+      for (const part of ['link', 'settings']) {
         if (drawn[part] !== hereShown[part]) holders[part].innerHTML = drawn[part];
       }
       hereShown = drawn;
@@ -11600,27 +11735,6 @@
     const hereReconnect = libraryWake.onEvent('stream', () => hqpHere.read());
     hqpHere.read();
 
-    async function hereAct(act) {
-      const stuck = hqpHereState(here) === 'not_answering';
-      if (act === 'stop') {
-        const ok = await window.confirmDestructive({
-          title: 'Stop HQPlayer?',
-          message: 'Whatever plays through it stops — Sautium, and any other app that uses it.',
-          confirmText: 'Stop',
-        });
-        if (!ok) return;
-      } else if (act === 'restart' && !stuck && hqpPlaysThrough(here)) {
-        const ok = await window.confirmDestructive({
-          title: 'Restart HQPlayer?',
-          message: 'Playback stops for a few seconds; Sautium puts its own queue back; music another app was playing stays stopped until it is started there again.',
-          confirmText: 'Restart',
-        });
-        if (!ok) return;
-      }
-      hereRefused.act = await askHqpHere('hqplayer-' + act);
-      paintHere();
-      await hqpHere.read();
-    }
     async function hereSet(el) {
       const key = el.dataset.hereSet;
       const host = here.host || {};
@@ -11670,8 +11784,7 @@
       await hqpHere.read();
     }
     function onHereClick(e) {
-      const act = e.target.closest('[data-here-act]');
-      if (act) { onceInFlight(act, () => hereAct(act.dataset.hereAct)); return; }
+      if (e.target.closest('[data-go-here]')) { navigate('more/machine-hqplayer'); return; }
       const start = e.target.closest('[data-here-start]');
       if (start && !start.disabled) { onceInFlight(start, hereStart); return; }
       const set = e.target.closest('[data-here-set]');
@@ -11966,6 +12079,7 @@
           <section class="hqp-section">
           ${connBlock}
           ${hqpProfileRow(s.connected && window.currentStatus)}
+          <div class="stack-holder" data-hqp-here-link>${hereShown.link}</div>
           <p class="hqp-row-hint is-left" data-hqp-build-note${buildNote ? '' : ' hidden'}>${escapeHtml(buildNote)}</p>
           ${missingNote ? `<p class="hqp-row-hint is-left">${escapeHtml(missingNote)}</p>` : ''}
         </section></section>
@@ -12029,11 +12143,9 @@
         ${hqpBenchmarkBlock({ ...s, building })}
         ${hqpDiagnosticsBlock(s.diagnostics)}
         ${libraryBlock}
-
-        <div class="stack-holder" data-hqp-here>${hereShown.here}</div>
       `;
 
-      body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')
+      body.querySelectorAll('[data-hqp-here-link], [data-hqp-here-settings]')
         .forEach(holder => holder.addEventListener('click', onHereClick));
       body.querySelectorAll('[data-attempt]').forEach(row => {
         row.addEventListener('click', () => onceInFlight(row, () => openHqpDiagnosis(row.dataset.attempt)));
@@ -13515,7 +13627,7 @@
   }
 
   /* =====================================================================
-   * Profile + Audio chain (#more/profile)
+   * Profile (#more/profile) and My gear (#more/gear)
    * Mirrors docs/design/reference/claude-design-bundle/project/
    * Profile - Gear sheet.html. Three sub-views: own profile under the
    * More tab, peer profile under #profile/<key>, gear-item sheet
@@ -13855,7 +13967,7 @@
       </div>`;
 
   async function renderGearSystem(root) {
-    const body = sectionFrame(root, 'System analysis', { cls: 'gsys-screen', back: 'more/profile',
+    const body = sectionFrame(root, 'System analysis', { cls: 'gsys-screen', back: 'more/gear',
                                                          head: GEAR_HEAD('System analysis') });
     let data = null;
     try {
@@ -13960,7 +14072,7 @@
 
   async function renderGearAdvisor(root, opts) {
     opts = Object.assign({ target: 'harman', spkType: '', spkShape: '' }, opts || {});
-    const body = sectionFrame(root, 'Upgrade advisor', { cls: 'gsys-screen', back: 'more/profile',
+    const body = sectionFrame(root, 'Upgrade advisor', { cls: 'gsys-screen', back: 'more/gear',
                                                          head: GEAR_HEAD('Upgrade advisor') });
     const targetVariant = opts.target;
     let data = null;
@@ -14288,6 +14400,92 @@
     });
   }
 
+  /* ====== My gear — #more/gear (MORE-IA-2 § 3.2) ======
+     The audio chain: the gear list and Add gear, each device's page under
+     it, and — with a device in it — the chain as a whole (System analysis,
+     the Upgrade advisor). Profile's "My setup" until 2026-12-08. A
+     research state's change repaints each row's badge in place
+     (refreshProfileGearLive). */
+  async function renderGear(root) {
+    const body = sectionFrame(root, 'My gear');
+    let gear = null;
+    try {
+      const r = await fetch('/api/profile/gear');
+      if (r.ok) gear = await r.json();
+    } catch (_) { /* fall through */ }
+    if (!gear) {
+      paintBody(body, '<div class="placeholder">Could not load your gear.</div>');
+      return;
+    }
+    const byCategory = {};
+    for (const g of gear) (byCategory[g.category] || (byCategory[g.category] = [])).push(g);
+    const cats = GEAR_CATEGORIES.filter(c => byCategory[c.id] && byCategory[c.id].length);
+
+    const gearSection = cats.length === 0
+      ? `<div class="gear-list" style="padding:calc(18*var(--px));text-align:center;color:var(--color-text-muted);">
+           No gear yet. Tap <b style="color:var(--color-amber);">Add gear</b> to start your audio chain.
+         </div>`
+      : cats.map(cat => `
+          <div class="cat-header">
+            <span class="cat-name">${cat.label}</span>
+            <span class="cat-count">${byCategory[cat.id].length}</span>
+          </div>
+          <div class="gear-list">
+            ${byCategory[cat.id].map(g => `
+              <button class="gear-row" data-gear-id="${g.id}">
+                <div class="gear-info">
+                  <div class="gear-line1">
+                    <span class="gear-brand">${escapeProfileHtml(g.brand)}</span>
+                    <span class="gear-model">${escapeProfileHtml(g.model)}</span>
+                  </div>
+                  <div class="gear-line2">
+                    ${statusBadgeHTML(g.status)}
+                    ${researchChipHTML(g)}
+                  </div>
+                </div>
+                <span class="gear-chev">${PROFILE_ICONS.chev}</span>
+              </button>
+            `).join('')}
+          </div>
+        `).join('');
+
+    paintBody(body, `
+        <section class="settings-group">
+          <div class="profile-section-head">
+            <h3>Your audio chain</h3>
+            <button class="add-btn" data-add-gear><span class="plus">+</span>Add gear</button>
+          </div>
+          ${gearSection}
+        </section>
+        ${gear.length ? settingsGroup({ label: 'Your chain as a whole', rows: `
+          <div class="form-row is-clickable" data-go-system>
+            <span class="form-label">System analysis</span>
+            <span class="form-actions">
+              <span class="form-value action">Pair matrix</span>
+              <span class="link-chev">${PROFILE_ICONS.chev}</span>
+            </span>
+          </div>
+          <div class="form-row is-clickable" data-go-advisor>
+            <span class="form-label">Upgrade advisor</span>
+            <span class="form-actions">
+              <span class="form-value action">Plateau &amp; candidates</span>
+              <span class="link-chev">${PROFILE_ICONS.chev}</span>
+            </span>
+          </div>` }) : ''}`);
+
+    root.querySelectorAll('[data-gear-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = gear.find(g => g.id === btn.dataset.gearId);
+        if (item) navigate('more/gear/' + item.gear_model_id);
+      });
+    });
+    root.querySelector('[data-add-gear]').addEventListener('click', () => addGearSheet.open());
+    const sysEntry = root.querySelector('[data-go-system]');
+    if (sysEntry) sysEntry.addEventListener('click', () => navigate('more/gear-system'));
+    const advEntry = root.querySelector('[data-go-advisor]');
+    if (advEntry) advEntry.addEventListener('click', () => navigate('more/gear-advisor'));
+  }
+
   async function renderProfile(root) {
     // Its edit opens on the profile read below: there is none to edit before it
     const body = sectionFrame(root, 'Profile', { cls: 'screen-profile', head: `
@@ -14338,39 +14536,6 @@
     // one is never shown, though a contact made from it still works.
     const shareCode = (account && account.share_code) || '';
 
-    const gear = profile.gear || [];
-    const byCategory = {};
-    for (const g of gear) (byCategory[g.category] || (byCategory[g.category] = [])).push(g);
-    const cats = GEAR_CATEGORIES.filter(c => byCategory[c.id] && byCategory[c.id].length);
-
-    const gearSection = cats.length === 0
-      ? `<div class="gear-list" style="padding:calc(18*var(--px));text-align:center;color:var(--color-text-muted);">
-           No gear yet. Tap <b style="color:var(--color-amber);">Add gear</b> to start your audio chain.
-         </div>`
-      : cats.map(cat => `
-          <div class="cat-header">
-            <span class="cat-name">${cat.label}</span>
-            <span class="cat-count">${byCategory[cat.id].length}</span>
-          </div>
-          <div class="gear-list">
-            ${byCategory[cat.id].map(g => `
-              <button class="gear-row" data-gear-id="${g.id}">
-                <div class="gear-info">
-                  <div class="gear-line1">
-                    <span class="gear-brand">${escapeProfileHtml(g.brand)}</span>
-                    <span class="gear-model">${escapeProfileHtml(g.model)}</span>
-                  </div>
-                  <div class="gear-line2">
-                    ${statusBadgeHTML(g.status)}
-                    ${researchChipHTML(g)}
-                  </div>
-                </div>
-                <span class="gear-chev">${PROFILE_ICONS.chev}</span>
-              </button>
-            `).join('')}
-          </div>
-        `).join('');
-
     paintBody(body, `
         <div class="identity-block">
           <button class="avatar-big" data-avatar-upload type="button" aria-label="upload avatar">
@@ -14394,6 +14559,7 @@
           </p>
         </div>
 
+        <section class="settings-group">
         <div class="profile-group-label">Account</div>
         <div class="form-group">
           ${emailRowHTML(account, emailStatus)}
@@ -14405,14 +14571,12 @@
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>
-          <div class="form-row is-clickable" data-action="backup">
-            <span class="form-label">Backup</span>
-            <span class="form-actions">
-              <span class="form-value" data-backup-line>…</span>
-              <span class="form-value action">Back up now</span>
-              <span class="link-chev">${PROFILE_ICONS.chev}</span>
-            </span>
-          </div>
+        </div>
+        </section>
+
+        <section class="settings-group">
+        <div class="profile-group-label">Devices</div>
+        <div class="form-group">
           <div class="form-row is-clickable" data-action="add-device">
             <span class="form-label">Add a device</span>
             <span class="form-actions">
@@ -14426,6 +14590,26 @@
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>
+        </div>
+        </section>
+
+        <section class="settings-group">
+        <div class="profile-group-label">Backup</div>
+        <div class="form-group">
+          <div class="form-row is-clickable" data-action="backup">
+            <span class="form-label">Backup</span>
+            <span class="form-actions">
+              <span class="form-value" data-backup-line>…</span>
+              <span class="form-value action">Back up now</span>
+              <span class="link-chev">${PROFILE_ICONS.chev}</span>
+            </span>
+          </div>
+        </div>
+        </section>
+
+        <section class="settings-group">
+        <div class="profile-group-label">Listening services</div>
+        <div class="form-group">
           ${(() => {
             const lfmUser = (config && config.lastfm_username) || '';
             const lfmOn   = !!(config && config.lastfm_authorized);
@@ -14484,51 +14668,18 @@
               </div>`;
           })()}
         </div>
+        </section>
 
-        <div class="profile-group-label" data-history-label hidden>Listening history</div>
-        ${(config && config.lastfm_authorized) ? '<div data-history="lastfm"></div>' : ''}
-        <div data-history="listenbrainz"></div>
-
-        <div data-hw-block></div>
-
-        <div class="profile-section-head">
-          <h3>My setup</h3>
-          <button class="add-btn" data-add-gear><span class="plus">+</span>Add gear</button>
-        </div>
-        ${gearSection}
-        ${gear.length ? `
-        <button class="form-row is-clickable gsys-entry" data-go-system>
-          <span class="form-label">System analysis</span>
-          <span class="form-actions">
-            <span class="form-value action">Pair matrix</span>
-            <span class="link-chev">${PROFILE_ICONS.chev}</span>
-          </span>
-        </button>
-        <button class="form-row is-clickable gsys-entry" data-go-advisor>
-          <span class="form-label">Upgrade advisor</span>
-          <span class="form-actions">
-            <span class="form-value action">Plateau &amp; candidates</span>
-            <span class="link-chev">${PROFILE_ICONS.chev}</span>
-          </span>
-        </button>` : ''}
+        <section class="settings-group" data-history-label hidden>
+        <div class="profile-group-label">Listening history</div>
+        ${(config && config.lastfm_authorized) ? '<div class="stack-holder" data-history="lastfm"></div>' : ''}
+        <div class="stack-holder" data-history="listenbrainz"></div>
+        </section>
 
     `);
 
-    _loadHwBlock(root);
     _loadHistoryBlocks(root);
     wireIdentityCopy(root);
-
-    root.querySelectorAll('[data-gear-id]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const item = gear.find(g => g.id === btn.dataset.gearId);
-        if (item) navigate('more/gear/' + item.gear_model_id);
-      });
-    });
-    root.querySelector('[data-add-gear]').addEventListener('click', () => addGearSheet.open());
-    const sysEntry = root.querySelector('[data-go-system]');
-    if (sysEntry) sysEntry.addEventListener('click', () => navigate('more/gear-system'));
-    const advEntry = root.querySelector('[data-go-advisor]');
-    if (advEntry) advEntry.addEventListener('click', () => navigate('more/gear-advisor'));
     // The header is the frame's, kept across redraws: its one handler is
     // this read's profile
     const edit = root.querySelector('[data-edit-toggle]');
@@ -14540,6 +14691,14 @@
     // re-renders it (and wires the click handler if needed) when the
     // status fetch returns.
     _refreshEmailRow(root, account);
+    // The email line's words know which node this is (a Nano does not earn
+    // its identity by computing): the hardware answer the page holds
+    nodeHardware().then(hw => {
+      const line = root.querySelector('[data-email-line]');
+      if (!hw || !line || line.dataset.nano === (hw.nano ? '1' : '0')) return;
+      line.dataset.nano = hw.nano ? '1' : '0';
+      if (!line.hidden) paintEmailLine(root, { verified: false });
+    });
 
     const lfmRow = root.querySelector('[data-action="lastfm"]');
     if (lfmRow) lfmRow.addEventListener('click', () => openLastfmAuthFlow());
@@ -14786,7 +14945,7 @@
   /* ---------- Notices: toasts, the strip, the rows ----------
      A toast is a signal that a condition began (or that something the
      user did finished off-screen), never where the fact lives: a state
-     shows on its own domain's screen (the network's lines as Sync & P2P's
+     shows on its own domain's screen (the network's lines as Network's
      rows), and a toast of a condition lasts while it does. The passive toast takes no
      pointer events — a tap goes to whatever is beneath it, and the second
      tap of a double-tap cannot land on it — and only a toast with an
@@ -14796,7 +14955,7 @@
 
      The server publishes the whole ACTIVE SET on /api/events ('notice')
      — a snapshot, never single events — and this side diffs it. Each notice
-     names its `domain`: `network` is a line of Sync & P2P (its rows, a timed
+     names its `domain`: `network` is a line of Network (its rows, a timed
      toast at its onset); every other state is a lasting toast at its onset,
      gone with the snapshot that no longer carries it, and its standing state
      shows on its own domain's screen. An onset the tab has met is no news
@@ -14857,7 +15016,7 @@
       switch (d.reason) {
         case 'sharing_off':
           return { title: 'P2P sharing is off',
-                   text: `${who} wait for their albums: with sharing off this node asks no other node for catalog data. Turn sharing on in More → Sync &amp; P2P to recognise them.` };
+                   text: `${who} wait for their albums: with sharing off this node asks no other node for catalog data. Turn sharing on in More › Network to recognise them.` };
         case 'rate_limited':
           return { title: 'Catalog data delayed',
                    text: `The catalog node asked to slow down — ${who} still wait for their albums. Asked again with the next network pass${sched}.` };
@@ -14880,7 +15039,7 @@
       switch (d.reason) {
         case 'sharing_off':
           return { title: 'P2P sharing is off',
-                   text: `${who} wait for their listening statistics: with sharing off this node asks no other node for them. Turn sharing on in More → Sync &amp; P2P to fetch them.` };
+                   text: `${who} wait for their listening statistics: with sharing off this node asks no other node for them. Turn sharing on in More › Network to fetch them.` };
         case 'rate_limited':
           return { title: 'Listening statistics delayed',
                    text: `The statistics node asked to slow down — ${who} still wait for their listening statistics. Asked again with the next network pass${sched}.` };
@@ -15042,7 +15201,8 @@
              why: () => navigate('more/hqplayer') };
   };
   // HQPlayer's DAC left and has not come back (backend/hqp_here.py, the
-  // kernel's word): its standing state is the HQPlayer screen's DAC row.
+  // kernel's word): its standing state is the DAC row of This machine ›
+  // HQPlayer on this machine, where its action leads.
   // The restart is promised only where the node makes it (`restarts`: a
   // host agent and the unit it recorded — B-235).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
@@ -15050,6 +15210,7 @@
     text: n.data && n.data.restarts
       ? 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.'
       : 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering until it is restarted.',
+    action: { label: 'HQPlayer on this machine', run: () => navigate('more/machine-hqplayer') },
   });
   NOTICE_COPY['tools.missing'] = n => ({
     title: 'Media tools missing',
@@ -15193,6 +15354,7 @@
     title: 'The power supply is too weak',
     text: 'This machine\'s supply dropped under its voltage: under load it can switch off, ' +
           'and a disk can lose what it was writing. Use the board\'s official power supply.',
+    action: { label: 'This machine', run: () => navigate('more/machine') },
   });
   // A signed release newer than the one this node runs, found by the host
   // agent's check (backend/routers/host.py), and how the last update ended
@@ -15200,8 +15362,8 @@
   NOTICE_COPY['update.available'] = n => {
     const release = escapeHtml(String((n.data && n.data.release) || '').replace(/^v/, ''));
     return { title: `Sautium ${release} is available`,
-             text: 'Update from More › Profile › Hardware profile.',
-             action: { label: 'Update', run: () => navigate('more/profile') } };
+             text: 'Update from More › This machine.',
+             action: { label: 'Update', run: () => navigate('more/machine') } };
   };
   NOTICE_COPY['update.result'] = n => {
     const d = n.data || {};
@@ -15223,7 +15385,7 @@
       return { title: `${name} needs a newer version`,
                text: `${vendor} no longer accepts ${name} ${version}, the version this Sautium carries${asks}. `
                    + 'The next Sautium update brings a newer one; until then you can pick another assistant.',
-               action: d.update ? { label: 'Update', run: () => navigate('more/profile') }
+               action: d.update ? { label: 'Update', run: () => navigate('more/machine') }
                                 : { label: 'AI assistant', run: () => navigate('more/ai') } };
     };
   }
@@ -15704,11 +15866,11 @@
   };
   window.notices = notices;
 
-  /* The network's lines, Sync & P2P's rows — its own background conditions
+  /* The network's lines, Network's first group — its own background conditions
      (the slices, MusicBrainz's confirmations), needing no attention. Every
      other domain's notice is a toast and its state on its own screen, never
      a row here. A copy's buttons are the row's too, beside the title in the
-     toast's order (Why?, then its action); renderSync runs them, from one
+     toast's order (Why?, then its action); renderNetwork runs them, from one
      listener on the block the rows are redrawn in. */
   function _renderNoticeRows() {
     const items = notices.list().filter(n => n.domain === 'network');
@@ -15775,12 +15937,14 @@
           ? ` <button class="btn-link" type="button" data-action="bench-leave" data-run="${Number(n.data.run)}">${escapeHtml(c.action.label)}</button>` : '';
         return `<p class="hqp-row-hint is-left">${c.text}${button}</p>`;
       }).join(''),
-    // HQPlayer › HQPlayer on this computer, under the DAC's row: what its
+    // This machine › HQPlayer on this machine, under the DAC's row: what its
     // leaving means, while it stays away
     'hqplayer-dac': () => {
       const n = notices.get('hqplayer.dac_gone');
       return n ? `<p class="hqp-row-hint is-left">${noticeCopy(n).text}</p>` : '';
     },
+    // Network, first: the network's own lines (_renderNoticeRows)
+    network: () => settingsGroup({ card: _renderNoticeRows() }),
     // Streaming library › Providers: each provider not answering, or that
     // stepped aside in its own words with its Check again; none, no block
     providers: () => {
@@ -16548,7 +16712,7 @@
           return;
         }
         this.close();
-        if (parseHash().startsWith('more/profile')) render();
+        if (parseHash() === 'more/gear') render();
       } catch (err) {
         msg.style.color = 'var(--color-negative)';
         msg.textContent = String(err);
@@ -16564,7 +16728,7 @@
   // One device's page: its frame drawn at the mount under the word "Gear",
   // the device's category put in that title when the device is read
   const gearFrame = (root, modelId) => sectionFrame(root, 'Gear', {
-    cls: 'screen-gear-detail', back: 'more/profile', head: GEAR_HEAD('Gear'), frame: `gear/${modelId}` });
+    cls: 'screen-gear-detail', back: 'more/gear', head: GEAR_HEAD('Gear'), frame: `gear/${modelId}` });
 
   async function renderGearDetail(root, modelId) {
     const body = gearFrame(root, modelId);
@@ -16847,7 +17011,7 @@
           const r = await fetch('/api/profile/gear/' + g.id, { method: 'DELETE' });
           if (!r.ok) { console.error('delete gear failed', r.status, await r.text()); return; }
         } catch (err) { console.error('delete gear error', err); return; }
-        goBack('more/profile');
+        goBack('more/gear');
       }));
       const retryBtn = root.querySelector('[data-retry-research]');
       if (retryBtn) retryBtn.addEventListener('click', async () => {
@@ -17022,7 +17186,7 @@
    * Settings (#more/settings)
    * Mirrors docs/design/reference/claude-design-bundle/project/
    * Settings.html. Four stacked sections (Library / AI assistant /
-   * Sync & P2P / Audio output) with three rendering states driven by
+   * Network / Audio output) with three rendering states driven by
    * the /api/settings payload: default, in-flight (scanning), empty
    * library (first-run).
    * ===================================================================== */
@@ -18086,8 +18250,11 @@
         </div>${pauses}`;
   }
 
-  function _renderSync(sync) {
-    return _renderNoticeRows() + _renderSyncSettings(sync);
+  // Network's groups: the network's own lines, then Sharing, Relay, Now
+  // (MORE-IA-2 § 3.2). Background work and Headroom are This machine's,
+  // Re-analyze synced audio Library's, the support rows Support's.
+  function _renderNetwork(sync) {
+    return noticeState('network') + _renderNetworkSettings(sync);
   }
 
   // What the switch does, both ways: a node that does not give does not
@@ -18103,7 +18270,7 @@
     + 'network\'s lookup table, keeps its chats, friends and support contact, relays while Relay for '
     + 'others is on, and has the analysis it signed stamped.';
 
-  function _renderSyncSettings(sync) {
+  function _renderNetworkSettings(sync) {
     const on = !!sync.p2p_enabled;
     const interval = sync.auto_interval_min;
     const intervalLabel = (AUTO_SYNC_OPTIONS.find(o => o.id === (interval || 0)) || AUTO_SYNC_OPTIONS[0]).label;
@@ -18117,36 +18284,34 @@
     const rareLine = !limit ? '' : sync.rare_mode
       ? `On — the network is ~${estimate} nodes, too many for the node key alone.`
       : `Held until the network passes ~1000 nodes${estimate != null ? ` (now ~${estimate})` : ''} — the node key still lists everyone.`;
-    const bgEnrich = !!sync.background_enrichment;
-    const bgStatusLine = _bgEnrichStatusLine(sync.background_status, bgEnrich);
 
-    // Relaying and support diagnostics run whatever P2P sharing says, so
-    // their switches — and the Support row, what left for support — show in
-    // both states: a switch hidden while its work goes on is no switch.
-    const relayRow = `
+    // Relaying runs whatever P2P sharing says, so its group shows in both
+    // states: a switch hidden while its work goes on is no switch.
+    const relay = settingsGroup({ label: 'Relay', rows: `
         <div class="form-row">
           <span class="form-label">Relay for others</span>
           <button class="toggle ${sync.relay_enabled ? 'on' : ''}" data-action="toggle-relay"><span class="knob"></span></button>
-        </div>`;
-    const diagnosticsRow = `
-        <div class="form-row">
-          <span class="form-label">Share diagnostics with support</span>
-          <button class="toggle ${sync.support && sync.support.enabled ? 'on' : ''}" data-action="toggle-support"><span class="knob"></span></button>
-        </div>`;
-    // A request waiting for the person makes the row its way in: the label
-    // is the button that opens the request sheet
-    const waiting = !!(sync.support && sync.support.enabled && (sync.support.requests || []).length);
-    const supportRow = `
-        <div class="form-row">
-          <span class="form-label">Support</span>
-          ${waiting
-            ? `<button class="btn-link" type="button" data-action="review-support" data-guide="support_request" data-guide-scroll>${escapeProfileHtml(supportLabel(sync.support))}</button>`
-            : `<span class="form-value mono" title="${escapeProfileHtml(supportDetail(sync.support))}">${escapeProfileHtml(supportLabel(sync.support))}</span>`}
         </div>
-        ${sync.host_agent ? `<div class="form-row">
-          <span class="form-label"></span>
-          <button class="btn-link" type="button" data-action="host-diagnostics">Diagnostics from this machine</button>
-        </div>` : ''}`;
+        ${sync.relay_enabled && sync.relay_clients ? `<div class="form-row">
+          <span class="form-label">Relaying for</span>
+          <span class="form-value mono">${fmtNum(sync.relay_clients)} node${sync.relay_clients === 1 ? '' : 's'}</span>
+        </div>` : ''}` });
+
+    if (!on) {
+      // Sharing OFF — consolidated explainer in place of its detail rows
+      return settingsGroup({ label: 'Sharing', rows: `
+          <div class="form-row">
+            <span class="form-label">P2P sharing</span>
+            <button class="toggle" data-action="toggle-p2p"><span class="knob"></span></button>
+          </div>
+          <div class="form-row stacked">
+            <div class="row-stack">
+              <span class="row-stack-label" style="color:var(--color-text-dim);">Auto-sync · Rare-artist keys · Carry for others</span>
+              <span></span>
+            </div>
+            <div class="row-stack-sub">${escapeProfileHtml(SHARING_OFF_LINE)}</div>
+          </div>` }) + relay;
+    }
 
     // "Pass on what this node holds": the serving side of sharing, a switch
     // of its own — shown only where it is off or the node is Nano (born with
@@ -18160,37 +18325,7 @@
           ? 'This node answers other Sautium nodes that ask for what it holds.'
           : 'Off: this node asks other nodes and takes what they hold, and answers none of them.'}</div></div>`;
 
-    if (!on) {
-      // Sharing OFF — consolidated explainer in place of the three
-      // detail rows. Background enrichment toggle still visible
-      // because it's not gated on P2P.
-      return `
-        <div class="form-group">
-          <div class="form-row">
-            <span class="form-label">P2P sharing</span>
-            <button class="toggle ${on ? 'on' : ''}" data-action="toggle-p2p"><span class="knob"></span></button>
-          </div>
-          <div class="form-row stacked">
-            <div class="row-stack">
-              <span class="row-stack-label" style="color:var(--color-text-dim);">Auto-sync · Rare-artist keys · Carry for others</span>
-              <span></span>
-            </div>
-            <div class="row-stack-sub">${escapeProfileHtml(SHARING_OFF_LINE)}</div>
-          </div>
-          <div class="form-row">
-            <span class="form-label">Background enrichment</span>
-            <button class="toggle ${bgEnrich ? 'on' : ''}" data-action="toggle-bg-enrich"><span class="knob"></span></button>
-          </div>
-          ${bgStatusLine}
-          ${relayRow}
-          ${diagnosticsRow}
-          ${supportRow}
-        </div>
-      `;
-    }
-
-    return `
-      <div class="form-group">
+    return settingsGroup({ label: 'Sharing', rows: `
         <div class="form-row">
           <span class="form-label">P2P sharing</span>
           <button class="toggle on" data-action="toggle-p2p"><span class="knob"></span></button>
@@ -18218,22 +18353,7 @@
             ${escapeProfileHtml(carryLabel)}
             <span class="chev">${SETTINGS_ICONS.chev}</span>
           </button>
-        </div>
-        <div class="form-row">
-          <span class="form-label">Background enrichment</span>
-          <button class="toggle ${bgEnrich ? 'on' : ''}" data-action="toggle-bg-enrich"><span class="knob"></span></button>
-        </div>
-        ${bgStatusLine}
-        <div class="form-row">
-          <span class="form-label">Re-analyze synced audio</span>
-          <button class="toggle ${sync.reanalyze_imported ? 'on' : ''}" data-action="toggle-reanalyze"><span class="knob"></span></button>
-        </div>
-        ${relayRow}
-        ${diagnosticsRow}
-        ${sync.relay_enabled && sync.relay_clients ? `<div class="form-row">
-          <span class="form-label">Relaying for</span>
-          <span class="form-value mono">${fmtNum(sync.relay_clients)} node${sync.relay_clients === 1 ? '' : 's'}</span>
-        </div>` : ''}
+        </div>` }) + relay + settingsGroup({ label: 'Now', rows: `
         <div class="form-row stacked">
           <div class="row-stack">
             <span class="row-stack-label">Last sync</span>
@@ -18261,16 +18381,9 @@
           <span class="form-value mono" title="${escapeProfileHtml(identityDetail(sync.identity))}">${escapeProfileHtml(identityLabel(sync.identity))}</span>
         </div>
         <div class="form-row">
-          <span class="form-label">Headroom</span>
-          <span class="form-value mono" data-sync-load title="${escapeProfileHtml(loadDetail(sync.load))}">${escapeProfileHtml(loadLabel(sync.load))}</span>
-        </div>
-        <div class="form-row">
           <span class="form-label">Market</span>
           <span class="form-value mono" data-sync-gate title="${escapeProfileHtml(gateDetail(sync.gate))}">${escapeProfileHtml(gateLabel(sync.gate))}</span>
-        </div>
-        ${supportRow}
-      </div>
-    `;
+        </div>` });
   }
 
   // Support diagnostics: what left this node for the Sautium master and
@@ -19959,7 +20072,7 @@
   const DUMPS_NOT_ON_NANO = 'Not offered on this node. The MusicBrainz catalogue alone is a 7.5 GB download '
     + 'that takes about 21 GB in the database and hours to load — more than a Nano node is set up for. This node '
     + 'settles artist and album names, and listening statistics, from other Sautium nodes\' answers instead.';
-  // Under the models row on More › Profile, where the databases are not offered
+  // Under the models row on More › This machine, where the databases are not offered
   const DUMPS_ON_A_FULL_NODE = 'Offline databases (the MusicBrainz catalogue, 7.5 GB) are offered on a full node: turning the AI models on makes this one.';
 
   // The node's hardware answer (GET /api/settings/hardware) as the page last
@@ -20067,9 +20180,9 @@
     _dumpStreamCtrl = libraryWake.on(refresh);
   }
 
-  /* Hardware profile block (Profile screen) — read-only info. Selection is
+  /* This machine's Hardware group — read-only info. Selection is
      automatic (backend auto-detects full/standard/lite; SAUTIUM_PROFILE env
-     is the only override, for diagnostics). Loads itself after render. */
+     is the only override, for diagnostics). */
   // "cuda · 17.2 GB · 32 cores" named neither what the 17.2 was (VRAM, in
   // decimal GB) nor the card — the owner of a 16 GB / 32 GB machine asked
   // where the number came from. Figures come in GiB now; the RAM is what
@@ -20234,101 +20347,175 @@
         </div>${sub ? `<div class="row-stack-sub">${escapeProfileHtml(sub)}</div>` : ''}</div>`;
   }
 
-  /* Hardware profile block (Profile screen): this node's tier — automatic,
-     SAUTIUM_PROFILE env its only override, for diagnostics — the owner's
-     model switch, what it runs, and on a node its image holds the update
-     (through the host agent) and the restart. Loads itself after render and
-     follows the host agent's answers among the Library's words. */
-  let _hwBlockSub = null;
-  async function _loadHwBlock(root) {
-    const holder = root.querySelector('[data-hw-block]');
-    if (!holder) return;
-    if (_hwBlockSub) _hwBlockSub.abort();
-    // A Library wake is also a scan's or a backup's progress,
-    // several a second: it re-reads the host's side alone — the agent's
-    // answers and which run of the node answers — and reads the node's own
-    // state again only when that moved (an update ended, the node
-    // restarted: the stream's first word after it reconnects is a wake).
-    // The block is drawn again only where what it shows has changed.
-    const here = (fn) => () => {
-      if (!document.contains(holder)) { _hwBlockSub.abort(); _hwBlockSub = null; return; }
-      fn();
-    };
-    // The quiet hours' edges are words of their own: the row's "Quiet now"
-    const subs = [libraryWake.on(here(() => paint(false))), libraryWake.onEvent('quiet', here(() => paint()))];
-    _hwBlockSub = { abort: () => subs.forEach(sub => sub.abort()) };
-    let hw = null, host = { available: false, requests: {}, offered: null }, shown = null;
+  /* ====== This machine — #more/machine (MORE-IA-2 § 3.2, MORE-IA-1 § 5) ======
+     Keeping the box well: what runs and its update, the restart, the
+     hardware and its supply, HQPlayer on it, the models, the quiet hours,
+     the background work, the disk. Several reads, each group keeping its
+     live word (MORE-MACHINE-1 § 0.5) — never one aggregate route: the
+     node's hardware answer (the `quiet` word, a node that came back), the
+     host agent's answers (each Library wake re-reads them, and the node's
+     answer again only when they moved: an update ended, the node
+     restarted), HQPlayer here (hqpHere's own reads) and the sharing state
+     for Background work and Headroom (a Library wake; the `load` word
+     painted in place, nothing fetched). Each group is drawn again only
+     where what it shows changed, a button under a finger staying the same
+     element. */
+  const MACHINE_GROUPS = ['sautium', 'hardware', 'hqplayer', 'models', 'quiet', 'background', 'disk'];
+  let _machineSub = null;
 
-    async function paint(whole = true) {
-      try {
-        if (whole || !hw) {
-          const rh = await fetch('/api/settings/hardware');
-          if (rh.ok) hw = await rh.json();
-        }
-        const ro = await fetch('/api/host');
-        const answered = ro.ok ? await ro.json() : host;
-        if (!whole && hw && JSON.stringify(answered) !== JSON.stringify(host)) {
-          // The host's side is taken as moved only with the node's state
-          // read for it: a read that failed is made again at the next wake
-          const rh = await fetch('/api/settings/hardware');
-          if (!rh.ok) return;
-          hw = await rh.json();
-        }
-        host = answered;
-      } catch (_) { if (!whole) return; }
-      if (!hw) { holder.innerHTML = ''; shown = null; return; }
-      const state = JSON.stringify([hw, host]);
-      if (state === shown) return;
-      shown = state;
-      const d = hw.detected || {};
-      const cache = hw.models_cache_bytes || 0;
-      holder.innerHTML = `
-        <div class="profile-group-label">Hardware profile</div>
-        <div class="form-group" data-guide="this_node">
-          <div class="form-row"><span class="form-label">Active</span><span class="form-value">${escapeProfileHtml(hwProfileName(hw))}${hw.source === 'env' ? ' · env override' : ''}</span></div>
-          <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
-            ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
-            : 'Scales analysis, model pre-warm and background load.'}</div></div>
-          ${hwModelsRow(hw)}
-          ${hwModelsKeptRow(hw)}
-          ${hwQuietRow(hw)}
-          ${cache ? `<div class="form-row stacked"><div class="row-stack">
-            <div class="row-stack-pair">
-              <span class="row-stack-label">Downloaded models</span>
-              <span class="row-stack-value mono">${escapeProfileHtml(fmtBytes(cache))}</span>
-            </div>
-            <button class="profile-btn secondary" type="button" data-action="models-cache-remove">Remove</button>
-          </div></div>` : ''}
-          ${hwSoftwareRow(hw, host)}
-          ${hw.restartable ? `<div class="form-row stacked"><div class="row-stack">
-            <div class="row-stack-pair">
-              <span class="row-stack-label">This machine</span>
-              <span class="row-stack-value">${escapeProfileHtml(hw.machine || '—')}</span>
-            </div>
-            <button class="profile-btn secondary" type="button" data-action="restart-node">Restart Sautium</button>
-          </div></div>` : ''}
-        </div>`;
-      wire(hw);
-      // Shown: the one-time mark of a node born with a preset is retired,
-      // and the Email row's line knows which node this is
-      guide.paint();
-      guide.seen('this_node');
-      // A release offered is shown with its Update: its mark is retired
-      // until a newer one is offered
-      if (host.offered) guide.seen('update');
-      const emailLine = root.querySelector('[data-email-line]');
-      if (emailLine && emailLine.dataset.nano !== (hw.nano ? '1' : '0')) {
-        emailLine.dataset.nano = hw.nano ? '1' : '0';
-        if (!emailLine.hidden) paintEmailLine(root, { verified: false });
+  // "Sautium": what runs here, its update through the host agent, the restart
+  function machineSautiumGroup(hw, host) {
+    return settingsGroup({ label: 'Sautium', rows: hwSoftwareRow(hw, host),
+      buttons: hw.restartable ? '<div class="btn-row single"><button class="btn btn-secondary" type="button" '
+        + 'data-action="restart-node">Restart Sautium</button></div>' : '' });
+  }
+
+  // "Hardware": the board, the profile it gave this node, and the headroom
+  // the network's pricing reads (where sharing is on)
+  function machineHardwareGroup(hw, sync) {
+    const d = hw.detected || {};
+    const machine = hw.machine ? `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
+        <span class="row-stack-label">Machine</span>
+        <span class="row-stack-value">${escapeProfileHtml(hw.machine)}</span></div></div></div>` : '';
+    const headroom = sync && sync.p2p_enabled ? `<div class="form-row">
+        <span class="form-label">Headroom</span>
+        <span class="form-value mono" data-sync-load title="${escapeProfileHtml(loadDetail(sync.load))}">${escapeProfileHtml(loadLabel(sync.load))}</span>
+      </div>` : '';
+    return settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide="this_node"', rows: `${machine}
+      <div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${escapeProfileHtml(hwProfileName(hw))}${hw.source === 'env' ? ' · env override' : ''}</span></div>
+      <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
+        ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
+        : 'Scales analysis, model pre-warm and background load.'}</div></div>
+      ${headroom}` });
+  }
+
+  // "HQPlayer on this machine": the way to its page, with its state — only
+  // where the HQPlayer this node drives is here and an agent can act on it
+  function machineHqpGroup(said) {
+    if (!said || !said.agent || !said.here) return '';
+    const state = hqpHereState(said);
+    return settingsGroup({ label: 'HQPlayer on this machine', rows: `
+      <div class="form-row is-clickable" data-action="machine-hqplayer">
+        <span class="form-label">HQPlayer</span>
+        <span class="form-actions">
+          <span class="form-value">${state ? HQP_HERE_WORDS[state] : ''}</span>
+          <span class="link-chev">${PROFILE_ICONS.chev}</span>
+        </span>
+      </div>` });
+  }
+
+  // The databases' night window, named beside the quiet hours (B-291: the
+  // two windows meet) and leading to it — where the databases are offered
+  function machineDumpWindowRow(hw) {
+    const w = hw.dumps_window;
+    if (!w || !dumpsOffered(hw)) return '';
+    return `<div class="form-row is-clickable" data-action="dump-window">
+        <span class="form-label">Database updates</span>
+        <span class="form-actions">
+          <span class="form-value">${escapeProfileHtml(`from ${_dumpWindowStartLabel(w)}, for ${w.hours === 1 ? '1 hour' : `${w.hours} hours`}`)}</span>
+          <span class="link-chev">${PROFILE_ICONS.chev}</span>
+        </span>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">Offline databases keep their own window.</div></div>`;
+  }
+
+  function machineBackgroundGroup(sync) {
+    const on = !!sync.background_enrichment;
+    return settingsGroup({ label: 'Background work', rows: `
+      <div class="form-row">
+        <span class="form-label">Background enrichment</span>
+        <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
+      </div>
+      ${_bgEnrichStatusLine(sync.background_status, on)}` });
+  }
+
+  function machineDiskGroup(hw) {
+    const cache = hw.models_cache_bytes || 0;
+    return !cache ? '' : settingsGroup({ label: 'Disk', rows: `<div class="form-row stacked"><div class="row-stack">
+        <div class="row-stack-pair">
+          <span class="row-stack-label">Downloaded models</span>
+          <span class="row-stack-value mono">${escapeProfileHtml(fmtBytes(cache))}</span>
+        </div>
+        <button class="profile-btn secondary" type="button" data-action="models-cache-remove">Remove</button>
+      </div></div>` });
+  }
+
+  async function renderMachine(root) {
+    const body = sectionFrame(root, 'This machine');
+    if (_machineSub) _machineSub.abort();
+    let hw = null, host = { available: false, requests: {}, offered: null }, sync = null, here = null;
+    const shown = new Map();
+    paintBody(body, MACHINE_GROUPS.map(g => `<div class="stack-holder" data-machine-group="${g}"></div>`).join(''));
+
+    function draw() {
+      if (!hw || !document.contains(body)) return;
+      const html = {
+        sautium: machineSautiumGroup(hw, host),
+        hardware: machineHardwareGroup(hw, sync),
+        hqplayer: machineHqpGroup(here),
+        models: settingsGroup({ label: 'AI models', rows: hwModelsRow(hw) + hwModelsKeptRow(hw) }),
+        quiet: settingsGroup({ label: 'Quiet hours', rows: hwQuietRow(hw) + machineDumpWindowRow(hw) }),
+        background: sync ? machineBackgroundGroup(sync) : '',
+        disk: machineDiskGroup(hw),
+      };
+      let moved = false;
+      for (const g of MACHINE_GROUPS) {
+        if (shown.get(g) === html[g]) continue;
+        body.querySelector(`[data-machine-group="${g}"]`).innerHTML = html[g];
+        shown.set(g, html[g]);
+        moved = true;
       }
+      if (!moved) return;
+      guide.paint();
+      // Shown: the one-time mark of a node born with a preset is retired;
+      // a release offered is shown with its Update, its mark retired until
+      // a newer one is offered
+      guide.seen('this_node');
+      if (host.offered) guide.seen('update');
     }
 
-    const act = (sel, fn) => {
-      const el = holder.querySelector(sel);
-      if (el) el.addEventListener('click', () => onceInFlight(el, () => fn(el)));
+    // The node's answer and the host agent's, read together at the words
+    // that move them: `host` (a request asked or answered — an update's end
+    // among them), `quiet` (the quiet hours' edge), `stream` (a new
+    // connection: the node restarted, the version and the models' state
+    // are the new run's). A generic wake — a scan's progress, several a
+    // second — reads neither. The two are drawn together or not at all: a
+    // new run's host side beside the old run's version would say neither
+    const readJson = url => fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    async function readHw() {
+      const fresh = claimFresh('machine.hw');
+      const [answer, said] = await Promise.all([readJson('/api/settings/hardware'), readJson('/api/host')]);
+      if (!fresh() || !answer) return;
+      hw = answer;
+      if (said) host = said;
+      draw();
+    }
+    async function readSync() {
+      const fresh = claimFresh('machine.sync');
+      const answer = await _fetchSyncState();
+      if (!answer || !fresh()) return;
+      sync = answer;
+      draw();
+    }
+
+    const live = (fn) => (...args) => {
+      if (!document.contains(body)) { _machineSub && _machineSub.abort(); _machineSub = null; return; }
+      fn(...args);
     };
-    function wire(hw) {
-      act('[data-action="models-switch"]', async el => {
+    const subs = [
+      libraryWake.on(live(readSync)),
+      libraryWake.onEvent('host', live(readHw)),
+      libraryWake.onEvent('quiet', live(readHw)),
+      libraryWake.onEvent('load', live(said => _paintSyncLoad(body, said))),
+      libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
+      hqpHere.watch(live(said => { here = said; draw(); })),
+    ];
+    _machineSub = { abort: () => subs.forEach(sub => sub.abort()) };
+
+    const ACTIONS = {
+      'machine-hqplayer': () => navigate('more/machine-hqplayer'),
+      'dump-window': () => navigate('more/databases'),
+      'models-switch': async el => {
         const on = el.dataset.on === '1';
         const ok = await confirmDestructive(on ? {
           title: 'Turn the AI models on?',
@@ -20353,9 +20540,9 @@
         if (hw.restartable) return restartNode();
         await notifyDialog({ title: 'Restart Sautium', kind: 'info',
                              message: 'The change applies when Sautium starts again: quit it from its launcher and start it.' });
-        paint();
-      });
-      act('[data-action="models-kept"]', async el => {
+        await readHw();
+      },
+      'models-kept': async el => {
         const r = await fetch('/api/settings/hardware/models/kept', {
           method: 'PUT', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({ kept: el.dataset.kept === '1' }),
@@ -20365,36 +20552,22 @@
           notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
           return;
         }
-        paint();
-      });
-      // The hours are the person's, read in this browser's zone from the
-      // first switch on (routers/settings.put_quiet_hours)
-      const putQuiet = (change) => serialized('quiet.hours', async () => {
-        const r = await fetch('/api/settings/hardware/quiet', {
-          method: 'PUT', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ zone: _browserZone(), ...change }),
-        });
-        if (!r.ok) {
-          const data = await r.json().catch(() => ({}));
-          notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
-          return;
-        }
-        paint();
-      });
-      act('[data-action="quiet-switch"]', el => putQuiet({ enabled: el.dataset.on === '1' }));
-      act('[data-action="quiet-start"]', async () => {
+        await readHw();
+      },
+      'quiet-switch': el => putQuiet({ enabled: el.dataset.on === '1' }),
+      'quiet-start': async () => {
         const q = hw.quiet, end = (q.start + q.hours) % 24;
         const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) })).filter(o => o.id !== end);
         const id = await openSettingsPicker({ title: 'Starts at', options, currentId: q.start });
         if (id != null) await putQuiet({ start: Number(id), hours: (end - Number(id) + 24) % 24 });
-      });
-      act('[data-action="quiet-end"]', async () => {
+      },
+      'quiet-end': async () => {
         const q = hw.quiet, end = (q.start + q.hours) % 24;
         const options = Array.from({ length: 24 }, (_, h) => ({ id: h, label: _hh(h) })).filter(o => o.id !== q.start);
         const id = await openSettingsPicker({ title: 'Ends at', options, currentId: end });
         if (id != null) await putQuiet({ start: q.start, hours: (Number(id) - q.start + 24) % 24 });
-      });
-      act('[data-action="models-cache-remove"]', async () => {
+      },
+      'models-cache-remove': async () => {
         const ok = await confirmDestructive({
           title: 'Remove the downloaded models?',
           message: 'The model files this node downloaded are deleted from its disk. Nothing of your library '
@@ -20406,13 +20579,13 @@
         notices.toast(r.ok
           ? { kind: 'success', title: 'Models removed', text: `${escapeHtml(fmtBytes(data.freed_bytes || 0))} freed.` }
           : { kind: 'error', title: 'Not removed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
-        paint();
-      });
-      act('[data-action="host-check"]', async () => {
+        await readHw();
+      },
+      'host-check': async () => {
         await fetch('/api/host/check', { method: 'POST' });
-        paint();
-      });
-      act('[data-action="host-update"]', async el => {
+        await readHw();
+      },
+      'host-update': async el => {
         const release = el.dataset.release;
         const ok = await confirmDestructive({
           title: `Update to ${release}?`,
@@ -20421,18 +20594,55 @@
         });
         if (!ok) return;
         await fetch('/api/host/update', { method: 'POST' });
-        paint();
-      });
-      act('[data-action="restart-node"]', async () => {
+        await readHw();
+      },
+      'restart-node': async () => {
         const ok = await confirmDestructive({
           title: 'Restart Sautium?',
           message: 'Sautium stops and starts again in about a minute. Music stops.',
           confirmText: 'Restart', confirmKind: 'primary',
         });
         if (ok) await restartNode();
+      },
+    };
+    // The hours are the person's, read in this browser's zone from the
+    // first switch on (routers/settings.put_quiet_hours)
+    const putQuiet = (change) => serialized('quiet.hours', async () => {
+      const r = await fetch('/api/settings/hardware/quiet', {
+        method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ zone: _browserZone(), ...change }),
       });
-    }
-    await paint();
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+        return;
+      }
+      await readHw();
+    });
+    // Background enrichment: the switch reads its own state and its writes
+    // are chained, so rapid on-off-on ends where the finger left it
+    const toggleBackground = (el) => {
+      const want = !el.classList.contains('on');
+      el.classList.toggle('on', want);
+      el.setAttribute('aria-pressed', String(want));
+      return serialized('sync.settings', async () => {
+        await fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({ background_enrichment: want }) });
+        await readSync();
+      });
+    };
+    // One listener for every group (a property: a redraw of the section
+    // keeps its body); a group drawn again keeps it
+    body.onclick = (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el || el.disabled) return;
+      if (el.dataset.action === 'toggle-bg-enrich') { toggleBackground(el); return; }
+      const run = ACTIONS[el.dataset.action];
+      if (run) onceInFlight(el, () => run(el));
+    };
+
+    hqpHere.read();
+    await Promise.all([readHw(), readSync()]);
   }
 
   // "Restart Sautium" on a node its image holds: the backend ends its own
@@ -21407,9 +21617,13 @@
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
+        ${lib.sharing && localAnalysis ? `<div class="form-row">
+          <span class="form-label">Re-analyze synced audio</span>
+          <button class="toggle ${lib.reanalyze_imported ? 'on' : ''}" data-action="toggle-reanalyze" aria-pressed="${lib.reanalyze_imported ? 'true' : 'false'}"><span class="knob"></span></button>
+        </div>` : ''}
         <div class="form-row stacked"><div class="row-stack-sub">${localAnalysis
           ? 'Analyse library computes embeddings and features on this machine, and instruments while Recognise instruments is on.'
-          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm, lyrics and the text embeddings are handled on their own by Background enrichment (Sync &amp; P2P).</div></div>
+          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm, lyrics and the text embeddings are handled on their own by Background enrichment, in <button class="btn-link" type="button" data-action="go-background">This machine › Background work</button>.</div></div>
       </div>
       ${enrichActions}
       </section>
@@ -21535,6 +21749,24 @@
       render();
     }));
     onAction('[data-action="enrich"]',     async () => { await fetch('/api/settings/library/enrich',        { method: 'POST' }); render(); });
+    // Re-analyze synced audio (a sharing setting, drawn here beside the
+    // analysis it governs): the switch reads its own state and its writes
+    // are chained; one the node refused puts it back
+    onAction('[data-action="toggle-reanalyze"]', e => {
+      const el = e.currentTarget;
+      const want = !el.classList.contains('on');
+      el.classList.toggle('on', want);
+      el.setAttribute('aria-pressed', String(want));
+      return serialized('sync.settings', async () => {
+        const r = await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                      body: JSON.stringify({ reanalyze_imported: want }) })
+          .catch(err => { console.warn('Re-analyze synced audio: not written', err); return null; });
+        if (r && r.ok) return;
+        el.classList.toggle('on', !want);
+        el.setAttribute('aria-pressed', String(!want));
+      });
+    });
+    onAction('[data-action="go-background"]', () => navigate('more/machine'));
     // The switch reads its own state, and its writes are chained, so rapid
     // on-off-on ends where the finger left it; the line under it follows
     // with the library event the write sends.
@@ -22044,11 +22276,11 @@
     guide.paint();
   }
 
-  /* ============ Sync & P2P screen — #more/sync ============ */
+  /* ============ Network — #more/network (Sync & P2P until 2026-12-08) ============ */
   let _syncStreamCtrl = null;
 
-  async function renderSync(root) {
-    const body = sectionFrame(root, 'Sync & P2P');
+  async function renderNetwork(root) {
+    const body = sectionFrame(root, 'Network');
     const sync = await _fetchSyncState();
     if (!sync) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -22056,12 +22288,10 @@
     }
 
     paintBody(body, `
-        <div data-sync-content style="margin-top:calc(14*var(--px));">${_renderSync(sync)}</div>
-        <div class="profile-group-label">Learn more</div>
-        <div class="form-group">
+        <div class="stack-holder" data-sync-content>${_renderNetwork(sync)}</div>
+        ${settingsGroup({ label: 'Learn more', rows: `
           <div class="form-row stacked"><div class="row-stack-sub">This node keeps a local record of the identities it meets, and never shares it. The analysis it passes on carries its authors' public certificates, with their proof of work where this node holds it.</div></div>
-          ${linkRow('What leaves your machine', siteLink(SITE_PATHS.privacy))}
-        </div>`);
+          ${linkRow('What leaves your machine', siteLink(SITE_PATHS.privacy))}` })}`);
     _wireSyncActions(root, sync);
     guide.paint();
     // A notice row's button (_renderNoticeRows) does what its toast's button
@@ -22100,15 +22330,8 @@
       return serialized('sync.settings', () => putSync({ [key]: want }));
     });
     toggle('[data-action="toggle-p2p"]',       'p2p_enabled');
-    toggle('[data-action="toggle-bg-enrich"]', 'background_enrichment');
-    toggle('[data-action="toggle-reanalyze"]', 'reanalyze_imported');
     toggle('[data-action="toggle-relay"]',     'relay_enabled');
-    toggle('[data-action="toggle-support"]',   'diagnostics_enabled');
     toggle('[data-action="toggle-pass-on"]',   'pass_on');
-    onAction('[data-action="host-diagnostics"]', () => openHostDiagnosticsSheet());
-    onAction('[data-action="review-support"]', () => {
-      openSupportRequestSheet(sync.support.requests[0]);
-    });
     onAction('[data-action="pick-interval"]', async () => {
       const id = await openSettingsPicker({ title: 'Auto-sync interval', options: AUTO_SYNC_OPTIONS, currentId: sync.auto_interval_min || 0 });
       if (id != null) await putSync({ auto_interval_min: Number(id) });
@@ -22125,7 +22348,7 @@
 
   /* SSE-driven refresh — re-renders ONLY the [data-sync-content] block
      and re-wires its actions. Does NOT touch the SSE subscription, so
-     the server's initial-ping → renderSync → re-subscribe loop is
+     the server's initial-ping → renderNetwork → re-subscribe loop is
      impossible. Mirrors Library's refresh() / sseStream pattern.
 
      The screen shows more than the Library's state, and hears each part
@@ -22141,7 +22364,7 @@
      whichever of those came next. */
   function _subscribeSyncStream(root) {
     if (_syncStreamCtrl) { _syncStreamCtrl.abort(); _syncStreamCtrl = null; }
-    const here = () => parseHash().startsWith('more/sync');
+    const here = () => parseHash().startsWith('more/network');
     const stop = () => { if (_syncStreamCtrl) { _syncStreamCtrl.abort(); _syncStreamCtrl = null; } };
 
     async function refresh() {
@@ -22154,7 +22377,7 @@
 
       const contentDiv = root.querySelector('[data-sync-content]');
       if (!contentDiv) return;
-      contentDiv.innerHTML = _renderSync(sync);
+      contentDiv.innerHTML = _renderNetwork(sync);
 
       _wireSyncActions(root, sync);
       guide.paint();
@@ -22190,6 +22413,160 @@
     if (said.gate) {
       set(root.querySelector('[data-sync-gate]'), gateLabel(said.gate), gateDetail(said.gate));
     }
+  }
+
+  /* ====== Support — #more/support (MORE-IA-2 § 3.2) ======
+     Getting help, in one place: writing to Support (its contact's chat,
+     under the line Friends gives it), a request Support made and its
+     Review, what Support sees (the diagnostics switch, what leaves the
+     machine), the host's diagnostics where a host agent is installed, and
+     the guides. Read from the sharing state (the support part) and the
+     Support contact; drawn again where each changed — the notices (a
+     request that waits or was withdrawn), the identity (the line while the
+     node has none), the chat (the contact's reach), a Library wake (a
+     report or a bundle sent). */
+  const SUPPORT_GROUPS = ['help', 'sees', 'diagnostics', 'guides'];
+  let _supportSub = null;
+
+  function supportHelpGroup(sync, friend) {
+    const s = sync.support || {};
+    const waiting = !!(s.enabled && (s.requests || []).length);
+    const line = friend ? supportLine(friend) : nodeIdentity.line();
+    const write = friend && friendUrlKey(friend) ? `
+      <div class="form-row is-clickable" data-action="write-support">
+        <span class="form-label">Write to Support</span>
+        <span class="form-actions"><span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+      </div>` : '';
+    const request = waiting ? `
+      <div class="form-row">
+        <span class="form-label">Request</span>
+        <button class="btn-link" type="button" data-action="review-support" data-guide="support_request" data-guide-scroll>Review</button>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">Sautium support asks for diagnostics from this node — nothing goes until you review it.</div></div>` : `
+      <div class="form-row">
+        <span class="form-label">Sent to Support</span>
+        <span class="form-value mono">${escapeProfileHtml(supportLabel(s))}</span>
+      </div>`;
+    return settingsGroup({ label: 'Ask for help', rows: write
+      + (line ? `<div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(line)}</div></div>` : '')
+      + request });
+  }
+
+  function supportSeesGroup(sync) {
+    const s = sync.support || {};
+    return settingsGroup({ label: 'What Support sees', rows: `
+      <div class="form-row">
+        <span class="form-label">Share diagnostics with support</span>
+        <button class="toggle ${s.enabled ? 'on' : ''}" data-action="toggle-support" aria-pressed="${s.enabled ? 'true' : 'false'}"><span class="knob"></span></button>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(supportDetail(s))}.</div></div>
+      ${linkRow('What leaves your machine', siteLink(SITE_PATHS.privacy))}` });
+  }
+
+  function supportDiagnosticsGroup(sync) {
+    return !sync.host_agent ? '' : settingsGroup({ label: 'Diagnostics', rows: `
+      <div class="form-row is-clickable" data-action="host-diagnostics">
+        <span class="form-label">Diagnostics from this machine</span>
+        <span class="form-actions"><span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">Versions, the power supply, the disk and the last lines of Sautium's logs: collected here for you to read, and sent only if you paste them into a message.</div></div>` });
+  }
+
+  function supportGuidesGroup() {
+    const hqp = ((window.currentStatus || {}).output || {}).type === 'hqplayer';
+    return settingsGroup({ label: 'Guides', rows: linkRow('Guides', siteLink(SITE_PATHS.guides), 'sautium.net')
+      + (hqp ? `
+      <div class="form-row is-clickable" data-action="hqp-diagnostics">
+        <span class="form-label">Why a play failed</span>
+        <span class="form-actions"><span class="form-value">HQPlayer › Diagnostics</span><span class="link-chev">${PROFILE_ICONS.chev}</span></span>
+      </div>` : '') });
+  }
+
+  async function renderSupport(root) {
+    const body = sectionFrame(root, 'Support');
+    if (_supportSub) _supportSub.abort();
+    let sync = null, friend = null;
+    const shown = new Map();
+
+    function draw() {
+      if (!sync || !document.contains(body)) return;
+      const html = { help: supportHelpGroup(sync, friend), sees: supportSeesGroup(sync),
+                     diagnostics: supportDiagnosticsGroup(sync), guides: supportGuidesGroup() };
+      let moved = false;
+      for (const g of SUPPORT_GROUPS) {
+        if (shown.get(g) === html[g]) continue;
+        body.querySelector(`[data-support-group="${g}"]`).innerHTML = html[g];
+        shown.set(g, html[g]);
+        moved = true;
+      }
+      if (moved) guide.paint();
+    }
+    async function readSync() {
+      const fresh = claimFresh('support.sync');
+      const answer = await _fetchSyncState();
+      if (!answer || !fresh()) return;
+      sync = answer;
+      draw();
+    }
+    async function readFriend() {
+      const fresh = claimFresh('support.friend');
+      const found = await findFriend(f => f.source === 'master').catch(err => {
+        console.warn('the Support contact was not read:', err);
+        return friend;
+      });
+      if (!fresh()) return;
+      friend = found;
+      draw();
+    }
+
+    const first = await Promise.all([_fetchSyncState(), findFriend(f => f.source === 'master').catch(() => null)]);
+    if (!first[0]) {
+      paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
+      return;
+    }
+    [sync, friend] = first;
+    paintBody(body, SUPPORT_GROUPS.map(g => `<div class="stack-holder" data-support-group="${g}"></div>`).join(''));
+    draw();
+
+    const live = (fn) => () => {
+      if (!document.contains(body)) { _supportSub && _supportSub.abort(); _supportSub = null; return; }
+      fn();
+    };
+    const onSync = live(readSync), onFriend = live(readFriend), onDraw = live(draw);
+    const wake = libraryWake.on(onSync);
+    const said = [['sautium:notice', onSync], ['sautium:identity', onFriend], ['sautium:chat-changed', onFriend]];
+    said.forEach(([name, fn]) => window.addEventListener(name, fn));
+    document.addEventListener('np-update', onDraw);
+    _supportSub = { abort() {
+      wake.abort();
+      said.forEach(([name, fn]) => window.removeEventListener(name, fn));
+      document.removeEventListener('np-update', onDraw);
+    } };
+
+    const ACTIONS = {
+      'write-support': () => navigate('friends/chat/' + friendUrlKey(friend)),
+      'review-support': () => openSupportRequestSheet(sync.support.requests[0]),
+      'host-diagnostics': () => openHostDiagnosticsSheet(),
+      'hqp-diagnostics': () => navigate('more/hqplayer'),
+    };
+    // a property, not a listener: a redraw of the section keeps its body
+    body.onclick = (e) => {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      if (el.dataset.action === 'toggle-support') {
+        const want = !el.classList.contains('on');
+        el.classList.toggle('on', want);
+        el.setAttribute('aria-pressed', String(want));
+        serialized('sync.settings', async () => {
+          await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                              body: JSON.stringify({ diagnostics_enabled: want }) });
+          await readSync();
+        });
+        return;
+      }
+      const run = ACTIONS[el.dataset.action];
+      if (run) run();
+    };
   }
 
   /* ---------- Wire it up ---------- */
@@ -22310,14 +22687,6 @@
         const html = NOTICE_STATES[el.dataset.noticeState]();
         if (el.dataset.drawn !== html) { el.innerHTML = html; el.dataset.drawn = html; }
       });
-      if (parseHash().startsWith('more/sync')) {
-        const content = screenRoot() && screenRoot().querySelector('[data-sync-content]');
-        if (content) {
-          const rows = content.querySelector('[data-notice-rows]');
-          const html = _renderNoticeRows();
-          if (rows) rows.outerHTML = html; else content.insertAdjacentHTML('afterbegin', html);
-        }
-      }
     });
     document.addEventListener('np-update', e => {
       const d = e.detail || {};
@@ -22358,7 +22727,7 @@
     // browser's 6-per-origin connection budget.
     window.addEventListener('sautium:research-changed', () => {
       const h = parseHash();
-      if (h.startsWith('more/profile'))           refreshProfileGearLive();
+      if (h === 'more/gear')                      refreshProfileGearLive();
       else if (h.startsWith('more/gear-system'))  refreshGearScreenLive(renderGearSystem, 'more/gear-system');
       else if (h.startsWith('more/gear-advisor')) refreshGearScreenLive(renderGearAdvisor, 'more/gear-advisor');
       else if (h.startsWith('more/gear/'))        refreshGearScreenLive(app => renderGearDetail(app, h.split('/')[2]), 'more/gear/');

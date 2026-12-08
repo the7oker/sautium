@@ -623,10 +623,10 @@ and stop for the design session.
   it clears its key.
 - **Each notice in its own domain** (since 2026-11-27, NOTICES-HOME-1;
   the owner's find of 2026-11-26: a disk and "Updated to 0.2.20" among
-  Sync & P2P's rows). Every derived notice names its `domain` where the
+  Sync & P2P's rows — Network since 2026-12-08). Every derived notice names its `domain` where the
   server derives it (`_notice_items`: `network`, `enrichment`, `library`,
   `streaming`, `hqplayer`, `assistant`, `support`, `account`, `node`) —
-  the page keeps no list of keys. **Sync & P2P draws the network's lines
+  the page keeps no list of keys. **Network draws the network's lines
   alone** (`_renderNoticeRows`: the slices, MusicBrainz's confirmations —
   its own background conditions, needing no attention, a timed toast at
   their onset). **Every other state is a lasting toast at its onset**
@@ -635,15 +635,15 @@ and stop for the design session.
   screen's state**: the folder's row and the disks in Settings › Library,
   the media tools under Analyse library, the providers on the Streaming
   library, the Benchmark's marks and Diagnostics on HQPlayer, the
-  sign-in on AI assistant, the Update on Profile, the Support row's
+  sign-in on AI assistant, the Update on This machine, Support's
   Review, the services' pauses on Background enrichment's line. A state
   the channel holds is drawn there from the channel itself
   (`noticeState(name)` → `NOTICE_STATES`, drawn again in place at every
   snapshot), never derived a second time. The connect-time snapshot
   toasts no state: a page opened later shows the state, not a stale
   message. `tests/test_notices_home.py::
-  test_sync_and_p2p_draws_no_notice_of_another_domain` fails when a
-  notice of another domain comes back to Sync & P2P.
+  test_network_draws_no_notice_of_another_domain` fails when a
+  notice of another domain comes back to Network.
 - **A report is seen at its toast.** A `report` (`_REPORTS`: a run put
   back, a comparison not put back, wrong passwords or pairing codes, an
   update's end, an under-voltage, and since 2026-12-01 the outward changes
@@ -698,9 +698,9 @@ its `data` as phrases its `NOTICE_COPY` entry draws, and for a provider that
 stepped aside (`streaming.aside.<id>`), whose title and text are its module's,
 carried in `data` as plain text `asideNoticeCopy` escapes. A copy may name an
 `action` (`{ label, run }`): the notice's toast carries it, and a network
-line's row on Sync & P2P too (since 2026-10-21), as a `.btn-link` beside the
+line's row on Network too (since 2026-10-21), as a `.btn-link` beside the
 title — the toast's label, doing what the toast's button does; the row's
-text still names the reason itself. `renderSync` runs a row's action from
+text still names the reason itself. `renderNetwork` runs a row's action from
 one listener on the block the rows are redrawn in, through `notices.act`:
 the notice's toast, shown or queued, goes as its own button would close it,
 and the action runs. A condition with no

@@ -1516,7 +1516,7 @@ def last_screen(m: dict, preset: Optional[str]) -> None:
         say(f"  This machine: {machine_line(m, preset)}. Nothing is analysed here; sound features")
         say("  arrive from other Sautium nodes. Your node asks other Sautium nodes about your artists and")
         say("  recordings and takes the sound features they hold, and answers them in turn — you can")
-        say("  switch that off in Sautium (More › Sync & P2P).")
+        say("  switch that off in Sautium (More › Network).")
     else:
         say(f"  This machine: {machine_line(m, preset)}.")
     say("  This node answers on your home network. Never forward ports 8800, 8830 or 8831 on your router.")
@@ -2259,7 +2259,7 @@ def cmd_setup(args) -> int:
             disk["why"] = (f"{music} is on a disk this machine's desktop mounts only while you are signed in to it.\n"
                            "Sautium starts with the machine, before that." if desktop
                            else f"{music} is {on_a_mount(real)}: {SEEN_AT_START}")
-    say(f"This machine: {machine_line(m, preset)}. Change it later in Sautium: More › Profile.")
+    say(f"This machine: {machine_line(m, preset)}. Change it later in Sautium: More › This machine.")
     need = NEED_GB[preset]
     if not volume and m["docker_root_free_gb"] is not None and m["docker_root_free_gb"] < need:
         raise Stop(f"{m['docker_root']} has {m['docker_root_free_gb']:.0f} GB free, and this node needs "

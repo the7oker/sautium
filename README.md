@@ -197,8 +197,7 @@ as a line below says. What leaves, and where:
 
 - **Other collectors' nodes** — the signed audio analysis of tracks your node holds, the catalogue facts that
   say which tracks those are, and the MusicBrainz and ListenBrainz slices it passes on. What your node asks for
-  and passes on tells peers which artists it holds, plays and looks up. Switch: **P2P sharing**, in **More → Sync
-  & P2P**. Whatever that switch says, a reachable node's address is announced on the public BitTorrent DHT,
+  and passes on tells peers which artists it holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**. Whatever that switch says, a reachable node's address is announced on the public BitTorrent DHT,
   under the network's key and one derived from its invite code, so friends and peers find it.
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
   hardware tier, GPU, the AI provider and model and whether they are signed in, the CLI versions, among other
@@ -206,7 +205,7 @@ as a line below says. What leaves, and where:
   service, a sign-in, a sync or an update failed — nothing about your music, files or listening. On a signed
   request it answers facts about the node (system, settings, network, jobs, events); your assistant
   conversations, logs and playback traces go only if you tick them on that request. Switch: **Share
-  diagnostics with support**, in **More → Sync & P2P**.
+  diagnostics with support**, in **More → Support**.
 - **The maintainer's Cloudflare Worker** — your node's public key for its birth certificate, timestamps for the
   hash roots it signs, and, if your node is reachable, a directory entry so newcomers find a first peer; your
   email and email invitations only if you verify an address; messages for the Support contact while it is

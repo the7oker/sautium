@@ -206,6 +206,7 @@ def out() -> dict:
         _function("_outputEmptyWords(kind, scan)"),
         _function("_drawOutputScan(root)"),
         _function("_renderOutputs(data)"),
+        _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', attrs = '', cardAttrs = '' } = {})"),
     ])
     proc = subprocess.run([NODE, "-e", _DRIVER % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()

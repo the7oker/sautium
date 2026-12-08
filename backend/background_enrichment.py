@@ -1,7 +1,7 @@
 """Background enrichment loop — since 2026-09-05 the ONLY path that fetches
 metadata from public APIs (Last.fm, lrclib/genius). Started/stopped by the
 `enrichment.background_enabled` user_settings flag (settings.py); the
-toggle in More → Sync & P2P flips the same key.
+toggle in More → This machine › Background work flips the same key.
 
 Each pass, in order:
   1. Lyrics (lrclib/genius) for tracks missing them

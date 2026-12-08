@@ -392,8 +392,8 @@ def test_every_section_draws_its_header_before_its_first_read():
     or a whole <section> of its own over the header."""
     src = (STATIC / "app-shell.js").read_text(encoding="utf-8")
     table = src[src.index("const MORE_SCREENS = new Map(["):src.index("]);", src.index("const MORE_SCREENS"))]
-    renderers = re.findall(r"=> (render\w+)\(root", table)
-    assert len(renderers) == 11
+    renderers = re.findall(r"\b(render\w+)\(root", table)
+    assert len(renderers) == 15
     for name in renderers:
         body = _renderer(src, name)
         first_await = body.index("await ")
@@ -415,6 +415,7 @@ _RAW_PX_KEPT = {
     (".home-row-sentinel", "width"): "the shelf's end marker an observer watches, never drawn",
     (".home-row-sentinel", "height"): "the shelf's end marker an observer watches, never drawn",
     (".gadv-target-sep", "width"): "a divider: a hairline",
+    (".more-tiles", "gap"): "the hairlines between More's tiles: the grid's gap over the divider's colour",
 }
 # A text's shadow and the cover buttons' drop-shadows: offsets of a pixel or two and a blur, no box drawn. A
 # box-shadow is a ring or a lift, sized in --px like the box it draws around

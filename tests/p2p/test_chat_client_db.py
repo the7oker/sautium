@@ -12,7 +12,7 @@ the client, which pushes a friend a reply was stored for at once; a message
 relayed down a Docker node's stream is stored and its receipt sent, a
 support warrant on it collects and sends nothing; a relay's receipt is
 verified before a message counts as delivered; the verdict is written for
-the Sync & P2P screen and its consumers follow it — the DHT's own announces
+the Network screen and its consumers follow it — the DHT's own announces
 and the relay role; an internet vantage's request is proof of reachability,
 the bridge gateway's is not."""
 

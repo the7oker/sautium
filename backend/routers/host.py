@@ -156,6 +156,7 @@ def _asked(verb: str) -> None:
                "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at", (verb,))
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
+    _tell_library_streams("host")
     if verb in host_channel.HQP_VERBS:
         _tell_library_streams("hqplayer_here")
 
@@ -200,6 +201,9 @@ async def answer(body: Answer, request: Request) -> dict:
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
+    # This machine reads the host's side at this word, not at every wake (a
+    # scan's progress wakes several times a second)
+    _tell_library_streams("host")
     if body.verb in host_channel.HQP_VERBS:
         import hqp_here
         view = host_channel.read_hqplayer(body.report)

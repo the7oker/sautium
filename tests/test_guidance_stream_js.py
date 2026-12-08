@@ -268,7 +268,7 @@ def test_an_answer_computed_earlier_never_paints_over_a_later_one():
     assert out["restarted"] == ["music_folder"]
 
 
-# -- the Sync screen: each part hears its own change ------------------------------
+# -- the Network screen (Sync & P2P's until 2026-12-08): each part hears its own change ------------------------------
 
 def _function(head: str) -> str:
     start = SHELL.index(f"\n  function {head} {{\n") + 1
@@ -278,13 +278,13 @@ def _function(head: str) -> str:
 _SYNC_DRIVER = r"""
 'use strict';
 const PROFILE_DISPLAY_NAMES = { lite: 'Lite' };
-let hash = 'more/sync';
+let hash = 'more/network';
 const parseHash = () => hash;
 let claims = 0;
 const claimFresh = () => { const mine = ++claims; return () => mine === claims; };
 const fetched = [];
 const _fetchSyncState = async () => { fetched.push(hash); return { load: null }; };
-const _renderSync = () => 'the block, drawn again';
+const _renderNetwork = () => 'the block, drawn again';
 const _wireSyncActions = () => {};
 const guide = { paint() {} };
 const window = new EventTarget();
@@ -337,7 +337,7 @@ const settle = () => new Promise(r => setTimeout(r, 10));
 """
 
 
-def test_the_sync_screen_paints_the_load_in_place_and_reads_again_for_the_rest():
+def test_the_network_screen_paints_the_load_in_place_and_reads_again_for_the_rest():
     functions = "\n".join(_function(head) for head in (
         "_subscribeSyncStream(root)", "_paintSyncLoad(root, said)", "loadLabel(ld)", "loadDetail(ld)",
         "gateLabel(g)", "gateDetail(g)"))

@@ -108,8 +108,7 @@ def test_a_settings_screen_is_a_stack_of_groups_one_gap_apart():
     assert (stack["display"], stack["flex-direction"], stack["row-gap"]) == ("flex", "column", "var(--space-5)")
     assert re.search(r"--space-5:\s*calc\(24 \* var\(--px\)\)", (STATIC / "tokens.css").read_text(encoding="utf-8"))
     assert ".form-group + .form-group" not in css and ".btn-row + .form-group" not in css
-    holders = re.search(r"\.settings-stack > \[data-notice-state\],\s*\.settings-group > \[data-notice-state\],\s*"
-                        r"\.stack-holder \{([^}]*)\}", css)
+    holders = re.search(r"\[data-notice-state\],\s*\.stack-holder \{([^}]*)\}", css)
     assert holders and "display: contents" in holders.group(1)
     assert _rule(css, ".settings-group > .profile-group-label")["padding-top"] == "0"
     assert "margin-bottom" not in _rule(css, ".hqp-section")
@@ -119,3 +118,95 @@ def test_a_settings_screen_is_a_stack_of_groups_one_gap_apart():
     # no group's place is set inline any more: a label or a card spaced by its own style is a patch of the rule
     assert not re.search(r'class="(profile-group-label|form-group)" style="margin-top', src)
     assert "<div style=\"margin-top:calc(14*var(--px));\">" not in src
+
+
+def _drawer_method(src: str, head: str) -> str:
+    start = src.index(f"\n    {head}") + 1
+    return src[start:src.index("\n    },\n", start) + len("\n    }")]
+
+
+TILES_DRIVER = r"""
+'use strict';
+const escapeHtml = s => String(s);
+const hqpHereWaits = () => false;
+%(state)s
+let list = [];
+const notices = { list: () => list, get: k => list.find(n => n.key === k) || null };
+let _hardware = { machine: 'Raspberry Pi 5 Model B Rev 1.0' };
+const line = key => ({ dataset: { tileState: key }, writes: 0, className: '',
+  set innerHTML(v) { this.writes += 1; this.html = v; }, get innerHTML() { return this.html; } });
+const lines = { machine: line('machine'), support: line('support'), library: line('library') };
+const drawer = { el: { querySelectorAll: () => Object.values(lines) }, _here: null,
+  %(tile)s,
+  %(paint)s };
+const look = () => Object.fromEntries(Object.entries(lines).map(([k, l]) =>
+  [k, [(l.html || '').replace(/<[^>]*>/g, ''), l.className.split(' ').filter(c => c !== 'more-hint' && c !== 'more-tile-state').join(' '), l.writes]]));
+const out = {};
+drawer._paintTiles(); out.calm = look();
+drawer._paintTiles(); out.again = look();
+list = [{ key: 'update.available', data: { release: 'v0.3.6' } }, { key: 'support.request.r1' }];
+drawer._paintTiles(); out.offered = look();
+drawer._here = { agent: true, here: true, answer: 'stopped', requests: {} };
+drawer._paintTiles(); out.stopped = look();
+drawer._here = { agent: true, here: true, answer: 'not_answering', requests: {} };
+list.push({ key: 'support.request.r2' });
+drawer._paintTiles(); out.stuck = look();
+list.push({ key: 'hqplayer.dac_gone' });
+drawer._paintTiles(); out.dac = look();
+drawer._here = { agent: true, here: false, answer: 'stopped', requests: {} };
+list = [];
+drawer._paintTiles(); out.elsewhere = look();
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_changes():
+    """MORE-IA-2 § 4.1: This machine's line says the DAC gone, then HQPlayer
+    here stopped or stuck, then an update offered, else the board as a
+    person names it; Support's the requests waiting. A tile with nothing to
+    say keeps an empty line; a paint that changes nothing writes nothing
+    (the drawer listens to every notices snapshot)."""
+    src = _shell()
+    at = src.index("\n  const moreDrawer = {")
+    drawer = src[at:]
+    out = json.loads(subprocess.run([NODE, "-e", TILES_DRIVER % {
+        "state": _function(src, "hqpHereState"),
+        "tile": _drawer_method(drawer, "_tileState(key) {"),
+        "paint": _drawer_method(drawer, "_paintTiles() {")}], capture_output=True, check=True, text=True).stdout)
+    assert out["calm"] == {"machine": ["Raspberry Pi 5", "", 1], "support": ["", "", 1], "library": ["", "", 1]}
+    assert out["again"] == out["calm"]
+    assert out["offered"] == {"machine": ["Update 0.3.6", "attn", 2], "support": ["1 request", "attn", 2],
+                              "library": ["", "", 1]}
+    assert out["stopped"]["machine"] == ["HQPlayer off", "", 3]
+    assert out["stuck"]["machine"] == ["HQPlayer stuck", "bad", 4] and out["stuck"]["support"] == ["2 requests", "attn", 3]
+    assert out["dac"]["machine"] == ["DAC gone", "bad", 5]
+    # an HQPlayer that is not this machine's says nothing on its tile
+    assert out["elsewhere"]["machine"] == ["Raspberry Pi 5", "", 6] and out["elsewhere"]["support"] == ["", "", 4]
+
+
+def test_mores_sections_have_their_addresses_and_the_ways_in_lead_there():
+    """MORE-IA-2 § 7: Network, This machine (its HQPlayer page under it),
+    Support and My gear are sections with addresses of their own; Sync & P2P's
+    old address has no shim (it lands Home). The notices that name a place
+    lead to its new home."""
+    src = _shell()
+    table = src[src.index("const MORE_SCREENS = new Map(["):]
+    table = table[:table.index("]);")]
+    keys = re.findall(r"\['([\w-]+)',", table)
+    assert {"network", "machine", "machine-hqplayer", "support", "gear"} <= set(keys)
+    assert "sync" not in keys
+    assert re.findall(r"more/sync\b", src) == ["more/sync"]      # the one comment that says it lands Home
+    # the tiles, in composition B's order
+    tiles = re.findall(r"\['(\w+)',\s*'(more/[\w-]+)',\s*ICON_\w+,", src)
+    assert [k for k, _ in tiles] == ["library", "phantoms", "db", "profile", "gear", "ai", "network", "machine", "support"]
+    # the DAC's toast leads to HQPlayer on this machine; an update to This machine; the pages' backs
+    assert "action: { label: 'HQPlayer on this machine', run: () => navigate('more/machine-hqplayer') }" in src
+    assert "Update from More › This machine." in src
+    assert "sectionFrame(root, 'HQPlayer on this machine', { back: 'more/machine' })" in src
+    for back in ("renderGearSystem", "renderGearAdvisor"):
+        body = src[src.index(f"function {back}("):]
+        assert "back: 'more/gear'" in body[:body.index("\n  }\n")]
+    # Library's enrichment holds Re-analyze synced audio where sharing is on and this machine analyses
+    assert "${lib.sharing && localAnalysis ? `<div class=\"form-row\">" in src
+    assert 'data-action="go-background">This machine › Background work</button>' in src

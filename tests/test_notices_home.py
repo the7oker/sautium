@@ -1,7 +1,7 @@
 """Each notice in its own domain (NOTICES-HOME-1).
 
 The server names a notice's domain where it derives it
-(backend/routers/settings._notice_items): Sync & P2P draws the network's
+(backend/routers/settings._notice_items): Network draws the network's
 lines alone, every other state is a lasting toast at its onset and its
 standing state on its own domain's screen, and a report is seen at its toast.
 The tab's side runs app-shell.js's own functions under Node, strict as the
@@ -96,10 +96,11 @@ process.stdout.write(_renderNoticeRows());
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_sync_and_p2p_draws_no_notice_of_another_domain():
-    """Sync & P2P's rows are the network's lines alone: a notice of any other
-    domain — a disk, an update, HQPlayer, a sign-in — comes back there and
-    this fails (the owner's shots of 2026-11-26)."""
+def test_network_draws_no_notice_of_another_domain():
+    """Network's rows (Sync & P2P's until 2026-12-08) are the network's lines
+    alone: a notice of any other domain — a disk, an update, HQPlayer, a
+    sign-in — comes back there and this fails (the owner's shots of
+    2026-11-26)."""
     out = subprocess.run([NODE, "-e", "'use strict';" + _functions("escapeHtml", "_renderNoticeRows")
                           + _ROWS % json.dumps(ONE_OF_EACH)],
                          capture_output=True, text=True, check=True).stdout
@@ -107,9 +108,10 @@ def test_sync_and_p2p_draws_no_notice_of_another_domain():
     # ... and the screen draws the rows through that one function, and no
     # other notice but the enrichment's pauses on its own line
     src = SHELL.read_text(encoding="utf-8")
-    sync = re.search(r"\n  function _renderSync\(sync\) \{\n(.*?)\n  \}\n", src, re.S).group(1)
-    assert sync.strip() == "return _renderNoticeRows() + _renderSyncSettings(sync);"
-    settings = re.search(r"\n  function _renderSyncSettings\(sync\) \{\n.*?\n  \}\n", src, re.S).group(0)
+    network = re.search(r"\n  function _renderNetwork\(sync\) \{\n(.*?)\n  \}\n", src, re.S).group(1)
+    assert network.strip() == "return noticeState('network') + _renderNetworkSettings(sync);"
+    assert "    network: () => settingsGroup({ card: _renderNoticeRows() })," in src
+    settings = re.search(r"\n  function _renderNetworkSettings\(sync\) \{\n.*?\n  \}\n", src, re.S).group(0)
     assert "notices." not in settings and "noticeCopy" not in settings
 
 
@@ -172,7 +174,7 @@ def test_each_state_shows_on_its_own_screen():
     and nothing where the channel holds none."""
     src = SHELL.read_text(encoding="utf-8")
     states = src[src.index("  const NOTICE_STATES = {"):src.index("  function noticeState(name)")]
-    js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup")
+    js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup", "_renderNoticeRows")
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % (json.dumps(ONE_OF_EACH), states)],
                                     capture_output=True, text=True, check=True).stdout)
     text = {k: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v)).strip() for k, v in out.items()}
@@ -255,8 +257,9 @@ def test_the_trail_names_no_notices_task():
     assert "guidance/notices/seen" not in src and "markSeen" not in src
     settings = (BACKEND / "routers" / "settings.py").read_text(encoding="utf-8")
     assert 'tasks.append("notices")' not in settings
-    assert re.search(r'data-go="more/profile" data-guide="[^"]*\bupdate\b', src)
-    assert re.search(r'data-go="more/sync" data-guide="support_request"', src)
+    # More's tiles: This machine for the update, Support for a request
+    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*'this_node update'\]", src)
+    assert re.search(r"\['support',\s*'more/support',\s*ICON_SUPPORT,\s*'Support',\s*'support_request'\]", src)
     assert 'data-action="host-update" data-guide="update"' in src
     assert 'data-action="review-support" data-guide="support_request"' in src
 

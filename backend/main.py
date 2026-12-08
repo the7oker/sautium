@@ -1344,7 +1344,7 @@ async def lifespan(app: FastAPI):
 
     # Background (network-only) enrichment — gated by the
     # `enrichment.background_enabled` user_settings flag. The toggle in
-    # More → Sync & P2P also calls start()/stop() so the flag and the
+    # More → Network also calls start()/stop() so the flag and the
     # thread state stay in lockstep.
     try:
         import background_enrichment
