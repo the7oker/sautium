@@ -61,12 +61,14 @@ class Page:
     """One page's stream, read word by word of the Library's."""
 
     async def open(self) -> "Page":
-        """Connected: the connect's wake read, and the name the node gave the connection."""
+        """Connected: the connect's wake read, the name the node gave the
+        connection, and the folder its console commands are said in."""
         from routers import player as player_router
         self.events = (await player_router.events_stream(tab=None)).body_iterator
         self.words: list = []
         assert await self.next() == WAKE
         self.id = (await self.named("stream"))["id"]
+        self.folder = (await self.named("folder"))["folder"]
         return self
 
     async def next(self) -> tuple:

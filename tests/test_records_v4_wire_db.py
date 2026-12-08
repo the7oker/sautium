@@ -595,8 +595,14 @@ def fresh_node(monkeypatch):
 
 
 def _apply_seed(name, conn, bundle, monkeypatch) -> dict:
+    import gzip
+    import json
+    import tempfile
     import seed_import
-    monkeypatch.setattr(seed_import, "_load_bundle", lambda info: bundle)
+    path = Path(tempfile.gettempdir()) / f"{name}.json.gz"
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        json.dump(bundle, fh, sort_keys=True)
+    monkeypatch.setattr(seed_import, "ensure_bundle", lambda info: path)
     pg = conftest.PG
     dsn = f"postgresql://{pg['user']}:{pg['password']}@{pg['host']}:{pg['port']}/{name}"
     return seed_import.apply_seed(conn, dsn, {"version": bundle["version"]})

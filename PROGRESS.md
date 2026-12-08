@@ -2756,6 +2756,36 @@ first-hand tracks, 1 671 of which pass the track-level conditions.
   the carrier publishes what its answer would name (the carry filters), and
   the pusher leaves out the rest before it cuts (P2P_NETWORK.md § Carry).
 
+### Each layout is its base design scaled to the width (2026-12-08)
+
+FLUID-SCALE-1, the owner's decisions of 2026-12-07 and -08: the root
+font-size had been locked at 13px from 360 up, so a 393 or 430 phone
+showed the 360 design with more room around it — a different picture,
+where a row that fit at 360 could wrap or crowd elsewhere. Now a screen
+shows its layout's base design scaled to its width: the phone's 360 at
+13px under 600, the tablet frame's 818 at 16px from 600 to 1023, the
+frame's 1280 at 16px from 1024, held at 24px from 1920. A check at a
+band's base width is a check of the band.
+
+- **The frame opens at 600, not 768**: Material 3's compact/medium
+  boundary. A foldable's inner screen (690–744 wide) got the phone design
+  at a 25–27px root, and a 360-high landscape phone gave the bottom nav
+  and the mini-player two thirds of its height; the rail leaves it 79 %.
+- **Every band scales, none holds a size**: a band held at 16px (build 4
+  held 600–1280) broke the design's logic at its edges — 1024 × 768 was
+  too large — so each band scales from its own base, and the root steps
+  where the layout changes (21.6 → 11.7 at 600, 20.0 → 12.8 at 1024).
+- **No floor**: small type on a sharp screen reads ("11 px is fine; a
+  90s 14-inch monitor had 9 px"). A floor at 13 had kept a page zoom
+  working under 360.
+- **Browser zoom is undone inside a band** — it narrows the CSS width the
+  root follows — and shows only across 600 or 1024 or above 1920; on a
+  phone a page zoom never enlarges the page, pinch zoom does. Accepted by
+  the owner for now; an in-app text-size switch is B-315.
+- **The text is the design's size**: Chrome for iOS's Zoom Text, written
+  inline on `<body>`, is outranked by one `!important`
+  `text-size-adjust: 100%`.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

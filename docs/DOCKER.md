@@ -90,7 +90,12 @@ assistant and the output are then chosen in the Web UI. `./sautium status`,
 `roots` (since 2026-11-22: the folders it may read music from, and
 `--forget <folder>`), `pair`, `identity export|import` (the identity file),
 `hqplayer` (HQPlayer Desktop on this machine, as a unit the host agent may
-start and stop), `update` and `remove` are its other commands. On a Docker
+start and stop), `update` and `remove` are its other commands, each run in
+the clone's folder: in the folder above it `./sautium` names the clone
+itself ("Is a directory"). The Web UI says every one of them whole, `cd
+/home/<user>/sautium && ./sautium pair`, with the folder the host agent
+reports with its answers (since 2026-12-08, B-303), and "in the folder
+Sautium was installed in" where no agent runs. On a Docker
 host `./sautium` does not serve, `docker compose exec backend python -m pairing` prints the
 pairing code's QR and its link.
 

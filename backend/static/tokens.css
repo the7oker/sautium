@@ -6,18 +6,36 @@
  *     project/Design System v1.html
  *
  * ----- SCALING MODEL -------------------------------------------------
- * Locked design-pixels with a single knob (--base).
+ * Each layout is one picture: a screen shows its layout's base design
+ * scaled to its width (the owner's decisions of 2026-12-07 and -08).
  *
- *   below 360px: root font-size = 100vw ÷ design-viewport × --base
- *   at and above 360px: root font-size = --base px (13px), locked
+ *   under 600px (the phone): root = 100vw ÷ 360 × --base (13px at
+ *     360), no floor
+ *   600–1023px (the tablet frame): 100vw ÷ --tablet-viewport (818)
+ *     × --frame-base (16px at 818)
+ *   1024px and up (the desktop frame): 100vw ÷ --frame-viewport
+ *     (1280) × --frame-base (16px at 1280), held from --frame-max
+ *     (1920px: 24px) — a bigger screen is watched from farther away,
+ *     up to a limit
+ *
+ * The root steps where the layout changes: 21.6 → 11.7px at 600,
+ * 20.0 → 12.8px at 1024. 600 is the compact/medium boundary
+ * (Material 3): phones in portrait below it; a foldable's inner
+ * screen, a tablet in portrait and every phone in landscape from it
+ * up (768 until 2026-12-07). Inside a band a browser's page zoom is
+ * undone — it narrows the CSS width the root follows — and shows
+ * only where the width crosses a step or the limit; pinch zoom is
+ * untouched (FLUID-SCALE-1).
  *
  * Every size token uses --px (= 1rem / --base), so tokens read as
- * "design-pixels" and, above 360, 1 * --px is exactly one screen
- * pixel on every phone, tablet and monitor. Wider viewports get a
- * different LAYOUT (nav rail / sidebar, docked panels, more columns —
- * the layout modes in backend/static/CLAUDE.md), never a bigger copy
- * of the phone design. A future "larger text" preference is a --base
- * change, nothing else.
+ * "design-pixels": 1 * --px is 1/360 of a phone's width, 1/664.6 of a
+ * tablet's (818 × 13 / 16) and 1/1040 of a desktop's. What is sized
+ * in --px scales with the width; only a hairline, a breakpoint or a
+ * shadow stays in raw px (backend/static/CLAUDE.md § "How to write
+ * sizes"). Wider viewports
+ * get a different LAYOUT (nav rail, cards, docked panels — the layout
+ * modes in backend/static/CLAUDE.md), never a bigger copy of the
+ * phone design.
  *
  * ----- USAGE ---------------------------------------------------------
  * Never write raw `16px` for layout — write `calc(16 * var(--px))` or
@@ -33,19 +51,22 @@
   /* --- SCALING KNOBS ---------------------------------------------- */
   --base:             13;             /* px at design-viewport = 1rem  */
   --design-viewport: 360;             /* Claude Design mocks at 360px  */
+  --frame-base:       16;             /* px root of a frame at its base */
+  --tablet-viewport: 818;             /* the tablet frame's base width  */
+  --frame-viewport: 1280;             /* the desktop frame's base width */
+  --frame-max:      1920;             /* the desktop holds from here    */
   --px: calc(1rem / var(--base));     /* helper: 1 "design-pixel"      */
 
   /* --- Root font-size ---------------------------------------------
-     Below the 360 design baseline we scale fluidly so a tiny screen
-     gets a proportionally smaller copy of the design. At and above
-     360 we LOCK the root size at the design baseline so text and
-     control sizes stay exactly at their design-pixel specs (e.g.,
-     19px stays 19px) regardless of phone width. Containers expand
-     freely with the viewport — only typography and padding stay
-     anchored to the design grid. The 768+ override below keeps the
-     same lock plus centres the body at a comfortable reading width.
+     Fluid with the viewport's width up to the tablet frame: a screen
+     under 600 shows a proportional copy of the 360 design — text,
+     rows, gaps and icons alike — so what fits across at 360 fits at
+     every width, and a wider screen reads larger rather than holding
+     more on a line. Under 360 too: a smaller copy, never a floor (the
+     owner's word of 2026-12-08: small type on a sharp screen reads).
+     The 600 and 1024 blocks below set the frames' own lines.
      ---------------------------------------------------------------- */
-  font-size: calc(100vw / var(--design-viewport) * var(--base) * 1px);
+  font-size: calc(100vw / var(--design-viewport) * var(--base));
 
   /* --- Color · foundation ----------------------------------------- */
   --color-foundation:   #1B1714;
@@ -157,7 +178,7 @@
   --safe-bottom: env(safe-area-inset-bottom, calc(34 * var(--px)));
 
   /* --- Layout modes (backend/static/CLAUDE.md §"Layout modes") ------
-     compact (< 768) is the phone chrome; tablet (>= 768) the nav rail,
+     compact (< 600) is the phone chrome; tablet (>= 600) the nav rail,
      the mini-player bar beside it and every sheet as a centred card.
      Every chrome offset in style.css derives from these — never from
      a copy of the sum. --layout-mode is read by JS, never by CSS. */
@@ -172,27 +193,28 @@
   --content-max:  none;
 }
 
-/* ---------------------------------------------------------------------
- * Phone-size and up: lock the root font-size at the design baseline
- * (13px → 1rem). All --px-derived tokens render at exactly their
- * design-pixel specs on real devices (375/390/412/430 phones) — no
- * proportional inflation. Container widths still flow with the
- * viewport (cover-wrap is width:100%, etc.), so wider phones get
- * more breathing room around the same-sized typography and chrome.
- * ------------------------------------------------------------------- */
-@media (min-width: 360px) {
-  :root { font-size: calc(var(--base) * 1px); }
-}
-
-/* Tablet and up: the frame changes, not the scale — a nav rail takes the
- * left edge, the mini-player becomes a bar beside it, sheets open as
- * centred cards. The chrome geometry lives in style.css, driven by
- * these variables. */
-@media (min-width: 768px) {
+/* Tablet and up: the frame changes — a nav rail takes the left edge, the
+ * mini-player becomes a bar beside it, sheets open as centred cards — and
+ * the root is the frame's own: the tablet's base design (818 wide at 16px)
+ * scaled to the width, as the phone's is. Every --px length of the frame
+ * is the root / --base screen pixels. The knobs can be set live on <html>
+ * (style.setProperty) to tune a band on a screen. The chrome geometry
+ * lives in style.css, driven by these variables. */
+@media (min-width: 600px) {
   :root {
+    font-size: calc(100vw / var(--tablet-viewport) * var(--frame-base));
     --layout-mode: tablet;
     --nav-h: 0px;
     --nav-w: calc(80 * var(--px));
+  }
+}
+
+/* The desktop frame (style.css' 1024 block lays the album out in two
+ * columns): its base design is 1280 wide at 16px, scaled to the width
+ * up to the limit, --frame-max, and held from there. */
+@media (min-width: 1024px) {
+  :root {
+    font-size: calc(min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) * var(--frame-base));
   }
 }
 

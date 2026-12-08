@@ -281,7 +281,7 @@ def test_the_answer_is_signed_as_the_nodes_door_checks_it(node):
     assert hmac.compare_digest(headers["X-Sautium-Sig"], auth_hmac.sign(
         KEY.encode(), "POST", ha.ANSWER_PATH, headers["X-Sautium-Ts"], body, headers["X-Sautium-Nonce"]))
     assert json.loads(body) == {"verb": "check", "outcome": "offered", "detail": "Sautium 0.3.0 is available",
-                                "release": "v0.3.0", "report": None, "replayed": False}
+                                "release": "v0.3.0", "report": None, "replayed": False, "root": str(ha.ROOT)}
 
 
 def test_the_answer_follows_no_redirect(node):
@@ -327,6 +327,9 @@ def test_a_run_answers_each_asked_verb_once_in_its_order(checkout, node, monkeyp
                   start_probe=lambda: None) == 0
     assert ran == ["check", "diagnostics", "update"]
     assert [json.loads(b)["verb"] for _, _, b in handler.seen] == ran
+    # B-303: every answer says the checkout the agent runs from, the folder
+    # the node's words say a console command in
+    assert {json.loads(b)["root"] for _, _, b in handler.seen} == {str(checkout)}
 
 
 def test_a_verbs_failure_is_an_answer_not_a_failed_start(checkout, node, monkeypatch):
@@ -340,6 +343,23 @@ def test_a_verbs_failure_is_an_answer_not_a_failed_start(checkout, node, monkeyp
     assert ha.run(checkout, api, now=10.0, verbs={"check": broken}, start_probe=lambda: None) == 0
     assert json.loads(handler.seen[0][2])["outcome"] == "failed"
     assert ha.load_state(checkout)["failed_since_installed"] is True
+
+
+def test_the_agents_log_keeps_the_checkout_out_and_its_answer_says_it(checkout, node, monkeypatch, capfd):
+    """B-303: a refusal says the command in this checkout, to the page; the
+    agent's log, which a support bundle carries, names no folder."""
+    handler, api = node
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "check").write_text("")
+
+    def refused(state, now, root):
+        raise ha.Refusal("refused", f"x: run {ha.console_command('hqplayer', root)} again")
+
+    assert ha.run(checkout, api, now=10.0, verbs={"check": refused}, start_probe=lambda: None) == 0
+    assert json.loads(handler.seen[0][2])["detail"] == f"x: run cd {checkout} && ./sautium hqplayer again"
+    logged = capfd.readouterr().err
+    assert "check: refused — x: run cd <checkout> && ./sautium hqplayer again" in logged
+    assert str(checkout) not in logged
 
 
 def test_a_run_not_started_by_a_starter_is_refused(checkout, monkeypatch):

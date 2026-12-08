@@ -378,6 +378,37 @@ def test_the_host_agents_answers_are_the_machines(admin, tmp_path):
     assert _one(TARGET, "SELECT verb::text, release FROM host_requests") == [("check", "v0.3.2")]
 
 
+def _before_host_root(dbname: str) -> None:
+    """The schema a node had before delta 095 (host_requests.root)."""
+    _exec(dbname, [("ALTER TABLE host_requests DROP COLUMN root", None),
+                   ("DELETE FROM _schema_migrations WHERE filename = '095_host_root.sql'", None)])
+
+
+@pytest.mark.parametrize("machine", [MACHINE_A, MACHINE_B], ids=["same", "another"])
+def test_a_backup_and_a_database_from_before_a_delta_restore_whole(admin, tmp_path, machine):
+    # The code updated, the node not started since: the replaced database
+    # lacks the column a later delta adds, and so does the backup
+    _dump_node(admin)
+    _before_host_root(SOURCE)
+    path = _backup(tmp_path, MACHINE_A)
+    _fresh(admin, TARGET)
+    _exec(TARGET, [*_setting_rows([("compute.models", "false"), ("output.type", '"local"')]),
+                   ("INSERT INTO host_requests (verb, asked_at, release) VALUES ('check', now(), 'v0.3.6')", None)])
+    _before_host_root(TARGET)
+    result = _restore(path, machine=machine)
+    assert _one(TARGET, "SELECT count(*) FROM _schema_migrations WHERE filename = '095_host_root.sql'") == [(1,)]
+    assert _setting(TARGET, "ui.language") == "uk"                         # the person's
+    assert _one(TARGET, "SELECT count(*) FROM artists") == [(1,)]
+    if machine is MACHINE_A:
+        assert result["fit"]["machine"] == "same"
+        assert _setting(TARGET, "output.type") == "hqplayer"
+        assert _one(TARGET, "SELECT release, root FROM host_requests") == [("v0.3.1", None)]
+    else:
+        assert result["fit"]["machine"] == "another"
+        assert _setting(TARGET, "output.type") == "local"                 # the machine's
+        assert _one(TARGET, "SELECT release, root FROM host_requests") == [("v0.3.6", None)]
+
+
 def test_a_fit_that_fails_leaves_the_nodes_database_as_it_was(admin, tmp_path, monkeypatch):
     _dump_node(admin)
     path = _backup(tmp_path, MACHINE_A)

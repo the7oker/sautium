@@ -403,3 +403,125 @@ def test_every_section_draws_its_header_before_its_first_read():
             assert "sectionFrame(root" in body[:first_await] or "gearFrame(root" in body[:first_await], name
             assert "root.innerHTML" not in body, name
         assert "Loading…" not in body, name       # HQPlayer's load() is inside its renderer
+
+
+# -- FLUID-SCALE-1: the phone design is one picture at every phone width ---------------------------
+
+_RAW_PX = re.compile(r"(?<![\w.#-])-?(\d*\.?\d+)px\b")
+
+# A raw px length the design keeps, each for its reason (selector, property)
+_RAW_PX_KEPT = {
+    (".home-row-sentinel", "flex"): "the shelf's end marker an observer watches, never drawn",
+    (".home-row-sentinel", "width"): "the shelf's end marker an observer watches, never drawn",
+    (".home-row-sentinel", "height"): "the shelf's end marker an observer watches, never drawn",
+    (".gadv-target-sep", "width"): "a divider: a hairline",
+}
+# A text's shadow and the cover buttons' drop-shadows: offsets of a pixel or two and a blur, no box drawn. A
+# box-shadow is a ring or a lift, sized in --px like the box it draws around
+_SHADOWS = ("text-shadow", "--own-filter")
+# A px length the scripts set at run time, each from a measurement of the page or not drawn (a line holding it)
+_RUNTIME_PX_KEPT = {
+    "puck.offsetHeight / 2) + 'px'": "the guide's puck, placed from two measured boxes",
+    "row.style.top = dy + 'px'": "the queue row under the finger: the finger's own travel",
+    "rootMargin: '0px 200px 0px 0px'": "the shelf observer's prefetch distance, never drawn",
+    "`${strip.offsetHeight}px`": "the status strip's measured height",
+}
+_RUNTIME_PX = re.compile(r"""\+\s*['"]px['"]|\}px|\dpx['"`]""")
+
+
+def _raw_px_in(css: str, sheet: str) -> list:
+    """Every raw px length of a stylesheet that is not a zero, a hairline, a
+    shadow, an SVG viewBox origin, the root's own size or a kept one."""
+    found = []
+    for head, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        selector = head.strip()
+        for decl in body.split(";"):
+            if ":" not in decl:
+                continue
+            prop, value = (part.strip() for part in decl.split(":", 1))
+            for number in _RAW_PX.findall(value):
+                if float(number) == 0:
+                    continue
+                if (prop.startswith(("border", "outline")) and not prop.endswith(("radius", "offset"))
+                        and float(number) == 1):
+                    continue                    # a hairline stays one device-crisp pixel
+                if prop in _SHADOWS or prop.startswith(("--shadow", "--glow")):
+                    continue                    # a shadow draws no box; its blur reads the same
+                if prop == "transform-origin" and "view-box" in body:
+                    continue                    # the SVG viewBox's own units
+                if selector == ":root" and prop == "font-size":
+                    continue                    # the root's rule: --base and the width make the px
+                if (selector, prop) in _RAW_PX_KEPT:
+                    continue
+                found.append(f"{sheet}: {selector} {{ {prop}: {value} }}")
+    return found
+
+
+def test_the_phone_design_is_one_picture_at_every_width():
+    """FLUID-SCALE-1 (the owner's decisions of 2026-12-07 and -08): the root
+    font-size follows the viewport's width inside each layout's band, so a
+    screen shows its layout's base design scaled to its width — the phone's
+    360 under 600 (no floor), the tablet frame's 818 from 600 to 1023, the
+    desktop frame's 1280 from 1024, held from its limit, 1920 — and a check
+    at a band's base width is a check of every width in it. That holds
+    while every length the design draws is in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
+    width attribute) stays the same on a wider phone while all around it
+    grows, and a breakpoint inside the phone range would switch to another
+    picture between two phones. Kept
+    in px: a zero, a hairline's 1px, a shadow, an SVG viewBox origin, the
+    root's own rule and the few in _RAW_PX_KEPT, each with its reason. The
+    text is the design's size too (the owner's word, 2026-12-07): no
+    browser's own text zoom rescales it, Chrome for iOS's inline one on
+    <body> included, and no script writes one. The rendered proof is
+    `scripts/ui-shots.mjs --proportion`, wider against 360 and --text-zoom
+    1.5 against none (static CLAUDE.md § "Scaling model")."""
+    found = []
+    for sheet in ("tokens.css", "style.css"):
+        css = re.sub(r"/\*.*?\*/", "", (STATIC / sheet).read_text(encoding="utf-8"), flags=re.S)
+        # any length a query names (min-/max-width, a range, em at the browser's 16 px), never one a phone in
+        # portrait has: the frame opens at 600, the compact/medium boundary
+        for query in re.findall(r"@(?:media|container)[^{]*", css):
+            for size, unit in re.findall(r"([\d.]+)(px|r?em)\b", query):
+                assert float(size) * (1 if unit == "px" else 16) >= 600, \
+                    f"{sheet}: a breakpoint inside the phone range: {query.strip()}"
+        found += _raw_px_in(css, sheet)
+    tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
+    root = _rule(tokens, ":root")
+    # each band its base design scaled to the width: the phone under 600 (no floor), the tablet frame from 600,
+    # the desktop frame from 1024 up to its limit
+    assert " ".join(root["font-size"].split()) == "calc(100vw / var(--design-viewport) * var(--base))"
+    assert (root["--base"], root["--design-viewport"], root["--frame-base"], root["--tablet-viewport"],
+            root["--frame-viewport"], root["--frame-max"]) == ("13", "360", "16", "818", "1280", "1920")
+    tablet = re.search(r"@media \(min-width: 600px\) \{(.*)", tokens, re.S).group(1)
+    assert " ".join(_rule(tablet, ":root")["font-size"].split()) == \
+        "calc(100vw / var(--tablet-viewport) * var(--frame-base))"
+    desktop = re.search(r"@media \(min-width: 1024px\) \{(.*)", tokens, re.S).group(1)
+    assert " ".join(_rule(desktop, ":root")["font-size"].split()) == \
+        "calc(min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) * var(--frame-base))"
+    css = _css()
+    adjusts = {}
+    for selector, body in re.findall(r"(?:^|(?<=[{};]))\s*(html|body)\s*\{([^{}]*)\}", css):
+        for decl in body.split(";"):
+            if "text-size-adjust" in decl:
+                prop, value = (part.strip() for part in decl.split(":", 1))
+                adjusts[(selector, prop)] = value
+    assert adjusts == {("html", "-webkit-text-size-adjust"): "100%", ("html", "text-size-adjust"): "100%",
+                       ("body", "-webkit-text-size-adjust"): "100% !important",
+                       ("body", "text-size-adjust"): "100% !important"}, adjusts
+    assert css.count("text-size-adjust") == 4, "a text-size-adjust beside the lock"
+    for page in ("app-shell.js", "index.html", "auth.js", "player.js"):
+        src = (STATIC / page).read_text(encoding="utf-8")
+        assert not re.search(r"text-?size-?adjust", src, re.I), f"{page} writes a text size adjust"
+        for style in re.findall(r'style="([^"]*)"', src):
+            found += [f"{page}: style=\"{style}\"" for n in _RAW_PX.findall(re.sub(r"\b1px solid\b", "", style))
+                      if float(n)]
+        for line in src.splitlines():
+            if _RUNTIME_PX.search(line) and not any(kept in line for kept in _RUNTIME_PX_KEPT):
+                found.append(f"{page}: a px length set at run time: {line.strip()}")
+        # an icon's width and height attributes are CSS px: each size has its rule in design-pixels
+        for tag in re.findall(r"<svg\b[^>]*>", src):
+            for attr, size in re.findall(r'\s(width|height)="(\d+(?:\.\d+)?)"', tag):
+                rule = f':where(svg[{attr}="{size}"]) {{ {attr}: calc({size} * var(--px)); }}'
+                if rule not in css:
+                    found.append(f"{page}: <svg {attr}=\"{size}\"> has no `{rule}`")
+    assert not found, "\n".join(found)
