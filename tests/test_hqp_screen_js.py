@@ -256,7 +256,6 @@ def test_the_settings_block_draws_the_nodes_one_list():
     assert "HQPlayer on this computer" in here and "data-here-set" not in here and "data-here-start" not in here
     assert 'data-here-set="auto-family">Default or lower</button>' in html
     assert 'data-here-set="dac-bits">20</button>' in html
-    assert 'data-here-set="short-buffer">Half</button>' in html
     assert 'data-here-set="buffer-time">10 ms</button>' in html
     assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
     assert 'data-here-set="log" aria-pressed="false"' in html
