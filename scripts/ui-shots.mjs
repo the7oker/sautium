@@ -17,8 +17,10 @@
  *   --url       backend origin
  *   --out       output directory (tmp/ is git-ignored)
  *   --widths    comma list of WxH viewports
- *   --routes    comma list of hash routes; a `+np`, `+queue`, `+ai` or
- *               `+more` suffix opens that overlay on top of the route
+ *   --routes    comma list of hash routes; a `+np`, `+queue`, `+ai`,
+ *               `+more`, `+confirm` or `+toast` suffix opens that overlay
+ *               on top of the route; on an album, `+addalbum` and
+ *               `+addtrack` open its Queue bar and its first track's
  *   --ids       entity ids, rendered as home/<kind>/<id>
  *   --artboards directory of reference PNGs named <slug>@<width>.png,
  *               shown beside the shots in the contact sheet when present
@@ -128,6 +130,18 @@ const OVERLAYS = {
     needs: 'true',
     open: `document.querySelector('.nav-tab[data-route="more"]').click()`,
     close: `document.querySelector('.more-scrim')?.click()`,
+  },
+  // The album page's two "Add to: [Next] [End]" bars: the album's (its Queue button) and a track's (its +,
+  // with "From here")
+  addalbum: {
+    needs: `!!document.querySelector('[data-action="queue-album"]')`,
+    open: `document.querySelector('[data-action="queue-album"]').click()`,
+    close: `document.querySelector('.album-actions.is-confirming [data-action="queue-album"]')?.click()`,
+  },
+  addtrack: {
+    needs: `!!document.querySelector('.track-row .track-add')`,
+    open: `document.querySelector('.track-row .track-add').click()`,
+    close: `document.querySelector('.track-row.is-confirming .track-add')?.click()`,
   },
   // A question (confirmDestructive's sheet) and a toast, as any screen raises them
   confirm: {

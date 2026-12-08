@@ -458,13 +458,13 @@ def _raw_px_in(css: str, sheet: str) -> list:
 
 
 def test_the_phone_design_is_one_picture_at_every_width():
-    """FLUID-SCALE-1 (the owner's decision of 2026-12-07): the root font-size
-    follows the viewport's width up to the frame's breakpoint, so a screen
-    under 600 shows the 360 design scaled to its width, and a check at 360
-    is a check of every such width; under 360 it holds at 13 px, so a page
-    zoom grows the page; from 600 the frame's own base (16 px) to a laptop's
-    1280, then growing with the width to its limit, 1920. That holds while every length the design
-    draws is in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
+    """FLUID-SCALE-1 (the owner's decisions of 2026-12-07 and -08): the root
+    font-size follows the viewport's width inside each layout's band, so a
+    screen shows its layout's base design scaled to its width — the phone's
+    360 under 600 (no floor), the tablet frame's 818 from 600 to 1023, the
+    desktop frame's 1280 from 1024, held from its limit, 1920 — and a check
+    at a band's base width is a check of every width in it. That holds
+    while every length the design draws is in --px: a raw px (a row's 3px accent, a ring's 1.5px, a nudge, an icon's
     width attribute) stays the same on a wider phone while all around it
     grows, and a breakpoint inside the phone range would switch to another
     picture between two phones. Kept
@@ -487,15 +487,17 @@ def test_the_phone_design_is_one_picture_at_every_width():
         found += _raw_px_in(css, sheet)
     tokens = re.sub(r"/\*.*?\*/", "", (STATIC / "tokens.css").read_text(encoding="utf-8"), flags=re.S)
     root = _rule(tokens, ":root")
-    # fluid from 360 to the frame's breakpoint, never under --base: a zoom that narrows the CSS width grows the page
-    assert " ".join(root["font-size"].split()) == "max(var(--base) * 1px, 100vw / var(--design-viewport) * var(--base))"
-    assert (root["--base"], root["--design-viewport"], root["--frame-base"], root["--frame-viewport"],
-            root["--frame-max"]) == ("13", "360", "16", "1280", "1920")
-    # the tablet and desktop frame: its base to a laptop's width, then the phone rule's shape up to a limit
-    frame = re.search(r"@media \(min-width: 600px\) \{(.*)", tokens, re.S).group(1)
-    assert " ".join(_rule(frame, ":root")["font-size"].split()) == (
-        "max(var(--frame-base) * 1px, min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) "
-        "* var(--frame-base))")
+    # each band its base design scaled to the width: the phone under 600 (no floor), the tablet frame from 600,
+    # the desktop frame from 1024 up to its limit
+    assert " ".join(root["font-size"].split()) == "calc(100vw / var(--design-viewport) * var(--base))"
+    assert (root["--base"], root["--design-viewport"], root["--frame-base"], root["--tablet-viewport"],
+            root["--frame-viewport"], root["--frame-max"]) == ("13", "360", "16", "818", "1280", "1920")
+    tablet = re.search(r"@media \(min-width: 600px\) \{(.*)", tokens, re.S).group(1)
+    assert " ".join(_rule(tablet, ":root")["font-size"].split()) == \
+        "calc(100vw / var(--tablet-viewport) * var(--frame-base))"
+    desktop = re.search(r"@media \(min-width: 1024px\) \{(.*)", tokens, re.S).group(1)
+    assert " ".join(_rule(desktop, ":root")["font-size"].split()) == \
+        "calc(min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) * var(--frame-base))"
     css = _css()
     adjusts = {}
     for selector, body in re.findall(r"(?:^|(?<=[{};]))\s*(html|body)\s*\{([^{}]*)\}", css):

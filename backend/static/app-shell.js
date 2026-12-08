@@ -8478,6 +8478,10 @@
     });
   }
 
+  // The album-wide bar's label: both words in the markup, the layout's own
+  // breakpoints show one (style.css: "Add to:" in the tablet's meta column)
+  const ALBUM_ASK = '<span class="ask-long">Add album to:</span><span class="ask-short">Add to:</span>';
+
   /* Album-wide "Add to: [Next] [End]" confirm. Reuses the
      `.track-confirm-bar` markup; CSS hides Play all under
      `.album-actions.is-confirming` and rotates the Queue button
@@ -8494,7 +8498,7 @@
     const bar = document.createElement('div');
     bar.className = 'track-confirm-bar';
     bar.innerHTML = `
-      <span class="track-confirm-ask">Add album to:</span>
+      <span class="track-confirm-ask">${ALBUM_ASK}</span>
       <button class="track-confirm-btn" type="button" data-confirm="next">Next</button>
       <button class="track-confirm-btn" type="button" data-confirm="end">End</button>
     `;
@@ -8592,7 +8596,7 @@
     const bar = document.createElement('div');
     bar.className = 'track-confirm-bar';
     bar.innerHTML = `
-      <span class="track-confirm-ask">${escapeHtml(opts.ask || 'Add album to:')}</span>
+      <span class="track-confirm-ask">${opts.ask ? escapeHtml(opts.ask) : ALBUM_ASK}</span>
       ${opts.next === false ? '' : '<button class="track-confirm-btn" type="button" data-confirm="next">Next</button>'}
       <button class="track-confirm-btn" type="button" data-confirm="end">End</button>`;
     const queueBtn = wrap.querySelector('.album-queue-btn');

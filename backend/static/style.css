@@ -18,8 +18,8 @@ html, body { height: 100%; }
    sizes, and the root already follows the phone's width). Chrome for iOS's
    Zoom Text writes `-webkit-text-size-adjust: N%` inline on <body> (its
    font_size.ts), which only an !important rule outranks: this is the one
-   !important for it. Page zoom and pinch zoom scale the CSS pixel, not the
-   text, and stay the person's. */
+   !important for it. Pinch zoom stays the person's; page zoom narrows the
+   CSS width, which the root follows inside a layout's band (tokens.css). */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }
 img, picture, video, canvas, svg { display: block; max-width: 100%; }
@@ -2384,6 +2384,9 @@ body.sautium-base {
   gap: calc(6 * var(--px));
 }
 .track-confirm-bar.has-play .track-confirm-ask { white-space: nowrap; }
+/* "Add to:" labels Next and End, not From here: it stands right, beside
+   them (the owner's word, 2026-12-08). */
+.track-confirm-bar.has-play .track-confirm-ask { text-align: right; }
 /* Measured at 360 (the real page, 2026-11-25): the four at the bar's own
    sizes overflow its 266px by 13; Next and End a little narrower here, the
    gaps 6, and they sit in it whole. */
@@ -2873,6 +2876,7 @@ body.sautium-base {
 .album-actions.is-confirming .album-queue-btn .btn-icon {
   transform: rotate(45deg);
 }
+.track-confirm-ask .ask-short { display: none; }
 .album-actions .track-confirm-bar {
   /* Bar slots into the row's first grid column (1fr); align the
      "Add album to:" label with .album-title-line on the same screen,
@@ -8336,12 +8340,10 @@ html { -webkit-tap-highlight-color: transparent; }
   /* Album, release group, session: the cover sits beside its metadata,
      the tracklist below — the phone's full-width square would be 688px
      tall here. Prose keeps a readable measure; form-like screens sit
-     in a centred column. The text keeps the width the frame was drawn
-     with at 768; narrower than that (from 600) the cover yields, so the
-     title and the buttons never squeeze past their column. */
+     in a centred column. */
   .album-side {
     display: grid;
-    grid-template-columns: minmax(0, calc(280 * var(--px))) minmax(calc(192 * var(--px)), 1fr);
+    grid-template-columns: calc(280 * var(--px)) minmax(0, 1fr);
     column-gap: var(--space-5);
     padding: var(--space-5) var(--space-5) 0;
     align-items: start;
@@ -8364,6 +8366,11 @@ html { -webkit-tap-highlight-color: transparent; }
   /* The description spans both columns right under the cover, and the
      grid has no row gap to part them. */
   .album-side > .bio { padding-top: var(--space-4); }
+  /* Beside the cover the album's bar has the meta column alone, and
+     "Add album to:" wraps there at the tablet's base width: the page is
+     the album's, "Add to:" says it (the owner's word, 2026-12-08). */
+  .track-confirm-ask .ask-long { display: none; }
+  .track-confirm-ask .ask-short { display: inline; }
   .detail-screen > .bio,
   .detail-screen > [data-artist-about] > .bio { max-width: calc(640 * var(--px)); }
   /* The photo band: at 688–944px wide the phone's 200px strip keeps a
@@ -8485,4 +8492,6 @@ html { -webkit-tap-highlight-color: transparent; }
   /* Stacked, the description follows the metadata block as on the phone. */
   .album-side > .bio { padding-top: calc(2 * var(--px)); }
   .detail-screen:has(> .album-side) > :not(.album-side) { grid-column: 2; }
+  .track-confirm-ask .ask-long { display: inline; }
+  .track-confirm-ask .ask-short { display: none; }
 }
