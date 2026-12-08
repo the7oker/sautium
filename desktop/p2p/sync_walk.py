@@ -65,8 +65,8 @@ import psycopg2.extensions
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
-from desktop.sync_client import (SEGMENT_PULL_BATCH, SyncClient, batch_roots, holdings_filters,
-                                 holdings_key, seal_authors)
+from desktop.sync_client import (HOLDINGS_MAX_AGE_S, SEGMENT_PULL_BATCH, SyncClient, batch_roots,
+                                 holdings_filters, holdings_key, seal_authors)
 
 logger = logging.getLogger(__name__)
 
@@ -1189,7 +1189,7 @@ class SyncWalk:
         if "carry" in capabilities and self._passing_on():
             try:
                 await asyncio.get_event_loop().run_in_executor(
-                    None, partial(self._push_to_carrier, peer_api, _progress))
+                    None, partial(self._push_to_carrier, peer_api, capabilities, _progress))
             except Exception as e:
                 logger.debug(f"Carry offer to {peer_addr} failed: {e}")
         return stats
@@ -1251,7 +1251,29 @@ class SyncWalk:
                 peer_api.session_deadline += waited
             self._run_deadline += waited
 
-    def _push_to_carrier(self, peer_api, _progress) -> int:
+    def _carrier_holdings(self, peer_api) -> Optional[dict]:
+        """The holdings filters a carrier publishes: the pull's cached ones
+        while fresh, else asked again with the cached version named (a stub
+        when unchanged) and cached as a pull caches them. None when it gave
+        no word, or a filter that does not read. Blocking."""
+        key = holdings_key(peer_api)
+        cached = self._holdings_cache.get(key)
+        if cached is not None and time.time() - cached["fetched_at"] < HOLDINGS_MAX_AGE_S:
+            return cached
+        payload = peer_api.sync_holdings(cached["version"] if cached else None)
+        if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
+            return None
+        if (payload.get("unchanged") is True and cached is not None
+                and payload["version"] == cached["version"]):
+            cached["fetched_at"] = time.time()
+            return cached
+        try:
+            self._holdings_cache[key] = holdings_filters(payload)
+        except (ValueError, KeyError, TypeError):
+            return None
+        return self._holdings_cache[key]
+
+    def _push_to_carrier(self, peer_api, capabilities: set, _progress) -> int:
         """Offer our first-hand canon audio analysis to a reachable peer and
         push whatever it asks for. Blocking — runs in the executor.
 
@@ -1260,11 +1282,25 @@ class SyncWalk:
         catalogue acts as the taste filter and nothing is minted remotely.
         We serve only the wanted uuids we also hold (the pull handlers do
         that naturally), which is exactly the set where the seals'
-        track-uuid binding survives re-serve."""
+        track-uuid binding survives re-serve.
+
+        The offer leaves out what the carrier's published holdings show it
+        holds, then takes the rarest (CARRY-OFFER-1): its own state, read
+        each round, never a memory of what was offered it — so each round
+        reaches past what it took in the last. A carrier that publishes no
+        filter is offered the rarest as they stand; one that gives no word
+        on its filter is offered nothing this round."""
         conn = _connect(self.db_dsn)
         try:
+            carrier = None
+            if "holdings" in capabilities and self._passing_on():
+                carrier = self._carrier_holdings(peer_api)
+                if carrier is None:
+                    _progress(f"  {peer_api.base_url} gave no readable word on its holdings "
+                              f"— nothing offered it, offered next run")
+                    return 0
             candidates = sync_queries.get_pushable_tracks(
-                conn, sync_queries.CARRY_MAX_TRACKS)
+                conn, sync_queries.CARRY_MAX_TRACKS, carrier)
             recordings = sorted({
                 mbid
                 for c in candidates
@@ -1330,6 +1366,9 @@ class SyncWalk:
 
             if pushed:
                 logger.info("Push-seeded %d record(s) to a carrier", pushed)
+                if carrier is not None:
+                    # what it holds moved: the next offer or pull asks again
+                    carrier["fetched_at"] = 0.0
             return pushed
         finally:
             conn.close()

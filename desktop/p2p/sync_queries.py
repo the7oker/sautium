@@ -666,7 +666,38 @@ def get_enriched_artist_uuids(conn) -> list[str]:
 # record).
 # ---------------------------------------------------------------------------
 
-def get_pushable_tracks(conn, limit: int) -> list[dict]:
+# The tracks whose first-hand analysis this node holds sealed: what the offer
+# draws from (get_pushable_tracks), and what a carrier's holdings are tested on.
+_FIRST_HAND_SEALED = """
+    SELECT DISTINCT e.track_id
+      FROM embeddings e
+      JOIN analysis_sources s ON s.id = e.analysis_source_id
+     WHERE NOT s.imported
+       AND EXISTS (SELECT 1 FROM embedding_segments es
+                    WHERE es.embedding_id = e.id
+                      AND es.signature IS NOT NULL
+                      AND es.batch_root IS NOT NULL)"""
+
+
+def _held_by(conn, carrier: dict) -> list[str]:
+    """Of the tracks this node could offer, the ones a carrier's published
+    holdings (sync_client.holdings_filters) show it already holds: its tracks
+    filter names the track, and either its instruments filter does too or
+    this node holds no sealed instruments of the track to give it. The
+    filters are its own state, read as published — nothing of the carrier is
+    kept here. A false positive leaves a track out of this round's offer."""
+    rows = db_query(conn, f"""
+        SELECT m.track_id::text AS track_uuid,
+               EXISTS (SELECT 1 FROM track_instruments ti
+                        WHERE ti.track_id = m.track_id AND {_SIGNED}) AS instrumented
+          FROM ({_FIRST_HAND_SEALED}) m""")
+    instrumented = {r["track_uuid"] for r in rows if r["instrumented"]}
+    instruments = carrier.get("instruments")
+    return [u for u in carrier["tracks"].hits(r["track_uuid"] for r in rows)
+            if u not in instrumented or (instruments is not None and u in instruments)]
+
+
+def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> list[dict]:
     """Tracks whose FIRST-HAND, sealed audio analysis this node can
     contribute, rarest first — {track_uuid, recordings} rows; the offer
     round speaks the recordings (v4).
@@ -699,20 +730,22 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
 
     Rarest first (Last.fm listeners of the primary artist, unknown counts
     rarest) for the same reason the DHT tail is: anything popular reaches
-    the network anyway."""
+    the network anyway.
+
+    `carrier`: the holdings the carrier publishes (sync_client.
+    holdings_filters); what they show it holds (_held_by) is left out
+    before the cut (CARRY-OFFER-1, 2026-12-08), so a carrier holding the
+    rarest is offered the next ones, rarest first. Until then the cut came
+    first: a carrier holding those `limit` answered nothing, every round,
+    and the rest of the list was never offered to anyone."""
     if limit <= 0:
         return []
     rows = db_query(
         conn,
-        """WITH mine AS (
-               SELECT DISTINCT e.track_id
-                 FROM embeddings e
-                 JOIN analysis_sources s ON s.id = e.analysis_source_id
-                WHERE NOT s.imported
-                  AND EXISTS (SELECT 1 FROM embedding_segments es
-                               WHERE es.embedding_id = e.id
-                                 AND es.signature IS NOT NULL
-                                 AND es.batch_root IS NOT NULL)
+        f"""WITH mine AS (
+               SELECT f.track_id FROM ({_FIRST_HAND_SEALED}) f
+                WHERE NOT EXISTS (SELECT 1 FROM unnest(%(held)s::uuid[]) h(id)
+                                   WHERE h.id = f.track_id)
            ),
            slots AS (
                SELECT m.track_id,
@@ -746,9 +779,9 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
                                WHERE tm.track_id = t.id
                                  AND tm.signature IS NOT NULL))
             GROUP BY t.id, sn.slot_recordings
-            ORDER BY MAX(ab.listeners) ASC NULLS FIRST
-            LIMIT %s""",
-        [limit],
+            ORDER BY MAX(ab.listeners) ASC NULLS FIRST, t.id
+            LIMIT %(limit)s""",
+        {"held": _held_by(conn, carrier) if carrier else [], "limit": limit},
     )
     return [dict(r) for r in rows]
 

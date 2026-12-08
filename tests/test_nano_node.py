@@ -512,9 +512,9 @@ def test_the_walk_offers_a_carrier_nothing_while_it_passes_nothing_on(monkeypatc
             pass
     monkeypatch.setattr("desktop.p2p.sync_walk._connect", lambda dsn: Conn())
     monkeypatch.setattr(sync_queries, "get_pushable_tracks",
-                        lambda conn, limit: [{"recordings": ["11111111-1111-1111-1111-111111111111"]}])
+                        lambda conn, limit, carrier=None: [{"recordings": ["11111111-1111-1111-1111-111111111111"]}])
     peer = types.SimpleNamespace(carry_offer=lambda recordings: offered.append(recordings) or {})
-    assert walk._push_to_carrier(peer, lambda msg: None) == 0
+    assert walk._push_to_carrier(peer, set(), lambda msg: None) == 0
     assert offered == []
     # Unset, the second side is the sharing switch itself
     assert SyncWalk("postgresql://unused", identity=lambda: None,

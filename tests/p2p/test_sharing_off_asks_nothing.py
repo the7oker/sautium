@@ -168,7 +168,7 @@ def test_a_carry_part_refused_for_the_carrier_s_window_is_sent_again_only_while_
     pushed = []
     monkeypatch.setattr(sync_walk, "_connect", lambda dsn: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(sync_walk.sync_queries, "get_pushable_tracks",
-                        lambda conn, limit: [{"recordings": ["r1"]}])
+                        lambda conn, limit, carrier=None: [{"recordings": ["r1"]}])
     monkeypatch.setattr(sync_walk.sync_queries, "PULL_HANDLERS",
                         {c: (lambda conn, uuids: {"items": list(uuids)})
                          for c in ("segments", "audio_features", "instruments", "track_mbids")})
@@ -181,7 +181,7 @@ def test_a_carry_part_refused_for_the_carrier_s_window_is_sent_again_only_while_
 
     api = SimpleNamespace(carry_offer=lambda recordings: {"wanted": {"audio_features": ["u1"]}},
                           carry_push=carry_push)
-    assert walk._push_to_carrier(api, lambda msg: None) == 0
+    assert walk._push_to_carrier(api, set(), lambda msg: None) == 0
     assert pushed == ["audio-features"]
 
 
@@ -192,7 +192,7 @@ def test_turned_off_during_a_carry_no_further_part_leaves(monkeypatch):
     pushed = []
     monkeypatch.setattr(sync_walk, "_connect", lambda dsn: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(sync_walk.sync_queries, "get_pushable_tracks",
-                        lambda conn, limit: [{"recordings": ["r1"]}])
+                        lambda conn, limit, carrier=None: [{"recordings": ["r1"]}])
     monkeypatch.setattr(sync_walk.sync_queries, "PULL_HANDLERS",
                         {c: (lambda conn, uuids: {"items": list(uuids)})
                          for c in ("segments", "audio_features", "instruments", "track_mbids")})
@@ -206,7 +206,7 @@ def test_turned_off_during_a_carry_no_further_part_leaves(monkeypatch):
     api = SimpleNamespace(carry_offer=lambda recordings: {"wanted": {"audio_features": ["u1"],
                                                                      "track_mbids": ["u1"]}},
                           carry_push=carry_push)
-    assert walk._push_to_carrier(api, lambda msg: None) == 1
+    assert walk._push_to_carrier(api, set(), lambda msg: None) == 1
     assert pushed == ["audio-features"]
 
 

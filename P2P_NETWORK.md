@@ -1133,8 +1133,30 @@ layer off (`discovery.phantom_layer`) or removed it is not a carrier. The
 master with its dump (2.9M phantoms) is a de-facto broad carrier, the
 network's safety anchor.
 
-**The "don't send what they already have" filter** is the offer/answer round:
-16 bytes per recording to ask against ~46 KB to send blind. **Budget** is
+**The "don't send what they already have" filter** is two steps. First the
+carrier's own holdings filters (§ "Holdings filter"), read as it publishes
+them: since 2026-12-08 (CARRY-OFFER-1, B-311) the pusher leaves out of its
+candidates every track the carrier's tracks filter names — unless the pusher
+holds sealed instruments of it that the carrier's instruments filter does not
+show — and only then takes the rarest `CARRY_MAX_TRACKS` (500)
+(`sync_queries.get_pushable_tracks`, `sync_walk._push_to_carrier`). Until then
+it cut first: a carrier holding those 500 answered nothing, every round, and
+on the master 35 458 of the 35 958 tracks that pass the gate were never offered
+to anyone. No offer state is kept on either side — no offset, no table, no
+memory of a past round: the filters are the pull's cached copy of the
+carrier's own state (`HOLDINGS_MAX_AGE_S`, 15 min), asked again once stale or
+after a push it imported from. A carrier that publishes no filter is offered
+the rarest as they stand; one that gives no readable word on its filter is
+offered nothing that round. A false positive (1 %) leaves a track out of that
+round. The filters hold the carrier's track ids and are tested on the
+pusher's: the two meet exactly where the carry can move anything, since the
+carrier answers with its own ids and the pusher serves only ids it holds — a
+recording the carrier holds under another id is not left out, and its answer
+names nothing the pusher can serve. What still holds a place among the rarest
+every round (B-311's open part, 2026-12-08): a candidate the carrier does not
+know (no slot or binding of its recording), knows only under another id, or
+would take only beyond its room. Then the offer/answer round: 16 bytes per
+recording to ask against ~46 KB to send blind. **Budget** is
 `sync.carry_limit` (2000 tracks ≈ 92 MB by default), counted honestly — only
 tracks with imported analysis, of any kind, and no file, leaving out a track
 that holds analysis of this node's own (what joins a phantom it streamed
