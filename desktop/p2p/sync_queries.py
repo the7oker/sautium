@@ -679,13 +679,21 @@ _FIRST_HAND_SEALED = """
                       AND es.batch_root IS NOT NULL)"""
 
 
+def offer_is_cut(conn) -> bool:
+    """Whether this node has more tracks to offer than one offer takes — the
+    one case where what a carrier holds can change which are offered."""
+    return db_query(conn, f"SELECT count(*) > %s AS cut FROM ({_FIRST_HAND_SEALED}) m",
+                    [CARRY_MAX_TRACKS])[0]["cut"]
+
+
 def _held_by(conn, carrier: dict) -> list[str]:
     """Of the tracks this node could offer, the ones a carrier's published
     holdings (sync_client.holdings_filters) show it already holds: its tracks
     filter names the track, and either its instruments filter does too or
     this node holds no sealed instruments of the track to give it. The
     filters are its own state, read as published — nothing of the carrier is
-    kept here. A false positive leaves a track out of this round's offer."""
+    kept here. A false positive leaves a track out of the offer while that
+    filter stands (its positions are the uuid's own bits)."""
     rows = db_query(conn, f"""
         SELECT m.track_id::text AS track_uuid,
                EXISTS (SELECT 1 FROM track_instruments ti

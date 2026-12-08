@@ -1287,13 +1287,16 @@ class SyncWalk:
         The offer leaves out what the carrier's published holdings show it
         holds, then takes the rarest (CARRY-OFFER-1): its own state, read
         each round, never a memory of what was offered it — so each round
-        reaches past what it took in the last. A carrier that publishes no
-        filter is offered the rarest as they stand; one that gives no word
+        reaches past what it took in the last. Read only when this node has
+        more to offer than one offer takes (offer_is_cut): with no cut, what
+        the carrier holds changes nothing offered. A carrier that publishes
+        no filter is offered the rarest as they stand; one that gives no word
         on its filter is offered nothing this round."""
         conn = _connect(self.db_dsn)
         try:
             carrier = None
-            if "holdings" in capabilities and self._passing_on():
+            if ("holdings" in capabilities and self._passing_on()
+                    and sync_queries.offer_is_cut(conn)):
                 carrier = self._carrier_holdings(peer_api)
                 if carrier is None:
                     _progress(f"  {peer_api.base_url} gave no readable word on its holdings "

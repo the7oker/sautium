@@ -7,8 +7,8 @@ rarest first, and the offer writes nothing on the pusher."""
 
 import sys
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 
 import psycopg2
 import pytest
@@ -135,26 +135,47 @@ def _walk(scratch_dsn):
     return sync_walk.SyncWalk(scratch_dsn, identity=lambda: None, sharing_enabled=lambda: True)
 
 
+@contextmanager
+def _pusher(scratch_dsn):
+    c = _connect(scratch_dsn)
+    try:
+        yield c
+    finally:
+        c.close()
+
+
 def _recordings(tracks) -> set:
     return {recording for _track, recording in tracks}
+
+
+def _not_shown(carrier, library) -> list:
+    """The library, rarest first, less what the carrier's published filter
+    names — a false positive (1 %) among them included, as the pusher reads
+    it. Every track it holds is named: a Bloom filter has no false negative."""
+    shown = sync_client.holdings_filters(sync_queries.get_holdings(carrier))["tracks"]
+    return [(t, r) for t, r in library if t not in shown]
 
 
 def test_a_carrier_holding_the_rarest_is_offered_the_next_rarest(scratch_dsn, library, carrier):
     walk, peer = _walk(scratch_dsn), _Carrier(carrier)
     _hold(carrier, library[:CAP])
+    expected = _not_shown(carrier, library)[:CAP]
+    assert len(expected) == CAP and not _recordings(library[:CAP]) & _recordings(expected)
     walk._push_to_carrier(peer, {"carry", "holdings"}, lambda msg: None)
-    assert peer.offers == [_recordings(library[CAP:2 * CAP])]
+    assert peer.offers == [_recordings(expected)]
     assert peer.pushes                                  # and it takes them
 
     # The next round, the carrier holding those too: the rest, rarest first —
     # its filter asked again, what it holds having moved with the push
-    _hold(carrier, library[CAP:2 * CAP])
+    _hold(carrier, expected)
+    expected = _not_shown(carrier, library)[:CAP]
+    assert expected and set(expected) <= set(library[2 * CAP:] + library[CAP:2 * CAP])
     walk._push_to_carrier(peer, {"carry", "holdings"}, lambda msg: None)
-    assert peer.offers[1] == _recordings(library[2 * CAP:])
+    assert peer.offers[1] == _recordings(expected)
 
 
 def test_a_carrier_holding_nothing_is_offered_the_rarest_as_before(scratch_dsn, library, carrier):
-    with _connect(scratch_dsn) as pusher:
+    with _pusher(scratch_dsn) as pusher:
         unfiltered = sync_queries.get_pushable_tracks(pusher, CAP)
     assert [r["track_uuid"] for r in unfiltered] == [t for t, _r in library[:CAP]]
     for capabilities in ({"carry", "holdings"}, {"carry"}):
@@ -163,13 +184,24 @@ def test_a_carrier_holding_nothing_is_offered_the_rarest_as_before(scratch_dsn, 
         assert peer.offers == [_recordings(library[:CAP])]
 
 
+def test_with_no_cut_the_carrier_s_filter_is_never_asked(scratch_dsn, library, carrier, monkeypatch):
+    """A node with no more to offer than one offer takes: what the carrier
+    holds changes nothing offered, so its filter is not fetched."""
+    monkeypatch.setattr(sync_queries, "CARRY_MAX_TRACKS", TRACKS)
+    _hold(carrier, library[:CAP])
+    peer = _Carrier(carrier)
+    peer.sync_holdings = lambda have=None: pytest.fail("the filter was asked for")
+    _walk(scratch_dsn)._push_to_carrier(peer, {"carry", "holdings"}, lambda msg: None)
+    assert peer.offers == [_recordings(library)]
+
+
 def test_a_carrier_lacking_only_instruments_this_node_holds_is_still_offered_them(
         scratch_dsn, library, carrier):
     """Its tracks filter shows the analysis, its instruments filter not the
     instruments the pusher could give: the track stays in the offer."""
     rarest = library[0][0]
     _hold(carrier, library[:CAP])
-    with _connect(scratch_dsn) as pusher, pusher.cursor() as cur:
+    with _pusher(scratch_dsn) as pusher, pusher.cursor() as cur:
         cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
                                                       analysis_version, author_pubkey, signature,
                                                       batch_root, merkle_proof)
@@ -178,12 +210,12 @@ def test_a_carrier_lacking_only_instruments_this_node_holds_is_still_offered_the
                          FROM audio_features a WHERE a.track_id = %s""", (rarest,))
     try:
         filters = sync_client.holdings_filters(sync_queries.get_holdings(carrier))
-        with _connect(scratch_dsn) as pusher:
+        with _pusher(scratch_dsn) as pusher:
             offered = [r["track_uuid"] for r in
                        sync_queries.get_pushable_tracks(pusher, CAP, filters)]
-        assert offered[0] == rarest and offered[1:] == [t for t, _r in library[CAP:2 * CAP - 1]]
+        assert offered == [rarest] + [t for t, _r in _not_shown(carrier, library)[:CAP - 1]]
     finally:
-        with _connect(scratch_dsn) as pusher, pusher.cursor() as cur:
+        with _pusher(scratch_dsn) as pusher, pusher.cursor() as cur:
             cur.execute("DELETE FROM track_instruments WHERE track_id = %s", (rarest,))
 
 
@@ -191,20 +223,24 @@ def test_an_offer_writes_nothing_on_the_pusher_and_remembers_nothing(scratch_dsn
     """The pusher's database is read-only to the walk here: a write of any
     offer state would raise. Two rounds to the same carrier offer the same."""
     _hold(carrier, library[:CAP])
+    expected = _recordings(_not_shown(carrier, library)[:CAP])
     walk = _walk(scratch_dsn + "?options=-c%20default_transaction_read_only%3Don")
     for _round in range(2):
         peer = _Carrier(carrier)
         walk._push_to_carrier(peer, {"carry", "holdings"}, lambda msg: None)
-        assert peer.offers == [_recordings(library[CAP:2 * CAP])] and peer.pushes
+        assert peer.offers == [expected] and peer.pushes
     # what the walk keeps of the carrier is its published filter, as a pull keeps it
     assert list(walk._holdings_cache) == [(_Carrier.peer_pubkey, _Carrier.base_url)]
     assert set(walk._holdings_cache[(_Carrier.peer_pubkey, _Carrier.base_url)]) == {
         "version", "fetched_at", "tracks", "instruments"}
 
 
-def test_a_carrier_that_gives_no_word_on_its_holdings_is_offered_nothing(scratch_dsn, library, carrier):
+@pytest.mark.parametrize("answer", [None, {"detail": "HTTP 429", "retry_after": 30},
+                                    {"version": "1.0.0.0.0", "tracks": {"m": 0}}])
+def test_a_carrier_that_gives_no_readable_word_on_its_holdings_is_offered_nothing(
+        scratch_dsn, library, carrier, answer):
     peer = _Carrier(carrier)
-    peer.sync_holdings = lambda have=None: None
+    peer.sync_holdings = lambda have=None: answer
     said = []
     assert _walk(scratch_dsn)._push_to_carrier(peer, {"carry", "holdings"}, said.append) == 0
     assert peer.offers == [] and any("no readable word on its holdings" in m for m in said)

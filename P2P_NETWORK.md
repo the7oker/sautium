@@ -299,7 +299,10 @@ lifetime and refreshed by version (`?have=<version>` answers with a stub when
 nothing moved); the peer rebuilds its filters in memory when its holdings
 version — row counts + latest `updated_at` of the contributing tables,
 checked at most every 5 min — moves. Adds only, so a delta update (uuids
-since version N) is a plain append when it is needed.
+since version N) is a plain append when it is needed. Since 2026-12-08 the
+carry's pusher reads a carrier's filters too, unpriced — the offer has no
+exact direction to weigh them against — and only when its offer is cut
+(§ "Carry").
 
 ### Account Identity + Chat Discovery
 
@@ -1147,15 +1150,22 @@ memory of a past round: the filters are the pull's cached copy of the
 carrier's own state (`HOLDINGS_MAX_AGE_S`, 15 min), asked again once stale or
 after a push it imported from. A carrier that publishes no filter is offered
 the rarest as they stand; one that gives no readable word on its filter is
-offered nothing that round. A false positive (1 %) leaves a track out of that
-round. The filters hold the carrier's track ids and are tested on the
+offered nothing that round. The filters are read only when the pusher has more
+to offer than one offer takes (`offer_is_cut`); with no cut they change
+nothing offered. A false positive (1 %) leaves a track out while that filter
+stands — its positions are the uuid's own bits, so until the carrier's next
+rebuild at another size. The filters hold the carrier's track ids and are tested on the
 pusher's: the two meet exactly where the carry can move anything, since the
 carrier answers with its own ids and the pusher serves only ids it holds — a
 recording the carrier holds under another id is not left out, and its answer
 names nothing the pusher can serve. What still holds a place among the rarest
 every round (B-311's open part, 2026-12-08): a candidate the carrier does not
 know (no slot or binding of its recording), knows only under another id, or
-would take only beyond its room. Then the offer/answer round: 16 bytes per
+would take only beyond its room. And what the filters cannot tell: the tracks
+filter names a track held in segments OR features, and no filter names a
+binding, so a track the carrier holds in part (segments without features, or
+analysis pulled without the binding, which travels by carry alone) is left out
+though it would take the rest. Then the offer/answer round: 16 bytes per
 recording to ask against ~46 KB to send blind. **Budget** is
 `sync.carry_limit` (2000 tracks ≈ 92 MB by default), counted honestly — only
 tracks with imported analysis, of any kind, and no file, leaving out a track

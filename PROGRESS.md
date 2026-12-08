@@ -2751,8 +2751,12 @@ first-hand tracks, 1 671 of which pass the track-level conditions.
   then MusicBrainz's tracklist on the shared tracks.
 - **The print** is tamper-evidence and the public statement of the audio
   analysed, never a match against the receiver's audio
-  (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301); the
-  carry's rarest-first order (B-311).
+  (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301). The
+  carry's rarest-first order (B-311): since 2026-12-08 (CARRY-OFFER-1) the
+  offer leaves out what the carrier's holdings filters show before the cut;
+  open: a candidate the carrier does not know, or holds only in part (its
+  filters do not tell the categories apart), still holds or loses its place
+  (P2P_NETWORK.md § Carry).
 
 ## Known Gotchas
 
