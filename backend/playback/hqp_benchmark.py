@@ -1518,8 +1518,10 @@ def _measure(ep: dict, kind: str, gave: Callable[[str], bool],
                                   current=st, covered=hqp_load.covered(ctx),
                                   keeps_up=hqp_load.keeps_up(ctx))
             # A run that plans the owner's setting alone says so when nothing
-            # played (A3-17) — never an entry the owner asked for
-            stats["only_own"] = entry is None and all(p.own for p in grid.points)
+            # played (A3-17) — never an entry the owner asked for. Auto's
+            # probes (the points before `probes`) are the owner's setting
+            # asked on another source (review round 2, N4)
+            stats["only_own"] = entry is None and all(p.own for p in grid.points[grid.probes:])
             _progress(point=0, total=grid.asks(), point_label="Preparing the test signals…",
                       eta_s=None)
             used = {p.source for p in grid.points}
@@ -1717,7 +1719,9 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
         if replan is not None and i == grid.probes and grid.probes:
             # Auto's rates known: the rest planned as the owner's rate there
             grid = replan()
-            stats["only_own"] = stats["only_own"] and all(q.own for q in grid.points)
+            # What is planned past the probes decides A3-17 (only a run with
+            # no entry replans)
+            stats["only_own"] = all(q.own for q in grid.points[grid.probes:])
             known.update(grid.known)
             points[i:] = [*(q for q in grid.points[1:-1] if q.key not in passed), grid.points[-1]]
             imply(grid.rungs)

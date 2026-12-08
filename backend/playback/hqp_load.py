@@ -632,41 +632,81 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
     choose what to play, never to show: its speed is read before it plays.
     In this order, the first key that knows a filter decides it: this build
     at the twin's key (TWINS: the other family's source at the same
-    multiple), then each earlier build of the same major, newest first, at
-    the track's key and then at the twin's. A key that knows it as dropped
-    out decides it too (`dropout`): no later key admits what the newer one
-    saw fall behind. A rung only a ladder's neighbour answered for is no
-    prior. Per filter: `speed` there, `k` the load's ratio of the track's
-    key to it (the margin `ok · k`), `dropout`, the `engine` (None: this
-    build) and the twin's `src`/`out` (None: the track's own key)."""
+    multiple), then the earlier builds of the same major at the track's key,
+    then at the twin's — each tier newest build first. A key knows a filter
+    by its mark, else by its newest benchmark answer there: a rung a
+    neighbour on its ladder answered "keeps up" for carries that neighbour's
+    own speed (a speed falls as the rate rises: the rung runs at least as
+    fast); one answered "does not", or asked and refused, never started or
+    too heavy, decides it out (absent: not measured here). A mark that
+    dropped out decides too (`dropout`): no later key admits what a key
+    before it saw fall behind. Per filter: `speed` there, `k` the load's
+    ratio of the track's key to it (the margin `ok · k`), `dropout`, the
+    `engine` (None: this build) and the twin's `src`/`out` (None: the
+    track's own key)."""
     twin_src = TWINS.get(src_rate)
     twin_out = rate_out * twin_src // src_rate if twin_src is not None else None
     earlier = _earlier_builds(ctx)
     if twin_src is None and not earlier:
         return {}
-    rows = db_query("""
-        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed_p10,
-               coalesce(dropout, FALSE) AS dropout
-          FROM hqp_dsp_speed
-         WHERE hqp_endpoint_id = %(endpoint_id)s AND cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda
-           AND mode = %(mode)s AND matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
-           AND convolution = %(convolution)s
-           AND shaper = %(shaper)s AND src_channels = %(src_channels)s
-           AND ((src_rate = %(src)s AND rate_out = %(out)s AND hqp_engine = ANY(%(earlier)s))
-                OR (src_rate = %(tsrc)s AND rate_out = %(tout)s
-                    AND (hqp_engine = %(engine)s OR hqp_engine = ANY(%(earlier)s))))
+    def at_keys(engine: str, src: str, out: str) -> str:
+        return (f"(({src} = %(src)s AND {out} = %(out)s AND {engine} = ANY(%(earlier)s))"
+                f" OR ({src} = %(tsrc)s AND {out} = %(tout)s"
+                f" AND ({engine} = %(engine)s OR {engine} = ANY(%(earlier)s))))")
+    rows = db_query(f"""
+        WITH known AS (
+            SELECT k.filter, k.hqp_engine, k.src_rate, k.rate_out, k.speed_p10 AS speed,
+                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked
+              FROM hqp_dsp_speed k
+             WHERE k.hqp_endpoint_id = %(endpoint_id)s
+               AND k.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND k.mode = %(mode)s
+               AND k.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+               AND k.convolution = %(convolution)s
+               AND k.shaper = %(shaper)s AND k.src_channels = %(src_channels)s
+               AND {at_keys("k.hqp_engine", "k.src_rate", "k.rate_out")}
+            UNION ALL
+            SELECT a.filter, a.hqp_engine, a.src_rate, a.rate_out,
+                   CASE WHEN a.result = 'implied' AND a.implied_ok THEN (
+                       SELECT n.speed_p10 FROM hqp_dsp_speed n
+                        WHERE n.hqp_endpoint_id = %(endpoint_id)s AND n.hqp_engine = a.hqp_engine
+                          AND n.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND n.mode = %(mode)s
+                          AND n.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+                          AND n.convolution = %(convolution)s AND n.filter = a.filter
+                          AND n.shaper = %(shaper)s AND n.src_rate = a.src_rate
+                          AND n.src_channels = %(src_channels)s AND n.rate_out = a.implied_from
+                          AND NOT coalesce(n.dropout, FALSE)) END,
+                   FALSE, 1
+              FROM (SELECT DISTINCT ON (r.hqp_engine, p.src_rate, p.rate_hz, p.filter)
+                           r.hqp_engine, p.src_rate, p.rate_hz AS rate_out, p.filter,
+                           {_shown("p")} AS result, p.implied_from, p.implied_ok,
+                           {_IMPLIED_HOLDS} AS holds
+                      FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+                     WHERE r.hqp_endpoint_id = %(endpoint_id)s
+                       AND r.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND r.mode = %(mode)s
+                       AND r.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+                       AND r.convolution = %(convolution)s AND p.result <> 'failed'
+                       AND p.shaper = %(shaper)s AND p.src_channels = %(src_channels)s
+                       AND {at_keys("r.hqp_engine", "p.src_rate", "p.rate_hz")}
+                       AND {_lives("p")}
+                     ORDER BY r.hqp_engine, p.src_rate, p.rate_hz, p.filter, p.at DESC, p.id DESC) a
+             WHERE a.result IN ('refused', 'unstarted', 'slow_start', 'too_heavy', 'implied')
+               AND a.holds)
+        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout
+          FROM known
          ORDER BY filter,
                   CASE WHEN hqp_engine = %(engine)s THEN 0
-                       ELSE 2 * array_position(%(earlier)s::text[], hqp_engine)
-                            - (src_rate = %(src)s)::int END
-    """, {**ctx, "shaper": shaper, "src_channels": src_channels, "src": src_rate, "out": rate_out,
-          "tsrc": twin_src, "tout": twin_out, "earlier": earlier})
-    return {r["filter"]: {"speed": round(r["speed_p10"], 2), "k": src_rate / r["src_rate"],
+                       WHEN src_rate = %(src)s THEN array_position(%(earlier)s::text[], hqp_engine)
+                       ELSE %(tier)s + array_position(%(earlier)s::text[], hqp_engine) END,
+                  asked
+    """, {**ctx, **thresholds(ctx), "shaper": shaper, "src_channels": src_channels,
+          "src": src_rate, "out": rate_out, "tsrc": twin_src, "tout": twin_out,
+          "earlier": earlier, "tier": len(earlier), "days": RETENTION_DAYS})
+    return {r["filter"]: {"speed": round(r["speed"], 2), "k": src_rate / r["src_rate"],
                           "dropout": r["dropout"],
                           "engine": None if r["hqp_engine"] == ctx["engine"] else r["hqp_engine"],
                           "src": None if r["src_rate"] == src_rate else r["src_rate"],
                           "out": None if r["src_rate"] == src_rate else r["rate_out"]}
-            for r in rows}
+            for r in rows if r["speed"] is not None}
 
 
 # Every key measured in a context, classed at its thresholds, and every

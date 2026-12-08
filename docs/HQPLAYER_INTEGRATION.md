@@ -1446,7 +1446,9 @@ the owner's design.
   once. At the end the champion (the chain) or their filter (the pair) and
   their volume are put back; a sitting cut short (the process died, the
   connection went) is put back at HQPlayer's next answer (`hqp_ab.recover`,
-  one put-back of a row at a time, whatever HQPlayer then plays); a DSP
+  one put-back of a row at a time; a speed play's signal still playing at
+  the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
+  HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends
   it as left, nothing put back; a put-back HQPlayer refuses twice alike is
   left to the person, the filter and the volume named in a notice.

@@ -6129,6 +6129,32 @@ def test_the_owners_setting_plays_from_the_48k_signal_at_a_rate_of_its_family(mo
                                              "pcm48": {"rate": 48000, "channels": 2}}
 
 
+def test_a_run_at_auto_that_measured_nothing_says_only_the_owners_setting_was_due(run):
+    """Review round 2, N4 (A3-17): at Auto, where a source's rate is not
+    known, the owner's setting is probed there first; everything else
+    measured before, the probes are the owner's setting too — so a run whose
+    every point was the owner's says so when none of them played."""
+    fake = run.fake
+    _pcm_owner_at(fake, [0, 352800, 705600], 0, nx=1, x1=1)
+    bench.start()
+    assert _wait(lambda: not bench.running(), 90)
+    assert bench.state()["outcome"] == "done", bench.state()["note"]
+    assert _wait(lambda: run.mgr.held is None and isinstance(run.mgr.active, HqpBackend), 10)
+    for rate in (705600, 768000):
+        fake.unplayable.add(("sinc-L", rate))
+    # the rate Auto played on the 96 kHz signal no longer known: the run
+    # probes the owner's setting there before it plans the rest
+    with run.conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_benchmark_points WHERE rate_hz = 0 AND src_rate = 96000")
+    bench.start()
+    assert _wait(lambda: not bench.running(), 90)
+    st = bench.state()
+    assert run.q("""SELECT count(*) FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+                     WHERE r.id = (SELECT max(id) FROM hqp_benchmark_runs) AND p.rate_hz = 0
+                       AND p.src_rate = 96000""")[0][0] >= 1          # the probe was asked
+    assert "your own setting is the run's check" in st["note"], st["note"]
+
+
 def test_a_run_that_measured_nothing_opens_its_note_with_why(run):
     """A3-16/17: everything measured before, the owner's own setting — all a
     run plans — refused: the note names it and HQPlayer's reason first,

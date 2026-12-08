@@ -1999,9 +1999,11 @@ def recover(endpoint_id: int, link, again: Callable[[], None] = lambda: None) ->
     or the filter they had (the pair) in the sitting's slot — and the row
     closed (failed, when it never ended). A person's DSP change or switch
     away first leaves it to them (left_by_person). One HQPlayer does not
-    answer is tried again at its next attach. Whatever HQPlayer plays is
-    not asked: the sitting's own fragment, paused, reads as no queue's entry
-    (AB-1-DESIGN §17.2)."""
+    answer is tried again at its next attach. What HQPlayer plays is asked
+    only where the volume still reads the warm-up's: a speed play's signal
+    is stopped before the volume comes back (AB-3); anything else, the
+    sitting's own fragment paused included, is left as it plays — it reads
+    as no queue's entry (AB-1-DESIGN §17.2)."""
     row = owed(endpoint_id)
     if row is None:
         return
@@ -2046,15 +2048,18 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
                and abs(st["volume"] - float(row["muted_to"])) <= _DB_EPS)
     if lowered:
         # A speed play cut short leaves the benchmark's 120 s signal playing
-        # (AB-3): stopped before the volume comes back, as a run's recovery does
+        # (AB-3): stopped before the volume comes back, as a run's recovery
+        # does — known by the entry Status names, else (a build that names
+        # none: HQPlayer 5) by the playlist holding one, as _recover reads it
         from hqplayer_client import PlaybackState
         from playback.hqp_benchmark import _signal_tokens
         status = c.get_status()
         if status is None:
             again()
             return False
-        if (status.state != PlaybackState.STOPPED and status.uri
-                and any(t in status.uri for t in _signal_tokens())):
+        tokens = _signal_tokens()
+        uris = [status.uri] if status.uri else [e.get("uri", "") for e in c.get_playlist()]
+        if status.state != PlaybackState.STOPPED and any(t in u for u in uris for t in tokens):
             c.stop()
         c.set_volume(float(row["before_volume"]))
     index = {f["name"]: f["index"] for f in filters}
