@@ -11541,7 +11541,7 @@
     let here = null, shown = null;
     const hereRefused = { act: '', set: '' };
     function draw() {
-      if (!here) return;
+      if (!here || subs.aborted) return;
       const html = hqpHereHtml(here, hereRefused);
       // Nothing said until the host's first word: neither "not here" nor a
       // setup line would be known yet
@@ -20593,7 +20593,9 @@
     paintBody(body, MACHINE_GROUPS.map(g => `<div class="stack-holder" data-machine-group="${g}"></div>`).join(''));
 
     function draw() {
-      if (!hw || !document.contains(body)) return;
+      // An in-place redraw keeps the body: a read of the drawing before it,
+      // still in flight, lands nowhere
+      if (!hw || subs.aborted || !document.contains(body)) return;
       const html = {
         sautium: machineSautiumGroup(hw, host),
         hardware: machineHardwareGroup(hw, sync),
@@ -22640,7 +22642,7 @@
     const shown = new Map();
 
     function draw() {
-      if (!sync || !document.contains(body)) return;
+      if (!sync || subs.aborted || !document.contains(body)) return;
       const html = { help: supportHelpGroup(sync, friend), sees: supportSeesGroup(sync),
                      diagnostics: supportDiagnosticsGroup(sync), guides: supportGuidesGroup() };
       let moved = false;

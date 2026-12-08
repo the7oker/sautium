@@ -111,6 +111,46 @@ def test_on_a_weak_supply_the_background_share_is_the_last_cpu_alone(tmp_path, m
     assert machine_tier.background_cpus(root, member, weak_supply=True) == affinity[-1:]
 
 
+@linux
+def test_a_process_whose_main_thread_entered_the_share_keeps_its_cpus(tmp_path, monkeypatch):
+    """Review round 2: a CLI's analysis puts its main thread in the share,
+    and the process's affinity reads as its main thread's. Read after that
+    the share was half of the share — one CPU on a good supply, and a pass's
+    reshare narrowed it there. The CPUs remembered before the first thread
+    entered stand."""
+    root, member = _tree(tmp_path, "0::/\n", {"cpu.max": "max 100000\n"})
+    main = {0, 1, 2, 3}
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(main))
+    monkeypatch.setattr(machine_tier, "_process_cpus", None)
+    machine_tier.remember_process_cpus()
+    main.clear()
+    main.update({2, 3})                                    # into_the_share on the main thread
+    assert machine_tier.background_cpus(root, member) == [2, 3]
+    assert machine_tier.usable_cores(root, member) == 4
+    assert machine_tier.background_cpus(root, member, weak_supply=True) == [3]
+    machine_tier.remember_process_cpus()                   # a second thread entering: the first read stands
+    assert machine_tier.process_cpus() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("cpus, narrowed", [([0, 1, 2, 3], True), ([0, 1], False), ([0], False)])
+def test_the_share_is_said_narrowed_only_where_a_weak_supply_narrowed_it(monkeypatch, cpus, narrowed):
+    """Review round 2 (L-d): a node of one or two CPUs (or capped to them:
+    the master Pi under `docker update --cpus 1`) has a share of one CPU
+    either way; a weak supply narrows nothing there, and the row says
+    nothing of it."""
+    sys.path.insert(0, str(BACKEND))
+    pytest.importorskip("sqlalchemy")
+    import hardware_profile
+    monkeypatch.setattr(machine_tier, "_process_cpus", list(cpus))
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: len(cpus))
+    profile = hardware_profile.HardwareProfile("lite", "auto", "cpu", None, 8.0, 8.0, len(cpus))
+    monkeypatch.setattr(hardware_profile, "_supply", {"read": None, "dipped": False})
+    assert hardware_profile.share_narrowed(profile) is False
+    hardware_profile.note_supply_dip()
+    if hasattr(os, "sched_setaffinity"):
+        assert hardware_profile.share_narrowed(profile) is narrowed
+
+
 def test_the_smallest_memory_limit_on_the_way_up_is_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: 16000000)
     root, member = _tree(tmp_path, "0::/a/b\n", {"a/b/memory.max": "max\n", "a/memory.max": f"{4 << 30}\n",

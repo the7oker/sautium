@@ -3353,8 +3353,7 @@ def _hardware_state() -> Dict[str, Any]:
                           "kept": bool(read and read["kept"]),
                           "undervoltage_since": dip and dip["since"],
                           # B-302 (a): the background's model work on one CPU
-                          "narrowed": (hardware_profile.supply_weak() and profile.models_on_cpu
-                                       and hardware_profile.share_width(profile) == 1)}
+                          "narrowed": hardware_profile.share_narrowed(profile)}
     return state
 
 

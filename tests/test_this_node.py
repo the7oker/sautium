@@ -936,6 +936,7 @@ def test_a_start_asks_the_host_only_once_the_server_listens(monkeypatch):
     import serving
     from routers import host as host_router
     asked = []
+    monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: asked.append("kept"))
     monkeypatch.setattr(host_router, "check_if_due", lambda: asked.append("check"))
     monkeypatch.setattr(host_router, "ask_power", lambda: asked.append("power"))
     monkeypatch.setattr(host_router, "leave_request", lambda verb: asked.append(verb))
@@ -951,9 +952,30 @@ def test_a_start_asks_the_host_only_once_the_server_listens(monkeypatch):
         await asyncio.wait_for(task, 5)
         return before, list(asked)
 
-    assert asyncio.run(start(True)) == ([], ["check", "power", "hqplayer"])
+    assert asyncio.run(start(True)) == ([], ["kept", "check", "power", "hqplayer"])
     asked.clear()
-    assert asyncio.run(start(False)) == ([], [])
+    assert asyncio.run(start(False)) == ([], [])          # no agent: no read, kept or new
+
+
+def test_a_host_task_that_fails_says_so_as_it_ends_and_the_shutdown_passes_it(monkeypatch, caplog):
+    """Review round 2 (L-a): a failure of the start's asks was held until the
+    shutdown's await, which it then cut short."""
+    import asyncio
+    import logging
+    monkeypatch.chdir(BACKEND)
+    import main
+
+    async def broken():
+        raise RuntimeError("the database went away")
+
+    async def run():
+        task = main._host_task(broken())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return task
+    caplog.set_level(logging.ERROR, logger="main")
+    task = asyncio.run(run())
+    assert task.done() and "broken failed" in caplog.text and "the database went away" in caplog.text
 
 
 def test_an_offer_is_dated_by_its_first_answer_and_a_daily_check_is_no_news(agent, monkeypatch):

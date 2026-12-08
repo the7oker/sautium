@@ -162,6 +162,9 @@ def _supply_unread(monkeypatch):
     hardware_profile = sys.modules.get("hardware_profile")
     if hardware_profile is not None:
         monkeypatch.setattr(hardware_profile, "_supply", {"read": None, "dipped": False})
+    machine_tier = sys.modules.get("desktop.machine_tier")
+    if machine_tier is not None:       # the process's CPUs remembered by a test's into_the_share
+        monkeypatch.setattr(machine_tier, "_process_cpus", None)
 
 
 @pytest.fixture(autouse=True)

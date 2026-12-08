@@ -721,7 +721,15 @@ team is made at its first parallel region and keeps the CPUs it was made on
 analysis reads the kept answer at its start (its process hears no dip). The
 share's width keys the kept pace (`analysis_pace.share`, delta 096): the
 narrowed share's slower pace is a pace of its own, and a batch whose share
-moved under it is recorded under neither (`hardware_profile.thread_share`). This
+moved under it is recorded under neither (`hardware_profile.thread_share`,
+read off the thread's own affinity: another share thread's pass may have
+moved it). The share is cut from the process's CPUs as they were before its
+first thread entered it (`machine_tier.remember_process_cpus`): the CLI's
+analysis enters with its main thread, whose affinity is what the process's
+reads as, and read after that the share was half of itself — one CPU on a
+good supply (review of MORE-BUILD-1, 2026-12-08). A node of one or two CPUs,
+or one capped to them, has a share of one either way: there the row says
+nothing narrowed (`hardware_profile.share_narrowed`). This
 machine's Power supply row says "Background work uses one processor;
 playback and what you ask for are untouched." while it holds; the row
 never says a supply is fine (B-297), only what it offers and whether the

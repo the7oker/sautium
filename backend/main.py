@@ -100,6 +100,18 @@ _peer_ready: Optional[asyncio.Event] = None
 _peer_tls = None
 
 
+def _host_task(coro) -> asyncio.Task:
+    """A start's task beside the lifespan, its failure said as it ends — not
+    held until the shutdown's await, which it would cut short."""
+    task = asyncio.create_task(coro)
+
+    def said(done: asyncio.Task) -> None:
+        if not done.cancelled() and done.exception() is not None:
+            logger.error("%s failed", coro.__qualname__, exc_info=done.exception())
+    task.add_done_callback(said)
+    return task
+
+
 async def _ask_the_host() -> None:
     """What a start asks the host agent, once the Web UI's server listens:
     the agent answers within a second of a request (a path unit starts it)
@@ -109,14 +121,19 @@ async def _ask_the_host() -> None:
     an update is offered though nobody opened the screen; the power supply's
     read (MORE-BUILD-1), which a container cannot see; what the host sees of
     HQPlayer (HQP-SERVICE-1), so its screen has the host's view before
-    anyone acts. Nothing where the node has no moment it listens (a reload
-    supervisor's server) or no agent."""
+    anyone acts. Until the power read comes, the last one kept sizes the
+    background's share (B-302 (a): a supply is changed with the power off;
+    a thread in the share takes it at its next model pass). Nothing where
+    the node has no moment it listens (a reload supervisor's server) or no
+    agent: no read, kept or new."""
+    import hardware_profile
     import host_channel
     import serving
     from routers import host as host_router
     if not host_channel.available():
         return
     await serving.WEB_LISTENING.wait()
+    await asyncio.to_thread(hardware_profile.supply_from_kept)
     await asyncio.to_thread(host_router.check_if_due)
     await asyncio.to_thread(host_router.ask_power)
     try:
@@ -946,11 +963,6 @@ async def lifespan(app: FastAPI):
     from playback.manager import start_files_listener, stop_files_listener
     start_files_listener()
 
-    # Until this start's read of the power supply comes (asked below, once
-    # the server listens), the last one kept sizes the background's share
-    # (B-302 (a): a supply is changed with the power off)
-    import hardware_profile
-    await asyncio.to_thread(hardware_profile.supply_from_kept)
 
     # A disk plugged in after this start, on a node that reads under roots
     import mount_watch
@@ -964,7 +976,7 @@ async def lifespan(app: FastAPI):
     # ... and its transport heard while the node plays elsewhere (HQP-HERE-1):
     # the output restored above moved it already where it was restored
     await asyncio.to_thread(hqp_here.follow)
-    _host_tasks.append(asyncio.create_task(_ask_the_host()))
+    _host_tasks.append(_host_task(_ask_the_host()))
 
     # A Raspberry Pi's weak supply, said once (no thread anywhere else)
     import power_watch
@@ -1329,7 +1341,7 @@ async def lifespan(app: FastAPI):
             logger.error(f"chat client start failed: {e}", exc_info=True)
             _diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
         if _upnp is not None:
-            _host_tasks.append(asyncio.create_task(_map_peer_port()))
+            _host_tasks.append(_host_task(_map_peer_port()))
 
     if settings.p2p_enabled and not settings.p2p_sync_port:
         # P2P_SYNC_PORT=0 is how the launcher says "my own sync server owns
@@ -1495,6 +1507,8 @@ async def lifespan(app: FastAPI):
     if _sync_walk is not None:
         _sync_walk.stop()
     for _task in (*_mb_cycle_tasks, *_lb_cycle_tasks, *_sync_walk_tasks, *_host_tasks):
+        if _task in _host_tasks and _task.done():
+            continue        # ended by itself: a failure was said as it ended (_host_task)
         _task.cancel()
         try:
             await _task

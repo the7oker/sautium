@@ -330,15 +330,16 @@ def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
     profile = profile or resolve()
     if not profile.models_on_cpu:
         return False
-    from desktop.machine_tier import background_cpus
-    cpus = background_cpus(weak_supply=supply_weak())
+    from desktop import machine_tier
+    cpus = machine_tier.background_cpus(weak_supply=supply_weak())
     if cpus is None:
         return False
+    machine_tier.remember_process_cpus()
     tid = threading.get_native_id()
     os.sched_setaffinity(tid, cpus)
-    # device.heavy_pass calls this again on such a thread, so a supply read
-    # or a dip after its start narrows it from its next model pass
-    _share_threads.cpus = cpus
+    # device.heavy_pass calls reshare on such a thread, so a supply read or a
+    # dip after its start narrows it from its next model pass
+    _share_threads.inside = True
     # One way: a thread without privilege may lower its priority, never
     # raise it again — the threads this is called on are the work's own
     os.setpriority(os.PRIO_PROCESS, tid, BACKGROUND_NICE)
@@ -364,10 +365,24 @@ def share_width(profile: Optional["HardwareProfile"] = None) -> int:
 
 
 def thread_share() -> int:
-    """The CPUs the calling thread's model work runs on now: its own where it
-    is in the background's share, else the share's width."""
-    held = getattr(_share_threads, "cpus", None)
-    return len(held) if held is not None else share_width()
+    """The CPUs the calling thread's model work runs on now: its own affinity
+    where it is in the background's share — which another share thread's
+    reshare may have moved — else the share's width."""
+    if getattr(_share_threads, "inside", False):
+        return len(os.sched_getaffinity(0))
+    return share_width()
+
+
+def share_narrowed(profile: Optional["HardwareProfile"] = None) -> bool:
+    """A weak supply took the background's model work to one CPU it would
+    not otherwise be on (a node of one or two CPUs, or one capped to them,
+    has a share of one either way)."""
+    profile = profile or resolve()
+    if not (supply_weak() and profile.models_on_cpu):
+        return False
+    from desktop.machine_tier import background_cpus
+    usual = background_cpus()
+    return usual is not None and len(usual) > 1
 
 
 def reshare() -> None:
@@ -377,27 +392,26 @@ def reshare() -> None:
     What the thread makes from here follows it (a decode pool and ffmpeg
     made per batch); a pool it made earlier — torch's OpenMP team, made at
     its first parallel region and kept, measured 2026-12-08 — keeps the CPUs
-    it was made on, so every thread of this process on the old share moves
-    with it: only the share's own threads run there (a person's run on every
-    usable CPU, the share is never all of them). A person's thread was never
+    it was made on, so every thread of this process on the thread's present
+    CPUs moves with it: only the share's own threads run there (a person's
+    run on every usable CPU, the share is never all of them). Another share
+    thread already moved finds nothing to do. A person's thread was never
     put in the share: nothing here."""
-    held = getattr(_share_threads, "cpus", None)
-    if held is None:
+    if not getattr(_share_threads, "inside", False):
         return
     from desktop.machine_tier import background_cpus
     cpus = background_cpus(weak_supply=supply_weak())
-    if cpus is None or cpus == held:
+    now = os.sched_getaffinity(0)
+    if cpus is None or set(cpus) == now:
         return
-    old, moved = set(held), 0
+    moved = 0
     for tid in _tasks():
         try:
-            if os.sched_getaffinity(tid) == old:
+            if os.sched_getaffinity(tid) == now:
                 os.sched_setaffinity(tid, cpus)
                 moved += 1
         except ProcessLookupError:
             continue        # a thread that ended since the folder was listed
-    # Another share thread finds its own moved at its next pass, and keeps it
-    _share_threads.cpus = cpus
     logger.info("the background's share is now CPUs %s (%d threads moved)", cpus, moved)
 
 

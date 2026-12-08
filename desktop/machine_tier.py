@@ -190,14 +190,34 @@ def machine_cores() -> int:
     return os.cpu_count() or 1
 
 
+# The process's CPUs as they were before any of its threads entered the
+# background's share (remember_process_cpus): a CLI's analysis puts its main
+# thread there, and the process's affinity reads as the main thread's
+_process_cpus: Optional[List[int]] = None
+
+
+def remember_process_cpus() -> None:
+    """Called before a thread enters the share (hardware_profile.into_the_share):
+    the process's CPUs, read while no thread of it is narrowed."""
+    global _process_cpus
+    if _process_cpus is None:
+        _process_cpus = sorted(os.sched_getaffinity(os.getpid()))
+
+
+def process_cpus() -> List[int]:
+    """The CPUs this process may use by its affinity (Linux): as remembered
+    before its first thread entered the share, else read now."""
+    return _process_cpus if _process_cpus is not None else sorted(os.sched_getaffinity(os.getpid()))
+
+
 def usable_cores(root: Optional[str] = None, membership: Optional[str] = None) -> int:
     """The CPUs this process may use: its affinity where the platform has
     one, cut to the CFS quota of its control group or of any group above it;
     never under 1. Read when asked — a caller sizes a pool once at its start.
-    The affinity is the process's (its main thread's), never a thread's own
-    share (background_cpus)."""
+    The affinity is the process's (process_cpus), never a thread's own share
+    (background_cpus)."""
     try:
-        cores = len(os.sched_getaffinity(os.getpid()))
+        cores = len(process_cpus())
     except AttributeError:      # macOS, Windows: no affinity to read
         cores = machine_cores()
     for directory, version in _cgroup_dirs("cpu", root, membership):
@@ -218,7 +238,7 @@ def background_cpus(root: Optional[str] = None, membership: Optional[str] = None
     B-294)."""
     if not hasattr(os, "sched_setaffinity"):
         return None
-    cpus = sorted(os.sched_getaffinity(os.getpid()))
+    cpus = process_cpus()
     return cpus[-1:] if weak_supply else cpus[-max(1, usable_cores(root, membership) // 2):]
 
 
