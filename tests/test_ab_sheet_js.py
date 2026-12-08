@@ -65,11 +65,12 @@ const cut = (from, to) => {
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const line = shell.split('\n').find(l => l.includes('const abNum = '));
 eval(line + cut('function fmtAbout', '// The run') + cut('function abReadying', 'function abLoop')
-     + cut('// Either side, or both', 'function abAnswers'));
+     + cut('// The silence before the step', 'function abAnswers'));
 const cases = JSON.parse(process.argv[process.argv.length - 1]);
 console.log(JSON.stringify(cases.map(c => ({
   replays: abReplays({ view: c.view, local: c.local || {} }),
   state: abStateLine({ view: c.view, local: c.local || {}, sound: c.sound || null }, !!c.sound),
+  gaps: abGaps(c.view),
 }))));
 """
 
@@ -81,7 +82,7 @@ def _ab3(*cases):
 
 
 def _step(kind, labels, **kw):
-    return {"phase": "testing", "form": "chain", "silence_s": 1.5,
+    return {"phase": "testing", "form": "chain", "silence_s": None, "gaps": [], "passage": {"length_s": 8},
             "step": {"kind": kind, "labels": labels, "answerable": True, "replay": True, **kw}}
 
 
@@ -114,3 +115,17 @@ def test_each_side_or_both_is_played_again_by_its_name_and_a_replay_shows_as_it_
                               '<span class="ab-num">1</span> of <span class="ab-num">3</span>')
     assert measuring["state"] == ('Measuring how fast each runs here · <span class="ab-num">2</span> of '
                                   '<span class="ab-num">2</span> — about 1 min')
+
+
+def test_the_chains_silences_are_said_as_each_was_heard():
+    """The owner, 2026-12-08: the chain plays unaligned — the silence before
+    each fragment is said as it was heard, none before the first is over,
+    and the silence under way names no length."""
+    none, heard, silent = _ab3(
+        {"view": _step("step", ["before", "next"], answerable=False, replay=False)},
+        {"view": {**_step("step", ["before", "next"]), "gaps": [2.1, 3.4]}},
+        {"view": {**_step("step", ["before", "next"], answerable=False, replay=False), "gaps": [2.1]}})
+    assert none["gaps"] == ""
+    assert heard["gaps"] == ('<p class="ab-warn">Silence before each: <span class="ab-num">2.1 s</span> and '
+                             '<span class="ab-num">3.4 s</span> · fragment <span class="ab-num">8 s</span></p>')
+    assert silent["state"] == "Silence"

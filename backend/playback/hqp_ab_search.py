@@ -653,7 +653,8 @@ class Timing:
 
 
 def silence(plays: Sequence[Timing], lead_s: float, ref: Optional[Timing] = None) -> float:
-    """P of a step (AB-2: per step, B-131) — what plays between two taps,
+    """P of a pair's round (AB-2: per step, B-131; the chain plays
+    unaligned since 2026-12-08) — what plays between two taps,
     every fragment of it at the same silence. The resume of the fragment
     that waits longest is never asked for before its pause has landed: after
     the end of the fragment before it in the step (the tail of each one

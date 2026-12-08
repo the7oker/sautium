@@ -40,6 +40,12 @@ and keeps the person's answers.
   frame's own time in its read (§13 Q9 (a): a read the reader came to late
   reads late — a check long, a false slip; an end late, the next silence
   long by that much; each slip's cause is recorded, BACKLOG B-140).
+- **The chain plays unaligned** (the owner, 2026-12-08): each fragment
+  as soon as HQPlayer can after the sound before it is out — no pause, its
+  silence its own need (the build, Play's start, the cut's lead, its output
+  delay), measured and kept on the duel, never a slip; a real silence over
+  LONG_SILENCE_S says W20. What follows of P, the pause and the check is
+  the pair's (the blind comparison keeps them).
 - **The silence P is per step** (AB-2, B-131): what plays between two taps,
   every fragment of it at one P, from the filters it plays and, for a side
   played again alone (AB-3), the side it is compared with. The
@@ -434,6 +440,7 @@ class Sitting:
         # The P of the step playing or last played (AB-2: per step), None
         # before the first; the longest one played, for the row
         self.silence_s: Optional[float] = None
+        self.gaps: List[float] = []
         self.longest: Optional[float] = None
         # Their filter's first warm-up start was over the cap with no other
         # filter played after it: measured again after the next one (§3.2)
@@ -1131,7 +1138,8 @@ class Sitting:
         that premise after the fact (Q8). A silence that missed is played on
         (AB-3) and its slip taken in (_slip); `before`, the fragment played
         before it in its step, is the end a late landing may have waited
-        for."""
+        for. With no `silence_s` (the chain since the owner's word of
+        2026-12-08: _unaligned) it plays as soon as HQPlayer can."""
         link = self.link
         timing = None if warm else self.timings[name]
         began = time.monotonic() if since is None else since
@@ -1141,6 +1149,8 @@ class Sitting:
         lead = self.lead_s
         link("playlist_add", self.warm_cut if warm else self.cut, clear=True)
         played_at = time.monotonic()
+        if not warm and silence_s is None:
+            return self._unaligned(timing, anchor, label, began, played_at)
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
         if not link("pause"):
@@ -1199,6 +1209,41 @@ class Sitting:
         t = search.Timing(d=d, start=start, r=out_onset - resumed - lead,
                           tail=max(ended - end_out, 0.0), rate=rate)
         return Played(out_onset, end_out, ended, t, gap=gap, slipped=missed)
+
+    def _unaligned(self, timing: search.Timing, anchor: float, label: Optional[str],
+                   began: float, played_at: float) -> Played:
+        """A fragment of the chain (the owner, 2026-12-08): no silence to
+        meet, so no pause — Play, and the cut's lead plays out (the DAC on
+        its stream before the passage's first sample, the 20 ms fade-in
+        after it); its silence is its own need — the build, Play's start, the
+        lead and its output delay, from `anchor` (the sound before it out, or
+        the tap) — measured, never a slip. A Pause and a resume at once would
+        add their round trip to the same lead (§16 Q17: the pause held at
+        the lead's start, the whole lead played after the resume)."""
+        link = self.link
+        self.sounding = {"which": None}
+        self._publish()
+        if not link("play"):
+            raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
+        first = self._wait(lambda: self._first_frame(played_at), FIRST_FRAME_S, "frame of the passage")
+        onset = self._wait(lambda: self._onset(played_at), SOUND_S + self.lead_s, "sound of the passage")
+        out_onset = onset + timing.d
+        gap = out_onset - anchor
+        self.fragments.append({"anchor": anchor, "resume": None, "out_onset": out_onset,
+                               "silence_s": None, "slipped": False})
+        self.gaps.append(round(gap, 2))
+        self.longest = max(self.longest or 0.0, gap)
+        self._note_row(silence_s=self.longest)
+        self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
+                         "length_s": self.length_s}
+        self._publish()
+        stop_at = (None if STOP_AFTER_OUT_S is None
+                   else onset + self.length_s + timing.d + STOP_AFTER_OUT_S)
+        last, ended = self._end(stop_at=stop_at)
+        end_out = last + timing.d
+        self.sounding = None
+        t = replace(timing, start=max(first - began, 0.0), tail=max(ended - end_out, 0.0))
+        return Played(out_onset, end_out, ended, t, gap=gap, slipped=False)
 
     def _not_held(self, name: str, cause: str, warm: bool, anchor: Optional[float],
                   resume: float, silence_s: Optional[float]) -> None:
@@ -1444,18 +1489,25 @@ class Sitting:
         self._note_row(learn_plays=self.learn_total)
 
     def _step(self, plays: List[str], anchor: float, labels: List[str], ref: Optional[str] = None,
-              floor: Optional[float] = None) -> Tuple[float, List[Played]]:
-        """One step's fragments in order, each the step's P after the one
-        before (AB-2: P per step, from the filters it plays and `ref`, the
-        side a one-fragment replay is compared with), never under `floor`
-        (a replay: its step's P). A silence that missed is played on.
-        Returns the P it was played at and what each fragment played."""
-        p = search.silence([self.timings[n] for n in plays], self.lead_s,
-                           self.timings.get(ref) if ref is not None else None)
-        p = max(p, floor or 0.0)
+              floor: Optional[float] = None) -> Tuple[Optional[float], List[Played]]:
+        """One step's fragments in order, each after the one before. The
+        pair: each the step's P after it (AB-2: P per step, from the filters
+        it plays and `ref`, the side a one-fragment replay is compared with),
+        never under `floor` (a replay: its step's P); a silence that missed
+        is played on. The chain (the owner, 2026-12-08): each as soon as
+        HQPlayer can, its own silence heard and kept (`gaps`), no P.
+        Returns the P it was played at (None: the chain) and what each
+        fragment played."""
+        self.gaps = []
+        if self.form == "chain":
+            p = None
+        else:
+            p = search.silence([self.timings[n] for n in plays], self.lead_s,
+                               self.timings.get(ref) if ref is not None else None)
+            p = max(p, floor or 0.0)
+            self.longest = max(self.longest or 0.0, p)
+            self._note_row(silence_s=self.longest)
         self.silence_s = p
-        self.longest = max(self.longest or 0.0, p)
-        self._note_row(silence_s=self.longest)
         self._publish()
         at, before, out = anchor, None, []
         for name, label in zip(plays, labels):
@@ -1464,9 +1516,11 @@ class Sitting:
             at, before = played.end_out, (name, played)
         return p, out
 
-    def _answered(self, plays: List[str], labels: List[str], p: float) -> Tuple[Dict[str, Any], List[int], bool]:
+    def _answered(self, plays: List[str], labels: List[str],
+                  p: Optional[float]) -> Tuple[Dict[str, Any], List[int], bool]:
         """The step's answer, and its replays played meanwhile (AB-3 Q8–Q10):
-        either side or both again at the step's P at least, from the tap
+        either side or both again — the pair's at the step's P at least, the
+        chain's as soon as HQPlayer can — from the tap
         (nothing plays when one is taken). An answer tapped during one is
         taken once it is over. Returns the answer's args, the replays of
         each side, and whether a replay's silence missed."""
@@ -1692,9 +1746,10 @@ class Sitting:
         """, {"put": put or ended == "left", "ended": ended, "picked": picked,
               "champ": self.chain.champion if self.chain is not None else None, "id": self.row})
 
-    def _duel(self, d: search.Duel, silence_s: float, replays: Sequence[int],
+    def _duel(self, d: search.Duel, silence_s: Optional[float], replays: Sequence[int],
               played: Sequence[Played]) -> None:
-        """`silence_s`: the P its fragments were played at — the duel's;
+        """`silence_s`: the P its fragments were played at — the duel's (None:
+        the chain's, played unaligned);
         `replays` of each side; `played` its two fragments, the silence each
         was heard after (AB-3)."""
         self._answers += 1
@@ -1706,7 +1761,8 @@ class Sitting:
                     %(check)s, %(counted)s, %(swapped)s, %(p)s, %(r1)s, %(r2)s, %(g1)s, %(g2)s)
         """, {"s": self.row, "n": d.n, "a": d.first, "b": d.second, "ans": d.answer,
               "axis": d.axis, "check": d.check, "counted": d.counted, "swapped": d.swapped,
-              "p": round(silence_s, 2), "r1": replays[0], "r2": replays[1],
+              "p": None if silence_s is None else round(silence_s, 2),
+              "r1": replays[0], "r2": replays[1],
               "g1": round(played[0].gap, 2), "g2": round(played[1].gap, 2)})
 
     def _duel_swapped(self, d: search.Duel) -> None:
@@ -1758,7 +1814,10 @@ class Sitting:
                         "was_s": round(self.was_at, 3)},
             "context": {**self.ctx, "words": context_words(self.ctx)},
             "silence_s": None if self.silence_s is None else round(self.silence_s, 2),
-            "long_silence": bool(self.silence_s and self.silence_s > search.LONG_SILENCE_S),
+            # The chain's step: the silence each fragment was heard after (no P)
+            "gaps": list(self.gaps),
+            "long_silence": bool((self.silence_s and self.silence_s > search.LONG_SILENCE_S)
+                                 or any(g > search.LONG_SILENCE_S for g in self.gaps)),
             # Their filter over the cap: kept, and its pauses said long (B-131)
             "own_slow": self._own_slow(),
             "sdm": self.ctx["mode"] == "sdm",

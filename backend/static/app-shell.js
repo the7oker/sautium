@@ -12740,6 +12740,15 @@
       + (v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : '');
   }
 
+  // The silence before the step's fragments: the chain plays each as soon
+  // as HQPlayer can (the owner, 2026-12-08), so each is said as it was heard
+  function abGaps(v) {
+    const gaps = v.gaps || [];
+    if (!gaps.length) return '';
+    return `<p class="ab-warn">Silence before each: ${gaps.map(g => abNum(`${g} s`)).join(' and ')
+      } · fragment ${abNum(`${v.passage.length_s} s`)}</p>`;
+  }
+
   // Either side, or both, played again while the answer waits (A3-1/2/3/6)
   function abReplays(ab, side) {
     const st = ab.view.step || {};
@@ -12902,8 +12911,7 @@
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
-            ${v.silence_s != null ? `<p class="ab-warn">Silence before each: ${
-              abNum(`${v.silence_s} s`)} · fragment ${abNum(`${v.passage.length_s} s`)}</p>` : ''}
+            ${abGaps(v)}
             ${abWarnings(v, !!st.yours)}
           </div>
         </div>`;

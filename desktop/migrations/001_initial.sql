@@ -861,7 +861,7 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     from_s NUMERIC(9,3) NOT NULL,           -- the passage, in the track
     length_s NUMERIC(5,2) NOT NULL,
     lead_s NUMERIC(4,2),                    -- the cut's lead before it (its mark since AB-2); NULL: ended before its cut
-    silence_s NUMERIC(5,2),                 -- the longest P it played (P is per step since AB-2); NULL: none
+    silence_s NUMERIC(5,2),                 -- the longest P it played (P is per step since AB-2), the chain's longest silence heard since 2026-12-08; NULL: none
     tolerance_s NUMERIC(3,2) NOT NULL,      -- how far a silence may miss P (0.15 s PCM, 0.3 s SDM)
     -- Fragments heard (learn plays, steps, replays) whose silence missed: played on
     -- since AB-3 (2026-12-08); before it, steps played again
@@ -905,7 +905,7 @@ CREATE TABLE IF NOT EXISTS hqp_ab_duels (
     -- AB-3), a round whose pauses came out uneven
     counted BOOLEAN NOT NULL DEFAULT TRUE,
     swapped BOOLEAN,                        -- the chain: the answer made it champion (FALSE: kept theirs)
-    silence_s NUMERIC(5,2),                 -- the P its fragments were played at; NULL: before AB-2 (2026-11-23)
+    silence_s NUMERIC(5,2),                 -- the P its fragments were played at; NULL: before AB-2 (2026-11-23), or the chain's since 2026-12-08 (unaligned: gap_*_s)
     -- Since AB-3 (2026-12-08): how often each side was played again on demand
     -- ("Both again" counts on both), and the silence each was heard after at
     -- its first play, as the sitting read it (its P is silence_s); NULL before

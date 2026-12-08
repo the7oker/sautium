@@ -1372,9 +1372,19 @@ the owner's design.
   capture stand) found Play's own start unstable — Play to the sound at the output moved by up to 0.94 s in PCM
   (once 3.77 s) and 1.4 s in SDM, its median with the filter — and a resume
   from a pause stable (69 ms of spread in PCM, 154 ms in SDM). So each
-  fragment is played into its lead, paused at once (nothing is heard), and
-  resumed so its sound leaves the output its step's silence after the
-  sound before it, or after the person's tap.
+  fragment of the blind pair is played into its lead, paused at once
+  (nothing is heard), and resumed so its sound leaves the output its
+  round's silence after the sound before it, or after the person's tap.
+  **The chain is not aligned** (since 2026-12-08, the owner's word): each
+  of its fragments is played as soon as HQPlayer can once the sound before
+  it is out — no pause, the cut's lead played out (the DAC on its stream
+  before the passage's first sample, the 20 ms fade-in after it) — so its
+  silence is its own need (the build, Play's start, the lead, the output
+  delay), measured from the same events and kept on the duel, never a
+  slip; a pause resumed at once would add its round trip to the same
+  lead. A real silence over 5 s says "Long pauses make small differences
+  harder to hear". What follows of the pause, P and the check is the
+  pair's.
 - **The pause holds at the lead's start** (since 2026-11-24, a finding of
   the benchmark's runs): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
@@ -1402,29 +1412,28 @@ the owner's design.
   measures its delay, its start, its resume's way to the output and how
   long after its sound its end shows (HQPlayer
   sends all-zero frames through its output delay after an entry's end, and
-  sinc-M's ran 2 s longer in PCM). The silence is per step (since
-  2026-11-23): what plays between two taps — a pair's round,
-  the chain's first step, or one fragment with the one heard before it —
-  waits for its own slowest end, start and resume plus 0.5 s, so a slow
-  filter lengthens only the steps it is in (in the chain, whose sides are
-  named, that says the next one starts slowly; the owner's price). A
+  sinc-M's ran 2 s longer in PCM). The pair's silence is per round (since
+  2026-11-23): what plays between two taps waits for its own slowest end,
+  start and resume plus 0.5 s; in the chain (unaligned since 2026-12-08)
+  a slow filter lengthens only the silence before it. A
   candidate whose start — Play to its first frame, the build in it — is
   over 10 s is left out ("Takes too long to start here to compare it");
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
   rate families), and the sheet says its pauses are long. The lead is
-  1 s, one a sitting. Every silence
+  1 s, one a sitting. Every silence of the pair
   played is checked from the same events (0.15 s in PCM, 0.3 s in SDM); a
   fragment whose silence missed plays on (since 2026-12-08, AB-3: until then
   the step was played again), the timings of the filters it played grown
-  for the later steps, and each duel keeps the silence it was played at and
-  each side's own (`gap_first_s`, `gap_second_s`); the pair's round with a
+  for the later steps, and each duel keeps the silence it was played at
+  (none in the chain) and each side's own (`gap_first_s`, `gap_second_s`);
+  the pair's round with a
   miss is answered and kept uncounted, its order heard again first. A pause
   that took hold inside the lead (`mark`) or let the music through
   (`music`) ends the sitting, its answers kept.
 - **Since 2026-12-08 (AB-3, B-319).** *Replays*: while a step waits for
-  its answer either side or both play again on a tap, at the step's
-  silence at least; an answer tapped meanwhile is taken once the replay is
+  its answer either side or both play again on a tap — the pair's at the
+  round's silence at least, the chain's unaligned as its steps; an answer tapped meanwhile is taken once the replay is
   over (`hqp_ab_duels.replays_first`, `replays_second`). *The chain plays
   two fragments every step* — the one before, then the next (the check:
   the one before, then theirs) — and the filters its answers can reach

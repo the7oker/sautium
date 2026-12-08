@@ -672,18 +672,39 @@ def _p(*names, ref=None):
 
 # -- the warm-up and the silence (tests 1, 11) ------------------------------------------------
 
-def test_a_chain_plays_every_fragment_after_its_steps_silence(ab):
+def _chain_gaps(r: Ab, after: float):
+    """Each chain fragment since `after` as the fake's output sounded it:
+    (the filter's params, its silence from the sitting's anchor, the
+    sitting's own reading of it, its own need — from the anchor to its
+    PlaylistAdd, then its build, HQPlayer's zeros before the source, the
+    cut's lead and its output delay)."""
+    s = hqp_ab._sitting
+    out = r.fake.output(after)
+    frags = [f for f in s.fragments if f["anchor"] >= after]
+    assert len(out) == len(frags), (out, frags)
+    rows = []
+    for (on, _, f), fr in zip(out, frags):
+        add = max(a for a in r.fake.adds if a < on)
+        rows.append((f, on - fr["anchor"], fr["out_onset"] - fr["anchor"],
+                     add - fr["anchor"] + f.b + PRE_S + s.lead_s + f.d))
+    return rows
+
+
+def test_the_chain_plays_each_fragment_as_soon_as_hqplayer_can_its_silence_its_own(ab):
+    """The owner, 2026-12-08: Find my filter no longer aligns the silence —
+    each fragment starts as soon as HQPlayer can after the sound before it
+    is out (no pause, no step-wide P), so two filters that build unalike
+    are heard after unequal silences, each its own need; the silence heard
+    is kept on the duel and no fragment is a slip."""
     fake = ab.fake
-    fake.params["xla"] = Params(b=0.05, d=0.3, rl=0.02)
-    fake.params["sinc-M"] = Params(b=0.25, d=0.9, rl=0.05, extra=0.3)
+    for i, name in enumerate(TimedHqp.FILTERS):          # every filter builds unlike the others
+        fake.params[name] = Params(b=0.05 + 0.3 * i, d=0.3 + 0.1 * i, extra=0.1 * (i % 2))
     before = fake.volume
     hqp_ab.open_sitting("chain")
     v = ab.wait_phase("ready")
-    assert v["warm"]["done"] == v["warm"]["of"] == 1 + len(hqp_ab._sitting.pool)
-    # the warm-up ran at the bottom of the range, their volume read back after it
     vols = [a["value"] for c, a in fake.commands if c == "Volume"]
     assert vols == ["-60.0", str(before)] and fake.volume == before
-    assert v["silence_s"] is None             # no step yet: P is a step's (AB-2)
+    assert v["silence_s"] is None and v["gaps"] == []
     t0 = ab.clock.monotonic()
     ab.begin()
     for a in ("same", "same", "same", "same", "same", "same"):
@@ -691,17 +712,23 @@ def test_a_chain_plays_every_fragment_after_its_steps_silence(ab):
             break
         ab.answer(a)
     ab.wait_phase("result", "ended")
-    gaps = _silences(ab, t0)
-    assert len(gaps) >= 4
-    assert all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
-    # no volume change between the warm-up and the end
+    rows = _chain_gaps(ab, t0)
+    assert len(rows) >= 4
+    said = ", ".join(f"{heard:.3f}/{read:.3f}/{need:.3f}" for _, heard, read, need in rows)
+    # what the sitting read is what was heard, and that is the filter's own need
+    assert all(abs(read - heard) <= 0.15 for _, heard, read, _ in rows), said
+    assert all(-0.01 <= heard - need <= 0.15 for _, heard, _, need in rows), said
+    seconds = [heard for _, heard, _, _ in rows[1::2]]       # each after the sound before it
+    assert max(seconds) - min(seconds) > 0.5, said             # unequal: no alignment
+    assert all(f["resume"] is None and not f["slipped"] for f in hqp_ab._sitting.fragments)
     assert [a["value"] for c, a in fake.commands if c == "Volume"] == vols
-    row = ab.q("SELECT ended::text, slipped, silence_s::float, lead_s::float FROM hqp_ab_sittings")
+    row = ab.q("SELECT ended::text, slipped, silence_s::float FROM hqp_ab_sittings")
     assert row[0][:2] == ("done", 0)
-    # each duel keeps the P it was played at; the sitting the longest
-    duels = [r[0] for r in ab.q("SELECT silence_s::float FROM hqp_ab_duels ORDER BY n")]
-    assert duels and None not in duels
-    assert row[0][2] >= max(duels) - 0.01
+    assert ab.q("SELECT count(*) FROM hqp_ab_slips WHERE NOT warm") == [(0,)]
+    # each duel keeps the silence each side was heard after, and no P
+    duels = ab.q("SELECT silence_s, gap_first_s::float, gap_second_s::float FROM hqp_ab_duels ORDER BY n")
+    assert duels and all(p is None and g1 is not None and g2 is not None for p, g1, g2 in duels)
+    assert row[0][2] >= max(max(g1, g2) for _, g1, g2 in duels) - 0.01
 
 
 def test_a_sitting_on_an_hqplayer_5_is_kept_on_the_row_the_registry_gave_it(ab):
@@ -856,30 +883,26 @@ def test_a_second_tried_and_changed_stretches_no_round(ab):
     assert all(p < slow - 1.0 for (p,) in ab.q("SELECT silence_s::float FROM hqp_ab_duels"))
 
 
-def test_a_slow_probe_stretches_only_the_steps_it_is_in(ab):
-    """B-131 in the chain (Q1 (a)): a candidate that builds 0.8 s against
-    0.05 s waits in the steps that play it or are compared with it, and in
-    no other; every silence its own step's."""
+def test_a_slow_probe_lengthens_only_the_silence_before_it(ab):
+    """B-131 in the chain, unaligned since 2026-12-08: a candidate that
+    builds 0.8 s against 0.05 s is heard after a longer silence, and no
+    other fragment waits for it."""
     ab.fake.params["hires"] = Params(b=0.8)
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     assert "hires" in hqp_ab._sitting.pool
-    t0 = ab.clock.monotonic()
     ab.begin()
     for _ in range(S.CHAIN_STEPS):
         if ab.phase() != "testing":
             break
         ab.answer("same")
     ab.wait_phase("result", "ended")
-    gaps = _silences(ab, t0)
-    assert all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
-    # like against like: the one-fragment steps after the first (the first
-    # plays two, so its P holds a tail the others have not)
-    rows = ab.q("SELECT first_name, second_name, silence_s::float FROM hqp_ab_duels WHERE n > 1 ORDER BY n")
-    with_slow = [p for a, b, p in rows if "hires" in (a, b)]
-    without = [p for a, b, p in rows if "hires" not in (a, b)]
+    # like against like: the second of each step, heard after the sound before it
+    rows = ab.q("SELECT second_name, gap_second_s::float FROM hqp_ab_duels ORDER BY n")
+    with_slow = [g for b, g in rows if b == "hires"]
+    without = [g for b, g in rows if b != "hires"]
     assert with_slow and without, rows          # the search's order is its own: the same each run
-    assert max(without) < min(with_slow) - 0.5, rows
+    assert min(with_slow) > max(without) + 0.5, rows
 
 
 def test_a_candidate_over_the_start_cap_leaves_with_its_reason(ab, monkeypatch):
@@ -1820,24 +1843,25 @@ def test_a_side_played_again_on_demand_is_counted_on_its_duel_at_the_steps_silen
     assert all(at >= p - 1e-9 for _, at in gaps), _said(gaps)
 
 
-def test_a_check_slip_plays_on_with_no_replay_and_the_chain_counts_its_duel(ab):
-    """AB-3: a resume whose way to the output changed since the warm-up
-    ('check') is recorded and the fragment plays to its end: no step is
-    played again, nothing is said, and the chain's duel counts."""
+def test_a_build_slower_than_its_warm_up_is_no_slip_in_the_chain(ab):
+    """2026-12-08: the chain has no silence to miss — a build slower than
+    the warm-up measured is heard as a longer silence, kept on the duel:
+    nothing recorded as a slip, nothing said, and the duel counts."""
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     s = hqp_ab._sitting
-    ab.fake.params[s.yours] = Params(rl=0.4)
+    ab.fake.params[s.yours] = Params(b=1.5)
     ab.begin()
     _answerable(ab)
-    assert len(s.fragments) == 2 and s.fragments[0]["slipped"]
-    assert hqp_ab.view()["say"] is None
+    assert len(s.fragments) == 2 and not any(f["slipped"] for f in s.fragments)
+    assert hqp_ab.view()["say"] is None and len(hqp_ab.view()["gaps"]) == 2
     ab.answer("same")
     hqp_ab.command("stop")
     ab.wait_phase("result", "ended")
-    assert ab.q("SELECT filter, cause::text FROM hqp_ab_slips WHERE NOT warm") == [(s.yours, "check")]
-    assert ab.q("SELECT counted, replays_first + replays_second FROM hqp_ab_duels") == [(True, 0)]
-    assert ab.q("SELECT slipped FROM hqp_ab_sittings") == [(1,)]
+    assert ab.q("SELECT count(*) FROM hqp_ab_slips WHERE NOT warm") == [(0,)]
+    assert ab.q("SELECT counted, replays_first + replays_second, gap_first_s > 1.5 FROM hqp_ab_duels") == [
+        (True, 0, True)]
+    assert ab.q("SELECT slipped FROM hqp_ab_sittings") == [(0,)]
 
 
 def test_every_chain_step_plays_both_back_to_back_and_the_pool_is_warmed_between_steps(ab, monkeypatch):
