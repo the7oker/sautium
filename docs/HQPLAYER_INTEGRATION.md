@@ -3084,7 +3084,12 @@ survives the card's number moving), and since 2026-12-07 (HQP-HERE-2) one
 list the agent's table and the screen share (`host_channel.HQP_ROWS`):
 Adaptive rate (off, grayed, on), DAC bits (Default, 8–32: 20 for an R2R DAC
 the manual names), 48k DSD, SDM pack (none, DoP), the hardware buffer time,
-Short buffer (three states, as the window draws them), Quick pause, DSD
+Short buffer (three states: since 2026-12-08, HQP-ORDER-1b, named by the
+author's words of 2026-10-02 — Off the full FIFO, best for music; Half, for
+less delay to volume control; Minimal, for video or live sound — and the
+manual's, that a shorter buffer makes dropouts likelier; that grayed,
+`engine@short_buffer` = 1, is the half one is the owner's mapping of
+2026-12-08, not yet checked in the lab with HQPlayer), Quick pause, DSD
 sources' 6 dB gain, Direct SDM, Multicore DSP, blocks per cycle, the log and
 "Allow control from network" — to `~/.hqplayer/settings.xml` and
 `~/.config/Signalyst/HQPlayer 5 Desktop.conf` (HQPlayer 6 keeps its Qt

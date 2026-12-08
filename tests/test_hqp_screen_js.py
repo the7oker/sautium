@@ -256,7 +256,7 @@ def test_the_settings_block_draws_the_nodes_one_list():
     assert "HQPlayer on this computer" in here and "data-here-set" not in here and "data-here-start" not in here
     assert 'data-here-set="auto-family">Default or lower</button>' in html
     assert 'data-here-set="dac-bits">20</button>' in html
-    assert 'data-here-set="short-buffer">Grayed, as HQPlayer\'s window shows it</button>' in html
+    assert 'data-here-set="short-buffer">Half</button>' in html
     assert 'data-here-set="buffer-time">10 ms</button>' in html
     assert 'data-here-set="dsd-48k" aria-pressed="true"' in html
     assert 'data-here-set="log" aria-pressed="false"' in html
@@ -264,6 +264,10 @@ def test_the_settings_block_draws_the_nodes_one_list():
     # a level the row changes says its cost where it is changed (the manual: "may cause overloads")
     assert ('data-here-set="dsd-6db" aria-pressed="false"><span class="knob"></span></button></div>'
             '<p class="hqp-row-hint is-left">Plays DSD files 6 dB louder') in html
+    # the author's three FIFO lengths, in the words a listener chooses by (the owner's mapping, 2026-12-08)
+    assert ('data-here-set="short-buffer">Half</button></div>'
+            '<p class="hqp-row-hint is-left">Half makes volume changes respond sooner; Minimal is for video or live '
+            'sound. A shorter buffer can cause dropouts — Off is best for music.</p>') in html
 
 
 def test_the_start_settings_are_offered_while_hqplayer_runs():
