@@ -496,7 +496,7 @@ def test_the_launchers_server_reads_the_same_two_sides(db, scratch_dsn):
     # Every route answers by the serving side; nothing below the handlers reads the taking one
     handlers = (REPO / "desktop" / "p2p" / "sync_server.py").read_text(encoding="utf-8").split(
         "    # Route handlers\n", 1)[1]
-    assert handlers.count("self._serving_enabled()") == 9
+    assert handlers.count("self._serving_enabled()") == 10
     assert "self._sharing_enabled()" not in handlers
 
 

@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 from uuid import UUID
 
 import psycopg2.extras
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # analysis travels: the unsealed mean-vector pull is gone (2026-11-03), so a
 # peer without the capability is asked for no audio at all. Mirrored by the
 # FastAPI backend (backend/routers/sync.py SYNC_CAPABILITIES) — keep in step.
-CAPABILITIES = ["segments", "carry", "holdings"]
+CAPABILITIES = ["segments", "carry", "holdings", "carry-filters"]
 
 # A track bundle is K=12..24 vectors, each ~2.7KB base64 + ~1.3KB proof —
 # segments pulls get a tighter per-request cap than plain-row categories.
@@ -667,7 +667,7 @@ def get_enriched_artist_uuids(conn) -> list[str]:
 # ---------------------------------------------------------------------------
 
 # The tracks whose first-hand analysis this node holds sealed: what the offer
-# draws from (get_pushable_tracks), and what a carrier's holdings are tested on.
+# draws from (get_pushable_tracks), and what offer_is_cut counts.
 _FIRST_HAND_SEALED = """
     SELECT DISTINCT e.track_id
       FROM embeddings e
@@ -680,29 +680,29 @@ _FIRST_HAND_SEALED = """
 
 
 def offer_is_cut(conn) -> bool:
-    """Whether this node has more tracks to offer than one offer takes — the
-    one case where what a carrier holds can change which are offered."""
+    """Whether this node may have more tracks to offer than one offer takes
+    — the one case where what a carrier knows and holds can change which are
+    offered, and so the one case its filters are worth fetching."""
     return db_query(conn, f"SELECT count(*) > %s AS cut FROM ({_FIRST_HAND_SEALED}) m",
                     [CARRY_MAX_TRACKS])[0]["cut"]
 
 
-def _held_by(conn, carrier: dict) -> list[str]:
-    """Of the tracks this node could offer, the ones a carrier's published
-    holdings (sync_client.holdings_filters) show it already holds: its tracks
-    filter names the track, and either its instruments filter does too or
-    this node holds no sealed instruments of the track to give it. The
-    filters are its own state, read as published — nothing of the carrier is
-    kept here. A false positive leaves a track out of the offer while that
-    filter stands (its positions are the uuid's own bits)."""
-    rows = db_query(conn, f"""
-        SELECT m.track_id::text AS track_uuid,
-               EXISTS (SELECT 1 FROM track_instruments ti
-                        WHERE ti.track_id = m.track_id AND {_SIGNED}) AS instrumented
-          FROM ({_FIRST_HAND_SEALED}) m""")
-    instrumented = {r["track_uuid"] for r in rows if r["instrumented"]}
-    instruments = carrier.get("instruments")
-    return [u for u in carrier["tracks"].hits(r["track_uuid"] for r in rows)
-            if u not in instrumented or (instruments is not None and u in instruments)]
+def _carrier_wants(carrier: dict, row: dict) -> bool:
+    """Whether a carrier's published filters (get_carry_filters) leave a
+    candidate worth offering: the carrier knows the track by this very id
+    (its `known` filter — what wanted_tracks would answer for), and lacks at
+    least one thing of it this node can give (its `held` filters, one per
+    carry category, as `_LACKS` reads them). A false positive in `known`
+    offers a track the carrier will not name; one in `held` leaves a track
+    out while that filter stands."""
+    track = row["track_uuid"]
+    if track not in carrier["known"]:
+        return False
+    held = carrier["held"]
+    return (track not in held["segments"]
+            or (row["gives_features"] and track not in held["audio_features"])
+            or (row["gives_instruments"] and track not in held["instruments"])
+            or (row["gives_binding"] and track not in held["track_mbids"]))
 
 
 def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> list[dict]:
@@ -740,21 +740,17 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
     rarest) for the same reason the DHT tail is: anything popular reaches
     the network anyway.
 
-    `carrier`: the holdings the carrier publishes (sync_client.
-    holdings_filters); what they show it holds (_held_by) is left out
-    before the cut (CARRY-OFFER-1, 2026-12-08), so a carrier holding the
-    rarest is offered the next ones, rarest first. Until then the cut came
-    first: a carrier holding those `limit` answered nothing, every round,
-    and the rest of the list was never offered to anyone."""
+    `carrier`: the filters the carrier publishes (get_carry_filters, read
+    by read_carry_filters). Since 2026-12-08 (CARRY-OFFER-1) a candidate it
+    would not answer for, or holds everything of that this node can give,
+    is left out before the cut (_carrier_wants), so the offer reaches past
+    both, rarest first. Until then the cut came first: a carrier holding or
+    not knowing those `limit` answered nothing, every round, and the rest of
+    the list was never offered to anyone. The rows come sorted from the
+    query and are only tested here — a Bloom filter is no SQL predicate."""
     if limit <= 0:
         return []
-    rows = db_query(
-        conn,
-        f"""WITH mine AS (
-               SELECT f.track_id FROM ({_FIRST_HAND_SEALED}) f
-                WHERE NOT EXISTS (SELECT 1 FROM unnest(%(held)s::uuid[]) h(id)
-                                   WHERE h.id = f.track_id)
-           ),
+    sql = f"""WITH mine AS ({_FIRST_HAND_SEALED}),
            slots AS (
                SELECT m.track_id,
                       coalesce(bool_or(at2.recording_mbid IS NOT NULL
@@ -773,7 +769,14 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
                             WHERE tm.track_id = t.id
                               AND tm.signature IS NOT NULL
                             UNION ALL
-                           SELECT unnest(sn.slot_recordings)) u) AS recordings
+                           SELECT unnest(sn.slot_recordings)) u) AS recordings,
+                  -- what the pull handlers would serve of it beside its segments
+                  EXISTS (SELECT 1 FROM audio_features a
+                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}) AS gives_features,
+                  EXISTS (SELECT 1 FROM track_instruments a
+                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}) AS gives_instruments,
+                  EXISTS (SELECT 1 FROM track_mbids a
+                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}) AS gives_binding
              FROM slots sn
              JOIN tracks t         ON t.id = sn.track_id
              JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
@@ -787,11 +790,22 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
                                WHERE tm.track_id = t.id
                                  AND tm.signature IS NOT NULL))
             GROUP BY t.id, sn.slot_recordings
-            ORDER BY MAX(ab.listeners) ASC NULLS FIRST, t.id
-            LIMIT %(limit)s""",
-        {"held": _held_by(conn, carrier) if carrier else [], "limit": limit},
-    )
-    return [dict(r) for r in rows]
+            ORDER BY MAX(ab.listeners) ASC NULLS FIRST, t.id"""
+    if carrier is None:
+        return [dict(r) for r in db_query(conn, sql + " LIMIT %s", [limit])]
+    offer = []
+    # A holdable server-side cursor, as the holdings filter streams: the
+    # rows are read in order until the offer is full, never all at once.
+    with conn.cursor(name="sautium_carry_offer", withhold=True,
+                     cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.itersize = 2000
+        cur.execute(sql)
+        for row in cur:
+            if _carrier_wants(carrier, row):
+                offer.append(dict(row))
+                if len(offer) == limit:
+                    break
+    return offer
 
 
 # The tables of per-track analysis records, each row linked to its source.
@@ -929,6 +943,33 @@ def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
             for it in keyed[(r["track_uuid"], r["rec"])][:None if records else 1]]
 
 
+# The tracks an offered recording names here: a tracklist slot (MusicBrainz's
+# places) or the track's own binding (track_mbids — an owned file's, which has
+# no slot where its album holds none). `recording` is the condition on the
+# recording column, {r}. What wanted_tracks matches, and what the carry's
+# `known` filter is drawn from: one fragment, so the two cannot part.
+def _recorded_tracks(recording: str) -> str:
+    return f"""SELECT at2.track_id FROM album_tracks at2
+                WHERE at2.recording_mbid IS NOT NULL
+                  AND {recording.format(r="at2.recording_mbid")}
+               UNION
+               SELECT tm.track_id FROM track_mbids tm
+                WHERE {recording.format(r="tm.recording_mbid")}"""
+
+
+# A matched track's standing, over a relation `c` of track_id: owned, carried
+# here already, or holding analysis of this node's own.
+def _standing(t: str) -> str:
+    return (f"EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = {t}) AS owned, "
+            f"{_CARRIED.format(t=t)} AS carried, {_OWN_ANALYSIS.format(t=t)} AS own_analysis")
+
+
+# Of the matched tracks, the ones an answer names whatever the room (%(p)s:
+# the phantom layer is on) — the room is for the rest of the phantoms.
+_TAKEN = "owned OR ((carried OR own_analysis) AND %(p)s)"
+_ROOMED = "NOT owned AND NOT carried AND NOT own_analysis AND %(p)s"
+
+
 def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     """Answer an offer (v4): the offer speaks recording MBIDs, the answer
     speaks OUR track uuids — and only uuids that already exist here.
@@ -936,9 +977,7 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     The existence rule is the whole taste filter: this node's phantom
     catalogue grew from its own discovery graph, so a recording it has no
     row for is a recording it never cared about, and nothing gets minted
-    to hold it. A recording names a track here two ways: a tracklist slot
-    (MusicBrainz's places), or the track's own binding (track_mbids — an
-    owned file's, which has no slot where its album holds none).
+    to hold it (_recorded_tracks).
 
     The uuid answer is the integrity gate: the pusher can only
     serve uuids it also holds, which is exactly the set where the author's
@@ -949,7 +988,10 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
 
     Structural categories are never asked for (the skeleton is already
     here, MB-canonical); track_mbids ARE — a phantom's recording lives in
-    album_tracks, not track_mbids, and the sealed marks are cheap."""
+    album_tracks, not track_mbids, and the sealed marks are cheap.
+
+    What it can answer for, and what it holds per category, it publishes
+    as the carry filters (get_carry_filters), drawn from the same fragments."""
     empty = {c: [] for c in CARRY_CATEGORIES}
     if not recording_mbids or budget <= 0:
         return empty
@@ -963,24 +1005,11 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     # nothing to carry —, and the room is for the other phantoms.
     matched = db_query(
         conn,
-        f"""WITH m AS (SELECT at2.track_id
-                        FROM unnest(%(m)s::uuid[]) AS o(mbid)
-                        JOIN album_tracks at2 ON at2.recording_mbid = o.mbid
-                      UNION
-                      SELECT tm.track_id
-                        FROM unnest(%(m)s::uuid[]) AS o(mbid)
-                        JOIN track_mbids tm ON tm.recording_mbid = o.mbid),
-                c AS (SELECT m.track_id,
-                             EXISTS (SELECT 1 FROM owned_files f
-                                      WHERE f.track_id = m.track_id) AS owned,
-                             {_CARRIED.format(t="m.track_id")} AS carried,
-                             {_OWN_ANALYSIS.format(t="m.track_id")} AS own_analysis
-                        FROM m)
-           SELECT track_id::text AS track_uuid FROM c
-            WHERE owned OR ((carried OR own_analysis) AND %(p)s)
+        f"""WITH m AS ({_recorded_tracks("{r} = ANY(%(m)s::uuid[])")}),
+                c AS (SELECT m.track_id, {_standing("m.track_id")} FROM m)
+           SELECT track_id::text AS track_uuid FROM c WHERE {_TAKEN}
            UNION ALL
-           (SELECT track_id::text FROM c
-             WHERE NOT owned AND NOT carried AND NOT own_analysis AND %(p)s
+           (SELECT track_id::text FROM c WHERE {_ROOMED}
              ORDER BY track_id LIMIT %(room)s)""",
         {"m": mbids, "p": phantom_layer_on(conn), "room": max(room, 0)},
     )
@@ -996,6 +1025,146 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
                   FROM unnest(%s::uuid[]) AS u(id)
                  WHERE {_LACKS[category].format(t="u.id")}""",
             [uuids])]
+    return out
+
+
+# The carry filters (CARRY-OFFER-1, 2026-12-08): what a carrier publishes so a
+# pusher can leave out, before it cuts its rarest, what the answer would never
+# name — Bloom filters over this node's own track ids:
+#   * `known` — the tracks an offer can reach (_recorded_tracks) that an answer
+#     would name (_TAKEN, and _ROOMED while the carry room is not spent);
+#   * `held` — per carry category, the tracks that do not lack it (_LACKS).
+# Two parts, each with its own version, so a pusher fetches the large `known`
+# part again only when it moved. Built on a request, when the part's version
+# moved — read at most every _HOLDINGS_RECHECK_S, as the holdings filter's.
+CARRY_FILTERS_FPR = HOLDINGS_FPR
+# A carry category's held filter is drawn from the table holding its records.
+_HELD_FROM = {"segments": "embeddings", "audio_features": "audio_features",
+              "instruments": "track_instruments", "track_mbids": "track_mbids"}
+# What a known filter of a spent room or of an owner's phantom layer off can
+# hold: an owned track, or one with analysis of any source (_CARRIED or
+# _OWN_ANALYSIS) — the narrowing that keeps _TAKEN off every slot's track.
+_MAY_BE_TAKEN = """(SELECT track_id FROM owned_files
+                    UNION SELECT track_id FROM embeddings
+                    UNION SELECT track_id FROM audio_features
+                    UNION SELECT track_id FROM track_instruments)"""
+
+_carry_filters_lock = threading.Lock()
+_carry_filters: dict = {part: {"checked_at": 0.0, "version": None, "payload": None}
+                        for part in ("known", "held")}
+
+
+def _writes(conn, tables: tuple) -> int:
+    """Rows ever written to `tables`, from the statistics collector: moves on
+    every insert, update and delete — a re-keyed slot's too, which changes no
+    count."""
+    return int(db_query(conn, """SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) AS n
+                                   FROM pg_stat_user_tables WHERE relname = ANY(%s)""",
+                        [list(tables)])[0]["n"])
+
+
+def _known_part(conn, budget: int) -> tuple[str, Callable[[], dict]]:
+    """(version, build) of the known part. Its tracks are every track an
+    offer reaches while the phantom layer is on and the room not spent
+    (_TAKEN or _ROOMED holds for each), else those _TAKEN names; none when
+    this node carries nothing (budget 0: wanted_tracks answers nothing)."""
+    if budget <= 0:
+        return "none", lambda: {"tracks": _filter_of(conn, "SELECT NULL::text WHERE FALSE")}
+    phantoms = phantom_layer_on(conn)
+    open_room = phantoms and budget - count_carried_tracks(conn) > 0
+    counts = db_query(conn, """SELECT (SELECT count(*) FROM album_tracks
+                                        WHERE recording_mbid IS NOT NULL) AS slots,
+                                      (SELECT count(*) FROM track_mbids) AS bindings""")[0]
+    tables = ("album_tracks", "track_mbids") + (() if open_room else (
+        "media_files", "hqp_library_files", "embeddings", "audio_features",
+        "track_instruments", "analysis_sources"))
+    version = (f"{int(phantoms)}{int(open_room)}.{counts['slots']}.{counts['bindings']}"
+               f".{_writes(conn, tables)}")
+    reached = _recorded_tracks("TRUE")
+    if open_room:
+        sql, params = f"SELECT r.track_id::text FROM ({reached}) r", None
+    else:
+        sql, params = f"""
+            WITH c AS (SELECT r.track_id, {_standing("r.track_id")}
+                         FROM ({reached}) r
+                        WHERE r.track_id IN {_MAY_BE_TAKEN})
+            SELECT track_id::text FROM c WHERE {_TAKEN}""", {"p": phantoms}
+    return version, lambda: {"tracks": _filter_of(conn, sql, params)}
+
+
+def _held_part(conn) -> tuple[str, Callable[[], dict]]:
+    """(version, build) of the held part: per carry category, the tracks
+    that do not lack it — `_LACKS`, the test the answer makes."""
+    tables = tuple(_HELD_FROM.values())
+    counts = db_query(conn, "SELECT " + ", ".join(
+        f"(SELECT count(*) FROM {t}) AS {t}" for t in tables))[0]
+    version = (".".join(str(counts[t]) for t in tables) + "."
+               + str(_writes(conn, tables + ("embedding_segments", "analysis_sources",
+                                             "media_files"))))
+    return version, lambda: {c: _filter_of(conn, f"""
+        SELECT DISTINCT x.track_id::text FROM {_HELD_FROM[c]} x
+         WHERE NOT ({_LACKS[c].format(t="x.track_id")})""") for c in CARRY_CATEGORIES}
+
+
+def _filter_of(conn, sql: str, params=None) -> BloomFilter:
+    capacity = db_query(conn, f"SELECT count(*) AS n FROM ({sql}) u", params)[0]["n"]
+    bf = BloomFilter.sized(max(int(capacity), 1000), CARRY_FILTERS_FPR)
+    with conn.cursor(name="sautium_carry_filter", withhold=True) as cur:
+        cur.itersize = 50_000
+        cur.execute(sql, params)
+        bf.update(uid for (uid,) in cur)
+    return bf
+
+
+def get_carry_filters(conn, budget: int, known: Optional[str] = None,
+                      held: Optional[str] = None) -> dict:
+    """The carry filters: {"known": {"version", "tracks": filter},
+    "held": {"version", <category>: filter, ...}}. `known` / `held` are the
+    versions the caller already holds — an unchanged part answers
+    {"version", "unchanged": true}. `budget` is this node's carry limit."""
+    have = {"known": known, "held": held}
+    out = {}
+    with _carry_filters_lock:
+        now = time.monotonic()
+        for part in ("known", "held"):
+            state = _carry_filters[part]
+            if state["payload"] is None or now - state["checked_at"] > _HOLDINGS_RECHECK_S:
+                version, build = (_known_part(conn, budget) if part == "known"
+                                  else _held_part(conn))
+                if version != state["version"]:
+                    t0 = time.monotonic()
+                    filters = build()
+                    state.update(version=version, payload={
+                        "version": version, **{k: f.to_dict() for k, f in filters.items()}})
+                    logger.info(f"Carry filter '{part}' rebuilt: "
+                                f"{sum(f.n for f in filters.values())} entries, "
+                                f"{sum(len(f.bits) for f in filters.values()) // 1024} KB, "
+                                f"{time.monotonic() - t0:.1f}s")
+                state["checked_at"] = now
+            out[part] = ({"version": state["version"], "unchanged": True}
+                         if have[part] and have[part] == state["version"] else state["payload"])
+    return out
+
+
+def read_carry_filters(answer: dict, cached: Optional[dict]) -> dict:
+    """A carrier's get_carry_filters answer as the pusher keeps it:
+    {"known": {"version", "filter"}, "held": {"version", "filters"}}, an
+    unchanged part taken from `cached`. ValueError for a part that does not
+    read, or an "unchanged" part the pusher does not hold."""
+    out = {}
+    for part in ("known", "held"):
+        got = answer.get(part) if isinstance(answer, dict) else None
+        if not isinstance(got, dict) or not isinstance(got.get("version"), str):
+            raise ValueError(f"no {part} part")
+        if got.get("unchanged") is True:
+            if cached is None or cached[part]["version"] != got["version"]:
+                raise ValueError(f"an unchanged {part} part not held")
+            out[part] = cached[part]
+        elif part == "known":
+            out[part] = {"version": got["version"], "filter": BloomFilter.from_dict(got.get("tracks"))}
+        else:
+            out[part] = {"version": got["version"],
+                         "filters": {c: BloomFilter.from_dict(got.get(c)) for c in CARRY_CATEGORIES}}
     return out
 
 

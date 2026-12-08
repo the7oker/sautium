@@ -63,6 +63,7 @@ _PEER_BOUNDS = {
     "gate.quote": (256 * wire.KiB, 15),
     "sync.inventory": (16 * wire.MiB, 300),
     "sync.holdings": (64 * wire.MiB, 300),
+    "sync.carry_filters": (64 * wire.MiB, 300),
     "sync.pull": (64 * wire.MiB, 300),
     "sync.offer": (16 * wire.MiB, 60),
     "sync.push": (256 * wire.KiB, 300),
@@ -739,6 +740,15 @@ class BackendAPIClient:
             body={"uuids": uuids},
             timeout=300,
         )
+
+    def carry_filters(self, known: Optional[str] = None,
+                      held: Optional[str] = None) -> Optional[dict]:
+        """A carrier's carry filters (GET /api/sync/carry-filters): what its
+        answer to an offer would name; `known` / `held` = the versions
+        already kept, answered with a stub each when unchanged."""
+        query = urllib.parse.urlencode({k: v for k, v in (("known", known), ("held", held)) if v})
+        return self._get_json("/api/sync/carry-filters" + (f"?{query}" if query else ""),
+                              timeout=300)
 
     def carry_offer(self, recording_mbids: list[str]) -> Optional[dict]:
         """Offer recordings whose analysis we could contribute; the peer

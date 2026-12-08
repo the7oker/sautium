@@ -299,10 +299,8 @@ lifetime and refreshed by version (`?have=<version>` answers with a stub when
 nothing moved); the peer rebuilds its filters in memory when its holdings
 version — row counts + latest `updated_at` of the contributing tables,
 checked at most every 5 min — moves. Adds only, so a delta update (uuids
-since version N) is a plain append when it is needed. Since 2026-12-08 the
-carry's pusher reads a carrier's filters too, unpriced — the offer has no
-exact direction to weigh them against — and only when its offer is cut
-(§ "Carry").
+since version N) is a plain append when it is needed. The carry publishes
+filters of its own, shaped by its answer (§ "Carry", the carry filters).
 
 ### Account Identity + Chat Discovery
 
@@ -742,6 +740,7 @@ GET  /api/sync/holdings          Bloom filters: the tracks a peer holds segments
 POST /api/sync/inventory         track uuids → the sealed analysis the peer serves for them
 POST /api/sync/pull/{category}   segments | audio-features | instruments | track-mbids
 POST /api/sync/offer, /push/{…}  carry: segments, audio_features, instruments, track_mbids
+GET  /api/sync/carry-filters     carry: Bloom filters of what the answer to an offer would name (known tracks, held per category)
 ```
 
 The serve side answers only what an asker uses (2026-11-14): an inventory
@@ -1136,37 +1135,69 @@ layer off (`discovery.phantom_layer`) or removed it is not a carrier. The
 master with its dump (2.9M phantoms) is a de-facto broad carrier, the
 network's safety anchor.
 
-**The "don't send what they already have" filter** is two steps. First the
-carrier's own holdings filters (§ "Holdings filter"), read as it publishes
-them: since 2026-12-08 (CARRY-OFFER-1, B-311) the pusher leaves out of its
-candidates every track the carrier's tracks filter names — unless the pusher
-holds sealed instruments of it that the carrier's instruments filter does not
-show — and only then takes the rarest `CARRY_MAX_TRACKS` (500)
-(`sync_queries.get_pushable_tracks`, `sync_walk._push_to_carrier`). Until then
-it cut first: a carrier holding those 500 answered nothing, every round, and
-on the master 35 458 of the 35 958 tracks that pass the gate were never offered
-to anyone. No offer state is kept on either side — no offset, no table, no
-memory of a past round: the filters are the pull's cached copy of the
-carrier's own state (`HOLDINGS_MAX_AGE_S`, 15 min), asked again once stale or
-after a push it imported from. A carrier that publishes no filter is offered
-the rarest as they stand; one that gives no readable word on its filter is
-offered nothing that round. The filters are read only when the pusher has more
-to offer than one offer takes (`offer_is_cut`); with no cut they change
-nothing offered. A false positive (1 %) leaves a track out while that filter
-stands — its positions are the uuid's own bits, so until the carrier's next
-rebuild at another size. The filters hold the carrier's track ids and are tested on the
-pusher's: the two meet exactly where the carry can move anything, since the
-carrier answers with its own ids and the pusher serves only ids it holds — a
-recording the carrier holds under another id is not left out, and its answer
-names nothing the pusher can serve. What still holds a place among the rarest
-every round (B-311's open part, 2026-12-08): a candidate the carrier does not
-know (no slot or binding of its recording), knows only under another id, or
-would take only beyond its room. And what the filters cannot tell: the tracks
-filter names a track held in segments OR features, and no filter names a
-binding, so a track the carrier holds in part (segments without features, or
-analysis pulled without the binding, which travels by carry alone) is left out
-though it would take the rest. Then the offer/answer round: 16 bytes per
-recording to ask against ~46 KB to send blind. **Budget** is
+**The "don't send what they already have" filter** is two steps: the
+carrier's carry filters, then the offer/answer round (16 bytes per recording
+to ask against ~46 KB to send blind).
+
+**The carry filters (since 2026-12-08, CARRY-OFFER-1, B-311).** Until then
+the pusher cut its rarest 500 first, with no offset and no memory: a carrier
+that held those 500, or did not know them, answered nothing every round, and
+on the master 35 458 of the 35 958 tracks that pass the gate were never
+offered to anyone. Now a carrier that speaks `carry-filters` publishes what
+its answer would name, `GET /api/sync/carry-filters`
+(`sync_queries.get_carry_filters`), as Bloom filters (1 %) over its own track
+ids, in two parts with a version each:
+
+- **`known`** — the tracks an offer can reach (a tracklist slot's or the
+  track's own binding's recording, `_recorded_tracks`, the very fragment
+  `wanted_tracks` matches by) that an answer would name: every one while the
+  phantom layer is on and the carry room not spent; else the owned ones and
+  those already carried or holding its own analysis (`_TAKEN`); none at a
+  carry limit of 0. Keyed by the track id, not the recording: a recording the
+  carrier knows only under another id can never move (the pusher serves only
+  ids it holds), so it is not reached either. A room with something left
+  counts as open, though one answer takes only that much of it.
+- **`held`** — per carry category (segments, features, instruments, binding),
+  the tracks that do not lack it (`_LACKS`, the answer's own test).
+
+The pusher (`sync_walk._push_to_carrier`) reads them only when it may have
+more than one offer's 500 to offer (`offer_is_cut`), and leaves out of its
+candidates, sorted rarest first, a track the `known` part does not name, or
+one whose every category the pusher can give (segments always; features,
+instruments, a binding when it holds them sealed) the `held` parts show
+(`_carrier_wants`). Then it takes the 500 rarest, as before. A test holds the
+filters to the answer, state by state (`test_the_filters_say_what_the_answer_names`).
+
+- **Sizes.** On the master's data (the 11-30 clone: 3 356 096 tracks, 3.7M
+  slots) the known part is at most its 3.36M tracks — about 4 MB at 1.2 bytes
+  a track, ~5.4 MB as base64 on the wire, which gzip barely shrinks; the held
+  parts are a filter each over ~42k analysed tracks, ~50 KB each.
+- **Versions and rebuilds.** A part is rebuilt on a request when its version
+  moved — read at most every 5 min, as the holdings filter's; no background
+  timer. The known version is its switches (phantom layer, room open), the
+  slot and binding counts and the rows ever written to the tables it reads
+  (`pg_stat_user_tables`: a re-keyed slot changes no count); the held version
+  the same over the analysis tables.
+- **The pusher keeps** the filters of the last 8 carriers it met
+  (`CARRY_FILTERS_KEPT`, a known part being megabytes), uses them while fresh
+  (`HOLDINGS_MAX_AGE_S`, 15 min), then asks again naming both versions — an
+  unchanged part is a stub —, and asks for the held part again after a push
+  the carrier imported from. Nothing else is kept: no offset, no table, no
+  memory of a round.
+- **Bounds.** A false positive in `known` spends an offer place on a track
+  the carrier will not name: a pusher with N candidates the carrier does not
+  know loses about N/100 places a round, so the window still moves while N
+  stays under ~50 000. A false positive in `held` leaves a track out while
+  that filter stands (its positions are the id's own bits).
+- **Older carriers are unchanged.** A carrier that does not speak
+  `carry-filters` is offered the rarest 500 as they stand; one that does and
+  gives no readable answer is offered nothing that round.
+- **Exposure (2026-12-08).** The `known` part tells which tracks a carrier
+  knows, and through `held` what it holds of them. No new class of exposure:
+  anyone could already learn the same by offering recordings to its
+  `wanted_tracks` (and the holdings filter has always published what it holds).
+  The filter only makes the reading cheaper, and it is probabilistic. It is
+  served under the same switches as the offer. **Budget** is
 `sync.carry_limit` (2000 tracks ≈ 92 MB by default), counted honestly — only
 tracks with imported analysis, of any kind, and no file, leaving out a track
 that holds analysis of this node's own (what joins a phantom it streamed

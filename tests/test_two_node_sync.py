@@ -400,3 +400,26 @@ def test_two_nodes_witness_the_authors_of_what_they_pull_and_carry(world, scratc
         assert identity_proof.proof_binds(from_launcher["authors"][E.pub]["author_proof"], E.cert)
         assert "mined_at" not in json.dumps(from_launcher)
     assert w["evaluations"] == [], "the sync evaluated a proof"
+
+
+def test_each_surface_serves_its_carry_filters(world, monkeypatch):
+    """What each node's answer to an offer would name, published on both
+    surfaces through the peer client (CARRY-OFFER-1): the tracks it would
+    take are known, and a request naming the versions held is two stubs.
+    One process holds both surfaces, so the module's filters are read afresh
+    for each request."""
+    w = world
+    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
+    to_docker = BackendAPIClient(w["docker"].url, peer=w["manager"]._peer_identity())
+    to_launcher = BackendAPIClient(w["launcher"].url, peer=p2p_identity.peer_identity(settings))
+    for api, wanted in ((to_docker, "LF"), (to_launcher, "DG")):
+        monkeypatch.setattr(sync_queries, "_carry_filters",
+                            {part: {"checked_at": 0.0, "version": None, "payload": None}
+                             for part in ("known", "held")})
+        assert "carry-filters" in api.get_health()["capabilities"]
+        read = sync_queries.read_carry_filters(api.carry_filters(), None)
+        for n in wanted:
+            assert w["tracks"][n] in read["known"]["filter"], n
+        again = api.carry_filters(read["known"]["version"], read["held"]["version"])
+        assert again == {part: {"version": read[part]["version"], "unchanged": True}
+                         for part in ("known", "held")}

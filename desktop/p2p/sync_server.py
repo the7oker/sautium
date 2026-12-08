@@ -932,6 +932,23 @@ class SyncServer:
         return await self._answer(request, sync_queries.wanted_tracks, recordings, budget,
                                   wrap=lambda wanted: {"wanted": wanted})
 
+    async def handle_carry_filters(self, request: web.Request) -> web.Response:
+        """GET /api/sync/carry-filters?known=<version>&held=<version> — what
+        this node's answer to an offer would name, compressed
+        (sync_queries.get_carry_filters)."""
+        if not self._serving_enabled():
+            return self._json_response(
+                request, {"error": "sharing disabled"}, status=403)
+        try:
+            return await self._answer(request, sync_queries.get_carry_filters,
+                                      self._carry_budget(),
+                                      request.query.get("known") or None,
+                                      request.query.get("held") or None)
+        except Exception as e:
+            logger.error(f"Carry filters query failed: {e}")
+            return self._json_response(
+                request, {"error": "internal error"}, status=500)
+
     async def handle_carry_push(self, request: web.Request) -> web.Response:
         """POST /api/sync/push/{category} — accept a pushed payload.
 
@@ -2239,6 +2256,7 @@ class SyncServer:
         app.router.add_post(
             "/api/sync/pull/{category}", self.handle_pull
         )
+        app.router.add_get("/api/sync/carry-filters", self.handle_carry_filters)
         app.router.add_post("/api/sync/offer", self.handle_carry_offer)
         app.router.add_post(
             "/api/sync/push/{category}", self.handle_carry_push)

@@ -274,6 +274,9 @@ if carry_queries is not None:
     # The holdings filter lives in the same shared module — same reason:
     # the two surfaces must agree on what "held" means.
     SYNC_CAPABILITIES.append("holdings")
+if carry_importer is not None and carry_queries is not None:
+    # What its answer to an offer would name, published (CARRY-OFFER-1)
+    SYNC_CAPABILITIES.append("carry-filters")
 
 
 def _carry_budget() -> int:
@@ -308,6 +311,30 @@ async def carry_offer(req: CarryOffer, request: Request) -> Response:
             return carry_queries.wanted_tracks(conn, req.recordings, _carry_budget())
 
     return await _answer(request, lambda: {"wanted": _run()})
+
+
+@router.get("/carry-filters")
+async def get_carry_filters(request: Request, known: Optional[str] = None,
+                            held: Optional[str] = None) -> Response:
+    """The carry filters — what this node's answer to an offer would name,
+    compressed, so a pusher leaves out before it cuts its rarest what would
+    never be named. `known` / `held` = the versions the caller already
+    holds; an unchanged part is a stub. Logic in
+    desktop/p2p/sync_queries.get_carry_filters, shared with the launcher
+    surface."""
+    _require_sharing()
+    if carry_queries is None or carry_importer is None:
+        raise HTTPException(status_code=404, detail="carry unavailable")
+
+    def _run():
+        with get_conn() as conn:
+            return carry_queries.get_carry_filters(conn, _carry_budget(), known, held)
+
+    try:
+        return await _answer(request, _run)
+    except Exception as e:
+        logger.error(f"Carry filters query failed: {e}")
+        raise HTTPException(status_code=500, detail="internal error")
 
 
 def _carried(cert: dict, author: str, via: str) -> None:
