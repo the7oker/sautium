@@ -244,7 +244,6 @@ const hqpHereState = () => %(state)s;
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
 const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
-%(setup)s
 %(switch)s
 %(here)s
 const rows = %(rows)s;
@@ -289,8 +288,7 @@ def test_the_start_settings_are_offered_while_hqplayer_runs():
 def _here_rows(state: str, part: str = "settings") -> str:
     import host_channel
     rows = json.dumps([{**r, "values": [list(v) for v in r["values"]]} for r in host_channel.HQP_ROWS])
-    return " ".join(_run(HERE_ROWS_DRIVER % {"setup": _const("HQP_HERE_SETUP"), "state": state,
-                                             "switch": _const("hqpHereSwitch"),
+    return " ".join(_run(HERE_ROWS_DRIVER % {"state": state, "switch": _const("hqpHereSwitch"),
                                              "here": _function("hqpHereHtml(said, refused)"),
                                              "rows": rows})[part].split())
 
@@ -338,7 +336,6 @@ const hqpHereFailure = () => '';
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
 const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
-%(setup)s
 %(switch)s
 %(state)s
 %(here)s
@@ -389,7 +386,7 @@ def test_one_watch_event_paints_both_holders_each_only_where_it_changed():
     element); a node whose host has not read HQPlayer's files leaves the
     settings holder empty."""
     out = _run(HERE_PAINT_DRIVER % {
-        "setup": _const("HQP_HERE_SETUP"), "switch": _const("hqpHereSwitch"),
+        "switch": _const("hqpHereSwitch"),
         "state": _function("hqpHereState(said)"), "here": _function("hqpHereHtml(said, refused)"),
         "paint": _renderer_part("\n    function paintHere() {\n", "\n    }\n"),
         "watch": _renderer_part("\n    const hereView = hqpHere.watch(", "\n    });\n")})
