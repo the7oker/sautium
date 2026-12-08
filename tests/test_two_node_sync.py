@@ -299,7 +299,8 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
     docker = DockerSurface(ctx)
     launcher = Served(srv.build_app(), tls_context(L))
     try:
-        yield dict(L=L, D=D, C=C, E=E, F=F, G=G, tracks=tracks, srv=srv, manager=manager,
+        yield dict(L=L, D=D, C=C, E=E, F=F, G=G, tracks=tracks, recordings=recordings,
+                   srv=srv, manager=manager,
                    docker=docker, launcher=launcher, docker_db=docker_db, launcher_db=launcher_db,
                    evaluations=evaluations)
     finally:
@@ -404,22 +405,24 @@ def test_two_nodes_witness_the_authors_of_what_they_pull_and_carry(world, scratc
 
 def test_each_surface_serves_its_carry_filters(world, monkeypatch):
     """What each node's answer to an offer would name, published on both
-    surfaces through the peer client (CARRY-OFFER-1): the tracks it would
-    take are known, and a request naming the versions held is two stubs.
-    One process holds both surfaces, so the module's filters are read afresh
-    for each request."""
+    surfaces through the peer client (CARRY-OFFER-1): the first request is
+    told to come back while the filters are built off it; then the tracks
+    it would take are known by their recordings, and a request naming the
+    versions held is two stubs. One process holds both surfaces, so the
+    module's filters are emptied for each."""
     w = world
-    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
+    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", 3600)
     to_docker = BackendAPIClient(w["docker"].url, peer=w["manager"]._peer_identity())
     to_launcher = BackendAPIClient(w["launcher"].url, peer=p2p_identity.peer_identity(settings))
     for api, wanted in ((to_docker, "LF"), (to_launcher, "DG")):
-        monkeypatch.setattr(sync_queries, "_carry_filters",
-                            {part: {"checked_at": 0.0, "version": None, "payload": None}
-                             for part in ("known", "held")})
+        monkeypatch.setattr(sync_queries, "_carry_filters", sync_queries._carry_filters_state())
         assert "carry-filters" in api.get_health()["capabilities"]
+        assert api.carry_filters() is None
+        assert (api.last_http_error, api.last_retry_after) == (503, 120)
+        sync_queries._carry_filters["thread"].join()
         read = sync_queries.read_carry_filters(api.carry_filters(), None)
         for n in wanted:
-            assert w["tracks"][n] in read["known"]["filter"], n
+            assert sync_queries.carry_pair(w["tracks"][n], w["recordings"][n]) in read["known"]["filter"], n
         again = api.carry_filters(read["known"]["version"], read["held"]["version"])
         assert again == {part: {"version": read[part]["version"], "unchanged": True}
                          for part in ("known", "held")}

@@ -1,11 +1,13 @@
 """The carry's offer moves past what the carrier's answer would never name
 (CARRY-OFFER-1, B-311), on two real PostgreSQL databases built from the
 migrations — a pusher's and a carrier's, skipped without a cluster. The
-carrier publishes its carry filters (what it knows by id, what it holds per
-category); the pusher leaves out what they say would not be named before it
-cuts the rarest. The filters are drawn from the answer's own fragments, and
-a test holds the two together."""
+carrier publishes its carry filters (the (track, recording) pairs it would
+answer for, what it holds per category); the pusher leaves out what they say
+would not be named before it cuts the rarest recordings. The filters are
+drawn from the answer's own fragments, and a test holds the two together."""
 
+import gzip
+import json
 import sys
 import uuid
 from contextlib import contextmanager
@@ -21,13 +23,14 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries, sync_walk  # noqa: E402
+from desktop.p2p import sync_queries, sync_walk, wire  # noqa: E402
 from tests.p2p.sealed_records import seal_track  # noqa: E402
 
 MODEL = sync_client.model_uuid("clap")
 AUTHOR = Ed25519PrivateKey.generate()
 CAP = sync_queries.CARRY_MAX_TRACKS
 TRACKS = 2 * CAP + 37
+BUDGET = 10 * TRACKS
 
 
 @pytest.fixture(scope="module")
@@ -79,20 +82,27 @@ def library(scratch_dsn, carrier_dsn):
     with pusher.cursor() as cur:
         for track, recording in tracks:
             seal_track(cur, AUTHOR, track, MODEL, recording=recording, first_hand=True)
+    with carrier.cursor() as cur:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('sync.carry_limit', %s)",
+                    (json.dumps(BUDGET),))
     pusher.close()
     carrier.close()
     return tracks
 
 
 @pytest.fixture
-def carrier(carrier_dsn, library, monkeypatch):
+def fresh_filters(monkeypatch):
+    """The carrier's carry filters rebuilt on each pass, whatever moved."""
+    monkeypatch.setattr(sync_queries, "_carry_filters", sync_queries._carry_filters_state())
+    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
+    monkeypatch.setattr(sync_queries, "_KNOWN_REBUILD_MIN_S", -1)
+
+
+@pytest.fixture
+def carrier(carrier_dsn, library, fresh_filters):
     """The carrier's connection, holding nothing at the start; its carry
     filters read afresh for each request."""
     c = _connect(carrier_dsn)
-    monkeypatch.setattr(sync_queries, "_carry_filters",
-                        {part: {"checked_at": 0.0, "version": None, "payload": None}
-                         for part in ("known", "held")})
-    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
     yield c
     with c.cursor() as cur:
         cur.execute("TRUNCATE signing_batches, analysis_sources, embeddings, track_mbids CASCADE")
@@ -107,12 +117,16 @@ def _hold(carrier, tracks) -> None:
             seal_track(cur, AUTHOR, track, MODEL, recording=recording)
 
 
-BUDGET = 10 * TRACKS
+def _published(conn, known=None, held=None) -> dict:
+    """The carrier's carry filters as a request is answered, after a pass
+    of their upkeep on `conn`."""
+    sync_queries.build_carry_filters(conn)
+    return json.loads(wire.render(sync_queries.carry_filters_payload(known, held), False)[0])
 
 
 class _Carrier:
     """The carrier as the pusher's peer client reaches it: its filters and
-    its answer made by its own get_carry_filters and wanted_tracks; a push
+    its answer made by its own build_carry_filters and wanted_tracks; a push
     is recorded, not imported."""
 
     base_url = "https://198.51.100.7:8801"
@@ -121,15 +135,17 @@ class _Carrier:
 
     def __init__(self, conn):
         self.conn = conn
-        self.offers, self.pushes, self.asked = [], [], []
+        self.offers, self.pushes, self.asked, self.sent = [], [], [], []
 
     def carry_filters(self, known=None, held=None):
         self.asked.append((known, held))
-        return sync_queries.get_carry_filters(self.conn, BUDGET, known, held)
+        return _published(self.conn, known, held)
 
     def carry_offer(self, recordings):
+        self.sent.append(list(recordings))
         self.offers.append(set(recordings))
-        return {"wanted": sync_queries.wanted_tracks(self.conn, recordings, BUDGET)}
+        return {"wanted": sync_queries.wanted_tracks(self.conn, recordings,
+                                                     sync_queries.carry_budget(self.conn))}
 
     def carry_push(self, category, part):
         self.pushes.append(category)
@@ -157,20 +173,27 @@ def _recordings(tracks) -> set:
 
 
 def _filters(carrier) -> dict:
-    read = sync_queries.read_carry_filters(sync_queries.get_carry_filters(carrier, BUDGET), None)
+    read = sync_queries.read_carry_filters(_published(carrier), None)
     return {"known": read["known"]["filter"], "held": read["held"]["filters"]}
 
 
-def _expected(carrier, library, instruments=()) -> list:
+def _expected(carrier, library, instruments=(), bindings=None) -> list:
     """The library, rarest first, less what the carrier's published filters
     say its answer would not name — their false positives (1 %) included, as
     the pusher reads them. The pusher gives segments, features and a binding
-    of every track, and instruments of those named."""
-    f = _filters(carrier)
-    return [(t, r) for t, r in library
-            if sync_queries._carrier_wants(f, {"track_uuid": t, "gives_features": True,
-                                               "gives_binding": True,
-                                               "gives_instruments": t in instruments})][:CAP]
+    of every track (to its slot's recording, or to `bindings`' where named),
+    and instruments of those named; cut as the offer is, by its recordings."""
+    f, bindings = _filters(carrier), bindings or {}
+    taken, named = [], 0
+    for t, r in library:
+        offered = sync_queries._carrier_takes(f, {
+            "track_uuid": t, "recordings": [r] + ([bindings[t]] if t in bindings else []),
+            "binding_recordings": [bindings.get(t, r)], "gives_features": True,
+            "gives_instruments": t in instruments})
+        if offered and named + len(offered) <= CAP:
+            taken.append((t, r))
+            named += len(offered)
+    return taken
 
 
 def test_a_carrier_holding_the_rarest_is_offered_the_next_rarest(scratch_dsn, library, carrier):
@@ -192,13 +215,9 @@ def test_a_carrier_holding_the_rarest_is_offered_the_next_rarest(scratch_dsn, li
 
 
 def test_a_carrier_knowing_few_of_the_tracks_is_offered_those_it_knows(scratch_dsn, library,
-                                                                       carrier_dsn, monkeypatch):
+                                                                       carrier_dsn, fresh_filters):
     """B-311's open part: the carrier has a slot for one track in seven. The
     rarest it knows are offered, past the unknown ones that held the window."""
-    monkeypatch.setattr(sync_queries, "_carry_filters",
-                        {part: {"checked_at": 0.0, "version": None, "payload": None}
-                         for part in ("known", "held")})
-    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
     sparse = psycopg2.connect(carrier_dsn)          # one transaction, rolled back
     try:
         known = library[::7]
@@ -297,7 +316,7 @@ def test_an_offer_writes_nothing_on_the_pusher_and_remembers_nothing(scratch_dsn
 @pytest.mark.parametrize("answer", [
     None,
     {"detail": "HTTP 429", "retry_after": 30},
-    {"known": {"version": "1", "tracks": {"m": 0}}, "held": {"version": "1", "unchanged": True}},
+    {"known": {"version": "1", "pairs": {"m": 0}}, "held": {"version": "1", "unchanged": True}},
     {"known": {"version": "1", "unchanged": True}, "held": {"version": "2", "unchanged": True}},
 ])
 def test_a_carrier_that_gives_no_readable_word_on_its_filters_is_offered_nothing(
@@ -327,8 +346,9 @@ def test_the_filters_are_kept_while_fresh_and_a_push_asks_for_the_held_part_agai
     assert peer.offers[0] == peer.offers[1] == peer.offers[2] == peer.offers[3]
 
 
-def test_the_carriers_kept_are_the_last_few(scratch_dsn, library, carrier, monkeypatch):
-    monkeypatch.setattr(sync_walk, "CARRY_FILTERS_KEPT", 2)
+def test_the_carriers_kept_are_the_last_few_that_fit(scratch_dsn, library, carrier, monkeypatch):
+    monkeypatch.setattr(sync_walk, "CARRY_FILTERS_KEPT_BYTES",
+                        2 * sync_walk._kept_bytes(sync_queries.read_carry_filters(_published(carrier), None)))
     walk = _walk(scratch_dsn)
     for n in range(3):
         peer = _Carrier(carrier)
@@ -339,14 +359,12 @@ def test_the_carriers_kept_are_the_last_few(scratch_dsn, library, carrier, monke
 
 
 @pytest.mark.parametrize("state", ["room open", "room spent", "phantom layer off", "not carrying"])
-def test_the_filters_say_what_the_answer_names(carrier_dsn, library, monkeypatch, state):
-    """The known part holds a track iff an offer of its recording is answered
-    with it, and a held part holds an answered track iff the answer does not
-    ask for that category — whatever the carrier's room and switches."""
-    monkeypatch.setattr(sync_queries, "_carry_filters",
-                        {part: {"checked_at": 0.0, "version": None, "payload": None}
-                         for part in ("known", "held")})
-    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
+def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filters, state):
+    """The known part holds a (track, recording) pair iff an offer of that
+    recording is answered with the track, and a held part holds an answered
+    track iff the answer does not ask for that category — whatever the
+    carrier's room and switches. A track known by a recording but held
+    whole is in neither the answer nor the known part."""
     conn = psycopg2.connect(carrier_dsn)                # one transaction, rolled back
     try:
         tracks = {}
@@ -355,7 +373,7 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, monkeypatch
             cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'X', %s)",
                         (album, str(uuid.uuid4())))
             for i, kind in enumerate(("owned", "owned by its binding", "phantom", "carried",
-                                      "own analysis", "unrecorded")):
+                                      "own analysis", "held whole", "unrecorded")):
                 track, recording = str(uuid.uuid4()), str(uuid.uuid4())
                 tracks[kind] = (track, recording)
                 cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, kind))
@@ -375,16 +393,25 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, monkeypatch
                 if kind == "owned by its binding":
                     cur.execute("INSERT INTO track_mbids (track_id, recording_mbid, confidence, "
                                 "matcher_version) VALUES (%s, %s, 'name_exact', 3)", (track, recording))
-                if kind in ("carried", "own analysis"):
+                if kind in ("carried", "own analysis", "held whole"):
                     seal_track(cur, AUTHOR, track, MODEL, recording=recording,
                                first_hand=kind == "own analysis")
+                if kind == "held whole":
+                    cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
+                                                                  analysis_version, author_pubkey, signature,
+                                                                  batch_root, merkle_proof)
+                                   SELECT a.track_id, '{"piano": 0.9}', a.analysis_source_id, 2,
+                                          a.author_pubkey, a.signature, a.batch_root, a.merkle_proof
+                                     FROM audio_features a WHERE a.track_id = %s""", (track,))
             if state == "phantom layer off":
                 cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', "
                             "'false') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
-        budget = {"room open": BUDGET, "room spent": sync_queries.count_carried_tracks(conn),
-                  "phantom layer off": BUDGET, "not carrying": 0}[state]
-        assert state != "room spent" or budget == 1
-        read = sync_queries.read_carry_filters(sync_queries.get_carry_filters(conn, budget), None)
+            budget = {"room open": BUDGET, "room spent": sync_queries.count_carried_tracks(conn),
+                      "phantom layer off": BUDGET, "not carrying": 0}[state]
+            assert state != "room spent" or budget == 2
+            cur.execute("UPDATE user_settings SET value = %s WHERE key = 'sync.carry_limit'",
+                        (json.dumps(budget),))
+        read = sync_queries.read_carry_filters(_published(conn), None)
         known, held = read["known"]["filter"], read["held"]["filters"]
         expected_known = {"room open": {"owned", "owned by its binding", "phantom", "carried",
                                         "own analysis"},
@@ -394,12 +421,178 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, monkeypatch
         for kind, (track, recording) in tracks.items():
             answer = sync_queries.wanted_tracks(conn, [recording], budget)
             named = set(sum(answer.values(), []))
-            assert (track in known) == (track in named) == (kind in expected_known), kind
+            pair = sync_queries.carry_pair(track, recording)
+            assert (pair in known) == (track in named) == (kind in expected_known), kind
+            # known by its own recording only
+            assert sync_queries.carry_pair(track, library[0][1]) not in known, kind
             if track in named:
                 for category in sync_queries.CARRY_CATEGORIES:
                     assert (track in held[category]) == (track not in answer[category]), (kind, category)
+        if state == "not carrying":
+            assert all(f.n == 0 for f in held.values())
         # every phantom of the library is reached as the scenario's phantom is
-        assert all((t in known) == ("phantom" in expected_known) for t, _r in library[:50])
+        assert all((sync_queries.carry_pair(t, r) in known) == ("phantom" in expected_known)
+                   for t, r in library[:50])
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_the_pair_key_is_the_same_on_both_sides(carrier):
+    track, recording = str(uuid.uuid4()), str(uuid.uuid4())
+    with carrier.cursor() as cur:
+        cur.execute(f"SELECT {sync_queries._PAIR.format(t='%s::uuid', r='%s::uuid')}",
+                    (track, recording))
+        assert cur.fetchone()[0] == sync_queries.carry_pair(track, recording)
+
+
+def test_a_carrier_knowing_the_rarest_by_another_recording_is_offered_past_them(
+        scratch_dsn, library, carrier_dsn, fresh_filters):
+    """Review H1 (a): the carrier knows the rarest tracks by their ids, but
+    under a recording this node does not name them by (a live take, another
+    edition): no offer reaches them there, and the window moves past them."""
+    conn = psycopg2.connect(carrier_dsn)                # one transaction, rolled back
+    try:
+        other = library[:CAP + 100]
+        with conn.cursor() as cur:
+            cur.execute("UPDATE album_tracks SET recording_mbid = gen_random_uuid() "
+                        "WHERE track_id = ANY(%s::uuid[])", ([t for t, _r in other],))
+        expected = _expected(conn, library)
+        # what reaches them is the filter's false positives (1 %) alone
+        assert len({t for t, _r in other} & {t for t, _r in expected}) < 20
+        assert {t for t, _r in library[CAP + 100:]} <= {t for t, _r in expected}
+        peer = _Carrier(conn)
+        _walk(scratch_dsn)._push_to_carrier(peer, CAPS, lambda msg: None)
+        assert peer.offers == [_recordings(expected)]
+        answered = set(sum(sync_queries.wanted_tracks(conn, peer.sent[0], BUDGET).values(), []))
+        assert answered == {t for t, _r in library[CAP + 100:]}
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def test_a_binding_the_carrier_would_refuse_keeps_no_place_in_the_offer(scratch_dsn, library, carrier):
+    """Review H1 (b): this node binds the rarest tracks to another recording
+    than their slot's, the carrier holds all of them but a binding and knows
+    them by their slot's only — it would refuse that binding (wanted_for_push),
+    so they are not offered, and the next rarest are."""
+    rarest = library[:CAP]
+    bound = {t: str(uuid.uuid4()) for t, _r in rarest}
+    _hold(carrier, rarest)
+    with carrier.cursor() as cur:
+        cur.execute("DELETE FROM track_mbids WHERE track_id = ANY(%s::uuid[])", (list(bound),))
+    with _pusher(scratch_dsn) as pusher, pusher.cursor() as cur:
+        for t, other in bound.items():
+            cur.execute("UPDATE track_mbids SET recording_mbid = %s WHERE track_id = %s", (other, t))
+    try:
+        expected = _expected(carrier, library, bindings=bound)
+        assert len(set(bound) & {t for t, _r in expected}) < 20       # false positives alone
+        peer = _Carrier(carrier)
+        _walk(scratch_dsn)._push_to_carrier(peer, CAPS, lambda msg: None)
+        # one let through by a false positive offers the binding's recording too
+        assert peer.offers == [_recordings(expected) | {bound[t] for t, _r in expected if t in bound}]
+        assert sync_queries.wanted_for_push(
+            carrier, "track_mbids",
+            [{"track_uuid": t, "recording_mbid": other} for t, other in bound.items()], BUDGET) == []
+    finally:
+        with _pusher(scratch_dsn) as pusher, pusher.cursor() as cur:
+            for t, r in rarest:
+                cur.execute("UPDATE track_mbids SET recording_mbid = %s WHERE track_id = %s", (r, t))
+
+
+def test_an_offer_is_cut_by_its_recordings_in_the_rarest_order(scratch_dsn, library, carrier, monkeypatch):
+    """Review M1: the carrier reads no more than CARRY_MAX_TRACKS recordings
+    of an offer. The rarest ten tracks name two each here: the offer holds
+    CAP recordings, the rarest tracks' first, and so ten tracks fewer — to
+    a carrier with filters and to one without alike."""
+    second = {t: str(uuid.uuid4()) for t, _r in library[:10]}
+    pusher = _connect(scratch_dsn)
+    for dsn_conn in (pusher, carrier):
+        with dsn_conn.cursor() as cur:
+            album = str(uuid.uuid4())
+            cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Live', %s)",
+                        (album, str(uuid.uuid4())))
+            for i, (t, r) in enumerate(second.items()):
+                cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                            "VALUES (%s, %s, %s, %s)", (album, t, i + 1, r))
+    try:
+        for capabilities in (CAPS, {"carry", "holdings"}):
+            peer = _Carrier(carrier)
+            _walk(scratch_dsn)._push_to_carrier(peer, capabilities, lambda msg: None)
+            sent = peer.sent[0]
+            assert len(sent) == CAP == len(set(sent))
+            assert set(sent) == _recordings(library[:CAP - 10]) | set(second.values())
+            # rarest first: the twenty of the rarest ten lead
+            assert set(sent[:20]) == _recordings(library[:10]) | set(second.values())
+        monkeypatch.setattr(sync_queries, "CARRY_MAX_TRACKS", TRACKS)
+        assert sync_queries.offer_is_cut(pusher)            # TRACKS + 10 recordings
+    finally:
+        for dsn_conn in (pusher, carrier):
+            with dsn_conn.cursor() as cur:
+                cur.execute("DELETE FROM albums WHERE title = 'Live'")
+        pusher.close()
+
+
+def test_a_version_is_its_content_and_the_known_part_waits_its_hour(carrier, monkeypatch):
+    """Review H2: a rebuild that leaves a part as it was keeps its version
+    (a pusher's stub stands); the known part is rebuilt for what it is drawn
+    from at most every _KNOWN_REBUILD_MIN_S — at once when a switch moves."""
+    first = _published(carrier)
+    versions = (first["known"]["version"], first["held"]["version"])
+    with carrier.cursor() as cur:                       # moves both parts' counts, not their sets
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, position) "
+                    "SELECT album_id, track_id, 9999 FROM album_tracks LIMIT 1")
+    try:
+        again = _published(carrier, *versions)
+        assert again == {"known": {"version": versions[0], "unchanged": True},
+                         "held": {"version": versions[1], "unchanged": True}}
+        monkeypatch.setattr(sync_queries, "_KNOWN_REBUILD_MIN_S", 3600)
+        track, recording = str(uuid.uuid4()), str(uuid.uuid4())
+        with carrier.cursor() as cur:
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'new')", (track,))
+            cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                        "SELECT album_id, %s, 9998, %s FROM album_tracks LIMIT 1", (track, recording))
+        built_at = sync_queries._carry_filters["known"]["built_at"]
+        read = sync_queries.read_carry_filters(_published(carrier), None)
+        assert sync_queries._carry_filters["known"]["built_at"] == built_at      # its hour holds
+        assert sync_queries.carry_pair(track, recording) not in read["known"]["filter"]
+        with carrier.cursor() as cur:                   # the owner turns the phantom layer off
+            cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', "
+                        "'false')")
+        read = sync_queries.read_carry_filters(_published(carrier), None)
+        assert read["known"]["filter"].n == 0           # owns nothing: rebuilt at once
+    finally:
+        with carrier.cursor() as cur:
+            cur.execute("DELETE FROM user_settings WHERE key = 'discovery.phantom_layer'")
+            cur.execute("DELETE FROM album_tracks WHERE position IN (9998, 9999)")
+            cur.execute("DELETE FROM tracks WHERE title = 'new'")
+
+
+def test_a_request_is_answered_from_the_last_build_made_off_its_thread(carrier_dsn, library,
+                                                                       fresh_filters, monkeypatch):
+    """Review M2: no request builds. The first starts the build on its own
+    thread and connection and is told to come back; later ones are answered
+    from it, one render per versions and form."""
+    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", 3600)
+
+    @contextmanager
+    def connect():
+        c = _connect(carrier_dsn)
+        try:
+            yield c
+        finally:
+            c.close()
+
+    with pytest.raises(sync_queries.CarryFiltersPending):
+        sync_queries.carry_filters_answer(connect, None, None, True)
+    builder = sync_queries._carry_filters["thread"]
+    builder.join()
+    body, encoding = sync_queries.carry_filters_answer(connect, None, None, True)
+    assert encoding == "gzip" and sync_queries._carry_filters["thread"] is builder
+    again = sync_queries.carry_filters_answer(connect, None, None, True)
+    assert again[0] is body                             # rendered once
+    answer = json.loads(gzip.decompress(body))
+    stub = sync_queries.carry_filters_answer(connect, answer["known"]["version"],
+                                             answer["held"]["version"], False)
+    assert json.loads(stub[0]) == {part: {"version": answer[part]["version"], "unchanged": True}
+                                   for part in ("known", "held")}

@@ -230,7 +230,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 - [auto] A node nobody can reach holds wake streams to relays; any reachable node can be a relay — `desktop/p2p/chat_client.py: _peer_relay_manager` (both runtimes); `GET /api/relay/wake-stream`
 - [auto] Sync pulls sealed analysis: CLAP segment bundles, audio features and instruments; the track vector is derived locally — `desktop/sync_client.py: CATEGORIES`, `_import_segments`
 - [auto] Carry pushes analysis nobody asked for yet, track ↔ recording bindings with it — `desktop/p2p/sync_walk.py: _push_to_carrier`; `desktop/p2p/sync_queries.py: CARRY_CATEGORIES`
-- [auto] A carrier publishes what it would take, so the offer reaches past what it holds or does not know, rarest first — `desktop/p2p/sync_queries.py: get_carry_filters`, `_carrier_wants`; `GET /api/sync/carry-filters`
+- [auto] A carrier publishes what it would take, so the offer reaches past what it holds or does not know, rarest first — `desktop/p2p/sync_queries.py: build_carry_filters`, `carry_filters_answer`, `_carrier_takes`; `GET /api/sync/carry-filters`
 - [auto] A peer's holdings arrive as a Bloom filter — `desktop/p2p/bloom.py`; `GET /api/sync/holdings`
 - [auto] Sync runs on events and a timer; there is no sync button — `desktop/p2p/sync_walk.py: dispatch_loop`, `interval_loop`
 - [auto] Every record is signed by its author, batched into a Merkle tree and timestamped; an import drops what does not verify — `sign_audio.py: sign`, `stamp`; `desktop/sync_client.py: _verify_enrichment`

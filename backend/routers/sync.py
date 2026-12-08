@@ -319,22 +319,26 @@ async def get_carry_filters(request: Request, known: Optional[str] = None,
     """The carry filters — what this node's answer to an offer would name,
     compressed, so a pusher leaves out before it cuts its rarest what would
     never be named. `known` / `held` = the versions the caller already
-    holds; an unchanged part is a stub. Logic in
-    desktop/p2p/sync_queries.get_carry_filters, shared with the launcher
+    holds; an unchanged part is a stub. Answered from the last build, made
+    off the peer lane on its own connection (get_conn, outside any lane);
+    a 503 until the first is made. Logic in
+    desktop/p2p/sync_queries.carry_filters_answer, shared with the launcher
     surface."""
     _require_sharing()
     if carry_queries is None or carry_importer is None:
         raise HTTPException(status_code=404, detail="carry unavailable")
-
-    def _run():
-        with get_conn() as conn:
-            return carry_queries.get_carry_filters(conn, _carry_budget(), known, held)
-
+    from serving import owed_bytes
+    if owed_bytes() > OWED_MAX:
+        return JSONResponse({"detail": "busy"}, status_code=503, headers={"Retry-After": "30"})
+    gzip_ok = "gzip" in request.headers.get("accept-encoding", "")
     try:
-        return await _answer(request, _run)
-    except Exception as e:
-        logger.error(f"Carry filters query failed: {e}")
-        raise HTTPException(status_code=500, detail="internal error")
+        body, encoding = await in_peer_lane(carry_queries.carry_filters_answer,
+                                            get_conn, known, held, gzip_ok)
+    except carry_queries.CarryFiltersPending:
+        return JSONResponse({"detail": "carry filters being built"}, status_code=503,
+                            headers={"Retry-After": "120"})
+    return Response(body, media_type="application/json",
+                    headers={"Content-Encoding": encoding} if encoding else None)
 
 
 def _carried(cert: dict, author: str, via: str) -> None:

@@ -897,13 +897,7 @@ class SyncServer:
         applies, same as it does when the backend reads it."""
         try:
             with self._db() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT value FROM user_settings "
-                                "WHERE key = 'sync.carry_limit'")
-                    row = cur.fetchone()
-                if row is None:
-                    return sync_queries.CARRY_DEFAULT_BUDGET
-                return int(row[0]) if row[0] is not None else 0
+                return sync_queries.carry_budget(conn)
         except Exception as e:
             logger.warning("carry budget unreadable (%s) — not carrying", e)
             return 0
@@ -934,20 +928,21 @@ class SyncServer:
 
     async def handle_carry_filters(self, request: web.Request) -> web.Response:
         """GET /api/sync/carry-filters?known=<version>&held=<version> — what
-        this node's answer to an offer would name, compressed
-        (sync_queries.get_carry_filters)."""
+        this node's answer to an offer would name, compressed, answered from
+        the last build (sync_queries.carry_filters_answer); a 503 until the
+        first is made."""
         if not self._serving_enabled():
             return self._json_response(
                 request, {"error": "sharing disabled"}, status=403)
         try:
-            return await self._answer(request, sync_queries.get_carry_filters,
-                                      self._carry_budget(),
-                                      request.query.get("known") or None,
-                                      request.query.get("held") or None)
-        except Exception as e:
-            logger.error(f"Carry filters query failed: {e}")
-            return self._json_response(
-                request, {"error": "internal error"}, status=500)
+            body, encoding = await asyncio.get_event_loop().run_in_executor(
+                None, sync_queries.carry_filters_answer, self._db,
+                request.query.get("known") or None, request.query.get("held") or None,
+                "gzip" in request.headers.get("Accept-Encoding", ""))
+        except sync_queries.CarryFiltersPending:
+            return self._json_response(request, {"error": "carry filters being built"},
+                                       status=503, headers={"Retry-After": "120"})
+        return self._encoded(body, encoding)
 
     async def handle_carry_push(self, request: web.Request) -> web.Response:
         """POST /api/sync/push/{category} — accept a pushed payload.

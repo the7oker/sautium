@@ -63,7 +63,7 @@ _PEER_BOUNDS = {
     "gate.quote": (256 * wire.KiB, 15),
     "sync.inventory": (16 * wire.MiB, 300),
     "sync.holdings": (64 * wire.MiB, 300),
-    "sync.carry_filters": (64 * wire.MiB, 300),
+    "sync.carry_filters": (16 * wire.MiB, 300),
     "sync.pull": (64 * wire.MiB, 300),
     "sync.offer": (16 * wire.MiB, 60),
     "sync.push": (256 * wire.KiB, 300),

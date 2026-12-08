@@ -71,10 +71,15 @@ from desktop.sync_client import (HOLDINGS_MAX_AGE_S, SEGMENT_PULL_BATCH, SyncCli
 
 logger = logging.getLogger(__name__)
 
-# The carriers whose carry filters are kept between runs: the last met. A
-# broad carrier's known part is megabytes (3.36M tracks ≈ 4 MB), so it is not
-# kept for every carrier the walk ever met.
-CARRY_FILTERS_KEPT = 8
+# What is kept of the carriers' carry filters between runs: the last met,
+# while their bits fit — a broad carrier's known part is megabytes (3.8M pairs
+# ≈ 4.4 MB), and a reply may be 16 MiB (api_client._PEER_BOUNDS).
+CARRY_FILTERS_KEPT_BYTES = 48 * 1024 * 1024
+
+
+def _kept_bytes(filters: dict) -> int:
+    return (len(filters["known"]["filter"].bits)
+            + sum(len(f.bits) for f in filters["held"]["filters"].values()))
 
 # How many residual artists get a targeted per-artist DHT lookup after node
 # discovery has been drained. Each lookup costs a get_peers timeout, and only
@@ -1280,7 +1285,8 @@ class SyncWalk:
             part["fetched_at"] = time.time()
         self._carry_filters[key] = fresh
         self._carry_filters.move_to_end(key)
-        while len(self._carry_filters) > CARRY_FILTERS_KEPT:
+        while (len(self._carry_filters) > 1
+               and sum(map(_kept_bytes, self._carry_filters.values())) > CARRY_FILTERS_KEPT_BYTES):
             self._carry_filters.popitem(last=False)
         return fresh
 
@@ -1296,8 +1302,9 @@ class SyncWalk:
         track-uuid binding survives re-serve.
 
         The offer leaves out what the carrier's published carry filters say
-        its answer would not name — a track it does not know by this id, or
-        holds everything of that this node can give —, then takes the rarest
+        its answer would not name — a track it knows by none of the
+        recordings offered, or holds everything of that this node can give —,
+        then takes the rarest
         (CARRY-OFFER-1): the carrier's own state, never a memory of what was
         offered it, so each round reaches past what it took in the last.
         Read only when this node may have more to offer than one offer takes
@@ -1318,11 +1325,9 @@ class SyncWalk:
                 conn, sync_queries.CARRY_MAX_TRACKS,
                 filters and {"known": filters["known"]["filter"],
                              "held": filters["held"]["filters"]})
-            recordings = sorted({
-                mbid
-                for c in candidates
-                for mbid in (c.get("recordings") or [])
-            })
+            # rarest first, as the candidates come: an older carrier still
+            # reads no further than its cut
+            recordings = list(dict.fromkeys(r for c in candidates for r in c["recordings"]))
             if not recordings or not self._passing_on():
                 return 0
             answer = peer_api.carry_offer(recordings) or {}
