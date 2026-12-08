@@ -45,7 +45,12 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     monkeypatch.setattr(host_channel, "_KEY", KEY.encode())
     woken = []
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append("wake"))
-    monkeypatch.setattr(settings_router, "_tell_library_streams", woken.append)
+    told = settings_router._tell_library_streams
+
+    def tell(kind):
+        woken.append(kind)
+        told(kind)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", tell)
     monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
     app = FastAPI()
     app.include_router(host.router)
@@ -330,3 +335,35 @@ def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
     finally:
         settings_router.close_library_stream(stream)
         loop.close()
+
+
+def test_the_supplys_read_is_kept_and_said_only_for_this_starts_ask(node, monkeypatch):
+    """MORE-BUILD-1: the node asks the agent to read the power supply once a
+    start; the answer's report is kept (an answer sent again carries none and
+    leaves it), and the read is said as this start's only for this start's
+    ask — a kept answer of an earlier start never is."""
+    client, requests, conn, woken = node
+    from routers import host as host_router
+    monkeypatch.setattr(host_router, "_power_asked_at", None)
+    report = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 3000,
+                         "usb_high": False})
+    # an earlier start's answer, kept: not this start's
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
+                                                      "report": report}, KEY.encode()).status_code == 200
+    assert host_router.power_read() is None
+    assert host_router.ask_power() is True
+    assert [p.name for p in requests.iterdir()] == ["power"]
+    assert host_router.power_read() is None                  # asked, not answered yet
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
+                                                      "report": report}, KEY.encode()).status_code == 200
+    read = host_router.power_read()
+    assert (read["max_current_ma"], read["usb_high"], read["model"]) == (3000, False, "Raspberry Pi 5 Model B Rev 1.0")
+    # the same answer sent again after the node missed it: no report, the kept one stays
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
+                                                      "replayed": True}, KEY.encode()).status_code == 200
+    assert host_router.power_read()["max_current_ma"] == 3000
+    assert "host" in woken
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "floor", "detail": ""},
+                   KEY.encode()).status_code == 422
+    monkeypatch.setattr(host_channel, "_KEY", None)
+    assert host_router.ask_power() is False                   # no agent: nothing asked

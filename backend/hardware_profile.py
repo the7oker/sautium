@@ -275,6 +275,20 @@ def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
     return True
 
 
+def share_width(profile: Optional["HardwareProfile"] = None) -> int:
+    """How many CPUs the background's model work runs on: the share's width
+    (machine_tier.background_cpus) on a node whose models run on the CPU and
+    whose platform hands an affinity on; every core elsewhere. The analysis
+    pace is kept per width (analysis_pace._machine)."""
+    profile = profile or resolve()
+    if profile.models_on_cpu:
+        from desktop.machine_tier import background_cpus
+        cpus = background_cpus()
+        if cpus is not None:
+            return len(cpus)
+    return profile.cores
+
+
 def _total_ram_gb() -> float:
     """The memory this node may have, in GiB: its container's limit where
     one is set, else the machine's (a container capped at 4 GiB on a 16 GiB

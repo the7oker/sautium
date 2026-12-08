@@ -111,6 +111,76 @@ def test_the_block_reads_what_the_install_carries_and_what_runs(db, tmp_path, mo
     assert settings_router.get_hardware_profile()["birth_preset"] == "nano"
 
 
+def test_the_hardware_answer_says_the_supply_where_this_start_read_it_or_saw_a_dip(db, monkeypatch):
+    """MORE-BUILD-1: `power` is this start's two reads — the host's read of
+    what the supply negotiated and the first under-voltage — and no key where
+    neither says anything (a machine that reports no supply and never dipped
+    has no row)."""
+    settings_router = pytest.importorskip("routers.settings")
+    from routers import host as host_router
+    import power_watch
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name="standard"))
+    read = {"model": "Raspberry Pi 5", "max_current_ma": None, "usb_high": None, "answered_at": "2026-12-08T10:00:00+00:00"}
+    monkeypatch.setattr(host_router, "power_read", lambda: read)
+    monkeypatch.setattr(power_watch, "_since", None)
+    assert "power" not in settings_router.get_hardware_profile()           # a read with no current, no dip
+    read["max_current_ma"], read["usb_high"] = 3000, False
+    assert settings_router.get_hardware_profile()["power"] == {
+        "max_current_ma": 3000, "usb_high": False, "answered_at": "2026-12-08T10:00:00+00:00",
+        "undervoltage_since": None}
+    monkeypatch.setattr(host_router, "power_read", lambda: None)            # no agent: the dip alone
+    monkeypatch.setattr(power_watch, "_since", "2026-12-08T17:02:00+00:00")
+    assert settings_router.get_hardware_profile()["power"] == {
+        "max_current_ma": None, "usb_high": None, "answered_at": None,
+        "undervoltage_since": "2026-12-08T17:02:00+00:00"}
+
+
+POWER_DRIVER = r"""
+'use strict';
+const escapeHtml = s => String(s);
+%(fns)s
+const text = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+const at = '2026-12-08T17:02:00Z';
+const hm = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const out = { hm };
+for (const [name, power] of Object.entries({
+  none: null,
+  good: { max_current_ma: 5000, undervoltage_since: null },
+  weak: { max_current_ma: 3000, undervoltage_since: null },
+  low: { max_current_ma: 1500, undervoltage_since: at },
+  dipped: { max_current_ma: 5000, undervoltage_since: at },
+  dipOnly: { max_current_ma: null, undervoltage_since: at },
+})) {
+  const html = machinePowerRows(power);
+  out[name] = { text: text(html), fault: html.includes('is-fault') };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_power_supply_row_says_this_starts_reads_and_never_that_the_supply_is_fine():
+    """MORE-IA-2 § 7 and the design session's words (B-297): the value is the
+    amperes, or "Too weak" under 5 A or after a dip; the line says what the
+    supply offers and whether the voltage dipped since Sautium started —
+    never that the supply is fine."""
+    fns = "\n".join([_block("const SUPPLY_NEEDED_MA = ", ";\n"), _block("const fmtAmps = ", ";\n"),
+                     _block("function supplyWeak(power) {"), _block("function machinePowerRows(power) {")])
+    out = json.loads(subprocess.run([NODE, "-e", POWER_DRIVER % {"fns": fns}], capture_output=True, text=True,
+                                    timeout=30, check=True).stdout)
+    hm = out.pop("hm")
+    assert out == {
+        "none": {"text": "", "fault": False},
+        "good": {"text": "Power supply 5 A This supply offers 5 A. No voltage dip since Sautium started.", "fault": False},
+        "weak": {"text": "Power supply Too weak This supply offers 3 A; a Raspberry Pi 5 needs 5 A (27 W). "
+                         "No voltage dip since Sautium started.", "fault": True},
+        "low": {"text": f"Power supply Too weak This supply offers 1.5 A; a Raspberry Pi 5 needs 5 A (27 W). "
+                        f"The voltage dipped at {hm} .", "fault": True},
+        "dipped": {"text": f"Power supply Too weak This supply offers 5 A. The voltage dipped at {hm} .", "fault": True},
+        "dipOnly": {"text": f"Power supply Too weak The voltage dipped at {hm} .", "fault": True},
+    }
+
+
 def test_the_block_says_whether_the_node_holds_an_offline_database(db, monkeypatch):
     """PI-NODE-2E §5: `dumps_held` — either dump family loaded or loading —
     on the hardware answer the More list reads, and on the Offline databases

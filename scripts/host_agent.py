@@ -81,11 +81,11 @@ BODY_VERSION = 1
 # A body takes every version from 1 on; a new version may add, never remove.
 STARTER_API = 1
 VERBS = ("check", "update", "diagnostics",
-         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
+         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power")
 # The order a run takes them in: the update last, since it restarts the node.
 # A stop before a setting, a setting before a start: what each leaves is the
 # next one's ground (_hqplayer_asked says which of them one run answers)
-ORDER = ("check", "diagnostics", "hqplayer", "hqplayer-stop", "hqplayer-set", "hqplayer-start",
+ORDER = ("check", "diagnostics", "power", "hqplayer", "hqplayer-stop", "hqplayer-set", "hqplayer-start",
          "hqplayer-restart", "update")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,6 +133,10 @@ LOG_SECTIONS = ("log: backend", "log: backend before the last update", "log: pos
                 "log: the host agent")
 SECTION_MAX = 1024 * 1024                # one log's tail at most, before the whole is bounded
 BOARD_MODEL = Path("/proc/device-tree/model")
+# A Raspberry Pi 5's firmware writes what the supply negotiated into the
+# device tree (MORE-BUILD-1, B-302): big-endian 32-bit cells, never text.
+# Docker masks /proc/device-tree in every container: the node asks the host.
+POWER_DIR = Path("/proc/device-tree/chosen/power")
 LOG_MAX = 1024 * 1024                    # host/agent.log, one previous kept
 STATE_MAX = 64 * 1024
 VERIFY_MAX = 1024 * 1024
@@ -2079,9 +2083,40 @@ def _hqplayer_asked(asked: List[str]) -> Dict[str, str]:
     return {}
 
 
+# -- the power supply (MORE-BUILD-1, B-302) ------------------------------------
+
+
+def _cell(path: Path) -> Optional[int]:
+    """One 4-byte big-endian cell, or None: no file, or any other length."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    return int.from_bytes(raw, "big") if len(raw) == 4 else None
+
+
+def power_report(power_dir: Path = None, model: Path = None) -> dict:
+    power_dir = power_dir or POWER_DIR
+    try:
+        board = (model or BOARD_MODEL).read_bytes()[:256].rstrip(b"\0\n").decode("utf-8", "replace") or None
+    except OSError:
+        board = None
+    high = _cell(power_dir / "usb_max_current_enable")
+    return {"v": 1, "model": board, "max_current_ma": _cell(power_dir / "max_current"),
+            "usb_high": None if high is None else high != 0}
+
+
+def verb_power(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """A read of three small files: no floor (the node asks it once a start)."""
+    report = power_report()
+    said = (f"the supply negotiated {report['max_current_ma']} mA" if report["max_current_ma"] is not None
+            else "no supply's current in the device tree")
+    return "done", said, None, json.dumps(report)
+
+
 VERB = {"check": verb_check, "update": verb_update, "diagnostics": verb_diagnostics,
         "hqplayer": verb_hqplayer, "hqplayer-start": verb_hqplayer_start, "hqplayer-stop": verb_hqplayer_stop,
-        "hqplayer-restart": verb_hqplayer_restart, "hqplayer-set": verb_hqplayer_set}
+        "hqplayer-restart": verb_hqplayer_restart, "hqplayer-set": verb_hqplayer_set, "power": verb_power}
 
 
 # -- the answer ----------------------------------------------------------------

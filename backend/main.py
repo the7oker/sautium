@@ -926,6 +926,9 @@ async def lifespan(app: FastAPI):
     # though nobody opened the screen
     from routers import host as host_router
     await asyncio.to_thread(host_router.check_if_due)
+    # The power supply's read (MORE-BUILD-1): what it negotiated, which a
+    # container cannot see; This machine's Power supply row says it
+    await asyncio.to_thread(host_router.ask_power)
 
     # A disk plugged in after this start, on a node that reads under roots
     import mount_watch

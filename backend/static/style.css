@@ -4450,6 +4450,9 @@ a.am-kind { text-decoration: none; }
 }
 .more-tile-state.attn { color: var(--color-amber); }
 .more-tile-state.bad { color: var(--color-negative); }
+/* A row's value that names a fault (This machine's "Too weak" supply): the
+   tile's fault colour, so the row and the tile say it alike */
+.form-value.is-fault { color: var(--color-negative); }
 .more-row[disabled] { opacity: 0.45; cursor: default; }
 .more-icon {
   display: grid; place-items: center;

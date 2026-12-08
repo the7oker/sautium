@@ -40,7 +40,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 VERBS = ("check", "update", "diagnostics",
-         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
+         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power")
 # HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
 # unit the HOST recorded, and its settings — asked by one name of their own a
 # batch, `hqplayer-set.<key>.<value>[.<key>.<value>…]` (HQP_SETTINGS, HQP_START),
@@ -52,6 +52,8 @@ OUTCOMES = {
     "check": {"current", "offered", "rewrite", "refused", "floor", "failed"},
     "update": {"current", "updated", "undone", "refused", "floor", "failed"},
     "diagnostics": {"done", "floor", "failed"},
+    # the supply's read (MORE-BUILD-1): a read, whatever it found
+    "power": {"done", "failed"},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
 # The settings of HQPlayer's the agent writes to its files: the one list the
@@ -243,6 +245,24 @@ def read_hqplayer(text: Optional[str]) -> Optional[dict]:
             "binary": word(data.get("binary"), 200), "unit": unit, "cards": cards,
             "settings": kept if unit else None,
             "answering": answering if isinstance(answering, bool) else None}
+
+
+def read_power(text: Optional[str]) -> Optional[dict]:
+    """The power verb's report as the node keeps it (scripts/host_agent
+    .power_report): the board's model, the current the supply negotiated in
+    mA and whether the firmware lets USB draw its high current — each of its
+    form or None; None for anything else."""
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("v") != 1:
+        return None
+    model, current, high = data.get("model"), data.get("max_current_ma"), data.get("usb_high")
+    return {"model": model[:120] if isinstance(model, str) else None,
+            "max_current_ma": current if isinstance(current, int) and not isinstance(current, bool)
+            and 0 < current < 100_000 else None,
+            "usb_high": high if isinstance(high, bool) else None}
 
 
 def read_report(text: Optional[str]) -> Optional[dict]:

@@ -480,7 +480,9 @@ min and 7 h 2 min.
     files a scan added after the sonic pass read its queue. Both passes
     register before they compute and skip what the material group holds at a
     rank no lower. Each records its pace after every batch (`analysis_pace`:
-    wall seconds per minute of audio, per device and core count), and the
+    wall seconds per minute of audio, per device, core count and — since
+    2026-12-08, delta 096 — the CPUs the background's model work runs on,
+    so a weak supply's one CPU is a pace of its own), and the
     Library screen shows the instrument pass's pending audio at that pace
     beside the switch — before the first instrument batch, the sonic pace ×
     the tagger-to-sonic ratio: on a CPU by the tagger's torch threads,

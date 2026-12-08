@@ -129,7 +129,9 @@ TILES_DRIVER = r"""
 'use strict';
 const escapeHtml = s => String(s);
 const hqpHereWaits = () => false;
+const SUPPLY_NEEDED_MA = 5000;
 %(state)s
+%(weak)s
 let list = [];
 const notices = { list: () => list, get: k => list.find(n => n.key === k) || null };
 let _hardware = { machine: 'Raspberry Pi 5 Model B Rev 1.0' };
@@ -153,6 +155,12 @@ list.push({ key: 'support.request.r2' });
 drawer._paintTiles(); out.stuck = look();
 list.push({ key: 'hqplayer.dac_gone' });
 drawer._paintTiles(); out.dac = look();
+_hardware = { ..._hardware, power: { max_current_ma: 3000, undervoltage_since: null } };
+drawer._paintTiles(); out.weak = look();
+_hardware = { ..._hardware, power: { max_current_ma: 5000, undervoltage_since: null } };
+list = list.filter(n => n.key !== 'hqplayer.dac_gone').concat([{ key: 'power.undervoltage' }]);
+drawer._paintTiles(); out.dipped = look();
+_hardware = { machine: 'Raspberry Pi 5 Model B Rev 1.0' };
 drawer._here = { agent: true, here: false, answer: 'stopped', requests: {} };
 list = [];
 drawer._paintTiles(); out.elsewhere = look();
@@ -162,7 +170,8 @@ process.stdout.write(JSON.stringify(out));
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_changes():
-    """MORE-IA-2 § 4.1: This machine's line says the DAC gone, then HQPlayer
+    """MORE-IA-2 § 4.1: This machine's line says a weak supply (a supply
+    under 5 A read this start, or a dip), then the DAC gone, then HQPlayer
     here stopped or stuck, then an update offered, else the board as a
     person names it; Support's the requests waiting. A tile with nothing to
     say keeps an empty line; a paint that changes nothing writes nothing
@@ -171,7 +180,7 @@ def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_chang
     at = src.index("\n  const moreDrawer = {")
     drawer = src[at:]
     out = json.loads(subprocess.run([NODE, "-e", TILES_DRIVER % {
-        "state": _function(src, "hqpHereState"),
+        "state": _function(src, "hqpHereState"), "weak": _function(src, "supplyWeak"),
         "tile": _drawer_method(drawer, "_tileState(key) {"),
         "paint": _drawer_method(drawer, "_paintTiles() {")}], capture_output=True, check=True, text=True).stdout)
     assert out["calm"] == {"machine": ["Raspberry Pi 5", "", 1], "support": ["", "", 1], "library": ["", "", 1]}
@@ -181,8 +190,10 @@ def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_chang
     assert out["stopped"]["machine"] == ["HQPlayer off", "", 3]
     assert out["stuck"]["machine"] == ["HQPlayer stuck", "bad", 4] and out["stuck"]["support"] == ["2 requests", "attn", 3]
     assert out["dac"]["machine"] == ["DAC gone", "bad", 5]
+    assert out["weak"]["machine"] == ["Weak supply", "bad", 6]               # over the DAC gone
+    assert out["dipped"]["machine"] == ["Weak supply", "bad", 6]             # a dip with a 5 A read: no redraw
     # an HQPlayer that is not this machine's says nothing on its tile
-    assert out["elsewhere"]["machine"] == ["Raspberry Pi 5", "", 6] and out["elsewhere"]["support"] == ["", "", 4]
+    assert out["elsewhere"]["machine"] == ["Raspberry Pi 5", "", 7] and out["elsewhere"]["support"] == ["", "", 4]
 
 
 def test_mores_sections_have_their_addresses_and_the_ways_in_lead_there():

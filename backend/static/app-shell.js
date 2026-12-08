@@ -10158,6 +10158,8 @@
         return n ? ['attn', n === 1 ? '1 request' : `${n} requests`] : null;
       }
       if (key !== 'machine') return null;
+      // the most urgent first (MORE-IA-2 § 4.1): the supply, HQPlayer here, an update, else the board
+      if (notices.get('power.undervoltage') || supplyWeak(_hardware && _hardware.power)) return ['bad', 'Weak supply'];
       if (notices.get('hqplayer.dac_gone')) return ['bad', 'DAC gone'];
       const here = this._here;
       const hqp = here && here.agent && here.here ? hqpHereState(here) : null;
@@ -20453,6 +20455,36 @@
 
   // "Hardware": the board, the profile it gave this node, and the headroom
   // the network's pricing reads (where sharing is on)
+  // A Raspberry Pi 5 needs a 5 A supply (its firmware's /chosen/power; the
+  // only board that reports one): less, or a dip of the voltage, is weak
+  const SUPPLY_NEEDED_MA = 5000;
+  const fmtAmps = ma => `${Number((ma / 1000).toFixed(1))} A`;
+  function supplyWeak(power) {
+    return !!power && (!!power.undervoltage_since
+      || (power.max_current_ma != null && power.max_current_ma < SUPPLY_NEEDED_MA));
+  }
+  // The Power supply row: what this start read of the supply and saw of the
+  // voltage — never "the supply is fine", which neither read can say
+  // (B-297: a board stopped with its supply reading good). No row where
+  // neither read says anything.
+  function machinePowerRows(power) {
+    if (!power) return '';
+    const weak = supplyWeak(power);
+    const offers = power.max_current_ma != null
+      ? (power.max_current_ma < SUPPLY_NEEDED_MA
+        ? `This supply offers ${fmtAmps(power.max_current_ma)}; a Raspberry Pi 5 needs 5 A (27 W).`
+        : `This supply offers ${fmtAmps(power.max_current_ma)}.`)
+      : '';
+    const dip = power.undervoltage_since
+      ? `The voltage dipped at <span class="num">${escapeHtml(new Date(power.undervoltage_since)
+          .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>.`
+      : 'No voltage dip since Sautium started.';
+    const value = weak ? 'Too weak' : fmtAmps(power.max_current_ma);
+    return `<div class="form-row"><span class="form-label">Power supply</span>
+        <span class="form-value${weak ? ' is-fault' : ' mono'}">${value}</span></div>
+      <div class="form-row stacked"><div class="row-stack-sub" data-power-line>${[offers, dip].filter(Boolean).join(' ')}</div></div>`;
+  }
+
   function machineHardwareGroup(hw, sync) {
     const d = hw.detected || {};
     const machine = hw.machine ? `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
@@ -20463,6 +20495,7 @@
         <span class="form-value mono" data-sync-load title="${escapeProfileHtml(loadDetail(sync.load))}">${escapeProfileHtml(loadLabel(sync.load))}</span>
       </div>` : '';
     return settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide="this_node"', rows: `${machine}
+      ${machinePowerRows(hw.power)}
       <div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${escapeProfileHtml(hwProfileName(hw))}${hw.source === 'env' ? ' · env override' : ''}</span></div>
       <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
         ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'

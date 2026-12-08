@@ -101,9 +101,11 @@ WINDOW_AUDIO_SECONDS = 36000.0
 
 
 def _machine():
-    from hardware_profile import resolve
+    """The pace's key: the device, the cores and the CPUs the background's
+    model work runs on (a weak supply's one CPU is a pace of its own)."""
+    from hardware_profile import resolve, share_width
     profile = resolve()
-    return profile.device, profile.cores
+    return profile.device, profile.cores, share_width(profile)
 
 
 # What one track holds at once while a pass works on it, in MiB per minute of
@@ -303,12 +305,12 @@ def record(db: Session, kind: str, wall_seconds: float, audio_seconds: float) ->
     nothing about the pace."""
     if audio_seconds <= 0:
         return
-    device, cores = _machine()
+    device, cores, share = _machine()
     db.execute(sa_text("""
-        INSERT INTO analysis_pace (pass, device, cores, batches, audio_seconds, wall_seconds)
-        VALUES (CAST(:kind AS analysis_pass), CAST(:device AS compute_device), :cores, 1,
+        INSERT INTO analysis_pace (pass, device, cores, share, batches, audio_seconds, wall_seconds)
+        VALUES (CAST(:kind AS analysis_pass), CAST(:device AS compute_device), :cores, :share, 1,
                 :audio, :wall)
-        ON CONFLICT (pass, device, cores) DO UPDATE
+        ON CONFLICT (pass, device, cores, share) DO UPDATE
            SET batches = analysis_pace.batches + 1,
                audio_seconds = LEAST(analysis_pace.audio_seconds, :window)
                                + EXCLUDED.audio_seconds,
@@ -316,19 +318,19 @@ def record(db: Session, kind: str, wall_seconds: float, audio_seconds: float) ->
                               * LEAST(1.0, :window / analysis_pace.audio_seconds)
                               + EXCLUDED.wall_seconds,
                updated_at = CURRENT_TIMESTAMP"""),
-        {"kind": kind, "device": device, "cores": cores, "window": WINDOW_AUDIO_SECONDS,
+        {"kind": kind, "device": device, "cores": cores, "share": share, "window": WINDOW_AUDIO_SECONDS,
          "audio": audio_seconds, "wall": max(0.0, wall_seconds)})
 
 
 def pace(db: Session, kind: str) -> Optional[float]:
     """The pass's wall seconds per minute of audio on this machine, or None
     before its first batch here."""
-    device, cores = _machine()
+    device, cores, share = _machine()
     return db.execute(sa_text("""
         SELECT wall_seconds / (audio_seconds / 60.0) FROM analysis_pace
          WHERE pass = CAST(:kind AS analysis_pass) AND device = CAST(:device AS compute_device)
-           AND cores = :cores"""),
-        {"kind": kind, "device": device, "cores": cores}).scalar()
+           AND cores = :cores AND share = :share"""),
+        {"kind": kind, "device": device, "cores": cores, "share": share}).scalar()
 
 
 # A queue's row this machine can hold now (longest_track_seconds), by the
@@ -368,7 +370,7 @@ def estimate(db: Session, reanalyze: bool) -> Dict[str, Any]:
     tracks, audio, beyond = instruments_pending(
         db, reanalyze, longest_track_seconds([INSTRUMENTS]))
     measured = pace(db, INSTRUMENTS)
-    device, cores = _machine()
+    device = _machine()[0]
     ratio = tagger_to_sonic(device) if measured is None else None
     sonic = pace(db, SONIC) if ratio is not None else None
     if measured is not None:

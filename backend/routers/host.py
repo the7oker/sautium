@@ -159,6 +159,37 @@ async def diagnostics_report() -> dict:
     return {"report": page["report"], "answered_at": page["made_at"] or row[0]["answered_at"]}
 
 
+# The supply's read asked at this start (MORE-BUILD-1): its answer is this
+# start's, and a kept answer of an earlier start is never said as this one's
+_power_asked_at = None
+
+
+def ask_power() -> bool:
+    """Ask the agent to read the power supply, once a start (the read has no
+    floor: three small files). False where no agent is."""
+    global _power_asked_at
+    if not host_channel.available():
+        return False
+    try:
+        leave_request("power")
+    except (host_channel.NoChannel, OSError) as e:
+        logger.warning("the power supply's read was not asked: %s", e)
+        return False
+    _power_asked_at = db_query("SELECT asked_at FROM host_requests WHERE verb = 'power'")[0]["asked_at"]
+    return True
+
+
+def power_read() -> Optional[dict]:
+    """This start's read of the supply (host_channel.read_power) with when it
+    came, or None: not asked at this start, not answered yet, or no report."""
+    if _power_asked_at is None:
+        return None
+    row = db_query("SELECT report, answered_at FROM host_requests WHERE verb = 'power' "
+                   "AND outcome = 'done' AND asked_at = %s AND answered_at >= asked_at", (_power_asked_at,))
+    view = host_channel.read_power(row[0]["report"]) if row else None
+    return None if view is None else {**view, "answered_at": row[0]["answered_at"].isoformat()}
+
+
 def leave_request(verb: str) -> None:
     """The request left for the agent and on record, the page woken — a
     page's ask and the support worker's (backend/diag_node.py)."""
@@ -194,6 +225,9 @@ async def answer(body: Answer, request: Request) -> dict:
         "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
         # What the host sees of HQPlayer, said by every answer of its verbs
         "WHEN EXCLUDED.verb::text LIKE 'hqplayer%%' AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
+        # The supply's read, as the agent found it
+        "WHEN EXCLUDED.verb = 'power' AND EXCLUDED.outcome = 'done' "
+        "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
         "ELSE host_requests.report END",
         body.model_dump(exclude={"replayed"}))
     if body.verb == "check" and body.outcome in ("current", "rewrite", "refused"):
