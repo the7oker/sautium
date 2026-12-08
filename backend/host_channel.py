@@ -73,7 +73,9 @@ HQP_ROWS = (
     {"key": "buffer-time", "label": "Hardware buffer time",
      "values": (("0", "Default"), *((ms, f"{ms} ms") for ms in ("1", "2", "5", "10", "20", "50", "100", "250")))},
     {"key": "short-buffer", "label": "Short buffer",
-     "values": (("off", "Off"), ("grayed", "Grayed, as HQPlayer's window shows it"), ("on", "On"))},
+     "values": (("off", "Off — the full buffer"), ("grayed", "Half"), ("on", "Minimal")),
+     "hint": "Half makes volume changes respond sooner; Minimal is for video or live sound. A shorter buffer can "
+             "cause dropouts — Off is best for music."},
     {"key": "quick-pause", "label": "Quick pause", "values": _ONOFF},
     {"key": "dsd-6db", "label": "DSD sources: 6 dB gain", "values": _ONOFF,
      "hint": "Plays DSD files 6 dB louder, as loud as PCM. Some recordings may then distort: turn the volume down "
