@@ -401,9 +401,11 @@ def _remove_tree(dir_fd: int, name: str, depth: int, budget: List[int]) -> bool:
 def drain(root: Path = None, settings: Optional[List[str]] = None) -> Tuple[List[str], int]:
     """(the verbs asked, entries left): the requests folder emptied by
     handles, every entry's name read and nothing else. A name of no verb is
-    removed all the same. A setting of HQPlayer's is asked by a name of its
-    own grammar (HQP_SET_NAME), the value in the name: such names are the
-    verb `hqplayer-set`, and go into `settings` as they are. The folder is reached from the checkout by
+    removed all the same. HQPlayer's settings are asked by a name of their
+    own grammar (HQP_SET_NAME), one name a batch, the values in the name:
+    such names are the verb `hqplayer-set`, and go into `settings` as they
+    are. Only the names this run listed are taken: a request made meanwhile
+    stays, whole, for the next run (the folder not empty starts it). The folder is reached from the checkout by
     handles, each component a real folder: ./run itself is no container's,
     and ./run/requests is the bind's own mount point, which no container can
     swap; the walk holds even if one were."""
@@ -434,8 +436,8 @@ def drain(root: Path = None, settings: Optional[List[str]] = None) -> Tuple[List
     finally:
         os.close(folder)
     if left:
-        log(f"{left} entr{'y' if left == 1 else 'ies'} of the requests folder could not be removed: "
-            "the folder is not empty, so the path unit starts this again (and systemd fails it "
+        log(f"{left} entr{'y' if left == 1 else 'ies'} left in the requests folder (asked while this run drained, "
+            "or could not be removed): the folder is not empty, so the path unit starts this again (and systemd fails it "
             "if that keeps on)")
     return [verb for verb in ORDER if verb in asked], left
 
@@ -1448,10 +1450,13 @@ HQP_SILENT = (f"HQPlayer did not answer within {HQP_ANSWER_WAIT} s — it may be
               "screen")
 HQP_SETTINGS_MAX = 1024 * 1024
 HQP_COPIES = 3
-# `hqplayer-set.<key>.<value>`: one fixed grammar, at most 64 bytes, a value
-# of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2)
-HQP_SET_NAME = re.compile(r"hqplayer-set\.([a-z][a-z0-9-]{0,23})\.([A-Za-z0-9_-]{1,32})")
-HQP_SET_MAX = 64
+# One request a batch (HQP-HERE-2 O1): `hqplayer-set` and `.<key>.<value>` for each setting of it — one fixed grammar,
+# a key of lower-case letters, digits and `-`, a value of letters, digits, `_` and `-` (HQP-SERVICE-1 §9, Q2), at most
+# HQP_SET_MAX bytes. The node makes the name in one open, so a drain sees a batch whole or not at all — one that comes
+# while a run drains waits for the next run; the name is the request, never a file's content. The batches one run
+# takes are one write, refused together on any pair the allowlist refuses
+HQP_SET_NAME = re.compile(r"hqplayer-set(?:\.[a-z][a-z0-9-]{0,23}\.[A-Za-z0-9_-]{1,32})+")
+HQP_SET_MAX = 240
 ALSA_CARDS = Path("/proc/asound/cards")
 ALSA_CARD_LINE = re.compile(r"\s*(\d+)\s+\[([A-Za-z0-9_]{1,15})\s*\]:\s*(.*)")
 ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
@@ -1463,14 +1468,14 @@ ALSA_DEVICE = re.compile(r"hw:CARD=([A-Za-z0-9_]{1,15}),DEV=(\d{1,2})")
 # these bounded forms.
 HQP_START = {
     "start-mode": ("mode", r"-1|0|1"),
-    "start-filter": ("filter", r"\d{1,3}"),
-    "start-filter1x": ("filter1x", r"\d{1,3}"),
-    "start-dither": ("dither", r"\d{1,3}"),
-    "start-samplerate": ("samplerate", r"[1-9]\d{4,6}"),
-    "start-oversampling": ("oversampling", r"\d{1,3}"),
-    "start-oversampling1x": ("oversampling1x", r"\d{1,3}"),
-    "start-modulator": ("modulator", r"\d{1,3}"),
-    "start-bitrate": ("bitrate", r"[1-9]\d{6,8}"),
+    "start-filter": ("filter", r"[0-9]{1,3}"),
+    "start-filter1x": ("filter1x", r"[0-9]{1,3}"),
+    "start-dither": ("dither", r"[0-9]{1,3}"),
+    "start-samplerate": ("samplerate", r"[1-9][0-9]{4,6}"),
+    "start-oversampling": ("oversampling", r"[0-9]{1,3}"),
+    "start-oversampling1x": ("oversampling1x", r"[0-9]{1,3}"),
+    "start-modulator": ("modulator", r"[0-9]{1,3}"),
+    "start-bitrate": ("bitrate", r"[1-9][0-9]{6,8}"),
 }
 
 # The element of the output backend HQPlayer uses (`engine@type`: alsa,
@@ -1831,12 +1836,17 @@ def hqp_edits(names: List[str]) -> List[Tuple[str, str, List[_Edit]]]:
     """The asked names as edits — the whole batch refused on any name the
     allowlist does not know, a value it does not take, or one key asked
     twice."""
+    pairs = []
+    for name in names:
+        if len(name.encode()) > HQP_SET_MAX or not HQP_SET_NAME.fullmatch(name):
+            raise Refusal("refused", f"no request of HQPlayer's settings: {name[:64]!r}")
+        # keys and values hold no dot: the name's parts alternate
+        parts = name.split(".")[1:]
+        pairs += zip(parts[::2], parts[1::2])
     out, seen = [], set()
-    for name in sorted(names):
-        m = HQP_SET_NAME.fullmatch(name) if len(name.encode()) <= HQP_SET_MAX else None
-        if m is None or (m.group(1) not in HQP_SETTINGS and m.group(1) not in HQP_START):
-            raise Refusal("refused", f"no such setting of HQPlayer's: {name[:HQP_SET_MAX]!r}")
-        key, value = m.group(1), m.group(2)
+    for key, value in sorted(pairs):
+        if key not in HQP_SETTINGS and key not in HQP_START:
+            raise Refusal("refused", f"no such setting of HQPlayer's: {key!r}")
         if key in seen:
             raise Refusal("refused", f"{key} asked twice at once")
         seen.add(key)

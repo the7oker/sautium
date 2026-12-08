@@ -164,7 +164,11 @@ log among them, the kept logs' names among the facts), and since
 `hqplayer` a look, `hqplayer-start|stop|restart` on the ONE unit the host
 recorded in `./host/hqplayer.json` — written by `./sautium hqplayer`, the
 person's own unit adopted by its name and never written, or
-`sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>`, the
+`sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>[.<key>.<value>…]`
+— one name a batch since 2026-12-08 (HQP-HERE-2 O1): made in one open, so a
+run of the agent takes a batch whole or, asked while it drains, at its next
+run, never a part; at most 240 bytes, every pair checked, and the batches one
+run takes refused together on any pair the allowlist refuses —, the
 settings its control does not reach written to `settings.xml` and its Qt
 `.conf` from the agent's allowlist with HQPlayer stopped, a copy kept,
 read back, put back on a failed start; no volume key; since 2026-12-07

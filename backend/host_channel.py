@@ -42,8 +42,9 @@ logger = logging.getLogger(__name__)
 VERBS = ("check", "update", "diagnostics",
          "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
 # HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
-# unit the HOST recorded, and its settings — asked by names of their own,
-# `hqplayer-set.<key>.<value>` (HQP_SETTINGS), never by the verb's bare name
+# unit the HOST recorded, and its settings — asked by one name of their own a
+# batch, `hqplayer-set.<key>.<value>[.<key>.<value>…]` (HQP_SETTINGS, HQP_START),
+# never by the verb's bare name
 HQP_VERBS = ("hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set")
 _HQP_OUTCOMES = {"done", "refused", "floor", "failed"}
 # What each verb's answer may say (the host_outcome ENUM, 001_initial.sql)
@@ -88,17 +89,19 @@ HQP_SETTINGS = {**{row["key"]: tuple(v for v, _ in row["values"]) for row in HQP
 # The start settings, settings.xml's <defaults> (scripts/host_agent.HQP_START — a test holds the two together): each
 # a value of HQPlayer's lists, in the bounded form the agent takes
 HQP_START = {
+    # [0-9], never \d: Python's takes any script's digits, the agent's grammar ASCII's alone
     "start-mode": r"-1|0|1",
-    "start-filter": r"\d{1,3}", "start-filter1x": r"\d{1,3}", "start-dither": r"\d{1,3}",
-    "start-samplerate": r"[1-9]\d{4,6}",
-    "start-oversampling": r"\d{1,3}", "start-oversampling1x": r"\d{1,3}", "start-modulator": r"\d{1,3}",
-    "start-bitrate": r"[1-9]\d{6,8}",
+    "start-filter": r"[0-9]{1,3}", "start-filter1x": r"[0-9]{1,3}", "start-dither": r"[0-9]{1,3}",
+    "start-samplerate": r"[1-9][0-9]{4,6}",
+    "start-oversampling": r"[0-9]{1,3}", "start-oversampling1x": r"[0-9]{1,3}", "start-modulator": r"[0-9]{1,3}",
+    "start-bitrate": r"[1-9][0-9]{6,8}",
 }
 # What the view says of HQPlayer's files beside them, never written: its
 # output backend, and its CUDA offload (the benchmark's context)
 HQP_READ_ONLY = ("output", "cuda")
-HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-\d{1,2}")
-HQP_SET_PREFIX = "hqplayer-set."
+HQP_DEVICE = re.compile(r"[A-Za-z0-9_]{1,15}-[0-9]{1,2}")
+HQP_SET_VERB = "hqplayer-set"
+HQP_SET_MAX = 240           # scripts/host_agent.HQP_SET_MAX, within a file name's 255 bytes
 ANSWER_PATH = "/api/host/answer"
 REQUESTS_DIR = Path(os.getenv("SAUTIUM_HOST_REQUESTS", "/run/sautium/requests"))
 # An answer's text fields, as the agent bounds them (scripts/host_agent.py)
@@ -164,18 +167,20 @@ def _leave(name: str) -> None:
         os.close(folder)
 
 
-def ask_settings(names: list) -> None:
-    """Leave the requests for HQPlayer's settings (settings_names): one
-    empty file each, the value in its name — the agent reads names alone."""
-    for name in names:
-        _leave(name)
-    logger.info("asked the host agent: %s", ", ".join(names))
+def ask_settings(name: str) -> None:
+    """Leave the request for a batch of HQPlayer's settings (settings_name):
+    one empty file, made in one open, its values in its name — so the
+    agent takes the batch whole or, made while it drains, at its next run;
+    never a part (HQP-HERE-2 O1). The agent reads names alone."""
+    _leave(name)
+    logger.info("asked the host agent: %s", name)
 
 
-def settings_names(settings: dict, start: bool = False) -> list:
-    """The names of HQPlayer's settings, `hqplayer-set.<key>.<value>`, each
-    key and value checked as the agent checks it — a page's mistake is a 422
-    and not a refusal from the host."""
+def settings_name(settings: dict, start: bool = False) -> str:
+    """The one name of a batch of HQPlayer's settings,
+    `hqplayer-set.<key>.<value>[.<key>.<value>…]`, each key and value checked
+    as the agent checks it, the whole bounded as it bounds it — a page's
+    mistake is a 422 and not a refusal from the host."""
     if not settings:
         raise ValueError("no setting asked")
     names = []
@@ -193,8 +198,11 @@ def settings_names(settings: dict, start: bool = False) -> list:
             allowed = HQP_SETTINGS[key]
             if (allowed is None and not HQP_DEVICE.fullmatch(value)) or (allowed is not None and value not in allowed):
                 raise ValueError(f"{key} does not take {value!r}")
-        names.append(f"{HQP_SET_PREFIX}{key}.{value}")
-    return names
+        names.append(f".{key}.{value}")
+    name = HQP_SET_VERB + "".join(names)
+    if len(name.encode()) > HQP_SET_MAX:
+        raise ValueError("too many settings at once")
+    return name
 
 
 def read_hqplayer(text: Optional[str]) -> Optional[dict]:
