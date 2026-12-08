@@ -405,7 +405,11 @@ body.sautium-base {
   cursor: pointer;
   color: var(--color-text-muted);
   font-family: inherit;
-  min-height: calc(56 * var(--px));
+  /* One height for one bar (MORE-IA-2 F22): the drawer's cap and every
+     screen's clearance count --nav-h, so a label grown by a text zoom
+     stays inside it instead of making the bar taller than they count */
+  height: var(--nav-h);
+  padding-block: 0;
   transition: color var(--dur-fast) var(--ease-standard),
               filter var(--dur-base) var(--ease-standard);
 }
@@ -4385,6 +4389,9 @@ a.am-kind { text-decoration: none; }
   font-family: inherit;
   color: var(--color-text);
   width: 100%;
+  /* A capped list scrolls; its rows never shrink under their content
+     (MORE-IA-2 F21, the handle's rule) */
+  flex-shrink: 0;
 }
 .more-row:last-child { border-bottom: none; }
 .more-row[disabled] { opacity: 0.45; cursor: default; }
@@ -8144,6 +8151,8 @@ html { -webkit-tap-highlight-color: transparent; }
  * here changes a size; only where the chrome sits.
  * ===================================================================== */
 @media (min-width: 600px) {
+  /* The rail's tabs stack; --nav-h is the phone bar's (0 here) */
+  .nav-tab { height: auto; min-height: calc(56 * var(--px)); padding-block: var(--space-2); }
   .bottom-nav {
     top: 0;
     bottom: 0;

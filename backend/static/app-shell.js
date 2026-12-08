@@ -904,7 +904,10 @@
   // Routes where the AI FAB is suppressed even when no overlay is
   // open. Friends is conceptually about humans you talk to, the
   // AI assistant has nothing to add there and the floating button
-  // just clutters the chat-icon column.
+  // just clutters the chat-icon column. More's sections are rows with
+  // their controls at the right edge, where the button would float over
+  // one (MORE-IA-2 F20, the owner's Q8): hidden there, an entity's page
+  // opened under More keeps it.
   const FAB_HIDDEN_ROUTES = new Set(['friends']);
 
   function updateFabVisibility(route) {
@@ -913,11 +916,12 @@
     const r = route || currentRoute;
     const segs = parseHash().split('/').filter(Boolean);
     const inChat = segs.length >= 3 && segs[1] === 'chat';
+    const inMoreSection = r === 'more' && segs.length >= 2 && !ENTITY_KINDS.has(segs[1]);
     const aiNotReady = !(_aiProviderCount > 0);
     // The shell's bottom clearance follows the route alone — an open
     // overlay hides the button transiently and must not reflow the
     // page underneath it.
-    const routeHasFab = !(FAB_HIDDEN_ROUTES.has(r) || inChat || aiNotReady);
+    const routeHasFab = !(FAB_HIDDEN_ROUTES.has(r) || inChat || inMoreSection || aiNotReady);
     document.body.classList.toggle('no-fab', !routeHasFab);
     const npOpen = sheet && sheet.isOpen;
     const aiOpen = ai && ai.isOpen;
@@ -17140,8 +17144,9 @@
     const diff = Math.round((Date.now() - t) / 1000);
     if (diff < 60)   return 'moments ago';
     if (diff < 3600) return Math.round(diff / 60) + ' min ago';
-    if (diff < 86400) return Math.round(diff / 3600) + ' hours ago';
-    return Math.round(diff / 86400) + ' days ago';
+    const hours = Math.round(diff / 3600), days = Math.round(diff / 86400);
+    if (diff < 86400) return hours === 1 ? '1 hour ago' : hours + ' hours ago';
+    return days === 1 ? '1 day ago' : days + ' days ago';
   }
   function fmtAbs(iso) {
     if (!iso) return '';
