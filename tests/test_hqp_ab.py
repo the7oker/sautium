@@ -57,6 +57,8 @@ DBNAME = "sautium_pytest_hqp_ab"
 # The product's own read of the queue's entry, before the fixture stands a
 # stub in for it (its own test reads the database)
 _REAL_TRACK = hqp_ab._track
+from playback import hqp_load as _hqp_load  # noqa: E402
+_REAL_HEADROOM = _hqp_load.headroom
 
 BINS = 129
 FRAME_RATE = 5512.5
@@ -98,6 +100,7 @@ class Params:
     # A HQPlayer on which a Pause sent before the source takes hold this far
     # into it — inside the lead (the premise of AB-2 §13 Q7 not holding)
     pause_late: float = 0.0
+    speed: float = 2.0         # its process_speed while it plays (a speed play reads it)
 
 
 class TimedHqp(FakeHqp):
@@ -118,6 +121,8 @@ class TimedHqp(FakeHqp):
         self.slots = {"nx": 0, "x1": 0, "running": 0}
         self.params = {n: Params() for n in self.FILTERS}
         self.volume = -10.0
+        self.out_rate = 705600         # its one listed output rate
+        self.src_rate = 44100          # what its Status says it decodes
         self.volume_range = '<VolumeRange min="-60" max="0" enabled="1" adaptive="0"/>'
         self.seg = [(0.0, "off", 0.0, None, None)]
         self.entry = None              # (uri, lead, total) of the cut it holds
@@ -299,7 +304,7 @@ class TimedHqp(FakeHqp):
             self.commands.append((cmd, attrs))
             if cmd == "State":
                 sl = self.slots
-                return (f'<State mode="1" active_mode="0" rate="0" active_rate="705600" '
+                return (f'<State mode="1" active_mode="0" rate="0" active_rate="{self.out_rate}" '
                         f'filter="{sl["x1"]}" filter1x="{sl["x1"]}" filterNx="{sl["nx"]}" shaper="0" '
                         f'volume="{self.volume}" convolution="0" adaptive="0" invert="0" matrix_profile=""/>')
             if cmd == "SetFilter":
@@ -315,7 +320,7 @@ class TimedHqp(FakeHqp):
                 return ('<GetModes><ModesItem index="0" name="[source]" value="-1"/>'
                         '<ModesItem index="1" name="PCM" value="0"/></GetModes>')
             if cmd == "GetRates":
-                return '<GetRates><RatesItem index="0" rate="705600"/></GetRates>'
+                return f'<GetRates><RatesItem index="0" rate="{self.out_rate}"/></GetRates>'
             if cmd == "VolumeRange":
                 return self.volume_range
             if cmd == "Volume":
@@ -342,11 +347,12 @@ class TimedHqp(FakeHqp):
             rate = f.rate if f is not None else 705600
             length = entry[2] if entry is not None else 0
             return (f'<Status state="{state}" track="{1 if uri else 0}" position="{round(self.pos_at(now), 2)}" '
-                    f'length="{length}" volume="{self.volume}" tracks_total="1" process_speed="2.0" '
+                    f'length="{length}" volume="{self.volume}" tracks_total="1" '
+                    f'process_speed="{f.speed if f is not None else 2.0}" '
                     f'input_fill="0.9" output_fill="0.9" active_mode="PCM" '
                     f'active_filter="{self.FILTERS[self.slots["x1"]]}" active_shaper="none" '
                     f'active_rate="{rate}"{delay}><metadata artist="" album="" song="" genre="" '
-                    f'uri="{self._uri_out(uri)}" samplerate="44100" bits="24" channels="2" sdm="0"/>'
+                    f'uri="{self._uri_out(uri)}" samplerate="{self.src_rate}" bits="24" channels="2" sdm="0"/>'
                     f'</Status>')
 
     def close(self):
@@ -457,9 +463,9 @@ class _Found:
         phase, cut, ring = AXES[name]
         self.state = "measured"
         f3 = cut * 22.05
-        self.entry = {"name": name, "contexts": {"1x-44.1k-705.6k": {
-            "phase": phase, "f_3db_khz": f3, "pre_ring_ms_100": ring / 2 / 44.1,
-            "post_ring_ms_100": ring / 2 / 44.1}}}
+        here = {"phase": phase, "f_3db_khz": f3, "pre_ring_ms_100": ring / 2 / 44.1,
+                "post_ring_ms_100": ring / 2 / 44.1}
+        self.entry = {"name": name, "contexts": {"1x-44.1k-705.6k": here, "1x-48k-768k": here}}
 
 
 class StubAtlas:
@@ -584,6 +590,16 @@ def ab(dsn, tmp_path, monkeypatch):
         fake.cuts[proxy.file_token(str(out))] = (lead, length)
         return str(out)
     monkeypatch.setattr(transcode, "flac_fragment_path_for_file", cut)
+
+    # The benchmark's signal (a speed play's, AB-3): an entry the fake plays for 120 s
+    def signal(rate):
+        path = tmp_path / f"pink_{rate}.flac"
+        path.write_bytes(b"fLaC")
+        fake.cuts[proxy.file_token(str(path))] = (0.0, 120.0)
+        fake.src_rate = rate
+        return path
+    from playback import hqp_benchmark
+    monkeypatch.setattr(hqp_benchmark, "ensure_signal", signal)
     monkeypatch.setattr(hqp_atlas, "read", lambda shipped, overlay: StubAtlas())
     speeds = {n: {"class": "ok", "speed": 2.0} for n in TimedHqp.FILTERS}
     monkeypatch.setattr(hqp_load, "headroom", lambda ctx, **kw: {"filters": speeds})
@@ -724,21 +740,34 @@ def test_a_sitting_on_an_hqplayer_5_that_gives_no_output_delay_ends_in_words(ab)
     assert "output delay" in str(v.get("note")), v
 
 
-def test_a_build_slower_than_its_warm_up_is_played_again_with_the_silence_grown(ab):
+def test_a_build_slower_than_its_warm_up_plays_on_and_its_pair_round_is_not_counted(ab):
+    """AB-3: a pause that lands after its resume was due is resumed at once —
+    the round is never played again — its silence long by the lateness and
+    kept on the duel; the pair's round is answered and kept uncounted, said
+    so, its order heard again first, and the later steps' P grown."""
     fake = ab.fake
     hqp_ab.open_sitting("pair", "sinc-M")
     ab.wait_phase("ready")
-    p = _p(hqp_ab._sitting.yours, "sinc-M")
+    s = hqp_ab._sitting
+    p = _p(s.yours, "sinc-M")
     fake.params["sinc-M"] = Params(b=p + 0.5)          # its pause lands after its resume was due
     ab.begin()
     ab.answer("1")
+    assert ab.wait(lambda: (hqp_ab.view().get("say") or {}).get("line") == hqp_ab.UNEVEN, 30)
+    assert len(s.fragments) <= 3                       # round 1's two, nothing played again
     ab.answer("same")
     ab.answer("same")
-    ab.wait_phase("result")
+    v = ab.wait_phase("result")
     rows = ab.q("SELECT slipped, silence_s::float FROM hqp_ab_sittings")
     assert rows[0][0] == 1 and rows[0][1] > p
-    # a slip is never a duel: the answers given are the duels
-    assert ab.q("SELECT count(*) FROM hqp_ab_duels")[0][0] == 3
+    duels = ab.q("SELECT first_name, second_name, counted, silence_s::float, gap_first_s::float, "
+                 "gap_second_s::float FROM hqp_ab_duels ORDER BY n")
+    assert [d[2] for d in duels] == [False, True, True]
+    assert duels[1][:2] == duels[0][:2]                # its order heard again first
+    late = duels[0][4] if duels[0][0] == "sinc-M" else duels[0][5]
+    assert late > duels[0][3] + 0.3                    # heard after a longer silence, as it was
+    assert len(s.fragments) == 6
+    assert v["result"]["uneven"] == "1 round not counted: the pauses came out uneven."
 
 
 def test_a_pause_landing_late_moves_the_resume_and_never_the_sound(ab, monkeypatch):
@@ -974,23 +1003,26 @@ def test_a_pause_whose_answer_a_build_holds_still_holds_before_the_source(ab):
     assert gaps and all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
 
 
-def test_a_pause_taking_hold_inside_the_lead_is_a_slip_said_by_the_mark(ab):
-    """§13 Q8: a marked frame before the resume — the pause took hold inside
-    the lead — is a slip, played again, counted with its cause."""
+def test_a_pause_taking_hold_inside_the_lead_ends_the_sitting_said_by_the_mark(ab):
+    """§13 Q8, AB-3: a marked frame before the resume — the pause took hold
+    inside the lead — is a slip counted with its cause, and ends the sitting
+    in words: its timing cannot be kept. Answers given before it stand."""
     hqp_ab.open_sitting("pair", "ext2")
     ab.wait_phase("ready")
+    ab.begin()
+    ab.answer("1")
     once = _late_pause_once(ab, 0.1)
-    gaps = _silences(ab, _run_pair(ab))
+    v = ab.wait_phase("ended", timeout=90)
     causes = [c for (c,) in ab.q("SELECT cause::text FROM hqp_ab_slips ORDER BY n")]
     assert once and causes == ["mark"], causes
-    assert all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
-    assert ab.q("SELECT count(*) FROM hqp_ab_duels")[0][0] == 2
+    assert v["ended"] == "failed" and v["note"] == hqp_ab.HELD_THEN_NOT
+    assert ab.q("SELECT count(*), max(slipped) FROM hqp_ab_duels, hqp_ab_sittings") == [(1, 1)]
 
 
 def test_a_hqplayer_whose_pause_never_holds_before_the_source_stops_in_words(ab):
     """§13 Q8's addition: on a HQPlayer where every pause takes hold inside
-    the lead, the test's first step slips by the mark at every try and the
-    sitting stops in words blaming HQPlayer — no filter left out as late. (The
+    the lead, the test's first fragment slips by the mark and the sitting
+    stops in words blaming HQPlayer — no filter left out as late. (The
     warm-up resumes at once, before the source is due: only the test's
     fragments can see it.)"""
     for n in TimedHqp.FILTERS:
@@ -1002,7 +1034,7 @@ def test_a_hqplayer_whose_pause_never_holds_before_the_source_stops_in_words(ab)
     assert v["ended"] == "failed" and v["note"] == hqp_ab.NEVER_HOLDS
     assert "late" not in hqp_ab._sitting.screened.left_out
     assert ab.q("SELECT count(*), bool_and(NOT warm), min(cause::text), max(cause::text) FROM hqp_ab_slips") == [
-        (hqp_ab.SLIPS_A_STEP, True, "mark", "mark")]
+        (1, True, "mark", "mark")]
     assert ab.q("SELECT count(*) FROM hqp_ab_duels")[0][0] == 0
 
 
@@ -1177,8 +1209,8 @@ def test_a_slow_build_s_slip_is_recorded_as_late_and_a_resume_that_moved_as_the_
     ab.fake.params["sinc-M"] = Params(b=_p(s.yours, "sinc-M") + 0.5)
     ab.fake.params[s.yours] = Params(rl=0.4)
     _run_pair(ab, ("1", "same", "same"))
-    # one each — which came first is the first round's draw — and the round
-    # heard at its third try: the sitting went on to its result
+    # one each — which came first is the first round's draw — both played
+    # on, the round uncounted: the sitting went on to its result
     slips = ab.q("SELECT filter, cause::text, warm FROM hqp_ab_slips")
     assert sorted(slips) == sorted([("sinc-M", "late", False), (s.yours, "check", False)]), slips
     assert hqp_ab.view()["phase"] == "result" and ab.q("SELECT count(*) FROM hqp_ab_duels")[0][0] == 3
@@ -1274,8 +1306,16 @@ def test_a_better_writes_the_slot_at_once_and_stop_puts_back_the_champion(ab):
     slots = [(int(a["value"]), int(a["value1x"])) for c, a in fake.commands if c == "SetFilter"]
     before = sum(c == "SetFilter" for c, _ in fake.commands[:asked])
     assert slots[before - 1] == (0, fake.FILTERS.index(champ))
-    assert [c for c, _ in fake.commands[asked:] if c in ("SetFilter", "PlaylistAdd")][:2] == [
-        "SetFilter", "PlaylistAdd"]
+    # the next step opens on it — the one before (AB-3 Q15) — with no write
+    # between the answer and its fragment: what any warm-up between the
+    # steps set is set back first
+    s = hqp_ab._sitting
+    assert ab.wait(lambda: len(s.fragments) >= 3, 60)
+    cut = s.cut.rsplit("/", 1)[-1]
+    later = fake.commands[asked:]
+    first = next(k for k, (c, a) in enumerate(later) if c == "PlaylistAdd" and a["uri"].endswith(cut))
+    sets = [(int(a["value"]), int(a["value1x"])) for c, a in fake.commands[:asked + first] if c == "SetFilter"]
+    assert sets[-1] == (0, fake.FILTERS.index(champ))
     hqp_ab.command("stop")
     ab.wait_phase("result", "ended")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
@@ -1699,3 +1739,242 @@ def test_a_filter_over_10_minutes_to_start_is_left_out_with_its_reason(ab, monke
     assert why["ringy"] == "Over a minute to start here"
     assert why["mp"] == "Too slow here: slower than at 352.8 kHz"
     assert {r["name"] for r in v["seconds"]["left_out"]} >= {"ringy", "mp"}
+
+
+# -- AB-3: replays, play-on, the twin and the speed play, the pool following the answers ------
+
+def _answerable(ab):
+    assert ab.wait(lambda: (hqp_ab.view().get("step") or {}).get("answerable")
+                   and (hqp_ab.view().get("step") or {}).get("replay"), 60), hqp_ab.view()
+
+
+def test_a_side_played_again_on_demand_is_counted_on_its_duel_at_the_steps_silence(ab):
+    """Q8–Q10: while a round waits for its answer, "▶ 2" plays the second
+    side again — from the tap, at the round's P at least — and "Both
+    again" both; the duel counts each side's replays. An answer tapped
+    during a replay is taken once the replay is over."""
+    hqp_ab.open_sitting("pair", "ext2")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    t0 = ab.clock.monotonic()
+    ab.begin()
+    _answerable(ab)
+    p = s.silence_s
+    hqp_ab.command("replay", side="second")
+    with pytest.raises(hqp_ab.Refused):
+        hqp_ab.command("replay", side="first")         # one at a time
+    _answerable(ab)
+    assert len(s.fragments) == 3 and s.silence_s >= p
+    hqp_ab.command("replay", side="both")
+    ab.taps.append(ab.clock.monotonic())
+    hqp_ab.command("answer", answer="1")                # during the replay: taken after it
+    assert ab.wait(lambda: len(ab.q("SELECT 1 FROM hqp_ab_duels")) == 1, 60)
+    assert len(s.fragments) == 5                        # the replay played to its end
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.q("SELECT replays_first, replays_second, answer::text FROM hqp_ab_duels") == [(1, 2, "first")]
+    gaps = _silences(ab, t0)
+    assert all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
+    assert all(at >= p - 1e-9 for _, at in gaps), _said(gaps)
+
+
+def test_a_check_slip_plays_on_with_no_replay_and_the_chain_counts_its_duel(ab):
+    """AB-3: a resume whose way to the output changed since the warm-up
+    ('check') is recorded and the fragment plays to its end: no step is
+    played again, nothing is said, and the chain's duel counts."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    ab.fake.params[s.yours] = Params(rl=0.4)
+    ab.begin()
+    _answerable(ab)
+    assert len(s.fragments) == 2 and s.fragments[0]["slipped"]
+    assert hqp_ab.view()["say"] is None
+    ab.answer("same")
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.q("SELECT filter, cause::text FROM hqp_ab_slips WHERE NOT warm") == [(s.yours, "check")]
+    assert ab.q("SELECT counted, replays_first + replays_second FROM hqp_ab_duels") == [(True, 0)]
+    assert ab.q("SELECT slipped FROM hqp_ab_sittings") == [(1,)]
+
+
+def test_every_chain_step_plays_both_back_to_back_and_the_pool_is_warmed_between_steps(ab, monkeypatch):
+    """Q15: with one filter warmed up front, the ones the answers reach next
+    are warmed before the step that plays them — between two steps, never
+    between a step's two fragments — and every step plays the fragment
+    before it, then the next one, at its P."""
+    monkeypatch.setattr(S, "POOL_MAX", 1)
+    log, ahead = [], []
+    real = hqp_ab.Sitting._fragment
+
+    def logged(self, name, anchor, silence_s=None, *, warm=False, **kw):
+        log.append("warm" if warm else "test")
+        if warm and "test" in log:
+            ahead.append((self.phase, self.ahead))
+        return real(self, name, anchor, silence_s, warm=warm, **kw)
+    monkeypatch.setattr(hqp_ab.Sitting, "_fragment", logged)
+    hqp_ab.open_sitting("chain")
+    v = ab.wait_phase("ready")
+    assert v["warm"]["of"] == 2                         # theirs and the first probe
+    s = hqp_ab._sitting
+    t0 = ab.clock.monotonic()
+    ab.begin()
+    steps = []
+    for a in ("better", "same", "worse", "better"):
+        # between steps it may be warming the next ones
+        assert ab.wait(lambda: ab.phase() in ("result", "ended")
+                       or (hqp_ab.view().get("step") or {}).get("replay"), 60)
+        if ab.phase() != "testing":
+            break
+        steps.append(list(s.chain.pending.plays))
+        ab.answer(a)
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert len(steps) >= 3 and all(len(x) == 2 for x in steps)
+    assert all(nxt[0] == prev[1] for prev, nxt in zip(steps, steps[1:]))
+    assert len(s.timings) > 2                           # warmed as the answers reached them
+    # no warm-up play inside a step: each step's two fragments follow each other
+    test = [k for k, x in enumerate(log) if x == "test"]
+    assert "warm" in log[test[0]:], log
+    # ... with the test's screen kept, its progress line saying so
+    assert ahead and set(ahead) == {("testing", True)}, ahead
+    assert all(test[k + 1] == test[k] + 1 for k in range(0, len(test) - 1, 2)), log
+    assert not any(f["slipped"] for f in s.fragments if f["anchor"] >= t0), s.fragments
+
+
+def test_stop_after_the_last_sound_left_the_output_cuts_the_tail(ab, monkeypatch):
+    """P's candidate (ii): a Stop once the last sound has left the output
+    ends a fragment before HQPlayer's own end would — its tail, the part of
+    a two-fragment step's P before the second, shrinks."""
+    for n in TimedHqp.FILTERS:
+        ab.fake.params[n] = Params(extra=1.0)           # HQPlayer's zeros run 1 s past the delay
+    hqp_ab.open_sitting("pair", "ext2")
+    ab.wait_phase("ready")
+    long = {n: t.tail for n, t in hqp_ab._sitting.timings.items()}
+    hqp_ab.close()
+    hqp_ab._sitting = None
+    monkeypatch.setattr(hqp_ab, "STOP_AFTER_OUT_S", 0.05)
+    hqp_ab.open_sitting("pair", "ext2")
+    ab.wait_phase("ready")
+    short = {n: t.tail for n, t in hqp_ab._sitting.timings.items()}
+    assert all(short[n] < long[n] - 0.5 for n in short), (long, short)
+    t0 = _run_pair(ab, ("1",))
+    gaps = _silences(ab, t0)
+    assert gaps and all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
+
+
+def _twin_room(ab, monkeypatch, tmp_path, *, out_rate):
+    """A 48 kHz stereo track at `out_rate` (768 kHz: within its family; 705.6
+    kHz: across), the screen reading the database's marks."""
+    from playback import hqp_load
+    fake = ab.fake
+    fake.out_rate = out_rate
+    for n in TimedHqp.FILTERS:
+        fake.params[n].rate = out_rate
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+    monkeypatch.setattr(hqp_ab, "_track", lambda mgr: {
+        "track_id": None, "title": "Song 48", "artist": "Artist", "path": str(tmp_path / "song.flac"),
+        "offset": 0.0, "length": 120.0, "rate": 48000, "channels": 2})
+
+
+def _mark(ab, name, speed, *, rate_out, src_rate, dropout=None):
+    from playback import hqp_load
+    hqp_load.write(hqp_load.Sample(
+        endpoint_id=ab.endpoint_id, source="benchmark", mode="PCM", rate_out=rate_out, filter=name,
+        shaper="s0", matrix_profile=None, convolution=False, adaptive=False, src_rate=src_rate,
+        src_bits=24, src_channels=2, src_sdm=False, process_speed=speed, dropout=dropout,
+        settled=True))
+
+
+def test_a_48k_tracks_filters_are_admitted_by_their_twin_and_read_before_they_play(ab, monkeypatch, tmp_path):
+    """B-319 Q1–Q5, Q10: a 48 kHz track with no mark at its own key — its
+    filters' speeds at the 44.1 kHz twin (705.6 kHz, the same multiple) admit
+    one keeping up with the load's ratio to spare, and leave one that does
+    not as likely too slow; the pair's list offers the admitted ones with no
+    speed. Chosen, each is read before it plays — the benchmark's signal,
+    the meter closed — and written as a 'sitting' sample at the track's own
+    key: one too slow leaves, one that keeps up stays, with its speed."""
+    _twin_room(ab, monkeypatch, tmp_path, out_rate=768000)
+    ab.fake.params["sinc-M"].speed = 0.8
+    ab.fake.params["long-lp"].speed = 2.5
+    for name, speed in (("sinc-M", 3.0), ("long-lp", 3.0), ("ext2", 1.2)):
+        _mark(ab, name, speed, rate_out=705600, src_rate=44100)
+    v = hqp_ab.open_sitting("pair")
+    listed = {f["name"]: f for f in v["seconds"]["list"]}
+    assert set(listed) == {"sinc-M", "long-lp"} and all(f["prior"] and f["speed"] is None
+                                                        for f in listed.values())
+    why = {r["name"]: r["why"] for r in v["seconds"]["left_out"]}
+    assert why["ext2"] == "Likely too slow here: 1.2× at 44.1 kHz → 705.6 kHz, a lighter load"
+    assert why["hires"] == "Speed not tested on this computer · The Benchmark tests them"
+    ab.wait_phase("ready")
+    hqp_ab.command("form", form="pair", second="sinc-M")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line") == "Too slow here, measured just now: 0.8×"
+                   and hqp_ab.view()["phase"] == "ready", 120), hqp_ab.view()
+    assert hqp_ab.view()["second"] is None
+    hqp_ab.command("form", form="pair", second="long-lp")
+    assert ab.wait(lambda: hqp_ab.view()["phase"] == "ready" and hqp_ab.view()["second"] == "long-lp", 120)
+    got = ab.q("SELECT filter, round(process_speed::numeric, 1)::float, rate_out, src_rate, run_id "
+               "FROM hqp_dsp_samples WHERE source = 'sitting' ORDER BY id")
+    s = hqp_ab._sitting
+    assert got == [(s.yours, 2.0, 768000, 48000, None), ("sinc-M", 0.8, 768000, 48000, None),
+                   ("long-lp", 2.5, 768000, 48000, None)]
+    # read where a benchmark point is: the key's rollup is covered by it
+    assert ab.q("SELECT filter FROM hqp_dsp_speed WHERE src_rate = 48000 AND bench_at IS NOT NULL "
+                "ORDER BY filter") == sorted([(s.yours,), ("sinc-M",), ("long-lp",)])
+    assert {f["name"]: f["speed"] for f in hqp_ab.view()["seconds"]["list"]}["long-lp"] == 2.5
+    t0 = _run_pair(ab, ("1",))
+    gaps = _silences(ab, t0)
+    assert gaps and all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
+
+
+def test_across_rate_families_a_48k_track_keeps_the_exact_rule(ab, monkeypatch, tmp_path):
+    """Q3: a conversion across rate families (48 kHz → 705.6 kHz) reads no
+    twin — the slow, memory-heavy asynchronous builds — and says the
+    Benchmark measures them across rate families (A3-15)."""
+    _twin_room(ab, monkeypatch, tmp_path, out_rate=705600)
+    for name in ("sinc-M", "long-lp"):
+        _mark(ab, name, 3.0, rate_out=652800, src_rate=44100)
+    v = hqp_ab.open_sitting("pair")
+    assert v["seconds"]["list"] == []
+    assert v["seconds"]["empty"]["words"] == (
+        "No filter is speed-tested on this computer for PCM on HQPlayer 6.3.3 yet: run the "
+        "Benchmark across rate families, then compare.")
+    assert ab.q("SELECT count(*) FROM hqp_dsp_samples WHERE source = 'sitting'") == [(0,)]
+
+
+def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_read_once(ab, monkeypatch):
+    """Q17 (the owner, 2026-12-08): the marks are keyed by the engine build,
+    so after an update every one was an earlier build's and the chain found
+    nothing to compare. An earlier build of the same major is a prior: the
+    chain opens, one too slow there is left out as likely too slow, a mark
+    of another major admits nothing, and every filter the sitting plays is
+    read once, written for the build it runs now."""
+    from playback import hqp_load
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+
+    def marks(engine, speeds):
+        ab.q("UPDATE hqp_endpoints SET hqp_engine = %s WHERE id = %s RETURNING id", engine, ab.endpoint_id)
+        for name, speed in speeds.items():
+            _mark(ab, name, speed, rate_out=705600, src_rate=44100)
+    marks("6.3.2", {n: 2.0 for n in TimedHqp.FILTERS if n not in ("mp", "ringy")} | {"mp": 0.9})
+    marks("5.36.3", {"ringy": 3.0})
+    marks("6.3.3", {})
+    v = hqp_ab.open_sitting("chain")
+    why = {r["name"]: r["why"] for r in v["chain"]["left_out"]}
+    assert why["mp"] == "Likely too slow here: 0.9× on HQPlayer 6.3.2"
+    assert why["ringy"] == "Speed not tested on this computer · The Benchmark tests them"
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    ab.begin()
+    for a in ("better", "same", "worse", "better", "same", "same", "same"):
+        assert ab.wait(lambda: ab.phase() in ("result", "ended", "break")
+                       or (hqp_ab.view().get("step") or {}).get("replay"), 120)
+        if ab.phase() != "testing":
+            break
+        ab.answer(a)
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended", "break")
+    read = ab.q("SELECT filter, count(*), min(hqp_engine) FROM hqp_dsp_samples WHERE source = 'sitting' "
+                "GROUP BY filter")
+    assert {f for f, _, _ in read} == set(s.timings) and len(read) >= 3
+    assert all(n == 1 and e == "6.3.3" for _, n, e in read), read

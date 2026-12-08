@@ -144,13 +144,17 @@ def _play(chain, *answers):
     return played
 
 
-def test_the_champion_replays_after_worse_and_the_duels_name_who_was_heard():
+def test_every_step_plays_the_one_before_then_the_next_and_the_duels_name_who_was_heard():
+    """AB-3 Q15: every step plays both fragments it compares, back to back —
+    the one heard last, then the next one; after "worse" the one before,
+    then the champion."""
     c = _chain()
     plays = _play(c, "better", "worse", "better", "same")
-    a, b = plays[0][1], plays[1][0]
-    assert plays[0] == ["champ", a] and plays[1] == [b]
-    assert plays[2] == [a]                    # the champion (a, since the swap) again first
-    nxt = plays[3][0]
+    a, b = plays[0][1], plays[1][1]
+    assert plays[0] == ["champ", a] and plays[1] == [a, b]
+    assert plays[2] == [b, a]                 # the one before, then the champion (a, since the swap)
+    nxt = plays[3][1]
+    assert plays[3] == [a, nxt]
     d = [(x.first, x.second, x.answer, x.check) for x in c.duels]
     assert d == [("champ", a, "second", False), (a, b, "first", False),
                  (b, a, "second", True), (a, nxt, "same", False)]
@@ -319,3 +323,62 @@ def test_a_filter_asked_and_answered_without_a_speed_is_left_out_as_its_answer()
     never = S.Filter("n", 2, None, None)
     out = S.screen([champion, slow, never], champion, atlas=False)
     assert out.left_out == {"slow_start": ["h"], "not_measured_here": ["n"]}
+
+
+# -- AB-3 ---------------------------------------------------------------------------------------
+
+def test_a_filter_a_prior_admits_is_a_candidate_and_one_its_prior_finds_slow_is_left_out():
+    """B-319, Q17: with no mark at the track's key, a prior decides (its
+    twin's, an earlier build's) — a candidate with no speed shown, or
+    `prior_slow`; a mark at the key wins."""
+    champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
+    admitted = S.Filter("t", 1, None, None, at={"phase": 1.0, "cutoff": 0.9, "ringing": 300.0},
+                        prior_speed=1.6, prior="ok")
+    slow = S.Filter("s", 2, None, None, prior_speed=1.2, prior="slow")
+    marked = S.Filter("m", 3, 0.8, "no", prior_speed=3.0, prior="ok")      # the key's own mark wins
+    out = S.screen([champion, admitted, slow, marked], champion, atlas=True)
+    assert [f.name for f in out.candidates] == ["t"] and out.candidates[0].speed is None
+    assert out.left_out == {"prior_slow": ["s"], "too_slow": ["m"]}
+    assert [f.name for f in S.seconds([champion, admitted, slow], champion, atlas=False).candidates] == ["t"]
+
+
+def test_an_identical_group_keeps_a_member_measured_here_before_one_a_prior_admits():
+    champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
+    at = {"phase": 1.0, "cutoff": 0.9, "ringing": 300.0}
+    measured = S.Filter("a", 1, 1.4, "ok", group="g", at=at)
+    twin = S.Filter("b", 2, None, None, group="g", at=at, prior_speed=9.0, prior="ok")
+    out = S.screen([champion, measured, twin], champion, atlas=True)
+    assert [f.name for f in out.candidates] == ["a"] and out.left_out == {"identical": ["b"]}
+
+
+def test_a_round_not_counted_is_heard_again_first_and_counts_for_no_stop_but_the_cap():
+    """Q12: a round whose pauses came out uneven stays uncounted; its order
+    goes back to the head of its block; PAIR_CAP counts every round heard."""
+    p = S.Pair("a", "b", random.Random(3), cap=4)
+    order = p.order()
+    p.answer("same", counted=False)
+    assert p.order() == order                 # heard again first
+    p.answer("same", counted=False)
+    assert p.counts() == (0, 0, 0) and p.ended is None    # two uncounted "same" stop nothing
+    for _ in range(2):
+        p.order()
+        p.answer("same", counted=False)
+    assert p.ended == "done" and p.why == "cap"
+    p = S.Pair("a", "b", random.Random(3))
+    for _ in range(2):
+        p.order()
+        p.answer("same")
+    assert p.why == "same"
+
+
+def test_the_pool_warmed_ahead_follows_the_answers_from_where_they_left_it():
+    """Q15: after an answer, the filters the tree reaches next from the new
+    state are what the next warm-up takes — the next step's probe among
+    them, and none of what was heard."""
+    c = _chain()
+    step = c.step()
+    c.answer("better")
+    ahead = S.pool(c.search, steps=S.AHEAD)
+    nxt = c.step()
+    assert nxt.probe.name == ahead[0] and step.probe.name not in ahead
+    assert 1 <= len(ahead) <= 4

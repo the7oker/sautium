@@ -18,8 +18,9 @@ after weeks of listening takes minutes. The grid (build_grid):
 - a source plays at the rates of its own family (same_family) and at the
   owner's rate: another family takes an asynchronous conversion some
   filters refuse, and nobody plays a 44.1 kHz source at 48k × 1024 by mistake;
-- the owner's own setting first and again last — the thermal drift check;
-  at an automatic rate, the owner's setting on each source first, and the
+- the owner's own setting first and again last — the thermal drift check
+  and the run's control — at a fixed rate of the 48 kHz family from the
+  48 kHz signal, a conversion within the family (AB-3); at an automatic rate, the owner's setting on each source first, and the
   rest planned at the rates it played there (build_grid's `played`);
 - a point at a rate of another family than its source's is planned only
   when the owner asks for them (`across`, BENCH-GUARD-1): an asynchronous
@@ -407,11 +408,13 @@ def _dsd_uri(f: dict) -> str:
 
 
 def sources(kind: str, engine: Optional[str]) -> Dict[str, dict]:
-    """What a run of this mode may play: a 44.1 kHz signal, in PCM a 96 kHz
-    one too, and the owner's DSD file when there is one (not on 5.17.0,
-    whose speed for a DSD source is wrong). A run loads only those its
-    points use."""
-    out: Dict[str, dict] = {"pcm44": {"rate": 44100, "channels": 2}}
+    """What a run of this mode may play: a 44.1 kHz signal, a 48 kHz one
+    (the owner's own setting at a rate of its family, since AB-3), in PCM a
+    96 kHz one too, and the owner's DSD file when there is one (not on
+    5.17.0, whose speed for a DSD source is wrong). A run loads only those
+    its points use."""
+    out: Dict[str, dict] = {"pcm44": {"rate": 44100, "channels": 2},
+                            "pcm48": {"rate": 48000, "channels": 2}}
     if kind == "pcm":
         out["pcm96"] = {"rate": 96000, "channels": 2}
     dsd = None if hqp_load.dsd_speed_wrong(engine) else _dsd_file()
@@ -591,12 +594,17 @@ def build_grid(kind: str, *, filters: List[dict], shapers: List[dict], rates: Li
         for rate in rates_for("dsd"):
             add(rate, nx, x1, cur_shaper, "dsd")
 
-    own = point(cur_rate, nx, x1, cur_shaper, "pcm44", own=True)
+    # The owner's setting — the run's control — at a conversion within its
+    # rate family: from the 48 kHz signal at a fixed rate of that family
+    # (AB-3: 44.1 kHz → 768 kHz is an asynchronous one, which some filters
+    # refuse, and then the run had no control), else from the 44.1 kHz one
+    own_src = "pcm48" if "pcm48" in srcs and not auto and same_family(hz[cur_rate], 48000) else "pcm44"
+    own = point(cur_rate, nx, x1, cur_shaper, own_src, own=True)
     # At Auto, the owner's setting on every other source whose rate there is
     # not known yet: the rate Auto picks for it
     known_rates = played or {}
     probes = ([point(cur_rate, nx, x1, cur_shaper, src) for src in srcs
-               if src != "pcm44" and src not in known_rates] if auto else [])
+               if src not in ("pcm44", "pcm48") and src not in known_rates] if auto else [])
     replan = auto and (bool(probes) or "pcm44" not in known_rates)
     rungs: Dict[tuple, List[Point]] = {}
     # Another family than the source's (only the owner's rate makes one): an
@@ -1486,7 +1494,7 @@ def _measure(ep: dict, kind: str, gave: Callable[[str], bool],
         own: Optional[dict] = None
         stats: Dict[str, Any] = {"measured": 0, "dropouts": [], "own": [], "refused": 0,
                                  "unstarted": 0, "failed": 0, "implied": 0, "deferred": 0,
-                                 "stopped": [], "across": 0}
+                                 "stopped": [], "across": 0, "missed": None, "only_own": False}
         outcome, note = "failed", None
         silenced = lost_build = False
         try:
@@ -1698,6 +1706,7 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
     control: Optional[Tuple[Point, float]] = None
     t_run = time.monotonic()
     imply(grid.rungs)
+    stats["only_own"] = all(q.own for q in points)
     i = 0
     while i < len(points):
         if replan is not None and i == grid.probes and grid.probes:
@@ -1790,6 +1799,7 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
             logger.info(line + "refused — " + result["refused"])
             _ledger(run_id, p, "refused", result["refused"])
             stats["refused"] += 1
+            stats["missed"] = stats["missed"] or (p.label, result["refused"])
             failures[p.source] = 0
             if p.step < 0:
                 step_down(p)
@@ -1823,6 +1833,7 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
                                     began=result["began"])
             _ledger(run_id, p, missed, result[missed])
             stats[missed] += 1
+            stats["missed"] = stats["missed"] or (p.label, result[missed])
             if not result.get("outran"):            # that one played
                 failures[p.source] = failures.get(p.source, 0) + 1
             if failures.get(p.source, 0) >= 3:
@@ -1899,11 +1910,19 @@ def _tally(stats: dict) -> Optional[str]:
     for src, why in stats["stopped"]:
         parts.append(f"{SOURCE_WORDS.get(src, 'One source')}'s points stopped: HQPlayer did not "
                      f"play them three times in a row ({why}). The rest went on")
-    return "; ".join(parts) or None
+    if stats["measured"] or stats["missed"] is None:
+        return "; ".join(parts) or None
+    # A run that measured nothing opens with why (AB-3, A3-16/17)
+    label, why = stats["missed"]
+    lead = f"Nothing was measured: {label} did not play ({why})."
+    if stats["only_own"]:
+        lead += " Everything else is measured already; your own setting is the run's check."
+    return " ".join([lead, "; ".join(parts)]) if parts else lead
 
 
 # A source's points, as a run's note names them
-SOURCE_WORDS = {"pcm44": "The 44.1 kHz signal", "pcm96": "The 96 kHz signal", "dsd": "The DSD file",
+SOURCE_WORDS = {"pcm44": "The 44.1 kHz signal", "pcm48": "The 48 kHz signal",
+                "pcm96": "The 96 kHz signal", "dsd": "The DSD file",
                 "signal": "The test signal"}
 
 

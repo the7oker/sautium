@@ -1331,7 +1331,9 @@ meter off and on again while it connects gets it: the stop ends that
 connect and the newest wish connects again, and a stop's wake-up the newest
 wish undid is spent as the session opens, never read as the stream's end
 (since 2026-10-13). While the socket is open
-no DSP sample is written (`hqp_load`): metering costs HQPlayer work.
+no DSP sample is written (`hqp_load`): metering costs HQPlayer work — so
+a comparison's speed play (since 2026-12-08, AB-3) closes the sitting's
+tap for its reading and opens it again after.
 
 ### Comparing by ear (since 2026-11-17)
 
@@ -1412,9 +1414,29 @@ the owner's design.
   rate families), and the sheet says its pauses are long. The lead is
   1 s, one a sitting. Every silence
   played is checked from the same events (0.15 s in PCM, 0.3 s in SDM); a
-  step that missed is played again, the timings of the filters it played
-  grown, never stored as an answer; each duel keeps the silence it was
-  played at.
+  fragment whose silence missed plays on (since 2026-12-08, AB-3: until then
+  the step was played again), the timings of the filters it played grown
+  for the later steps, and each duel keeps the silence it was played at and
+  each side's own (`gap_first_s`, `gap_second_s`); the pair's round with a
+  miss is answered and kept uncounted, its order heard again first. A pause
+  that took hold inside the lead (`mark`) or let the music through
+  (`music`) ends the sitting, its answers kept.
+- **Since 2026-12-08 (AB-3, B-319).** *Replays*: while a step waits for
+  its answer either side or both play again on a tap, at the step's
+  silence at least; an answer tapped meanwhile is taken once the replay is
+  over (`hqp_ab_duels.replays_first`, `replays_second`). *The chain plays
+  two fragments every step* — the one before, then the next (the check:
+  the one before, then theirs) — and the filters its answers can reach
+  next are warmed between two steps, never inside one, its screen saying
+  so. *Priors*: where the track's key has no mark of this engine build and
+  the conversion stays within its rate family, a filter is admitted on its
+  mark at the twin key (a 48 kHz track by the 44.1 kHz signal's speed at
+  the same multiple, 88.2 kHz by 96 kHz's, its margin the load's ratio) or
+  on an earlier build's of the same major (an HQPlayer update leaves every
+  mark an earlier build's) — never shown: before it plays, the warm-up reads
+  its speed with the benchmark's signal, the meter closed, and writes it as
+  a `sitting` sample, read wherever a benchmark point is; one too slow
+  there, or unread, leaves the sitting.
 - **The hold.** A sitting holds the output as the benchmark does
   (`PlaybackManager.hold`, label "Comparing filters"): nothing else drives
   HQPlayer, no surface names the filter, no listen is recorded. It drives
@@ -2723,7 +2745,13 @@ cooling — so Sautium measures it instead of predicting it
   one that keeps up — is never measured, during a run or by a later one. A
   refusal says nothing about speed and stops no climb: HQPlayer refuses the
   AHM modulators from 64× to 512× and runs them at 1024×. The owner's own
-  setting goes first and last (the thermal drift check); between them the
+  setting goes first and last (the thermal drift check) — since 2026-12-08
+  (AB-3) from the 48 kHz signal at a fixed rate of the 48 kHz family, a
+  conversion within the family (from the 44.1 kHz one some filters refuse
+  768 kHz, and a run then had no control; its 44.1 kHz point there is one of
+  the points across rate families), from the 44.1 kHz one at that family's
+  rates or Auto; a run that measured nothing opens its note with the first
+  setting that did not play and HQPlayer's reason; between them the
   ladders' starts with every point of a single rate, then the steps by their
   distance from the start, down before up, each shuffled — the dropout
   boundary shows where the ladders stop. Until 2026-10-03 every modulator was measured at every rate,

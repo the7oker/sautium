@@ -38,7 +38,7 @@ MIGRATIONS = [Path(__file__).resolve().parent.parent / "desktop" / "migrations" 
                            "041_hqp_run_return_point.sql",
                            "042_hqp_run_point_onset.sql",
                            "043_hqp_run_point_onset_backfill.sql", "071_hqp_bench_63.sql",
-                           "077_hqp_build_end.sql")]
+                           "077_hqp_build_end.sql", "097_ab_replays.sql")]
 
 
 def _status(**kw) -> TrackStatus:
@@ -222,7 +222,7 @@ def _ctx(conn, **kw):
 
 
 def _schema(conn):
-    """What 033 to 043 and 071 touch, as the catalogue describes it."""
+    """What 033 to 043, 071, 077 and 097 touch, as the catalogue describes it."""
     tables = ("hqp_endpoints", "hqp_benchmark_runs", "hqp_dsp_samples", "hqp_dsp_speed",
               "hqp_benchmark_points")
     return (
@@ -241,7 +241,7 @@ def _schema(conn):
     )
 
 
-def test_033_to_043_071_and_077_re_apply_and_build_what_001_declares():
+def test_033_to_043_071_077_and_097_re_apply_and_build_what_001_declares():
     name = "sautium_hqp_load_mig_test"
     admin, nb = _make_db(name)
     try:
@@ -309,6 +309,12 @@ def test_033_to_043_071_and_077_re_apply_and_build_what_001_declares():
         with conn.cursor() as cur:                 # a node that ran 071 before 077 existed
             cur.execute("""ALTER TABLE hqp_benchmark_points DROP COLUMN build_end, DROP COLUMN build_s;
                            DROP TYPE hqp_build_end""")
+            cur.execute(MIGRATIONS[-2].read_text())
+        assert _schema(conn) == declared
+        with conn.cursor() as cur:                 # a node that ran 077 before 097 existed
+            cur.execute("""ALTER TABLE hqp_dsp_samples DROP CONSTRAINT chk_hqp_dsp_samples_benchmark;
+                           ALTER TABLE hqp_dsp_samples ADD CONSTRAINT chk_hqp_dsp_samples_benchmark
+                             CHECK (source = 'benchmark' OR (run_id IS NULL AND dropout IS NULL))""")
             cur.execute(MIGRATIONS[-1].read_text())
         assert _schema(conn) == declared
         conn.close()
@@ -1025,3 +1031,53 @@ def test_072_names_the_points_hqplayer_answered_nothing_in_slow_start(db):
             cur.execute(delta.read_text())
     assert _q(db.conn, "SELECT shaper, result::text FROM hqp_benchmark_points ORDER BY shaper") == \
         [("A", "slow_start"), ("B", "unstarted")]
+
+
+# -- AB-3: a comparison by ear's speed play, and what may admit a filter there -------------
+
+def test_a_sitting_reading_is_read_where_a_benchmark_point_is(db):
+    """AB-3: a speed play outside a run ('sitting') supersedes the listens
+    before it, covers its key and, dropped out, moves the boundary."""
+    for v in (2.0, 2.2, 2.4):
+        hqp_load.write(_sample(db, v))
+    hqp_load.write(_sample(db, 1.4, source="sitting", dropout=False, settled=True, init_s=0.8,
+                           settle_s=5.0))
+    assert _q(db, "SELECT n, round(speed_p10::numeric, 2)::float, bench_at IS NOT NULL "
+                  "FROM hqp_dsp_speed") == [(1, 1.4, True)]
+    assert {k[2] for k in hqp_load.covered(_ctx(db))} == {"ASDM7ECv3"}
+    hqp_load.write(_sample(db, 0.9, shaper="B", source="sitting", dropout=True, settled=False))
+    assert hqp_load.thresholds(_ctx(db))["dropout_speed"] == pytest.approx(0.9)
+
+
+def _engine(db, engine):
+    with db.cursor() as cur:
+        cur.execute("UPDATE hqp_endpoints SET hqp_engine = %s WHERE id = %s", (engine, db.endpoint_id))
+
+
+def test_priors_this_builds_twin_then_earlier_builds_newest_first_never_another_major(db):
+    """AB-3 (B-319, Q17): for a 48 kHz track at 12.288 MHz with no mark of
+    6.2.4 there — this build's mark at the 44.1 kHz twin (11.2896 MHz)
+    first, then an earlier build of 6.x at the track's own key, then at its
+    twin, newest first; a dropout admits nothing, 5.x nothing."""
+    twin = dict(src_rate=44100, rate_out=11289600)
+    own = dict(src_rate=48000, rate_out=12288000)
+    marks = {"6.2.4": [("A", 3.0, twin)],
+             "6.2.3": [("A", 0.5, own), ("B", 1.4, own), ("D", 1.1, own)],
+             "6.2.2": [("B", 3.0, own), ("C", 2.0, twin), ("D", 1.9, own)],
+             "5.36.3": [("E", 4.0, own)]}
+    for engine, rows in marks.items():
+        _engine(db, engine)
+        for name, speed, at in rows:
+            hqp_load.write(_sample(db, speed, filter=name, source="benchmark", settled=True,
+                                   dropout=name == "D" and engine == "6.2.3", **at))
+    _engine(db, "6.2.4")
+    got = hqp_load.priors(_ctx(db, engine="6.2.4"), filter="A", shaper="ASDM7ECv3", src_channels=2,
+                          **own)
+    assert {n: (p["speed"], p["engine"], p["src"]) for n, p in got.items()} == {
+        "A": (3.0, None, 44100), "B": (1.4, "6.2.3", None), "C": (2.0, "6.2.2", 44100),
+        "D": (1.9, "6.2.2", None)}
+    assert got["A"]["k"] == pytest.approx(48000 / 44100) and got["B"]["k"] == 1.0
+    assert got["A"]["out"] == 11289600
+    # a 44.1 kHz track has no twin: only the earlier builds at its own key
+    assert hqp_load.priors(_ctx(db, engine="6.2.4"), filter="A", shaper="ASDM7ECv3", src_channels=2,
+                           **twin).keys() == {"C"}

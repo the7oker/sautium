@@ -5,7 +5,11 @@ when a sitting stops (sautium-private AB-1-DESIGN §1.1, §4, §14.3–§14.6,
 
 **Who is compared.** A filter HQPlayer lists now, that this host keeps up
 with at the track's rates (hqp_load class ok or tight — never one not
-measured here), whose ratio class reaches the output rate, and — in the
+measured here; since AB-3, where the track's own key has no mark of this
+build and the conversion stays in its rate family, one a prior admits —
+its twin key's mark or an earlier build's keeping up with the load's ratio
+to spare (hqp_load.priors) — read by the warm-up before it plays),
+whose ratio class reaches the output rate, and — in the
 chain, which waits for the atlas (Q1) — that the atlas measured in the
 track's context; an identical group is heard once, by its fastest member
 here, and never the champion's own. Each one left out is counted with its
@@ -25,15 +29,19 @@ largest contrast open. The brackets of a context are its logged duels
 replayed (replay), so the next sitting resumes the search. This is an order
 of questions: nothing here is shown, and nothing sorts a list by it.
 
-**The pool.** Every filter a sitting may play is warmed up first (§2.3), so
-the search runs on a pool: the probes its answer tree reaches first,
-breadth-first, at most POOL_MAX of them (level A: a sitting of the whole
-screened list would warm up for minutes).
+**The pool follows the answers** (AB-3 Q15, the owner 2026-12-08: "If there
+are pauses between listening, a person forgets how the previous one
+sounded"). Every filter a sitting plays is warmed up first (§2.3): up front
+the probes its answer tree reaches first, breadth-first, at most POOL_MAX
+(pool), and after each answer the ones the tree reaches next from where the
+answers left it (pool again, AHEAD steps deep) — warmed between two steps,
+never inside one. The search runs on every candidate.
 
-**The chain** (§1.1): step one plays the champion then a probe; every
-later step one new probe after the last fragment heard; after "worse" the
-champion plays again first (check_step), and that replay is the focus
-check — failed ("no difference" or "worse" on it), the answers since the
+**The chain** (§1.1): every step plays two fragments back to back at its P:
+step one the champion then a probe, every later step the fragment heard
+last then a new probe (AB-3 Q15: what is compared is always heard in the
+step); after "worse" the one before then the champion (check_step), and
+that is the focus check — failed ("no difference" or "worse" on it), the answers since the
 last passed check are set aside and a swap among them undone. "Better"
 swaps at once (after the cost sheet when the probe costs clearly more,
 §5.2); "no difference" keeps the faster one when it is more than 10 %
@@ -42,7 +50,9 @@ faster (Q13). CHAIN_STEPS probes a sitting (Q5).
 **Two filters, blind** (§14.3): their current filter against one they chose,
 in blocks of two rounds, each side first once a block in a drawn order;
 stopped by two "no difference", a clear preference (a flat Beta prior,
-P(p > ½) ≥ PAIR_SURE) or PAIR_CAP rounds.
+P(p > ½) ≥ PAIR_SURE) or PAIR_CAP rounds heard. A round whose pauses came
+out uneven (AB-3 Q12) is answered and kept uncounted: the stops read the
+counted ones, and its order goes back to the head of its block.
 """
 
 import math
@@ -56,6 +66,9 @@ AXES = ("phase", "cutoff", "ringing")
 PHASE_AT = {"linear": 0.0, "intermediate": 0.5, "minimum": 1.0}
 CHAIN_STEPS = 6                   # Q5
 POOL_MAX = 10
+# How deep the tree is warmed ahead after each answer: the next step's probe
+# and the probes of its three answers (Q15)
+AHEAD = 2
 CHEAPER_BY = 1.10                 # Q13: "no difference" keeps one more than 10 % faster
 COSTLY_UNDER = 0.5                # Q14: a probe under half the champion's speed …
 PAIR_CAP = 10
@@ -95,16 +108,23 @@ class Filter:
     asked: Optional[str] = None
     # Never asked, a neighbour on its ladder answering for it: that rate (Hz)
     implied_from: Optional[int] = None
+    # No mark at the track's key (klass None): its prior's (hqp_load.priors:
+    # the twin key's, an earlier build's) — the speed there, and 'ok' when
+    # that keeps up with the load's ratio to spare, 'slow' when not; a choice
+    # of what to play, never shown
+    prior_speed: Optional[float] = None
+    prior: Optional[str] = None
 
     @property
     def runs(self) -> bool:
-        return self.klass in ("ok", "tight")
+        return self.klass in ("ok", "tight") or (self.klass is None and self.prior == "ok")
 
 
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
-REASONS = ("not_measured_here", "too_slow", "rate", "not_in_atlas", "too_heavy", "slow_start", "long_start",
-           "refused", "unstarted", "identical", "other_rate", "late", "listed")
+REASONS = ("not_measured_here", "too_slow", "prior_slow", "warm_slow", "rate", "not_in_atlas", "too_heavy",
+           "slow_start", "long_start", "refused", "unstarted", "unread", "identical", "other_rate", "late",
+           "listed")
 
 
 @dataclass
@@ -161,9 +181,12 @@ def screen(filters: Sequence[Filter], champion: Filter, *, atlas: bool) -> Scree
         else:
             out.leave(why, f.name)
     best: Dict[str, Filter] = {}
+
+    def fast(f: Filter) -> Tuple[bool, float]:
+        # a member measured here before one a prior admits
+        return (f.speed is not None, f.speed if f.speed is not None else f.prior_speed or 0.0)
     for f in eligible:
-        if atlas and f.group is not None and (f.group not in best
-                                             or (f.speed or 0) > (best[f.group].speed or 0)):
+        if atlas and f.group is not None and (f.group not in best or fast(f) > fast(best[f.group])):
             best[f.group] = f
     for f in eligible:
         if atlas and f.group is not None and best[f.group] is not f:
@@ -195,8 +218,8 @@ def seconds(filters: Sequence[Filter], champion: Filter, *, atlas: bool) -> Scre
 
 
 def _refusal(f: Filter, atlas: bool) -> Optional[str]:
-    if f.klass is None:
-        return f.asked or "not_measured_here"
+    if f.klass is None and f.prior != "ok":
+        return "prior_slow" if f.prior == "slow" else f.asked or "not_measured_here"
     if not f.runs:
         return "too_slow"
     if not f.reaches:
@@ -352,9 +375,11 @@ def replay(search: Search, duels: Iterable[Mapping[str, Any]]) -> Search:
     return search
 
 
-def pool(search: Search, *, steps: int = CHAIN_STEPS, limit: int = POOL_MAX) -> List[str]:
+def pool(search: Search, *, steps: int = CHAIN_STEPS, limit: Optional[int] = None) -> List[str]:
     """The filters the chain's answers reach first, breadth-first over the
-    three answers to each probe, at most `limit` — what the warm-up plays."""
+    three answers to each probe, at most `limit` (POOL_MAX) — what the
+    warm-up plays."""
+    limit = POOL_MAX if limit is None else limit
     out: List[str] = []
     level = [search.copy()]
     for _ in range(steps):
@@ -434,7 +459,7 @@ class Chain:
         if self.pending is not None:
             return self.pending
         if self._check_due:
-            self.pending = Step("check", [self.champion])
+            self.pending = Step("check", [self.last, self.champion])
             return self.pending
         if self.steps_left <= 0:
             self.ended = "done"
@@ -443,7 +468,7 @@ class Chain:
         if probe is None:
             self.ended = "done"
             return None
-        plays = [self.champion, probe.name] if self.last is None else [probe.name]
+        plays = [self.last or self.champion, probe.name]
         self.pending = Step("first" if self.last is None else "next", plays, probe)
         return self.pending
 
@@ -471,7 +496,7 @@ class Chain:
                 self.champion = self.checked
                 self.ended = "break"
             return d
-        ref = step.plays[-2] if len(step.plays) > 1 else self.last
+        ref = step.plays[0]
         probe = step.probe
         self.steps_left -= 1
         d = self._duel(ref, probe.name, _ANSWER[outcome], axis=probe.axis)
@@ -557,12 +582,16 @@ class Pair:
             self.pending = self.block.pop(0)
         return self.pending
 
-    def answer(self, answer: str) -> Duel:
-        """'first' | 'second' | 'same' — which of the two heard they preferred."""
+    def answer(self, answer: str, counted: bool = True) -> Duel:
+        """'first' | 'second' | 'same' — which of the two heard they preferred;
+        not `counted` when its pauses came out uneven: its order is heard
+        again first in the block."""
         first, second = self.pending
         self.pending = None
-        d = Duel(len(self.duels) + 1, first, second, answer)
+        d = Duel(len(self.duels) + 1, first, second, answer, counted=counted)
         self.duels.append(d)
+        if not counted:
+            self.block.insert(0, (first, second))
         k, m, same = self.counts()
         if same >= PAIR_SAME_STOP:
             self.ended, self.why = "done", "same"
@@ -573,9 +602,11 @@ class Pair:
         return d
 
     def counts(self) -> Tuple[int, int, int]:
-        """(picks of yours, picks of the other, no difference)."""
+        """(picks of yours, picks of the other, no difference) — counted rounds."""
         k = m = same = 0
         for d in self.duels:
+            if not d.counted:
+                continue
             if d.answer == "same":
                 same += 1
                 continue
@@ -628,11 +659,11 @@ def silence(plays: Sequence[Timing], lead_s: float, ref: Optional[Timing] = None
     the end of the fragment before it in the step (the tail of each one
     followed by another), its own start to its first frame, the lead of
     `lead_s` and its resume's way to the output — plus MARGIN_S. `ref`, the
-    fragment heard last that a one-fragment step is compared with, counts
-    as one of its plays: the two silences are equal whenever the reference's
-    own step needed no more — the end before it in a two-fragment step (a
-    tail) is a part of that step's P that a one-fragment step, after a tap,
-    has not, so a chain's next step after its first can be shorter by it."""
+    side a one-fragment play is compared with (AB-3: a side played again
+    alone, every step playing two), counts as one of its plays: the two
+    silences are equal whenever the reference's own step needed no more — a
+    replay is never played under its step's P all the same (its caller's
+    floor)."""
     needs = list(plays) + ([ref] if ref is not None else [])
     return (max([t.tail for t in plays[:-1]], default=0.0)
             + max(t.start + t.grown + lead_s + t.r for t in needs) + MARGIN_S)
