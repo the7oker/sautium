@@ -1022,12 +1022,18 @@ def machine_state(conn) -> dict:
                         (BIRTH_PRESET_STEP,))
             marked = cur.fetchone()[0]
         cur.execute("SELECT to_regclass('public.host_requests') IS NOT NULL, "
-                    "to_regclass('public.hqp_endpoints') IS NOT NULL")
-        has_requests, has_endpoints = cur.fetchone()
+                    "to_regclass('public.hqp_endpoints') IS NOT NULL, "
+                    "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
+                    "AND table_name = 'host_requests' AND column_name = 'root')")
+        has_requests, has_endpoints, has_root = cur.fetchone()
         requests: list = []
         if has_requests:
-            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at, root "
-                        "FROM host_requests")
+            # The replaced database may predate a delta this code knows (the
+            # code updated, the node not started since): a column it lacks
+            # reads as NULL, as a table it lacks reads as no rows.
+            root = "root" if has_root else "NULL"
+            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at, "
+                        f"{root} FROM host_requests")
             requests = cur.fetchall()
         hqp: list = []
         if has_endpoints:
