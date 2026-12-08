@@ -310,7 +310,8 @@ def test_the_settings_follow_filter_and_hqplayer_on_this_computer_is_last():
     assert filter_to_settings.count("</section>") == 1 and "<section" not in filter_to_settings
     assert body.rstrip().removesuffix("`;").rstrip().endswith('<div data-hqp-here>${hereShown.here}</div>')
     assert body.count("data-hqp-here") == 2
-    listen = _renderer_part("\n      `;\n\n", "onHereClick));\n")
+    after = SOURCE.index("<div data-hqp-here>${hereShown.here}</div>")
+    listen = SOURCE[after:SOURCE.index("onHereClick));\n", after)]
     assert "body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')" in listen
     # an empty holder is a bare block: no rule gives it a margin or a padding
     css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
