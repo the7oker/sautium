@@ -129,13 +129,19 @@ def elect_analysis_source(db: Session, track_id) -> None:
 
 _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL"
 
-# An album row another author gave (a seed's, a share's): its group — or its
-# having none —, its confidence, its title and its year stay as given; no
-# derivation of this node's writes one (B-267 (b)). Until 2026-12-08
-# (CARRY-BY-ID-1) the test was the author's seal on the row, which a write
-# would shed; the album layer is unsealed since. Formatted with the row's
+# An album row another author gave with its tracklist (a seed's pick, a
+# share's album with MusicBrainz's places): its group — or its having none —,
+# its confidence, its title and its year stay as given; no derivation of this
+# node's writes one (B-267 (b)). Until 2026-12-08 (CARRY-BY-ID-1) the test was
+# the author's seal on the row, which a write would shed; the album layer is
+# unsealed since. An imported row with no imported slot — a share's owned
+# album that MusicBrainz gave no places, its copy's tags no longer a
+# tracklist — has no structure of its author's to keep: this node's
+# discography writes MusicBrainz's tracklist into it, and the shared tracks'
+# analysis stands on the slots that name their ids. Formatted with the row's
 # alias.
-AUTHORED_ELSEWHERE = "{a}.imported"
+AUTHORED_ELSEWHERE = ("({a}.imported AND EXISTS (SELECT 1 FROM album_tracks ats"
+                      " WHERE ats.album_id = {a}.id AND ats.imported))")
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:
@@ -155,8 +161,8 @@ def _shed_track_seals(db: Session, track_id: str, kinds=ANALYSIS_KINDS) -> None:
     Every seal payload binds the track uuid (segment_payload /
     features_payload / instruments_payload), so after the uuid changed the
     stored signatures verify against a uuid the row no longer carries — the
-    album_tracks / track_mbids guards shed theirs on the cascaded track_id
-    change, these tables have no track_id in their guard. sign_audio
+    track_mbids guard sheds its own on the cascaded track_id change, these
+    tables have no track_id in their guard. sign_audio
     re-seals on its next pass; nothing travels unsigned in between."""
     if "embeddings" in kinds:
         db.execute(text(f"""

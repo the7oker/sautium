@@ -295,8 +295,8 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   finds none is a copy that matched nothing, no evidence against the group).
   The mint's (no confidence: the album holds its tracklist), the positional
   tier's, the AI canon's, the person's and one another node gave
-  (`identity.AUTHORED_ELSEWHERE`: `imported`, B-267 (b) — until 2026-12-08
-  the author's seal on the row) stay; a group kept against the plan's other
+  (`identity.AUTHORED_ELSEWHERE`: `imported` with an imported slot, B-267
+  (b) — until 2026-12-08 the author's seal on the row) stay; a group kept against the plan's other
   or none is counted (`held_groups_kept`). The resolve reads the copy against
   the group the album holds (`_HELD_GROUP_SQL` → the re-pick's `_agroup`). A
   minted group an apply of before cleared comes back at the start of the
@@ -304,19 +304,33 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   no confidence whose slots are one release's whole tracklist — each its
   track at its place, the release no other — under that release's one
   group, as the mint wrote it.
-- **A seed pick's tracklist is MusicBrainz's, written whole** (since
-  2026-12-08, CARRY-BY-ID-1): the discography run writes it for each of the
-  artist's picks, owned or not, over whatever rows the pick holds, and
-  writes nothing where they already are its places — (disc, position,
-  recording, length), never their tracks, which `slots_onto_copies` puts on
-  a copy's (`discography._agrees`); a pick whose answer is still asked for
-  keeps its rows until the answer wakes the run. The seed's import lands a
+- **A seed pick's tracklist is MusicBrainz's as the master derives it**
+  (since 2026-12-08, CARRY-BY-ID-1). The master writes it; a receiver takes
+  it whole from the seed and never re-mints it — a re-mint would re-key the
+  author's tracks and shed the seals of their analysis on every receiver
+  whose derivation differs. The discography run writes it for each of the
+  artist's picks, owned or not, that holds no imported row, over the rows
+  this node wrote, and writes nothing where they already are its places —
+  (disc, position, recording, length), never their tracks, which
+  `slots_onto_copies` puts on a copy's (`discography._agrees`); a pick whose
+  answer is still asked for keeps its rows until the answer wakes the run.
+  For a pick with a copy here the release is a fully timed one first, then
+  the one holding most of the copy's files' recordings, then the modal shape
+  (`_pick_order`'s `covering`): the edition whose audio the node analysed.
+  A file whose recording no release of the group holds is another recording
+  and has no slot. The seed's import lands a
   pick's tracklist as the bundle states it (`seed_import._clear_pick_places`:
   the pick's other rows go, a track nothing holds any more with them). The
   rows a copy's tags had written on a pick went with delta 093, which made
   those picks' artists due for this run. The mint never renames a copy's
   file's track (`_carry_rekeyed_slots`). An owned album's page stays its
   files': a pick's tracklist adds nothing to it (B-312, the owner's word).
+- **A share's owned album arrives with MusicBrainz's places or none**
+  (CARRY-BY-ID-1): an imported album with no imported slot is open to this
+  node's discography, which writes MusicBrainz's tracklist into it; the
+  shared tracks' analysis stands on the slots that name their ids (a file's
+  track id is its title and artist by MusicBrainz, `file_identity`, as the
+  mint's is).
 - **A seed's or a share's slot takes the place of this node's track of its
   recording** (`seed_import._take_places`): where an incoming row finds its
   place held for another track of the same recording by an imported row or

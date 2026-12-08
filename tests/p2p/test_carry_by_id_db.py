@@ -80,13 +80,14 @@ def _track(cur, title: str, artist: str, anchor: str = None) -> str:
     return track
 
 
-def _owned(cur, track: str) -> None:
+def _owned(cur, track: str) -> str:
     album = str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Copy')", (album,))
     cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/m') RETURNING id",
                 (album,))
     cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path) VALUES (%s, %s, %s)",
                 (track, cur.fetchone()[0], f"/m/{track}.flac"))
+    return album
 
 
 def _offered(conn) -> dict:
@@ -138,10 +139,26 @@ def test_an_owned_track_is_matched_by_its_binding_alone(carrier):
     assert wanted["track_mbids"] == []                  # its own binding is held
     taken = sync_queries.wanted_for_push(carrier, "segments", [{"track_uuid": track}], 100)
     assert [it["track_uuid"] for it in taken] == [track]
-    # a binding pushed for it names this node's recording, or is not taken
+
+
+def test_a_pushed_binding_names_the_recording_of_the_tracks_slot_or_is_not_taken(carrier):
+    """An owned track with a MusicBrainz place and no binding of its own:
+    a binding pushed for it is taken for the slot's recording alone."""
+    recording = str(uuid.uuid4())
+    with carrier.cursor() as cur:
+        track = _track(cur, "Rare B-side", str(uuid.uuid4()))
+        _owned(cur, track)
+        album = str(uuid.uuid4())
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'LP', %s)",
+                    (album, str(uuid.uuid4())))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid)
+                       VALUES (%s, %s, 1, %s)""", (album, track, recording))
     other = sync_queries.wanted_for_push(
         carrier, "track_mbids", [{"track_uuid": track, "recording_mbid": str(uuid.uuid4())}], 100)
     assert other == []
+    same = sync_queries.wanted_for_push(
+        carrier, "track_mbids", [{"track_uuid": track, "recording_mbid": recording}], 100)
+    assert [it["track_uuid"] for it in same] == [track]
 
 
 def test_a_damaged_id_is_never_asked_for_and_never_taken(pusher, carrier):
@@ -171,3 +188,41 @@ def test_a_damaged_id_is_never_asked_for_and_never_taken(pusher, carrier):
     pushed = sync_queries.PULL_HANDLERS["segments"](pusher, [raw])
     assert pushed["items"]                                      # what a stray push would carry
     assert sync_queries.wanted_for_push(carrier, "segments", pushed["items"], 100) == []
+
+
+def test_an_owned_picks_tracks_are_left_out_of_the_announce_tail_by_its_files(pusher):
+    """A seed pick held as a copy with no tracklist row: its files' tracks
+    are the pick's, as a tracklist's would be — the seed announces them."""
+    with pusher.cursor() as cur:
+        picked = _track(cur, "Picked", str(uuid.uuid4()), anchor="name_exact")
+        cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (_owned(cur, picked),))
+        seal_track(cur, AUTHOR, picked, MODEL, recording=str(uuid.uuid4()), first_hand=True)
+        rare_artist = str(uuid.uuid4())
+        rare = _track(cur, "Rare", rare_artist, anchor="name_exact")
+        _owned(cur, rare)
+        seal_track(cur, AUTHOR, rare, MODEL, recording=str(uuid.uuid4()), first_hand=True)
+    tail = sync_queries.db_query(pusher, sync_queries.ANNOUNCE_TAIL_SQL, [10])
+    assert [r["artist_uuid"] for r in tail] == [rare_artist]
+
+
+def test_an_owned_albums_session_snapshot_is_its_copys_files(pusher):
+    """An album session whose live queue a foreign one replaced: the
+    snapshot is the album's own tracks, its copy's files in their order."""
+    from psycopg2.extras import RealDictCursor
+    from playback.sessions import _snapshot_slots_for
+    with pusher.cursor() as cur:
+        first = _track(cur, "First", str(uuid.uuid4()))
+        album = _owned(cur, first)
+        second = str(uuid.uuid4())
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Second')", (second,))
+        cur.execute("SELECT album_variant_id FROM media_files WHERE track_id = %s", (first,))
+        variant = cur.fetchone()[0]
+        cur.execute("UPDATE media_files SET track_number = 2 WHERE track_id = %s", (first,))
+        cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, track_number) "
+                    "VALUES (%s, %s, '/m/second.flac', 1)", (second, variant))
+        cur.execute("SELECT track_id::text, id FROM media_files")
+        files = dict(cur.fetchall())
+    with pusher.cursor(cursor_factory=RealDictCursor) as cur:
+        snapshot = _snapshot_slots_for(cur, {"origin": "album", "origin_album_id": album},
+                                       [(str(uuid.uuid4()), None, None)])
+    assert snapshot == [(second, files[second], album), (first, files[first], album)]

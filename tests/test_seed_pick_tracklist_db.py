@@ -1,10 +1,12 @@
 """A seed pick's tracklist is MusicBrainz's, written whole (CARRY-BY-ID-1):
-the discography run writes it over whatever rows the pick holds — an
-imported row, its own mint of another release, a copy's tags of before — for
-a pick owned or not, and writes nothing where the rows already are its
-places; the seed's import lands a pick's tracklist as the bundle states it,
-and a bundle of seed v4's shape (seal columns on its albums and slots) still
-imports. On a real PostgreSQL built from the migrations, a node with the
+the discography run writes it over the rows this node wrote — its own mint
+of another release, a copy's tags of before — for a pick owned or not, and
+writes nothing where the rows already are its places; for a pick held as a
+copy, the edition holding the copy's recordings; never over a row another
+node gave (the seed's, written whole by its import — a re-mint would re-key
+the author's tracks and shed the seals of their analysis). The seed's import
+lands a pick's tracklist as the bundle states it, and a bundle of seed v4's
+shape (seal columns on its albums and slots) still imports. On a real PostgreSQL built from the migrations, a node with the
 dump (tests/mb_fakes.py) — skipped without a cluster."""
 
 import sys
@@ -30,6 +32,9 @@ RG = "5a1d0000-0000-4000-8000-000000000111"
 R = "5a1d0000-0000-4000-8000-000000000121"
 REC1 = "5a1d0000-0000-4000-8000-000000000131"
 REC2 = "5a1d0000-0000-4000-8000-000000000132"
+REC3 = "5a1d0000-0000-4000-8000-000000000133"
+R2 = "5a1d0000-0000-4000-8000-000000000122"
+R3 = "5a1d0000-0000-4000-8000-000000000123"
 SEAL = {"author_pubkey": "ab" * 32, "signature": "cd" * 64}
 
 
@@ -76,29 +81,36 @@ def _written(cur, album_id: str) -> list:
 MUSICBRAINZ = [(1, "Get the Devil Out", REC1, 200000), (2, "Other Side", REC2, 180000)]
 
 
-def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node):
-    """A pick with no copy, holding an earlier seed's rows that are not this
-    release's places: one too long, one beside the release's last place. The
-    run writes MusicBrainz's tracklist whole; the next writes nothing."""
-    from discography import sync_artist_discography
+def _pick_with_rows(cur, imported: bool) -> tuple:
+    """A pick with no copy holding rows that are not the release's places:
+    one too long, one beside the release's last place."""
     from uuid_utils import album_uuid, artist_uuid, track_uuid
     aid = str(artist_uuid(ARTIST))
     album = str(album_uuid("Out of My Province", ARTIST))
     stray = str(track_uuid("Hidden Track", ARTIST))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (aid, ARTIST))
+    _bound(cur, aid)
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) "
+                "VALUES (%s, 'Out of My Province', %s, %s)", (album, RG, imported))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (album, aid))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Get the Devil Out'), (%s, 'Hidden Track')",
+                (str(track_uuid("Get the Devil Out", ARTIST)), stray))
+    cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid,
+                                             length_ms, imported)
+                   VALUES (%s, %s, 1, 1, %s, 205000, %s), (%s, %s, 1, 3, NULL, 60000, %s)""",
+                (album, str(track_uuid("Get the Devil Out", ARTIST)), REC1, imported,
+                 album, stray, imported))
+    _pick(cur, album)
+    return aid, album
+
+
+def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node):
+    """A pick with no copy, holding this node's own rows of another release:
+    the run writes MusicBrainz's tracklist whole; the next writes nothing."""
+    from discography import sync_artist_discography
     with node.cursor() as cur:
-        cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (aid, ARTIST))
-        _bound(cur, aid)
-        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) "
-                    "VALUES (%s, 'Out of My Province', %s, TRUE)", (album, RG))
-        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
-                    (album, aid))
-        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Get the Devil Out'), (%s, 'Hidden Track')",
-                    (str(track_uuid("Get the Devil Out", ARTIST)), stray))
-        cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid,
-                                                 length_ms, imported)
-                       VALUES (%s, %s, 1, 1, %s, 205000, TRUE), (%s, %s, 1, 3, NULL, 60000, TRUE)""",
-                    (album, str(track_uuid("Get the Devil Out", ARTIST)), REC1, album, stray))
-        _pick(cur, album)
+        aid, album = _pick_with_rows(cur, imported=False)
 
     first = sync_artist_discography(aid, ARTIST)
     assert (first["status"], first["picks"]) == ("success", 1)
@@ -110,6 +122,59 @@ def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node)
     assert (again["status"], again["picks"], again["tracks"]) == ("success", 0, 0)
     with node.cursor() as cur:
         assert _slots(cur, album) == MUSICBRAINZ and _written(cur, album) == written
+
+
+def test_a_pick_holding_the_seeds_rows_is_left_as_its_author_wrote_it(node):
+    """The same rows, imported: the seed's tracklist stands, its tracks keep
+    their ids (and their analysis its seals)."""
+    from discography import sync_artist_discography
+    with node.cursor() as cur:
+        aid, album = _pick_with_rows(cur, imported=True)
+        held = _slots(cur, album)
+
+    run = sync_artist_discography(aid, ARTIST)
+    assert (run["status"], run["picks"]) == ("success", 0)
+    with node.cursor() as cur:
+        assert _slots(cur, album) == held
+
+
+def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node):
+    """Two editions of two tracks and one of three: with no copy the pick is
+    the two (the most releases' shape); a copy of the three — its files'
+    recordings all on that edition — makes it the three, on the files' own
+    tracks."""
+    from discography import sync_artist_discography
+    from mb_fakes import Slice as S
+    with node.cursor() as cur:
+        cur.execute("SELECT release_group, artist_credit FROM mb_release WHERE gid = %s", (R,))
+        group, credit = cur.fetchone()
+        s = S(cur)
+        s.release(R2, "Out of My Province", group, credit,
+                  [("Get the Devil Out", 200000, REC1), ("Other Side", 180000, REC2)])
+        s.release(R3, "Out of My Province", group, credit,
+                  [("Get the Devil Out", 200000, REC1), ("Other Side", 180000, REC2),
+                   ("Bonus Demo", 100000, REC3)])
+        lib = Library(cur, ARTIST)
+        _bound(cur, lib.id)
+        album = lib.album("Out of My Province", [("Get the Devil Out", 200.0), ("Other Side", 180.0),
+                                                 ("Bonus Demo", 100.0)])
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (RG, album))
+        _pick(cur, album)
+        cur.execute("""UPDATE media_files mf SET recording_mbid = v.rec::uuid
+                         FROM tracks t, (VALUES ('Get the Devil Out', %s), ('Other Side', %s),
+                                                ('Bonus Demo', %s)) v(title, rec)
+                        WHERE t.id = mf.track_id AND t.title = v.title""", (REC1, REC2, REC3))
+        cur.execute("SELECT mf.track_id::text, t.title FROM media_files mf JOIN tracks t ON t.id = mf.track_id")
+        files = {title: tid for tid, title in cur.fetchall()}
+
+    run = sync_artist_discography(lib.id, ARTIST)
+    assert (run["status"], run["picks"]) == ("success", 1)
+    with node.cursor() as cur:
+        assert _slots(cur, album) == MUSICBRAINZ + [(3, "Bonus Demo", REC3, 100000)]
+        cur.execute("SELECT position, track_id::text FROM album_tracks WHERE album_id = %s ORDER BY position",
+                    (album,))
+        assert cur.fetchall() == [(1, files["Get the Devil Out"]), (2, files["Other Side"]),
+                                  (3, files["Bonus Demo"])]
 
 
 def test_a_copied_picks_tracklist_is_musicbrainzs_on_its_files_tracks_and_a_bonus_file_writes_no_slot(node):
@@ -193,3 +258,50 @@ def test_the_seeds_import_lands_a_picks_tracklist_as_the_bundle_states_it(node, 
         assert cur.fetchone() == (1,)
         cur.execute("SELECT imported FROM albums WHERE id = %s", (album,))
         assert cur.fetchone() == (False,)                     # the node's own row stays its own
+
+
+@pytest.mark.parametrize("group", [RG, None], ids=["grouped", "no_group"])
+def test_a_shared_owned_album_with_no_slots_takes_musicbrainzs_tracklist_on_the_shared_tracks(node, group):
+    """A friend's share of an owned album: its files' tracks and their
+    analysis, the album with its group or none, no tracklist row (its copy's
+    tags are none). The album is open to this node's discography, which gives
+    it its group and writes MusicBrainz's tracklist on the shared tracks (a
+    file's track id is its title and artist by MusicBrainz, as the mint's is);
+    their analysis stands, its seals whole."""
+    import seed_import
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from desktop import sync_client
+    from discography import sync_artist_discography
+    from tests.p2p.sealed_records import seal_track
+    from uuid_utils import album_uuid, artist_uuid, track_uuid
+    aid = str(artist_uuid(ARTIST))
+    album = str(album_uuid("Out of My Province", ARTIST))
+    tracks = [str(track_uuid(title, ARTIST)) for _, title, _, _ in MUSICBRAINZ]
+    model = sync_client.model_uuid("clap")
+    share = {
+        "artists": [{"id": aid, "name": ARTIST}],
+        "albums": [{"id": album, "title": "Out of My Province", "musicbrainz_id": group}],
+        "album_artists": [{"album_id": album, "artist_id": aid, "role": "primary"}],
+        "tracks": [{"id": t, "title": title} for t, (_, title, _, _) in zip(tracks, MUSICBRAINZ)],
+        "track_artists": [{"track_id": t, "artist_id": aid, "role": "primary"} for t in tracks]}
+    seed_import.insert_structural(node, share, fold=False)
+    with node.cursor() as cur:
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512) "
+                    "ON CONFLICT DO NOTHING", (model,))
+        seal_track(cur, Ed25519PrivateKey.generate(), tracks[0], model, recording=REC1)
+        _bound(cur, aid)
+        cur.execute("SELECT imported FROM albums WHERE id = %s", (album,))
+        assert cur.fetchone() == (True,)
+
+    run = sync_artist_discography(aid, ARTIST)
+    assert run["status"] == "success"
+    with node.cursor() as cur:
+        cur.execute("SELECT musicbrainz_id::text FROM albums WHERE id = %s", (album,))
+        assert cur.fetchone() == (RG,)
+        assert _slots(cur, album) == MUSICBRAINZ
+        cur.execute("SELECT track_id::text FROM album_tracks WHERE album_id = %s ORDER BY position", (album,))
+        assert [r[0] for r in cur.fetchall()] == tracks
+        cur.execute("""SELECT count(*), count(es.signature) FROM embedding_segments es
+                         JOIN embeddings e ON e.id = es.embedding_id WHERE e.track_id = %s""", (tracks[0],))
+        n, sealed = cur.fetchone()
+        assert n == sealed > 0

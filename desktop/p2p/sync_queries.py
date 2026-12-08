@@ -833,7 +833,8 @@ def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
     """Of the items a peer PUSHED, the ones this node takes — what its own
     answer to an offer (wanted_tracks) would have named: a track this node
     knows by a recording MBID, a tracklist slot's or its own binding's — for
-    a binding, that very recording —,
+    a binding, that very recording, which only a slot's can name (a track
+    with a binding of its own lacks none) —,
     lacking the category, owned or, with the phantom layer on, phantom: one
     carried here already (_CARRIED: another author's analysis of it, of any
     kind, is here — what follows adds nothing to carry) or holding analysis
@@ -975,6 +976,12 @@ ANNOUNCE_TAIL_SQL = f"""
          SELECT 1 FROM seed_picks sp
          JOIN album_tracks at2 ON at2.album_id = sp.album_id
         WHERE at2.track_id = x.track_id
+     )
+       AND NOT EXISTS (
+         SELECT 1 FROM owned_files f
+         JOIN album_variants av ON av.id = f.album_variant_id
+         JOIN seed_picks sp ON sp.album_id = av.album_id
+        WHERE f.track_id = x.track_id
      )
      GROUP BY ta.artist_id
      ORDER BY MAX(ab.listeners) ASC NULLS FIRST
