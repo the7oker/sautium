@@ -293,7 +293,7 @@ class _Run:
         walk._skip_addrs = None
         walk.db, walk._lookup_nodes_safe, walk._probe_candidates = db, lookup, probe
         walk._measure_network = measure
-        walk._push_to_carrier = lambda api, progress: self.carried.append(api.base_url)
+        walk._push_to_carrier = lambda api, capabilities, progress: self.carried.append(api.base_url)
         monkeypatch.setattr(sync_walk, "SyncClient", _Client)
         monkeypatch.setattr(sync_walk.node_hints, "fetch", lambda cap: [])
         monkeypatch.setattr(sync_walk.node_hints, "total", lambda cap: None)
