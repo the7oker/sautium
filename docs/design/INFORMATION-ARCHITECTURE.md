@@ -58,7 +58,7 @@ and interaction patterns for the mobile-first Sautium web UI. It is
 | 🏠 | Home | Personalised entry: favourite artists, recommendations, new in library, listening history |
 | 🔍 | Discovery | Search + advanced filters + shuffle-mosaic |
 | 👥 | Friends | Chat + invite flows (MVP == current interface) |
-| ☰ | More | HQPlayer / Audio output / Profile / Library / Streaming library / Offline databases / AI assistant / Sync & P2P — bottom-sheet drawer |
+| ☰ | More | HQPlayer / Audio output / Profile / My gear / Library / Streaming library / Offline databases / AI assistant / Network / This machine / Support — bottom-sheet drawer |
 
 ### AI — FAB only
 
@@ -266,9 +266,13 @@ inside it.
 
 The Web UI carries the Sautium mark as favicon and touch icon and a
 web-app manifest (`site.webmanifest`, `display: standalone`, since
-2026-09-22), so "Add to Home Screen" installs it under its own name and
-opens it without the browser's chrome — a pushed screen's own chevron
-(`goBack`) is then the visible way back.
+2026-09-22). On an iPhone "Add to Home Screen" opens it as a web app
+without the browser's chrome (WebKit opens every site added there so) —
+a pushed screen's own chevron (`goBack`) is then the visible way back.
+Chrome on Android installs only a secure origin: over the LAN's plain
+HTTP its "Add to Home screen" makes a shortcut that opens in a tab, the
+browser's bars kept (Chromium's installable_evaluator; MORE-IA-2's
+frames, 2026-12-07); a TLS front with a real name installs it.
 
 The drawer is dismissed by a tap on the scrim, its handle or its close
 button, by the More tab again, or by any other tab. A row closes the
