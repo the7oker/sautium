@@ -15176,6 +15176,20 @@
     text: 'This machine\'s supply dropped under its voltage: under load it can switch off, ' +
           'and a disk can lose what it was writing. Use the board\'s official power supply.',
   });
+  // The curated albums' import cut off before its end (backend/seed_import.py
+  // notice): a lasting toast at its onset, its standing state on the
+  // Streaming library screen (NOTICE_STATES.seed); Load again runs it now
+  NOTICE_COPY['seed.interrupted'] = n => {
+    const tries = Number((n.data && n.data.attempts) || 1);
+    return {
+      title: 'The curated albums did not finish loading',
+      text: 'Sautium brings a set of curated albums, with their sound analysis, into your Streaming library. ' +
+            `Loading them stopped part-way on ${fmtDayHm(n.since)}: this machine may not have had the memory ` +
+            'for it then, or it was switched off. Sautium tries again after its next update, or now with ' +
+            `Load again; until then it starts as usual.${tries > 1 ? ` It has been tried ${tries} times.` : ''}`,
+      action: { label: 'Load again', run: () => loadSeedAgain() },
+    };
+  };
   // A signed release newer than the one this node runs, found by the host
   // agent's check (backend/routers/host.py), and how the last update ended
   // (a report, gone once seen).
@@ -15240,6 +15254,40 @@
   // does: the phone shows one toast at a time, and a progress toast held for
   // the flight would keep every other one waiting behind it.
   const _providerChecks = new Map();
+  /* The owner's Load again of the curated albums (POST /api/settings/
+     phantoms/seed): the answer is the import's outcome, said in the toast
+     its start raised. A kill says nothing now: the next start's notice
+     says it. One at a time from this page; the server refuses a second. */
+  let _seedLoad = null;
+  function loadSeedAgain() {
+    notices.toast({ kind: 'info', title: 'Loading the curated albums…', text: '',
+                    key: 'seed.loading', lasting: true, passive: true });
+    if (!_seedLoad) _seedLoad = _loadSeed().finally(() => { _seedLoad = null; });
+    return _seedLoad;
+  }
+  async function _loadSeed() {
+    const key = 'seed.loading';
+    let res;
+    try {
+      const r = await fetch('/api/settings/phantoms/seed', { method: 'POST' });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      res = await r.json();
+    } catch (e) {
+      notices.toast({ kind: 'error', title: 'The curated albums could not be loaded',
+                      text: escapeHtml(e.message || ''), key });
+      return;
+    }
+    if (res.complete) {
+      notices.toast({ kind: 'success', title: 'The curated albums are in your Streaming library',
+                      text: '', key });
+      return;
+    }
+    notices.toast({ kind: 'warning', title: 'The curated albums did not all load',
+                    text: res.skipped === 'phantom_layer_off'
+                      ? 'Discover new is off: turn it on to load them.'
+                      : 'Some of the curated albums\' analysis did not pass the check. ' +
+                        'Sautium tries again at its next start.', key });
+  }
   function checkProviderAgain(id) {
     notices.toast({ kind: 'info', title: 'Checking the provider…', text: '',
                     key: `streaming.aside.${id}` });
@@ -15762,6 +15810,21 @@
     'hqplayer-dac': () => {
       const n = notices.get('hqplayer.dac_gone');
       return n ? `<p class="hqp-row-hint is-left">${noticeCopy(n).text}</p>` : '';
+    },
+    // Streaming library, above its Library: the curated albums' import cut
+    // off, with its Load again (NOTICE_COPY['seed.interrupted'])
+    seed: () => {
+      const n = notices.get('seed.interrupted');
+      if (!n) return '';
+      const c = noticeCopy(n);
+      return `
+        <div class="form-group">
+          <div class="form-row stacked notice-row kind-${escapeHtml(n.kind)}">
+            <div class="row-stack"><span class="row-stack-label">${c.title}</span>
+              <span class="notice-row-buttons"><button class="btn-link" type="button" data-action="seed-load-again">Load again</button></span></div>
+            <div class="row-stack-sub">${c.text}</div>
+          </div>
+        </div>`;
     },
     // Streaming library › Providers: each provider not answering, or that
     // stepped aside in its own words with its Check again; none, no block
@@ -20639,6 +20702,7 @@
       </div>`;
 
     return `
+      ${noticeState('seed')}
       ${stats}
       <div class="profile-group-label">Footprint</div>
       <div class="form-group">
@@ -20696,6 +20760,8 @@
       const action = el.getAttribute('data-action');
       if (action === 'provider-check') {
         checkProviderAgain(el.dataset.provider);
+      } else if (action === 'seed-load-again') {
+        onceInFlight(el, loadSeedAgain);
       } else if (action === 'phantom-toggle') {
         const want = !el.classList.contains('on');
         el.classList.toggle('on', want);                 // optimistic flip, no render

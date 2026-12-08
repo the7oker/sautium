@@ -12,11 +12,12 @@ next start like any other transient failure here.
 Runs once per node from db_migrate.apply_pending, keyed by the `seed_v{N}`
 marker row (N from bundle.json), once the node is past the analysis
 records' cutover (`analysis_records_v4`) — the marker is written only after
-a COMPLETE import, so a partial landing (killed boot, transient DB error, no
-network yet) retries on the next start. A bundle states the record version
-of each analysis category it was built under (`record_versions`; the
-exporter writes them since 2026-12-05, the first bundle to carry them is
-seed v5; seed v4, which states none, is read as of its own —
+a COMPLETE import, so a partial landing (a transient DB error, no network
+yet) retries on the next start; a killed one waits (below). A bundle
+states the record version of each analysis category it was built under
+(`record_versions`; the exporter writes them since 2026-12-05, the first
+bundle to carry them is seed v5; seed v4, which states none, is read as of
+its own —
 _UNSTATED_RECORDS): a category of a version this release's gate does not
 verify is skipped whole and said once, and the import is complete without
 it — the next bundle, built under a release that reads it, brings it (seed
@@ -33,15 +34,33 @@ first-hand rows are protected identically.
 A failure here never gates the service: the node without the seed is a
 fully functional pre-seed node, so errors are logged loudly and retried
 next boot instead of failing startup.
+
+The bundle is never held whole (SEED-MEM-1, 2026-12-08: seed v4's import
+took a 1 GB board's backend past its memory and the kill ran again at every
+start). It is walked twice as a stream (_walk): the first pass keeps its
+head, its structural half and each category's batches; the second hands each
+category to the gate in chunks of CHUNK_TRACKS items. Its memory is a chunk's
+and the structural half's, whatever the number of analysed tracks.
+
+Each import is an attempt on record (`seed_attempts`, one row per bundle
+version): written open before the bundle is read, closed at its end. A start
+that finds it open — a process killed in it, by memory or a power cut — does
+not run it (it would die the same way at every start): it says it (a
+warning, the support event `migration.waiting`, the owner's notice
+`seed.interrupted`), and the import runs again on the owner's Load again or
+once at the first start under another release.
 """
 
+import codecs
 import gzip
 import hashlib
 import json
 import logging
 import os
 import tempfile
+import threading
 import urllib.request
+import zlib
 from pathlib import Path
 
 import psycopg2
@@ -51,14 +70,19 @@ import sqlalchemy.exc
 from canon.occurrence import settle_slots
 from config import settings
 from credits import CREDITS_LOCK_KEY
-from desktop import tls_trust
-from desktop.p2p import record_sig as rs
+from desktop import db_init, tls_trust
+from desktop.machine_tier import memory_limit_kib
+from desktop.p2p import diag_events, record_sig as rs
 from uuid_utils import IDENTITY_RULE
 
 logger = logging.getLogger(__name__)
 
 BUNDLE_INFO_PATH = Path(__file__).resolve().parent / "seed" / "bundle.json"
 DOWNLOAD_TIMEOUT_S = 60
+# Items a call of the gate gets: 50 segment bundles are ~600 segments, ~12 MiB
+# decoded (seed v4: 6 244 segments whole took the import ~100 MiB of floats).
+CHUNK_TRACKS = 50
+_READ_CHARS = 1 << 20
 
 # The record version of each analysis category the import gate verifies — the
 # gate's copy of record_sig, desktop's. seed_export states it in the bundle.
@@ -185,12 +209,180 @@ def ensure_bundle(info: dict) -> Path | None:
             os.unlink(tmp.name)
 
 
-def _load_bundle(info: dict) -> dict | None:
-    path = ensure_bundle(info)
-    if path is None:
-        return None
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        return json.load(fh)
+class BundleError(ValueError):
+    """The bundle is not the JSON its digest promised; the message names the
+    byte of its uncompressed text where it broke."""
+
+
+_DECODER = json.JSONDecoder()
+_SPACE = " \t\n\r"
+# How near the text's end a decoding failure may be mended by more text: the
+# longest JSON token cut short fails at most this far before its end (a
+# `\uXXXX` escape, `false`, an exponent's `e+`).
+_MENDABLE = 16
+
+
+class _Reader:
+    """The bundle's uncompressed text, _READ_CHARS bytes at a time: the
+    buffer from the value being read on, and the byte its start is at."""
+
+    def __init__(self, fh):
+        self._fh = fh
+        self._utf8 = codecs.getincrementaldecoder("utf-8")()
+        self._raw = 0              # bytes read from the stream
+        self._base = 0             # the byte buf[0] is at
+        self.buf, self.pos, self.eof = "", 0, False
+
+    def byte(self, pos: int | None = None) -> int:
+        """The byte of the uncompressed bundle at the buffer's `pos`."""
+        return self._base + len(self.buf[:self.pos if pos is None else pos].encode("utf-8"))
+
+    def _more(self) -> None:
+        try:
+            data = self._fh.read(_READ_CHARS)
+            text = self._utf8.decode(data, final=not data)
+        except UnicodeDecodeError as e:
+            raise BundleError(f"the bundle is not UTF-8 at byte {self._raw + e.start}") from None
+        except (EOFError, OSError, zlib.error) as e:   # a cut or corrupt gzip stream
+            raise BundleError(f"the bundle's gzip stream breaks after byte {self._raw} of its text: "
+                              f"{e}") from None
+        self._raw += len(data)
+        self.eof = not data
+        self._base = self.byte()
+        self.buf, self.pos = self.buf[self.pos:] + text, 0
+
+    def peek(self) -> str:
+        """The next character that is not white space, not consumed."""
+        while True:
+            while self.pos < len(self.buf) and self.buf[self.pos] in _SPACE:
+                self.pos += 1
+            if self.pos < len(self.buf):
+                return self.buf[self.pos]
+            if self.eof:
+                raise BundleError(f"the bundle ends early, at byte {self.byte()}")
+            self._more()
+
+    def take(self, expected: str) -> str:
+        """The next character, one of `expected`."""
+        got = self.peek()
+        if got not in expected:
+            raise BundleError(f"{' or '.join(map(repr, expected))} expected at byte {self.byte()}, "
+                              f"{got!r} found")
+        self.pos += 1
+        return got
+
+    def value(self):
+        """The next JSON value, decoded whole. Read again with more text when
+        it ends where the text read so far does (a number cut in two
+        decodes), or fails where more text could mend it: in a string not
+        closed yet, or within _MENDABLE characters of the text's end (an
+        escape, a literal, a number's exponent cut short). Any other failure,
+        or one at the bundle's end, is the bundle's."""
+        self.peek()
+        while True:
+            try:
+                value, end = _DECODER.raw_decode(self.buf, self.pos)
+            except json.JSONDecodeError as e:
+                if self.eof or (len(self.buf) - e.pos >= _MENDABLE
+                                and not e.msg.startswith("Unterminated string")):
+                    raise BundleError(f"{e.msg.removesuffix(' at')} at byte {self.byte(e.pos)}") from None
+            else:
+                if end < len(self.buf) or self.eof:
+                    self.pos = end
+                    return value
+            self._more()
+
+    def end(self) -> None:
+        """Nothing but white space is left."""
+        while True:
+            while self.pos < len(self.buf) and self.buf[self.pos] in _SPACE:
+                self.pos += 1
+            if self.pos < len(self.buf):
+                raise BundleError(f"the bundle goes on after its end, at byte {self.byte()}: "
+                                  f"{self.buf[self.pos]!r}")
+            if self.eof:
+                return
+            self._more()
+
+
+def _walk(reader: _Reader, descends, path: tuple = ()):
+    """(path, value) of the JSON value at `reader`, in the text's order: a
+    container whose path `descends` is stepped into — an object's members
+    walked under path + (key,), an array's elements yielded under the
+    array's own path — and every other value decoded whole."""
+    opening = reader.peek()
+    if opening not in "{[" or not descends(path):
+        yield path, reader.value()
+        return
+    reader.pos += 1
+    closing = "}" if opening == "{" else "]"
+    if reader.peek() == closing:
+        reader.pos += 1
+        return
+    while True:
+        if opening == "{":
+            if reader.peek() != '"':
+                raise BundleError(f"a member's name expected at byte {reader.byte()}")
+            key = reader.value()
+            reader.take(":")
+            yield from _walk(reader, descends, path + (key,))
+        else:
+            yield path, reader.value()
+        if reader.take("," + closing) == closing:
+            return
+
+
+def _bundle_descends(path: tuple) -> bool:
+    """The bundle's root, its analysis half, each category's envelope and
+    its items: what is read a value at a time. The structural half and the
+    head are values whole."""
+    return (path in ((), ("analysis",))
+            or (len(path) == 2 and path[0] == "analysis")
+            or (len(path) == 3 and path[0] == "analysis" and path[2] == "items"))
+
+
+def _walk_bundle(path: Path):
+    with gzip.open(path, "rb") as fh:
+        reader = _Reader(fh)
+        yield from _walk(reader, _bundle_descends)
+        reader.end()
+
+
+def _read_head(path: Path) -> dict:
+    """Pass 1: the bundle's top-level values (its head and its structural
+    half, as they are), and each analysis category's batches and number of
+    items. Every item is read and dropped: the whole bundle is parsed before
+    anything of it lands, so one that breaks anywhere is refused whole."""
+    head: dict = {"analysis": {}}
+    for where, value in _walk_bundle(path):
+        if where[0] != "analysis":
+            head[where[0]] = value
+        elif len(where) == 3:
+            envelope = head["analysis"].setdefault(where[1], {"batches": {}, "items": 0})
+            if where[2] == "items":
+                envelope["items"] += 1
+            elif where[2] == "batches":
+                envelope["batches"] = value
+    return head
+
+
+def _analysis_chunks(path: Path, categories, size: int):
+    """Pass 2: (category, items) of each of `categories`, `size` items at a
+    time, in the bundle's order; every other category is read past."""
+    chunk, of = [], None
+    for where, item in _walk_bundle(path):
+        if len(where) != 3 or where[0] != "analysis" or where[2] != "items" or where[1] not in categories:
+            continue
+        if where[1] != of and chunk:
+            yield of, chunk
+            chunk = []
+        of = where[1]
+        chunk.append(item)
+        if len(chunk) == size:
+            yield of, chunk
+            chunk = []
+    if chunk:
+        yield of, chunk
 
 
 def phantom_layer_off(conn) -> bool:
@@ -553,11 +745,12 @@ _PRESENCE_SQL = {
 }
 
 
-def _check_completeness(conn, bundle: dict, envelopes: dict) -> dict:
-    """Per-category {expected, present}; expected = distinct entities in the
-    bundle envelope (or rows for the structural anchors)."""
+def _check_completeness(conn, structural: dict, entities: dict) -> dict:
+    """Per-category {expected, present}; expected = the distinct entities of
+    the items the import handed the gate (`entities`, by category), or the
+    rows for the structural anchors."""
     out = {}
-    pick_ids = [p["album_id"] for p in bundle["structural"]["seed_picks"]]
+    pick_ids = [p["album_id"] for p in structural["seed_picks"]]
     out["seed_picks"] = {
         "expected": len(pick_ids),
         "present": _count_present(
@@ -565,103 +758,108 @@ def _check_completeness(conn, bundle: dict, envelopes: dict) -> dict:
             pick_ids),
     }
     out["albums"] = {
-        "expected": len(bundle["structural"]["albums"]),
+        "expected": len(structural["albums"]),
         "present": _count_present(
             conn, "SELECT COUNT(*) FROM albums WHERE id = ANY(%s::uuid[])",
-            [a["id"] for a in bundle["structural"]["albums"]]),
+            [a["id"] for a in structural["albums"]]),
     }
-    for category, envelope in envelopes.items():
-        sql, key = _PRESENCE_SQL[category]
-        entities = sorted({item[key] for item in envelope["items"]})
+    for category, keys in entities.items():
         out[category] = {
-            "expected": len(entities),
-            "present": _count_present(conn, sql, entities),
+            "expected": len(keys),
+            "present": _count_present(conn, _PRESENCE_SQL[category][0], sorted(keys)),
         }
     return out
 
 
-def _readable_envelopes(bundle: dict) -> dict:
-    """The bundle's analysis envelopes this release's gate verifies, by
-    category. One whose stated record version is not this release's is
-    skipped whole and said once — its records would each fail a gate that
-    rebuilds their seals in another grammar. A bundle stating a matcher above
-    this release's has its bindings of such a matcher skipped, said once: the
-    importer refuses each (_import_track_mbids), and the import would never
-    complete."""
-    stated = bundle.get("record_versions")
+def _readable_categories(head: dict) -> dict:
+    """The bundle's analysis categories this release's gate verifies, each
+    with its batches. One whose stated record version is not this release's
+    is skipped whole and said once — its records would each fail a gate that
+    rebuilds their seals in another grammar."""
+    stated = head.get("record_versions")
     said = ", ".join(f"{c} v{v}" for c, v in (stated or _UNSTATED_RECORDS).items())
     if stated is None:
         logger.info("seed: bundle v%s states no record versions — read as seed v4's: %s",
-                    bundle.get("version"), said)
+                    head.get("version"), said)
         stated = _UNSTATED_RECORDS
     else:
         logger.info("seed: bundle v%s carries %s, bindings by matchers up to v%s",
-                    bundle.get("version"), said, bundle.get("matcher_version"))
-    envelopes = {}
+                    head.get("version"), said, head.get("matcher_version"))
+    readable = {}
     for category in _ANALYSIS_CATEGORIES:
-        if category not in bundle["analysis"]:
+        if category not in head["analysis"]:
             continue
         if stated.get(category) != RECORD_VERSIONS[category]:
             logger.info("seed: the bundle's %s are records of v%s and this release verifies v%d — "
                         "skipped; a bundle built under this release brings them",
                         category, stated.get(category), RECORD_VERSIONS[category])
             continue
-        envelopes[category] = bundle["analysis"][category]
-    bindings = envelopes.get("track_mbids")
-    if bindings is not None and bundle.get("matcher_version", 0) > rs.MATCHER_VERSION:
-        made = [i for i in bindings["items"] if i["matcher_version"] <= rs.MATCHER_VERSION]
-        logger.info("seed: %d of the bundle's %d bindings are by a matcher above this release's v%d — "
-                    "skipped", len(bindings["items"]) - len(made), len(bindings["items"]),
-                    rs.MATCHER_VERSION)
-        envelopes["track_mbids"] = {**bindings, "items": made}
-    return envelopes
+        readable[category] = head["analysis"][category]["batches"]
+    return readable
 
 
-def apply_seed(conn, db_dsn: str, info: dict) -> dict:
-    """Import the bundle `info` describes. Returns {"complete": bool, ...};
-    the caller writes the marker only on complete=True."""
-    # Before the bundle is fetched: a node whose streaming library is off
-    # (a small board from its birth) downloads none of it
-    if phantom_layer_off(conn):
-        logger.info("seed: discovery.phantom_layer is explicitly off — skipping")
-        return {"complete": False, "skipped": "phantom_layer_off"}
+def _import_bundle(conn, db_dsn: str, path: Path) -> dict:
+    """The bundle at `path` landed: pass 1 (the head, the structural half),
+    the structural rows, then pass 2 into the gate a chunk at a time, and
+    the completeness check. Returns {"complete": bool, ...}."""
+    try:
+        head = _read_head(path)
+    except BundleError as e:
+        logger.error("seed: %s — the bundle is refused, nothing of it lands; the next start tries again", e)
+        return {"complete": False, "error": str(e)[:500]}
 
-    bundle = _load_bundle(info)
-    if bundle is None:
-        return {"complete": False, "skipped": "bundle_unavailable"}
-
-    if bundle.get("identity_rule") != IDENTITY_RULE:
+    if head.get("identity_rule") != IDENTITY_RULE:
         logger.error(
             "seed: bundle identity rule v%s does not match this node's v%s — "
             "skipping; the fix is re-exporting the bundle on the current rule",
-            bundle.get("identity_rule"), IDENTITY_RULE)
+            head.get("identity_rule"), IDENTITY_RULE)
         return {"complete": False, "skipped": "identity_rule_mismatch"}
 
     out: dict = {"complete": False}
     try:
-        insert_structural(conn, bundle["structural"], whole_picks=True)
+        insert_structural(conn, head["structural"], whole_picks=True)
     except (psycopg2.Error, sqlalchemy.exc.DBAPIError) as e:
         conn.rollback()
         logger.error("seed: structural import failed, will retry next start: %s", e)
         out["error"] = str(e)[:500]
         return out
 
-    envelopes = _readable_envelopes(bundle)
+    readable = _readable_categories(head)
+    # A bundle stating a matcher above this release's has its bindings of
+    # such a matcher skipped, said once: the importer refuses each
+    # (_import_track_mbids), and the import would never complete.
+    newer_matcher = head.get("matcher_version", 0) > rs.MATCHER_VERSION
+    unmade = 0
+    entities: dict = {category: set() for category in readable}
 
     from desktop.sync_client import SyncClient
     client = SyncClient(api_client=None, db_dsn=db_dsn)
     try:
-        for category, envelope in envelopes.items():
-            if envelope["items"]:
+        for category, items in _analysis_chunks(path, readable, CHUNK_TRACKS):
+            if category == "track_mbids" and newer_matcher:
+                made = [i for i in items if i["matcher_version"] <= rs.MATCHER_VERSION]
+                unmade += len(items) - len(made)
+                items = made
+            key = _PRESENCE_SQL[category][1]
+            entities[category].update(item[key] for item in items)
+            if items:
                 # _import_items verifies every seal, honors first-hand
-                # precedence and commits per category — a mid-run failure
-                # leaves prior categories landed and this one retried next
-                # boot.
-                client._import_items(category, envelope)
+                # precedence and commits per chunk — a failure leaves the
+                # chunks before it landed and the import short, retried
+                # at the next start.
+                client._import_items(category, {"category": category, "items": items,
+                                                "batches": readable[category]})
+    except BundleError as e:
+        logger.error("seed: %s — the import stops here; the next start tries again", e)
+        out["error"] = str(e)[:500]
+        return out
     finally:
         client._close_conn()
+    if unmade:
+        logger.info("seed: %d of the bundle's %d bindings are by a matcher above this release's v%d — "
+                    "skipped", unmade, head["analysis"]["track_mbids"]["items"], rs.MATCHER_VERSION)
 
-    counts = _check_completeness(conn, bundle, envelopes)
+    counts = _check_completeness(conn, head["structural"], entities)
     out["counts"] = {k: v["present"] for k, v in counts.items()}
     short = {k: v for k, v in counts.items() if v["present"] < v["expected"]}
     if short:
@@ -675,3 +873,156 @@ def apply_seed(conn, db_dsn: str, info: dict) -> dict:
                 counts["seed_picks"]["present"], counts["albums"]["present"],
                 counts.get("segments", {}).get("present", 0))
     return out
+
+
+# -- The attempt on record (seed_attempts) ---------------------------------
+
+# The owner's Load again, one at a time in this process; a start's import
+# runs before anything serves.
+_owner_run = threading.Lock()
+
+
+def _release() -> str | None:
+    """The release this tree states (desktop/build_common.py), None for
+    none."""
+    from desktop import updater
+    version = updater.installer_version()
+    return ".".join(map(str, version)) if version != (0, 0, 0) else None
+
+
+def attempt(conn, version: int) -> dict | None:
+    """The bundle `version`'s attempt on record: {started_at, ended_at,
+    outcome, attempts, release, memory_mib, by_owner}, None when never
+    tried."""
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute("""SELECT started_at, ended_at, outcome::text AS outcome, attempts, release,
+                              memory_mib, by_owner
+                         FROM seed_attempts WHERE version = %s""", (version,))
+        return cur.fetchone()
+
+
+def _held_back(conn, version: int) -> bool:
+    """Whether a start leaves the import alone: its attempt on record is
+    open — the process that began it never closed it — and this start runs
+    the release it began under. Said when so: the log, and support's event.
+    Under another release it runs once more (a release can have changed
+    what cut it off; it never runs twice under the same one)."""
+    row = attempt(conn, version)
+    if row is None or row["ended_at"] is not None:
+        return False
+    release = _release()
+    if release is not None and release != row["release"]:
+        logger.warning("seed: the import of bundle v%d that began %s under %s never ended — "
+                       "tried once under %s", version, row["started_at"].isoformat(timespec="seconds"),
+                       row["release"], release)
+        return False
+    logger.warning("seed: the import of bundle v%d that began %s never ended (attempt %d, release %s, "
+                   "%s MiB) — not run at this start; the owner's Load again runs it, or the first "
+                   "start under another release", version,
+                   row["started_at"].isoformat(timespec="seconds"), row["attempts"], row["release"],
+                   row["memory_mib"])
+    diag_events.record(conn, "migration.waiting", {
+        "step": f"seed_v{version}", "why": "interrupted", "attempts": row["attempts"],
+        "release": row["release"], "memory_mib": row["memory_mib"]})
+    return True
+
+
+def _open_attempt(conn, version: int, by_owner: bool) -> None:
+    """The attempt on record, open, committed before the bundle is read."""
+    kib = memory_limit_kib()
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO seed_attempts (version, started_at, attempts, release, memory_mib, by_owner)
+            VALUES (%(v)s, now(), 1, %(r)s, %(m)s, %(o)s)
+            ON CONFLICT (version) DO UPDATE
+               SET started_at = now(), ended_at = NULL, outcome = NULL,
+                   attempts = seed_attempts.attempts + 1, release = EXCLUDED.release,
+                   memory_mib = EXCLUDED.memory_mib, by_owner = EXCLUDED.by_owner""",
+                    {"v": version, "r": _release(), "m": kib // 1024 if kib else None, "o": by_owner})
+        cur.execute("NOTIFY sautium_notices")
+    conn.commit()
+
+
+def _close_attempt(conn, version: int, complete: bool) -> None:
+    """The attempt closed; a complete one with its marker, in one commit."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE seed_attempts SET ended_at = now(), outcome = %s WHERE version = %s",
+                    ("complete" if complete else "incomplete", version))
+        if complete:
+            cur.execute(f"INSERT INTO {db_init.MIGRATIONS_TABLE} (filename) VALUES (%s) "
+                        "ON CONFLICT (filename) DO NOTHING", (f"seed_v{version}",))
+        cur.execute("NOTIFY sautium_notices")
+    conn.commit()
+
+
+def apply_seed(conn, db_dsn: str, info: dict, by_owner: bool = False) -> dict:
+    """Import the bundle `info` describes, as an attempt on record; a
+    complete one writes the `seed_v{N}` marker. A start's (`by_owner`
+    False) leaves an attempt cut off under its release alone
+    (_held_back). Returns {"complete": bool, ...}."""
+    # Before the bundle is fetched: a node whose streaming library is off
+    # (a small board from its birth) downloads none of it
+    if phantom_layer_off(conn):
+        logger.info("seed: discovery.phantom_layer is explicitly off — skipping")
+        return {"complete": False, "skipped": "phantom_layer_off"}
+    if not by_owner and _held_back(conn, info["version"]):
+        return {"complete": False, "skipped": "interrupted"}
+
+    path = ensure_bundle(info)
+    if path is None:
+        return {"complete": False, "skipped": "bundle_unavailable"}
+
+    _open_attempt(conn, info["version"], by_owner)
+    out = _import_bundle(conn, db_dsn, path)
+    _close_attempt(conn, info["version"], out["complete"])
+    return out
+
+
+def marked(conn, version: int) -> bool:
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT 1 FROM {db_init.MIGRATIONS_TABLE} WHERE filename = %s", (f"seed_v{version}",))
+        return cur.fetchone() is not None
+
+
+def load_again() -> dict | None:
+    """The owner's Load again: the current bundle imported now, in this
+    process, as his attempt. None while one of his runs already."""
+    info = bundle_info()
+    if not _owner_run.acquire(blocking=False):
+        return None
+    try:
+        conn = psycopg2.connect(settings.database_url)
+        try:
+            if marked(conn, info["version"]):
+                return {"complete": True, "skipped": "imported"}
+            return apply_seed(conn, settings.database_url, info, by_owner=True)
+        finally:
+            conn.close()
+    finally:
+        _owner_run.release()
+        _notify_notices()
+
+
+def _notify_notices() -> None:
+    from db_pool import db_execute
+    db_execute("NOTIFY sautium_notices")
+
+
+def notice() -> dict | None:
+    """The owner's notice `seed.interrupted` (routers/settings._notice_items):
+    the current bundle's attempt on record is open while none runs here (a
+    start's own import ends before anything serves), the streaming library
+    on. Its onset is the attempt's start."""
+    info = bundle_info()
+    if info is None or _owner_run.locked():
+        return None
+    from db_pool import get_conn
+    with get_conn() as conn:
+        if phantom_layer_off(conn):
+            return None
+        row = attempt(conn, info["version"])
+    if row is None or row["ended_at"] is not None:
+        return None
+    return {"key": "seed.interrupted", "kind": "warning", "domain": "streaming",
+            "since": row["started_at"].isoformat(), "until": None,
+            "data": {"attempts": row["attempts"], "memory_mib": row["memory_mib"]}}
