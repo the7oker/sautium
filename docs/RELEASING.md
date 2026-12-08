@@ -528,6 +528,15 @@ runs the release after 0.3.6, which carries CARRY-BY-ID-1 (B-310, decided
 tag rows are gone): on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
 a track no provider streams, and the owner waived them in the manifest
 (`analysis_waiver`), which the master reads from its own release's tree.
+Four more are waived since 2026-12-08 for another reason: Songs in the Key
+of Life, Discovery, The Dark Side of the Moon and Music for 18 Musicians are
+owned on the master, and a few of their files are bound to recordings that
+MusicBrainz's slots for the pick do not name, so those slots carry none of
+the master's analysis. The waiver is temporary, until the identity slice
+binds an album's files coherently (B-301). On the master's data of
+2026-11-30 the report then read 51/52: The Dark Side of the Moon was held by
+two of the master's own bindings still unsealed, which its notary seals; the
+report is green before the build, as step 1 says.
 
 **The build** is the owner's alone. No agent builds or publishes a bundle.
 
