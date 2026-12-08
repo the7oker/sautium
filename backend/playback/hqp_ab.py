@@ -1925,7 +1925,14 @@ def _screen(s: Sitting, filters: List[dict], own: str, shaper: str, mode_name: s
                 at = search.axes_of(found.entry["contexts"].get(key), fs_in)
                 ident = atlas.identical(found)
                 group = ident[0]["id"] if ident else None
-        pr = None if mark or asked else s.priors.get(f["name"])
+        # This build's own word at the track's key: a refusal, a start too
+        # slow or too heavy keeps the filter out; one that never started is
+        # ambiguous (an output gone looks alike) — a prior may admit it, and
+        # the warm-up's speed play tries it once (the design session, round 3)
+        passes = asked == "unstarted"
+        pr = None if mark or (asked and not passes) else s.priors.get(f["name"])
+        if passes and pr is not None:
+            asked = None
         # its speed here as the prior predicts it: the twin's by the load's ratio
         here = None if pr is None else pr["speed"] / pr["k"]
         prior = (None if pr is None

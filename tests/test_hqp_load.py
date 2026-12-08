@@ -1093,9 +1093,12 @@ def test_priors_a_ladder_rung_knows_a_filter_by_its_neighbour(db):
     age — "keeps up" carries the neighbour's own speed (G, its rows 200 days
     old: a lower bound there); "does not" (H) or a start slower than the
     build limit (S) decides the filter out, so an earlier build's mark at
-    the track's key admits it no more. A refusal says nothing of speed (R),
-    nor does an implication its neighbour's mark no longer bears out (T):
-    passed over. A mark at the key beats an answer there (M)."""
+    the track's key admits it no more. A refusal (R) or a point that never
+    started (U) says nothing of speed, nor does an implication its
+    neighbour's mark no longer bears out (T): passed over. A mark at the
+    key beats an answer there (M). A start too slow or too heavy at any key
+    keeps a filter out whatever comes first (Q: this build's twin mark, an
+    earlier build's twin too heavy — the design session, round 3)."""
     _engine(db, "6.2.4")
     run = _run_row(db, hqp_engine="6.2.4")
     for name, speed in (("G", 2.0), ("H", 0.8), ("T", 0.9), ("M", 0.8)):
@@ -1108,17 +1111,25 @@ def test_priors_a_ladder_rung_knows_a_filter_by_its_neighbour(db):
     _implied(db, run, 5644800, True, filter="T")
     _implied(db, run, 5644800, False, filter="M")
     _asked(db, run, "refused", rate=5644800, filter="R")
+    _asked(db, run, "unstarted", rate=5644800, filter="U")
     _asked(db, run, "slow_start", rate=5644800, filter="S")
+    hqp_load.write(_sample(db, 2.0, filter="Q", source="benchmark", settled=True,
+                           rate_out=5644800, run_id=run))
     with db.cursor() as cur:
         cur.execute("UPDATE hqp_benchmark_points SET at = now() - interval '200 days' WHERE filter = 'G'")
         cur.execute("UPDATE hqp_dsp_speed SET last_seen = now() - interval '200 days' WHERE filter = 'G'")
     _engine(db, "6.2.3")
-    for name in ("G", "H", "R", "S", "T"):
+    for name in ("G", "H", "R", "S", "T", "U"):
         hqp_load.write(_sample(db, 3.0, filter=name, source="benchmark", settled=True,
                                src_rate=48000, rate_out=6144000))
+    old = _run_row(db, hqp_engine="6.2.3")
+    _asked(db, old, "slow_start", rate=5644800, filter="Q")
+    with db.cursor() as cur:                     # it ended HQPlayer in that build: too heavy
+        cur.execute("UPDATE hqp_benchmark_points SET build_end = 'ended' WHERE run_id = %s", (old,))
     _engine(db, "6.2.4")
     got = hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
                           src_rate=48000, rate_out=6144000)
     assert {n: (p["speed"], p["engine"], p["src"], p["out"], p["dropout"]) for n, p in got.items()} == {
         "G": (2.0, None, 44100, 5644800, False), "M": (2.2, None, 44100, 5644800, False),
-        "R": (3.0, "6.2.3", None, None, False), "T": (3.0, "6.2.3", None, None, False)}
+        "R": (3.0, "6.2.3", None, None, False), "T": (3.0, "6.2.3", None, None, False),
+        "U": (3.0, "6.2.3", None, None, False)}

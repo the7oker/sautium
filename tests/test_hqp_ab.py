@@ -2011,10 +2011,22 @@ def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_
     marks("6.3.2", {n: 2.0 for n in TimedHqp.FILTERS if n not in ("mp", "ringy")} | {"mp": 0.9})
     marks("5.36.3", {"ringy": 3.0})
     marks("6.3.3", {})
+    # this build's own word at the track's key (the design session, round 3):
+    # a refusal keeps ext2 out; hires never started — ambiguous, its prior admits it
+    run = ab.q("""INSERT INTO hqp_benchmark_runs (hqp_endpoint_id, hqp_engine, mode, points_planned,
+                         pre_mode, pre_rate, pre_filter, pre_filter1x, pre_shaper, pre_volume, cuda,
+                         convolution)
+                  SELECT id, '6.3.3', 'PCM', 2, 0, 0, 0, 0, 0, -3.0, cuda, FALSE
+                    FROM hqp_endpoints WHERE id = %s RETURNING id""", ab.endpoint_id)[0][0]
+    for name, result in (("ext2", "refused"), ("hires", "unstarted")):
+        ab.q("""INSERT INTO hqp_benchmark_points (run_id, rate_hz, filter, shaper, src_rate, src_channels,
+                                                  result)
+                VALUES (%s, 705600, %s, 's0', 44100, 2, %s) RETURNING id""", run, name, result)
     v = hqp_ab.open_sitting("chain")
     why = {r["name"]: r["why"] for r in v["chain"]["left_out"]}
     assert why["mp"] == "Likely too slow here: 0.9× on HQPlayer 6.3.2"
     assert why["ringy"] == "Speed not tested on this computer · The Benchmark tests them"
+    assert "ext2" in why and "hires" not in why, why
     ab.wait_phase("ready")
     s = hqp_ab._sitting
     ab.begin()

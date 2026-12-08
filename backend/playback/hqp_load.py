@@ -634,14 +634,18 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
     at the twin's key (TWINS: the other family's source at the same
     multiple), then the earlier builds of the same major at the track's key,
     then at the twin's — each tier newest build first. A key knows a filter
-    by its mark, else by its newest benchmark answer there on its speed: a
-    rung a neighbour on its ladder answered "keeps up" for carries that
-    neighbour's own speed (a speed falls as the rate rises: the rung runs at
-    least as fast); one answered "does not", or asked and slow to start or
-    too heavy, decides it out (absent: not measured here); a refusal or a
-    point that never started says nothing of speed and is passed over. An
-    implication stands while its neighbour's mark still says so at today's
-    line. Of any age, as a mark is here: an earlier build is never measured
+    by its mark, else by its newest benchmark answer there: a rung a
+    neighbour on its ladder answered "keeps up" for carries that neighbour's
+    own speed (a speed falls as the rate rises: the rung runs at least as
+    fast); one answered "does not" decides it out (absent: not measured
+    here). An implication stands while its neighbour's mark still says so at
+    today's line. A refusal or a point that never started at one of these
+    keys is passed over (another build may run it; another key says nothing
+    of this one — this build's own at the track's key is the sitting's,
+    _screen). A start slower than the build limit, or one that ended
+    HQPlayer, at any of them keeps a filter out whatever another key says:
+    a speed play is not worth a build that big (a Pi's memory, PI-HQP-1).
+    Of any age, as a mark is here: an earlier build is never measured
     again, and nothing admitted plays before its speed is read. A mark that
     dropped out decides too (`dropout`): no later key admits what a key
     before it saw fall behind. Per filter: `speed` there, `k` the load's
@@ -658,19 +662,10 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
                 f" OR ({src} = %(tsrc)s AND {out} = %(tout)s"
                 f" AND ({engine} = %(engine)s OR {engine} = ANY(%(earlier)s))))")
     rows = db_query(f"""
-        WITH known AS (
-            SELECT k.filter, k.hqp_engine, k.src_rate, k.rate_out, k.speed_p10 AS speed,
-                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked
-              FROM hqp_dsp_speed k
-             WHERE k.hqp_endpoint_id = %(endpoint_id)s
-               AND k.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND k.mode = %(mode)s
-               AND k.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
-               AND k.convolution = %(convolution)s
-               AND k.shaper = %(shaper)s AND k.src_channels = %(src_channels)s
-               AND {at_keys("k.hqp_engine", "k.src_rate", "k.rate_out")}
-            UNION ALL
-            SELECT a.filter, a.hqp_engine, a.src_rate, a.rate_out,
-                   CASE WHEN a.result = 'implied' AND a.implied_ok THEN n.speed_p10 END, FALSE, 1
+        WITH answers AS (
+            SELECT a.filter, a.hqp_engine, a.src_rate, a.rate_out, a.result,
+                   CASE WHEN a.implied_ok THEN n.speed_p10 END AS speed,
+                   a.implied_ok = (n.speed_p10 >= %(ok)s AND NOT coalesce(n.dropout, FALSE)) AS holds
               FROM (SELECT DISTINCT ON (r.hqp_engine, p.src_rate, p.rate_hz, p.filter)
                            r.hqp_engine, p.src_rate, p.rate_hz AS rate_out, p.filter,
                            {_shown("p")} AS result, p.implied_from, p.implied_ok
@@ -690,11 +685,22 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
                AND n.convolution = %(convolution)s AND n.filter = a.filter
                AND n.shaper = %(shaper)s AND n.src_rate = a.src_rate
                AND n.src_channels = %(src_channels)s AND n.rate_out = a.implied_from
-             WHERE a.result IN ('slow_start', 'too_heavy')
-                OR (a.result = 'implied'
-                    AND a.implied_ok = (n.speed_p10 >= %(ok)s AND NOT coalesce(n.dropout, FALSE))))
+        ), known AS (
+            SELECT k.filter, k.hqp_engine, k.src_rate, k.rate_out, k.speed_p10 AS speed,
+                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked
+              FROM hqp_dsp_speed k
+             WHERE k.hqp_endpoint_id = %(endpoint_id)s
+               AND k.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND k.mode = %(mode)s
+               AND k.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+               AND k.convolution = %(convolution)s
+               AND k.shaper = %(shaper)s AND k.src_channels = %(src_channels)s
+               AND {at_keys("k.hqp_engine", "k.src_rate", "k.rate_out")}
+            UNION ALL
+            SELECT filter, hqp_engine, src_rate, rate_out, speed, FALSE, 1
+              FROM answers WHERE result = 'implied' AND holds)
         SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout
           FROM known
+         WHERE filter NOT IN (SELECT filter FROM answers WHERE result IN ('slow_start', 'too_heavy'))
          ORDER BY filter,
                   CASE WHEN hqp_engine = %(engine)s THEN 0
                        WHEN src_rate = %(src)s THEN array_position(%(earlier)s::text[], hqp_engine)
