@@ -16,61 +16,85 @@ The palette and type scale are **locked** per
 `docs/design/POSITIONING.md §"Colour palette (v1)"`. Do not introduce
 new colour tokens — use existing ones, or raise the question first.
 
-### Scaling model — locked design-pixels at and above baseline
+### Scaling model — each layout one picture of its base design
 
-The root font-size is driven by viewport width, with a single `--base`
-knob:
+Since 2026-12-08 (FLUID-SCALE-1, the owner's decisions of 2026-12-07 and
+-08) the root font-size follows the viewport's width inside each layout's
+band, so a screen shows its layout's base design scaled to its width —
+text, rows, gaps and icons alike. `tokens.css`, the one place:
 
 ```css
 :root {
-  --base: 13;
-  --design-viewport: 360;
+  --base: 13; --design-viewport: 360;
+  --frame-base: 16; --tablet-viewport: 818; --frame-viewport: 1280; --frame-max: 1920;
   --px: calc(1rem / var(--base));
-  font-size: calc(100vw / 360 * 13 * 1px);   /* fluid below 360 */
+  font-size: calc(100vw / var(--design-viewport) * var(--base));
 }
-@media (min-width: 360px) {
-  :root { font-size: calc(var(--base) * 1px); }   /* locked at 13px */
+@media (min-width: 600px) {
+  :root { font-size: calc(100vw / var(--tablet-viewport) * var(--frame-base)); }
+}
+@media (min-width: 1024px) {
+  :root { font-size: calc(min(100vw, var(--frame-max) * 1px) / var(--frame-viewport) * var(--frame-base)); }
 }
 ```
 
-Below 360px the root size scales fluidly so a tiny screen gets a
-proportionally smaller copy of the design. **At and above 360px the
-root size locks at 13px**, so design-pixel tokens (`19 * --px`,
-`16 * --px`, etc.) render at exactly the same actual-pixel values on
-any phone width — a 19px design title is 19px on a 360 device, on a
-390 device, on a 430 device, and on a 768+ desktop. Containers
-(`width: 100%`, `aspect-ratio: 1/1`, etc.) still expand naturally
-with the viewport, so wider phones get more breathing room around the
-same-sized typography and controls.
+| Band | Base design | Root |
+|---|---|---|
+| the phone, under 600 | 360 wide at 13px | 11.6 at 320, 14.2 at 393, 21.6 at 599 — no floor |
+| the tablet frame, 600–1023 | 818 wide at 16px | 11.7 at 600, 20.0 at 1023 |
+| the frame from 1024 | 1280 wide at 16px | 12.8 at 1024, 20 at 1600, 24 from `--frame-max` (1920) |
 
-Above 768px the **frame** changes, not the scale — see "Layout modes"
-below. (Before the frame shipped on 2026-09-11, `tokens.css` centred
-`body` at 468px there; the rule went with it, because `max-width` on
-`body` never contained the fixed chrome — on a monitor the nav and the
-sheets spanned the whole viewport around a 468px column.)
+- **One picture per band**: what fits at a band's base width fits at
+  every width of the band, so a check at 360, 818 or 1280 checks the
+  band. The root steps where the layout changes: 599 → 600 is 21.6 →
+  11.7, 1023 → 1024 is 20.0 → 12.8. From 1920 up the root holds at 24:
+  a bigger screen is watched from farther away, up to a limit.
+- **No floor** (the owner, 2026-12-08: small type on a sharp screen
+  reads); a screen under 360 gets a smaller copy of the phone design.
+- **Browser zoom is undone inside a band** — a page zoom narrows the CSS
+  width the root follows. It shows only where it takes the width across
+  600 or 1024 (a jump into the next layout) or while the width is above
+  1920. On a phone a page zoom (Safari's aA, Chrome for Android's,
+  Android's display size) never enlarges the page; pinch zoom is
+  untouched. Accepted by the owner 2026-12-08; an in-app text-size
+  switch is BACKLOG B-315.
+- **The text is the design's size**: no browser rescales it on its own.
+  `style.css` holds `text-size-adjust: 100%` on `html` and, `!important`,
+  on `body`, because Chrome for iOS's Zoom Text writes it inline on
+  `<body>` (2026-12-07).
+- The knobs can be set live on `<html>` from a browser console, e.g.
+  `document.documentElement.style.setProperty('--frame-max', '2560')`,
+  to try a band on a screen; nothing is stored.
+- `tests/test_web_ui_rules.py::test_the_phone_design_is_one_picture_at_every_width`
+  pins the three lines, the knobs, no raw px in the sheets and no
+  breakpoint under 600. The rendered proof is `scripts/ui-shots.mjs`:
+  `--boxes` and `--proportion` (two widths of a band at equal design
+  heights are one picture), `--overflow` (nothing past the edge), and
+  `--page-zoom` / `--text-zoom` for the zooms.
 
-**Why not pure fluid scaling?** Fluid scaling at all widths inflates
-the design on phones wider than the 360 baseline (a 19px reference
-title becomes ~23px on a 443px viewport), which contradicts pixel-
-perfect parity with the reference HTML and pushes meta-row content
-past the screen edge. Locking the size keeps both the typography
-spec and horizontal layout predictable.
+Until 2026-12-07 the root was locked at 13px from 360 up: a wider phone
+got more room around the same type, and the frame rendered 1:1 — a
+phone wider than 360 then showed a different picture from the design.
 
 ### Layout modes — tablet / desktop
 
 _Contract decided 2026-09-11 (`docs/design/INFORMATION-ARCHITECTURE.md`
 §"Layout modes" has the chrome mapping and the reasoning). Status: the
-tablet frame shipped 2026-09-11 (`tokens.css` sets `--layout-mode: tablet`
-at 768px; the chrome is `style.css` § "Tablet layout mode"). Tablet
-artboards live under
+tablet frame shipped 2026-09-11 at 768px and opens at 600px since
+2026-12-08 (`tokens.css` sets `--layout-mode: tablet`; the chrome is
+`style.css` § "Tablet layout mode"): 600 is the compact/medium boundary
+(Material 3) — a foldable's inner screen, a tablet in portrait and every
+phone in landscape take the frame. Tablet artboards live under
 `docs/design/reference/wide-layout/`; the desktop is a later cycle._
 
 One DOM, modes selected purely by raw-px media queries: `compact`
-(< 768, today's mobile chrome) and `tablet` (≥ 768: left nav rail, the
+(< 600, today's mobile chrome) and `tablet` (≥ 600: left nav rail, the
 mini-player as a bar right of the rail, the AI FAB above it, every
-sheet as a centred 360px card over a scrim). The type scale stays
-locked. A `desktop` mode (docked right panel, `--panel-w`) is reserved,
-not designed.
+sheet as a centred 360-design-px card over a scrim). Each scales from
+its base width (§ "Scaling model"); from 1024 the frame takes the 1280
+base and the album's cover column stands beside its list (`style.css`'
+1024 block). A `desktop` mode (docked right panel, `--panel-w`) is
+reserved, not designed.
 
 Every chrome offset derives from one set of per-mode variables — this
 is the only place the breakpoint numbers and the chrome geometry live:
@@ -85,7 +109,7 @@ is the only place the breakpoint numbers and the chrome geometry live:
   --panel-w: 0px;                        /* reserved for the desktop's docked panel */
   --content-max: none;
 }
-@media (min-width: 768px) { :root { --layout-mode: tablet; --nav-h: 0px; --nav-w: calc(80 * var(--px)); } }
+@media (min-width: 600px) { :root { --layout-mode: tablet; --nav-h: 0px; --nav-w: calc(80 * var(--px)); } }
 
 body { --player-h-active: 0px; --fab-clear-active: var(--fab-clear); }
 body.has-miniplayer { --player-h-active: var(--player-h); }
@@ -153,6 +177,12 @@ Rules:
 - The compact rendering must not change when a wider mode is added:
   `scripts/ui-shots.mjs --compare` against the 360 baseline is the
   proof.
+- **A word that must fit a column of one mode** has both forms in the
+  markup and the mode's breakpoint shows one — no script picks it, so
+  nothing flickers. The album's Queue bar reads "Add to:" in the tablet
+  band, where it sits in the meta column beside the cover, and "Add album
+  to:" on the phone and from 1024 (`ALBUM_ASK`, `.ask-long` /
+  `.ask-short`, since 2026-12-08).
 
 ### How to write sizes
 
@@ -160,8 +190,14 @@ Rules:
   ad-hoc values or a pre-built `--space-*` / `--text-*` / `--radius-*`
   token.
 - Raw `px` is acceptable only for true 1px hairlines where crispness
-  matters, or for absolute anchor points (e.g., `max-width: 768px` in
-  a media query — media queries must use `px`).
+  matters, or for absolute anchor points (e.g., `min-width: 600px` in
+  a media query — media queries must use `px`). A hairline stays one
+  pixel while the page scales; a box of stacked hairlines falls a
+  fraction of a pixel short of the scaled picture, by design.
+- An SVG's `width`/`height` attributes are CSS px: `style.css` sizes
+  each one the markup uses in `--px` (`:where(svg[width="N"])`), so a
+  new icon size adds its line there; a checkbox is sized in `--px` the
+  same way.
 - Durations (`--dur-*`) and easing curves (`--ease-*`) are time-based
   and do not scale.
 - Line-heights are unitless so they multiply with font-size; tracking

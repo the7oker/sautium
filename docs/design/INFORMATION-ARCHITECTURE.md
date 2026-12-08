@@ -15,13 +15,14 @@ and interaction patterns for the mobile-first Sautium web UI. It is
 
 ## Scope
 
-- Mobile web UI (target baseline 360 × 760, locked design-pixel
-  scaling per `backend/static/tokens.css`).
+- Mobile web UI (target baseline 360 × 760; each layout is its base
+  design scaled to the width, per `backend/static/tokens.css` —
+  `backend/static/CLAUDE.md` §"Scaling model").
 - Tablet and desktop are **layout modes of the same UI**, not
   separate pages: one set of screen renderers, and one raw-px
-  breakpoint selects `compact` (< 768) or `tablet` (≥ 768, shipped
-  2026-09-11); a `desktop` mode is reserved, not designed. See
-  §"Layout modes — tablet / desktop".
+  breakpoint selects `compact` (< 600) or `tablet` (≥ 600; shipped
+  2026-09-11 at 768, at 600 since 2026-12-08); a `desktop` mode is
+  reserved, not designed. See §"Layout modes — tablet / desktop".
 - The view layer is `index.html` + `style.css` + `app-shell.js`
   (routing and every screen) + `player.js` (transport / SSE) — see
   `backend/static/CLAUDE.md` §"View-layer architecture".
@@ -787,18 +788,26 @@ replacing the April plan of "separate HTML files per form factor".
 That plan predates the rebuild that turned every screen into a
 renderer inside `app-shell.js`; forking those renderers per form factor
 would triple the maintenance surface for no product gain. Instead the
-**same DOM** is laid out differently per viewport width. The **type
-scale stays locked** (`--px == 1px` above 360, so 13 / 15 / 20 / 32 px
-render 1:1 on a tablet or a monitor); what changes is the frame.
+**same DOM** is laid out differently per viewport width. Each layout is
+one picture of its base design scaled to the width (since 2026-12-08:
+the phone's 360 at 13px, the tablet frame's 818 at 16px, from 1024 the
+frame's 1280 at 16px held from 1920 — `backend/static/CLAUDE.md`
+§"Scaling model"; until 2026-12-07 the type rendered 1:1 from 360 up);
+what changes between the modes is the frame.
 
 | Mode | Width | Catches | Frame |
 |---|---|---|---|
-| `compact` | < 768 | every phone portrait, small landscape phones | this document's mobile chrome, unchanged |
-| `tablet` | ≥ 768 | iPad portrait 768–1024 and landscape 1024–1366, large phones landscape | left **nav rail** (80, icon + caption), the **mini-player** as a bar right of the rail, the AI FAB above it; every sheet opens as a **centred card** over a scrim |
+| `compact` | < 600 | every phone in portrait (to 440 today), a foldable's cover screen | this document's mobile chrome, unchanged |
+| `tablet` | ≥ 600 | a foldable's inner screen (690–744), tablets in portrait and landscape, every phone in landscape; from 1024 laptops and monitors on the frame's 1280 base | left **nav rail** (80, icon + caption), the **mini-player** as a bar right of the rail, the AI FAB above it; every sheet opens as a **centred card** over a scrim |
 | `desktop` | later | laptops and monitors | not designed yet — three directions are parked on the frame canvas; the frame reserves a docked right panel (`--panel-w`) for it |
 
 Tablet artboards are drawn at 768×1024 and 1024×768 (the smallest
-iPad): wider iPads get more content, never more chrome. Portrait and
+iPad); since 2026-12-08 the frame is scaled from 818 (600–1023) and
+1280 (from 1024), so a wider screen in a band gets the same picture
+larger, never more chrome. 600 is the compact/medium boundary (Material
+3): the frame there takes a 360-high landscape phone's height back from
+the bottom nav and the mini-player (285 of 360 left for content against
+153 at 640 wide in the phone design). Portrait and
 landscape share one frame; only the content width differs. A
 permanently docked Now Playing panel was tried for landscape and
 rejected as visually overloaded at 1024.
@@ -829,7 +838,7 @@ Screens on the tablet (decided with the artboards under
 | Screen | Tablet treatment |
 |---|---|
 | Home | unchanged; shelves run under the right edge |
-| Album / Release group | the header changes: the cover (280px) sits beside the title, edition picker, year, chips and Play / Queue; in landscape that column stays on the left while the tracklist scrolls on the right. Track rows, disc labels and Similar albums are the phone's |
+| Album / Release group | the header changes: the cover (280px) sits beside the title, edition picker, year, chips and Play / Queue, the tracklist a `--space-5` below the cover, the Queue bar reading "Add to:" in that column ("Add album to:" on the phone and from 1024; since 2026-12-08); from 1024 that column stays on the left while the tracklist scrolls on the right. Track rows, disc labels and Similar albums are the phone's |
 | Listening session | the album header pattern (cover beside title, meta, Play / Album / Queue), track rows below |
 | Artist, Genre | unchanged: hero, chips, bio at a 640px measure, shelves under the right edge, track rows; the genre's artist grid gains columns (auto-fill of 96px tiles) |
 | Discovery | unchanged at content width |

@@ -267,7 +267,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 - [L] Tailscale, when it is up, gets a second QR code and its peers are included in the output scan; Sautium does not install or configure it — `desktop/utils.py: get_tailscale_ip`; `routers/player.py: _tailnet_peers`
 - [UI] Notices and the guidance trail name what needs the owner: a missing music mount, missing media tools, a silent provider, a cooling-down source; an output to choose, a library to analyse — `routers/settings.py: _notices_state`, `_guidance_state`
 - [auto] The Web UI installs to a phone's home screen; it works online only — `static/site.webmanifest`
-- [auto] Layouts: phone below 768 px, tablet from 768 px — `static/tokens.css` (`--layout-mode`)
+- [auto] Layouts: phone below 600 px, the tablet frame from 600 px; each scaled from its base width (360, 818, and 1280 from 1024, held from 1920) — `static/tokens.css` (`--layout-mode`, the root's three lines)
 - [auto] The interface is English; the assistant is told the OS language and opens in it — `desktop/os_locale.py: resolve`; `assistant_prompt.py: _describe_user_language`
 
 ## 11. Absent by design
