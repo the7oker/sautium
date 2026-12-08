@@ -408,12 +408,14 @@ def test_each_surface_serves_its_carry_filters(world, monkeypatch):
     surfaces through the peer client (CARRY-OFFER-1): the first request is
     told to come back while the filters are built off it; then the tracks
     it would take are known by their recordings, and a request naming the
-    versions held is two stubs. One process holds both surfaces, so the
-    module's filters are emptied for each."""
+    versions held is two stubs — until a push lands through the surface's
+    route, which rebuilds the held part at once. One process holds both
+    surfaces, so the module's filters are emptied for each."""
     w = world
     monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", 3600)
     to_docker = BackendAPIClient(w["docker"].url, peer=w["manager"]._peer_identity())
     to_launcher = BackendAPIClient(w["launcher"].url, peer=p2p_identity.peer_identity(settings))
+    pushes = {"LF": (w["launcher_db"], "segments", "F"), "DG": (w["docker_db"], "audio_features", "G")}
     for api, wanted in ((to_docker, "LF"), (to_launcher, "DG")):
         monkeypatch.setattr(sync_queries, "_carry_filters", sync_queries._carry_filters_state())
         assert "carry-filters" in api.get_health()["capabilities"]
@@ -426,3 +428,9 @@ def test_each_surface_serves_its_carry_filters(world, monkeypatch):
         again = api.carry_filters(read["known"]["version"], read["held"]["version"])
         assert again == {part: {"version": read[part]["version"], "unchanged": True}
                          for part in ("known", "held")}
+        conn, category, n = pushes[wanted]
+        assert _push_by_hand(api, conn, category, w["tracks"][n]) == 1
+        sync_queries._carry_filters["thread"].join()
+        moved = api.carry_filters(read["known"]["version"], read["held"]["version"])
+        assert moved["known"] == {"version": read["known"]["version"], "unchanged": True}
+        assert moved["held"]["version"] != read["held"]["version"]

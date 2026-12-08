@@ -1187,25 +1187,31 @@ test holds the filters to the answer, state by state
   4.5 MB of bits, 6.1 MB of JSON and 4.4 MB gzipped (scaled, not measured).
   A reply is bounded at 16 MiB (`api_client._PEER_BOUNDS`). A known part
   past 9 MiB of bits (`_KNOWN_MAX_BYTES`, ~7.8M pairs) is published as
-  unbounded (`"pairs": null`, a warning in the carrier's log), and a pusher
-  then reads the held part alone: the rarest it lacks, never nothing.
+  unbounded (`"pairs": null`, a warning in the carrier's log; its scan is
+  skipped), and a pusher then reads the held part alone: offered the rarest
+  the carrier lacks, though one it does not know spends a place as in the
+  base offer, so the Bounds below do not hold for it. The held parts fit
+  the rest of a reply up to ~650k tracks a category (the master: 42k).
 - **Versions and rebuilds.** A part's version is the digest of its bits,
   so a rebuild that changed nothing keeps every pusher's copy, and a
   version tells nothing of the counts behind it. No request builds: the
   first is answered 503 with Retry-After while the filters are built; later
   ones are answered from the last build, each answer's bytes rendered once
   per versions and form (`carry_filters_answer`). A request starts the next
-  pass of the upkeep when the last began 5 min ago, and a carry import that
-  landed starts one at once (`carry_filters_moved`), so a pusher's next round
-  reads what its last push gave even of a carrier nobody else asks; one pass
-  at a time, on its own thread and connection (`_carry_filters_upkeep`), one
-  more after it when asked for meanwhile. A pass rebuilds a part
+  pass of the upkeep when the last began 5 min ago. A carry import that
+  landed starts one at once, its held part rebuilt whatever the trigger
+  shows (`carry_filters_moved`), while a pusher read the filters within the
+  hour, so a pusher's next round reads what its last push gave even of a
+  carrier nobody else asks. One pass at a time, on its own thread and
+  connection (`_carry_filters_upkeep`), one more after it when asked for
+  meanwhile. A pass rebuilds a part
   when what it is drawn from moved, by its switches (carrying, phantom
   layer, room open) or its tables' row counts and writes
   (`pg_stat_user_tables`: a re-keyed slot changes no count). The known part
   is rebuilt at most hourly (`_KNOWN_REBUILD_MIN_S`) unless a switch moved.
-  No timer: a carrier nobody asks builds nothing, so what a request reads is
-  as old as the pass the last request or landed push started. A stale part
+  No timer: a carrier nobody asked within the hour builds nothing, so what a
+  request reads is as old as the pass the last request or landed push
+  started. A stale part
   costs wasted places or a phantom taken late, never a wrong push.
 - **The pusher keeps** the filters of the carriers it met last, while their
   bits fit in 48 MiB (`CARRY_FILTERS_KEPT_BYTES`). It uses them while fresh

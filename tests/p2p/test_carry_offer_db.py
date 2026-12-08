@@ -364,7 +364,9 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
     recording is answered with the track, and a held part holds an answered
     track iff the answer does not ask for that category — whatever the
     carrier's room and switches. A track known by a recording but held
-    whole is in neither the answer nor the known part."""
+    whole is in neither the answer nor the known part. The pairs are read
+    as the build reads them (_known_sql), exactly; the published filter
+    holds each (a Bloom filter has no false negatives) and no more of them."""
     conn = psycopg2.connect(carrier_dsn)                # one transaction, rolled back
     try:
         tracks = {}
@@ -413,6 +415,11 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
                         (json.dumps(budget),))
         read = sync_queries.read_carry_filters(_published(conn), None)
         known, held = read["known"]["filter"], read["held"]["filters"]
+        phantoms = budget > 0 and sync_queries.phantom_layer_on(conn)
+        pairs = {next(iter(r.values())) for r in sync_queries.db_query(conn, *sync_queries._known_sql(
+            phantoms, phantoms and budget > sync_queries.count_carried_tracks(conn)))} \
+            if budget > 0 else set()
+        assert known.n == len(pairs) and all(pair in known for pair in pairs)
         expected_known = {"room open": {"owned", "owned by its binding", "phantom", "carried",
                                         "own analysis"},
                           "room spent": {"owned", "owned by its binding", "carried", "own analysis"},
@@ -422,16 +429,16 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             answer = sync_queries.wanted_tracks(conn, [recording], budget)
             named = set(sum(answer.values(), []))
             pair = sync_queries.carry_pair(track, recording)
-            assert (pair in known) == (track in named) == (kind in expected_known), kind
+            assert (pair in pairs) == (track in named) == (kind in expected_known), kind
             # known by its own recording only
-            assert sync_queries.carry_pair(track, library[0][1]) not in known, kind
+            assert sync_queries.carry_pair(track, library[0][1]) not in pairs, kind
             if track in named:
                 for category in sync_queries.CARRY_CATEGORIES:
                     assert (track in held[category]) == (track not in answer[category]), (kind, category)
         if state == "not carrying":
             assert all(f.n == 0 for f in held.values())
         # every phantom of the library is reached as the scenario's phantom is
-        assert all((sync_queries.carry_pair(t, r) in known) == ("phantom" in expected_known)
+        assert all((sync_queries.carry_pair(t, r) in pairs) == ("phantom" in expected_known)
                    for t, r in library[:50])
     finally:
         conn.rollback()
