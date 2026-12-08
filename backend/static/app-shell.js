@@ -12650,9 +12650,10 @@
   // The words of what a fragment is, by the label the step gives it (A3-5)
   const AB_FRAG = { yours: 'Yours', next: 'The next one', before: 'The one before' };
 
-  // Silence · N s → The one before → The next one → Your answer; in the pair
-  // (and while the passage is learned) silence → 1 → 2 → your answer. A side
-  // played again shows as it plays; between steps, what is made ready
+  // Silence → The one before → The next one → Your answer (the chain's
+  // silences are said as heard, abGaps); in the pair (and while the passage
+  // is learned) silence → 1 → 2 → your answer. A side played again shows as
+  // it plays; between steps, what is made ready
   function abStateLine(ab, started) {
     const v = ab.view, s = ab.sound;
     const short = v.form === 'pair' || v.phase === 'learning';
@@ -12665,8 +12666,7 @@
       const word = s.which === 'yours' && st && st.kind === 'check' ? 'Yours again' : AB_FRAG[s.which];
       return `<strong>${escapeHtml(word || s.which)}</strong>`;
     }
-    if (short) return 'silence';
-    return v.silence_s != null ? `Silence · ${abNum(`${v.silence_s} s`)}` : 'Silence';
+    return short ? 'silence' : 'Silence';
   }
 
   function abLoop(ab) {

@@ -37,7 +37,8 @@ the probes its answer tree reaches first, breadth-first, at most POOL_MAX
 answers left it (pool again, AHEAD steps deep) — warmed between two steps,
 never inside one. The search runs on every candidate.
 
-**The chain** (§1.1): every step plays two fragments back to back at its P:
+**The chain** (§1.1): every step plays two fragments back to back (unaligned
+since 2026-12-08: each as soon as HQPlayer can):
 step one the champion then a probe, every later step the fragment heard
 last then a new probe (AB-3 Q15: what is compared is always heard in the
 step); after "worse" the one before then the champion (check_step), and

@@ -40,12 +40,16 @@ and keeps the person's answers.
   frame's own time in its read (§13 Q9 (a): a read the reader came to late
   reads late — a check long, a false slip; an end late, the next silence
   long by that much; each slip's cause is recorded, BACKLOG B-140).
-- **The chain plays unaligned** (the owner, 2026-12-08): each fragment
-  as soon as HQPlayer can after the sound before it is out — no pause, its
-  silence its own need (the build, Play's start, the cut's lead, its output
-  delay), measured and kept on the duel, never a slip; a real silence over
-  LONG_SILENCE_S says W20. What follows of P, the pause and the check is
-  the pair's (the blind comparison keeps them).
+- **The chain plays unaligned** (the owner, 2026-12-08): each fragment —
+  its warm-up's, its steps', its replays', the passage learned — as soon
+  as HQPlayer can after the sound before it is out: no pause, no lead (its
+  own cut: _lead), its silence its own need (the filter set and the cut
+  added, the build, Play's start, HQPlayer's zeros before the source, its
+  output delay), measured from the tap or the sound before it out and kept
+  on the duel, never a slip; a real silence over LONG_SILENCE_S says W20.
+  A switch of form cuts the passage again and reads every timing anew. What
+  follows of P, the lead, the pause and the check is the pair's (the blind
+  comparison keeps them).
 - **The silence P is per step** (AB-2, B-131): what plays between two taps,
   every fragment of it at one P, from the filters it plays and, for a side
   played again alone (AB-3), the side it is compared with. The
@@ -83,7 +87,8 @@ and keeps the person's answers.
   with one kept uncounted. A pause that took hold inside the lead or the
   music ends the sitting in words: the answers given stand.
 - **Replays on demand** (AB-3): while a step waits for its answer, either
-  side or both is played again at the step's P at least, as often as the
+  side or both is played again — the pair's at the round's P at least, the
+  chain's unaligned — as often as the
   person asks; an answer tapped meanwhile is taken once the replay is over.
 - **The speed it may play at is read here** (AB-3, B-319, Q17): where the
   track's own key has no mark of this build and the conversion stays in its
@@ -441,6 +446,8 @@ class Sitting:
         # before the first; the longest one played, for the row
         self.silence_s: Optional[float] = None
         self.gaps: List[float] = []
+        # The last sound of a replay out, while an answer waits (_answered)
+        self.heard_out: Optional[float] = None
         self.longest: Optional[float] = None
         # Their filter's first warm-up start was over the cap with no other
         # filter played after it: measured again after the next one (§3.2)
@@ -632,6 +639,9 @@ class Sitting:
                 if self._open_for != name:
                     return False
                 self._open_for = None
+                # when it was tapped: a chain's next silence starts there, or
+                # where a replay it waited for was last heard (_answered)
+                args = {**args, "at": time.monotonic()}
             if name == "replay":
                 # While the step waits for its answer and nothing plays: the
                 # answer stays open through it (Q9)
@@ -797,6 +807,7 @@ class Sitting:
     def _sitting(self) -> Tuple[str, Optional[str]]:
         link = self.link
         link("stop")
+        self.lead_s = _lead(self.form)
         self._cut()
         self._note_row(lead_s=self.lead_s)
         # What the person was listening to plays out its tail first: its
@@ -857,22 +868,31 @@ class Sitting:
         A refusal on the way — the chain's, the warm-up's — leaves the
         sitting as it was."""
         had = (self.form, self.second, self.__dict__.get("pool"), self.__dict__.get("search"))
+        cut = (self.timings, self.lead_s)
         self.learned = 0
         try:
+            if form != self.form:
+                # The chain plays with no lead and no pause, the pair with
+                # both (2026-12-08): another cut, and every timing read again
+                self.timings = {}
+                self.lead_s = _lead(form)
+                self._cut()
+                self._note_row(lead_s=self.lead_s)
             if form == "chain":
-                fresh = "pool" not in self.__dict__
-                if fresh:
+                if "pool" not in self.__dict__:
                     self._chain_pool()
                 self.form = "chain"
-                if fresh:
-                    self._warm([n for n in self.pool if n not in self.timings])
+                self._warm([n for n in [self.yours] + self.pool if n not in self.timings])
                 return
             self._choose_second(second)
             self.form = "pair"
-            if self.second is not None and self.second not in self.timings:
-                self._warm([self.second])
+            self._warm([n for n in (self.yours, self.second) if n is not None and n not in self.timings])
         except Refused:
             self.form, self.second = had[0], had[1]
+            if (self.timings, self.lead_s) != cut:
+                self.timings, self.lead_s = cut
+                self._cut()
+                self._note_row(lead_s=self.lead_s)
             for key, value in (("pool", had[2]), ("search", had[3])):
                 if value is None:
                     self.__dict__.pop(key, None)
@@ -1138,8 +1158,8 @@ class Sitting:
         that premise after the fact (Q8). A silence that missed is played on
         (AB-3) and its slip taken in (_slip); `before`, the fragment played
         before it in its step, is the end a late landing may have waited
-        for. With no `silence_s` (the chain since the owner's word of
-        2026-12-08: _unaligned) it plays as soon as HQPlayer can."""
+        for. The chain's — its warm-up's too — plays as soon as HQPlayer can
+        (the owner's word of 2026-12-08: _unaligned)."""
         link = self.link
         timing = None if warm else self.timings[name]
         began = time.monotonic() if since is None else since
@@ -1149,7 +1169,7 @@ class Sitting:
         lead = self.lead_s
         link("playlist_add", self.warm_cut if warm else self.cut, clear=True)
         played_at = time.monotonic()
-        if not warm and silence_s is None:
+        if self.form == "chain":
             return self._unaligned(timing, anchor, label, began, played_at)
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
@@ -1210,40 +1230,51 @@ class Sitting:
                           tail=max(ended - end_out, 0.0), rate=rate)
         return Played(out_onset, end_out, ended, t, gap=gap, slipped=missed)
 
-    def _unaligned(self, timing: search.Timing, anchor: float, label: Optional[str],
-                   began: float, played_at: float) -> Played:
-        """A fragment of the chain (the owner, 2026-12-08): no silence to
-        meet, so no pause — Play, and the cut's lead plays out (the DAC on
-        its stream before the passage's first sample, the 20 ms fade-in
-        after it); its silence is its own need — the build, Play's start, the
-        lead and its output delay, from `anchor` (the sound before it out, or
-        the tap) — measured, never a slip. A Pause and a resume at once would
-        add their round trip to the same lead (§16 Q17: the pause held at
-        the lead's start, the whole lead played after the resume)."""
+    def _unaligned(self, timing: Optional[search.Timing], anchor: Optional[float],
+                   label: Optional[str], began: float, played_at: float) -> Played:
+        """A fragment of the chain (the owner, 2026-12-08), or its warm-up's
+        play (`timing` None): no silence to meet, so no pause and no lead —
+        Play, HQPlayer's own zeros before the source, the passage from its
+        first sample (the 20 ms fade-in). Its silence is its own need, from
+        `anchor` (the sound before it out, or the tap): the filter set and
+        the cut added, the build, Play's start, HQPlayer's zeros, its output
+        delay — measured, never a slip; nothing a pause could miss. A pause
+        resumed at once would need the lead back (it holds only in a lead:
+        held in the music it starts the passage late), and the lead costs
+        more than the zeros the pause skips. The warm-up's play measures
+        the filter's start (the cap), output delay and rate."""
         link = self.link
-        self.sounding = {"which": None}
+        warm = timing is None
+        self.sounding = None if warm else {"which": None}
         self._publish()
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
         first = self._wait(lambda: self._first_frame(played_at), FIRST_FRAME_S, "frame of the passage")
+        d, rate = self._delay() if warm else (timing.d, timing.rate)
         onset = self._wait(lambda: self._onset(played_at), SOUND_S + self.lead_s, "sound of the passage")
-        out_onset = onset + timing.d
-        gap = out_onset - anchor
-        self.fragments.append({"anchor": anchor, "resume": None, "out_onset": out_onset,
-                               "silence_s": None, "slipped": False})
-        self.gaps.append(round(gap, 2))
-        self.longest = max(self.longest or 0.0, gap)
-        self._note_row(silence_s=self.longest)
-        self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
-                         "length_s": self.length_s}
-        self._publish()
+        out_onset = onset + d
+        gap = None
+        if not warm:
+            gap = out_onset - anchor
+            self.fragments.append({"anchor": anchor, "resume": None, "out_onset": out_onset,
+                                   "silence_s": None, "slipped": False})
+            self.gaps.append(round(gap, 2))
+            self.longest = max(self.longest or 0.0, gap)
+            self._note_row(silence_s=self.longest)
+            self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
+                             "length_s": self.length_s}
+            self._publish()
         stop_at = (None if STOP_AFTER_OUT_S is None
-                   else onset + self.length_s + timing.d + STOP_AFTER_OUT_S)
+                   else onset + (min(WARM_S, self.length_s) if warm else self.length_s) + d
+                   + STOP_AFTER_OUT_S)
         last, ended = self._end(stop_at=stop_at)
-        end_out = last + timing.d
+        end_out = last + d
         self.sounding = None
-        t = replace(timing, start=max(first - began, 0.0), tail=max(ended - end_out, 0.0))
-        return Played(out_onset, end_out, ended, t, gap=gap, slipped=False)
+        if warm:
+            # `r`, a resume's way to the output, is the pair's: no chain play resumes
+            timing = search.Timing(d=d, start=max(first - began, 0.0), r=0.0,
+                                   tail=max(ended - end_out, 0.0), rate=rate)
+        return Played(out_onset, end_out, ended, timing, gap=gap, slipped=False)
 
     def _not_held(self, name: str, cause: str, warm: bool, anchor: Optional[float],
                   resume: float, silence_s: Optional[float]) -> None:
@@ -1525,6 +1556,7 @@ class Sitting:
         taken once it is over. Returns the answer's args, the replays of
         each side, and whether a replay's silence missed."""
         replays, missed = [0, 0], False
+        self.heard_out = None
         self._open("answer")
         self.step_view.update(answerable=True, replay=True)
         self._publish()
@@ -1542,6 +1574,7 @@ class Sitting:
                                        [labels[i] for i in sides],
                                        ref=plays[1 - sides[0]] if len(sides) == 1 else None, floor=p)
                 missed = missed or any(x.slipped for x in played)
+                self.heard_out = played[-1].end_out
             finally:
                 with self._cv:
                     self._replaying = False
@@ -1583,7 +1616,7 @@ class Sitting:
             labels = self._labels(chain, step)
             n = search.CHAIN_STEPS - chain.steps_left + (0 if step.kind == "check" else 1)
             # `yours`: their filter plays in the step — its slow start, if it
-            # has one, is in the step's P
+            # has one, is the silence before it
             self.step_view = {"kind": step.kind, "n": n,
                               "of": max(n, min(search.CHAIN_STEPS, len(self.search.pool))),
                               "answerable": False, "replay": False, "labels": labels,
@@ -1591,7 +1624,8 @@ class Sitting:
             self._publish()
             p, played = self._step(step.plays, anchor, labels)
             args, replays, _ = self._answered(step.plays, labels, p)
-            anchor = time.monotonic()
+            # the next silence from the tap, or from a replay heard after it
+            anchor = max(args["at"], self.heard_out or 0.0)
             duel = chain.answer(args["answer"])
             self._duel(duel, p, replays, played)
             if chain.deciding is not None:
@@ -1892,6 +1926,12 @@ class Sitting:
 
 
 
+
+
+def _lead(form: str) -> float:
+    """The cut's lead before the passage: the pair's pause holds in it; the
+    chain, unaligned since 2026-12-08, has none."""
+    return 0.0 if form == "chain" else search.LEAD_MIN_S
 
 
 def _chain_say(chain: search.Chain) -> Optional[Dict[str, Any]]:

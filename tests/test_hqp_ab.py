@@ -1273,14 +1273,26 @@ def test_the_track_the_person_was_hearing_tails_out_before_the_warm_up(ab):
 
 def test_a_pair_switched_to_find_my_filter_leaves_out_one_at_another_rate(ab):
     """Review round 1, M2: the chain's pool warmed up from a pair loses a
-    filter at another output rate, whichever form asked."""
+    filter at another output rate, whichever form asked. The switch cuts the
+    passage with no lead and reads every timing again, unpaused
+    (2026-12-08); back to the pair, the lead and its paused timings return."""
     ab.fake.params["ringy"] = Params(rate=768000)
     hqp_ab.open_sitting("pair", "ext2")
     ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    pair_cut, n = s.cut, len(ab.fake.commands)
     hqp_ab.command("form", form="chain")
     assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and hqp_ab.view()["phase"] == "ready", 60)
-    s = hqp_ab._sitting
     assert "ringy" not in s.pool and "ringy" not in s.search.pool
+    assert s.lead_s == 0.0 and s.cut != pair_cut and set(s.timings) == {s.yours, *s.pool}
+    assert "Pause" not in [c for c, _ in ab.fake.commands[n:]]
+    assert ab.q("SELECT lead_s::float FROM hqp_ab_sittings") == [(0.0,)]
+    hqp_ab.command("form", form="pair", second="ext2")
+    assert ab.wait(lambda: hqp_ab.view()["form"] == "pair" and hqp_ab.view()["phase"] == "ready", 60)
+    assert s.lead_s == S.LEAD_MIN_S and s.cut == pair_cut and set(s.timings) == {s.yours, "ext2"}
+    assert all(t.r > 0 for t in s.timings.values())
+    hqp_ab.command("form", form="chain")
+    assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and hqp_ab.view()["phase"] == "ready", 60)
     ab.begin()
     for a in ("same", "same", "same"):
         if ab.phase() != "testing":
@@ -1748,6 +1760,36 @@ def test_the_fragment_is_the_passage_faded_after_its_lead_of_the_mark(tmp_path, 
     assert probe.split(",") == ["24", layout] or sorted(probe.split(",")) == sorted(["24", layout])
 
 
+def test_the_chains_cut_has_no_lead_the_passage_from_its_first_sample(tmp_path):
+    """2026-12-08: the chain's cut (_lead: none) is the passage alone, faded
+    in over 20 ms from its first sample — nothing before the music."""
+    import shutil
+    import subprocess
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("no ffmpeg")
+    from streaming import transcode
+    src = tmp_path / "tone.flac"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=1000:sample_rate=44100:duration=5", str(src)], check=True)
+    old = transcode._CACHE_DIR
+    transcode._CACHE_DIR = tmp_path / "cache"
+    try:
+        out = transcode.flac_fragment_path_for_file(str(src), 1.0, 2.0, lead=hqp_ab._lead("chain"),
+                                                    fade=hqp_ab.FADE_S)
+    finally:
+        transcode._CACHE_DIR = old
+    raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", out, "-f", "s32le", "-"],
+                         check=True, capture_output=True).stdout
+    x = np.frombuffer(raw, "<i4").astype(np.int64)
+    src_raw = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "1.0", "-t", "2.0", "-i",
+                              str(src), "-f", "s32le", "-"], check=True, capture_output=True).stdout
+    source = np.frombuffer(src_raw, "<i4").astype(np.int64)
+    fade = int(0.02 * 44100) + 2
+    assert len(x) == 2 * 44100 and hqp_ab._lead("pair") == S.LEAD_MIN_S
+    assert np.array_equal(x[fade:-fade], source[fade:len(x) - fade])
+    assert abs(x[10]) < abs(x[2000:4000]).max() / 8                       # faded in at once
+
+
 # -- an empty pool says why (HQP-BENCH-63 §6, B-120) ------------------------------------
 
 NOT_TESTED = ("No filter is speed-tested on this computer for PCM on HQPlayer 6.3.3 yet: run the "
@@ -1843,6 +1885,38 @@ def test_a_side_played_again_on_demand_is_counted_on_its_duel_at_the_steps_silen
     assert all(at >= p - 1e-9 for _, at in gaps), _said(gaps)
 
 
+def test_the_chain_replays_unaligned_sends_no_pause_and_its_next_silence_starts_after_the_replay(ab):
+    """2026-12-08 (review): a side of the chain played again plays as soon
+    as HQPlayer can, its silence said (`gaps`), no slip; nothing in a chain
+    sitting — its warm-ups included — sends a Pause; an answer tapped during
+    the replay starts the next step's silence where the replay was last
+    heard, so that silence is measured whole; one over 5 s says W20."""
+    fake = ab.fake
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    fake.params[s.yours] = Params(b=5.2)               # its silence over LONG_SILENCE_S
+    ab.begin()
+    _answerable(ab)
+    assert hqp_ab.view()["long_silence"] and hqp_ab.view()["gaps"][0] > S.LONG_SILENCE_S
+    hqp_ab.command("replay", side="second")
+    _answerable(ab)
+    assert len(s.fragments) == 3 and len(hqp_ab.view()["gaps"]) == 1
+    replay = s.fragments[-1]
+    hqp_ab.command("replay", side="second")
+    hqp_ab.command("answer", answer="same")             # during the replay: taken after it
+    assert ab.wait(lambda: len(ab.q("SELECT 1 FROM hqp_ab_duels")) == 1, 60)
+    assert ab.wait(lambda: len(s.fragments) >= 5, 60)    # the next step's first
+    heard_out = s.heard_out
+    assert heard_out is not None and abs(s.fragments[4]["anchor"] - heard_out) < 1e-6
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended", "break")
+    assert all(f["resume"] is None and not f["slipped"] for f in s.fragments) and replay["silence_s"] is None
+    assert "Pause" not in [c for c, _ in fake.commands]
+    assert ab.q("SELECT count(*) FROM hqp_ab_slips") == [(0,)]
+    assert ab.q("SELECT replays_second FROM hqp_ab_duels") == [(2,)]
+
+
 def test_a_build_slower_than_its_warm_up_is_no_slip_in_the_chain(ab):
     """2026-12-08: the chain has no silence to miss — a build slower than
     the warm-up measured is heard as a longer silence, kept on the duel:
@@ -1868,7 +1942,7 @@ def test_every_chain_step_plays_both_back_to_back_and_the_pool_is_warmed_between
     """Q15: with one filter warmed up front, the ones the answers reach next
     are warmed before the step that plays them — between two steps, never
     between a step's two fragments — and every step plays the fragment
-    before it, then the next one, at its P."""
+    before it, then the next one, each as soon as HQPlayer can."""
     monkeypatch.setattr(S, "POOL_MAX", 1)
     log, ahead = [], []
     real = hqp_ab.Sitting._fragment

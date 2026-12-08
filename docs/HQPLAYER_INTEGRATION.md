@@ -1376,15 +1376,17 @@ the owner's design.
   (nothing is heard), and resumed so its sound leaves the output its
   round's silence after the sound before it, or after the person's tap.
   **The chain is not aligned** (since 2026-12-08, the owner's word): each
-  of its fragments is played as soon as HQPlayer can once the sound before
-  it is out — no pause, the cut's lead played out (the DAC on its stream
-  before the passage's first sample, the 20 ms fade-in after it) — so its
-  silence is its own need (the build, Play's start, the lead, the output
-  delay), measured from the same events and kept on the duel, never a
-  slip; a pause resumed at once would add its round trip to the same
-  lead. A real silence over 5 s says "Long pauses make small differences
-  harder to hear". What follows of the pause, P and the check is the
-  pair's.
+  of its fragments — its warm-up's and replays' too — is played as soon as
+  HQPlayer can once the sound before it is out, from a cut with no lead
+  (the 20 ms fade-in kept) and no pause, so its silence is its own need
+  (the filter set and the cut added, the build, Play's start, HQPlayer's
+  zeros before the source, the output delay), measured from the tap or the
+  sound before it out and kept on the duel, never a slip. A pause resumed
+  at once would need the lead back (it holds only in a lead), which costs
+  more than the zeros it skips. A switch of form cuts the passage again and
+  reads every timing anew. A real silence over 5 s says "Long pauses make
+  small differences harder to hear". What follows of the lead, the pause,
+  P and the check is the pair's.
 - **The pause holds at the lead's start** (since 2026-11-24, a finding of
   the benchmark's runs): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
@@ -1404,8 +1406,8 @@ the owner's design.
   the meter's first frame (the build's end). The onset and the end are a
   frame's own time in its read plus Status's `output_delay` for the
   filter — to σ 12–23 ms in PCM, ~0.1 s in SDM; a read the reader came to
-  late reads late (a check long: since AB-3 a pair round uncounted, nothing
-  in the chain), and each slip in the record
+  late reads late (a check long: since AB-3 a pair round uncounted), and
+  each slip in the record
   (`hqp_ab_slips`) says what read it.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   before the sheet — plays every filter the sitting may play once and
