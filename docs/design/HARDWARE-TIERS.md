@@ -695,6 +695,26 @@ during it 626 → 352 ms at the median; with the pass alone the search took
 arm64 torch under qemu on four CPUs, a forward loop on a thread of its
 own: 399 → 209 % of one CPU, its churned teams in the share with it.
 
+**A weak supply narrows the share to one CPU** (since 2026-12-08,
+MORE-BUILD-1, B-302 (a)): under 5 A negotiated (the host agent's `power`
+read, a Raspberry Pi 5's official supply being 5 A) or after a dip of the
+voltage this start (`power_watch`), the share is the last CPU alone
+(`hardware_profile.supply_weak`) — a board that browns out under load draws
+less with one core busy; a person's thread is untouched. Until this start's
+read the kept answer of the last one decides (a supply is changed with the
+power off, so it is almost always this one's); this start's answer corrects
+it either way, a dip only narrows. A background thread takes the share as
+it is now at each model pass (`device.heavy_pass` → `hardware_profile.reshare`),
+so what it makes after — torch's and the ACL's teams, a batch's decode pool,
+ffmpeg — follows; a pool made earlier keeps its CPUs until its batch ends.
+The CLI's analysis reads the kept answer at its start (its process hears no
+dip). The share's width keys the kept pace (`analysis_pace.share`, delta
+096): the narrowed share's slower pace is a pace of its own. This
+machine's Power supply row says "Background work uses one processor;
+playback and what you ask for are untouched." while it holds; the row
+never says a supply is fine (B-297), only what it offers and whether the
+voltage dipped since Sautium started.
+
 **The quiet hours** (since 2026-12-07, QUIET-PI-1): a second reason on the
 same switch. A hold of the heavy class (`hold(quiet=True)`,
 `hold_async(quiet=True)`) waits for the music or the hours, and its line

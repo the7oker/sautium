@@ -249,6 +249,13 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
+    if body.verb == "power" and body.outcome == "done" and body.report is not None:
+        # The supply as this start read it: a weak one narrows the
+        # background's share from its next model pass (B-302 (a))
+        import hardware_profile
+        view = host_channel.read_power(body.report)
+        if view is not None:
+            hardware_profile.note_supply_read(view["max_current_ma"])
     from routers.settings import _tell_library_streams, notify_library_subscribers, tell_folder
     notify_library_subscribers()
     # This machine reads the host's side at this word, not at every wake (a

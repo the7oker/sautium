@@ -101,6 +101,16 @@ def test_the_background_share_is_half_of_what_the_node_may_use_and_at_least_one(
     assert machine_tier.background_cpus(root, member) == share
 
 
+@linux
+@pytest.mark.parametrize("quota, affinity", [(None, [0, 1, 2, 3]), ("400000 100000", [4, 5, 6, 7]), (None, [3])])
+def test_on_a_weak_supply_the_background_share_is_the_last_cpu_alone(tmp_path, monkeypatch, quota, affinity):
+    """B-302 (a): under 5 A or after a dip the background's model work runs
+    on one CPU, the last of the process's affinity."""
+    root, member = _tree(tmp_path, "0::/\n", {"cpu.max": (quota or "max 100000") + "\n"})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(affinity) if pid == os.getpid() else {0})
+    assert machine_tier.background_cpus(root, member, weak_supply=True) == affinity[-1:]
+
+
 def test_the_smallest_memory_limit_on_the_way_up_is_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(machine_tier, "machine_memory_kib", lambda: 16000000)
     root, member = _tree(tmp_path, "0::/a/b\n", {"a/b/memory.max": "max\n", "a/memory.max": f"{4 << 30}\n",

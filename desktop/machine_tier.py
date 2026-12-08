@@ -207,16 +207,19 @@ def usable_cores(root: Optional[str] = None, membership: Optional[str] = None) -
     return max(1, cores)
 
 
-def background_cpus(root: Optional[str] = None, membership: Optional[str] = None) -> Optional[List[int]]:
+def background_cpus(root: Optional[str] = None, membership: Optional[str] = None,
+                    weak_supply: bool = False) -> Optional[List[int]]:
     """The CPUs a node's background model work may run on (QUIET-PI-1): half
     of what the process may use (`usable_cores`: the affinity cut to the CFS
     quota — `docker update --cpus 2` on four CPUs leaves one), at least one,
-    the last of its affinity's. None where the platform has no thread
-    affinity (macOS, Windows: B-294)."""
+    the last of its affinity's; on a weak power supply the last one alone
+    (B-302 (a): a board that dips under load draws less with one core
+    busy). None where the platform has no thread affinity (macOS, Windows:
+    B-294)."""
     if not hasattr(os, "sched_setaffinity"):
         return None
     cpus = sorted(os.sched_getaffinity(os.getpid()))
-    return cpus[-max(1, usable_cores(root, membership) // 2):]
+    return cpus[-1:] if weak_supply else cpus[-max(1, usable_cores(root, membership) // 2):]
 
 
 def cgroup_memory_limit(root: Optional[str] = None,

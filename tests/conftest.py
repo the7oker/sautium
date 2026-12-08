@@ -154,6 +154,17 @@ def _threads_keep_their_cpus(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _supply_unread(monkeypatch):
+    """The power supply as a process knows it (hardware_profile._supply: the
+    host agent's read, a dip power_watch saw — B-302 (a)): a test starts in
+    a process that knows neither, so a dip one test raised does not narrow
+    the next one's share. Read off the modules loaded."""
+    hardware_profile = sys.modules.get("hardware_profile")
+    if hardware_profile is not None:
+        monkeypatch.setattr(hardware_profile, "_supply", {"read_ma": None, "dipped": False})
+
+
+@pytest.fixture(autouse=True)
 def _restores_take_the_servers_settings(monkeypatch):
     """A restore gives its index builds what the machine carries
     (machine_tier.restore_build, node_backup._build_session): on a machine

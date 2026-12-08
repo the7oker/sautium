@@ -58,6 +58,9 @@ def _raise() -> None:
     global _since
     _since = datetime.now(timezone.utc).isoformat()
     logger.warning("the power supply dropped under its voltage: the board can switch off under load")
+    # B-302 (a): background work on one CPU from its next model pass
+    import hardware_profile
+    hardware_profile.note_supply_dip()
     from db_pool import db_execute
     db_execute("NOTIFY sautium_notices")
 

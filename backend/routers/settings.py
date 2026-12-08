@@ -3349,7 +3349,10 @@ def _hardware_state() -> Dict[str, Any]:
         state["power"] = {"max_current_ma": read and read["max_current_ma"],
                           "usb_high": read and read["usb_high"],
                           "answered_at": read and read["answered_at"],
-                          "undervoltage_since": dip and dip["since"]}
+                          "undervoltage_since": dip and dip["since"],
+                          # B-302 (a): the background's model work on one CPU
+                          "narrowed": (hardware_profile.supply_weak() and profile.models_on_cpu
+                                       and hardware_profile.share_width(profile) == 1)}
     return state
 
 

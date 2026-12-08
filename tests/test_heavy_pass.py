@@ -85,6 +85,43 @@ class Pass(threading.Thread):
         assert not self.is_alive()
 
 
+def test_a_background_thread_takes_the_share_as_it_is_now_at_each_model_pass(monkeypatch):
+    """B-302 (a): a supply read weak, or a dip, after a background thread
+    began narrows its CPUs from its next model pass (the lane's entry); a
+    thread that is no background's — a person's search — is never moved."""
+    import hardware_profile
+    from desktop import machine_tier
+    moved = []
+    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", lambda tid, cpus: moved.append(list(cpus)))
+    monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    seen = {}
+
+    def background():
+        hardware_profile._share_threads.cpus = [2, 3]          # what into_the_share left
+        with device.heavy_pass("loop") as held:
+            seen["before"] = (held, list(moved))
+        hardware_profile.note_supply_read(3000)
+        with device.heavy_pass("loop") as held:
+            seen["weak"] = (held, list(moved))
+        with device.heavy_pass("loop"):
+            seen["again"] = list(moved)                          # no change: no call
+        hardware_profile.note_supply_read(5000)
+        with device.heavy_pass("loop"):
+            seen["widened"] = list(moved)
+
+    def person():
+        with device.heavy_pass("search"):
+            seen["person"] = list(moved)
+
+    for target in (background, person):
+        t = threading.Thread(target=target)
+        t.start()
+        t.join()
+    assert seen == {"before": (True, []), "weak": (True, [[3]]), "again": [[3]], "widened": [[3], [2, 3]],
+                    "person": [[3], [2, 3]]}
+
+
 def test_a_pass_waits_until_the_one_that_holds_the_accelerator_has_ended(lane):
     first = Pass("first").begin()
     second = Pass("second")

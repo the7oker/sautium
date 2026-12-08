@@ -927,7 +927,11 @@ async def lifespan(app: FastAPI):
     from routers import host as host_router
     await asyncio.to_thread(host_router.check_if_due)
     # The power supply's read (MORE-BUILD-1): what it negotiated, which a
-    # container cannot see; This machine's Power supply row says it
+    # container cannot see; This machine's Power supply row says it. Until
+    # this start's answer, the last one kept sizes the background's share
+    # (B-302 (a): a supply is changed with the power off)
+    import hardware_profile
+    await asyncio.to_thread(hardware_profile.supply_from_kept)
     await asyncio.to_thread(host_router.ask_power)
 
     # A disk plugged in after this start, on a node that reads under roots
@@ -1347,7 +1351,7 @@ async def lifespan(app: FastAPI):
 
     # Background (network-only) enrichment — gated by the
     # `enrichment.background_enabled` user_settings flag. The toggle in
-    # More → Network also calls start()/stop() so the flag and the
+    # More → This machine › Background work also calls start()/stop() so the flag and the
     # thread state stay in lockstep.
     try:
         import background_enrichment

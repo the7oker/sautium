@@ -326,6 +326,10 @@ def heavy_pass(name: str, *, wait: bool = True,
     try:
         if waited:
             on_wait(False)
+        # A background thread takes the share as it is now (B-302 (a)):
+        # a weak supply read or a dip since its start narrows it from here
+        import hardware_profile
+        hardware_profile.reshare()
         yield True
     finally:
         # A pass that gave way and found the node stopping holds nothing now

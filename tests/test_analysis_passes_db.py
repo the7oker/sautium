@@ -19,6 +19,7 @@ The models are fakes (CLAP one unit vector, librosa a fixed map, the tagger
 fixed scores), as fpcalc and ffprobe are where a registration would decode."""
 
 import asyncio
+import json
 import gc
 import logging
 import math
@@ -80,7 +81,7 @@ def cur(scratch_dsn, monkeypatch):
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE tracks, albums, embedding_models, signing_batches, stream_providers, "
+        c.execute("TRUNCATE tracks, albums, embedding_models, signing_batches, stream_providers, host_requests, "
                   "analysis_pace, user_settings CASCADE")
         c.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
                   (MODEL,))
@@ -696,6 +697,32 @@ def test_a_pace_on_a_narrowed_share_is_its_own_and_leaves_the_good_supplys_row(c
     assert cur.fetchall() == [(1, 1, 400.0), (2, 1, 200.0)]
     assert _estimate()["pace"] == pytest.approx(20.0)
     assert _estimate(share=1)["pace"] == pytest.approx(40.0)
+
+
+def test_a_weak_supplys_run_records_its_pace_under_one_cpu_from_the_kept_read(cur, no_model, machine, monkeypatch):
+    """B-302 (a), the design session's word on Q7: the CLI's analysis reads
+    the kept power answer at its start (its process hears no dip): a 3 A
+    supply records under share 1, and the good supply's row is untouched."""
+    from desktop import machine_tier
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite", cores=4))
+    monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    with database.get_db_context() as db:
+        analysis_pace.record(db, analysis_pace.SONIC, 30.0, 600.0)           # the good supply's: two CPUs
+    cur.execute("""INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at)
+                   VALUES ('power', now(), 'done', %s, now())""",
+                (json.dumps({"v": 1, "model": "Raspberry Pi 5", "max_current_ma": 3000, "usb_high": False}),))
+    hardware_profile.supply_from_kept()
+    assert hardware_profile.supply_weak() and hardware_profile.share_width() == 1
+    with database.get_db_context() as db:
+        analysis_pace.record(db, analysis_pace.SONIC, 60.0, 600.0)
+    cur.execute("SELECT share, batches, wall_seconds FROM analysis_pace ORDER BY share")
+    assert cur.fetchall() == [(1, 1, 60.0), (2, 1, 30.0)]
+    # this start's answer corrects it either way: a 5 A read widens the share again
+    hardware_profile.note_supply_read(5000)
+    assert not hardware_profile.supply_weak() and hardware_profile.share_width() == 2
+    hardware_profile.note_supply_dip()
+    assert hardware_profile.supply_weak()
 
 
 def test_the_delta_keys_the_kept_paces_by_their_share_once(scratch_dsn):
@@ -2224,6 +2251,7 @@ def test_enrich_tracks_says_and_exits_on_a_failed_audio_half(monkeypatch):
     import cli
     import track_enrichment
     monkeypatch.setattr(hardware_profile, "cap_torch_threads", lambda *a: None)
+    monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: None)    # no node's database here
     monkeypatch.setattr(track_enrichment, "run_parallel_enrichment",
                         lambda **kw: {"gpu": {"error": "ForeignKeyViolation"}})
     result = CliRunner().invoke(cli.cli, ["enrich-tracks", "--skip-lastfm", "--skip-lyrics"])
@@ -2392,6 +2420,7 @@ def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):
     def unreadable():
         raise RuntimeError("the database went away")
     monkeypatch.setattr(hardware_profile, "cap_torch_threads", lambda *a: None)
+    monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: None)    # no node's database here
     monkeypatch.setattr(embeddings, "sonic_pass", lambda **_kw: {
         "processed": 1, "success": 1, "failed": 0, "skipped": 0, "embeddings": 1, "features": 1,
         "too_long": 0})

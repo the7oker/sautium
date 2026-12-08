@@ -20479,10 +20479,12 @@
       ? `The voltage dipped at <span class="num">${escapeHtml(new Date(power.undervoltage_since)
           .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>.`
       : 'No voltage dip since Sautium started.';
+    const narrowed = power.narrowed
+      ? 'Background work uses one processor; playback and what you ask for are untouched.' : '';
     const value = weak ? 'Too weak' : fmtAmps(power.max_current_ma);
     return `<div class="form-row"><span class="form-label">Power supply</span>
         <span class="form-value${weak ? ' is-fault' : ' mono'}">${value}</span></div>
-      <div class="form-row stacked"><div class="row-stack-sub" data-power-line>${[offers, dip].filter(Boolean).join(' ')}</div></div>`;
+      <div class="form-row stacked"><div class="row-stack-sub" data-power-line>${[offers, dip, narrowed].filter(Boolean).join(' ')}</div></div>`;
   }
 
   function machineHardwareGroup(hw, sync) {
@@ -20624,6 +20626,14 @@
       libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
       hqpHere.watch(live(said => { here = said; draw(); })),
     ];
+    // A dip of the voltage this start (power_watch raises the notice): the
+    // Power supply row reads it, and the share it narrowed — once, when it
+    // appears; the notice dropped once seen changes nothing drawn
+    const dipHeard = live(() => {
+      if (notices.get('power.undervoltage') && !(hw && hw.power && hw.power.undervoltage_since)) readHw();
+    });
+    window.addEventListener('sautium:notices-changed', dipHeard);
+    subs.push({ abort: () => window.removeEventListener('sautium:notices-changed', dipHeard) });
     _machineSub = { abort: () => subs.forEach(sub => sub.abort()) };
 
     const ACTIONS = {

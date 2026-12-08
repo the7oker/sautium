@@ -127,12 +127,20 @@ def test_the_hardware_answer_says_the_supply_where_this_start_read_it_or_saw_a_d
     read["max_current_ma"], read["usb_high"] = 3000, False
     assert settings_router.get_hardware_profile()["power"] == {
         "max_current_ma": 3000, "usb_high": False, "answered_at": "2026-12-08T10:00:00+00:00",
-        "undervoltage_since": None}
+        "undervoltage_since": None, "narrowed": False}
+    # the route told the share (B-302 (a)): the row says the background's one CPU
+    from desktop import machine_tier
+    monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name="lite"))
+    hardware_profile.note_supply_read(3000)
+    assert settings_router.get_hardware_profile()["power"]["narrowed"] is True
     monkeypatch.setattr(host_router, "power_read", lambda: None)            # no agent: the dip alone
     monkeypatch.setattr(power_watch, "_since", "2026-12-08T17:02:00+00:00")
+    hardware_profile.note_supply_read(None)
     assert settings_router.get_hardware_profile()["power"] == {
         "max_current_ma": None, "usb_high": None, "answered_at": None,
-        "undervoltage_since": "2026-12-08T17:02:00+00:00"}
+        "undervoltage_since": "2026-12-08T17:02:00+00:00", "narrowed": False}
 
 
 POWER_DRIVER = r"""
@@ -150,6 +158,7 @@ for (const [name, power] of Object.entries({
   low: { max_current_ma: 1500, undervoltage_since: at },
   dipped: { max_current_ma: 5000, undervoltage_since: at },
   dipOnly: { max_current_ma: null, undervoltage_since: at },
+  narrowed: { max_current_ma: 3000, undervoltage_since: null, narrowed: true },
 })) {
   const html = machinePowerRows(power);
   out[name] = { text: text(html), fault: html.includes('is-fault') };
@@ -178,6 +187,9 @@ def test_the_power_supply_row_says_this_starts_reads_and_never_that_the_supply_i
                         f"The voltage dipped at {hm} .", "fault": True},
         "dipped": {"text": f"Power supply Too weak This supply offers 5 A. The voltage dipped at {hm} .", "fault": True},
         "dipOnly": {"text": f"Power supply Too weak The voltage dipped at {hm} .", "fault": True},
+        "narrowed": {"text": "Power supply Too weak This supply offers 3 A; a Raspberry Pi 5 needs 5 A (27 W). "
+                             "No voltage dip since Sautium started. Background work uses one processor; playback "
+                             "and what you ask for are untouched.", "fault": True},
     }
 
 
@@ -788,6 +800,8 @@ const words = {};
 const libraryWake = { on(fn) { wake = fn; return { abort() {} }; },
                       onEvent(name, fn) { words[name] = fn; return { abort() {} }; } };
 const hqpHere = { watch: () => ({ abort() {} }), read() {} };
+const window = { addEventListener() {}, removeEventListener() {} };
+const notices = { get: () => null };
 const guide = { paint() {}, seen() {} };
 const settingsGroup = ({ label, rows = '' }) => `${label}:${rows}`;
 const machineSautiumGroup = (h, o) => `sautium:${h.software.version}:${o.run}`;

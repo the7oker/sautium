@@ -69,6 +69,7 @@ import functools
 import importlib.util
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from typing import Optional
 
@@ -244,6 +245,49 @@ def cap_torch_threads(profile: Optional["HardwareProfile"] = None) -> Optional[i
 BACKGROUND_NICE = 19
 
 
+# The power supply as this process knows it (B-302 (a)): the host agent's
+# read of the current it negotiated — the kept answer at the start, this
+# start's when it comes (the route), the CLI's the kept one — and a dip of
+# the voltage this start (power_watch). Set by those events, never polled.
+SUPPLY_NEEDED_MA = 5000          # a Raspberry Pi 5's official supply
+_supply = {"read_ma": None, "dipped": False}
+_share_threads = threading.local()
+
+
+def supply_weak() -> bool:
+    """Under 5 A read, or a dip seen: the background's share is one CPU."""
+    read = _supply["read_ma"]
+    return _supply["dipped"] or (read is not None and read < SUPPLY_NEEDED_MA)
+
+
+def note_supply_read(max_current_ma: Optional[int]) -> None:
+    """The host agent's read of the supply: it narrows (or widens) the share
+    from each in-share thread's next model pass (device.heavy_pass)."""
+    before = supply_weak()
+    _supply["read_ma"] = max_current_ma
+    if supply_weak() != before:
+        logger.warning("the power supply reads %s mA: background work runs on %s", max_current_ma,
+                       "one CPU" if supply_weak() else "its usual share")
+
+
+def note_supply_dip() -> None:
+    if not _supply["dipped"]:
+        _supply["dipped"] = True
+        logger.warning("the voltage dipped: background work runs on one CPU from its next model pass")
+
+
+def supply_from_kept() -> None:
+    """At a start: the kept answer of the last read (a supply is changed with
+    the power off, so the last start's read is almost always this one's —
+    the design session's Q1). This start's answer corrects it either way."""
+    from db_pool import db_query
+    import host_channel
+    row = db_query("SELECT report FROM host_requests WHERE verb = 'power' AND outcome = 'done'")
+    view = host_channel.read_power(row[0]["report"]) if row else None
+    if view is not None:
+        note_supply_read(view["max_current_ma"])
+
+
 def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
     """The calling thread's work is nobody's wait: on a node whose models
     run on the CPU it runs on the background share (half of what the node
@@ -259,12 +303,14 @@ def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
     if not profile.models_on_cpu:
         return False
     from desktop.machine_tier import background_cpus
-    cpus = background_cpus()
+    cpus = background_cpus(weak_supply=supply_weak())
     if cpus is None:
         return False
-    import threading
     tid = threading.get_native_id()
     os.sched_setaffinity(tid, cpus)
+    # device.heavy_pass calls this again on such a thread, so a supply read
+    # or a dip after its start narrows it from its next model pass
+    _share_threads.cpus = cpus
     # One way: a thread without privilege may lower its priority, never
     # raise it again — the threads this is called on are the work's own
     os.setpriority(os.PRIO_PROCESS, tid, BACKGROUND_NICE)
@@ -283,10 +329,29 @@ def share_width(profile: Optional["HardwareProfile"] = None) -> int:
     profile = profile or resolve()
     if profile.models_on_cpu:
         from desktop.machine_tier import background_cpus
-        cpus = background_cpus()
+        cpus = background_cpus(weak_supply=supply_weak())
         if cpus is not None:
             return len(cpus)
     return profile.cores
+
+
+def reshare() -> None:
+    """At a model pass's start on a background thread (device.heavy_pass):
+    the share as it is now — one CPU once the supply reads weak or dipped
+    after the thread's start. The threads and processes it makes from here
+    follow (ACL's and torch's teams, made again per region; a decode pool
+    and ffmpeg made per batch); a pool made earlier keeps its CPUs. A
+    person's thread was never put in the share: nothing here."""
+    held = getattr(_share_threads, "cpus", None)
+    if held is None:
+        return
+    from desktop.machine_tier import background_cpus
+    cpus = background_cpus(weak_supply=supply_weak())
+    if cpus is None or cpus == held:
+        return
+    os.sched_setaffinity(threading.get_native_id(), cpus)
+    _share_threads.cpus = cpus
+    logger.info("this background thread's share is now CPUs %s", cpus)
 
 
 def _total_ram_gb() -> float:
