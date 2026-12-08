@@ -117,7 +117,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE hqp_sample_source AS ENUM ('listen', 'benchmark');
+    CREATE TYPE hqp_sample_source AS ENUM ('listen', 'benchmark', 'sitting');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -718,6 +718,8 @@ CREATE TABLE IF NOT EXISTS hqp_dsp_samples (
     hqp_engine TEXT NOT NULL,
     cuda hqp_cuda,
     sampled_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- 'sitting': a comparison by ear's speed play (AB-3, 2026-12-08) — a
+    -- benchmark point in all but its run, read wherever one is
     source hqp_sample_source NOT NULL,
     run_id INTEGER REFERENCES hqp_benchmark_runs(id) ON DELETE SET NULL,
     mode TEXT NOT NULL,                     -- <Status active_mode>: what ran, by name
@@ -741,7 +743,7 @@ CREATE TABLE IF NOT EXISTS hqp_dsp_samples (
     speed_lo REAL,                          -- benchmark only: the lowest and the highest of its readings
     speed_hi REAL,
     CONSTRAINT chk_hqp_dsp_samples_benchmark CHECK (
-        source = 'benchmark'
+        source <> 'listen'
         OR (run_id IS NULL AND dropout IS NULL AND settled IS NULL
             AND init_s IS NULL AND settle_s IS NULL AND speed_lo IS NULL AND speed_hi IS NULL))
 );
@@ -859,9 +861,11 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     from_s NUMERIC(9,3) NOT NULL,           -- the passage, in the track
     length_s NUMERIC(5,2) NOT NULL,
     lead_s NUMERIC(4,2),                    -- the cut's lead before it (its mark since AB-2); NULL: ended before its cut
-    silence_s NUMERIC(5,2),                 -- the longest P it played (P is per step since AB-2); NULL: none
+    silence_s NUMERIC(5,2),                 -- the longest P it played (P is per step since AB-2), the chain's longest silence heard since 2026-12-08; NULL: none
     tolerance_s NUMERIC(3,2) NOT NULL,      -- how far a silence may miss P (0.15 s PCM, 0.3 s SDM)
-    slipped SMALLINT NOT NULL DEFAULT 0,    -- steps played again for a silence that missed
+    -- Fragments heard (learn plays, steps, replays) whose silence missed: played on
+    -- since AB-3 (2026-12-08); before it, steps played again
+    slipped SMALLINT NOT NULL DEFAULT 0,
     learn_plays SMALLINT NOT NULL DEFAULT 0,  -- "Play" of the passage before the test: no duels, no listens
     -- What is put back: the slots HQPlayer held before, by name, and the
     -- volume (the warm-up's level, `muted_to`; NULL: a fixed volume)
@@ -897,9 +901,18 @@ CREATE TABLE IF NOT EXISTS hqp_ab_duels (
     answer hqp_ab_answer NOT NULL,          -- the chain: better = second, worse = first
     axis hqp_ab_axis,                       -- the chain: the axis probed; NULL in the pair and the replay
     check_step BOOLEAN NOT NULL DEFAULT FALSE,   -- the champion's replay after "worse"
-    counted BOOLEAN NOT NULL DEFAULT TRUE,       -- FALSE: set aside by a failed focus check
+    -- FALSE: the chain's, set aside by a failed focus check; the pair's (since
+    -- AB-3), a round whose pauses came out uneven
+    counted BOOLEAN NOT NULL DEFAULT TRUE,
     swapped BOOLEAN,                        -- the chain: the answer made it champion (FALSE: kept theirs)
-    silence_s NUMERIC(5,2),                 -- the P its second fragment was played at; NULL: before AB-2 (2026-11-23)
+    silence_s NUMERIC(5,2),                 -- the P its fragments were played at; NULL: before AB-2 (2026-11-23), or the chain's since 2026-12-08 (unaligned: gap_*_s)
+    -- Since AB-3 (2026-12-08): how often each side was played again on demand
+    -- ("Both again" counts on both), and the silence each was heard after at
+    -- its first play, as the sitting read it (its P is silence_s); NULL before
+    replays_first SMALLINT NOT NULL DEFAULT 0,
+    replays_second SMALLINT NOT NULL DEFAULT 0,
+    gap_first_s NUMERIC(5,2),
+    gap_second_s NUMERIC(5,2),
     answered_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (sitting_id, n)
 );

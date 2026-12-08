@@ -13,7 +13,13 @@ many factors to predict from a spec sheet. So Sautium measures:
   at most one a minute, and only once HQPlayer's average has left the
   setting's initialisation behind;
 - the benchmark (playback.hqp_benchmark) measures the settings no sample
-  covers yet (`covered`).
+  covers yet (`covered`);
+- a comparison by ear (playback.hqp_ab, since AB-3) reads the speed of a
+  filter it may play and no mark of this build covers at the track's own
+  key — one it chose on a prior (`priors`: the twin key's mark, an earlier
+  build's) — as a benchmark point does but outside a run (source
+  'sitting'): read wherever a benchmark point is, every
+  `source <> 'listen'` below.
 
 A sample is keyed by what HQPlayer reports it RUNS — <Status active_*>, by
 name, because the lists differ per mode and per build — and by the build it
@@ -156,7 +162,7 @@ class Sampler:
 @dataclass
 class Sample:
     endpoint_id: int
-    source: str                      # 'listen' | 'benchmark'
+    source: str                      # 'listen' | 'benchmark' | 'sitting'
     mode: str
     rate_out: int
     filter: str
@@ -250,7 +256,7 @@ _ROLLUP_SQL = f"""
            AND rate_out = %(rate_out)s AND filter = %(filter)s AND shaper = %(shaper)s
            AND src_rate = %(src_rate)s AND src_channels = %(src_channels)s
     ), bench AS (
-        SELECT * FROM s WHERE source = 'benchmark' ORDER BY sampled_at DESC LIMIT 1
+        SELECT * FROM s WHERE source <> 'listen' ORDER BY sampled_at DESC LIMIT 1
     )
     INSERT INTO hqp_dsp_speed
         (hqp_endpoint_id, hqp_engine, cuda, mode, rate_out, filter, shaper, matrix_profile,
@@ -411,7 +417,7 @@ def thresholds(ctx: Dict[str, Any]) -> Dict[str, Any]:
         SELECT max(s.process_speed) AS dropout_speed
           FROM hqp_dsp_speed d
           JOIN hqp_dsp_samples s
-            ON s.source = 'benchmark' AND s.sampled_at = d.bench_at
+            ON s.source <> 'listen' AND s.sampled_at = d.bench_at
            AND s.hqp_endpoint_id = d.hqp_endpoint_id AND s.hqp_engine = d.hqp_engine
            AND s.cuda IS NOT DISTINCT FROM d.cuda AND s.mode = d.mode
            AND s.rate_out = d.rate_out AND s.filter = d.filter AND s.shaper = d.shaper
@@ -595,6 +601,122 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
     return out
 
 
+# A source rate a benchmark run never plays as a PCM signal, and the one of
+# the other rate family it does play at the same multiple (AB-3, B-319): the
+# 48 kHz track's speeds are read off the 44.1 kHz signal's, the 88.2 kHz
+# track's off the 96 kHz one's. Higher rates have no such twin a run measures
+# (their rung at the same multiple is mostly implied, with no speed).
+TWINS = {48000: 44100, 88200: 96000}
+
+
+def _earlier_builds(ctx: Dict[str, Any]) -> List[str]:
+    """The engine builds before this one, of its major, that left marks in
+    this context — newest first. A major is never crossed (hqp_atlas's
+    engine_for keeps to one): its filters and costs are another engine's."""
+    here = build(ctx["engine"])
+    rows = db_query("""
+        SELECT DISTINCT hqp_engine FROM hqp_dsp_speed
+         WHERE hqp_endpoint_id = %(endpoint_id)s AND hqp_engine <> %(engine)s
+           AND cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND mode = %(mode)s
+           AND matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+           AND convolution = %(convolution)s
+    """, ctx)
+    found = [(build(r["hqp_engine"]), r["hqp_engine"]) for r in rows]
+    return [e for b, e in sorted(found, reverse=True) if b and here and b[0] == here[0] and b < here]
+
+
+def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
+           src_channels: int) -> Dict[str, Dict[str, Any]]:
+    """What a comparison by ear may admit a filter on where the track's own
+    key has no mark here (AB-3: B-319 the twin, Q17 an earlier build) — to
+    choose what to play, never to show: its speed is read before it plays.
+    In this order, the first key that knows a filter decides it: this build
+    at the twin's key (TWINS: the other family's source at the same
+    multiple), then the earlier builds of the same major at the track's key,
+    then at the twin's — each tier newest build first. A key knows a filter
+    by its mark, else by its newest benchmark answer there: a rung a
+    neighbour on its ladder answered "keeps up" for carries that neighbour's
+    own speed (a speed falls as the rate rises: the rung runs at least as
+    fast); one answered "does not" decides it out (absent: not measured
+    here). An implication stands while its neighbour's mark still says so at
+    today's line. A refusal or a point that never started at one of these
+    keys is passed over (another build may run it; another key says nothing
+    of this one — this build's own at the track's key is the sitting's,
+    _screen). A start slower than the build limit, or one that ended
+    HQPlayer, at any of them keeps a filter out whatever another key says:
+    a speed play is not worth a build that big (a Pi's memory, PI-HQP-1).
+    Of any age, as a mark is here: an earlier build is never measured
+    again, and nothing admitted plays before its speed is read. A mark that
+    dropped out decides too (`dropout`): no later key admits what a key
+    before it saw fall behind. Per filter: `speed` there, `k` the load's
+    ratio of the track's key to it (the margin `ok · k`), `dropout`, the
+    `engine` (None: this build) and the twin's `src`/`out` (None: the
+    track's own key)."""
+    twin_src = TWINS.get(src_rate)
+    twin_out = rate_out * twin_src // src_rate if twin_src is not None else None
+    earlier = _earlier_builds(ctx)
+    if twin_src is None and not earlier:
+        return {}
+    def at_keys(engine: str, src: str, out: str) -> str:
+        return (f"(({src} = %(src)s AND {out} = %(out)s AND {engine} = ANY(%(earlier)s))"
+                f" OR ({src} = %(tsrc)s AND {out} = %(tout)s"
+                f" AND ({engine} = %(engine)s OR {engine} = ANY(%(earlier)s))))")
+    rows = db_query(f"""
+        WITH answers AS (
+            SELECT a.filter, a.hqp_engine, a.src_rate, a.rate_out, a.result,
+                   CASE WHEN a.implied_ok THEN n.speed_p10 END AS speed,
+                   a.implied_ok = (n.speed_p10 >= %(ok)s AND NOT coalesce(n.dropout, FALSE)) AS holds
+              FROM (SELECT DISTINCT ON (r.hqp_engine, p.src_rate, p.rate_hz, p.filter)
+                           r.hqp_engine, p.src_rate, p.rate_hz AS rate_out, p.filter,
+                           {_shown("p")} AS result, p.implied_from, p.implied_ok
+                      FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+                     WHERE r.hqp_endpoint_id = %(endpoint_id)s
+                       AND r.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND r.mode = %(mode)s
+                       AND r.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+                       AND r.convolution = %(convolution)s
+                       AND p.result NOT IN ('failed', 'refused', 'unstarted')
+                       AND p.shaper = %(shaper)s AND p.src_channels = %(src_channels)s
+                       AND {at_keys("r.hqp_engine", "p.src_rate", "p.rate_hz")}
+                     ORDER BY r.hqp_engine, p.src_rate, p.rate_hz, p.filter, p.at DESC, p.id DESC) a
+              LEFT JOIN hqp_dsp_speed n
+                ON n.hqp_endpoint_id = %(endpoint_id)s AND n.hqp_engine = a.hqp_engine
+               AND n.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND n.mode = %(mode)s
+               AND n.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+               AND n.convolution = %(convolution)s AND n.filter = a.filter
+               AND n.shaper = %(shaper)s AND n.src_rate = a.src_rate
+               AND n.src_channels = %(src_channels)s AND n.rate_out = a.implied_from
+        ), known AS (
+            SELECT k.filter, k.hqp_engine, k.src_rate, k.rate_out, k.speed_p10 AS speed,
+                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked
+              FROM hqp_dsp_speed k
+             WHERE k.hqp_endpoint_id = %(endpoint_id)s
+               AND k.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND k.mode = %(mode)s
+               AND k.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+               AND k.convolution = %(convolution)s
+               AND k.shaper = %(shaper)s AND k.src_channels = %(src_channels)s
+               AND {at_keys("k.hqp_engine", "k.src_rate", "k.rate_out")}
+            UNION ALL
+            SELECT filter, hqp_engine, src_rate, rate_out, speed, FALSE, 1
+              FROM answers WHERE result = 'implied' AND holds)
+        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout
+          FROM known
+         WHERE filter NOT IN (SELECT filter FROM answers WHERE result IN ('slow_start', 'too_heavy'))
+         ORDER BY filter,
+                  CASE WHEN hqp_engine = %(engine)s THEN 0
+                       WHEN src_rate = %(src)s THEN array_position(%(earlier)s::text[], hqp_engine)
+                       ELSE %(tier)s + array_position(%(earlier)s::text[], hqp_engine) END,
+                  asked
+    """, {**ctx, **thresholds(ctx), "shaper": shaper, "src_channels": src_channels,
+          "src": src_rate, "out": rate_out, "tsrc": twin_src, "tout": twin_out,
+          "earlier": earlier, "tier": len(earlier)})
+    return {r["filter"]: {"speed": round(r["speed"], 2), "k": src_rate / r["src_rate"],
+                          "dropout": r["dropout"],
+                          "engine": None if r["hqp_engine"] == ctx["engine"] else r["hqp_engine"],
+                          "src": None if r["src_rate"] == src_rate else r["src_rate"],
+                          "out": None if r["src_rate"] == src_rate else r["rate_out"]}
+            for r in rows if r["speed"] is not None}
+
+
 # Every key measured in a context, classed at its thresholds, and every
 # combination a run asked for that HQPlayer refused, never got going or
 # did not start within the build limit (class 'refused' / 'unstarted' /
@@ -670,7 +792,7 @@ def build_facts(endpoint_id: int, *, rate_out: Optional[int] = None, filter: Opt
             SELECT s.init_s, s.rate_out, s.src_rate, s.filter, s.shaper
               FROM hqp_dsp_samples s JOIN e ON e.id = s.hqp_endpoint_id AND e.hqp_engine = s.hqp_engine
                                            AND e.cuda IS NOT DISTINCT FROM s.cuda
-             WHERE s.source = 'benchmark' AND s.init_s IS NOT NULL),
+             WHERE s.source <> 'listen' AND s.init_s IS NOT NULL),
         p AS (
             SELECT p.build_end, p.build_s, p.rate_hz, p.src_rate, p.filter, p.shaper, p.at
               FROM hqp_benchmark_points p

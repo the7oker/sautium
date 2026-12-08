@@ -1312,7 +1312,8 @@ def test_the_estimate_leaves_the_points_across_families_out_and_the_ask_brings_t
     state = {"mode": 1, "rate": 4, "filterNx": cur["filterNx"], "filter1x": cur["filter1x"], "shaper": 1,
              "volume": -3.0}
     est = hqp_router._benchmark_block(ep, state, lists, None)["estimate"]
-    assert est["across"] == {"points": len(d["filters"]) - 1, "auto": False,
+    # every filter's: the owner's own setting plays from the 48 kHz signal (AB-3)
+    assert est["across"] == {"points": len(d["filters"]), "auto": False,
                              "conversions": [{"source": 44100, "rate": 768000}]}
     planned = hqp_benchmark.plan(ep, kind="pcm", mode_name="PCM", state=state, filters=d["filters"],
                                  shapers=_PCM_SHAPERS, rates=_PCM_RATES)
@@ -6101,3 +6102,74 @@ def test_a_round_trip_through_the_measured_mode_leaves_the_found_modes_selection
     assert _wait(lambda: run.q("SELECT finished_at IS NOT NULL FROM hqp_benchmark_runs "
                                "WHERE id = %s", run_id) == [(True,)])
     assert moved and fake.settings() == (2, (2, 1, 1, 1), (2, 0, 0, 0), -3.0), fake.settings()
+
+
+# -- AB-3: the owner's setting from a signal of its rate's family; a run that measured nothing --
+
+def test_the_owners_setting_plays_from_the_48k_signal_at_a_rate_of_its_family(monkeypatch):
+    """Q14: at a fixed rate of the 48 kHz family the owner's setting — the
+    run's control — plays from the 48 kHz signal, a conversion within the
+    family, PCM and SDM alike; at the 44.1 kHz family's, or Auto, from the
+    44.1 kHz one; and Auto probes no 48 kHz source."""
+    with48 = {**SRC44, "pcm48": {"rate": 48000, "channels": 2}, "pcm96": {"rate": 96000, "channels": 2}}
+    for rate, src in ((4, "pcm48"), (3, "pcm44"), (0, "pcm44")):
+        _, _, plan = _pcm_grid(rate=rate, srcs=with48)
+        own = [p for p in plan.points if p.own]
+        assert len(own) == 2 and {p.source for p in own} == {src}, (rate, own)
+        assert all(p.source != "pcm48" for p in plan.points if not p.own)
+    _, _, plan = _pcm_grid(rate=4, srcs=with48)
+    assert plan.points[0].key == (768000, plan.points[0].key[1], "LNS15", 48000, 2)
+    rates = [{"index": 0, "rate": 0}, {"index": 1, "rate": 11289600}, {"index": 2, "rate": 12288000}]
+    for rate, src in ((2, "pcm48"), (1, "pcm44")):
+        _, _, plan = _grid("desktop_sdm.json", rates=rates, srcs={**SRC44, "pcm48": with48["pcm48"]},
+                           current={**_lists("desktop_sdm.json")[1], "rate": rate})
+        assert {p.source for p in plan.points if p.own} == {src}
+    monkeypatch.setattr(bench, "_dsd_file", lambda: None)
+    assert bench.sources("sdm", "6.3.3") == {"pcm44": {"rate": 44100, "channels": 2},
+                                             "pcm48": {"rate": 48000, "channels": 2}}
+
+
+def test_a_run_at_auto_that_measured_nothing_says_only_the_owners_setting_was_due(run):
+    """Review round 2, N4 (A3-17): at Auto, where a source's rate is not
+    known, the owner's setting is probed there first; everything else
+    measured before, the probes are the owner's setting too — so a run whose
+    every point was the owner's says so when none of them played."""
+    fake = run.fake
+    _pcm_owner_at(fake, [0, 352800, 705600], 0, nx=1, x1=1)
+    bench.start()
+    assert _wait(lambda: not bench.running(), 90)
+    assert bench.state()["outcome"] == "done", bench.state()["note"]
+    assert _wait(lambda: run.mgr.held is None and isinstance(run.mgr.active, HqpBackend), 10)
+    for rate in (705600, 768000):
+        fake.unplayable.add(("sinc-L", rate))
+    # the rate Auto played on the 96 kHz signal no longer known: the run
+    # probes the owner's setting there before it plans the rest
+    with run.conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_benchmark_points WHERE rate_hz = 0 AND src_rate = 96000")
+    bench.start()
+    assert _wait(lambda: not bench.running(), 90)
+    st = bench.state()
+    assert run.q("""SELECT count(*) FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+                     WHERE r.id = (SELECT max(id) FROM hqp_benchmark_runs) AND p.rate_hz = 0
+                       AND p.src_rate = 96000""")[0][0] >= 1          # the probe was asked
+    assert "your own setting is the run's check" in st["note"], st["note"]
+
+
+def test_a_run_that_measured_nothing_opens_its_note_with_why(run):
+    """A3-16/17: everything measured before, the owner's own setting — all a
+    run plans — refused: the note names it and HQPlayer's reason first,
+    then that everything else is measured already."""
+    bench.start()
+    assert _wait(lambda: not bench.running(), 60)
+    assert bench.state()["outcome"] == "done", bench.state()["note"]
+    assert _wait(lambda: run.mgr.held is None and isinstance(run.mgr.active, HqpBackend), 10)
+    run.fake.unplayable.add(("poly-sinc-gauss-long", 11289600))
+    bench.start()
+    assert _wait(lambda: not bench.running(), 60)
+    st = bench.state()
+    assert st["outcome"] == "done", st["note"]
+    assert st["note"].startswith(
+        "Nothing was measured: poly-sinc-gauss-long · ASDM7EC · DSD256 · 44.1 kHz source did not play "
+        "(HQPlayer stopped it again without playing — it does not run this combination (its log says "
+        "why) — not kept: nothing had started yet in this run to check HQPlayer against). Everything "
+        "else is measured already; your own setting is the run's check. 2 points did not play"), st["note"]
