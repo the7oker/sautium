@@ -73,12 +73,13 @@ logger = logging.getLogger(__name__)
 
 # What is kept of the carriers' carry filters between runs: the last met,
 # while their bits fit — a broad carrier's known part is megabytes (3.8M pairs
-# ≈ 4.4 MB), and a reply may be 16 MiB (api_client._PEER_BOUNDS).
+# ≈ 4.5 MB of bits), and a reply may be 16 MiB (api_client._PEER_BOUNDS).
 CARRY_FILTERS_KEPT_BYTES = 48 * 1024 * 1024
 
 
 def _kept_bytes(filters: dict) -> int:
-    return (len(filters["known"]["filter"].bits)
+    known = filters["known"]["filter"]
+    return (len(known.bits if known is not None else b"")
             + sum(len(f.bits) for f in filters["held"]["filters"].values()))
 
 # How many residual artists get a targeted per-artist DHT lookup after node
@@ -1306,7 +1307,8 @@ class SyncWalk:
         recordings offered, or holds everything of that this node can give —,
         then takes the rarest
         (CARRY-OFFER-1): the carrier's own state, never a memory of what was
-        offered it, so each round reaches past what it took in the last.
+        offered it — rebuilt by the carrier when a push lands there, so the
+        next round reaches past what it took in the last.
         Read only when this node may have more to offer than one offer takes
         (offer_is_cut). A carrier that speaks no `carry-filters` is offered
         the rarest as they stand; one that gives no readable word on them is

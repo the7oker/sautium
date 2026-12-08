@@ -1185,21 +1185,28 @@ test holds the filters to the answer, state by state
   tracks each (33 847 bindings), 189 KB gzipped together. Keyed by pair the
   known part holds at most 3.79M (3.76M slots and the bindings), so about
   4.5 MB of bits, 6.1 MB of JSON and 4.4 MB gzipped (scaled, not measured).
-  A reply is bounded at 16 MiB (`api_client._PEER_BOUNDS`): about 10M pairs.
+  A reply is bounded at 16 MiB (`api_client._PEER_BOUNDS`). A known part
+  past 9 MiB of bits (`_KNOWN_MAX_BYTES`, ~7.8M pairs) is published as
+  unbounded (`"pairs": null`, a warning in the carrier's log), and a pusher
+  then reads the held part alone: the rarest it lacks, never nothing.
 - **Versions and rebuilds.** A part's version is the digest of its bits,
   so a rebuild that changed nothing keeps every pusher's copy, and a
   version tells nothing of the counts behind it. No request builds: the
   first is answered 503 with Retry-After while the filters are built; later
   ones are answered from the last build, each answer's bytes rendered once
   per versions and form (`carry_filters_answer`). A request starts the next
-  pass of the upkeep when the last is 5 min old, one at a time, on its own
-  thread and connection (`_carry_filters_upkeep`). A pass rebuilds a part
+  pass of the upkeep when the last began 5 min ago, and a carry import that
+  landed starts one at once (`carry_filters_moved`), so a pusher's next round
+  reads what its last push gave even of a carrier nobody else asks; one pass
+  at a time, on its own thread and connection (`_carry_filters_upkeep`), one
+  more after it when asked for meanwhile. A pass rebuilds a part
   when what it is drawn from moved, by its switches (carrying, phantom
   layer, room open) or its tables' row counts and writes
   (`pg_stat_user_tables`: a re-keyed slot changes no count). The known part
   is rebuilt at most hourly (`_KNOWN_REBUILD_MIN_S`) unless a switch moved.
-  No timer: a carrier nobody asks builds nothing. A stale known part costs a
-  wasted place or a phantom taken an hour late, never a wrong push.
+  No timer: a carrier nobody asks builds nothing, so what a request reads is
+  as old as the pass the last request or landed push started. A stale part
+  costs wasted places or a phantom taken late, never a wrong push.
 - **The pusher keeps** the filters of the carriers it met last, while their
   bits fit in 48 MiB (`CARRY_FILTERS_KEPT_BYTES`). It uses them while fresh
   (`HOLDINGS_MAX_AGE_S`, 15 min), then asks again naming both versions (an

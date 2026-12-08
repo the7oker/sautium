@@ -988,6 +988,7 @@ class SyncServer:
         if imported:
             logger.info("Carrying %d %s record(s) pushed by %s",
                         imported, category, ip)
+            sync_queries.carry_filters_moved(self._db)
         return self._json_response(request, {"imported": imported})
 
     def _carried(self, cert: dict, author: str, via: str) -> None:

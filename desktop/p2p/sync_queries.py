@@ -681,9 +681,11 @@ _FIRST_HAND_SEALED = """
 
 def offer_is_cut(conn) -> bool:
     """Whether this node may have more recordings to offer than one offer
-    takes (CARRY_MAX_TRACKS, the carrier's cut) — the one case where what a
-    carrier knows and holds can change which are offered, and so the one
-    case its filters are worth fetching."""
+    takes (CARRY_MAX_TRACKS, the carrier's cut): only then can what a
+    carrier knows and holds change which are offered, and its filters be
+    worth fetching. Counted over every first-hand sealed track, a superset
+    of the candidates (get_pushable_tracks' identity gate is the offer's):
+    it never says "not cut" of an offer that is."""
     return db_query(conn, f"""
         SELECT count(*) > %s AS cut FROM (
             SELECT at2.recording_mbid FROM ({_FIRST_HAND_SEALED}) m
@@ -702,11 +704,12 @@ def _carrier_takes(carrier: dict, row: dict) -> list[str]:
     through), while it lacks at least one thing of the track this node can
     give (its `held` filters, one per carry category, as `_LACKS` reads
     them) — a binding only under a recording it knows the track by, the one
-    wanted_for_push takes. Empty when none. A false positive in `known`
+    wanted_for_push takes. Empty when none. A known filter published
+    unbounded (None) names every pair. A false positive in `known`
     offers a recording that names nothing; one in `held` leaves a track out
     while that filter stands."""
     track, known = row["track_uuid"], carrier["known"]
-    recordings = [r for r in row["recordings"] if carry_pair(track, r) in known]
+    recordings = [r for r in row["recordings"] if known is None or carry_pair(track, r) in known]
     if not recordings:
         return []
     held = carrier["held"]
@@ -1081,16 +1084,22 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
 #     (carry_pair): an offer reaches a track only through a recording the
 #     track is known by here, and a binding lands only under one;
 #   * `held` — per carry category, the tracks that do not lack it (_LACKS).
-# Built off the requests that ask, one build at a time on its own thread and
+# Built off the requests that ask, one pass at a time on its own thread and
 # connection (_carry_filters_upkeep): a request is answered from the last
-# build and starts the next pass when the last is _HOLDINGS_RECHECK_S old. A
-# pass rebuilds a part when what it is drawn from moved — the carrier's
-# switches, its tables' rows —, the large known part at most every
-# _KNOWN_REBUILD_MIN_S unless a switch moved. A part's version is its
-# content's digest, so a rebuild that changed nothing keeps every pusher's
-# copy, and a version says nothing of the counts behind it.
+# build and starts the next pass when the last is _HOLDINGS_RECHECK_S old; a
+# carry import that landed starts one at once (carry_filters_moved), so the
+# pusher's next round reads what it took. A pass rebuilds a part when what it
+# is drawn from moved — the carrier's switches, its tables' rows —, the large
+# known part at most every _KNOWN_REBUILD_MIN_S unless a switch moved. A
+# part's version is its content's digest, so a rebuild that changed nothing
+# keeps every pusher's copy, and a version says nothing of the counts behind
+# it. A known part past _KNOWN_MAX_BYTES is published as unbounded ("pairs":
+# null): the pusher then reads the held part alone, and the reply stays
+# within the pusher's bound (api_client._PEER_BOUNDS, 16 MiB).
 CARRY_FILTERS_FPR = HOLDINGS_FPR
 _KNOWN_REBUILD_MIN_S = 3600
+# ~7.8M pairs at 1 %: 12 MiB as base64, the held parts in the rest of 16 MiB
+_KNOWN_MAX_BYTES = 9 * 1024 * 1024
 # A carry category's held filter is drawn from the table holding its records.
 _HELD_FROM = {"segments": "embeddings", "audio_features": "audio_features",
               "instruments": "track_instruments", "track_mbids": "track_mbids"}
@@ -1115,7 +1124,8 @@ class CarryFiltersPending(Exception):
 def _carry_filters_state() -> dict:
     return {"known": {"trigger": None, "built_at": 0.0, "version": None, "payload": None},
             "held": {"trigger": None, "built_at": 0.0, "version": None, "payload": None},
-            "checked_at": None, "thread": None, "renders": {}}
+            "checked_at": None, "thread": None, "running": False, "dirty": False,
+            "renders": {}}
 
 
 _carry_filters_lock = threading.Lock()
@@ -1173,27 +1183,32 @@ def _digest(filters: dict) -> str:
     h = hashlib.sha256()
     for name in sorted(filters):
         f = filters[name]
+        if f is None:
+            h.update(f"{name}:unbounded:".encode())
+            continue
         h.update(f"{name}:{f.m}:{f.k}:".encode())
         h.update(f.bits)
     return h.hexdigest()[:32]
 
 
-def build_carry_filters(conn) -> None:
-    """One pass of the carry filters' upkeep (see above). Nothing is
-    published by a carrier that carries nothing (limit 0): its parts are
-    empty. Raises on a failed read — nothing is rebuilt from one."""
+def build_carry_filters(conn, state: Optional[dict] = None) -> None:
+    """One pass of the carry filters' upkeep (see above) over `state` (the
+    module's). Nothing is published by a carrier that carries nothing
+    (limit 0): its parts are empty. Raises on a failed read — nothing is
+    rebuilt from one."""
+    state = state or _carry_filters
     budget = carry_budget(conn)
     carrying = budget > 0
     phantoms = carrying and phantom_layer_on(conn)
     open_room = phantoms and budget - count_carried_tracks(conn) > 0
     switches = (carrying, phantoms, open_room)
     for part, tables in (("known", _KNOWN_TABLES), ("held", _HELD_TABLES)):
-        state = _carry_filters[part]
-        trigger = (switches, _drawn_from(conn, tables) if carrying else None)
-        if trigger == state["trigger"]:
+        kept = state[part]
+        if (part == "known" and kept["trigger"] is not None and kept["trigger"][0] == switches
+                and time.monotonic() - kept["built_at"] < _KNOWN_REBUILD_MIN_S):
             continue
-        if (part == "known" and state["trigger"] is not None and state["trigger"][0] == switches
-                and time.monotonic() - state["built_at"] < _KNOWN_REBUILD_MIN_S):
+        trigger = (switches, _drawn_from(conn, tables) if carrying else None)
+        if trigger == kept["trigger"]:
             continue
         t0 = time.monotonic()
         if not carrying:
@@ -1201,28 +1216,65 @@ def build_carry_filters(conn) -> None:
                        for k in (("pairs",) if part == "known" else CARRY_CATEGORIES)}
         elif part == "known":
             filters = {"pairs": _filter_of(conn, *_known_sql(phantoms, open_room))}
+            if len(filters["pairs"].bits) > _KNOWN_MAX_BYTES:
+                logger.warning(f"Carry filter 'known' unbounded: {filters['pairs'].n} pairs "
+                               f"pass what a reply carries — pushers read the held part alone")
+                filters = {"pairs": None}
         else:
             filters = {c: _filter_of(conn, f"""
                 SELECT DISTINCT x.track_id::text FROM {_HELD_FROM[c]} x
                  WHERE NOT ({_LACKS[c].format(t="x.track_id")})""") for c in CARRY_CATEGORIES}
         version = _digest(filters)
-        payload = {"version": version, **{k: f.to_dict() for k, f in filters.items()}}
+        payload = {"version": version,
+                   **{k: f and f.to_dict() for k, f in filters.items()}}
         with _carry_filters_lock:
-            if version != state["version"]:
-                _carry_filters["renders"].clear()
-            state.update(trigger=trigger, built_at=time.monotonic(), version=version,
-                         payload=payload)
-        logger.info(f"Carry filter '{part}' rebuilt: {sum(f.n for f in filters.values())} "
-                    f"entries, {sum(len(f.bits) for f in filters.values()) // 1024} KB, "
+            if version != kept["version"]:
+                state["renders"].clear()
+            kept.update(trigger=trigger, built_at=time.monotonic(), version=version,
+                        payload=payload)
+        built = [f for f in filters.values() if f is not None]
+        logger.info(f"Carry filter '{part}' rebuilt: {sum(f.n for f in built)} "
+                    f"entries, {sum(len(f.bits) for f in built) // 1024} KB, "
                     f"{time.monotonic() - t0:.1f}s")
 
 
-def _carry_filters_upkeep(connect) -> None:
-    try:
-        with connect() as conn:
-            build_carry_filters(conn)
-    except Exception as e:
-        logger.error(f"Carry filters not rebuilt: {e}")
+def _carry_filters_upkeep(connect, state: dict) -> None:
+    """Passes until none was asked for meanwhile (`dirty`)."""
+    while True:
+        try:
+            with connect() as conn:
+                build_carry_filters(conn, state)
+        except Exception as e:
+            logger.error(f"Carry filters not rebuilt: {e}")
+        with _carry_filters_lock:
+            if not state["dirty"]:
+                state["running"] = False
+                return
+            state["dirty"] = False
+
+
+def _start_upkeep(connect) -> None:
+    """The next pass, now — after the running one when one runs. Under
+    _carry_filters_lock."""
+    state = _carry_filters
+    state["checked_at"] = time.monotonic()
+    if state["running"]:
+        state["dirty"] = True
+        return
+    state["running"], state["dirty"] = True, False
+    state["thread"] = threading.Thread(target=_carry_filters_upkeep, args=(connect, state),
+                                       name="carry-filters", daemon=True)
+    state["thread"].start()
+
+
+def carry_filters_moved(connect) -> None:
+    """A carry import landed here: what the held part is drawn from moved,
+    so the next pass starts now — the pusher's next round reads what it
+    took, however rarely this node is asked. Nothing before the first
+    request: that one builds."""
+    with _carry_filters_lock:
+        if _carry_filters["checked_at"] is not None:
+            _start_upkeep(connect)
 
 
 def carry_filters_payload(known: Optional[str] = None, held: Optional[str] = None) -> dict:
@@ -1250,19 +1302,14 @@ def carry_filters_answer(connect, known: Optional[str], held: Optional[str],
                          gzip_ok: bool) -> tuple[bytes, Optional[str]]:
     """A carry-filters request's answer, rendered (wire.render) — once per
     versions and form, its bytes kept. Starts the upkeep's next pass on its
-    own thread when the last is _HOLDINGS_RECHECK_S old and none runs:
+    own thread when the last began _HOLDINGS_RECHECK_S ago and none runs:
     `connect()` gives that pass its connection. CarryFiltersPending before
     the first build."""
     with _carry_filters_lock:
         state = _carry_filters
-        now = time.monotonic()
-        if ((state["thread"] is None or not state["thread"].is_alive())
-                and (state["checked_at"] is None
-                     or now - state["checked_at"] > _HOLDINGS_RECHECK_S)):
-            state["checked_at"] = now
-            state["thread"] = threading.Thread(target=_carry_filters_upkeep, args=(connect,),
-                                               name="carry-filters", daemon=True)
-            state["thread"].start()
+        if not state["running"] and (state["checked_at"] is None
+                                     or time.monotonic() - state["checked_at"] > _HOLDINGS_RECHECK_S):
+            _start_upkeep(connect)
         payload = _payload(known, held)
         key = (payload["known"]["version"], "unchanged" in payload["known"],
                payload["held"]["version"], "unchanged" in payload["held"], gzip_ok)
@@ -1278,7 +1325,8 @@ def carry_filters_answer(connect, known: Optional[str], held: Optional[str],
 
 def read_carry_filters(answer: dict, cached: Optional[dict]) -> dict:
     """A carrier's carry filters answer as the pusher keeps it:
-    {"known": {"version", "filter"}, "held": {"version", "filters"}}, an
+    {"known": {"version", "filter"}, "held": {"version", "filters"}} — the
+    known filter None when the carrier published it unbounded —, an
     unchanged part taken from `cached`. ValueError for a part that does not
     read, or an "unchanged" part the pusher does not hold."""
     out = {}
@@ -1291,7 +1339,10 @@ def read_carry_filters(answer: dict, cached: Optional[dict]) -> dict:
                 raise ValueError(f"an unchanged {part} part not held")
             out[part] = cached[part]
         elif part == "known":
-            out[part] = {"version": got["version"], "filter": BloomFilter.from_dict(got.get("pairs"))}
+            # null: the carrier's known part passes what a reply carries
+            out[part] = {"version": got["version"],
+                         "filter": None if "pairs" in got and got["pairs"] is None
+                         else BloomFilter.from_dict(got.get("pairs"))}
         else:
             out[part] = {"version": got["version"],
                          "filters": {c: BloomFilter.from_dict(got.get(c)) for c in CARRY_CATEGORIES}}

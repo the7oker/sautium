@@ -390,6 +390,7 @@ async def carry_push(category: str, request: Request) -> dict:
         raise HTTPException(status_code=400, detail="items must be a bounded list")
     if imported:
         logger.info(f"Carrying {imported} {category} record(s) pushed by a peer")
+        carry_queries.carry_filters_moved(get_conn)
     return {"imported": imported}
 
 

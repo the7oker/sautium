@@ -596,3 +596,64 @@ def test_a_request_is_answered_from_the_last_build_made_off_its_thread(carrier_d
                                              answer["held"]["version"], False)
     assert json.loads(stub[0]) == {part: {"version": answer[part]["version"], "unchanged": True}
                                    for part in ("known", "held")}
+
+
+def test_a_quiet_carrier_reads_a_landed_push_before_the_next_round(scratch_dsn, library, carrier_dsn,
+                                                                   carrier, monkeypatch):
+    """Review round 2, M1: a carrier only this node asks, answered from the
+    build its last request started. A push landing there starts the next
+    pass (carry_filters_moved), so the next round offers past what it took
+    — not the same tracks again from a held part made before they landed."""
+    monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", 3600)
+    monkeypatch.setattr(sync_queries, "_KNOWN_REBUILD_MIN_S", 3600)
+    recording_of = dict(library)
+
+    @contextmanager
+    def connect():
+        c = _connect(carrier_dsn)
+        try:
+            yield c
+        finally:
+            c.close()
+
+    peer = _Carrier(carrier)
+    peer.carry_filters = lambda known=None, held=None: (
+        peer.asked.append((known, held)),
+        json.loads(sync_queries.carry_filters_answer(connect, known, held, False)[0]))[1]
+
+    def land(category, part):
+        tracks = {it["track_uuid"] for it in part["items"]}
+        if category == "segments":
+            _hold(carrier, [(t, recording_of[t]) for t in tracks])
+            sync_queries.carry_filters_moved(connect)
+        return {"imported": len(tracks)}
+    peer.carry_push = land
+
+    walk = _walk(scratch_dsn)
+    with pytest.raises(sync_queries.CarryFiltersPending):  # the first request: being built
+        peer.carry_filters()
+    sync_queries._carry_filters["thread"].join()
+    walk._push_to_carrier(peer, CAPS, lambda msg: None)
+    assert peer.offers[0] == _recordings(library[:CAP])
+    sync_queries._carry_filters["thread"].join()
+    walk._push_to_carrier(peer, CAPS, lambda msg: None)
+    assert peer.offers[1] and not peer.offers[1] & peer.offers[0]
+    assert peer.offers[1] <= _recordings(library[CAP:])
+
+
+def test_a_known_part_past_what_a_reply_carries_is_published_unbounded(scratch_dsn, library, carrier,
+                                                                       monkeypatch):
+    """Review round 2: a carrier's known part that would pass the pusher's
+    reply bound is published as null, and the pusher reads the held part
+    alone — the rarest it lacks, never nothing."""
+    monkeypatch.setattr(sync_queries, "_KNOWN_MAX_BYTES", 0)
+    _hold(carrier, library[:CAP])
+    read = sync_queries.read_carry_filters(_published(carrier), None)
+    assert read["known"]["filter"] is None
+    assert sync_walk._kept_bytes(read) == sum(len(f.bits) for f in read["held"]["filters"].values())
+    expected = _expected(carrier, library)
+    assert len(expected) == CAP                         # the held ones out, false positives aside
+    assert len({t for t, _r in expected} & {t for t, _r in library[:CAP]}) < 20
+    peer = _Carrier(carrier)
+    _walk(scratch_dsn)._push_to_carrier(peer, CAPS, lambda msg: None)
+    assert peer.offers == [_recordings(expected)]
