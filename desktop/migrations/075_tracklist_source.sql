@@ -17,14 +17,20 @@
 -- and the slot is no older than the album's first copy (the mint skips an
 -- album that has one).
 
+-- Since delta 093 (CARRY-BY-ID-1, 2026-12-08) the column and its type are
+-- gone again, with the album layer's seals: this runs only on a schema that
+-- still has those seals (a node before 093), and never on the one 001 makes.
 DO $$ BEGIN
-    CREATE TYPE tracklist_source AS ENUM ('mb', 'tag');
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'album_tracks'
+                  AND column_name = 'signature')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
                     WHERE table_schema = current_schema() AND table_name = 'album_tracks'
                       AND column_name = 'source') THEN
+        BEGIN
+            CREATE TYPE tracklist_source AS ENUM ('mb', 'tag');
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END;
         ALTER TABLE album_tracks ADD COLUMN source tracklist_source NOT NULL DEFAULT 'mb';
         UPDATE album_tracks at SET source = 'tag'
          WHERE NOT at.imported

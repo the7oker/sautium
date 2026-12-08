@@ -107,7 +107,7 @@ def _wait(pred, timeout=10.0):
 @pytest.fixture
 def node(scratch_dsn, monkeypatch, tmp_path):
     """The owner's album "Night Walks" — two files under the music folder,
-    its tracklist in album_tracks as the materialiser leaves it — and a
+    its tracklist in album_tracks as MusicBrainz's mint leaves it — and a
     not-owned album of three tracks, one artist; a manager on an output that
     takes everything, its lane on a media proxy (no port) fed by a provider
     on no network. `gone(flag)` sets what the node has recorded of its music
@@ -272,6 +272,26 @@ def test_an_away_copy_with_no_other_streams_and_a_copy_here_stands_in_for_it(nod
     # the track itself (a slot queued while the copy was away) reads the same
     from playback.queue import QueueItem
     track = QueueItem(track_id=node["tracks"][1], media_file_id=None, source={"kind": "track"})
+    assert native_plays([track], "browser", None) == [{"kind": "pending"}]
+
+
+def test_an_owned_track_no_tracklist_names_streams_by_its_files_word(node):
+    """An owned album's tracks are its files' and may have no tracklist row
+    (CARRY-BY-ID-1: a copy's tags write none since 2026-12-08). Its copy
+    away, a track of it still streams, asked by what its file says: its
+    title, its credit, the album the copy is of, the file's length — from
+    that album or from none."""
+    from playback.queue import QueueItem
+    from playback.substitute import native_plays
+    node["cur"].execute("DELETE FROM album_tracks WHERE album_id = %s", (node["owned"],))
+    node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = %s",
+                        (node["variant"],))
+    first, second = node["tracks"]
+    queries = node["player"]._stream_queries([(first, node["owned"]), (second, None)])
+    assert {k: (q.title, q.artist, q.album, q.album_id, q.duration) for k, q in queries.items()} == {
+        (first, node["owned"]): ("Owned 1", "Hidden Orchestra", "Night Walks", node["owned"], 200.0),
+        (second, None): ("Owned 2", "Hidden Orchestra", "Night Walks", node["owned"], 200.0)}
+    track = QueueItem(track_id=first, media_file_id=None, source={"kind": "track"})
     assert native_plays([track], "browser", None) == [{"kind": "pending"}]
 
 

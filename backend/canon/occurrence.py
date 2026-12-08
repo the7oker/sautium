@@ -1023,7 +1023,7 @@ _ONTO_COPIES_SQL = """
     SELECT s.track_id::text AS track_id, s.album_id::text AS album_id, s.disc, s.position,
            array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto,
            bool_or(EXISTS (SELECT 1 FROM album_tracks s2
-                            WHERE s2.album_id = s.album_id AND s2.source = 'mb'
+                            WHERE s2.album_id = s.album_id
                               AND s2.recording_mbid IS NOT NULL
                               AND (s2.disc, s2.position) <> (s.disc, s.position)
                               AND (s2.recording_mbid = s.recording_mbid OR NOT {same_slot}))) AS repeated
@@ -1031,7 +1031,7 @@ _ONTO_COPIES_SQL = """
       JOIN album_variants av ON av.album_id = s.album_id
       JOIN owned_files o ON o.album_variant_id = av.id AND o.recording_mbid IS NOT NULL
        AND (o.recording_mbid = s.recording_mbid OR NOT {same_not})
-     WHERE s.source = 'mb' AND s.recording_mbid IS NOT NULL {scope}
+     WHERE s.recording_mbid IS NOT NULL {scope}
      GROUP BY 1, 2, 3, 4
     HAVING NOT bool_or(o.track_id = s.track_id)
      ORDER BY 2, 3, 4, 1"""
@@ -1051,7 +1051,7 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     is no one's to say here; a merged MBID is the same recording), leaves
     its slots where they are (`ambiguous`). The file's track keeps its
     credits (its primaries are the file's). A moved slot another node
-    sealed is this node's own after (`made_own`). The mirror of
+    gave is this node's own after (`made_own`). The mirror of
     `slots_off_owned`, and a state as it is: idempotent, a slot on its
     file's track is not one."""
     from credits import lock_credits
@@ -1085,16 +1085,17 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
                        "head_id": pt["head"]["id"], "head": pt["head"]["name"],
                        "primaries": pt["primaries"], "featured": pt["featured"]}))
     st = {**move_slots(db, moves), "ambiguous": ambiguous}
-    # A slot another node sealed (the seed's, a peer's) and this one moved is
-    # this node's from here: its seal went with the move and no node re-seals
-    # another's row, so its copy's track would travel on no sealed slot. The
-    # place and the recording stay MusicBrainz's; the track is its file's.
+    # A slot another node gave (the seed's, a peer's) that this one moved onto
+    # its copy's track is this node's own from here: the place and the
+    # recording stay MusicBrainz's; the track is its file's.
     st["made_own"] = db.execute(text("""
         UPDATE album_tracks a SET imported = false
-          FROM unnest(CAST(:al AS uuid[]), CAST(:d AS int[]), CAST(:p AS int[])) AS m(album_id, disc, position)
-         WHERE a.imported AND a.signature IS NULL
+          FROM unnest(CAST(:al AS uuid[]), CAST(:d AS int[]), CAST(:p AS int[]), CAST(:t AS uuid[]))
+               AS m(album_id, disc, position, track_id)
+         WHERE a.imported AND a.track_id = m.track_id
            AND a.album_id = m.album_id AND a.disc = m.disc AND a.position = m.position"""),
-        {"al": [m[1] for m in moves], "d": [m[2] for m in moves], "p": [m[3] for m in moves]}).rowcount \
+        {"al": [m[1] for m in moves], "d": [m[2] for m in moves], "p": [m[3] for m in moves],
+         "t": [m[4]["track_id"] for m in moves]}).rowcount \
         if moves else 0
     if st["slots"]:
         logger.info("MusicBrainz's slots onto their copies' tracks: %s", st)
@@ -1333,8 +1334,7 @@ def settle_slots(conn, album_ids: Optional[Sequence[str]] = None) -> dict:
     """Within each album (all, or `album_ids`), the tracklist slots of one
     track at two positions or more: each later slot moves to its title's
     place in the album's tracklist — the track minted for it (title, its
-    credits, `occurrence`) where none is. A slot is re-pointed in place, its
-    seal shed by the table's guard (the notary signs this node's again).
+    credits, `occurrence`) where none is. A slot is re-pointed in place.
     Set-based for the phantom layer's size; idempotent. On `conn`'s
     transaction; the caller commits."""
     st = {"albums": 0, "slots": 0, "tracks": 0}

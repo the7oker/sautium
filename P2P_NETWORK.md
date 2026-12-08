@@ -1060,44 +1060,44 @@ node-local"). Listening statistics are the exception by licence: since
 2026-09-20 they come from ListenBrainz (CC0) and travel as signed
 per-artist slices (§ "LB slices — a second dump family").
 
-**What is offered — the full canonized snapshot.** `get_pushable_tracks`:
+**What is offered — an analysis by its track's own id.** `get_pushable_tracks`:
 sealed segments **AND** a first-hand source (`analysis_sources NOT imported`)
-**AND** a sealed tracklist row under a sealed RG-anchored album **AND** a
-recording to name the track by — the canon matcher's sealed `track_mbids`
-binding (owned files) OR the sealed tracklist row's own `recording_mbid` (a
-phantom minted from the MB tracklist: its slot IS the binding, the matcher
-never saw it) **AND** a trustworthy identity — a canon primary artist
-(non-`phantom` MB anchor) OR an MB-native recording (the slot's recording under
-an RG-anchored album: MB's own recording needs no artist guess to vouch for it,
-and the stream enricher already refused audio whose length disagreed with
-MB's). Until 2026-08-25 the gate read `track_mbids` and the owned-file seal
-only, so first-hand lossless-stream analysis of 1659 phantoms — the discovery
-tail carry exists for — never entered an offer; 977 of them sat under
-`phantom` anchors. Measured before: 28023 of 38202 first-hand sealed tracks
-(73%) — the rest are compilations and residue whose canon has not matured;
-they ride a later push. v2 carried only track + analysis and the carried rows were
-orphans: without an album the radio pool rejected them on its
-`(media_files OR album_tracks)` condition, Now Playing had no album, no cover
-and no `length_ms` for stream matching, and a future owner's canonization got
-neither structure nor durations.
+**AND** a recording to name the track by — the canon matcher's sealed
+`track_mbids` binding (owned files) OR a MusicBrainz tracklist row's own
+`recording_mbid` (a phantom minted from the MB tracklist: its slot IS the
+binding, the matcher never saw it) **AND** a trustworthy identity — a canon
+primary artist (non-`phantom` MB anchor) OR an MB-native recording (the slot's
+recording under an RG-anchored album: MB's own recording needs no artist guess
+to vouch for it, and the stream enricher already refused audio whose length
+disagreed with MB's). Until 2026-08-25 the gate read `track_mbids` and the
+owned-file seal only, so first-hand lossless-stream analysis of 1659 phantoms —
+the discovery tail carry exists for — never entered an offer.
 
-Seals that support that gate: `album` (`rg_mbid:title:year:confidence`;
-**cover_url deliberately outside the seal** — a CAA URL is a deterministic
-derivative of rg_mbid, so the importer may fill a blank one with
-`coverartarchive.org/release-group/{rg}/front-500`, exactly what the phantom
-minter writes), `album_track` (album:disc:position:**length_ms**:recording),
-`track_mbid` (recording:confidence:matcher_version — the matcher's methodology
-that made the binding, since 2026-11-19).
+**No album condition (since 2026-12-08, CARRY-BY-ID-1, the owner's argument
+of 2026-12-07).** Until then the offer also asked a sealed tracklist row under
+a sealed RG-anchored album — "the full canonized snapshot". A track's id holds
+no album (`uuid_utils.track_uuid`), no record names one, and the receiver
+never read those seals: the condition was the pusher's filter alone, and it
+held back what an edition gives that MusicBrainz's numbering lacks. On the
+master's data (2026-11-30) it held back 5 530 first-hand sealed tracks, 1 671
+of which pass both track-level conditions above (the rest an artist anchored
+by a guess with no MusicBrainz slot). To push an owned track's analysis it had
+the signing pass write a copy's tags into `album_tracks` (the materialiser,
+2026-09-03) and seal them; COPY-SLOTS-1 spent six review rounds placing those
+rows. Both went with the condition (delta 093): `album_tracks` is MusicBrainz's
+tracklists only, and an owned album's tracks are its files'. A damaged id
+needs no gate either: the carrier answers with ids it holds, so an id only the
+pusher holds (a raw tag's, a wrong one) is never asked for, and a push of it
+is not taken (`wanted_for_push`). v2 carried only track + analysis and the
+carried rows were orphans; that holds still — the carrier takes only what
+lands on a track it already has.
 
-The owned layer lives in `album_variants`, so tracklist rows for owned tracks
-did not exist — `sign_audio` **materializes** them from file tags before every
-signing pass (`_materialize_owned_tracklists`: disc, position, duration,
-recording — this node's first-hand observation, incremental, an MB-minted row
-keeps its slot). Only rows of tracks with SIGNABLE FIRST-HAND ANALYSIS are
-signed — an owned rip or a first-hand stream, lossy included since
-2026-09-02 (`_SIGNABLE_SRC`: the source is not imported); the ~3M
-MB-minted phantom tracklist rows nobody analyzed stay unsigned (attesting them
-would mean signing a copy of MusicBrainz).
+The seal that supports the gate: `track_mbid` (recording:confidence:
+matcher_version — the matcher's methodology that made the binding, since
+2026-11-19). The `album` and `album_track` kinds (the album and its slot,
+sealed by the materialising node) were retired with the condition, their one
+reader: their columns, guards and indexes went in delta 093, and a seed v4
+bundle, which carried them, still imports (its seal columns are not read).
 
 A trap caught by the re-serve check: `created_at` IS the seal's fetched_at
 slot, so importers PRESERVE the author's `created_at`; a local `DEFAULT now()`
@@ -1107,7 +1107,10 @@ would break verification for every subsequent recipient.
 UUIDs, and the carrier answers ONLY with uuids it already has.** The carrier's
 phantom catalogue (~20× owned, grown from its own discovery graph) IS the taste
 profile — no separate mechanism needed: a recording it has no row for is a
-recording it never cared about, and nothing is minted to hold it. The double
+recording it never cared about, and nothing is minted to hold it. A recording
+names a track there by a MusicBrainz tracklist slot or by the track's own
+binding (`track_mbids`, since 2026-12-08: an owned track whose album holds no
+slot of it is found so; `wanted_tracks`, `wanted_for_push`). The double
 key buys both guarantees at once: an MBID exists only for canonized material
 (canonicity), and a uuid match means the author's seal (which binds track_uuid)
 survives re-serve (integrity). Both mismatch classes die quietly on the right
@@ -1119,10 +1122,9 @@ The v3 structural transport (albums/tracks/album_tracks/artist_mbids
 categories, the identity-recompute functions, their importers) was DELETED —
 git history holds it; the carrier's skeleton already has structure, covers and
 canonized artists from the MB mint, and they are more canonical than the
-pusher's. The album/album_track SEALS remain — the pusher's full-snapshot gate
-reads them; the artist_mbids seal layer (a v2 legacy: columns, trigger, kind,
+pusher's. The artist_mbids seal layer (a v2 legacy: columns, trigger, kind,
 2596 signatures) went with its transport — the canon gate reads confidence, not
-a signature. Analysis lands in a ready socket — the same "best case" measured
+a signature — and the album/album_track seals on 2026-12-08 (above). Analysis lands in a ready socket — the same "best case" measured
 earlier (15/15 radio-eligible with zero canon work). The pusher serves the
 wanted uuids through the ordinary pull handlers, which naturally return only
 what it holds. An empty carrier (a fresh node before discovery) takes nothing —

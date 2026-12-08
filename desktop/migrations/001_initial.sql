@@ -84,12 +84,6 @@ DO $$ BEGIN
     CREATE TYPE track_credit_source AS ENUM ('tag', 'mb');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- Who wrote a tracklist slot (album_tracks.source): MusicBrainz, or this
--- node's own files' tags.
-DO $$ BEGIN
-    CREATE TYPE tracklist_source AS ENUM ('mb', 'tag');
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
 DO $$ BEGIN
     CREATE TYPE musical_key AS ENUM ('C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -1002,9 +996,13 @@ CREATE INDEX IF NOT EXISTS idx_album_variants_absent
 -- Phantom-album tracklists (Phantom Discovery, Stage B). Owned albums keep
 -- the authoritative albums → album_variants → media_files → tracks chain;
 -- this junction links a PHANTOM album (no variants/files) to its canonical
--- MB tracklist. A track is "owned" iff it has media_files — a later rip of
--- a phantom track collapses onto the same UUID v5 row and simply gains
--- files, no migration.
+-- MusicBrainz's tracklist of an album, and nothing else: a phantom's whole
+-- tracklist, a seed pick's (owned or not, written whole), an owned album's
+-- when it was minted before its copy came. An owned album's tracks are its
+-- files' (album_variants → media_files); its copy's tags write no row here
+-- (they did until 2026-12-08, CARRY-BY-ID-1: delta 093). A track is "owned"
+-- iff it has media_files — a later rip of a phantom track collapses onto the
+-- same UUID v5 row and simply gains files, no migration.
 CREATE TABLE IF NOT EXISTS album_tracks (
     album_id UUID NOT NULL REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -1018,17 +1016,6 @@ CREATE TABLE IF NOT EXISTS album_tracks (
                                            -- optional, refreshable layer that may be reloaded
                                            -- or removed after a phantom was minted. From the
                                            -- canonical release's mb_track.length.
-    -- Who wrote the slot: 'mb' — MusicBrainz's tracklist (the phantom mint;
-    -- the seed's rows and a peer's records are catalogue rows too and keep
-    -- the default), or 'tag' — this node's own files' tags
-    -- (sign_audio._materialize_owned_tracklists, the only writer of it). A
-    -- slot the mint confirms is 'mb' from then on. The removal of a copy
-    -- takes the 'tag' slots its files alone held, so the album and its
-    -- tracks go with it instead of staying as a phantom built from the
-    -- person's tags (PI-NODE-2D, 2026-11-24) — but for an album the seed
-    -- picked (seed_picks), whose slots stay and hold it. Local: no payload
-    -- column (seal_guard_album_tracks), never exported.
-    source tracklist_source NOT NULL DEFAULT 'mb',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (album_id, disc, position)
@@ -4446,29 +4433,22 @@ SELECT
 -- redistributable — as signed per-artist slices, never in the sync.
 
 
--- -- Carry v3: the full canonized snapshot travels — albums, tracklist
--- -- rows and recording bindings are sealed categories alongside
--- -- artist_mbids, so a carrier receives working phantoms (album, cover,
--- -- durations, radio eligibility), not orphan tracks.
+-- The recording bindings are a sealed category (carry v4). Albums and
+-- tracklist rows were sealed too until 2026-12-08 (CARRY-BY-ID-1, delta 093):
+-- no node verified those seals, and the carry's album condition, their one
+-- reader, is gone. `imported` stays on them: another node's row (the seed's,
+-- a share's), which a derivation of this node's never rewrites.
 
--- sign_audio's UPDATE phase keys on a single scalar PK; album_tracks has a
--- composite one, so it gains a surrogate identity column.
+-- album_tracks has a composite PK; a surrogate identity column names one row
+-- (canon.occurrence's settle re-points slots by it).
 ALTER TABLE album_tracks ADD COLUMN IF NOT EXISTS id BIGINT
     GENERATED ALWAYS AS IDENTITY;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_album_tracks_id ON album_tracks (id);
 
 ALTER TABLE albums
-    ADD COLUMN IF NOT EXISTS author_pubkey CHAR(64),
-    ADD COLUMN IF NOT EXISTS signature     CHAR(128),
-    ADD COLUMN IF NOT EXISTS batch_root    CHAR(64) REFERENCES signing_batches(batch_root),
-    ADD COLUMN IF NOT EXISTS merkle_proof  JSONB,
     ADD COLUMN IF NOT EXISTS imported      BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE album_tracks
-    ADD COLUMN IF NOT EXISTS author_pubkey CHAR(64),
-    ADD COLUMN IF NOT EXISTS signature     CHAR(128),
-    ADD COLUMN IF NOT EXISTS batch_root    CHAR(64) REFERENCES signing_batches(batch_root),
-    ADD COLUMN IF NOT EXISTS merkle_proof  JSONB,
     ADD COLUMN IF NOT EXISTS imported      BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE track_mbids
@@ -4478,13 +4458,6 @@ ALTER TABLE track_mbids
     ADD COLUMN IF NOT EXISTS merkle_proof  JSONB,
     ADD COLUMN IF NOT EXISTS imported      BOOLEAN NOT NULL DEFAULT FALSE;
 
--- Partial: the signer's candidate scans (signature IS NULL AND the owned
--- gate) must not walk the ~3M MB-minted phantom tracklist rows.
-CREATE INDEX IF NOT EXISTS idx_albums_unsigned
-    ON albums (id) WHERE signature IS NULL;
-CREATE INDEX IF NOT EXISTS idx_albums_unstamped
-    ON albums (id) INCLUDE (signature)
-    WHERE signature IS NOT NULL AND batch_root IS NULL;
 -- MB slice replication (phase-E replacement): verified per-name blobs kept
 -- verbatim with the ORIGINAL dump node's signature. One table, three roles:
 -- a dump node's hot cache (a prolific artist is computed and signed once
@@ -4930,54 +4903,11 @@ CREATE TABLE IF NOT EXISTS slice_burned_mailboxes (
 -- them against its phantom tracklist layer (3.5M rows) per offer.
 CREATE INDEX IF NOT EXISTS idx_album_tracks_recording
     ON album_tracks (recording_mbid) WHERE recording_mbid IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_album_tracks_unsigned
-    ON album_tracks (track_id) WHERE signature IS NULL;
-CREATE INDEX IF NOT EXISTS idx_album_tracks_unstamped
-    ON album_tracks (id) INCLUDE (signature)
-    WHERE signature IS NOT NULL AND batch_root IS NULL;
 CREATE INDEX IF NOT EXISTS idx_track_mbids_unsigned
     ON track_mbids (track_id) WHERE signature IS NULL;
 
 -- Payload columns per kind — an UPDATE that changes any without presenting
 -- a new signature sheds the seal (same invariant as every sealed table).
-CREATE OR REPLACE FUNCTION seal_guard_albums() RETURNS trigger AS $$
-BEGIN
-    IF (NEW.musicbrainz_id IS DISTINCT FROM OLD.musicbrainz_id
-        OR NEW.mb_match_confidence IS DISTINCT FROM OLD.mb_match_confidence
-        OR NEW.title IS DISTINCT FROM OLD.title
-        OR NEW.release_year IS DISTINCT FROM OLD.release_year)
-       AND NEW.signature IS NOT DISTINCT FROM OLD.signature THEN
-        NEW.author_pubkey := NULL; NEW.signature := NULL;
-        NEW.batch_root := NULL;    NEW.merkle_proof := NULL;
-    END IF;
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_albums_seal_guard ON albums;
-CREATE TRIGGER trg_albums_seal_guard
-BEFORE UPDATE ON albums
-FOR EACH ROW EXECUTE FUNCTION seal_guard_albums();
-
-CREATE OR REPLACE FUNCTION seal_guard_album_tracks() RETURNS trigger AS $$
-BEGIN
-    IF (NEW.album_id IS DISTINCT FROM OLD.album_id
-        OR NEW.track_id IS DISTINCT FROM OLD.track_id
-        OR NEW.disc IS DISTINCT FROM OLD.disc
-        OR NEW.position IS DISTINCT FROM OLD.position
-        OR NEW.length_ms IS DISTINCT FROM OLD.length_ms
-        OR NEW.recording_mbid IS DISTINCT FROM OLD.recording_mbid)
-       AND NEW.signature IS NOT DISTINCT FROM OLD.signature THEN
-        NEW.author_pubkey := NULL; NEW.signature := NULL;
-        NEW.batch_root := NULL;    NEW.merkle_proof := NULL;
-    END IF;
-    RETURN NEW;
-END $$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_album_tracks_seal_guard ON album_tracks;
-CREATE TRIGGER trg_album_tracks_seal_guard
-BEFORE UPDATE ON album_tracks
-FOR EACH ROW EXECUTE FUNCTION seal_guard_album_tracks();
-
 CREATE OR REPLACE FUNCTION seal_guard_track_mbids() RETURNS trigger AS $$
 BEGIN
     IF (NEW.track_id IS DISTINCT FROM OLD.track_id

@@ -53,10 +53,10 @@ SEGMENTS_MAX_UUIDS = 500
 # the pusher (it holds no such uuid). The v3 structural transport
 # (albums / tracks / album_tracks / artist_mbids categories, the
 # identity-recompute functions, their importers) is DELETED, not dormant
-# — git history has it. The album/album_track seals stay (the pusher's
-# full-snapshot gate reads them); the artist_mbids seal layer is gone
-# with its transport — the canon-primary gate reads confidence, not a
-# signature.
+# — git history has it. The album/album_track seals went 2026-12-08
+# (CARRY-BY-ID-1) with the pusher's album condition, their one reader; the
+# artist_mbids seal layer went with its transport — the canon-primary gate
+# reads confidence, not a signature.
 CARRY_CATEGORIES = ("segments", "audio_features", "instruments", "track_mbids")
 # Recordings per offer request — an offer is 16 bytes per recording
 # against ~46 KB to push one track blind.
@@ -671,24 +671,16 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
     contribute, rarest first — {track_uuid, recordings} rows; the offer
     round speaks the recordings (v4).
 
-    Full-snapshot gate — every condition load-bearing:
+    The gate is the track's own, every condition load-bearing:
       * sealed segments — unsigned material must not travel at all;
       * first-hand source (analysis_sources NOT imported) — re-pushing what
         we pulled from someone else spreads nothing new and burns a
         carrier's budget;
-      * canonized album — a sealed tracklist row under a sealed RG-anchored
-        album: the full-snapshot proof that this node's canon matured
-        around the track, not just its analysis. sign_audio seals those rows
-        for every track with signable first-hand analysis — an owned rip OR
-        a stream of a phantom;
       * a recording to name the track by — the offer round speaks MBIDs.
         Two sources, one per identity path: the canon matcher's sealed
-        track_mbids binding (owned files), or the sealed tracklist row's own
-        recording_mbid (a phantom minted from the MB tracklist — its slot IS
-        the binding; track_mbids is the matcher's output and a phantom never
-        went through the matcher). Before 2026-08-25 only the first counted,
-        and 1659 stream-analyzed phantoms with a recording in album_tracks
-        were invisible to the offer;
+        track_mbids binding (owned files), or a tracklist slot's
+        recording_mbid (a phantom minted from MusicBrainz's tracklist — its
+        slot IS the binding; a phantom never went through the matcher);
       * a trustworthy identity: either the primary artist has a non-phantom
         MB anchor (a phantom anchor is a Last.fm-name guess, an unsplit
         "A feat. B" mess has none), or the recording came off the MB-minted
@@ -697,9 +689,13 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
         stream enricher already refused audio whose length disagreed with
         MB's.
 
-    Measured 2026-08-25: 28037 of 38719 sealed first-hand tracks passed the
-    old gate (0 of 1659 phantoms); the rest are compilations and residue
-    whose canon has not matured — they ride a later push.
+    No album condition (CARRY-BY-ID-1, 2026-12-08): what keeps an analysis
+    on its audio is the carrier's double key — its own track uuid for the
+    recording offered, the pusher serving only uuids it holds —, never a
+    tracklist row; an id the carrier lacks is never asked for. Until then a
+    sealed tracklist row under a sealed RG-anchored album was required too,
+    and held back 5 530 of the master's first-hand tracks (1 671 of them
+    passing every condition above).
 
     Rarest first (Last.fm listeners of the primary artist, unknown counts
     rarest) for the same reason the DHT tail is: anything popular reaches
@@ -709,7 +705,7 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
     rows = db_query(
         conn,
         """WITH mine AS (
-               SELECT e.track_id
+               SELECT DISTINCT e.track_id
                  FROM embeddings e
                  JOIN analysis_sources s ON s.id = e.analysis_source_id
                 WHERE NOT s.imported
@@ -718,17 +714,15 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
                                  AND es.signature IS NOT NULL
                                  AND es.batch_root IS NOT NULL)
            ),
-           snapshot AS (
+           slots AS (
                SELECT m.track_id,
-                      bool_or(at2.recording_mbid IS NOT NULL
-                              AND al.musicbrainz_id IS NOT NULL) AS mb_native,
+                      coalesce(bool_or(at2.recording_mbid IS NOT NULL
+                                       AND al.musicbrainz_id IS NOT NULL), false) AS mb_native,
                       array_remove(array_agg(DISTINCT at2.recording_mbid::text),
                                    NULL) AS slot_recordings
                  FROM mine m
-                 JOIN album_tracks at2 ON at2.track_id = m.track_id
-                 JOIN albums al        ON al.id = at2.album_id
-                WHERE at2.signature IS NOT NULL
-                  AND al.signature IS NOT NULL
+                 LEFT JOIN album_tracks at2 ON at2.track_id = m.track_id
+                 LEFT JOIN albums al        ON al.id = at2.album_id
                 GROUP BY m.track_id
            )
            SELECT t.id::text AS track_uuid,
@@ -739,7 +733,7 @@ def get_pushable_tracks(conn, limit: int) -> list[dict]:
                               AND tm.signature IS NOT NULL
                             UNION ALL
                            SELECT unnest(sn.slot_recordings)) u) AS recordings
-             FROM snapshot sn
+             FROM slots sn
              JOIN tracks t         ON t.id = sn.track_id
              JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
              LEFT JOIN artist_bios ab ON ab.artist_id = ta.artist_id
@@ -837,8 +831,9 @@ _LACKS = {
 
 def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
     """Of the items a peer PUSHED, the ones this node takes — what its own
-    answer to an offer (wanted_tracks) would have named: a track on its
-    tracklist with a recording MBID — for a binding, that very recording —,
+    answer to an offer (wanted_tracks) would have named: a track this node
+    knows by a recording MBID, a tracklist slot's or its own binding's — for
+    a binding, that very recording —,
     lacking the category, owned or, with the phantom layer on, phantom: one
     carried here already (_CARRIED: another author's analysis of it, of any
     kind, is here — what follows adds nothing to carry) or holding analysis
@@ -873,9 +868,12 @@ def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
                    {_CARRIED.format(t="p.id")} AS carried,
                    {_OWN_ANALYSIS.format(t="p.id")} AS own_analysis
               FROM unnest(%(ids)s::uuid[], %(recs)s::uuid[]) AS p(id, rec)
-             WHERE EXISTS (SELECT 1 FROM album_tracks at2
-                            WHERE at2.track_id = p.id AND at2.recording_mbid IS NOT NULL
-                              AND (p.rec IS NULL OR at2.recording_mbid = p.rec))
+             WHERE (EXISTS (SELECT 1 FROM album_tracks at2
+                             WHERE at2.track_id = p.id AND at2.recording_mbid IS NOT NULL
+                               AND (p.rec IS NULL OR at2.recording_mbid = p.rec))
+                    OR EXISTS (SELECT 1 FROM track_mbids tm
+                                WHERE tm.track_id = p.id
+                                  AND (p.rec IS NULL OR tm.recording_mbid = p.rec)))
                AND {_LACKS[category].format(t="p.id")})
         SELECT id::text AS track_uuid, rec::text AS rec FROM cand
          WHERE owned OR ((carried OR own_analysis) AND %(phantoms)s)
@@ -896,7 +894,11 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     The existence rule is the whole taste filter: this node's phantom
     catalogue grew from its own discovery graph, so a recording it has no
     row for is a recording it never cared about, and nothing gets minted
-    to hold it. The uuid answer is the integrity gate: the pusher can only
+    to hold it. A recording names a track here two ways: a tracklist slot
+    (MusicBrainz's places), or the track's own binding (track_mbids — an
+    owned file's, which has no slot where its album holds none).
+
+    The uuid answer is the integrity gate: the pusher can only
     serve uuids it also holds, which is exactly the set where the author's
     track-uuid-bound seals survive re-serve. Same-name-different-recording
     dies in the MBID join; same-recording-different-name dies because the
@@ -904,9 +906,8 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     that is ordinary gap-fill through the same door.
 
     Structural categories are never asked for (the skeleton is already
-    here, MB-canonical); track_mbids ARE — a phantom's recording binding
-    lives in album_tracks, not track_mbids, and the sealed marks are
-    cheap."""
+    here, MB-canonical); track_mbids ARE — a phantom's recording lives in
+    album_tracks, not track_mbids, and the sealed marks are cheap."""
     empty = {c: [] for c in CARRY_CATEGORIES}
     if not recording_mbids or budget <= 0:
         return empty
@@ -920,9 +921,13 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     # nothing to carry —, and the room is for the other phantoms.
     matched = db_query(
         conn,
-        f"""WITH m AS (SELECT DISTINCT at2.track_id
+        f"""WITH m AS (SELECT at2.track_id
                         FROM unnest(%(m)s::uuid[]) AS o(mbid)
-                        JOIN album_tracks at2 ON at2.recording_mbid = o.mbid),
+                        JOIN album_tracks at2 ON at2.recording_mbid = o.mbid
+                      UNION
+                      SELECT tm.track_id
+                        FROM unnest(%(m)s::uuid[]) AS o(mbid)
+                        JOIN track_mbids tm ON tm.recording_mbid = o.mbid),
                 c AS (SELECT m.track_id,
                              EXISTS (SELECT 1 FROM owned_files f
                                       WHERE f.track_id = m.track_id) AS owned,

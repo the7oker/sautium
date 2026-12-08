@@ -9,11 +9,11 @@ once-a-database step does the same for the pairs already standing. A group
 with a copy, and a group two authors' imported rows hold, are left as they
 are. Where the imported row holds a tracklist the mint's slots are dropped,
 not moved, and a second step drops those an earlier fold had moved (B-267
-(a)); no merge or lookup writes a payload column of a row another author
-sealed (B-267 (b)).
+(a)); no merge or lookup writes the group, confidence or year of a row
+another author gave (B-267 (b), canon.identity.AUTHORED_ELSEWHERE).
 
 On a real PostgreSQL — the module's scratch database, the pool and the
-SQLAlchemy sessions pointed at it (test_tracklist_source's fixtures).
+SQLAlchemy sessions pointed at it (test_copy_removal_db's fixtures).
 """
 
 import sys
@@ -30,12 +30,10 @@ if str(BACKEND) not in sys.path:
 psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
-from tests.test_tracklist_source import cur, library  # noqa: E402,F401
+from tests.test_copy_removal_db import cur, library  # noqa: E402,F401
 from uuid_utils import track_uuid  # noqa: E402
 
 TITLES = ["Hikari", "Kaze", "Umi"]
-SIG = "cd" * 64
-KEY = "ab" * 32
 
 
 def _mint(cur, group, artist_name="Hosono Haruomi", titles=TITLES):
@@ -69,11 +67,9 @@ def _structural(group, artist_name="細野晴臣", titles=TITLES, picked=True):
     tracks = [str(track_uuid(t, artist_name)) for t in titles]
     return album, tracks, {
         "artists": [{"id": artist, "name": artist_name}],
-        "albums": [{"id": album, "title": "Hosono House", "musicbrainz_id": group,
-                    "author_pubkey": KEY, "signature": SIG}],
+        "albums": [{"id": album, "title": "Hosono House", "musicbrainz_id": group}],
         "tracks": [{"id": t, "title": title} for t, title in zip(tracks, titles)],
-        "album_tracks": [{"album_id": album, "track_id": t, "disc": 1, "position": n,
-                          "author_pubkey": KEY, "signature": SIG}
+        "album_tracks": [{"album_id": album, "track_id": t, "disc": 1, "position": n}
                          for n, t in enumerate(tracks, 1)],
         "track_artists": [{"track_id": t, "artist_id": artist, "role": "primary"} for t in tracks],
         "album_artists": [{"album_id": album, "artist_id": artist, "role": "primary"}],
@@ -112,15 +108,16 @@ def _sections(s, split_slots_at=None):
 
 
 def _group_rows(cur, group):
-    cur.execute("SELECT id::text AS id, imported, signature FROM albums WHERE musicbrainz_id = %s "
+    cur.execute("SELECT id::text AS id, imported FROM albums WHERE musicbrainz_id = %s "
                 "ORDER BY id", (group,))
     return cur.fetchall()
 
 
 def _slots(cur, album):
-    cur.execute("SELECT position, track_id::text AS t, signature FROM album_tracks "
+    """(position, track, imported): the author's slots are the imported ones."""
+    cur.execute("SELECT position, track_id::text AS t, imported FROM album_tracks "
                 "WHERE album_id = %s ORDER BY position", (album,))
-    return [(r["position"], r["t"], r["signature"]) for r in cur.fetchall()]
+    return [(r["position"], r["t"], r["imported"]) for r in cur.fetchall()]
 
 
 def _exists(cur, track):
@@ -135,8 +132,8 @@ def test_a_seed_landing_beside_the_nodes_own_mint_takes_its_place(cur, library, 
     seed, seed_tracks, structural = _structural(group)
     _insert(scratch_dsn, structural)
     rows = _group_rows(cur, group)
-    assert [(r["id"], r["imported"], r["signature"]) for r in rows] == [(seed, True, SIG)]
-    assert _slots(cur, seed) == [(n, t, SIG) for n, t in enumerate(seed_tracks, 1)]
+    assert [(r["id"], r["imported"]) for r in rows] == [(seed, True)]
+    assert _slots(cur, seed) == [(n, t, True) for n, t in enumerate(seed_tracks, 1)]
     cur.execute("SELECT album_id::text AS a FROM seed_picks WHERE album_id IN (%s, %s)", (seed, mint))
     assert [r["a"] for r in cur.fetchall()] == [seed]
     # the mint's listened track stays with its listen; the others had nothing
@@ -192,7 +189,7 @@ def test_a_share_import_folds_once_every_slot_of_the_album_is_in(cur, library, s
     shared, shared_tracks, s = _structural(group, picked=False)
     _share(scratch_dsn, monkeypatch, _sections(s, split_slots_at=2))
     assert [r["id"] for r in _group_rows(cur, group)] == [shared]
-    assert _slots(cur, shared) == [(n, t, SIG) for n, t in enumerate(shared_tracks, 1)]
+    assert _slots(cur, shared) == [(n, t, True) for n, t in enumerate(shared_tracks, 1)]
 
 
 def test_a_share_import_cut_short_in_its_analysis_has_folded_already(cur, library, scratch_dsn,
@@ -244,8 +241,8 @@ def test_the_step_folds_the_pairs_standing_and_a_second_run_does_nothing(cur, li
     seed = str(uuid.uuid4())
     # the pair as an import before the fold left it: both rows standing (the
     # imported row's tracklist never came, so the mint's slots move to it)
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported, author_pubkey, signature) "
-                "VALUES (%s, 'Hosono House', %s, true, %s, %s)", (seed, group, KEY, SIG))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) "
+                "VALUES (%s, 'Hosono House', %s, true)", (seed, group))
     mint, mint_tracks = _mint(cur, group)
     assert db_migrate._fold_phantom_groups()["pairs"] == 1
     assert [r["id"] for r in _group_rows(cur, group)] == [seed]
@@ -265,7 +262,7 @@ def test_a_mint_of_another_release_leaves_no_slot_beside_the_authors_tracklist(c
     seed, seed_tracks, structural = _structural(group)
     _insert(scratch_dsn, structural)
     assert [r["id"] for r in _group_rows(cur, group)] == [seed]
-    assert _slots(cur, seed) == [(n, t, SIG) for n, t in enumerate(seed_tracks, 1)]
+    assert _slots(cur, seed) == [(n, t, True) for n, t in enumerate(seed_tracks, 1)]
     assert _exists(cur, mint_tracks[3])
     assert not any(_exists(cur, t) for t in mint_tracks[:3])
 
@@ -292,16 +289,15 @@ def _folded_before(cur, group, extra_listened=True):
     and the mint's fourth, moved in at the position the author's lacked."""
     author = f"細野晴臣 {uuid.uuid4().hex[:6]}"
     seed = str(uuid.uuid4())
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported, author_pubkey, signature) "
-                "VALUES (%s, 'Hosono House', %s, true, %s, %s)", (seed, group, KEY, SIG))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) "
+                "VALUES (%s, 'Hosono House', %s, true)", (seed, group))
     tracks = []
     for n, t in enumerate(TITLES + ["Bonus"], 1):
         tid = str(track_uuid(t, author))
         tracks.append(tid)
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, t))
-        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, imported, author_pubkey, "
-                    "signature) VALUES (%s, %s, 1, %s, %s, %s, %s)",
-                    (seed, tid, n, n <= 3, KEY if n <= 3 else None, SIG if n <= 3 else None))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, imported) "
+                    "VALUES (%s, %s, 1, %s, %s)", (seed, tid, n, n <= 3))
     if extra_listened:
         _listen(cur, tracks[3])
     return seed, tracks
@@ -312,28 +308,25 @@ def test_the_step_drops_the_slots_an_earlier_fold_moved_and_a_second_run_does_no
     seed, tracks = _folded_before(cur, str(uuid.uuid4()))
     other, other_tracks = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
     assert db_migrate._drop_folded_mint_slots() == {"slots_dropped": 2, "tracks_removed": 1}
-    assert _slots(cur, seed) == [(n, t, SIG) for n, t in enumerate(tracks[:3], 1)]
-    assert _slots(cur, other) == [(n, t, SIG) for n, t in enumerate(other_tracks[:3], 1)]
+    assert _slots(cur, seed) == [(n, t, True) for n, t in enumerate(tracks[:3], 1)]
+    assert _slots(cur, other) == [(n, t, True) for n, t in enumerate(other_tracks[:3], 1)]
     assert _exists(cur, tracks[3]) and not _exists(cur, other_tracks[3])
     assert db_migrate._drop_folded_mint_slots() == {"slots_dropped": 0, "tracks_removed": 0}
 
 
 def test_the_step_leaves_a_copys_slots_and_a_tracklist_of_the_nodes_own(cur, library):
-    """An imported album the owner holds a copy of keeps the slots its files
-    made; one whose tracklist is all the node's own (its author gave none)
-    keeps it."""
+    """An imported album the owner holds a copy of keeps its slots; one whose
+    tracklist is all the node's own (its author gave none) keeps it."""
     import db_migrate
     owned, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
     cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/music/hosono')", (owned,))
-    tagged, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
-    cur.execute("UPDATE album_tracks SET source = 'tag' WHERE album_id = %s AND NOT imported", (tagged,))
     group, seed = str(uuid.uuid4()), str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Hosono House', %s, true)",
                 (seed, group))
     _, mint_tracks = _mint(cur, group)
     cur.execute("UPDATE album_tracks SET album_id = %s WHERE track_id = ANY(%s::uuid[])", (seed, mint_tracks))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
-    assert len(_slots(cur, owned)) == len(_slots(cur, tagged)) == 4 and len(_slots(cur, seed)) == 3
+    assert len(_slots(cur, owned)) == 4 and len(_slots(cur, seed)) == 3
 
 
 def test_the_step_leaves_a_tracklist_minted_before_the_authors_slots_arrived(cur, library):
@@ -343,8 +336,7 @@ def test_the_step_leaves_a_tracklist_minted_before_the_authors_slots_arrived(cur
     node's slots stay."""
     import db_migrate
     seed, tracks = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
-    cur.execute("UPDATE album_tracks SET imported = (position = 4), author_pubkey = NULL, signature = NULL "
-                "WHERE album_id = %s", (seed,))
+    cur.execute("UPDATE album_tracks SET imported = (position = 4) WHERE album_id = %s", (seed,))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
     assert len(_slots(cur, seed)) == 4
 
@@ -364,28 +356,26 @@ def test_the_step_leaves_a_tracklist_beside_an_authors_pregap_alone(cur, library
     tracklist (round 3)."""
     import db_migrate
     seed, _ = _folded_before(cur, str(uuid.uuid4()), extra_listened=False)
-    cur.execute("UPDATE album_tracks SET imported = (position = 1), author_pubkey = NULL, signature = NULL "
-                "WHERE album_id = %s", (seed,))
+    cur.execute("UPDATE album_tracks SET imported = (position = 1) WHERE album_id = %s", (seed,))
     cur.execute("UPDATE album_tracks SET position = 0 WHERE album_id = %s AND imported", (seed,))
     assert db_migrate._drop_folded_mint_slots()["slots_dropped"] == 0
     assert len(_slots(cur, seed)) == 4
 
 
-# --- B-267 (b): a row another author sealed keeps its payload as signed
+# --- B-267 (b): a row another author gave keeps its group, confidence and year
 
-def test_a_fold_into_a_sealed_row_with_no_year_keeps_its_seal(cur, library, scratch_dsn):
+def test_a_fold_into_an_authors_row_with_no_year_leaves_it_none(cur, library, scratch_dsn):
     group = str(uuid.uuid4())
     mint, _ = _mint(cur, group)
     cur.execute("UPDATE albums SET release_year = 1973, mb_match_confidence = 'overlap_verified', "
                 "cover_url = 'https://example.invalid/front' WHERE id = %s", (mint,))
     seed, _, structural = _structural(group)
     _insert(scratch_dsn, structural)
-    cur.execute("SELECT release_year, mb_match_confidence, cover_url, signature, author_pubkey "
+    cur.execute("SELECT release_year, mb_match_confidence, musicbrainz_id::text AS g, cover_url "
                 "FROM albums WHERE id = %s", (seed,))
     r = cur.fetchone()
-    assert (r["release_year"], r["mb_match_confidence"], r["signature"], r["author_pubkey"]) == \
-        (None, None, SIG, KEY)
-    assert r["cover_url"] == "https://example.invalid/front"      # no payload column: filled
+    assert (r["release_year"], r["mb_match_confidence"], r["g"]) == (None, None, group)
+    assert r["cover_url"] == "https://example.invalid/front"      # not the author's word: filled
 
 
 def test_a_merge_into_the_nodes_own_row_still_fills_its_blanks(cur, library):
@@ -406,7 +396,7 @@ def test_a_merge_into_the_nodes_own_row_still_fills_its_blanks(cur, library):
     assert tuple(cur.fetchone().values()) == (1973, group)
 
 
-def test_the_lookups_refresh_writes_no_year_into_a_sealed_row(cur, library, scratch_dsn):
+def test_the_lookups_refresh_writes_no_year_into_an_authors_row(cur, library, scratch_dsn):
     import discography
     group = str(uuid.uuid4())
     seed, _, structural = _structural(group)
@@ -417,24 +407,24 @@ def test_the_lookups_refresh_writes_no_year_into_a_sealed_row(cur, library, scra
         artist, "Hosono Haruomi", {"rg_mbid": group, "title": "Hosono House", "first_year": 1973},
         None, [group])
     assert album == seed
-    cur.execute("SELECT release_year, signature FROM albums WHERE id = %s", (seed,))
-    assert tuple(cur.fetchone().values()) == (None, SIG)
+    cur.execute("SELECT release_year FROM albums WHERE id = %s", (seed,))
+    assert cur.fetchone()["release_year"] is None
 
 
-def test_a_sealed_row_at_the_name_key_is_never_rebound_to_another_group(cur, library, scratch_dsn):
+def test_an_authors_row_at_the_name_key_is_never_rebound_to_another_group(cur, library, scratch_dsn):
     """The mint's name-keyed id collides with an imported row of another
-    group: the row stays its author's (not rebound, its seal kept) and the
-    group is not minted under that id."""
+    group: the row stays its author's (not rebound) and the group is not
+    minted under that id."""
     import discography
     from uuid_utils import album_uuid
     group, other = str(uuid.uuid4()), str(uuid.uuid4())
     aid = str(album_uuid("Hosono House", "Hosono Haruomi"))
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported, author_pubkey, signature) "
-                "VALUES (%s, 'Hosono House', %s, true, %s, %s)", (aid, other, KEY, SIG))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) "
+                "VALUES (%s, 'Hosono House', %s, true)", (aid, other))
     artist = str(uuid.uuid4())
     cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Hosono Haruomi')", (artist,))
     assert discography._upsert_phantom_album(
         artist, "Hosono Haruomi", {"rg_mbid": group, "title": "Hosono House", "first_year": 1973},
         None, [group]) == (None, False)
-    cur.execute("SELECT musicbrainz_id::text AS g, signature FROM albums WHERE id = %s", (aid,))
-    assert tuple(cur.fetchone().values()) == (other, SIG)
+    cur.execute("SELECT musicbrainz_id::text AS g, release_year FROM albums WHERE id = %s", (aid,))
+    assert tuple(cur.fetchone().values()) == (other, None)

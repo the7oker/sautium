@@ -489,7 +489,7 @@ async def _notary_follows_identity() -> None:
     wake seals what was left unsealed while the backend was down."""
     import notary
     if await asyncio.to_thread(notary.start):
-        notary.wake("identity", full=True)
+        notary.wake("identity")
         notary.start_witness_listener()
 
 
@@ -1357,10 +1357,10 @@ async def lifespan(app: FastAPI):
     # The sealing owner: author-signs on every producer's wake, Worker-stamps
     # on its own cadence (notary.py). The startup wake is the catch-up for
     # whatever was sealed or shed while the backend was down — a canon
-    # migration, --renormalize — and scans the album layer end to end.
+    # migration, --renormalize.
     import notary
     if notary.start():
-        notary.wake("startup", full=True)
+        notary.wake("startup")
         # Witness records wake it through the database: the launcher records
         # them from its own process (notary.py)
         notary.start_witness_listener()

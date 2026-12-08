@@ -84,12 +84,11 @@ def run(state: Dict[str, Any], result: Dict[str, Any], since: datetime,
             logger.error(f"Post-import MB canonicalization failed: {e}")
     if not state["cancel_requested"]:
         relink(state, result)
-    # The import's analysis and its canon are signable state: wake the
-    # sealing owner (full — canon may have anchored albums whose tracks were
-    # signed long ago). New files can be the tracks imported scrobbles wait for.
+    # The import's analysis and its canon's bindings are signable state: wake
+    # the sealing owner. New files can be the tracks imported scrobbles wait for.
     if not state["cancel_requested"]:
         import notary
-        notary.wake("scan", full=True)
+        notary.wake("scan")
         from canon import scrobbles
         scrobbles.wake()
 

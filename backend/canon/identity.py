@@ -129,12 +129,13 @@ def elect_analysis_source(db: Session, track_id) -> None:
 
 _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL"
 
-# An album row another author sealed (a seed's, a share's): its payload
-# columns (seal_guard_albums: the group, its confidence, the title, the year)
-# stay as signed — no derivation of this node's writes one, or the guard sheds
-# the author's seal over a value the author never gave (B-267 (b)). Formatted
-# with the row's alias.
-SEALED_ELSEWHERE = "({a}.imported AND {a}.signature IS NOT NULL)"
+# An album row another author gave (a seed's, a share's): its group — or its
+# having none —, its confidence, its title and its year stay as given; no
+# derivation of this node's writes one (B-267 (b)). Until 2026-12-08
+# (CARRY-BY-ID-1) the test was the author's seal on the row, which a write
+# would shed; the album layer is unsealed since. Formatted with the row's
+# alias.
+AUTHORED_ELSEWHERE = "{a}.imported"
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:
@@ -335,8 +336,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         _merge_analysis(db, old_str, new_str)
         # Structure. Slots: the (album, disc, position) PK can't collide —
         # two tracks never share a slot. Recording bindings: keyed by the
-        # recording itself, so they simply follow. Both guards shed the seal
-        # on the track_id change.
+        # recording itself, so they simply follow. The binding's guard sheds
+        # its seal on the track_id change.
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("""
@@ -596,17 +597,13 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
             text("UPDATE albums SET id = :new_id WHERE id = :old_id"),
             {"new_id": new_str, "old_id": old_str},
         )
-        # The album seal's entity is the uuid; the tracklist rows shed theirs
-        # on the cascaded album_id change (guard), this one has no guard for id.
-        db.execute(text(f"UPDATE albums SET {_SEAL_NULL} "
-                        "WHERE id = :id AND signature IS NOT NULL"), {"id": new_str})
     else:
         # Merge: move album variants to target (folding same-directory
         # siblings), then everything else the target lacks — tracklist slots
         # (a slot the target already fills is the target's), artist links,
         # genres, descriptions, streaming mints, session origins and slots;
         # fill blank canon fields from the old row — none of a target another
-        # author sealed (SEALED_ELSEWHERE) — then delete old.
+        # author gave (AUTHORED_ELSEWHERE) — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -636,7 +633,7 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                         "WHERE origin_album_id = :old"), p)
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
-        sealed = SEALED_ELSEWHERE.format(a="n")
+        sealed = AUTHORED_ELSEWHERE.format(a="n")
         db.execute(text(f"""
             UPDATE albums n SET
                 musicbrainz_id = CASE WHEN {sealed} THEN n.musicbrainz_id

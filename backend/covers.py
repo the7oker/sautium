@@ -603,11 +603,11 @@ def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
     # 2 -> 3 -> 9 -> 15 matches at 6/12/25/40 titles, and both impostors stay
     # at zero throughout. Wider evidence, same cost, no extra noise.
     #
-    # A composer's albums are his evidence too (track_credits): an artist who
+    # An owned album is his evidence through its copy's files (an album no
+    # tracklist row names), a phantom through MusicBrainz's tracklist. A
+    # composer's albums are his evidence too (track_credits): an artist who
     # only composes here has no performing credit, and Deezer files a
-    # recording of his work under him — reached through the copies held
-    # here, which a node that signs nothing never materialises as a
-    # tracklist (sign_audio._materialize_owned_tracklists).
+    # recording of his work under him.
     album_titles = [r[0] for r in db.execute(text("""
         SELECT (array_agg(al.title ORDER BY length(al.title), al.title))[1] AS title
         FROM albums al
@@ -616,6 +616,11 @@ def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
               UNION
               SELECT att.album_id, att.track_id FROM album_tracks att
                 JOIN track_credits tc ON tc.track_id = att.track_id AND tc.artist_id = :id
+              UNION
+              SELECT av.album_id, f.track_id FROM track_artists ta
+                JOIN owned_files f ON f.track_id = ta.track_id
+                JOIN album_variants av ON av.id = f.album_variant_id
+               WHERE ta.artist_id = :id
               UNION
               SELECT av.album_id, f.track_id FROM track_credits tc
                 JOIN owned_files f ON f.track_id = tc.track_id

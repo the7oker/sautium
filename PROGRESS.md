@@ -2346,6 +2346,10 @@ resolve's timing.
 
 ### A tracklist slot says who wrote it (2026-11-24)
 
+*Since 2026-12-08 (CARRY-BY-ID-1, below) no slot is a copy's: the
+materialiser, `source` and `drop_tag_slots` are gone, and a removed copy
+leaves an album held by nothing, which goes.*
+
 After "Remove albums that are away" a box held 18 copies, 436 albums and
 4 161 tracks with no file (PI-NODE-2D, F21): `album_tracks` has three
 writers — the MusicBrainz mint, the materialiser that writes an owned
@@ -2673,7 +2677,7 @@ and doubled tracks on the tracklist. The design session's answers (record
   the tracklist the album holds, never from a search.
 - **Every tagged file keeps a row, and a disc MusicBrainz numbers whole
   keeps its numbering** (Q6 A, and the design session's answer to review
-  round 3): the carry pushes only a track with a sealed slot, and the seed
+  round 3; gone 2026-12-08 with the rows, CARRY-BY-ID-1 below): the carry pushes only a track with a sealed slot, and the seed
   exports a pick's numbering whole, so the copy's rows on such a disc are
   laid past MusicBrainz's last place (and the rows that follow it) in the
   copy's order, at the next free places, never dropped — a place is no
@@ -2711,6 +2715,39 @@ and doubled tracks on the tracklist. The design session's answers (record
   does the work at its seams, quiet hours included.
 - **Open**: `normalize("#4") == normalize("4")` — two songs of one artist
   share a track id (B-301, with B-300's identity slice).
+
+### An analysis travels by its track's own id, never by a tracklist row (2026-12-08)
+
+CARRY-BY-ID-1 (B-310). The owner's question of 2026-12-07, after
+COPY-SLOTS-1's six rounds placing a copy's rows: what has a track number to
+do with an analysis? The carry offered a track only with a sealed tracklist
+row under a sealed RG-anchored album; a track's id holds no album, no record
+names one, the receiver never read those seals, and a carrier answers only
+with ids it holds, so a damaged id is never asked for. Step 0 measured it on
+the master's data: the condition protected no integrity and held back 5 530
+first-hand tracks, 1 671 of which pass the track-level conditions.
+
+- **The carry's offer has no album condition**; the carrier finds a
+  recording's track by a MusicBrainz slot or by the track's own binding
+  (`track_mbids`): an owned track whose album holds no slot of it is found.
+- **`album_tracks` is MusicBrainz's tracklists only.** The materialiser,
+  the lay, `_numbered_discs`, `drop_tag_slots`, `OWN_SLOT` and the
+  `album`/`album_track` seal kinds went; delta 093 deleted the `tag` rows on
+  albums with a copy, dropped `source`, its type and the album layer's
+  seals. An owned album's tracks are its files': its page, the stream
+  substitute (`_copy_track_queries`), the share's scopes, the gear advisor
+  and the artist-photo evidence read them.
+- **A seed pick's tracklist is MusicBrainz's, written whole**, by the
+  discography run (owned or not; nothing written where the places agree —
+  never compared by track, or `slots_onto_copies` would loop) and by the
+  seed's import. Seed v4 still imports (its seal columns are not read);
+  seed v5 waits for the master to run the release that carries this.
+- **An imported album is its author's word** (`AUTHORED_ELSEWHERE`, B-267
+  (b)): `imported` alone now, the seal it was read by being gone.
+- **The print** is tamper-evidence and the public statement of the audio
+  analysed, never a match against the receiver's audio
+  (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301); the
+  carry's rarest-first order (B-311).
 
 ## Known Gotchas
 

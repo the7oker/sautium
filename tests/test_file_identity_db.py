@@ -13,7 +13,7 @@ and its tag's artist read by fixed rules, bound or not — and
 a canon pass and once at the start. Red before: the twins' fold, the node's
 compound row and the matcher-1 binding decided.
 
-On a real PostgreSQL — the module's scratch database (test_tracklist_source's
+On a real PostgreSQL — the module's scratch database (test_copy_removal_db's
 fixtures).
 """
 
@@ -35,7 +35,7 @@ import scanner  # noqa: E402
 from canon import content, occurrence  # noqa: E402
 from record_sig import MATCHER_VERSION  # noqa: E402
 from tests.mb_fakes import Slice, _ids, mbid  # noqa: E402
-from tests.test_tracklist_source import cur, library  # noqa: E402,F401
+from tests.test_copy_removal_db import cur, library  # noqa: E402,F401
 from uuid_utils import track_uuid  # noqa: E402
 
 
@@ -657,8 +657,8 @@ def _phantom_slot_on(cur, track, artist, rec, group=None):
                 (album, group or mbid()))
     cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
                 (album, str(artist_uuid(artist))))
-    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, source) "
-                "VALUES (%s, %s, 1, 1, %s, 'mb')", (album, track, rec))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid) "
+                "VALUES (%s, %s, 1, 1, %s)", (album, track, rec))
     return album
 
 

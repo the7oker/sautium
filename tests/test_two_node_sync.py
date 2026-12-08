@@ -112,18 +112,25 @@ def _connect(dsn):
     return conn
 
 
-def _snapshot(cur, node: _Node, track: str, recording: str) -> None:
-    """The canon a node's own first-hand analysis is pushed under: the track
-    on a sealed tracklist row of a sealed album anchored in MusicBrainz."""
-    artist, album = str(uuid.uuid4()), str(uuid.uuid4())
+def _snapshot(cur, node: _Node, track: str, recording: str, *, slot: bool) -> None:
+    """The canon a node's own first-hand analysis is pushed under: its
+    primary artist anchored in MusicBrainz, or (`slot`) the track on
+    MusicBrainz's own place of the recording under an album anchored in it —
+    either vouches for the track's identity (CARRY-BY-ID-1: no album needed,
+    nothing of the album sealed)."""
+    artist = str(uuid.uuid4())
     cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, f"by {node.name}"))
     cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
                 (track, artist))
-    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, author_pubkey, signature) "
-                "VALUES (%s, 'LP', %s, %s, %s)", (album, str(uuid.uuid4()), node.pub, "ab" * 64))
-    cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, "
-                "author_pubkey, signature) VALUES (%s, %s, 1, %s, %s, %s)",
-                (album, track, recording, node.pub, "cd" * 64))
+    if not slot:
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                    (str(uuid.uuid4()), artist))
+        return
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'LP', %s)",
+                (album, str(uuid.uuid4())))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                "VALUES (%s, %s, 1, %s)", (album, track, recording))
 
 
 def _wanted(cur, track: str, recording: str) -> None:
@@ -264,7 +271,7 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
                        instruments=INSTRUMENTS)
         seal_track(cur, D.key, tracks["D"], MODEL, recording=recordings["D"], first_hand=True,
                    instruments=INSTRUMENTS)
-        _snapshot(cur, D, tracks["D"], recordings["D"])
+        _snapshot(cur, D, tracks["D"], recordings["D"], slot=True)
         for n in ("L", "F"):                         # what it would take from the launcher
             _wanted(cur, tracks[n], recordings[n])
     with launcher_db.cursor() as cur:
@@ -276,7 +283,7 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
                        instruments=INSTRUMENTS)
         seal_track(cur, L.key, tracks["L"], MODEL, recording=recordings["L"], first_hand=True,
                    instruments=INSTRUMENTS)
-        _snapshot(cur, L, tracks["L"], recordings["L"])
+        _snapshot(cur, L, tracks["L"], recordings["L"], slot=False)
         for n in ("D", "G"):
             _wanted(cur, tracks[n], recordings[n])
 

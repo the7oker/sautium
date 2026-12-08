@@ -537,7 +537,7 @@ a track no provider streams, and the owner waived them in the manifest
    The first command prints the coverage, the second writes
    `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. Both
    exit 1 while a pick is excluded, and only a bundle whose export ended 0 is
-   published. An unsealed slot or track binding of the master's own means its
+   published. An unsealed track binding of the master's own means its
    notary is behind: wait for it and run them again.
 2. Copy those two files off the master. Then publish from the checkout that
    will commit, on `main`:
