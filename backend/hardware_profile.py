@@ -71,7 +71,7 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +257,11 @@ BACKGROUND_NICE = 19
 # start's when it comes (the route), the CLI's the kept one — and a dip of
 # the voltage this start (power_watch). Set by those events, never polled.
 SUPPLY_NEEDED_MA = 5000          # a Raspberry Pi 5's official supply
-_supply = {"read_ma": None, "dipped": False}
+# The supply as this process knows it — the one source of what the share
+# runs by and what This machine says of it. `read`: the host agent's last
+# read ({max_current_ma, usb_high, read_at, kept}: kept = an earlier start's
+# answer, until this start's comes), or None
+_supply = {"read": None, "dipped": False}
 _share_threads = threading.local()
 
 
@@ -270,15 +274,21 @@ def has_share() -> bool:
 
 def supply_weak() -> bool:
     """Under 5 A read, or a dip seen: the background's share is one CPU."""
-    read = _supply["read_ma"]
-    return _supply["dipped"] or (read is not None and read < SUPPLY_NEEDED_MA)
+    read = _supply["read"]
+    ma = read and read["max_current_ma"]
+    return _supply["dipped"] or (ma is not None and ma < SUPPLY_NEEDED_MA)
 
 
-def note_supply_read(max_current_ma: Optional[int]) -> None:
+def supply_read() -> Optional[dict]:
+    return _supply["read"]
+
+
+def note_supply_read(max_current_ma: Optional[int], *, usb_high: Optional[bool] = None,
+                     read_at=None, kept: bool = False) -> None:
     """The host agent's read of the supply: it narrows (or widens) the share
     from each in-share thread's next model pass (device.heavy_pass)."""
     before = supply_weak()
-    _supply["read_ma"] = max_current_ma
+    _supply["read"] = {"max_current_ma": max_current_ma, "usb_high": usb_high, "read_at": read_at, "kept": kept}
     if supply_weak() != before:
         logger.warning("the power supply reads %s mA: background work runs on %s", max_current_ma,
                        "one CPU" if supply_weak() else "its usual share")
@@ -293,13 +303,17 @@ def note_supply_dip() -> None:
 def supply_from_kept() -> None:
     """At a start: the kept answer of the last read (a supply is changed with
     the power off, so the last start's read is almost always this one's —
-    the design session's Q1). This start's answer corrects it either way."""
+    the design session's Q1). This start's answer corrects it either way;
+    where no agent is now none will, so an old read governs nothing."""
     from db_pool import db_query
     import host_channel
-    row = db_query("SELECT report FROM host_requests WHERE verb = 'power' AND outcome = 'done'")
+    if not host_channel.available():
+        return
+    row = db_query("SELECT report, answered_at FROM host_requests WHERE verb = 'power' AND outcome = 'done'")
     view = host_channel.read_power(row[0]["report"]) if row else None
     if view is not None:
-        note_supply_read(view["max_current_ma"])
+        note_supply_read(view["max_current_ma"], usb_high=view["usb_high"], read_at=row[0]["answered_at"],
+                         kept=True)
 
 
 def into_the_share(profile: Optional["HardwareProfile"] = None) -> bool:
@@ -349,13 +363,24 @@ def share_width(profile: Optional["HardwareProfile"] = None) -> int:
     return profile.cores
 
 
+def thread_share() -> int:
+    """The CPUs the calling thread's model work runs on now: its own where it
+    is in the background's share, else the share's width."""
+    held = getattr(_share_threads, "cpus", None)
+    return len(held) if held is not None else share_width()
+
+
 def reshare() -> None:
     """At a model pass's start on a background thread (device.heavy_pass):
     the share as it is now — one CPU once the supply reads weak or dipped
-    after the thread's start. The threads and processes it makes from here
-    follow (ACL's and torch's teams, made again per region; a decode pool
-    and ffmpeg made per batch); a pool made earlier keeps its CPUs. A
-    person's thread was never put in the share: nothing here."""
+    after the thread's start, the usual share again once a read says so.
+    What the thread makes from here follows it (a decode pool and ffmpeg
+    made per batch); a pool it made earlier — torch's OpenMP team, made at
+    its first parallel region and kept, measured 2026-12-08 — keeps the CPUs
+    it was made on, so every thread of this process on the old share moves
+    with it: only the share's own threads run there (a person's run on every
+    usable CPU, the share is never all of them). A person's thread was never
+    put in the share: nothing here."""
     held = getattr(_share_threads, "cpus", None)
     if held is None:
         return
@@ -363,9 +388,21 @@ def reshare() -> None:
     cpus = background_cpus(weak_supply=supply_weak())
     if cpus is None or cpus == held:
         return
-    os.sched_setaffinity(threading.get_native_id(), cpus)
+    old, moved = set(held), 0
+    for tid in _tasks():
+        try:
+            if os.sched_getaffinity(tid) == old:
+                os.sched_setaffinity(tid, cpus)
+                moved += 1
+        except ProcessLookupError:
+            continue        # a thread that ended since the folder was listed
+    # Another share thread finds its own moved at its next pass, and keeps it
     _share_threads.cpus = cpus
-    logger.info("this background thread's share is now CPUs %s", cpus)
+    logger.info("the background's share is now CPUs %s (%d threads moved)", cpus, moved)
+
+
+def _tasks() -> List[int]:
+    return [int(name) for name in os.listdir("/proc/self/task")]
 
 
 def _total_ram_gb() -> float:

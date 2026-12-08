@@ -14,7 +14,12 @@
 -- key takes the share. Rows kept before it take the share's width today —
 -- half the cores, at least one, where the models run on the CPU; the cores
 -- elsewhere. A pace forgets past ten hours of audio (WINDOW_AUDIO_SECONDS), so
--- a row labelled wrong is corrected within ten hours analysed under it.
+-- a row measured under the team this release changes (a CPU profile's team is
+-- now the share's width, MORE-BUILD-1 Q9) settles within ten hours analysed
+-- under it. Where the platform hands no affinity on (the launcher on Windows
+-- and macOS, B-294) the share is every core, which this SQL cannot tell: such
+-- a row is keyed under a width that node never reads again, and its estimate
+-- starts from the reference until its first batches.
 
 ALTER TYPE host_verb ADD VALUE IF NOT EXISTS 'power';
 

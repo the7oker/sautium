@@ -3339,16 +3339,18 @@ def _hardware_state() -> Dict[str, Any]:
     # (B-291: the two windows meet), where the databases are offered
     if not state.get("nano") or state["dumps_held"]:
         state["dumps_window"] = _window_state()
-    # The power supply as this start knows it (MORE-BUILD-1): the host's read
-    # of what it negotiated, and the first dip; no key where neither says
-    # anything (a machine with no such reads has no row)
-    from routers import host as host_router
+    # The power supply as the background's share runs by it (MORE-BUILD-1,
+    # hardware_profile's supply state): the host's read of what it
+    # negotiated — this start's, or until it comes the last start's, said as
+    # such — and the first dip; no key where neither says anything (a
+    # machine with no such reads has no row)
     import power_watch
-    read, dip = host_router.power_read(), power_watch.notice()
+    read, dip = hardware_profile.supply_read(), power_watch.notice()
     if (read and read["max_current_ma"] is not None) or dip:
         state["power"] = {"max_current_ma": read and read["max_current_ma"],
                           "usb_high": read and read["usb_high"],
-                          "answered_at": read and read["answered_at"],
+                          "read_at": read and read["read_at"] and read["read_at"].isoformat(),
+                          "kept": bool(read and read["kept"]),
                           "undervoltage_since": dip and dip["since"],
                           # B-302 (a): the background's model work on one CPU
                           "narrowed": (hardware_profile.supply_weak() and profile.models_on_cpu

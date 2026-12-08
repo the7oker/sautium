@@ -712,8 +712,14 @@ def test_a_weak_supplys_run_records_its_pace_under_one_cpu_from_the_kept_read(cu
     cur.execute("""INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at)
                    VALUES ('power', now(), 'done', %s, now())""",
                 (json.dumps({"v": 1, "model": "Raspberry Pi 5", "max_current_ma": 3000, "usb_high": False}),))
+    import host_channel
+    monkeypatch.setattr(host_channel, "available", lambda: False)
+    hardware_profile.supply_from_kept()
+    assert not hardware_profile.supply_weak()        # no agent now to correct it: an old read governs nothing
+    monkeypatch.setattr(host_channel, "available", lambda: True)
     hardware_profile.supply_from_kept()
     assert hardware_profile.supply_weak() and hardware_profile.share_width() == 1
+    assert hardware_profile.supply_read()["kept"]
     with database.get_db_context() as db:
         analysis_pace.record(db, analysis_pace.SONIC, 60.0, 600.0)
     cur.execute("SELECT share, batches, wall_seconds FROM analysis_pace ORDER BY share")

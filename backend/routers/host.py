@@ -36,6 +36,7 @@
 import asyncio
 import logging
 import secrets
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -161,13 +162,10 @@ async def diagnostics_report() -> dict:
 
 # The supply's read asked at this start (MORE-BUILD-1): its answer is this
 # start's, and a kept answer of an earlier start is never said as this one's
-_power_asked_at = None
-
-
 def ask_power() -> bool:
     """Ask the agent to read the power supply, once a start (the read has no
-    floor: three small files). False where no agent is."""
-    global _power_asked_at
+    floor: three small files); its answer lands in hardware_profile's supply
+    state (answer below). False where no agent is."""
     if not host_channel.available():
         return False
     try:
@@ -175,19 +173,7 @@ def ask_power() -> bool:
     except (host_channel.NoChannel, OSError) as e:
         logger.warning("the power supply's read was not asked: %s", e)
         return False
-    _power_asked_at = db_query("SELECT asked_at FROM host_requests WHERE verb = 'power'")[0]["asked_at"]
     return True
-
-
-def power_read() -> Optional[dict]:
-    """This start's read of the supply (host_channel.read_power) with when it
-    came, or None: not asked at this start, not answered yet, or no report."""
-    if _power_asked_at is None:
-        return None
-    row = db_query("SELECT report, answered_at FROM host_requests WHERE verb = 'power' "
-                   "AND outcome = 'done' AND asked_at = %s AND answered_at >= asked_at", (_power_asked_at,))
-    view = host_channel.read_power(row[0]["report"]) if row else None
-    return None if view is None else {**view, "answered_at": row[0]["answered_at"].isoformat()}
 
 
 def leave_request(verb: str) -> None:
@@ -255,7 +241,8 @@ async def answer(body: Answer, request: Request) -> dict:
         import hardware_profile
         view = host_channel.read_power(body.report)
         if view is not None:
-            hardware_profile.note_supply_read(view["max_current_ma"])
+            hardware_profile.note_supply_read(view["max_current_ma"], usb_high=view["usb_high"],
+                                              read_at=datetime.now(timezone.utc))
     from routers.settings import _tell_library_streams, notify_library_subscribers, tell_folder
     notify_library_subscribers()
     # This machine reads the host's side at this word, not at every wake (a

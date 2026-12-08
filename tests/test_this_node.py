@@ -111,41 +111,45 @@ def test_the_block_reads_what_the_install_carries_and_what_runs(db, tmp_path, mo
     assert settings_router.get_hardware_profile()["birth_preset"] == "nano"
 
 
-def test_the_hardware_answer_says_the_supply_where_this_start_read_it_or_saw_a_dip(db, monkeypatch):
-    """MORE-BUILD-1: `power` is this start's two reads — the host's read of
-    what the supply negotiated and the first under-voltage — and no key where
-    neither says anything (a machine that reports no supply and never dipped
-    has no row)."""
+def test_the_hardware_answer_says_the_supply_the_share_runs_by_or_a_dip(db, monkeypatch):
+    """MORE-BUILD-1: `power` is what the background's share runs by — the
+    host's read of what the supply negotiated (this start's, or until it
+    comes the last start's, said as kept) — and the first under-voltage; no
+    key where neither says anything (a machine that reports no supply and
+    never dipped has no row)."""
+    from datetime import datetime, timezone
     settings_router = pytest.importorskip("routers.settings")
-    from routers import host as host_router
     import power_watch
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name="standard"))
-    read = {"model": "Raspberry Pi 5", "max_current_ma": None, "usb_high": None, "answered_at": "2026-12-08T10:00:00+00:00"}
-    monkeypatch.setattr(host_router, "power_read", lambda: read)
     monkeypatch.setattr(power_watch, "_since", None)
+    at = datetime(2026, 12, 6, 10, 0, tzinfo=timezone.utc)
+    hardware_profile.note_supply_read(None, read_at=at)
     assert "power" not in settings_router.get_hardware_profile()           # a read with no current, no dip
-    read["max_current_ma"], read["usb_high"] = 3000, False
-    assert settings_router.get_hardware_profile()["power"] == {
-        "max_current_ma": 3000, "usb_high": False, "answered_at": "2026-12-08T10:00:00+00:00",
-        "undervoltage_since": None, "narrowed": False}
-    # the route told the share (B-302 (a)): the row says the background's one CPU
+    # the share runs by the kept read until this start's comes (B-302 (a)): the row says its one CPU
     from desktop import machine_tier
     monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
     monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name="lite"))
-    hardware_profile.note_supply_read(3000)
-    assert settings_router.get_hardware_profile()["power"]["narrowed"] is True
-    monkeypatch.setattr(host_router, "power_read", lambda: None)            # no agent: the dip alone
-    monkeypatch.setattr(power_watch, "_since", "2026-12-08T17:02:00+00:00")
-    hardware_profile.note_supply_read(None)
+    hardware_profile.note_supply_read(3000, usb_high=False, read_at=at, kept=True)
     assert settings_router.get_hardware_profile()["power"] == {
-        "max_current_ma": None, "usb_high": None, "answered_at": None,
+        "max_current_ma": 3000, "usb_high": False, "read_at": "2026-12-06T10:00:00+00:00", "kept": True,
+        "undervoltage_since": None, "narrowed": True}
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("off", name="standard"))
+    assert settings_router.get_hardware_profile()["power"]["narrowed"] is False      # no model work here
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name="lite"))
+    hardware_profile.note_supply_read(5000, usb_high=True, read_at=at)        # this start's answer
+    power = settings_router.get_hardware_profile()["power"]
+    assert (power["max_current_ma"], power["kept"], power["narrowed"]) == (5000, False, False)
+    monkeypatch.setattr(hardware_profile, "_supply", {"read": None, "dipped": False})   # no agent: the dip alone
+    monkeypatch.setattr(power_watch, "_since", "2026-12-08T17:02:00+00:00")
+    assert settings_router.get_hardware_profile()["power"] == {
+        "max_current_ma": None, "usb_high": None, "read_at": None, "kept": False,
         "undervoltage_since": "2026-12-08T17:02:00+00:00", "narrowed": False}
 
 
 POWER_DRIVER = r"""
 'use strict';
 const escapeHtml = s => String(s);
+const fmtRelative = iso => (iso ? '2 days ago' : '—');
 %(fns)s
 const text = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const at = '2026-12-08T17:02:00Z';
@@ -159,6 +163,8 @@ for (const [name, power] of Object.entries({
   dipped: { max_current_ma: 5000, undervoltage_since: at },
   dipOnly: { max_current_ma: null, undervoltage_since: at },
   narrowed: { max_current_ma: 3000, undervoltage_since: null, narrowed: true },
+  keptWeak: { max_current_ma: 3000, undervoltage_since: null, narrowed: true, kept: true, read_at: at },
+  keptGood: { max_current_ma: 5000, undervoltage_since: null, kept: true, read_at: at },
 })) {
   const html = machinePowerRows(power);
   out[name] = { text: text(html), fault: html.includes('is-fault') };
@@ -168,11 +174,12 @@ process.stdout.write(JSON.stringify(out));
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_the_power_supply_row_says_this_starts_reads_and_never_that_the_supply_is_fine():
+def test_the_power_supply_row_says_the_reads_the_share_runs_by_and_never_that_the_supply_is_fine():
     """MORE-IA-2 § 7 and the design session's words (B-297): the value is the
     amperes, or "Too weak" under 5 A or after a dip; the line says what the
-    supply offers and whether the voltage dipped since Sautium started —
-    never that the supply is fine."""
+    supply offers — the last start's read said as such until this start's
+    comes (review round 1, H2: the share narrows by it) — and whether the
+    voltage dipped since Sautium started; never that the supply is fine."""
     fns = "\n".join([_block("const SUPPLY_NEEDED_MA = ", ";\n"), _block("const fmtAmps = ", ";\n"),
                      _block("function supplyWeak(power) {"), _block("function machinePowerRows(power) {")])
     out = json.loads(subprocess.run([NODE, "-e", POWER_DRIVER % {"fns": fns}], capture_output=True, text=True,
@@ -190,6 +197,11 @@ def test_the_power_supply_row_says_this_starts_reads_and_never_that_the_supply_i
         "narrowed": {"text": "Power supply Too weak This supply offers 3 A; a Raspberry Pi 5 needs 5 A (27 W). "
                              "No voltage dip since Sautium started. Background work uses one processor; playback "
                              "and what you ask for are untouched.", "fault": True},
+        "keptWeak": {"text": "Power supply Too weak The last start read 3 A, 2 days ago; a Raspberry Pi 5 needs "
+                             "5 A (27 W). No voltage dip since Sautium started. Background work uses one "
+                             "processor; playback and what you ask for are untouched.", "fault": True},
+        "keptGood": {"text": "Power supply 5 A The last start read 5 A, 2 days ago. No voltage dip since Sautium "
+                             "started.", "fault": False},
     }
 
 
@@ -809,7 +821,7 @@ const machineHardwareGroup = () => 'hardware', machineHqpGroup = () => '', machi
 const machineBackgroundGroup = () => 'background', machineDiskGroup = () => '';
 const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwQuietRow = h => `quiet:${JSON.stringify(h.quiet)}`;
 const MACHINE_GROUPS = ['sautium', 'hardware', 'hqplayer', 'models', 'quiet', 'background', 'disk'];
-let _machineSub = null;
+%(subs)s
 %(fn)s
 const settle = () => new Promise(r => setTimeout(r, 0));
 (async () => {
@@ -842,7 +854,7 @@ const settle = () => new Promise(r => setTimeout(r, 0));
           "restartable": True, "detected": {}, "quiet": {"on": False}}
     host = {"available": True, "run": "first", "requests": {}, "offered": None}
     proc = subprocess.run([NODE, "-e", driver % {
-        "hw": json.dumps(hw), "host": json.dumps(host),
+        "hw": json.dumps(hw), "host": json.dumps(host), "subs": _block("const _sectionSubs = new Map();"),
         "fn": _block("async function renderMachine(root) {",
                      "\n    await Promise.all([readHw(), readSync()]);\n  }\n")}],
         capture_output=True, text=True, timeout=30)
@@ -858,6 +870,90 @@ const settle = () => new Promise(r => setTimeout(r, 0));
         ["the node restarted", node, 2, True, True],
         ["nothing moved", node, 0, True, True],
         ["the quiet hours began", node, 1, True, True]]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_sections_subscriptions_end_with_its_body_and_each_drawing_owns_its_own():
+    """Review round 1 (M2, L1): a section's subscriptions end when its body
+    leaves the page, at the route's signal — not at their next event, so a
+    watch of HQPlayer here does not outlive its screen and turn hqpHere's
+    next read into a look — and when it is drawn again. A drawing that
+    awaited a read while the next one began finds itself ended, and its late
+    event ends itself alone, never the drawing after it."""
+    driver = r"""
+'use strict';
+const listeners = new Set();
+const window = { addEventListener: (n, fn) => listeners.add(fn), removeEventListener: (n, fn) => listeners.delete(fn) };
+const attached = new Set();
+const document = { contains: b => attached.has(b) };
+%(subs)s
+const ended = [];
+const sub = name => ({ abort: () => ended.push(name) });
+const route = () => [...listeners].forEach(fn => fn());
+const out = {};
+const a = {}, b = {}, c = {};
+attached.add(a);
+const first = sectionSubs('support', a);
+first.add(sub('a.wake'));
+attached.delete(a); attached.add(b);
+const second = sectionSubs('support', b);        // drawn again while the first awaited its read
+second.add(sub('b.wake'));
+out.redrawn = [first.aborted, second.aborted, ended.slice()];
+first.live(() => ended.push('a.ran'))();         // the first's late event: ends itself alone
+out.late = [second.aborted, ended.slice()];
+const other = sectionSubs('machine', c);
+attached.add(c);
+other.add(sub('c.watch'));
+route();                                         // a route within: both bodies still shown
+out.stayed = [second.aborted, other.aborted];
+attached.delete(b); attached.delete(c);
+route();                                         // left: both end at the signal, no event needed
+out.left = [second.aborted, other.aborted, ended.slice(), listeners.size];
+other.add(sub('c.after'));                       // added after its end: ended at once
+out.after = ended.slice(-1);
+process.stdout.write(JSON.stringify(out));
+"""
+    proc = subprocess.run([NODE, "-e", driver % {"subs": _block("const _sectionSubs = new Map();")}],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
+        "redrawn": [True, False, ["a.wake"]],
+        "late": [False, ["a.wake"]],
+        "stayed": [False, False],
+        "left": [True, True, ["a.wake", "b.wake", "c.watch"], 0],
+        "after": ["c.after"]}
+
+
+def test_a_start_asks_the_host_only_once_the_server_listens(monkeypatch):
+    """Review round 1 (H1): the agent answers within a second of a request,
+    over the Web UI's server; asked while the lifespan still ran, its answer
+    was refused and its report lost. The start's three asks wait for the
+    moment the server listens; a node with no agent asks nothing."""
+    import asyncio
+    monkeypatch.chdir(BACKEND)        # main mounts static/ relative to its directory
+    import main
+    import host_channel
+    import serving
+    from routers import host as host_router
+    asked = []
+    monkeypatch.setattr(host_router, "check_if_due", lambda: asked.append("check"))
+    monkeypatch.setattr(host_router, "ask_power", lambda: asked.append("power"))
+    monkeypatch.setattr(host_router, "leave_request", lambda verb: asked.append(verb))
+
+    async def start(available):
+        monkeypatch.setattr(host_channel, "available", lambda: available)
+        monkeypatch.setattr(serving, "WEB_LISTENING", asyncio.Event())
+        task = asyncio.create_task(main._ask_the_host())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        before = list(asked)
+        serving.WEB_LISTENING.set()
+        await asyncio.wait_for(task, 5)
+        return before, list(asked)
+
+    assert asyncio.run(start(True)) == ([], ["check", "power", "hqplayer"])
+    asked.clear()
+    assert asyncio.run(start(False)) == ([], [])
 
 
 def test_an_offer_is_dated_by_its_first_answer_and_a_daily_check_is_no_news(agent, monkeypatch):

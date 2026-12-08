@@ -100,6 +100,31 @@ _peer_ready: Optional[asyncio.Event] = None
 _peer_tls = None
 
 
+async def _ask_the_host() -> None:
+    """What a start asks the host agent, once the Web UI's server listens:
+    the agent answers within a second of a request (a path unit starts it)
+    over that server, and an answer refused while the lifespan still runs is
+    lost — its report is never sent again (scripts/host_agent.said). Asked:
+    a check for newer releases (and once a day by the background pass), so
+    an update is offered though nobody opened the screen; the power supply's
+    read (MORE-BUILD-1), which a container cannot see; what the host sees of
+    HQPlayer (HQP-SERVICE-1), so its screen has the host's view before
+    anyone acts. Nothing where the node has no moment it listens (a reload
+    supervisor's server) or no agent."""
+    import host_channel
+    import serving
+    from routers import host as host_router
+    if not host_channel.available():
+        return
+    await serving.WEB_LISTENING.wait()
+    await asyncio.to_thread(host_router.check_if_due)
+    await asyncio.to_thread(host_router.ask_power)
+    try:
+        await asyncio.to_thread(host_router.leave_request, "hqplayer")
+    except (host_channel.NoChannel, OSError) as e:
+        logger.warning("HQPlayer's state was not asked of the host agent: %s", e)
+
+
 def _diag_record(kind: str, detail: dict) -> None:
     """A failed walk or slice run as a local incident (support diagnostics).
     The run loop that reports it goes on whatever the database says: a run
@@ -921,18 +946,11 @@ async def lifespan(app: FastAPI):
     from playback.manager import start_files_listener, stop_files_listener
     start_files_listener()
 
-    # A node with a host agent asks it for newer releases at its start and
-    # once a day (the background pass asks again), so an update is offered
-    # though nobody opened the screen
-    from routers import host as host_router
-    await asyncio.to_thread(host_router.check_if_due)
-    # The power supply's read (MORE-BUILD-1): what it negotiated, which a
-    # container cannot see; This machine's Power supply row says it. Until
-    # this start's answer, the last one kept sizes the background's share
+    # Until this start's read of the power supply comes (asked below, once
+    # the server listens), the last one kept sizes the background's share
     # (B-302 (a): a supply is changed with the power off)
     import hardware_profile
     await asyncio.to_thread(hardware_profile.supply_from_kept)
-    await asyncio.to_thread(host_router.ask_power)
 
     # A disk plugged in after this start, on a node that reads under roots
     import mount_watch
@@ -946,12 +964,7 @@ async def lifespan(app: FastAPI):
     # ... and its transport heard while the node plays elsewhere (HQP-HERE-1):
     # the output restored above moved it already where it was restored
     await asyncio.to_thread(hqp_here.follow)
-    import host_channel
-    if host_channel.available():
-        try:
-            await asyncio.to_thread(host_router.leave_request, "hqplayer")
-        except (host_channel.NoChannel, OSError) as e:
-            logger.warning("HQPlayer's state was not asked of the host agent: %s", e)
+    _host_tasks.append(asyncio.create_task(_ask_the_host()))
 
     # A Raspberry Pi's weak supply, said once (no thread anywhere else)
     import power_watch

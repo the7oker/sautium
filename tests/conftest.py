@@ -161,7 +161,7 @@ def _supply_unread(monkeypatch):
     the next one's share. Read off the modules loaded."""
     hardware_profile = sys.modules.get("hardware_profile")
     if hardware_profile is not None:
-        monkeypatch.setattr(hardware_profile, "_supply", {"read_ma": None, "dipped": False})
+        monkeypatch.setattr(hardware_profile, "_supply", {"read": None, "dipped": False})
 
 
 @pytest.fixture(autouse=True)

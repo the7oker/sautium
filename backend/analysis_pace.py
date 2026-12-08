@@ -299,13 +299,16 @@ def tagger_to_sonic(device: str) -> Optional[float]:
     return _interpolated(CPU_RATIO_POINTS, _tagger_threads())
 
 
-def record(db: Session, kind: str, wall_seconds: float, audio_seconds: float) -> None:
+def record(db: Session, kind: str, wall_seconds: float, audio_seconds: float,
+           share: Optional[int] = None) -> None:
     """A batch of the pass `kind` (SONIC, INSTRUMENTS) finished: `audio_seconds`
-    of audio analysed in `wall_seconds`. A batch that analysed nothing says
-    nothing about the pace."""
+    of audio analysed in `wall_seconds` on `share` CPUs (the batch's own,
+    hardware_profile.thread_share; else the machine's share now). A batch
+    that analysed nothing says nothing about the pace."""
     if audio_seconds <= 0:
         return
-    device, cores, share = _machine()
+    device, cores, now = _machine()
+    share = now if share is None else share
     db.execute(sa_text("""
         INSERT INTO analysis_pace (pass, device, cores, share, batches, audio_seconds, wall_seconds)
         VALUES (CAST(:kind AS analysis_pass), CAST(:device AS compute_device), :cores, :share, 1,

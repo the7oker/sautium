@@ -579,6 +579,7 @@ class AudioAnalyzer:
                  "refused": 0}
         start_time = time.time()
         batch_size = 16
+        import hardware_profile
         from hardware_profile import resolve as _hw
         prefetch_workers = _hw().prefetch_workers
 
@@ -667,6 +668,7 @@ class AudioAnalyzer:
                             break
 
                     batch_began = time.monotonic()
+                    share = hardware_profile.thread_share()
                     stats["processed"] += len(batch_rows)
                     if attempted is not None:
                         attempted.update(r.media_file_id for r in batch_rows)
@@ -740,9 +742,11 @@ class AudioAnalyzer:
                             on_batch(stats["processed"], total)
                         break
 
-                    if whole:
+                    # A batch whose share moved under it (a dip, the supply's
+                    # read) is a pace of neither
+                    if whole and hardware_profile.thread_share() == share:
                         analysis_pace.record(db, analysis_pace.INSTRUMENTS,
-                                             time.monotonic() - batch_began, analysed)
+                                             time.monotonic() - batch_began, analysed, share)
                     db.commit()
                     if wrote:
                         notary.wake("instrument pass")

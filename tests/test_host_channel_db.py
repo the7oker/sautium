@@ -337,31 +337,35 @@ def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
         loop.close()
 
 
-def test_the_supplys_read_is_kept_and_said_only_for_this_starts_ask(node, monkeypatch):
+def test_the_supplys_read_is_kept_and_the_share_runs_by_the_newest(node, monkeypatch):
     """MORE-BUILD-1: the node asks the agent to read the power supply once a
-    start; the answer's report is kept (an answer sent again carries none and
-    leaves it), and the read is said as this start's only for this start's
-    ask — a kept answer of an earlier start never is."""
+    start; the answer's report is kept for the next start, and this
+    process's supply state — what the share runs by and This machine says —
+    takes this start's read over the kept one, said as such."""
+    import hardware_profile
     client, requests, conn, woken = node
     from routers import host as host_router
-    monkeypatch.setattr(host_router, "_power_asked_at", None)
-    report = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 3000,
-                         "usb_high": False})
-    # an earlier start's answer, kept: not this start's
-    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
-                                                      "report": report}, KEY.encode()).status_code == 200
-    assert host_router.power_read() is None
+    kept = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 3000,
+                       "usb_high": False})
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at) "
+                    "VALUES ('power', now() - interval '2 days', 'done', %s, now() - interval '2 days')", (kept,))
+    hardware_profile.supply_from_kept()
+    read = hardware_profile.supply_read()
+    assert (read["max_current_ma"], read["kept"]) == (3000, True) and hardware_profile.supply_weak()
     assert host_router.ask_power() is True
     assert [p.name for p in requests.iterdir()] == ["power"]
-    assert host_router.power_read() is None                  # asked, not answered yet
+    assert hardware_profile.supply_read()["kept"]               # asked, not answered yet: the kept read stands
+    report = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 5000,
+                         "usb_high": True})
     assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
                                                       "report": report}, KEY.encode()).status_code == 200
-    read = host_router.power_read()
-    assert (read["max_current_ma"], read["usb_high"], read["model"]) == (3000, False, "Raspberry Pi 5 Model B Rev 1.0")
-    # the same answer sent again after the node missed it: no report, the kept one stays
-    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
-                                                      "replayed": True}, KEY.encode()).status_code == 200
-    assert host_router.power_read()["max_current_ma"] == 3000
+    read = hardware_profile.supply_read()
+    assert (read["max_current_ma"], read["usb_high"], read["kept"]) == (5000, True, False)
+    assert not hardware_profile.supply_weak()
+    with conn.cursor() as cur:
+        cur.execute("SELECT report FROM host_requests WHERE verb = 'power'")
+        assert json.loads(cur.fetchone()[0])["max_current_ma"] == 5000    # the next start's kept read
     assert "host" in woken
     assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "floor", "detail": ""},
                    KEY.encode()).status_code == 422

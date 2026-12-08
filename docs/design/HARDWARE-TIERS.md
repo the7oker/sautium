@@ -711,13 +711,17 @@ voltage this start (`power_watch`), the share is the last CPU alone
 less with one core busy; a person's thread is untouched. Until this start's
 read the kept answer of the last one decides (a supply is changed with the
 power off, so it is almost always this one's); this start's answer corrects
-it either way, a dip only narrows. A background thread takes the share as
-it is now at each model pass (`device.heavy_pass` → `hardware_profile.reshare`),
-so what it makes after — torch's and the ACL's teams, a batch's decode pool,
-ffmpeg — follows; a pool made earlier keeps its CPUs until its batch ends.
-The CLI's analysis reads the kept answer at its start (its process hears no
-dip). The share's width keys the kept pace (`analysis_pace.share`, delta
-096): the narrowed share's slower pace is a pace of its own. This
+it either way, a dip only narrows; a node with no agent now takes no kept
+read (none would correct it). A background thread takes the share as it is
+now at each model pass (`device.heavy_pass` → `hardware_profile.reshare`):
+what it makes after — a batch's decode pool, ffmpeg — follows, and every
+thread of the process on the old share moves with it, since torch's OpenMP
+team is made at its first parallel region and keeps the CPUs it was made on
+(measured 2026-12-08 in MORE-BUILD-1's review). The CLI's
+analysis reads the kept answer at its start (its process hears no dip). The
+share's width keys the kept pace (`analysis_pace.share`, delta 096): the
+narrowed share's slower pace is a pace of its own, and a batch whose share
+moved under it is recorded under neither (`hardware_profile.thread_share`). This
 machine's Power supply row says "Background work uses one processor;
 playback and what you ask for are untouched." while it holds; the row
 never says a supply is fine (B-297), only what it offers and whether the

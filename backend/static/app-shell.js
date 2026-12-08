@@ -11441,7 +11441,7 @@
     if (!said.controllable) {
       // The host's word is asked at the node's start: until it answers
       // nothing is known to say
-      if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '', link: '' };
+      if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '', link: '', waits: true };
       return { settings: '', link: hqpHereLinkRow(said), here: `
         <section class="settings-group">
           <section class="hqp-section">
@@ -11535,15 +11535,18 @@
      whatever the output (the owner's word of 2026-12-08), so the Pi's
      HQPlayer can be stopped while another output plays. Drawn from
      hqpHere's reads, in place where what it shows changed. */
-  let _machineHqpSub = null;
   async function renderMachineHqplayer(root) {
     const body = sectionFrame(root, 'HQPlayer on this machine', { back: 'more/machine' });
-    if (_machineHqpSub) _machineHqpSub.abort();
+    const subs = sectionSubs('machine-hqplayer', body);
     let here = null, shown = null;
     const hereRefused = { act: '', set: '' };
     function draw() {
       if (!here) return;
-      const drawn = hqpHereHtml(here, hereRefused).here || settingsGroup({ rows:
+      const html = hqpHereHtml(here, hereRefused);
+      // Nothing said until the host's first word: neither "not here" nor a
+      // setup line would be known yet
+      if (html.waits) return;
+      const drawn = html.here || settingsGroup({ rows:
         '<div class="form-row stacked"><div class="row-stack-sub">The HQPlayer Sautium plays through is not on '
         + 'this machine, or this node has no host agent to act on it.</div></div>' });
       if (drawn === shown) return;
@@ -11576,13 +11579,8 @@
       const act = e.target.closest('[data-here-act]');
       if (act) onceInFlight(act, () => hereAct(act.dataset.hereAct));
     };
-    const view = hqpHere.watch((said) => {
-      if (!document.contains(body)) { _machineHqpSub.abort(); _machineHqpSub = null; return; }
-      here = said;
-      draw();
-    });
-    const reconnect = libraryWake.onEvent('stream', () => hqpHere.read());
-    _machineHqpSub = { abort() { view.abort(); reconnect.abort(); } };
+    subs.add(hqpHere.watch(subs.live((said) => { here = said; draw(); })));
+    subs.add(libraryWake.onEvent('stream', subs.live(() => hqpHere.read())));
     hqpHere.read();
   }
 
@@ -19860,6 +19858,37 @@
       + box + line + buttons + extra + '</section>';
   }
 
+  /* A section's subscriptions (`name`: one drawing of it at a time), ended
+     when its body leaves the page — at the route's signal, so a stream
+     read and a watch of HQPlayer here end with the screen, never at their
+     next event (a live watch makes hqpHere's next read a look) — or when
+     the section is drawn again. Each drawing owns its own: an earlier
+     drawing's late event ends itself alone. `add` takes { abort }, `live`
+     wraps a handler that ends the drawing's subscriptions where its body
+     has left, `aborted` says a drawing ended while it awaited a read. */
+  const _sectionSubs = new Map();
+  function sectionSubs(name, body) {
+    const before = _sectionSubs.get(name);
+    if (before) before.abort();
+    const subs = [];
+    const left = () => { if (!document.contains(body)) own.abort(); };
+    const own = {
+      aborted: false,
+      add(sub) { if (own.aborted) sub.abort(); else subs.push(sub); return sub; },
+      live: fn => (...args) => (document.contains(body) ? fn(...args) : own.abort()),
+      abort() {
+        if (own.aborted) return;
+        own.aborted = true;
+        window.removeEventListener('sautium:route', left);
+        subs.splice(0).forEach(sub => sub.abort());
+        if (_sectionSubs.get(name) === own) _sectionSubs.delete(name);
+      },
+    };
+    window.addEventListener('sautium:route', left);
+    _sectionSubs.set(name, own);
+    return own;
+  }
+
   /* A section draws its header — the title and the way back — at its mount,
      and its body when its data comes (B-223): a window is never a scrim over
      an empty card while a first read is on its way, no "Loading…" stands in
@@ -20444,7 +20473,6 @@
      where what it shows changed, a button under a finger staying the same
      element. */
   const MACHINE_GROUPS = ['sautium', 'hardware', 'hqplayer', 'models', 'quiet', 'background', 'disk'];
-  let _machineSub = null;
 
   // "Sautium": what runs here, its update through the host agent, the restart
   function machineSautiumGroup(hw, host) {
@@ -20463,18 +20491,19 @@
     return !!power && (!!power.undervoltage_since
       || (power.max_current_ma != null && power.max_current_ma < SUPPLY_NEEDED_MA));
   }
-  // The Power supply row: what this start read of the supply and saw of the
-  // voltage — never "the supply is fine", which neither read can say
-  // (B-297: a board stopped with its supply reading good). No row where
-  // neither read says anything.
+  // The Power supply row: the read of the supply the background's share
+  // runs by — this start's, or until it comes the last start's, said as
+  // such — and what this start saw of the voltage; never "the supply is
+  // fine", which neither read can say (B-297: a board stopped with its
+  // supply reading good). No row where neither read says anything.
   function machinePowerRows(power) {
     if (!power) return '';
     const weak = supplyWeak(power);
-    const offers = power.max_current_ma != null
-      ? (power.max_current_ma < SUPPLY_NEEDED_MA
-        ? `This supply offers ${fmtAmps(power.max_current_ma)}; a Raspberry Pi 5 needs 5 A (27 W).`
-        : `This supply offers ${fmtAmps(power.max_current_ma)}.`)
-      : '';
+    const amps = power.max_current_ma != null ? fmtAmps(power.max_current_ma) : null;
+    const needs = amps && power.max_current_ma < SUPPLY_NEEDED_MA ? '; a Raspberry Pi 5 needs 5 A (27 W)' : '';
+    const offers = !amps ? ''
+      : power.kept ? `The last start read ${amps}, ${escapeHtml(fmtRelative(power.read_at))}${needs}.`
+      : `This supply offers ${amps}${needs}.`;
     const dip = power.undervoltage_since
       ? `The voltage dipped at <span class="num">${escapeHtml(new Date(power.undervoltage_since)
           .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>.`
@@ -20558,7 +20587,7 @@
 
   async function renderMachine(root) {
     const body = sectionFrame(root, 'This machine');
-    if (_machineSub) _machineSub.abort();
+    const subs = sectionSubs('machine', body);
     let hw = null, host = { available: false, requests: {}, offered: null }, sync = null, here = null;
     const shown = new Map();
     paintBody(body, MACHINE_GROUPS.map(g => `<div class="stack-holder" data-machine-group="${g}"></div>`).join(''));
@@ -20614,18 +20643,15 @@
       draw();
     }
 
-    const live = (fn) => (...args) => {
-      if (!document.contains(body)) { _machineSub && _machineSub.abort(); _machineSub = null; return; }
-      fn(...args);
-    };
-    const subs = [
+    const live = subs.live;
+    [
       libraryWake.on(live(readSync)),
       libraryWake.onEvent('host', live(readHw)),
       libraryWake.onEvent('quiet', live(readHw)),
       libraryWake.onEvent('load', live(said => _paintSyncLoad(body, said))),
       libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
       hqpHere.watch(live(said => { here = said; draw(); })),
-    ];
+    ].forEach(sub => subs.add(sub));
     // A dip of the voltage this start (power_watch raises the notice): the
     // Power supply row reads it, and the share it narrowed — once, when it
     // appears; the notice dropped once seen changes nothing drawn
@@ -20633,8 +20659,7 @@
       if (notices.get('power.undervoltage') && !(hw && hw.power && hw.power.undervoltage_since)) readHw();
     });
     window.addEventListener('sautium:notices-changed', dipHeard);
-    subs.push({ abort: () => window.removeEventListener('sautium:notices-changed', dipHeard) });
-    _machineSub = { abort: () => subs.forEach(sub => sub.abort()) };
+    subs.add({ abort: () => window.removeEventListener('sautium:notices-changed', dipHeard) });
 
     const ACTIONS = {
       'machine-hqplayer': () => navigate('more/machine-hqplayer'),
@@ -22553,7 +22578,6 @@
      node has none), the chat (the contact's reach), a Library wake (a
      report or a bundle sent). */
   const SUPPORT_GROUPS = ['help', 'sees', 'diagnostics', 'guides'];
-  let _supportSub = null;
 
   function supportHelpGroup(sync, friend) {
     const s = sync.support || {};
@@ -22611,7 +22635,7 @@
 
   async function renderSupport(root) {
     const body = sectionFrame(root, 'Support');
-    if (_supportSub) _supportSub.abort();
+    const subs = sectionSubs('support', body);
     let sync = null, friend = null;
     const shown = new Map();
 
@@ -22647,6 +22671,7 @@
     }
 
     const first = await Promise.all([_fetchSyncState(), findFriend(f => f.source === 'master').catch(() => null)]);
+    if (subs.aborted) return;
     if (!first[0]) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
       return;
@@ -22655,20 +22680,15 @@
     paintBody(body, SUPPORT_GROUPS.map(g => `<div class="stack-holder" data-support-group="${g}"></div>`).join(''));
     draw();
 
-    const live = (fn) => () => {
-      if (!document.contains(body)) { _supportSub && _supportSub.abort(); _supportSub = null; return; }
-      fn();
-    };
-    const onSync = live(readSync), onFriend = live(readFriend), onDraw = live(draw);
-    const wake = libraryWake.on(onSync);
+    const onSync = subs.live(readSync), onFriend = subs.live(readFriend), onDraw = subs.live(draw);
+    subs.add(libraryWake.on(onSync));
     const said = [['sautium:notice', onSync], ['sautium:identity', onFriend], ['sautium:chat-changed', onFriend]];
     said.forEach(([name, fn]) => window.addEventListener(name, fn));
     document.addEventListener('np-update', onDraw);
-    _supportSub = { abort() {
-      wake.abort();
+    subs.add({ abort() {
       said.forEach(([name, fn]) => window.removeEventListener(name, fn));
       document.removeEventListener('np-update', onDraw);
-    } };
+    } });
 
     const ACTIONS = {
       'write-support': () => navigate('friends/chat/' + friendUrlKey(friend)),

@@ -1142,6 +1142,18 @@ def test_an_answer_the_node_did_not_take_is_said_first_at_the_next_run(checkout,
     assert "unsent" not in ha.load_state(checkout)
 
 
+def test_a_power_read_the_node_did_not_take_is_never_said_again(checkout, monkeypatch):
+    """Review round 1 (H1): a read is of its moment and a replay carries no
+    report — said at the next run it would date the last read as new. The
+    node asks again at its next start."""
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "power").write_text("")
+    report = json.dumps({"v": 1, "model": "Raspberry Pi 5", "max_current_ma": 3000, "usb_high": False})
+    ha.run(checkout, "http://127.0.0.1:9", now=10.0, verbs={"power": lambda s, n, r: ("done", "read", None, report)},
+           start_probe=lambda: None)
+    assert "unsent" not in ha.load_state(checkout)
+
+
 def test_a_starter_the_restore_unit_put_back_is_never_tried_again(checkout, monkeypatch):
     """The probe failed it three times and the restore unit put the previous
     one back: the body must not install the same starter at its next run (a

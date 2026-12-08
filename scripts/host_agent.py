@@ -2250,10 +2250,12 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             unsent = state.setdefault("unsent", {})
             if answer(verb, outcome, detail, release, report, key, api, replayed, root):
                 unsent.pop(verb, None)
-            else:
+            elif verb != "power":
                 # The node was down (an update that could not start it): the
                 # next run, whatever its request, says it first. The last
-                # answer of each verb only.
+                # answer of each verb only. Never a power read: it is of its
+                # moment and a replay carries no report, so said later it
+                # would date an old read as new; the node asks at its start
                 unsent[verb] = [outcome, detail, release]
             if not unsent:
                 state.pop("unsent")

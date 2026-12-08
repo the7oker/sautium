@@ -87,39 +87,61 @@ class Pass(threading.Thread):
 
 def test_a_background_thread_takes_the_share_as_it_is_now_at_each_model_pass(monkeypatch):
     """B-302 (a): a supply read weak, or a dip, after a background thread
-    began narrows its CPUs from its next model pass (the lane's entry); a
-    thread that is no background's — a person's search — is never moved."""
+    began narrows the share from its next model pass (the lane's entry) —
+    the thread and the pool its work made earlier (torch's OpenMP team keeps
+    the CPUs it was made on: review round 1, L4, measured), every thread on
+    the old share; a thread that is no background's — a person's search, on
+    every CPU — is never moved."""
     import hardware_profile
     from desktop import machine_tier
+    affinity = {}                                  # tid → its CPUs; 0 is the process (machine_tier's read)
     moved = []
-    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", lambda tid, cpus: moved.append(list(cpus)))
-    monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+
+    def setaff(tid, cpus):
+        affinity[tid] = set(cpus)
+        moved.append((tid, sorted(cpus)))
+    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", setaff)
+    monkeypatch.setattr(hardware_profile.os, "sched_getaffinity", lambda tid: set(affinity.get(tid, {0, 1, 2, 3})))
     monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(models_on_cpu=True, cores=4, name="lite"))
+    POOL, PERSON = 901, 902
+    monkeypatch.setattr(hardware_profile, "_tasks", lambda: [POOL, PERSON, *affinity.keys() - {0}])
+    affinity[POOL] = {2, 3}                         # the team the background's first region made
     seen = {}
 
     def background():
+        me = threading.get_native_id()
+        affinity[me] = {2, 3}
         hardware_profile._share_threads.cpus = [2, 3]          # what into_the_share left
         with device.heavy_pass("loop") as held:
             seen["before"] = (held, list(moved))
+        began = hardware_profile.thread_share()
         hardware_profile.note_supply_read(3000)
+        # a batch's pace is the share it ran on: moved under it, it is neither's
+        # (review round 1, L3: the global width already reads 1 here)
+        seen["batch"] = (began, hardware_profile.thread_share(), hardware_profile.share_width())
         with device.heavy_pass("loop") as held:
-            seen["weak"] = (held, list(moved))
+            seen["weak"] = (held, sorted(t for t, cpus in moved if cpus == [3]) == sorted([me, POOL]),
+                            sorted(affinity[PERSON]) if PERSON in affinity else "untouched")
+        moved.clear()
         with device.heavy_pass("loop"):
             seen["again"] = list(moved)                          # no change: no call
         hardware_profile.note_supply_read(5000)
         with device.heavy_pass("loop"):
-            seen["widened"] = list(moved)
+            seen["widened"] = (sorted(affinity[me]), sorted(affinity[POOL]))
 
     def person():
         with device.heavy_pass("search"):
-            seen["person"] = list(moved)
+            seen["person"] = PERSON not in affinity
+        seen["person_share"] = hardware_profile.thread_share()      # no share of its own: the machine's
 
     for target in (background, person):
         t = threading.Thread(target=target)
         t.start()
         t.join()
-    assert seen == {"before": (True, []), "weak": (True, [[3]]), "again": [[3]], "widened": [[3], [2, 3]],
-                    "person": [[3], [2, 3]]}
+    assert seen == {"before": (True, []), "batch": (2, 2, 1), "weak": (True, True, "untouched"), "again": [],
+                    "widened": ([2, 3], [2, 3]), "person": True, "person_share": 2}
 
 
 def test_a_pass_waits_until_the_one_that_holds_the_accelerator_has_ended(lane):
