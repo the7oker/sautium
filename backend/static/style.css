@@ -13,6 +13,15 @@
 *, *::before, *::after { box-sizing: border-box; }
 * { margin: 0; }
 html, body { height: 100%; }
+/* The text is the design's size: no browser rescales it on its own (the
+   owner's word, 2026-12-07, FLUID-SCALE-1 — the design system decides the
+   sizes, and the root already follows the phone's width). Chrome for iOS's
+   Zoom Text writes `-webkit-text-size-adjust: N%` inline on <body> (its
+   font_size.ts), which only an !important rule outranks: this is the one
+   !important for it. Pinch zoom stays the person's; page zoom narrows the
+   CSS width, which the root follows inside a layout's band (tokens.css). */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }
 img, picture, video, canvas, svg { display: block; max-width: 100%; }
 input, button, textarea, select { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; }
@@ -27,6 +36,42 @@ a { color: inherit; text-decoration: none; }
    specificity (0,1,0) and our CSS loads later, leaving "hidden"
    elements visible with empty content. */
 [hidden] { display: none !important; }
+
+/* An icon's size is written in its markup (<svg width="22" height="22">),
+   and those attributes are CSS px: each size here is turned into
+   design-pixels, so an icon grows with the page on a wider phone like
+   everything beside it (FLUID-SCALE-1). :where() gives the rules no
+   specificity — a rule that sizes an icon for its place still wins.
+   tests/test_web_ui_rules.py holds every size the markup writes to a
+   line here. */
+:where(svg[width="10"]) { width: calc(10 * var(--px)); }
+:where(svg[height="10"]) { height: calc(10 * var(--px)); }
+:where(svg[width="11"]) { width: calc(11 * var(--px)); }
+:where(svg[height="11"]) { height: calc(11 * var(--px)); }
+:where(svg[width="12"]) { width: calc(12 * var(--px)); }
+:where(svg[height="12"]) { height: calc(12 * var(--px)); }
+:where(svg[width="14"]) { width: calc(14 * var(--px)); }
+:where(svg[height="14"]) { height: calc(14 * var(--px)); }
+:where(svg[width="16"]) { width: calc(16 * var(--px)); }
+:where(svg[height="16"]) { height: calc(16 * var(--px)); }
+:where(svg[width="18"]) { width: calc(18 * var(--px)); }
+:where(svg[height="18"]) { height: calc(18 * var(--px)); }
+:where(svg[width="20"]) { width: calc(20 * var(--px)); }
+:where(svg[height="20"]) { height: calc(20 * var(--px)); }
+:where(svg[width="22"]) { width: calc(22 * var(--px)); }
+:where(svg[height="22"]) { height: calc(22 * var(--px)); }
+:where(svg[width="24"]) { width: calc(24 * var(--px)); }
+:where(svg[height="24"]) { height: calc(24 * var(--px)); }
+:where(svg[width="28"]) { width: calc(28 * var(--px)); }
+:where(svg[height="28"]) { height: calc(28 * var(--px)); }
+/* A native checkbox is drawn at the browser's own CSS-px size and margins
+   (Chrome's 13 and 3 3 3 4): the same here in design-pixels, so it is the
+   browser's box at 360 and grows with its label on a wider phone. */
+:where(input[type="checkbox"]) {
+  width: calc(13 * var(--px));
+  height: calc(13 * var(--px));
+  margin: calc(3 * var(--px)) calc(3 * var(--px)) calc(3 * var(--px)) calc(4 * var(--px));
+}
 
 /* The status strip (#noticeStrip) is fixed to the top of the viewport so
    a phone waking mid-page still sees that the link is down. Its height is
@@ -594,7 +639,7 @@ body.sautium-base {
   right: calc(8 * var(--px));
   height: calc(2 * var(--px));
   background: var(--color-amber);
-  border-radius: 1px;
+  border-radius: calc(1 * var(--px));
   pointer-events: none;
 }
 .q-row.is-drop-above::before { top: 0; }
@@ -1613,7 +1658,7 @@ body.sautium-base {
 }
 .np-similar-sub svg {
   display: inline-block;
-  vertical-align: -1px;
+  vertical-align: calc(-1 * var(--px));
   margin-right: calc(2 * var(--px));
   color: var(--color-blue);
 }
@@ -1935,7 +1980,7 @@ body.sautium-base {
   display: inline-flex;
   align-items: center;
   margin-right: calc(3 * var(--px));
-  vertical-align: -1px;
+  vertical-align: calc(-1 * var(--px));
   color: var(--color-blue);
 }
 .detail-screen .album-tile-year.unavailable .ic {
@@ -2339,6 +2384,9 @@ body.sautium-base {
   gap: calc(6 * var(--px));
 }
 .track-confirm-bar.has-play .track-confirm-ask { white-space: nowrap; }
+/* "Add to:" labels Next and End, not From here: it stands right, beside
+   them (the owner's word, 2026-12-08). */
+.track-confirm-bar.has-play .track-confirm-ask { text-align: right; }
 /* Measured at 360 (the real page, 2026-11-25): the four at the bar's own
    sizes overflow its 266px by 13; Next and End a little narrower here, the
    gaps 6, and they sit in it whole. */
@@ -2828,6 +2876,7 @@ body.sautium-base {
 .album-actions.is-confirming .album-queue-btn .btn-icon {
   transform: rotate(45deg);
 }
+.track-confirm-ask .ask-short { display: none; }
 .album-actions .track-confirm-bar {
   /* Bar slots into the row's first grid column (1fr); align the
      "Add album to:" label with .album-title-line on the same screen,
@@ -5311,7 +5360,7 @@ a.am-kind { text-decoration: none; }
   width: calc(16 * var(--px));
   height: calc(16 * var(--px));
   margin-top: calc(2 * var(--px));
-  border: 1.5px solid var(--color-text-dim);
+  border: calc(1.5 * var(--px)) solid var(--color-text-dim);
   border-radius: 50%;
   display: grid; place-items: center;
   box-sizing: border-box;
@@ -5384,7 +5433,7 @@ a.am-kind { text-decoration: none; }
 .ab-dots i {
   width: calc(8 * var(--px));
   height: calc(8 * var(--px));
-  border: 1.5px solid var(--color-text-dim);
+  border: calc(1.5 * var(--px)) solid var(--color-text-dim);
   border-radius: 50%;
   box-sizing: border-box;
 }
@@ -5808,7 +5857,7 @@ a.am-kind { text-decoration: none; }
   height: calc(26 * var(--px));
   border-radius: 50%;
   background: var(--color-surface);
-  border: 1.5px solid var(--color-foundation);
+  border: calc(1.5 * var(--px)) solid var(--color-foundation);
   display: grid;
   place-items: center;
   color: var(--color-amber);
@@ -6147,7 +6196,7 @@ a.am-kind { text-decoration: none; }
 }
 .gsys-pair {
   background: var(--color-surface-lo); border-radius: var(--radius-md);
-  border-left: 3px solid var(--color-text-dim);
+  border-left: calc(3 * var(--px)) solid var(--color-text-dim);
   padding: calc(10 * var(--px)) calc(12 * var(--px));
 }
 .gsys-pair.is-ok   { border-left-color: var(--color-positive); }
@@ -6763,8 +6812,8 @@ select.add-gear-input {
   padding: calc(8 * var(--px)) 0;
   border-top: 1px solid var(--color-divider);
 }
-.measured-row.is-warn { border-left: 3px solid var(--color-amber); padding-left: calc(9 * var(--px)); }
-.measured-row.is-info { border-left: 3px solid var(--color-blue);  padding-left: calc(9 * var(--px)); }
+.measured-row.is-warn { border-left: calc(3 * var(--px)) solid var(--color-amber); padding-left: calc(9 * var(--px)); }
+.measured-row.is-info { border-left: calc(3 * var(--px)) solid var(--color-blue);  padding-left: calc(9 * var(--px)); }
 .measured-text {
   margin: 0; font-size: calc(12.5 * var(--px));
   color: var(--color-text); line-height: 1.5;
@@ -7743,7 +7792,7 @@ html { -webkit-tap-highlight-color: transparent; }
   letter-spacing: 0.06em;
   text-transform: uppercase;
   margin-left: calc(8 * var(--px));
-  vertical-align: 1px;
+  vertical-align: calc(1 * var(--px));
 }
 
 /* Empty-library card for first-run state */
@@ -8065,7 +8114,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .album-side { display: contents; }
 
 /* More-section windows exist only on the tablet, but a browser window can
-   shrink beneath 768px with one open: then it is simply the section,
+   shrink beneath 600px with one open: then it is simply the section,
    full-screen, the way the phone shows it. The window is a screen-level
    layer. Tablet layer order, bottom up: mini-player 49, rail 50, the More
    card 52 (over the chrome, as drawn), the window 55, then every task
@@ -8088,12 +8137,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .route-window .guide-puck { bottom: var(--space-4); }
 
 /* =====================================================================
- * Tablet layout mode (>= 768px) — backend/static/CLAUDE.md §"Layout
- * modes". The same DOM: the tab bar becomes a nav rail, the mini-player
- * a bar beside it, every sheet the phone screen in a centred card over
- * a scrim. Nothing here changes a size; only where the chrome sits.
+ * Tablet layout mode (>= 600px, the compact/medium boundary; 768 until
+ * 2026-12-07) — backend/static/CLAUDE.md §"Layout modes". The same DOM:
+ * the tab bar becomes a nav rail, the mini-player a bar beside it,
+ * every sheet the phone screen in a centred card over a scrim. Nothing
+ * here changes a size; only where the chrome sits.
  * ===================================================================== */
-@media (min-width: 768px) {
+@media (min-width: 600px) {
   .bottom-nav {
     top: 0;
     bottom: 0;
@@ -8165,7 +8215,7 @@ html { -webkit-tap-highlight-color: transparent; }
     bottom: auto;
     transform: translate(-50%, -50%);
     width: var(--window-w);
-    max-height: calc(100% - 48px);
+    max-height: calc(100% - 48 * var(--px));
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-4);
     overflow: hidden;
@@ -8296,6 +8346,15 @@ html { -webkit-tap-highlight-color: transparent; }
   /* The description spans both columns right under the cover, and the
      grid has no row gap to part them. */
   .album-side > .bio { padding-top: var(--space-4); }
+  /* Under the cover the list starts a gap below it, the side's own (on
+     the phone the buttons' bottom padding parts them; beside the cover,
+     from 1024, nothing is above it) — the owner's word, 2026-12-08. */
+  .album-tracklist { padding-top: var(--space-5); }
+  /* Beside the cover the album's bar has the meta column alone, and
+     "Add album to:" wraps there at the tablet's base width: the page is
+     the album's, "Add to:" says it (the owner's word, 2026-12-08). */
+  .track-confirm-ask .ask-long { display: none; }
+  .track-confirm-ask .ask-short { display: inline; }
   .detail-screen > .bio,
   .detail-screen > [data-artist-about] > .bio { max-width: calc(640 * var(--px)); }
   /* The photo band: at 688–944px wide the phone's 200px strip keeps a
@@ -8417,4 +8476,7 @@ html { -webkit-tap-highlight-color: transparent; }
   /* Stacked, the description follows the metadata block as on the phone. */
   .album-side > .bio { padding-top: calc(2 * var(--px)); }
   .detail-screen:has(> .album-side) > :not(.album-side) { grid-column: 2; }
+  .track-confirm-ask .ask-long { display: inline; }
+  .track-confirm-ask .ask-short { display: none; }
+  .album-tracklist { padding-top: 0; }
 }
