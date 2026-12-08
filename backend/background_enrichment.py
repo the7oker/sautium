@@ -858,14 +858,13 @@ def _loop() -> None:
             from routers.settings import notify_library_subscribers
             notify_library_subscribers()
 
-            # The DB steps shed seals (canon re-keys) and mint tracklists
-            # under already-signed tracks — those need the album layer
-            # rescanned end to end. The network steps write nothing signable
-            # since the Last.fm layer became node-local (2026-09-19), so
-            # only a pass with DB steps is a producer.
+            # The DB steps shed seals (canon re-keys) and bind tracks to
+            # recordings. The network steps write nothing signable since the
+            # Last.fm layer became node-local (2026-09-19), so only a pass
+            # with DB steps is a producer.
             if db_ran:
                 import notary
-                notary.wake("background pass", full=True)
+                notary.wake("background pass")
 
             # A pass that minted artists (similars, streaming stubs) just
             # created canon work that a dump-less node can only do with

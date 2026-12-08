@@ -290,8 +290,7 @@ def has_identity() -> bool:
 # Where a node's own seals sit: arms over tables whose sealed rows carry
 # author_pubkey and signature as `x`. First its own analysis — segments,
 # features, instruments under a source that is not imported, or under none —
-# then its own canon rows (the album layer and the recording bindings, none
-# imported) and its witness statements. Each seal names the key that made it,
+# then its own recording bindings (none imported) and its witness statements. Each seal names the key that made it,
 # which was this node's: with no identity in sight they say the node had one.
 _ANALYSIS_ARMS = (
     "embedding_segments x JOIN embeddings e ON e.id = x.embedding_id"
@@ -303,8 +302,6 @@ _ANALYSIS_ARMS = (
     " WHERE x.signature IS NOT NULL AND s.imported IS NOT TRUE",
 )
 _RECORD_ARMS = _ANALYSIS_ARMS + (
-    "albums x WHERE x.signature IS NOT NULL AND NOT x.imported",
-    "album_tracks x WHERE x.signature IS NOT NULL AND NOT x.imported",
     "track_mbids x WHERE x.signature IS NOT NULL AND NOT x.imported",
     "p2p_witness x WHERE x.signature IS NOT NULL",
 )

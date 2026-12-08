@@ -140,13 +140,10 @@ def _merged_as_minted_before(cur):
 
 def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
     """Read under the old reader (the first TITLE value, revision 0), the
-    three movements are one track with three listens, one signed binding and
-    the owned tracklist's three slots; the next scan reads them again — each
-    file to its own movement's track with its own listen and its own slot,
-    the binding gone, whatever the walk's order. A whole walk records the
+    three movements are one track with three listens and one signed binding;
+    the next scan reads them again — each file to its own movement's track
+    with its own listen, the binding gone, whatever the walk's order. A whole walk records the
     reader it read the library under (the start's re-read, main)."""
-    import psycopg2.extras
-    import sign_audio
     _clean(cur)
     for n, mvt in enumerate(("I. Allegro", "II. Largo", "III. Allegro"), 1):
         _flac(tone, library / "Spring" / f"0{n}.flac", title=["Concerto No. 1 in E major, RV 269", mvt],
@@ -164,8 +161,6 @@ def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
                 "VALUES ('2f9f2a0e-0000-4000-8000-000000000001', %s, 'overlap_verified', repeat('a', 128))",
                 (merged,))
     cur.execute("UPDATE media_files SET recording_mbid = '2f9f2a0e-0000-4000-8000-000000000001'")
-    slots = cur.connection.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    assert len(sign_audio._materialize_owned_tracklists(slots)) == 3
     cur.execute("SELECT value FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))
     assert cur.fetchone() == (0,)
     # as if the positional pass had bound the copy: its to bind again after the split (round 3 M-A)
@@ -189,24 +184,18 @@ def test_a_merged_work_splits_file_by_file_on_the_next_read(cur, library, tone):
     assert cur.fetchone() == (str(track_uuid("Concerto No. 1 in E major, RV 269: II. Largo", "Anne Akiko Meyers")),)
     cur.execute("SELECT positional_bound, release_mbid, positional_asked FROM album_variants")
     assert cur.fetchall() == [(False, None, None)]
-    # the merged track's slots went with the split: each movement takes its own
-    cur.execute("SELECT count(*) FROM album_tracks WHERE track_id = %s", (merged,))
-    assert cur.fetchone() == (0,)
-    assert len(sign_audio._materialize_owned_tracklists(slots)) == 3
-    cur.execute("SELECT at.position, at.track_id = mf.track_id FROM album_tracks at "
-                "JOIN media_files mf ON mf.track_number = at.position ORDER BY at.position")
-    assert cur.fetchall() == [(1, True), (2, True), (3, True)]
+    cur.execute("SELECT count(*) FROM album_tracks")
+    assert cur.fetchone() == (0,)                    # a copy's files write no slot
     cur.execute("SELECT value FROM user_settings WHERE key = %s", (scanner.TAGS_READ_KEY,))
     assert cur.fetchone() == (scanner.TAGS_READ_REV,)
     assert _scan()["reread"] == 0                    # read once
 
 
-def test_a_split_takes_the_files_own_slots_and_leaves_musicbrainzs_and_a_peers(cur, library, tone):
-    """The split re-derives the slots the merged track's FILES made. It
-    deleted every slot of the album that named the merged track — the ones
-    MusicBrainz and a peer wrote among them (PI-NODE-2D, review round 1 B10)."""
-    import psycopg2.extras
-    import sign_audio
+def test_a_split_leaves_musicbrainzs_and_a_peers_slots(cur, library, tone):
+    """The split moves files, never a slot: it once deleted every slot of the
+    album that named the merged track — the ones MusicBrainz and a peer wrote
+    among them (PI-NODE-2D, review round 1 B10). A slot goes onto its copy's
+    track by the canon's settle, never by the read."""
     _clean(cur)
     for n, mvt in enumerate(("I. Allegro", "II. Largo", "III. Allegro"), 1):
         _flac(tone, library / "Spring" / f"0{n}.flac", title=["Concerto No. 1 in E major, RV 269", mvt],
@@ -216,26 +205,16 @@ def test_a_split_takes_the_files_own_slots_and_leaves_musicbrainzs_and_a_peers(c
         old_reader.setattr(scanner, "TAGS_READ_REV", 0)
         _scan()
     _merged_as_minted_before(cur)
-    # the first slot MusicBrainz's, the second a peer's record, the third the files' own
+    # the first slot MusicBrainz's, the second a peer's record
     cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, imported)
                    SELECT av.album_id, mf.track_id, 1, mf.track_number, mf.track_number = 2
                      FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
                     WHERE mf.track_number < 3""")
     cur.execute("SELECT DISTINCT track_id::text FROM media_files")
     (merged,), = cur.fetchall()
-    slots = cur.connection.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    # the merged track holds a slot already: the files add none of their own
-    assert sign_audio._materialize_owned_tracklists(slots) == []
-    cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, source)
-                   SELECT album_id, track_id, 1, 3, 'tag' FROM album_tracks WHERE position = 1""")
 
     assert _scan().get("split") == 1
-    cur.execute("SELECT position, source::text, imported, track_id::text = %s FROM album_tracks ORDER BY 1",
-                (merged,))
-    assert cur.fetchall() == [(1, "mb", False, True), (2, "mb", True, True)]
-    # and every movement's file holds a row: the freed position, and past
-    # the places MusicBrainz's and the peer's slots hold (COPY-SLOTS-1)
-    assert len(sign_audio._materialize_owned_tracklists(slots)) == 3
-    cur.execute("SELECT at.position FROM album_tracks at JOIN media_files mf ON mf.track_id = at.track_id "
-                "ORDER BY 1")
-    assert cur.fetchall() == [(3,), (4,), (5,)]
+    cur.execute("SELECT position, imported, track_id::text = %s FROM album_tracks ORDER BY 1", (merged,))
+    assert cur.fetchall() == [(1, False, True), (2, True, True)]
+    cur.execute("SELECT count(DISTINCT track_id) FROM media_files WHERE track_id <> %s", (merged,))
+    assert cur.fetchone() == (3,)

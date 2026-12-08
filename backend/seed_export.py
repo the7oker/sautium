@@ -11,9 +11,10 @@ version per kind — features v4, the instruments a v1 record of their own —
 exported after the master's re-seal is stamped; v5 (the constant bumped
 2026-12-05, SEED-V5-1, ahead of its build on the master) states the record
 version of each analysis category and the matcher version it was built
-under (`record_versions`, `matcher_version`), and its bindings are
-track_mbid v3. The importer reads backend/seed/bundle.json alone, never this
-constant: a tree whose exporter makes v{N} imports the bundle bundle.json
+under (`record_versions`, `matcher_version`); its bindings are
+track_mbid v3, its albums and tracklists unsealed MusicBrainz rows, each
+pick's tracklist MusicBrainz's whole (CARRY-BY-ID-1). The importer reads
+backend/seed/bundle.json alone, never this constant: a tree whose exporter makes v{N} imports the bundle bundle.json
 names until the build's bundle.json is committed (docs/RELEASING.md § "The
 seed bundle").
 
@@ -28,9 +29,10 @@ digest into the tree once the published file matches it.
 
 The bundle has two halves. The structural half (albums, tracklists,
 artists, descriptions, picks) has no P2P wire representation — the v3
-structural transport is deleted — so plain row dumps travel here, seals
-included where the master holds them. The analysis half (segments, audio
-features, instruments, track↔recording bindings) is the VERBATIM output of the pull
+structural transport is deleted — so plain row dumps travel here, with no
+seal (since CARRY-BY-ID-1: MusicBrainz's rows, which nothing verified).
+The analysis half (segments, audio features, instruments,
+track↔recording bindings) is the VERBATIM output of the pull
 handlers in desktop/p2p/sync_queries.py, so the importer replays it
 through the ordinary verify-and-import gate with zero format drift.
 Nothing Last.fm answered ships — bios, tags, similars are node-local since
@@ -40,8 +42,8 @@ for any other.
 
 Reliability over coverage: a pick with any integrity gap — a slot without
 a catalog length, a tracklist with position gaps (a partial mint), no
-tracklist, no cover, no description, unsealed rows (its own track bindings
-among them: the notary behind), unsealed or missing
+tracklist, no cover, no description, unsealed track bindings of its own
+(the notary behind), unsealed or missing
 analysis — is EXCLUDED from the bundle and named in the output, never
 shipped half-right. The exit status is 1 while anything is excluded, so
 the bundle is complete only when the run ends with 0. The one curatorial
@@ -154,7 +156,6 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             conn,
             """SELECT COUNT(*) AS n,
                       COUNT(*) FILTER (WHERE length_ms IS NULL) AS untimed,
-                      COUNT(*) FILTER (WHERE signature IS NULL OR batch_root IS NULL) AS unsealed,
                       COALESCE(SUM(d.gaps), 0) AS gaps
                FROM album_tracks at2
                LEFT JOIN (SELECT album_id, disc, MAX(position) - COUNT(*) AS gaps
@@ -197,21 +198,7 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
                            for s in unlike[:2])
             warns.append(f"{label}: {len(unlike)}/{len(printed)} slot titles differ from "
                          f"MusicBrainz's print beyond the fold, e.g. {eg} (informational)")
-        # A slot seals with its track's analysis, and the album row with any
-        # analysed track — so under an analysis waiver these are the same gap.
         waivable = warns if p["analysis_waiver"] else fatal
-        if slots["unsealed"]:
-            waivable.append(f"{label}: {slots['unsealed']}/{slots['n']} album_tracks "
-                            "rows unsealed — run sign_audio on the master first")
-
-        album_seal = sq.db_query(
-            conn,
-            """SELECT 1 AS x FROM albums
-               WHERE id = %s::uuid AND signature IS NOT NULL AND batch_root IS NOT NULL""",
-            [p["album_id"]])
-        if not album_seal:
-            waivable.append(f"{label}: albums row unsealed — run sign_audio on the master first")
-
         analysis = sq.db_query(
             conn,
             """SELECT COUNT(*) AS n,
@@ -283,13 +270,21 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
     return fatal, warns, report
 
 
-def collect_ids(conn, album_ids: list[str]) -> tuple[list[str], list[str]]:
-    """(track_ids, artist_ids) referenced by the albums, sorted."""
+def collect_ids(conn, album_ids: list[str], copies: bool = False) -> tuple[list[str], list[str]]:
+    """(track_ids, artist_ids) referenced by the albums, sorted: their
+    tracklists' tracks, and with `copies` their copies' files' tracks too
+    (the share export: an owned album's analysis is its files' tracks', with
+    or without MusicBrainz's places; the seed ships the picks' tracklists)."""
     tracks = sq.db_query(
         conn,
-        """SELECT DISTINCT track_id::text AS id FROM album_tracks
-           WHERE album_id = ANY(%s::uuid[]) ORDER BY 1""",
-        [album_ids])
+        """SELECT track_id::text AS id FROM album_tracks
+           WHERE album_id = ANY(%(albums)s::uuid[])
+           UNION
+           SELECT mf.track_id::text FROM album_variants av
+             JOIN owned_files mf ON mf.album_variant_id = av.id
+            WHERE %(copies)s AND av.album_id = ANY(%(albums)s::uuid[])
+           ORDER BY 1""",
+        {"albums": album_ids, "copies": copies})
     track_ids = [r["id"] for r in tracks]
     artists = sq.db_query(
         conn,
@@ -304,29 +299,25 @@ def collect_ids(conn, album_ids: list[str]) -> tuple[list[str], list[str]]:
 
 def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                         artist_ids: list[str], *, picks: list[dict] = None):
-    """Yield (section, rows) — the structural half in FK order, `batches`
-    first because the importer inserts signing_batches before the sealed
-    rows that name them. Shared by the seed bundle (a dict of all of it)
-    and the share export (one line per chunk, backend/share.py)."""
+    """Yield (section, rows) — the structural half in FK order, unsealed:
+    MusicBrainz's albums and places, which no node attests (CARRY-BY-ID-1;
+    seed v4 carried the master's seals on them, which nothing verified).
+    Shared by the seed bundle (a dict of all of it) and the share export
+    (one line per chunk, backend/share.py)."""
     q = sq.db_query
     caa_pre, caa_suf = _CAA_FRONT_URL.split("{rg}")
     albums = q(conn, """
         SELECT id::text AS id, title, title_latin, release_year, label,
                catalog_number, total_tracks, musicbrainz_id::text AS musicbrainz_id,
                mb_match_confidence::text AS mb_match_confidence,
-               COALESCE(cover_url, %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s) AS cover_url,
-               author_pubkey, signature, batch_root, merkle_proof
+               COALESCE(cover_url, %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s) AS cover_url
         FROM albums WHERE id = ANY(%(ids)s::uuid[]) ORDER BY id""",
         {"ids": album_ids, "caa_pre": caa_pre, "caa_suf": caa_suf})
     album_tracks = q(conn, """
         SELECT album_id::text AS album_id, track_id::text AS track_id,
-               disc, position, recording_mbid::text AS recording_mbid, length_ms,
-               author_pubkey, signature, batch_root, merkle_proof
+               disc, position, recording_mbid::text AS recording_mbid, length_ms
         FROM album_tracks WHERE album_id = ANY(%s::uuid[])
         ORDER BY album_id, disc, position""", [album_ids])
-    roots = {r["batch_root"] for r in albums if r["batch_root"]}
-    roots |= {r["batch_root"] for r in album_tracks if r["batch_root"]}
-    yield "batches", sq._batches_map(conn, roots)
     yield "artists", q(conn, """
         SELECT id::text AS id, name, raw_name, name_latin,
                artist_type::text AS artist_type, gender::text AS gender,

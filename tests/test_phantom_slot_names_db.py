@@ -10,7 +10,7 @@ keyed whole by the mint's own rule (discography.slot_keys, B-267 (c)) off the
 release they were minted from.
 
 On a real PostgreSQL — the module's scratch database, the pool and the
-SQLAlchemy sessions pointed at it (test_tracklist_source's fixtures).
+SQLAlchemy sessions pointed at it (test_copy_removal_db's fixtures).
 """
 
 import sys
@@ -28,7 +28,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
 from canon.occurrence import minted_title  # noqa: E402
-from tests.test_tracklist_source import cur, library  # noqa: E402,F401
+from tests.test_copy_removal_db import cur, library  # noqa: E402,F401
 from uuid_utils import track_uuid  # noqa: E402
 
 ARTIST = "Camila Cabello"

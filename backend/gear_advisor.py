@@ -64,8 +64,8 @@ def _library_axes() -> Dict[str, Any]:
     row = db_query_one(
         """
         WITH owned_albums AS (
-          SELECT DISTINCT at.album_id FROM album_tracks at
-          JOIN media_files mf ON mf.track_id = at.track_id
+          SELECT DISTINCT av.album_id FROM album_variants av
+          JOIN owned_files mf ON mf.album_variant_id = av.id
         ),
         weights AS (
           SELECT g.name, SUM(ag.count) AS w

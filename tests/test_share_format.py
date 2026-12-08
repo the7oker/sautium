@@ -32,7 +32,6 @@ SUMMARY = {"albums": 3, "tracks": 30, "artists": 5, "analysed_tracks": 12, "item
 def _write(path, sign=KEY.sign, header=HEADER, tail=True):
     with gzip.open(path, "wt", encoding="utf-8", newline="\n") as fp:
         w = share.ExportWriter(fp, header, sign)
-        w.section("batches", {"root": {"author_pubkey": PUB}})
         w.section("artists", ROWS)
         w.section("tracks", [])
         w.envelope("track_mbids", ENVELOPE)
@@ -49,7 +48,7 @@ def test_round_trip_lines_and_chunking(tmp_path):
     assert header["identity_rule"] == share.IDENTITY_RULE
     assert header["exporter"]["pubkey"] == PUB and header["scope"] == {"kind": "owned"}
     sections = [(o["section"], len(o["rows"])) for o in body if "section" in o]
-    assert sections == [("batches", 1), ("artists", 500), ("artists", 500), ("artists", 234), ("tracks", 0)]
+    assert sections == [("artists", 500), ("artists", 500), ("artists", 234), ("tracks", 0)]
     assert [r for o in body if o.get("section") == "artists" for r in o["rows"]] == ROWS
     env = [o for o in body if "envelope" in o]
     assert env == [{"envelope": "track_mbids", "data": ENVELOPE}]

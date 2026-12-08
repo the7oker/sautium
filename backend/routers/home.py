@@ -978,8 +978,9 @@ def _seed_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
     md5(album_id || current_date) is the rotation primitive — stable within
     a day, different tomorrow (hashtext is internal API, md5 is documented).
     A pick with any completed listen (by track identity, so streamed
-    phantom plays count) leaves the pool for good: from then on it competes
-    only organically through the similarity fold."""
+    phantom plays count — a track of its tracklist or of its copy's files)
+    leaves the pool for good: from then on it competes only organically
+    through the similarity fold."""
 
     if needed <= 0:
         return []
@@ -996,10 +997,14 @@ def _seed_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
             FROM seed_picks sp
             WHERE sp.album_id::text != ALL(%(exclude)s::text[])
               AND NOT EXISTS (
-                  SELECT 1 FROM album_tracks at2
+                  SELECT 1 FROM (SELECT at2.track_id FROM album_tracks at2
+                                  WHERE at2.album_id = sp.album_id
+                                 UNION ALL
+                                 SELECT f.track_id FROM album_variants av
+                                   JOIN owned_files f ON f.album_variant_id = av.id
+                                  WHERE av.album_id = sp.album_id) x
                   JOIN listening_history lh
-                       ON lh.track_id = at2.track_id AND lh.completed
-                  WHERE at2.album_id = sp.album_id)
+                       ON lh.track_id = x.track_id AND lh.completed)
         ),
         ranked AS (
             SELECT album_id, tier, shuffle,

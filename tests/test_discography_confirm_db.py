@@ -316,13 +316,13 @@ def test_a_credit_head_named_as_musicbrainz_credits_it_keeps_its_binding(node):
         assert cur.fetchone() == (0,)
 
 
-def test_two_groups_of_one_name_leave_the_phantom_row_and_its_seal_as_they_are(node):
+def test_two_groups_of_one_name_leave_the_phantom_row_as_it_is(node):
     """A node with the dump (the master): an album and an EP titled after the
     artist share one name-keyed album uuid. The reconcile rebound the row to
-    the other group and back in one pass, which shed its seal over content
-    that came back unchanged — signed again, the record's root was the one
-    it had been stamped under, and the notary stopped on it (NOTARY-ROOT,
-    2026-11-16)."""
+    the other group and back in one pass — while the album layer was sealed,
+    shedding its seal over content that came back unchanged, signed again
+    under the root it had been stamped under, and the notary stopped on it
+    (NOTARY-ROOT, 2026-11-16). The row is written by neither pass after."""
     from discography import sync_artist_discography
     from uuid_utils import album_uuid
     conn, _fake = node
@@ -345,14 +345,14 @@ def test_two_groups_of_one_name_leave_the_phantom_row_and_its_seal_as_they_are(n
         assert group in (RG1, RG2)
         cur.execute("SELECT count(*) > 0 FROM album_tracks WHERE album_id = %s", (album,))
         assert cur.fetchone() == (True,)                  # a shelf album the reconcile keeps
-        cur.execute("UPDATE albums SET author_pubkey = %s, signature = %s WHERE id = %s",
-                    ("a" * 64, "b" * 128, album))
+        cur.execute("SELECT updated_at FROM albums WHERE id = %s", (album,))
+        (written,) = cur.fetchone()
 
     for _ in range(2):
         assert sync_artist_discography(aid, ARTIST)["status"] == "success"
         with conn.cursor() as cur:
-            cur.execute("SELECT musicbrainz_id::text, signature FROM albums WHERE id = %s", (album,))
-            assert cur.fetchone() == (group, "b" * 128)
+            cur.execute("SELECT musicbrainz_id::text, updated_at FROM albums WHERE id = %s", (album,))
+            assert cur.fetchone() == (group, written)
 
 
 def test_a_group_of_the_same_name_that_cannot_mint_never_takes_the_row(node):

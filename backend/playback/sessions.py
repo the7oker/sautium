@@ -366,25 +366,31 @@ def _snapshot_slots_for(cur, active: dict,
     radio/mix content is dynamic (similar picks / an explicit list) with no
     origin reference, so the captured queue is the only source.
 
-    Album tracks come from the canonical album_tracks list (owned AND phantom
-    albums), LEFT-joined to media_files for the physical id; a phantom album's
-    tracks carry media_file_id None. Either fallback's slots belong to the
+    An owned album's tracks are its copy's files, in their order (a copy here
+    before one that is away); an album with no copy here is MusicBrainz's
+    tracklist, its tracks with media_file_id None (CARRY-BY-ID-1: a copy's
+    tags write no tracklist row). Either fallback's slots belong to the
     origin album by construction."""
     origin = active["origin"]
     old_tids = {tid for tid, _mid, _aid in old_slots}
     album_id = active["origin_album_id"]
 
     if origin == "album" and album_id:
-        cur.execute(
-            "SELECT t.id::text AS track_id, mf.id AS media_file_id "
-            "FROM album_tracks atk "
-            "JOIN tracks t ON t.id = atk.track_id "
-            "LEFT JOIN media_files mf ON mf.track_id = t.id "
-            "WHERE atk.album_id = %s::uuid "
-            "ORDER BY atk.disc, atk.position",
-            (album_id,),
-        )
-        album_slots = [(r["track_id"], r["media_file_id"], album_id) for r in cur.fetchall()]
+        cur.execute("""
+            SELECT track_id, media_file_id FROM (
+                SELECT DISTINCT ON (mf.track_id) mf.track_id::text AS track_id, mf.id AS media_file_id,
+                       mf.disc_number, mf.track_number
+                  FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
+                 WHERE av.album_id = %(al)s::uuid
+                 ORDER BY mf.track_id, (av.absent_since IS NOT NULL), mf.id) f
+             ORDER BY disc_number NULLS LAST, track_number NULLS LAST, track_id""", {"al": album_id})
+        rows = cur.fetchall()
+        if not rows:
+            cur.execute("SELECT atk.track_id::text AS track_id, NULL::int AS media_file_id "
+                        "FROM album_tracks atk WHERE atk.album_id = %s::uuid "
+                        "ORDER BY atk.disc, atk.position", (album_id,))
+            rows = cur.fetchall()
+        album_slots = [(r["track_id"], r["media_file_id"], album_id) for r in rows]
         album_tids = {tid for tid, _mid, _aid in album_slots}
         if album_tids and not (old_tids & album_tids):
             return album_slots

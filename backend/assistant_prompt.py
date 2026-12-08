@@ -184,8 +184,9 @@ but have NO owned_files and NO album_variants (no audio anywhere the user holds)
 a phantom ALBUM can be STREAMED to the user's output through a configured provider (lossless or lossy, provider-dependent) from its album page.
 
 **album_tracks** (album_id UUID, track_id UUID, disc, position, length_ms)
-  - Tracklist of an album with no rip. Phantom albums live here (no album_variants). length_ms is \
-the MusicBrainz track length — the ONLY place a phantom track's length lives.
+  - MusicBrainz's tracklist of an album. Phantom albums live here (no album_variants); an owned \
+album's tracks are its files' (album_variants → owned_files), and it may have no rows here. \
+length_ms is the MusicBrainz track length — the ONLY place a phantom track's length lives.
 
 There is NO is_phantom flag — owned vs phantom is defined by PRESENCE of owned files:
   - OWNED artist  = EXISTS an owned_files row for one of its tracks (on disk here, or held at the HQPlayer).

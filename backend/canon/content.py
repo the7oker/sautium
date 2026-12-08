@@ -33,7 +33,7 @@ from discography import release_match_key, title_residual
 import mb_answers
 from canon import confirm
 from canon.match import _candidates, _exact_mbids, match_whole_gids, _name_exact_gids
-from canon.identity import (SEALED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
+from canon.identity import (AUTHORED_ELSEWHERE, _update_album_uuid, recanonicalize_album_variants,
                             recanonicalize_artist)
 from canon.split import normalize_compound_artist
 from record_sig import MATCHER_VERSION
@@ -840,7 +840,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                     # A group apply_artist leaves as it is stays the album's
                     # whatever this plan finds (B-299): the mint's, whose
                     # tracklist the album holds, the AI's, the person's, one
-                    # sealed elsewhere — the copy is read against it.
+                    # another author gave — the copy is read against it.
                     cur.execute(_HELD_GROUP_SQL, {"albums": list(resolved)})
                     for row in cur.fetchall():
                         resolved[row["album_id"]]["held"] = row["rg"]
@@ -892,11 +892,10 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
 # ('overlap_verified'), or none anyone set — and only with a group the plan
 # verified, never NULL. The mint's (no confidence: the album holds its
 # tracklist), the positional tier's, the AI canon's, the person's and one
-# another node sealed stay as they are, even where the plan agrees — a
-# re-labelled group would shed its seal for nothing.
+# another node gave stay as they are, even where the plan agrees.
 _APPLY_OWNS_GROUP = ("(({a}.mb_match_confidence IS NOT DISTINCT FROM 'overlap_verified'"
                      " OR ({a}.musicbrainz_id IS NULL AND {a}.mb_match_confidence IS NULL))"
-                     f" AND NOT {SEALED_ELSEWHERE})")
+                     f" AND NOT {AUTHORED_ELSEWHERE})")
 _HELD_GROUP_SQL = f"""
     SELECT a.id::text AS album_id, a.musicbrainz_id::text AS rg FROM albums a
      WHERE a.id = ANY(%(albums)s::uuid[]) AND a.musicbrainz_id IS NOT NULL
@@ -2583,12 +2582,12 @@ _REGROUP_SQL = """
 WITH al AS (
     SELECT a.id FROM albums a
      WHERE a.musicbrainz_id IS NULL AND a.mb_match_confidence IS NULL
-       AND NOT """ + SEALED_ELSEWHERE.format(a="a") + """
+       AND NOT """ + AUTHORED_ELSEWHERE.format(a="a") + """
        AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id AND aa.role = 'primary'
                       AND aa.artist_id = ANY(%(artists)s::uuid[]))
        AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)),
 s AS (SELECT s.album_id, s.disc, s.position, s.recording_mbid
-        FROM album_tracks s JOIN al ON al.id = s.album_id WHERE s.source = 'mb'),
+        FROM album_tracks s JOIN al ON al.id = s.album_id),
 n AS (SELECT album_id, count(*) AS n FROM s GROUP BY 1 HAVING bool_and(recording_mbid IS NOT NULL)),
 hit AS (SELECT s.album_id, t.release, t.grp, count(*) AS n
           FROM s JOIN {tracks} t ON t.recording = s.recording_mbid

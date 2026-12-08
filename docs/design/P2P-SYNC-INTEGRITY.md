@@ -207,8 +207,8 @@ that came from Last.fm — bios, tags, similars, track stats, genre
 descriptions — are out of the protocol altogether: Last.fm's API terms do
 not allow redistributing its answers. Their tables carry no seal columns
 (migration 019), the enrichment grammar keeps only the carry canon layer
-(`album`, `album_track`, `track_mbid`), and every node fetches its own by
-name. For Last.fm the open question above is closed: nothing of it is
+(`track_mbid` — `album` and `album_track` went on 2026-12-08 with the carry's
+album condition, CARRY-BY-ID-1), and every node fetches its own by name. For Last.fm the open question above is closed: nothing of it is
 signed, because nothing of it travels. `track_stats` itself was dropped on
 2026-09-20 (migration 020): listening statistics come from the ListenBrainz
 dump (CC0) and travel as per-artist slices under their author's signature —
@@ -255,6 +255,17 @@ newer methodology no newer than the release computes (2026-11-10).
   Computed by `fpcalc` (AcoustID toolchain) at analysis time; material
   fpcalc cannot fingerprint (a few seconds of audio) is not analysed at
   all — the floor is one grid window.
+- **What the print does at the gate (read 2026-12-08, CARRY-BY-ID-1 § 0.3).**
+  It is tamper-evidence and a public statement of the audio analysed: a
+  record cannot be moved to another print on the way, and its material
+  group is read off it after admission (`material.root_among`). It is never
+  a match against the receiver's audio, on any road: a node holds a print
+  only of what it analysed itself, and there its own record already wins.
+  What keeps an analysis on its audio is the carry's double key, the
+  carrier's own track id plus the recording; a pull is keyed by the id
+  alone. One id over two recordings is the identity rule's to prevent
+  (B-301), not the gate's; no album or tracklist row ever entered the gate
+  (the carry's album condition, until 2026-12-08, was the pusher's filter).
 - **`model_uuid`** pins the model version so recompute-verification
   compares like with like.
 - **Per-record signatures, not batches.** Ed25519 signs at ~15–20k/s and

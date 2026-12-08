@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,7 @@ FLAC = pytest.importorskip("mutagen.flac").FLAC
 
 import scanner  # noqa: E402
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
-from uuid_utils import album_uuid, track_uuid  # noqa: E402
+from uuid_utils import album_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     subprocess.run(["which", "ffmpeg"], capture_output=True).returncode, reason="no ffmpeg")
@@ -406,13 +405,10 @@ def test_a_rip_replaced_in_place_with_the_same_tags_is_read_again_by_the_canon(c
     assert cur.fetchone() == (True,)
 
 
-def test_a_sheet_that_goes_takes_its_slices_tracklist_with_it(cur, library, template):
-    """The CUE supersede removes the slices' rows, and with them the slots
-    their tags wrote (scanner.drop_tag_slots): they held the slices' tracks
-    as an album's with no file — and the first position against the whole
-    image that takes it (PI-NODE-2D item 5)."""
-    import psycopg2.extras
-    import sign_audio
+def test_a_sheet_that_goes_takes_its_slices_tracks_with_it(cur, library, template):
+    """The CUE supersede removes the slices' rows and the tracks nothing else
+    holds: no album is left holding them with no file, and the whole image
+    takes the album's first position alone (PI-NODE-2D item 5)."""
     _clean(cur)
     d = library / "A" / "Live"
     _flac(template, d / "image.flac", "Live (whole)", "Aurora", "Live", track=1)
@@ -421,73 +417,48 @@ def test_a_sheet_that_goes_takes_its_slices_tracklist_with_it(cur, library, temp
                      '  TRACK 01 AUDIO\n    TITLE "Open"\n    INDEX 01 00:00:00\n'
                      '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:01:00\n')
     _scan()
-
-    def materialise():
-        with cur.connection.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as c:
-            sign_audio._materialize_owned_tracklists(c)
-        cur.execute("""SELECT t.title, at.position FROM album_tracks at
-                         JOIN tracks t ON t.id = at.track_id ORDER BY at.position""")
-        return cur.fetchall()
-    assert materialise() == [("Open", 1), ("Two", 2)]
+    cur.execute("SELECT title FROM tracks ORDER BY 1")
+    assert cur.fetchall() == [("Open",), ("Two",)]
 
     sheet.unlink()
     assert _scan()["superseded"] == 2
     cur.execute("SELECT title FROM tracks ORDER BY 1")
     assert cur.fetchall() == [("Live (whole)",)]
-    assert materialise() == [("Live (whole)", 1)]
-    cur.execute("SELECT DISTINCT source::text FROM album_tracks")
-    assert cur.fetchall() == [("tag",)]
+    cur.execute("SELECT count(*) FROM album_tracks")
+    assert cur.fetchone() == (0,)
 
 
 def _album_rows(cur):
+    """Each album: its title, its copies, the positions of the tracklist it holds."""
     cur.execute("""SELECT al.title, (SELECT count(*) FROM album_variants av WHERE av.album_id = al.id),
-                          ARRAY(SELECT at.source::text FROM album_tracks at WHERE at.album_id = al.id
+                          ARRAY(SELECT at.position FROM album_tracks at WHERE at.album_id = al.id
                                  ORDER BY at.position)
                      FROM albums al ORDER BY 1""")
     return cur.fetchall()
 
 
-def _materialise(cur):
-    import psycopg2.extras
-    import sign_audio
-    with cur.connection.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as c:
-        sign_audio._materialize_owned_tracklists(c)
+def _mint(cur, numbers=None):
+    """MusicBrainz's tracklist of the copy's album, a slot per file (numbered
+    below `numbers` when given), as the mint writes it."""
+    cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position)
+                   SELECT av.album_id, mf.track_id, 1, mf.track_number
+                     FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                    WHERE %(n)s::int IS NULL OR mf.track_number < %(n)s""", {"n": numbers})
 
 
-def test_an_album_retagged_whole_follows_its_copy_once_its_tracklist_was_written(cur, library, template):
-    """A title fixed in all an album's files renames the album. The slots a
-    signing pass had written from those files' tags counted as a tracklist
-    the album held apart from its copy, so the old album stayed behind with
-    no file (PI-NODE-2D item 5: the shape a removal left, by a re-tag)."""
-    _clean(cur)
-    files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
-             for i in (1, 2)]
-    _scan()
-    _materialise(cur)
-    assert _album_rows(cur) == [("LP", 1, ["tag", "tag"])]
-    for f in files:
-        _tag(f, album="LP (fixed)")
-    _scan()
-    assert _album_rows(cur) == [("LP (fixed)", 1, ["tag", "tag"])]
-
-
-def test_a_copy_retagged_out_of_an_album_musicbrainz_wrote_takes_its_own_slots_only(cur, library, template):
+def test_a_copy_retagged_out_of_an_album_musicbrainz_wrote_leaves_its_tracklist(cur, library, template):
     """The album MusicBrainz wrote a tracklist for stays as the phantom it
-    was; the slot the copy's tags added to it goes with the copy."""
+    was; the copy moves to the album its tags name."""
     _clean(cur)
     files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
              for i in (1, 2, 3)]
     _scan()
-    cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position)
-                   SELECT av.album_id, mf.track_id, 1, mf.track_number
-                     FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-                    WHERE mf.track_number < 3""")
-    _materialise(cur)
-    assert _album_rows(cur) == [("LP", 1, ["mb", "mb", "tag"])]
+    _mint(cur, numbers=3)
+    assert _album_rows(cur) == [("LP", 1, [1, 2])]
     for f in files:
         _tag(f, album="LP (fixed)")
     _scan()
-    assert _album_rows(cur) == [("LP", 0, ["mb", "mb"]), ("LP (fixed)", 1, [])]
+    assert _album_rows(cur) == [("LP", 0, [1, 2]), ("LP (fixed)", 1, [])]
 
 
 def test_a_reread_and_a_retag_leave_a_copy_where_it_entered(cur, library, template):
@@ -522,25 +493,6 @@ def test_a_reread_and_a_retag_leave_a_copy_where_it_entered(cur, library, templa
     assert (shelf(), entered()) == (["Second", "First (fixed)"], at)
 
 
-def test_a_file_retagged_off_a_track_other_copies_hold_takes_its_slot_along(cur, library, template):
-    """One file of a track two albums hold is re-titled: it moves alone, and
-    the slot its tags had written for the track it left moved with nothing —
-    it kept the position from the track the file is on now, and held the
-    album behind its copy's removal (PI-NODE-2D item 5)."""
-    _clean(cur)
-    _flac(template, library / "A" / "LP" / "01.flac", "Song", "Aurora", "LP", track=1)
-    b = _flac(template, library / "A" / "Best Of" / "07.flac", "Song", "Aurora", "Best Of", track=7)
-    _scan()
-    _materialise(cur)
-    _tag(b, title="Song (Live)")
-    _scan()
-    _materialise(cur)
-    cur.execute("""SELECT al.title, t.title, at.position FROM album_tracks at
-                     JOIN albums al ON al.id = at.album_id JOIN tracks t ON t.id = at.track_id
-                    ORDER BY 1""")
-    assert cur.fetchall() == [("Best Of", "Song (Live)", 7), ("LP", "Song", 1)]
-
-
 def _pick(cur, title):
     cur.execute("INSERT INTO seed_picks (album_id, tier, rank) SELECT id, 1, 1 FROM albums WHERE title = %s",
                 (title,))
@@ -553,39 +505,38 @@ def _picked(cur):
 
 def test_a_picks_album_stays_behind_its_retagged_copy(cur, library, template):
     """An album the seed picked is not nothing apart from its copy: its
-    tracklist is the seed's to export. Re-tagged whole, the copy moves and
-    the album stays with its slots and its pick, as every album did before
-    2026-11-24 (PI-NODE-2D, review round 1 B2)."""
+    tracklist, MusicBrainz's written whole, is the seed's to export.
+    Re-tagged whole, the copy moves and the album stays with its slots and
+    its pick (PI-NODE-2D, review round 1 B2)."""
     _clean(cur)
     files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
              for i in (1, 2)]
     _scan()
-    _materialise(cur)
+    _mint(cur)
     _pick(cur, "LP")
     for f in files:
         _tag(f, album="LP (fixed)")
     _scan()
-    assert _album_rows(cur) == [("LP", 0, ["tag", "tag"]), ("LP (fixed)", 1, [])]
+    assert _album_rows(cur) == [("LP", 0, [1, 2]), ("LP (fixed)", 1, [])]
     assert _picked(cur) == ["LP"]
 
 
 @pytest.mark.parametrize("picked", [True, False], ids=["picked", "not-picked"])
 def test_a_folder_retagged_into_two_albums_leaves_only_a_pick_behind(cur, library, template, picked):
     """The files of one album re-tagged as two: each half moves to its own
-    album. The album they left goes with the slots their tags wrote — unless
-    the seed picked it, whose slots are not the copy's to take."""
+    album. The album they left, held by nothing, goes — unless the seed
+    picked it."""
     _clean(cur)
     files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
              for i in (1, 2, 3, 4)]
     _scan()
-    _materialise(cur)
     if picked:
         _pick(cur, "LP")
     for n, f in enumerate(files):
         _tag(f, album="North" if n < 2 else "South", tracknumber=n % 2 + 1)
     _scan()
     halves = [("North", 1, []), ("South", 1, [])]
-    assert _album_rows(cur) == ([("LP", 0, ["tag"] * 4)] if picked else []) + halves
+    assert _album_rows(cur) == ([("LP", 0, [])] if picked else []) + halves
     assert _picked(cur) == (["LP"] if picked else [])
 
 
@@ -593,8 +544,8 @@ def test_a_folder_retagged_into_two_albums_leaves_only_a_pick_behind(cur, librar
 def test_a_superseded_copy_leaves_an_album_its_tracklist_holds(cur, library, template, held_by):
     """The CUE supersede's album delete asked only for copies: an album
     MusicBrainz wrote a tracklist for went with its slots when a sheet's
-    removal emptied its copy, and so would a pick's. It asks for slots as
-    every other album delete does."""
+    removal emptied its copy, and so would a pick. It asks for slots and
+    picks as every other album delete does."""
     _clean(cur)
     d = library / "A" / "Live"
     _flac(template, d / "image.flac", "The Whole Set", "Aurora", "Live (image)", track=1)
@@ -604,18 +555,16 @@ def test_a_superseded_copy_leaves_an_album_its_tracklist_holds(cur, library, tem
                      '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:01:00\n')
     _scan()
     if held_by == "mb":
-        cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position)
-                       SELECT av.album_id, mf.track_id, 1, mf.track_number
-                         FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id""")
+        _mint(cur)
     else:
-        _materialise(cur)
         _pick(cur, "Live")
-    slots = ["mb", "mb"] if held_by == "mb" else ["tag", "tag"]
+    slots = [1, 2] if held_by == "mb" else []
     assert _album_rows(cur) == [("Live", 1, slots)]
 
     sheet.unlink()
     assert _scan()["superseded"] == 2
     assert _album_rows(cur) == [("Live", 0, slots), ("Live (image)", 1, [])]
     cur.execute("SELECT title FROM tracks ORDER BY 1")
-    assert cur.fetchall() == [("Open",), ("The Whole Set",), ("Two",)]
+    assert cur.fetchall() == ([("Open",), ("The Whole Set",), ("Two",)] if held_by == "mb"
+                              else [("The Whole Set",)])
     assert _picked(cur) == (["Live"] if held_by == "pick" else [])

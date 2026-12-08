@@ -408,7 +408,7 @@ def test_the_notary_waits_and_signs_once_for_what_woke_it_meanwhile(monkeypatch)
     import notary
     n = notary._Notary()
     signed = []
-    monkeypatch.setattr(n, "_sign", lambda reasons, full: signed.append((time.monotonic(), list(reasons))))
+    monkeypatch.setattr(n, "_sign", lambda reasons: signed.append((time.monotonic(), list(reasons))))
     monkeypatch.setattr(n, "_stamp_if_due", lambda: None)
     monkeypatch.setattr(n, "_next_attempt", lambda: None)
     load_meter.listening.set(True)
@@ -429,7 +429,7 @@ def test_the_notary_waits_and_signs_once_for_what_woke_it_meanwhile(monkeypatch)
 def test_a_notary_waiting_for_the_music_stops_at_once(monkeypatch):
     import notary
     n = notary._Notary()
-    monkeypatch.setattr(n, "_sign", lambda reasons, full: pytest.fail("signed while it stopped"))
+    monkeypatch.setattr(n, "_sign", lambda reasons: pytest.fail("signed while it stopped"))
     monkeypatch.setattr(n, "_next_attempt", lambda: None)
     monkeypatch.setattr(n, "_drop_conn", lambda: None)
     load_meter.listening.set(True)
@@ -583,7 +583,7 @@ def test_the_wakes_that_come_while_a_timed_stamp_waits_for_the_music_are_signed(
     import notary
     n = notary._Notary()
     signed, stamps = [], []
-    monkeypatch.setattr(n, "_sign", lambda reasons, full: signed.append((list(reasons), full)))
+    monkeypatch.setattr(n, "_sign", lambda reasons: signed.append(list(reasons)))
     monkeypatch.setattr(n, "_stamp_if_due", lambda: stamps.append(1))
     due = [time.time()]                       # the stamp's deadline: now
     monkeypatch.setattr(n, "_next_attempt", lambda: due.pop() if due else None)
@@ -591,12 +591,12 @@ def test_the_wakes_that_come_while_a_timed_stamp_waits_for_the_music_are_signed(
     t = n._thread = threading.Thread(target=n._loop, daemon=True)
     t.start()
     assert _until(lambda: load_meter.listening._cond._waiters)   # the timed wake, held
-    n.wake("background pass", full=True)
+    n.wake("background pass")
     load_meter.listening.set(False)
     assert _until(lambda: signed)
     n.stop()
     t.join(WAIT)
-    assert signed == [(["background pass"], True)] and stamps
+    assert signed == [["background pass"]] and stamps
 
 
 def test_a_watcher_event_during_a_listen_leaves_a_removals_outcome_on_the_screen(main_module, scans):

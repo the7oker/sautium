@@ -2,7 +2,7 @@
 launcher settles its identity there, through IdentitySettling, before P2P
 runs): the key on disk is the identity, and the database is not read; with
 none, a database that says nothing of an identity gets a new one; one that
-holds a seal of this node's own — its analysis, its canon rows, its witness
+holds a seal of this node's own — its analysis, its recording bindings, its witness
 statements — or the key its last P2P run held gets none, and only the owner's
 choice (generate_identity) makes one; a database that cannot be read decides
 nothing. A new identity is never written over a key, and the info of one
@@ -82,20 +82,12 @@ def _record(cur, kind, source, seal=(None, None)) -> None:
                        VALUES (%s, 99.0, %s, %s, %s)""", (track, source, *seal))
 
 
-def _canon(cur, kind, imported=False) -> None:
-    """A sealed canon row of `kind`: an album, a tracklist row, a recording binding."""
-    album, track = str(uuid.uuid4()), _track(cur)
-    seal = SEAL if kind == "albums" else (None, None)
-    cur.execute("""INSERT INTO albums (id, title, author_pubkey, signature, imported)
-                   VALUES (%s, 'a', %s, %s, %s)""", (album, *seal, imported))
-    if kind == "album_tracks":
-        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, author_pubkey,
-                                                 signature, imported)
-                       VALUES (%s, %s, 1, %s, %s, %s)""", (album, track, *SEAL, imported))
-    elif kind == "track_mbids":
-        cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, author_pubkey, signature,
-                                                imported)
-                       VALUES (%s, %s, %s, %s, %s)""", (str(uuid.uuid4()), track, *SEAL, imported))
+def _binding(cur, imported=False) -> None:
+    """A sealed canon row: a recording binding, the one the canon seals
+    (the album layer's seals went 2026-12-08, CARRY-BY-ID-1)."""
+    cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, author_pubkey, signature,
+                                            imported)
+                   VALUES (%s, %s, %s, %s, %s)""", (str(uuid.uuid4()), _track(cur), *SEAL, imported))
 
 
 UNREACHABLE = "postgresql://nobody:none@127.0.0.1:1/none"
@@ -170,14 +162,13 @@ def test_a_key_without_its_info_is_the_identity_and_gets_the_info_again(conn, sc
 
 def test_no_identity_over_no_seal_of_this_nodes_own_gets_a_new_one(conn, scratch_dsn, folder):
     """Its own analysis unsealed, another author's sealed under an imported
-    source and its canon rows imported: nothing says the node ever had an
+    source and its binding imported: nothing says the node ever had an
     identity. The info an identity left without its key is moved aside."""
     with conn.cursor() as cur:
         for kind in ("segments", "features", "instruments"):
             _record(cur, kind, _source(cur, _track(cur)))
             _record(cur, kind, _source(cur, _track(cur), imported=True), SEAL)
-        for kind in ("albums", "album_tracks", "track_mbids"):
-            _canon(cur, kind, imported=True)
+        _binding(cur, imported=True)
     folder.mkdir(parents=True)
     (folder / "node_info.json").write_text('{"username": "gone"}')
     assert node_identity.ensure_identity(scratch_dsn) == "minted"
@@ -205,11 +196,10 @@ def test_no_identity_over_seals_of_its_own_gets_none_until_the_owner_chooses(
     assert node_identity.ensure_identity(scratch_dsn) == "present"
 
 
-@pytest.mark.parametrize("kind", ["albums", "album_tracks", "track_mbids"])
-def test_a_seal_on_its_own_canon_says_the_node_had_an_identity(conn, scratch_dsn, folder, kind):
+def test_a_seal_on_its_own_canon_says_the_node_had_an_identity(conn, scratch_dsn, folder):
     """The canon's seals are no analysis: the cutover's check leaves them out."""
     with conn.cursor() as cur:
-        _canon(cur, kind)
+        _binding(cur)
         cur.execute(node_identity.SEALED_FIRST_HAND_SQL)
         assert cur.fetchone()[0] is False
         cur.execute(node_identity.OWN_SEALS_BY_SQL, {"key": SEAL[0]})

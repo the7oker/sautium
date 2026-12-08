@@ -610,13 +610,10 @@ def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatc
     with conn.cursor() as cur:
         for rank, scores in ((1, SCORES), (2, None)):
             track, album = _track(cur), str(uuid.uuid4())
-            root = seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()),
-                              instruments=scores)
-            cur.execute("""INSERT INTO albums (id, title, signature, batch_root)
-                           VALUES (%s, %s, %s, %s)""", (album, f"Pick {rank}", "5e" * 64, root))
-            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms,
-                                                     signature, batch_root)
-                           VALUES (%s, %s, 1, 95000, %s, %s)""", (album, track, "5e" * 64, root))
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=scores)
+            cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"Pick {rank}"))
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
+                           VALUES (%s, %s, 1, 95000)""", (album, track))
             cur.execute("INSERT INTO album_descriptions (album_id, source, summary) "
                         "VALUES (%s, 'test', 'A pick')", (album,))
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
@@ -640,16 +637,14 @@ def test_the_coverage_reads_the_bindings(conn, monkeypatch):
     with conn.cursor() as cur:
         for rank, own in ((1, True), (2, False), (3, True)):
             track, album = _track(cur), str(uuid.uuid4())
-            root = seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()),
-                              instruments=SCORES, first_hand=own)
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()),
+                       instruments=SCORES, first_hand=own)
             if rank < 3:
                 cur.execute("UPDATE track_mbids SET signature = NULL, batch_root = NULL "
                             "WHERE track_id = %s", (track,))
-            cur.execute("""INSERT INTO albums (id, title, signature, batch_root)
-                           VALUES (%s, %s, %s, %s)""", (album, f"Pick {rank}", "5e" * 64, root))
-            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms,
-                                                     signature, batch_root)
-                           VALUES (%s, %s, 1, 95000, %s, %s)""", (album, track, "5e" * 64, root))
+            cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"Pick {rank}"))
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
+                           VALUES (%s, %s, 1, 95000)""", (album, track))
             cur.execute("INSERT INTO album_descriptions (album_id, source, summary) "
                         "VALUES (%s, 'test', 'A pick')", (album,))
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
@@ -682,15 +677,15 @@ def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_
         for title, rec in zip(("Harbour Song High Definition Audio", "Low Tide High Definition Audio",
                                "Fifty-Fifty Ferry"), recs):
             track = _track(cur, title)
-            tracks.append((track, rec, seal_track(cur, AUTHOR, track, MODEL, recording=rec, instruments=SCORES)))
-        cur.execute("""INSERT INTO albums (id, title, musicbrainz_id, signature, batch_root)
-                       VALUES (%s, 'Lanterns', %s, %s, %s)""", (album, group, "5e" * 64, tracks[0][2]))
+            seal_track(cur, AUTHOR, track, MODEL, recording=rec, instruments=SCORES)
+            tracks.append((track, rec))
+        cur.execute("""INSERT INTO albums (id, title, musicbrainz_id)
+                       VALUES (%s, 'Lanterns', %s)""", (album, group))
         cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'test', 'A pick')",
                     (album,))
-        for n, (track, rec, root) in enumerate(tracks, 1):
-            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms,
-                                                     signature, batch_root)
-                           VALUES (%s, %s, %s, %s, 95000, %s, %s)""", (album, track, n, rec, "5e" * 64, root))
+        for n, (track, rec) in enumerate(tracks, 1):
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms)
+                           VALUES (%s, %s, %s, %s, 95000)""", (album, track, n, rec))
     monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [{"rank": 1, "owned_on_master": False}]})
     fatal, warns, report = seed_export._coverage(conn, [
         {"rank": 1, "tier": 1, "artist": "Vesper Lane", "title": "Lanterns", "analysis_waiver": False,
@@ -885,21 +880,19 @@ def test_the_tree_imports_the_bundle_its_digest_names_whatever_the_exporter_make
 # COPY-SLOTS-1 (2026-12-07): the master's slot of a recording moved from the
 # phantom track onto its copy's, so seed v5 names another track at the place
 # a node that took seed v4 — or minted the album itself under the same id —
-# holds. The author's row takes the place (its seal with it) and the node's
+# holds. The author's row takes the place and the node's
 # track there folds into the incoming one; before, ON CONFLICT DO NOTHING
 # kept the old track on the slot without analysis and the new one floated.
 
 def _copy_pick(cur, title, recording):
     """The master after the fold: the pick's one slot on the copy's track,
-    sealed with its analysis. (the track, the pick)."""
+    its analysis sealed. (the track, the pick)."""
     track = _track(cur, title)
-    root = seal_track(cur, AUTHOR, track, MODEL, recording=recording, instruments=SCORES)
+    seal_track(cur, AUTHOR, track, MODEL, recording=recording, instruments=SCORES)
     album = str(uuid.uuid4())
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Lanterns')", (album,))
-    cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms,
-                                             author_pubkey, signature, batch_root)
-                   VALUES (%s, %s, 1, %s, 95000, %s, %s, %s)""",
-                (album, track, recording, pub(AUTHOR), "5e" * 64, root))
+    cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms)
+                   VALUES (%s, %s, 1, %s, 95000)""", (album, track, recording))
     return track, {"album_id": album, "tier": 1, "rank": 1, "artist": "a", "title": "Lanterns",
                    "owned_on_master": False}
 
@@ -913,8 +906,8 @@ def _held_before(node, album, recording, *, copy=False):
         cur.execute("INSERT INTO albums (id, title, imported) VALUES (%s, 'Lanterns', true)", (album,))
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Gulls')", (old,))
         cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms,
-                                                 signature, imported)
-                       VALUES (%s, %s, 1, %s, 95000, %s, true)""", (album, old, recording, "4e" * 64))
+                                                 imported)
+                       VALUES (%s, %s, 1, %s, 95000, true)""", (album, old, recording))
         cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
                     "VALUES (%s, now(), true, 'sautium')", (old,))
         cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'core')", (old,))
@@ -927,7 +920,7 @@ def _held_before(node, album, recording, *, copy=False):
 
 def _place(node, album):
     with node.cursor() as cur:
-        cur.execute("""SELECT at.track_id::text, at.signature, t.title FROM album_tracks at
+        cur.execute("""SELECT at.track_id::text, t.title FROM album_tracks at
                          JOIN tracks t ON t.id = at.track_id WHERE at.album_id = %s""", (album,))
         return cur.fetchall()
 
@@ -943,7 +936,7 @@ def test_a_node_that_took_seed_v4_converges_on_the_slot_s_new_track(conn, fresh_
     old = _held_before(node, pick["album_id"], recording)
     with caplog.at_level(logging.INFO, logger="seed_import"):
         assert _apply_seed(name, node, bundle, monkeypatch)["complete"]
-    assert _place(node, pick["album_id"]) == [(new, "5e" * 64, "Gulls High Definition Audio")]
+    assert _place(node, pick["album_id"]) == [(new, "Gulls High Definition Audio")]
     with node.cursor() as cur:
         cur.execute("SELECT count(*) FROM tracks WHERE id = %s", (old,))
         assert cur.fetchone() == (0,)
@@ -955,7 +948,7 @@ def test_a_node_that_took_seed_v4_converges_on_the_slot_s_new_track(conn, fresh_
     assert any("took the place of this node's track of their recording: 1 (1 tracks merged in"
                in r.getMessage() for r in caplog.records)
     seed_import.insert_structural(node, bundle["structural"])
-    assert _place(node, pick["album_id"]) == [(new, "5e" * 64, "Gulls High Definition Audio")]
+    assert _place(node, pick["album_id"]) == [(new, "Gulls High Definition Audio")]
 
 
 def test_a_node_s_own_copy_keeps_its_slot_and_another_recording_s_place_is_kept_and_said(
