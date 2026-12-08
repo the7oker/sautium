@@ -64,8 +64,8 @@ and keeps the person's answers.
   filter when its first start was (the first play may pay a build across
   rate families), and its long pauses said. So is one whose silence beside
   theirs, read from the warm-up, is over 10 s (SILENCE_MAX_S, search.need;
-  AB-3 § 0.19) — their own over it is kept and said, each candidate then
-  held to its own need. The lead is LEAD_MIN_S, one for the sitting. A step's P is its slowest end, start and resume plus
+  AB-3 § 0.19; over it in the pair alone, out of the pair's list) — their
+  own over it is kept and said, each candidate then held to its own need. The lead is LEAD_MIN_S, one for the sitting. A step's P is its slowest end, start and resume plus
   0.5 s (search.silence) — measured from where the sound before left the
   output, its last sounding frame plus its `d`, or from the person's tap
   when that came later.
@@ -124,6 +124,7 @@ line at info names a filter heard or a pick.
 """
 
 import logging
+import math
 import random
 import threading
 import time
@@ -475,7 +476,8 @@ class Sitting:
         self._answers = 0         # duels answered: A3-9 says they stand
         self._slip_n = 0
         self.left_rates: Dict[str, int] = {}
-        self.left_pauses: Dict[str, float] = {}
+        # the pause a filter left with, by the form whose bound it passed
+        self.left_pauses: Dict[str, Dict[str, float]] = {"pair": {}, "chain": {}}
         # A replay playing: the next is taken once it is over (ask)
         self._replaying = False
         # The speed plays under way (the warm-up's line, A3-10), and the
@@ -622,7 +624,8 @@ class Sitting:
         if second not in {f.name for f in self.second_list.candidates}:
             why = next((r for r, names in self.second_list.left_out.items() if second in names), None)
             raise Refused(f"{second} cannot be compared here: "
-                          + (self._reason_words(why, second) if why else "HQPlayer does not list it now"))
+                          + (self._reason_words(why, second, **self._left_with(second, True)) if why
+                             else "HQPlayer does not list it now"))
         self.second = second
 
     # -- the thread ---------------------------------------------------------------------
@@ -1006,7 +1009,9 @@ class Sitting:
         SILENCE_MAX_S leaves (AB-3 § 0.19) — read once the warm-up is over,
         their start measured again by then. Their own over the bound is kept
         and said (`own_long`): beside it every candidate would pass, so each
-        is held to its own need alone."""
+        is held to its own need alone. The pair's round plays two resumes and
+        an end, the chain's step one of each: one over it in the pair alone
+        leaves the pair's list, the chain's need may be within (M1)."""
         own = self.timings[self.yours]
         own_long = self._need(own, own) > search.SILENCE_MAX_S
         for name in names:
@@ -1016,8 +1021,8 @@ class Sitting:
             pause = self._need(t, t) if own_long else self._need(own, t)
             if pause > search.SILENCE_MAX_S:
                 del self.timings[name]
-                self.left_pauses[name] = pause
-                self._leave("long_pause", name, pause=pause)
+                self.left_pauses[self.form][name] = pause
+                self._leave("long_pause", name, whole=self.form == "chain", pause=pause)
 
     def _need(self, a: search.Timing, b: search.Timing) -> float:
         return search.need(a, b, self.form, self.lead_s)
@@ -1134,17 +1139,20 @@ class Sitting:
         except _WarmLate:
             return time.monotonic()
 
-    def _leave(self, reason: str, name: str, **kw) -> None:
-        """Out of the sitting, whichever form asked for it, said with its reason."""
-        self._gone.add(name)
-        for screened in (self.screened, self.second_list):
+    def _leave(self, reason: str, name: str, whole: bool = True, **kw) -> None:
+        """Out of the sitting, whichever form asked for it, said with its
+        reason; `whole` False, out of the pair's list alone (a pause only
+        the pair's round makes too long: review round 1, M1)."""
+        if whole:
+            self._gone.add(name)
+        for screened in (self.screened, self.second_list) if whole else (self.second_list,):
             if name not in sum(screened.left_out.values(), []):
                 screened.leave(reason, name)
             screened.candidates = [f for f in screened.candidates if f.name != name]
-        if name in self.__dict__.get("pool", []):
+        if whole and name in self.__dict__.get("pool", []):
             self.pool.remove(name)
         # in place: a chain going searches the same one
-        if "search" in self.__dict__ and name in self.search.pool:
+        if whole and "search" in self.__dict__ and name in self.search.pool:
             self.search.pool.remove(name)
         if self.second == name:
             self.second = None
@@ -1847,13 +1855,19 @@ class Sitting:
                                     out=rate_name(self.ctx["rate_out"]),
                                     other=other or "another one",
                                     rate=rate_name(kw.get("rate") or self.ctx["rate_out"]),
-                                    pause=f"{kw.get('pause') or 0:.0f}",
+                                    pause=math.ceil(kw.get("pause") or 0),
                                     from_rate=rate_name(f.implied_from) if f and f.implied_from else "")
 
     def _left_out(self, screened: search.Screened) -> List[Dict[str, str]]:
-        return [{"name": n, "why": self._reason_words(r, n, rate=self.left_rates.get(n),
-                                                     pause=self.left_pauses.get(n))}
+        return [{"name": n, "why": self._reason_words(r, n, **self._left_with(n, screened is self.second_list))}
                 for r, names in list(screened.left_out.items()) for n in list(names)]
+
+    def _left_with(self, name: str, pair: bool) -> Dict[str, Any]:
+        """What a filter's reason names: the rate it played at, the pause
+        it left with — the pair's list's, the pair's when it passed there."""
+        pauses = self.left_pauses
+        return {"rate": self.left_rates.get(name),
+                "pause": (pair and pauses["pair"].get(name)) or pauses["chain"].get(name)}
 
     def view(self) -> Dict[str, Any]:
         """The sheet's state (GET /api/hqplayer/ab), read whole at every

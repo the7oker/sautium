@@ -1440,9 +1440,13 @@ the owner's design.
   forgets across a long silence; at PCM 1x sinc-M's output delay of 36.7 s
   made the pair's silence 40–77 s, and the chain, which waits on the same
   delay, would need about 39 s): "Its delay here makes the pause {n} s:
-  too long to compare by ear". The person's own filter over it is kept,
-  and the sheet says up front that every pause is at least that long; each
-  candidate is then held to the bound by its own need. The lead is
+  too long to compare by ear". The pair's round plays two resumes and an
+  end, the chain's step one of each, so one over it in the pair alone
+  leaves only the pair's list. The person's own filter over it is kept,
+  and the sheet says up front that the pauses around it are about that
+  long; each candidate is then held to the bound by its own need. Two
+  candidates are not held to it beside each other (a chain's step between
+  two of them may be longer). The lead is
   0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
   HQPlayer 6.3.1, engine 6.4.2, through the capture stand: 72 of 72
   pauses held at its start in PCM 1x, PCM 16x and SDM, every mark read,

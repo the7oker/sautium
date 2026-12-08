@@ -992,6 +992,26 @@ def test_their_own_filter_over_the_pause_bound_keeps_the_sitting_and_says_so(ab,
     assert s.pool and all(search_need(s, s.timings[n], s.timings[n]) <= 2.5 for n in s.pool)
 
 
+def test_a_second_left_for_the_pairs_pause_stays_in_the_chain_its_need_there_within(ab, monkeypatch):
+    """Review round 1, M1: the bound is read in the form that asked — a
+    second out of the pair (two of its resumes and ends in a round) is the
+    chain's when its need there is within; asked for again as the pair's
+    second, the refusal says its pause (M2)."""
+    monkeypatch.setattr(S, "SILENCE_MAX_S", 3.6)
+    ab.fake.params["sinc-M"] = Params(d=2.5)
+    hqp_ab.open_sitting("pair", "sinc-M")
+    v = ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    assert v["second"] is None and "sinc-M" in {r["name"] for r in v["seconds"]["left_out"]}
+    hqp_ab.command("form", form="chain")
+    assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and hqp_ab.view()["phase"] == "ready", 60)
+    assert "sinc-M" in s.pool and _needs(s, "sinc-M") <= 3.6, {n: _needs(s, n) for n in s.timings}
+    hqp_ab.command("form", form="pair", second="sinc-M")
+    said = "sinc-M cannot be compared here: Its delay here makes the pause "
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line", "").startswith(said), 60), hqp_ab.view()["say"]
+    assert float(hqp_ab.view()["say"]["line"][len(said):].split(" s")[0]) > 3.6, hqp_ab.view()["say"]
+
+
 def test_their_filters_slow_first_play_is_measured_again_after_another(ab, monkeypatch):
     """§3.2, Q2: the warm-up's first play follows whatever HQPlayer held —
     a build across rate families no fragment pays. Over the cap, their
@@ -2202,3 +2222,4 @@ def test_a_speed_play_that_reads_nothing_leaves_the_filter_and_a_stop_in_one_put
     ab.wait_phase("ended", "result")
     assert ab.wait(lambda: ab.fake.state == int(PlaybackState.STOPPED) and ab.fake.volume == before, 30), \
         (ab.fake.state, ab.fake.volume, before)
+
