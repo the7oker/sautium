@@ -1052,7 +1052,7 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     its slots where they are (`ambiguous`). The file's track keeps its
     credits (its primaries are the file's). A moved slot another node
     gave stays `imported`: its place and recording are its author's, its
-    track the file's (a seed pick's skip reads it, D1). The mirror of
+    track the file's. The mirror of
     `slots_off_owned`, and a state as it is: idempotent, a slot on its
     file's track is not one."""
     from credits import lock_credits

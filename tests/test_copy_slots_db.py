@@ -460,16 +460,16 @@ def test_the_release_of_the_plan_s_group_lands_only_where_the_album_holds_that_g
     """On a node fed by slices the apply keeps the release that covered the
     album on its copies — of the group the album then holds: none where a
     minted group stays against the plan's other one, none where an album
-    another node gave keeps no group, the release where the plan agrees."""
+    another node gave keeps its group against the plan's, the release where
+    the plan agrees."""
     from canon import confirm
     monkeypatch.setattr(confirm, "required", lambda: True)
     with _cur(node) as cur:
         minted, group = _grouped(cur, None)
-        authored, _ = _grouped(cur, None, authored=True)
-        cur.execute("UPDATE albums SET musicbrainz_id = NULL WHERE id = %s", (authored,))
+        authored, given = _grouped(cur, "overlap_verified", authored=True)
         _apply([(minted, group)], mbid(), release=mbid())
-        _apply([(authored, None)], mbid(), release=mbid())
-        assert _group(cur, authored)[0] is None
+        _apply([(authored, given)], mbid(), release=mbid())
+        assert _group(cur, authored)[0] == given
         cur.execute("SELECT count(*) AS n FROM album_variants WHERE release_mbid IS NOT NULL")
         assert cur.fetchone()["n"] == 0
         release = mbid()
@@ -483,8 +483,9 @@ def test_a_minted_group_the_apply_cleared_comes_back_from_the_tracklist_the_albu
     """The master's seed pick: the mint's group cleared, its
     slots MusicBrainz's one release's whole tracklist. The canon pass takes
     the group back, as the mint wrote it (no confidence); an album whose
-    slots are a part of a release's stays without, and so does one another
-    node gave without a group (its word is its author's)."""
+    slots are a part of a release's stays without; one another node gave
+    without a group is this node's to group (the author gave no group: only
+    a grouped album was ever sealed, CARRY-BY-ID-1)."""
     from canon import content
     from uuid_utils import artist_uuid
     with _cur(node) as cur:
@@ -496,8 +497,8 @@ def test_a_minted_group_the_apply_cleared_comes_back_from_the_tracklist_the_albu
         assert _group(cur, album)[:2] == (group, None)
         assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
         cur.execute("UPDATE albums SET musicbrainz_id = NULL, imported = true WHERE id = %s", (album,))
-        assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
-        cur.execute("UPDATE albums SET imported = false WHERE id = %s", (album,))
+        assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 1
+        cur.execute("UPDATE albums SET musicbrainz_id = NULL, imported = false WHERE id = %s", (album,))
         cur.execute("DELETE FROM album_tracks WHERE album_id = %s AND position = 4", (album,))
         assert content.regroup_minted_tracklists([str(artist_uuid(ARTIST))]) == 0
 

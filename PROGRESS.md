@@ -2741,13 +2741,14 @@ first-hand tracks, 1 671 of which pass the track-level conditions.
   the master's discography run writes it (owned or not, the edition its
   copy holds first; nothing written where the places agree — never
   compared by track, or `slots_onto_copies` would loop); a receiver takes
-  it whole from the seed's import and never re-mints it (a pick holding a
-  row the seed gave is skipped; a moved slot keeps `imported`). Seed v4 still imports (its seal columns are not read);
+  it whole from the seed's import and never re-mints it (the pick rule
+  runs on the master alone; a moved slot keeps `imported`). Seed v4 still imports (its seal columns are not read);
   seed v5 waits for the master to run the release that carries this.
-- **An imported album is its author's word** (`AUTHORED_ELSEWHERE`, B-267
-  (b)): `imported`, the seal it was read by being gone — but a share's
-  owned album that arrives with no group and no slot takes its group from
-  this node's mint, then MusicBrainz's tracklist on the shared tracks.
+- **An imported album's group is its author's word** (`AUTHORED_ELSEWHERE`,
+  B-267 (b)): `imported` with a group — the rows the seal held, only a
+  grouped album having been sealed. One that came with no group (a share's
+  owned album MusicBrainz gave no places) takes its group from this node,
+  then MusicBrainz's tracklist on the shared tracks.
 - **The print** is tamper-evidence and the public statement of the audio
   analysed, never a match against the receiver's audio
   (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301); the

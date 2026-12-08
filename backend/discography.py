@@ -53,6 +53,7 @@ import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_
 from psycopg2.extras import execute_values
 
 from db_pool import db_execute, db_query, db_query_one, get_conn
+from desktop.p2p import master_node
 from mb_dump_load import MB_LOAD_LOCK_KEY
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
@@ -328,14 +329,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                 WHERE NOT EXISTS (
                     SELECT 1 FROM album_variants av WHERE av.album_id = albums.id
                 )
-                  -- a row another author gave, but one that came with no
-                  -- group and no tracklist: a share's owned album MusicBrainz
-                  -- gave no places, which the mint gives its group (the
-                  -- tracklist follows, on the shared tracks its ids name)
-                  AND (NOT {AUTHORED_ELSEWHERE.format(a="albums")}
-                       OR (albums.musicbrainz_id IS NULL
-                           AND NOT EXISTS (SELECT 1 FROM album_tracks ats
-                                            WHERE ats.album_id = albums.id)))
+                  AND NOT {AUTHORED_ELSEWHERE.format(a="albums")}
                   AND (albums.musicbrainz_id IS NULL
                        OR NOT (albums.musicbrainz_id::text = ANY(%(shelf)s)))
             RETURNING id, (xmax = 0) AS inserted
@@ -1579,21 +1573,18 @@ def sync_artist_discography(artist_id, artist_name: str,
             stats["skipped_owned"] += 1
 
     stats["found"] = len(missing)
-    # The seed's picks among the artist's groups, owned or not: their
-    # tracklists are MusicBrainz's, written whole (below) — but for a pick
-    # that holds a row another node gave: that tracklist is its author's,
-    # written whole by the seed's import (seed_import._clear_pick_places), and
-    # a re-mint here would re-key the author's tracks and shed the seals of
-    # their imported analysis (B-262; review round 1). A seed's slot keeps
-    # `imported` when slots_onto_copies moves it onto a copy's track: the
-    # place is still its author's.
+    # The seed's picks among the artist's groups, owned or not, on the master
+    # alone: a pick's tracklist is MusicBrainz's as the master derives it. A
+    # receiver takes it whole from the seed (seed_import._clear_pick_places)
+    # and never re-mints it — its own derivation (its copy's edition, its dump)
+    # would differ, re-key the author's tracks and shed the seals of their
+    # imported analysis (B-262; review rounds 1–3: an `imported` mark on the
+    # rows is not enough, a 0.3.6 settle having cleared it on a copy's).
     picks = {r["album_id"]: r["rg_mbid"] for r in db_query("""
         SELECT sp.album_id::text AS album_id, al.musicbrainz_id::text AS rg_mbid
           FROM seed_picks sp JOIN albums al ON al.id = sp.album_id
-         WHERE al.musicbrainz_id = ANY(CAST(%(rgs)s AS uuid[]))
-           AND NOT EXISTS (SELECT 1 FROM album_tracks x
-                            WHERE x.album_id = sp.album_id AND x.imported)""",
-        {"rgs": sorted(candidates)})} if candidates else {}
+         WHERE al.musicbrainz_id = ANY(CAST(%(rgs)s AS uuid[]))""",
+        {"rgs": sorted(candidates)})} if candidates and master_node.is_master() else {}
     phantoms: List[tuple] = []  # (album_id, rg_mbid)
     for rg, mbid in missing.values():
         if not _has_tracklist(rg["rg_mbid"]):
@@ -1941,6 +1932,11 @@ if __name__ == "__main__":
                         help="with --remint-tracklists: only albums of this album "
                              "artist, e.g. 'Various Artists'")
     args = parser.parse_args()
+    from config import settings
+    from p2p_identity import master_refusal
+    refusal = master_refusal(settings)  # this process's role, as a start decides it
+    if refusal:
+        raise SystemExit(refusal)
     if args.remint_tracklists:
         print(remint_tracklists(artist_name=args.artist, limit=args.limit))
     elif args.tracklists:

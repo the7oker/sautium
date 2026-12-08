@@ -1,12 +1,13 @@
-"""A seed pick's tracklist is MusicBrainz's, written whole (CARRY-BY-ID-1):
-the discography run writes it over the rows this node wrote — its own mint
-of another release, a copy's tags of before — for a pick owned or not, and
-writes nothing where the rows already are its places; for a pick held as a
-copy, the edition holding the copy's recordings; never over a row another
-node gave (the seed's, written whole by its import — a re-mint would re-key
-the author's tracks and shed the seals of their analysis). The seed's import
-lands a pick's tracklist as the bundle states it, and a bundle of seed v4's
-shape (seal columns on its albums and slots) still imports. On a real PostgreSQL built from the migrations, a node with the
+"""A seed pick's tracklist is MusicBrainz's as the master derives it
+(CARRY-BY-ID-1): the master's discography run writes it over the rows it
+wrote — its own mint of another release, a copy's tags of before — for a
+pick owned or not, and writes nothing where the rows already are its places;
+for a pick held as a copy, the edition holding the copy's recordings. A
+receiver takes it whole from the seed and its run never re-mints it (a
+re-mint would re-key the author's tracks and shed the seals of their
+analysis). The seed's import lands a pick's tracklist as the bundle states
+it, and a bundle of seed v4's shape (seal columns on its albums and slots)
+still imports. On a real PostgreSQL built from the migrations, a node with the
 dump (tests/mb_fakes.py) — skipped without a cluster."""
 
 import sys
@@ -57,6 +58,13 @@ def node(scratch_dsn, monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture
+def master(monkeypatch):
+    """This process decided it is the master (the seed's author)."""
+    from desktop.p2p import master_node
+    monkeypatch.setattr(master_node, "_role", True)
+
+
 def _bound(cur, artist_id: str) -> None:
     cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
                 (A, artist_id))
@@ -105,9 +113,10 @@ def _pick_with_rows(cur, imported: bool) -> tuple:
     return aid, album
 
 
-def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node):
-    """A pick with no copy, holding this node's own rows of another release:
-    the run writes MusicBrainz's tracklist whole; the next writes nothing."""
+def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node, master):
+    """A pick with no copy, holding the master's own rows of another
+    release: the run writes MusicBrainz's tracklist whole; the next writes
+    nothing."""
     from discography import sync_artist_discography
     with node.cursor() as cur:
         aid, album = _pick_with_rows(cur, imported=False)
@@ -124,12 +133,14 @@ def test_a_picks_tracklist_is_written_whole_over_the_rows_it_held_and_once(node)
         assert _slots(cur, album) == MUSICBRAINZ and _written(cur, album) == written
 
 
-def test_a_pick_holding_the_seeds_rows_is_left_as_its_author_wrote_it(node):
-    """The same rows, imported: the seed's tracklist stands, its tracks keep
-    their ids (and their analysis its seals)."""
+@pytest.mark.parametrize("imported", [True, False], ids=["seeds", "unmarked"])
+def test_a_receivers_run_never_re_mints_a_pick(node, imported):
+    """The same rows on a node that is not the master — the seed's, or rows
+    a 0.3.6 settle made unmarked: the tracklist stands, its tracks keep their
+    ids (and their analysis its seals)."""
     from discography import sync_artist_discography
     with node.cursor() as cur:
-        aid, album = _pick_with_rows(cur, imported=True)
+        aid, album = _pick_with_rows(cur, imported=imported)
         held = _slots(cur, album)
 
     run = sync_artist_discography(aid, ARTIST)
@@ -138,7 +149,7 @@ def test_a_pick_holding_the_seeds_rows_is_left_as_its_author_wrote_it(node):
         assert _slots(cur, album) == held
 
 
-def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node):
+def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node, master):
     """Two editions of two tracks and one of three: with its copy's files not
     bound yet the pick is the two (the most releases' shape); once they are
     — their recordings all on the three — the next run makes it the three,
@@ -184,7 +195,7 @@ def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node):
                                   (3, files["Bonus Demo"])]
 
 
-def test_a_copied_picks_tracklist_is_musicbrainzs_on_its_files_tracks_and_a_bonus_file_writes_no_slot(node):
+def test_a_copied_picks_tracklist_is_musicbrainzs_on_its_files_tracks_and_a_bonus_file_writes_no_slot(node, master):
     """A pick the node holds a copy of, with a bonus track MusicBrainz's
     release has not: the tracklist is MusicBrainz's two places, on the
     copy's own tracks; the bonus file keeps its track and has no slot; the
@@ -317,9 +328,9 @@ def test_a_shared_owned_album_with_no_slots_takes_musicbrainzs_tracklist_on_the_
 def test_a_seed_pick_held_as_a_copy_stays_the_seeds_after_its_slots_move_onto_the_files(node):
     """A receiver that holds a copy of a pick: the seed's places land, and
     slots_onto_copies moves them onto the files' tracks (another edition's
-    words). They stay the author's (`imported`), so the discography run —
-    whose own choice here would be the copy's edition of three — writes
-    nothing over them."""
+    words). They stay the author's (`imported`); the discography run — whose
+    own choice here would be the copy's edition of three — writes nothing
+    over them, nor once a 0.3.6 settle had cleared the mark."""
     import seed_import
     from canon.occurrence import slots_onto_copies
     from database import SessionLocal
@@ -365,3 +376,10 @@ def test_a_seed_pick_held_as_a_copy_stays_the_seeds_after_its_slots_move_onto_th
         cur.execute("SELECT position, track_id::text, imported FROM album_tracks WHERE album_id = %s "
                     "ORDER BY position", (album,))
         assert cur.fetchall() == moved
+        cur.execute("UPDATE album_tracks SET imported = false WHERE album_id = %s", (album,))
+    run = sync_artist_discography(lib.id, ARTIST)
+    assert (run["status"], run["picks"]) == ("success", 0)
+    with node.cursor() as cur:
+        cur.execute("SELECT position, track_id::text FROM album_tracks WHERE album_id = %s "
+                    "ORDER BY position", (album,))
+        assert cur.fetchall() == [(p, t) for p, t, _ in moved]

@@ -10,9 +10,9 @@
 -- pass's materialiser since 2026-09-03) go where the album holds a copy: an
 -- owned album's page is its files, so they were on no page. Where they go on
 -- an album the seed picked, its artists are due for their discography run
--- again, which writes a pick's tracklist as MusicBrainz's, whole, where the
--- pick holds no row the seed gave (that one is its author's, and the next
--- seed's import writes it whole). A pick whose copy was removed keeps the
+-- again, which on the master writes a pick's tracklist as MusicBrainz's,
+-- whole (a receiver takes the master's from the seed, whose next import
+-- writes it whole). A pick whose copy was removed keeps the
 -- rows the removal spared, ordinary rows from here until that rule replaces
 -- them. Then `source` and its type go, being one value.
 --
