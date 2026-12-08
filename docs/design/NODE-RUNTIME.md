@@ -164,10 +164,19 @@ log among them, the kept logs' names among the facts), and since
 `hqplayer` a look, `hqplayer-start|stop|restart` on the ONE unit the host
 recorded in `./host/hqplayer.json` — written by `./sautium hqplayer`, the
 person's own unit adopted by its name and never written, or
-`sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>`, the
+`sautium-hqplayer.service` made —, and `hqplayer-set.<key>.<value>[.<key>.<value>…]`
+— one name a batch since 2026-12-08 (HQP-HERE-2 O1): made in one open, so a
+run of the agent takes a batch whole or, asked while it drains, at its next
+run, never a part; at most 240 bytes, every pair checked, and the batches one
+run takes refused together on any pair the allowlist refuses —, the
 settings its control does not reach written to `settings.xml` and its Qt
 `.conf` from the agent's allowlist with HQPlayer stopped, a copy kept,
-read back, put back on a failed start; no volume key; the node hears its
+read back, put back on a failed start; no volume key; since 2026-12-07
+(HQP-HERE-2) the allowlist is one list with the screen's rows
+(`host_channel.HQP_ROWS`, a test holds the two), the `start-*` keys write
+`<defaults>` (HQPlayer's start settings, values of its lists in bounded
+forms), and no write makes a combination HQPlayer 6.3 stops to ask about
+on its own screen; the node hears its
 DAC leave and return by the kernel's uevents and restarts a wedged
 HQPlayer at the return, `backend/hqp_here.py`) — asked by the NAME
 of an empty file in `./run/requests`,

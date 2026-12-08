@@ -3028,6 +3028,47 @@ def _phantom_track_queries(track_ids: list[str]) -> dict:
     }
 
 
+def _copy_track_queries(track_ids: list[str]) -> dict:
+    """TrackQuery per owned track no tracklist names, from a file of its
+    copy: its title and credit, the album the copy is of, the file's length
+    — the stream of a track of his own whose copy is not here now, as the
+    copy's tags wrote it a slot until CARRY-BY-ID-1 (2026-12-08). Keyed by
+    id, ids with no file absent."""
+    from streaming.base import TrackQuery
+    if not track_ids:
+        return {}
+    rows = _db_query("""
+        SELECT DISTINCT ON (t.id)
+               t.id::text AS track_id, t.title, f.duration_seconds,
+               al.title AS album, al.id::text AS album_id, al.cover_url,
+               (SELECT ar.name FROM track_artists ta
+                  JOIN artists ar ON ar.id = ta.artist_id
+                WHERE ta.track_id = t.id
+                ORDER BY (ta.role = 'primary') DESC LIMIT 1) AS artist
+        FROM tracks t
+        JOIN owned_files f ON f.track_id = t.id
+        JOIN album_variants av ON av.id = f.album_variant_id
+        JOIN albums al ON al.id = av.album_id
+        WHERE t.id = ANY(CAST(%(ids)s AS uuid[]))
+        ORDER BY t.id, (f.duration_seconds IS NOT NULL) DESC, al.id
+    """, {"ids": list(track_ids)})
+    album_ids = list({r["album_id"] for r in rows})
+    owners = _album_primary_artists(album_ids)
+    codes = _album_barcodes(album_ids)
+    players = _album_performers(album_ids)
+    return {
+        r["track_id"]: TrackQuery(
+            artist=r["artist"] or "", title=r["title"], album=r["album"],
+            artist_alts=_credit_alts(r["artist"], owners.get(r["album_id"], ())) if r["artist"] else (),
+            duration=float(r["duration_seconds"]) if r["duration_seconds"] else None,
+            track_id=r["track_id"], cover_url=r["cover_url"],
+            album_id=r["album_id"], album_artists=owners.get(r["album_id"], ()),
+            barcodes=codes.get(r["album_id"], ()),
+            performers=players.get(r["album_id"], ()))
+        for r in rows if r["title"]
+    }
+
+
 def _phantom_track_query(track_id: str, album_id: Optional[str] = None):
     """TrackQuery for one phantom track, or None. `album_id` is the album the
     row was clicked on: the query is then that album's own — the one its
@@ -3494,7 +3535,8 @@ def _stream_queries(slots: list) -> dict:
     """TrackQuery per (track_id, album_id) slot that streams, built per
     album — the slot's album keeps the edition the listener pressed — and a
     slot whose album does not list the track (or that names none) gets the
-    display edition. A slot no tracklist names is absent."""
+    display edition; an owned track no tracklist names, its copy's file's
+    (_copy_track_queries). A slot neither names is absent."""
     by_album: dict[Optional[str], list[str]] = {}
     for tid, album_id in slots:
         by_album.setdefault(album_id, []).append(tid)
@@ -3510,6 +3552,7 @@ def _stream_queries(slots: list) -> dict:
                 loose.append((tid, album_id))
     if loose:
         found = _phantom_track_queries([tid for tid, _a in loose])
+        found.update(_copy_track_queries([tid for tid, _a in loose if tid not in found]))
         for tid, album_id in loose:
             if tid in found:
                 out[(tid, album_id)] = found[tid]
@@ -3527,7 +3570,7 @@ def _reach_segments(rows: list) -> tuple[list, list]:
     'disk' | 'away') only where this node streams (substitute.streams; no
     provider answering right now is the streaming refusal, as for any
     stream) — where it does not, the row is left out with reason `not_here`
-    and its why, as is one no tracklist names (`nowhere`). Returns (segments, left); rows none of
+    and its why, as is one neither a tracklist nor a copy names (`nowhere`). Returns (segments, left); rows none of
     which makes a segment, every one left as not_here, are refused here
     (_not_here) — before the queue or the output is touched."""
     out = [r for r in rows if r.get("id") is None]

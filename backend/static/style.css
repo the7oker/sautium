@@ -4629,7 +4629,6 @@ a.am-kind { text-decoration: none; }
   flex-wrap: wrap;
   gap: calc(6 * var(--px));
 }
-.hqp-fav-chip,
 .hqp-chip-btn {
   display: inline-flex;
   align-items: center;
@@ -4660,24 +4659,6 @@ a.am-kind { text-decoration: none; }
   border-radius: 50%;
   background: var(--color-amber);
   flex: none;
-}
-.hqp-fav-chip.is-current {
-  background: var(--color-amber-weak);
-  border-color: var(--color-amber);
-  color: var(--color-amber);
-}
-.hqp-fav-chip.is-unavailable {
-  opacity: 0.4;
-  cursor: default;
-}
-.hqp-fav-chip.is-unavailable .hqp-fav-star { color: var(--color-text-dim); }
-.hqp-fav-star { color: var(--color-amber); font-size: calc(11 * var(--px)); }
-.hqp-fav-note {
-  margin: calc(-8 * var(--px)) 0 0;
-  padding: 0 calc(14 * var(--px)) calc(14 * var(--px));
-  font-size: var(--text-caption);
-  line-height: var(--lh-normal);
-  color: var(--color-text-dim);
 }
 
 .hqp-advanced {
@@ -4833,8 +4814,7 @@ a.am-kind { text-decoration: none; }
    at the edge of HQPlayer's range, and while HQPlayer holds the volume fixed. */
 .hqp-select:disabled,
 .hqp-row-tap:disabled,
-.hqp-vol-btn:disabled,
-.hqp-fav-chip:disabled { opacity: 0.45; cursor: default; }
+.hqp-vol-btn:disabled { opacity: 0.45; cursor: default; }
 .hqp-bench-table {
   width: 100%;
   border-collapse: collapse;

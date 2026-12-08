@@ -2346,6 +2346,10 @@ resolve's timing.
 
 ### A tracklist slot says who wrote it (2026-11-24)
 
+*Since 2026-12-08 (CARRY-BY-ID-1, below) no slot is a copy's: the
+materialiser, `source` and `drop_tag_slots` are gone, and a removed copy
+leaves an album held by nothing, which goes.*
+
 After "Remove albums that are away" a box held 18 copies, 436 albums and
 4 161 tracks with no file (PI-NODE-2D, F21): `album_tracks` has three
 writers — the MusicBrainz mint, the materialiser that writes an owned
@@ -2639,6 +2643,116 @@ header, 208 of them to a credit of several names.
   nominate — and the answer's arrival is the event (rule 6).
 - **Open**: the canon's defects the measure met (§ 0.8 of the record) are
   BACKLOG's, not this slice's.
+
+### A bought copy of a phantom takes its slots, and its album keeps its group (2026-12-07)
+
+COPY-SLOTS-1 (B-299): the owner bought lawful copies of albums the seed had
+as phantoms; scanned and analysed on the master, they left the seed report
+with gaps. The files' tracks (their tags' titles, a store's suffix on every
+one) stood beside the phantom tracks the slots held; the cascade's apply
+wrote NULL over the minted group, and its re-pick, held to no group, took
+three takes off a best-of; a copy numbering two discs as one opened holes
+and doubled tracks on the tracklist. The design session's answers (record
+§ 0.11):
+
+- **The file's track survives; MusicBrainz's slots move onto it** (Q1 A),
+  at the end of the settle (`occurrence.slots_onto_copies`, through
+  `move_slots`). The cost, accepted: a slot carries the tag's words until
+  the store suffix is stripped for every user (B-300); the seed report says
+  per pick how many slot titles differ from MusicBrainz's print beyond the
+  fold — informational, never a gate.
+- **Two file tracks of one recording leave its slot where it is**, counted
+  (Q3): which one the slot is is no one's to say here — nor which place a
+  file is of a recording the tracklist holds twice (a merged MBID's too).
+  A seed's or a peer's slot this node moves is its own from then on: the
+  move shed the author's seal, and the copy's track must travel on one.
+- **The cascade's apply writes only its own group, and only a change**
+  (Q4): a minted, positional, AI, person's or sealed-elsewhere group stays
+  even where the plan agrees — a relabel would shed the seal for nothing —
+  and the plan's other group is counted (Q5). Since round 3 it never writes
+  NULL over a group: a plan that finds none is a copy that matched nothing,
+  and the destructive write wants positive evidence — a group it set wrongly
+  goes only when a plan verifies another (the narrower risk of the two; Q4
+  had let it clear its own). A minted group cleared before comes back from
+  the tracklist the album holds, never from a search.
+- **Every tagged file keeps a row, and a disc MusicBrainz numbers whole
+  keeps its numbering** (Q6 A, and the design session's answer to review
+  round 3; gone 2026-12-08 with the rows, CARRY-BY-ID-1 below): the carry pushes only a track with a sealed slot, and the seed
+  exports a pick's numbering whole, so the copy's rows on such a disc are
+  laid past MusicBrainz's last place (and the rows that follow it) in the
+  copy's order, at the next free places, never dropped — a place is no
+  identity. Whole is read by MusicBrainz's track count where the node holds
+  the group's media (the slots hold every place of the medium they hold
+  most recordings of, from the disc's first; slots past its last — a data
+  track's, rows the seed or the carry brought, which land as `mb` — leave
+  it whole: review round 4), by places only where it holds none; a misread
+  costs order, never a row. Past the last an imported row is another
+  node's, never MusicBrainz's place: it never takes the copy's own row of
+  its track (review round 5: round 4 let the master's laid bonus, carried
+  to a node owning the same CD, take that node's sealed row), and where the
+  copy holds no row of that track it is the track's row — none is laid
+  beside it (round 6: seed first, then the scan, doubled it). The pass runs
+  in SQL by the owned albums' keys and commits under the derives' lock
+  before it signs, the lock the seed's and a share's import take before
+  their first row: on a clone of the master's data, 6.1 s a wake before,
+  0.12 s after (round 4, 2026-12-07). The way there: the
+  first build took any broken numbering for the copy's fault and on the
+  master's copy left holes in four copies' tracklists and took a 15-file
+  album's tag rows whole; the second read a disc numbered on from the first
+  (19–36) as a part and wrote a copy's 18 rows beside it; rounds 1–2 refused
+  a row past a hole, a pregap and a file whose place a leftover held, and
+  read a leftover slot at 1 as a tracklist — files with no row, their
+  analysis off the carry (the 2026-09-03 loss's class).
+- **A seed's slot takes the place of the node's track of its recording**
+  (Q10, A in this slice): seed v4's nodes held the old phantom track at the
+  place, and `ON CONFLICT DO NOTHING` would have left them with two tracks
+  of one recording, the analysis on the one no album holds. It is B-262's
+  rule — the author's tracklist over the node's own derivation — at the
+  same album id; where the node holds a copy, its own settle governs.
+- **A track merge carries `demo_plays`** (Q9): a fold never opens a second
+  full stream; and an A/B sitting's passage and the gate's refusals.
+- **The repair only wakes** (Q7 A, `copy_slots_v1`): the background canon
+  does the work at its seams, quiet hours included.
+- **Open**: `normalize("#4") == normalize("4")` — two songs of one artist
+  share a track id (B-301, with B-300's identity slice).
+
+### An analysis travels by its track's own id, never by a tracklist row (2026-12-08)
+
+CARRY-BY-ID-1 (B-310). The owner's question of 2026-12-07, after
+COPY-SLOTS-1's six rounds placing a copy's rows: what has a track number to
+do with an analysis? The carry offered a track only with a sealed tracklist
+row under a sealed RG-anchored album; a track's id holds no album, no record
+names one, the receiver never read those seals, and a carrier answers only
+with ids it holds, so a damaged id is never asked for. Step 0 measured it on
+the master's data: the condition protected no integrity and held back 5 530
+first-hand tracks, 1 671 of which pass the track-level conditions.
+
+- **The carry's offer has no album condition**; the carrier finds a
+  recording's track by a MusicBrainz slot or by the track's own binding
+  (`track_mbids`): an owned track whose album holds no slot of it is found.
+- **`album_tracks` is MusicBrainz's tracklists only.** The materialiser,
+  the lay, `_numbered_discs`, `drop_tag_slots`, `OWN_SLOT` and the
+  `album`/`album_track` seal kinds went; delta 093 deleted the `tag` rows on
+  albums with a copy, dropped `source`, its type and the album layer's
+  seals. An owned album's tracks are its files': its page, the stream
+  substitute (`_copy_track_queries`), the share's scopes, the gear advisor
+  and the artist-photo evidence read them.
+- **A seed pick's tracklist is MusicBrainz's as the master derives it**:
+  the master's discography run writes it (owned or not, the edition its
+  copy holds first; nothing written where the places agree — never
+  compared by track, or `slots_onto_copies` would loop); a receiver takes
+  it whole from the seed's import and never re-mints it (the pick rule
+  runs on the master alone; a moved slot keeps `imported`). Seed v4 still imports (its seal columns are not read);
+  seed v5 waits for the master to run the release that carries this.
+- **An imported album's group is its author's word** (`AUTHORED_ELSEWHERE`,
+  B-267 (b)): `imported` with a group — the rows the seal held, only a
+  grouped album having been sealed. One that came with no group (a share's
+  owned album MusicBrainz gave no places) takes its group from this node,
+  then MusicBrainz's tracklist on the shared tracks.
+- **The print** is tamper-evidence and the public statement of the audio
+  analysed, never a match against the receiver's audio
+  (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301); the
+  carry's rarest-first order (B-311).
 
 ### Each layout is its base design scaled to the width (2026-12-08)
 

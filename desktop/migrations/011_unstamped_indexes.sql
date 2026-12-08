@@ -13,9 +13,17 @@ CREATE INDEX IF NOT EXISTS idx_emb_segments_unstamped
 CREATE INDEX IF NOT EXISTS idx_audio_features_unstamped
     ON audio_features (id) INCLUDE (signature)
     WHERE signature IS NOT NULL AND batch_root IS NULL;
-CREATE INDEX IF NOT EXISTS idx_albums_unstamped
-    ON albums (id) INCLUDE (signature)
-    WHERE signature IS NOT NULL AND batch_root IS NULL;
-CREATE INDEX IF NOT EXISTS idx_album_tracks_unstamped
-    ON album_tracks (id) INCLUDE (signature)
-    WHERE signature IS NOT NULL AND batch_root IS NULL;
+-- The album layer's, only while it is sealed: since delta 093 (CARRY-BY-ID-1)
+-- neither 001 nor a node that ran it has the columns.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'albums'
+                  AND column_name = 'signature') THEN
+        CREATE INDEX IF NOT EXISTS idx_albums_unstamped
+            ON albums (id) INCLUDE (signature)
+            WHERE signature IS NOT NULL AND batch_root IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_album_tracks_unstamped
+            ON album_tracks (id) INCLUDE (signature)
+            WHERE signature IS NOT NULL AND batch_root IS NULL;
+    END IF;
+END $$;

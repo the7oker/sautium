@@ -1015,6 +1015,82 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     return {**move_slots(db, moves), "fallback": fallback}
 
 
+# A slot MusicBrainz wrote on an album with a copy, whose recording the
+# copies' files hold — on tracks none of which is the slot's: those tracks;
+# and whether the album's tracklist holds that recording (by the same
+# sameness: a merged MBID is one) at another place too.
+_ONTO_COPIES_SQL = """
+    SELECT s.track_id::text AS track_id, s.album_id::text AS album_id, s.disc, s.position,
+           array_agg(DISTINCT o.track_id::text ORDER BY o.track_id::text) AS onto,
+           bool_or(EXISTS (SELECT 1 FROM album_tracks s2
+                            WHERE s2.album_id = s.album_id
+                              AND s2.recording_mbid IS NOT NULL
+                              AND (s2.disc, s2.position) <> (s.disc, s.position)
+                              AND (s2.recording_mbid = s.recording_mbid OR NOT {same_slot}))) AS repeated
+      FROM album_tracks s
+      JOIN album_variants av ON av.album_id = s.album_id
+      JOIN owned_files o ON o.album_variant_id = av.id AND o.recording_mbid IS NOT NULL
+       AND (o.recording_mbid = s.recording_mbid OR NOT {same_not})
+     WHERE s.recording_mbid IS NOT NULL {scope}
+     GROUP BY 1, 2, 3, 4
+    HAVING NOT bool_or(o.track_id = s.track_id)
+     ORDER BY 2, 3, 4, 1"""
+
+
+def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Dict[str, int]:
+    """Each slot MusicBrainz wrote on an album with a copy (all, or those of
+    `albums`), onto the track the copy's file of its recording is on (B-299):
+    one recording of one album is one track, whatever words its print and
+    its file's tag use. The file's track is `file_identity`'s and stays as
+    it is; the slot comes to it — the slot's own track merged in where the
+    slot alone held it (its listens, analysis and spent demo play with it),
+    else the slot re-pointed (discography.move_slots). Within the album, at
+    whatever position the copy numbers it: a copy may be another edition.
+    A recording the copies hold on several tracks, or the tracklist at
+    several places (two positions are two tracks: which one the file is
+    is no one's to say here; a merged MBID is the same recording), leaves
+    its slots where they are (`ambiguous`). The file's track keeps its
+    credits (its primaries are the file's). A moved slot another node
+    gave stays `imported`: its place and recording are its author's, its
+    track the file's. The mirror of
+    `slots_off_owned`, and a state as it is: idempotent, a slot on its
+    file's track is not one."""
+    from credits import lock_credits
+    from discography import move_slots
+    if albums is not None and not albums:
+        return {**move_slots(db, []), "ambiguous": 0}
+    lock_credits(db)
+    rows = db.execute(text(_ONTO_COPIES_SQL.format(
+        scope="AND s.album_id = ANY(CAST(:albums AS uuid[]))" if albums is not None else "",
+        same_not=_SAME_RECORDING_NOT.format(a="s.recording_mbid", b="o.recording_mbid"),
+        same_slot=_SAME_RECORDING_NOT.format(a="s2.recording_mbid", b="s.recording_mbid"))),
+        {"albums": sorted(albums or [])}).mappings().all()
+    parts: Dict[str, Optional[dict]] = {}
+    moves = []
+    ambiguous = 0
+    for r in rows:
+        if len(r["onto"]) > 1 or r["repeated"]:
+            ambiguous += 1
+            logger.debug("slot %s %s/%s: its recording on %d tracks of the copies%s, left where it is",
+                         r["album_id"], r["disc"], r["position"], len(r["onto"]),
+                         " and at another place of the tracklist" if r["repeated"] else "")
+            continue
+        onto = r["onto"][0]
+        if onto not in parts:
+            parts[onto] = _key_parts(db, onto)
+        pt = parts[onto]
+        if pt is None:
+            continue
+        moves.append((r["track_id"], r["album_id"], r["disc"], r["position"],
+                      {"track_id": onto, "title": pt["title"], "occurrence": pt["occurrence"],
+                       "head_id": pt["head"]["id"], "head": pt["head"]["name"],
+                       "primaries": pt["primaries"], "featured": pt["featured"]}))
+    st = {**move_slots(db, moves), "ambiguous": ambiguous}
+    if st["slots"]:
+        logger.info("MusicBrainz's slots onto their copies' tracks: %s", st)
+    return st
+
+
 def _key_parts(db: Session, track: str) -> Optional[dict]:
     """A track's title, place and credit, as a slot's key reads them (None
     without a primary credit)."""
@@ -1027,6 +1103,7 @@ def _key_parts(db: Session, track: str) -> Optional[dict]:
     if head is None:
         return None
     return {"title": t["title"], "occurrence": t["occurrence"], "head": head,
+            "primaries": [c["id"] for c in credits if c["role"] == "primary"],
             "featured": [(c["id"], c["name"]) for c in credits if c["role"] == "featured"]}
 
 
@@ -1157,10 +1234,13 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     # artists' facts the hand-on moved are what a key's head is read by
     if vs is None:
         slots_off_owned(db)
+        st["slots_onto_copies"] = slots_onto_copies(db)["slots"]
     else:
         # the copies' own files (a copy is its album's folders and their
         # sibling discs, not only the variants named)
         slots_off_owned(db, sorted(moved_on | {str(f["track_id"]) for fs in copies.values() for f in fs}))
+        st["slots_onto_copies"] = slots_onto_copies(
+            db, sorted({str(f["album_id"]) for fs in copies.values() for f in fs}))["slots"]
     if st["moved"]:
         logger.info("tracks of a copy at their places: %s", st)
     return st
@@ -1243,8 +1323,7 @@ def settle_slots(conn, album_ids: Optional[Sequence[str]] = None) -> dict:
     """Within each album (all, or `album_ids`), the tracklist slots of one
     track at two positions or more: each later slot moves to its title's
     place in the album's tracklist — the track minted for it (title, its
-    credits, `occurrence`) where none is. A slot is re-pointed in place, its
-    seal shed by the table's guard (the notary signs this node's again).
+    credits, `occurrence`) where none is. A slot is re-pointed in place.
     Set-based for the phantom layer's size; idempotent. On `conn`'s
     transaction; the caller commits."""
     st = {"albums": 0, "slots": 0, "tracks": 0}

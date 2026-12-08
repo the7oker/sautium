@@ -188,15 +188,15 @@ def test_the_notary_counts_what_sign_wrote_and_drains_by_what_it_tried(monkeypat
     monkeypatch.setattr(n, "_connect", lambda: None)
     cap = sign_audio.MAX_RECORDS_PER_BATCH
     passes = iter([sign_audio.SignResult(cap - 1, cap), sign_audio.SignResult(1, 1)])
-    monkeypatch.setattr(sign_audio, "sign", lambda conn, full=False: next(passes))
-    n._sign(["analysis"], full=False)
+    monkeypatch.setattr(sign_audio, "sign", lambda conn: next(passes))
+    n._sign(["analysis"])
     assert n.status()["last_signed"] == cap
 
 
 def test_sign_witness_signs_witness_rows_and_nothing_else(conn, stage, monkeypatch):
     def scan(*_a, **_k):
         raise AssertionError("a witness pass ran a catalogue scan")
-    for name in ("_materialize_owned_tracklists", "_pending_tracks", "_collect_enrichment"):
+    for name in ("_pending_tracks", "_collect_enrichment"):
         monkeypatch.setattr(sign_audio, name, scan)
     subject = _sighting()
     tid, mbid = str(uuid.uuid4()), str(uuid.uuid4())
@@ -288,30 +288,22 @@ def test_a_stamp_under_an_untrusted_authority_is_refused(worker, conn, stage, mo
 # A batch root the node holds already (NOTARY-ROOT, 2026-11-16)
 # ---------------------------------------------------------------------------
 
-def _album_stamped_alone(conn, stage, group: str) -> str:
-    """An album of this node's canon, sealed and stamped in a batch of its
-    own, as the master's phantom album was: its tracklist row on a track
-    this node analysed stamped first, the album bound to its group later."""
-    tid, aid = str(uuid.uuid4()), str(uuid.uuid4())
+def _binding_stamped_alone(conn, stage) -> str:
+    """A recording binding of this node's canon, sealed and stamped in a
+    batch of its own, as the master's phantom album was (2026-11-16)."""
+    tid, mbid = str(uuid.uuid4()), str(uuid.uuid4())
     with conn.cursor() as cur:
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'One')", (tid,))
-        cur.execute("INSERT INTO analysis_sources (track_id, chromaprint, duration_seconds) "
-                    "VALUES (%s, %s, 200)", (tid, "AQAA" + uuid.uuid4().hex))
-        cur.execute("INSERT INTO albums (id, title, release_year) VALUES (%s, 'Self Titled', 2002)", (aid,))
-        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) VALUES (%s, %s, 1, 1)",
-                    (aid, tid))
-    sign_audio.sign(stage, full=True)
-    sign_audio.stamp(stage)
-    with conn.cursor() as cur:
-        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (group, aid))
-    assert sign_audio.sign(stage, full=True).signed == 1
+        cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version) "
+                    "VALUES (%s, %s, 'name_exact', %s)", (mbid, tid, record_sig.MATCHER_VERSION))
+    assert sign_audio.sign(stage).signed == 1
     assert sign_audio.stamp(stage).stamped == 1
-    return aid
+    return mbid
 
 
-def _album(conn, aid) -> dict:
+def _binding(conn, mbid) -> dict:
     with conn.cursor() as cur:
-        cur.execute("SELECT * FROM albums WHERE id = %s", (aid,))
+        cur.execute("SELECT * FROM track_mbids WHERE recording_mbid = %s", (mbid,))
         return cur.fetchone()
 
 
@@ -322,23 +314,22 @@ def _held_batch(conn, root) -> dict:
 
 
 def test_a_record_signed_again_over_its_content_takes_the_stamp_its_root_holds(worker, conn, stage):
-    ep, album = str(uuid.uuid4()), str(uuid.uuid4())
-    aid = _album_stamped_alone(conn, stage, ep)
-    first = _album(conn, aid)
+    mbid = _binding_stamped_alone(conn, stage)
+    first = _binding(conn, mbid)
     held = _held_batch(conn, first["batch_root"])
-    # The reconcile rebound the row to the other group and back in one pass:
-    # the guard shed the seal, the content came back as it was.
+    # A pass changed the row and changed it back: the guard shed the seal,
+    # the content came back as it was.
     with conn.cursor() as cur:
-        cur.execute("UPDATE albums SET musicbrainz_id = %s, release_year = 1992 WHERE id = %s", (album, aid))
-        cur.execute("UPDATE albums SET musicbrainz_id = %s, release_year = 2002 WHERE id = %s", (ep, aid))
-    assert _album(conn, aid)["signature"] is None
-    assert sign_audio.sign(stage, full=True).signed == 1
-    again = _album(conn, aid)
+        cur.execute("UPDATE track_mbids SET confidence = 'positional' WHERE recording_mbid = %s", (mbid,))
+        cur.execute("UPDATE track_mbids SET confidence = 'name_exact' WHERE recording_mbid = %s", (mbid,))
+    assert _binding(conn, mbid)["signature"] is None
+    assert sign_audio.sign(stage).signed == 1
+    again = _binding(conn, mbid)
     assert again["signature"] == first["signature"]       # Ed25519: the same bytes, the same signature
     before = _calls(worker)
     assert sign_audio.stamp(stage).stamped == 1
     assert _calls(worker) == before                        # no Worker call for a root it holds
-    row = _album(conn, aid)
+    row = _binding(conn, mbid)
     assert (row["batch_root"], row["merkle_proof"]) == (first["batch_root"], first["merkle_proof"])
     assert _held_batch(conn, row["batch_root"]) == held
     assert record_sig.verify_proof(record_sig.record_leaf(row["signature"]), row["merkle_proof"],
@@ -644,7 +635,8 @@ def test_a_throttling_worker_is_asked_again_when_it_says(worker, stage, monkeypa
 def test_the_listener_wakes_the_notary_to_sign_sightings_alone(worker, conn, monkeypatch):
     def scan(*_a, **_k):
         raise AssertionError("a witness wake ran a catalogue scan")
-    monkeypatch.setattr(sign_audio, "_materialize_owned_tracklists", scan)
+    for name in ("_pending_tracks", "_collect_enrichment"):
+        monkeypatch.setattr(sign_audio, name, scan)
     n = notary._Notary()
     monkeypatch.setattr(notary, "_notary", n)
     with _running(n):

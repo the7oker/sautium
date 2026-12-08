@@ -48,9 +48,11 @@ HQPlayer and change the settings its control protocol does not reach.
    network**, or use **Add device by address** with `localhost`.
 6. With the host agent installed (`./sautium` does it), HQPlayer's screen
    shows **HQPlayer on this computer** — Start, Stop and Restart — and
-   **HQPlayer's own settings**: Output (the DAC it plays to), DAC bits, Auto
-   rate family, Direct SDM, Log, and Control from network while it is off.
-   HQPlayer restarts to take a change.
+   **HQPlayer's own settings**: Output (the DAC it plays to), its start
+   settings (**Use what it plays with now** — the filters, shaper and rate it
+   comes back with after a restart or a reboot), DAC bits, Adaptive rate, the
+   output's DSD and buffer settings, Direct SDM, Multicore DSP, Log, and
+   Control from network while it is off. HQPlayer restarts to take a change.
 
 `./sautium hqplayer --forget` hands HQPlayer back: a service Sautium made is
 removed, one of yours is left as it is. Run `./sautium hqplayer` again after

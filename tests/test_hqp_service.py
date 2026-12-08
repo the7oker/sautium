@@ -6,6 +6,7 @@ recorder, HQPlayer's control a socket of the test's."""
 
 import importlib.util
 import json
+import re
 import socket
 import sys
 import threading
@@ -98,18 +99,46 @@ def hqp(tmp_path, checkout, monkeypatch):
 def test_the_agent_and_the_node_agree_on_the_settings():
     import host_channel
     assert set(ha.HQP_SETTINGS) == set(host_channel.HQP_SETTINGS)
+    assert ha.HQP_SET_MAX == host_channel.HQP_SET_MAX <= 255
     for key, values in ha.HQP_SETTINGS.items():
         assert (values is None) == (host_channel.HQP_SETTINGS[key] is None)
         if values is not None:
             assert set(values) == set(host_channel.HQP_SETTINGS[key]), key
     assert set(host_channel.HQP_VERBS) <= set(host_channel.VERBS)
-    assert not any("volume" in e.attribute for values in ha.HQP_SETTINGS.values() if values
-                   for edits in values.values() for e in edits)
+    assert not any("volume" in e.attribute or e.attribute == "gain_comp"
+                   for values in ha.HQP_SETTINGS.values() if values for edits in values.values() for e in edits)
+    # the screen's rows are the node's list: every key once, each value with its words
+    keys = [row["key"] for row in host_channel.HQP_ROWS]
+    assert len(keys) == len(set(keys)) and set(keys) | {"alsa-device"} == set(host_channel.HQP_SETTINGS)
+    assert all(label for row in host_channel.HQP_ROWS for _, label in row["values"])
+    # a key that changes a level says so in its row (HQP-HERE-2 § 0.4)
+    assert "hint" in next(row for row in host_channel.HQP_ROWS if row["key"] == "dsd-6db")
+    # the start settings: the same keys, of the same forms, every one in <defaults>
+    assert host_channel.HQP_START == {key: form for key, (_, form) in ha.HQP_START.items()}
+    assert {attribute for attribute, _ in ha.HQP_START.values()} == {
+        "mode", "filter", "filter1x", "dither", "samplerate", "oversampling", "oversampling1x", "modulator", "bitrate"}
+
+
+def test_a_backends_own_setting_goes_to_the_backend_hqplayer_uses():
+    """DAC bits and 48k DSD are kept per output backend: written where
+    `engine@type` names, as HQPlayer's window shows the selected one's."""
+    nets = PI_XML.replace('type="alsa"', 'type="network"').replace(
+        "  <alsa ", '  <network any_dsd="0" dac_bits="32" device="x"/>\n  <alsa ')
+    after = ha._apply(nets, "xml", ha.HQP_SETTINGS["dac-bits"]["24"])
+    assert after == nets.replace('<network any_dsd="0" dac_bits="32"', '<network any_dsd="0" dac_bits="24"')
+    after = ha._apply(PI_XML, "xml", ha.HQP_SETTINGS["dsd-48k"]["off"])
+    assert after == PI_XML.replace('<alsa any_dsd="1"', '<alsa any_dsd="0"')
+    with pytest.raises(ha.Refusal, match="its output"):
+        ha._apply(PI_XML.replace(' type="alsa"', ""), "xml", ha.HQP_SETTINGS["dac-bits"]["24"])
 
 
 @pytest.mark.parametrize("name", [
     "hqplayer-set.volume-limit.0", "hqplayer-set.log.maybe", "hqplayer-set.log.on.x", "hqplayer-set..on",
-    "hqplayer-set.LOG.on", "hqplayer-set.log." + "a" * 33, "hqplayer-set.dac-bits.20",
+    "hqplayer-set.LOG.on", "hqplayer-set.log." + "a" * 33, "hqplayer-set.dac-bits.33", "hqplayer-set.dac-bits.7",
+    "hqplayer-set.blocks.17", "hqplayer-set.start-filter.1000", "hqplayer-set.start-mode.2",
+    "hqplayer-set.start-samplerate.0", "hqplayer-set.start-volume.0",
+    "hqplayer-set.network.off.volume-limit.0", "hqplayer-set.network.off.log", "hqplayer-set.network.off..x",
+    "hqplayer-set" + ".log.on" * 35,
 ])
 def test_a_name_the_allowlist_does_not_know_refuses_the_whole_batch(hqp, name):
     with pytest.raises(ha.Refusal):
@@ -119,6 +148,67 @@ def test_a_name_the_allowlist_does_not_know_refuses_the_whole_batch(hqp, name):
 def test_one_key_asked_twice_is_refused(hqp):
     with pytest.raises(ha.Refusal, match="twice"):
         ha.hqp_edits(["hqplayer-set.log.on", "hqplayer-set.log.off"])
+    with pytest.raises(ha.Refusal, match="twice"):
+        ha.hqp_edits(["hqplayer-set.log.on.log.off"])
+
+
+def test_a_batch_past_the_bound_is_refused_whole_on_both_sides():
+    import host_channel
+    every = {"start-mode": "0", "start-filter": "67", "start-filter1x": "67", "start-dither": "5",
+             "start-samplerate": "768000", "start-oversampling": "78", "start-oversampling1x": "78",
+             "start-modulator": "25", "start-bitrate": "49152000", "dac-bits": "20", "multicore": "on",
+             "short-buffer": "grayed", "auto-family": "grayed", "buffer-time": "250"}
+    with pytest.raises(ValueError, match="too many"):
+        host_channel.settings_name(every, start=True)
+    name = "hqplayer-set" + "".join(f".{k}.{v}" for k, v in every.items())
+    assert len(name) > ha.HQP_SET_MAX
+    with pytest.raises(ha.Refusal, match="no request"):
+        ha.hqp_edits([name])
+
+
+def test_a_batch_is_one_name_its_settings_in_it(hqp):
+    edits = ha.hqp_edits(["hqplayer-set.start-mode.0.start-filter.67.dac-bits.20"])
+    assert [(key, value) for key, value, _ in edits] == [("dac-bits", "20"), ("start-filter", "67"),
+                                                        ("start-mode", "0")]
+
+
+def test_a_batch_left_while_a_run_drains_is_taken_whole_by_the_next(checkout, monkeypatch):
+    """The node leaves a batch at any moment, a run of the agent's perhaps
+    draining: it is one name, made in one open, so this run lists it or does
+    not — never a part (HQP-HERE-2 O1; the race the several names a batch
+    lost: start-mode taken alone, its filters at the next run)."""
+    import os
+    import threading
+    requests = checkout / "run" / "requests"
+    (requests / "hqplayer-start").write_text("")
+    batch = "hqplayer-set.start-mode.0.start-filter.67.start-filter1x.67.start-dither.5.start-samplerate.768000"
+    listed, made = threading.Event(), threading.Event()
+    remove = ha._remove_tree
+
+    def drains_while_the_node_asks(dir_fd, name, depth, budget):
+        listed.set()                    # the run has listed the folder: the node's request comes now
+        made.wait(5)
+        return remove(dir_fd, name, depth, budget)
+
+    def node():
+        listed.wait(5)
+        fd = os.open(requests / batch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        made.set()
+
+    monkeypatch.setattr(ha, "_remove_tree", drains_while_the_node_asks)
+    asker = threading.Thread(target=node)
+    asker.start()
+    settings = []
+    asked, left = ha.drain(checkout, settings)
+    asker.join(5)
+    assert asked == ["hqplayer-start"] and settings == [] and left == 1
+    monkeypatch.setattr(ha, "_remove_tree", remove)
+    asked, left = ha.drain(checkout, settings)
+    assert asked == ["hqplayer-set"] and settings == [batch] and left == 0
+    assert [(k, v) for k, v, _ in ha.hqp_edits(settings)] == [
+        ("start-dither", "5"), ("start-filter", "67"), ("start-filter1x", "67"), ("start-mode", "0"),
+        ("start-samplerate", "768000")]
 
 
 def test_the_device_is_a_card_this_machine_has_by_its_name(hqp):
@@ -132,6 +222,104 @@ def test_the_device_is_a_card_this_machine_has_by_its_name(hqp):
 def test_the_kernels_list_of_cards_is_read_by_id_and_name(hqp):
     assert ha.alsa_cards() == [{"id": "vc4hdmi0", "name": "vc4-hdmi - vc4-hdmi-0"},
                                {"id": "Standa", "name": "USB-Audio - Cyan 2"}]
+
+
+# Each key as the lab's HQPlayer 6.3.0 kept it, file → window and back at its exit (HQP-HERE-2 § 2.4–2.5)
+@pytest.mark.parametrize("key, value, element, attribute, written", [
+    ("dac-bits", "20", "alsa", "dac_bits", "20"),
+    ("dac-bits", "8", "alsa", "dac_bits", "8"),
+    ("sdm-pack", "dop", "alsa", "pack_sdm", "1"),
+    ("buffer-time", "250", "alsa", "period_time", "250"),
+    ("short-buffer", "on", "engine", "short_buffer", "2"),
+    ("short-buffer", "grayed", "engine", "short_buffer", "1"),
+    ("short-buffer", "off", "engine", "short_buffer", "0"),
+    ("quick-pause", "on", "engine", "quick_pause", "1"),
+    ("dsd-6db", "on", "engine", "dsd_6db", "1"),
+    ("multicore", "off", "engine", "multicore", "0"),
+    ("blocks", "16", "engine", "nblocks", "16"),
+])
+def test_each_key_writes_the_attribute_and_value_hqplayer_keeps(key, value, element, attribute, written):
+    xml = PI_XML.replace(' type="alsa"', ' multicore="1" nblocks="0" quick_pause="0" dsd_6db="0" '
+                                         'short_buffer="1" type="alsa"')
+    after = ha._apply(xml, "xml", ha.HQP_SETTINGS[key][value])
+    tag = re.search(rf"<{element}\s[^>]*>", after).group(0)
+    assert f' {attribute}="{written}"' in tag
+    assert len(after) - len(xml) == len(written) - len(re.search(rf'<{element}\s[^>]*?\s{attribute}="([^"]*)"',
+                                                                  xml).group(1))
+
+
+def test_a_start_setting_is_written_in_defaults_and_added_where_the_file_has_none():
+    (_, _, start), = ha.hqp_edits(["hqplayer-set.start-filter1x.67"])
+    after = ha._apply(PI_XML, "xml", start)
+    assert '<defaults bitrate="49152000" filter="40" mode="-1" samplerate="768000" filter1x="67"/>' in after
+    (_, _, mode), = ha.hqp_edits(["hqplayer-set.start-mode.0"])
+    assert ha._apply(PI_XML, "xml", mode) == PI_XML.replace('mode="-1"', 'mode="0"')
+    with pytest.raises(ha.Refusal, match="HQPlayer's lists"):
+        ha.hqp_edits(["hqplayer-set.start-samplerate.44"])
+
+
+def test_a_combination_hqplayer_stops_to_ask_about_is_never_written(checkout, hqp):
+    """HQPlayer 6.3 asks in a box, its port closed, about Adaptive rate with
+    SDM as the default mode and the output's 48k DSD off (HQP-HERE-2 § 2.5):
+    a screenless machine could not answer it."""
+    sdm = PI_XML.replace('mode="-1"', 'mode="1"')
+    (hqp["folder"] / "settings.xml").write_text(sdm)
+    with pytest.raises(ha.Refusal, match="stops to ask about: Adaptive rate with SDM"):
+        ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.dsd-48k.off"])
+    (hqp["folder"] / "settings.xml").write_text(PI_XML.replace('any_dsd="1"', 'any_dsd="0"'))
+    with pytest.raises(ha.Refusal, match="48k sources may then be unplayable"):
+        ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.start-mode.1"])
+    assert hqp["calls"] == []
+    # one the file holds already does not stop another setting
+    (hqp["folder"] / "settings.xml").write_text(sdm.replace('any_dsd="1"', 'any_dsd="0"'))
+    assert ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])[0] == "done"
+    # an output's 48k DSD not said is taken as off
+    assert ha.hqp_conflicts(sdm.replace(' any_dsd="1"', "")) != []
+    # nor where Adaptive rate is off
+    assert ha.hqp_conflicts(sdm.replace('any_dsd="1"', 'any_dsd="0"').replace('adaptive_rate="1"',
+                                                                             'adaptive_rate="0"')) == []
+
+
+def test_a_start_that_does_not_answer_says_hqplayer_may_wait_on_its_own_screen(checkout, hqp, monkeypatch):
+    monkeypatch.setattr(ha, "hqp_wait_answering", lambda *a, **k: False)
+    hqp["unit"]["ActiveState"] = "inactive"
+    outcome, detail, _, _ = ha.verb_hqplayer_start({}, 100.0, checkout)
+    assert "waiting on a question on its own screen" in detail
+    hqp["unit"]["ActiveState"] = "active"
+    outcome, detail, _, _ = ha.verb_hqplayer_set({}, 100.0, checkout, names=["hqplayer-set.log.on"])
+    assert outcome == "failed" and detail.startswith("HQPlayer did not start (HQPlayer did not answer within 20 s — "
+                                                     "it may be waiting on a question on its own screen)")
+
+
+def test_the_next_exit_after_a_write_says_what_it_kept(checkout, hqp, monkeypatch):
+    state = {}
+    assert ha.verb_hqplayer_set(state, 100.0, checkout,
+                                names=["hqplayer-set.start-filter.67", "hqplayer-set.dac-bits.20"])[0] == "done"
+    assert state["hqplayer_wrote"] == {"start-filter": "67", "dac-bits": "20"}
+    systemctl = ha._systemctl
+
+    def exit_drops(*args, timeout=120):
+        done = systemctl(*args, timeout=timeout)
+        if args[0] == "restart":        # this exit wrote its own defaults over one of them
+            path = hqp["folder"] / "settings.xml"
+            path.write_text(path.read_text().replace('filter="67"', 'filter="40"'))
+        return done
+
+    # a later write adds its keys to those still unchecked
+    assert ha.verb_hqplayer_set(state, 200.0, checkout, names=["hqplayer-set.log.on"])[0] == "done"
+    assert state["hqplayer_wrote"] == {"start-filter": "67", "dac-bits": "20", "log": "on"}
+    monkeypatch.setattr(ha, "_systemctl", exit_drops)
+    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 300.0, checkout)
+    assert outcome == "done" and "its exit did not keep start-filter 67 (now 40)" in detail
+    assert "hqplayer_wrote" not in state
+    outcome, detail, _, _ = ha.verb_hqplayer_restart(state, 400.0, checkout)
+    assert "its exit" not in detail
+    # a stop of an HQPlayer that was not running: no exit to judge, the record stays
+    monkeypatch.setattr(ha, "_systemctl", systemctl)
+    assert ha.verb_hqplayer_set(state, 500.0, checkout, names=["hqplayer-set.log.off"])[0] == "done"
+    hqp["unit"]["ActiveState"] = "inactive"
+    outcome, detail, _, _ = ha.verb_hqplayer_stop(state, 600.0, checkout)
+    assert "its exit" not in detail and state["hqplayer_wrote"] == {"log": "off"}
 
 
 # -- the files -------------------------------------------------------------------
@@ -159,7 +347,12 @@ def test_a_setting_this_hqplayer_does_not_keep_there_is_refused():
 def test_the_settings_are_read_in_the_allowlists_words(hqp):
     found = ha.hqp_settings(hqp["record"])
     assert found == {"auto-family": "on", "direct-sdm": "off", "log": "off", "network": "on",
-                     "dac-bits": "0", "alsa-device": "Standa-0", "output": "alsa"}
+                     "dac-bits": "0", "dsd-48k": "on", "sdm-pack": "none", "buffer-time": "0",
+                     "short-buffer": None, "quick-pause": None, "dsd-6db": None, "multicore": None, "blocks": None,
+                     "alsa-device": "Standa-0", "output": "alsa", "cuda": "0",
+                     "start-mode": "-1", "start-filter": "40", "start-filter1x": None, "start-dither": None,
+                     "start-samplerate": "768000", "start-oversampling": None, "start-oversampling1x": None,
+                     "start-modulator": None, "start-bitrate": "49152000"}
 
 
 # -- the verbs -------------------------------------------------------------------

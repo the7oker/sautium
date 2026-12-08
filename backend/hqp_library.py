@@ -40,12 +40,15 @@ import logging
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import psycopg2
 from sqlalchemy import text
 
 from caa import fill_held_album_covers
@@ -54,7 +57,7 @@ from credits import derive_composers, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query
 from hqplayer_client import connect_address
-from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, drop_tag_slots, import_metadata,
+from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, import_metadata,
                      without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import is_lossless
@@ -431,6 +434,7 @@ class EngineSettings(NamedTuple):
     cuda: Optional[str]
     adaptive_rate: Optional[str]      # "not checked", "grayed", "checked"
     alsa_card: Optional[str] = None   # its ALSA output's card by id (`hw:CARD=<id>,…`): HQPlayer's DAC
+    cuda_read: bool = True            # the CUDA setting itself was read (an agent's view may say the rest alone)
 
 
 _NOT_READ = EngineSettings(False, None, None)
@@ -444,7 +448,22 @@ def local_engine() -> EngineSettings:
     seen (_CUDA_SETTING, _ADAPTIVE_SETTING) reads as not known (None)
     rather than leaving an older answer standing. Not read at all — no such
     file here, a data folder that is not mounted or not readable, HQPlayer
-    rewriting it this very moment — `read` is False."""
+    rewriting it this very moment — `read` is False. Where a host agent
+    records HQPlayer's unit (`./sautium hqplayer`), its file is the agent's
+    to read: its view, as its newest HQPlayer answer carried it."""
+    import hqp_here
+    import host_channel
+    if host_channel.available():
+        try:
+            view = hqp_here.host_view()
+        except psycopg2.Error as e:
+            # read on the poller's rate check too: a database that does not answer is a file not read
+            logger.warning("the host agent's view of HQPlayer not read: %s", e)
+            return _NOT_READ
+        if hqp_here.controllable(view):
+            settings = view.get("settings") or {}
+            return _engine_of_view(settings.get("cuda"), settings.get("auto-family"),
+                                   settings.get("alsa-device"), settings.get("output"))
     from playback.hqp_diagnostics import local_log_dir
     d = local_log_dir()
     if d is None:
@@ -457,11 +476,53 @@ def local_engine() -> EngineSettings:
     return _read_engine(str(path), mtime)
 
 
+NVIDIA_DRIVER = Path("/proc/driver/nvidia/version")
+KERNEL_RELEASE = Path("/proc/sys/kernel/osrelease")
+# The host agent's words for "Auto rate family" (host_agent.HQP_SETTINGS)
+_ADAPTIVE_OF_VIEW = {"on": "checked", "grayed": "grayed", "off": "not checked"}
+
+
+@functools.lru_cache(maxsize=4)
+def _engine_of_view(cuda: Optional[str], auto_family: Optional[str], device: Optional[str],
+                    output: Optional[str]) -> EngineSettings:
+    """One object per answer, as _read_engine's per file version: the poller's rate check tells a moved setting
+    by identity (HqpBackend._rate_check)."""
+    # a view with no CUDA value (the agent did not read it, or an agent older than the key) says the rest
+    return EngineSettings(True, _CUDA_SETTING.get(cuda), _ADAPTIVE_OF_VIEW.get(auto_family),
+                          device.rsplit("-", 1)[0] if device and output == "alsa" else None, cuda is not None)
+
+
+def awaits_host_setup() -> bool:
+    """A host-agent node whose host has not recorded HQPlayer's unit yet (before `./sautium hqplayer`): its files
+    are the agent's to read, and none is read yet."""
+    import hqp_here
+    import host_channel
+    return host_channel.available() and not hqp_here.controllable(hqp_here.host_view())
+
+
+def nvidia_here() -> bool:
+    """Whether this machine may have an NVIDIA GPU, HQPlayer's CUDA
+    offload's only kind: on Linux its driver loaded in the kernel (a Docker
+    node sees the host's /proc/driver); never on macOS; on Windows not
+    known without a driver query, so yes — and so in WSL2's kernel too (a
+    Docker Desktop node on Windows), whose GPU is the Windows driver's,
+    with no /proc/driver/nvidia."""
+    if sys.platform == "darwin":
+        return False
+    if sys.platform.startswith("linux"):
+        try:
+            windows = "microsoft" in KERNEL_RELEASE.read_text().lower()
+        except OSError:
+            windows = False
+        return windows or NVIDIA_DRIVER.exists()
+    return True
+
+
 def local_cuda() -> Tuple[bool, Optional[str]]:
     """CUDA offload as this machine's HQPlayer saved it (local_engine):
     (read, value) — not read keeps what is stored (note_info)."""
     engine = local_engine()
-    return engine.read, engine.cuda
+    return engine.read and engine.cuda_read, engine.cuda
 
 
 @functools.lru_cache(maxsize=4)
@@ -494,6 +555,9 @@ def note_info(endpoint_id: int, info: Dict[str, str], *, here: bool) -> None:
              "ram_gb": None}
     if here:
         cuda_read, cuda = local_cuda()
+        if not cuda_read and not nvidia_here():
+            # No NVIDIA GPU here: no offload, whatever a file not read says
+            cuda_read, cuda = True, "off"
         facts.update(_this_machine(), cuda_read=cuda_read, cuda=cuda)
     db_execute("""
         UPDATE hqp_endpoints
@@ -728,10 +792,8 @@ def sync(host: str, port: int, *, force: bool = False,
 
 def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, int]:
     """Remove hqp_library_files rows ``gone`` and what they alone justified:
-    the endpoint's variants left without files, the tracklist slots a local
-    copy's tags once wrote that this library's copy was the last to hold
-    (scanner.drop_tag_slots: an HQPlayer's files write no slot, they keep
-    one), albums left with neither a variant nor a tracklist, tracks nothing
+    the endpoint's variants left without files, albums left with neither a
+    variant nor a tracklist, tracks nothing
     refers to (ORPHAN_TRACK_SQL — a track with analysis or a listen stays, as
     it does for a vanished local rip) and, when ``since`` is given, artists minted
     after it that no credit names any more (a cancelled import's raw
@@ -753,9 +815,6 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
         UNION
         SELECT artist_id FROM track_credits WHERE track_id = ANY(CAST(:tids AS uuid[]))
     """), {"tids": track_ids}).fetchall()]
-    drop_tag_slots(db, list(db.execute(text(
-        "SELECT DISTINCT album_id FROM album_variants WHERE id = ANY(CAST(:vids AS int[]))"),
-        {"vids": variant_ids}).scalars()), track_ids)
     album_ids = [str(r[0]) for r in db.execute(text("""
         DELETE FROM album_variants
         WHERE id = ANY(CAST(:vids AS int[])) AND location = 'hqplayer'

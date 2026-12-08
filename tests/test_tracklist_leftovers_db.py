@@ -3,7 +3,8 @@
 2026-11-24).
 
 While no tracklist slot said who wrote it, a removed copy left its album and
-tracks behind, held by the slots its own tags had written. The step takes
+tracks behind, held by the slots its own tags had written (the signing pass
+wrote them until 2026-12-08, CARRY-BY-ID-1). The step takes
 exactly the albums with no copy, no release group, not imported and with no
 imported slot: their slots, then those slots' tracks that nothing else
 refers to, then the albums — what the yes named, and no artist: one left
@@ -75,11 +76,11 @@ class _Seed:
                              "VALUES (%s, %s, 'primary')", (aid, artist))
         return aid
 
-    def slots(self, album, tracks, imported=(), source="mb"):
+    def slots(self, album, tracks, imported=()):
         for position, track in enumerate(tracks, 1):
-            self.cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, imported, source)
-                                VALUES (%s, %s, 1, %s, %s, %s::tracklist_source)""",
-                             (album, track, position, track in imported, source))
+            self.cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, imported)
+                                VALUES (%s, %s, 1, %s, %s)""",
+                             (album, track, position, track in imported))
 
     def copy(self, album, tracks, folder):
         self.cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s) "
@@ -118,7 +119,7 @@ def test_a_leftover_goes_with_its_slots_and_the_tracks_nothing_else_holds(conn, 
     s.cur.execute("INSERT INTO listening_history (track_id, started_at, completed) VALUES (%s, now(), TRUE)",
                   (heard,))
     leftover = s.album("Best", left_artist)
-    s.slots(leftover, [gone, owned, heard], source="tag")
+    s.slots(leftover, [gone, owned, heard])
     empty = s.album("Left With Nothing", s.artist("Of The Empty One"))    # no copy, no group, no slot
     elsewhere = s.album("The Real Album", kept_artist)
     s.copy(elsewhere, [owned], "/music/The Real Album")
@@ -151,20 +152,20 @@ def test_a_phantom_a_peers_record_and_an_album_with_a_copy_are_untouched(conn, s
     # no copy, no release group, one slot a peer's
     tracks = [s.track("Peer I", artist), s.track("Peer II", artist)]
     albums["peer"] = s.album("With A Peer's Slot", artist)
-    s.slots(albums["peer"], tracks, imported=tracks[1:], source="tag")
+    s.slots(albums["peer"], tracks, imported=tracks[1:])
     # the seed's or a share's own album row
     tracks = [s.track("Imported I", artist)]
     albums["imported"] = s.album("An Imported Row", artist, imported=True)
     s.slots(albums["imported"], tracks)
-    # an album with a copy and no release group, its slots the files'
+    # an album with a copy and no release group
     tracks = [s.track("Owned I", artist), s.track("Owned II", artist)]
     albums["owned"] = s.album("An Owned Album", artist)
-    s.slots(albums["owned"], tracks, source="tag")
+    s.slots(albums["owned"], tracks)
     s.copy(albums["owned"], tracks, "/music/An Owned Album")
     # a copy at an HQPlayer is a copy
     tracks = [s.track("Held I", artist)]
     albums["held"] = s.album("At The HQPlayer", artist)
-    s.slots(albums["held"], tracks, source="tag")
+    s.slots(albums["held"], tracks)
     s.cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
     s.cur.execute("""INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id)
                      VALUES (%s, '/smb/held', 'hqplayer', %s)""", (albums["held"], s.cur.fetchone()[0]))
@@ -172,7 +173,7 @@ def test_a_phantom_a_peers_record_and_an_album_with_a_copy_are_untouched(conn, s
     # mint and the album merges spare a seed's pick everywhere, and so does this step
     tracks = [s.track("Picked I", artist), s.track("Picked II", artist)]
     albums["picked"] = s.album("A Seed's Pick", artist)
-    s.slots(albums["picked"], tracks, source="tag")
+    s.slots(albums["picked"], tracks)
     s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (albums["picked"],))
     before = (s.titles("albums"), s.titles("tracks"), {k: s.slot_count(a) for k, a in albums.items()})
 
@@ -203,7 +204,7 @@ def test_the_start_runs_it_once_and_says_what_it_removed(conn, scratch_dsn, monk
     monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
     s = _Seed(conn)
     try:
-        s.slots(s.album("Best"), [s.track("Gone")], source="tag")
+        s.slots(s.album("Best"), [s.track("Gone")])
         with caplog.at_level(logging.INFO, logger="db_migrate"):
             out = db_migrate.apply_pending()
         assert out["tracklist_leftovers"] == {"albums": 1, "slots": 1, "tracks": 1}
@@ -212,7 +213,7 @@ def test_the_start_runs_it_once_and_says_what_it_removed(conn, scratch_dsn, monk
         assert len(said) == 1 and "{'albums': 1, 'slots': 1, 'tracks': 1}" in said[0]
         assert (s.titles("albums"), s.titles("tracks")) == ([], [])
 
-        s.slots(s.album("Left Later"), [s.track("Later")], source="tag")
+        s.slots(s.album("Left Later"), [s.track("Later")])
         caplog.clear()
         with caplog.at_level(logging.INFO, logger="db_migrate"):
             assert "tracklist_leftovers" not in db_migrate.apply_pending()

@@ -419,12 +419,51 @@ def _playing_here() -> bool:
     return active is not None and active.id == "hqplayer" and here() is not None
 
 
+def _lists(c) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """HQPlayer's State and the lists that name it, asked in one command
+    sequence on `c`; None unless every one answered."""
+    state = c.get_state()
+    if state is None:
+        return None
+    lists = {"modes": c.get_modes(), "rates": c.get_rates(),
+             "filters": c.get_filters(), "shapers": c.get_shapers()}
+    return None if None in lists.values() else (state, lists)
+
+
+def _named(state: Dict[str, Any], lists: Dict[str, Any]) -> Dict[str, Any]:
+    """The selection State reports, by what HQPlayer's own lists call it —
+    the mode and the filters and the shaper by name, the rate in Hz (0:
+    its Auto entry): what a put-back is judged by, since an index names
+    another item in another mode's list or another build's."""
+    def name(rows, index, key="name"):
+        return next((r[key] for r in rows or () if r["index"] == index), None)
+
+    return {"mode": name(lists.get("modes"), state.get("mode")),
+            "rate": name(lists.get("rates"), state.get("rate"), "rate"),
+            "filter": name(lists.get("filters"), state.get("filterNx")),
+            "filter1x": name(lists.get("filters"), state.get("filter1x")) if state.get("slots_reported") else None,
+            "shaper": name(lists.get("shapers"), state.get("shaper"))}
+
+
+def _words(names: Dict[str, Any]) -> str:
+    """A selection as the log says it: `PCM, 1x <name>, Nx <name>, <shaper>, 768 kHz`."""
+    rate = names.get("rate")
+    return ", ".join(str(w) for w in (
+        names.get("mode"),
+        f"1x {names['filter1x']}" if names.get("filter1x") else None,
+        f"Nx {names['filter']}" if names.get("filter") else None,
+        names.get("shaper"),
+        None if rate is None else "Auto rate" if rate == 0
+        else f"{rate / 1e6:g} MHz" if rate >= 1_000_000 else f"{rate / 1000:g} kHz") if w)
+
+
 def dsp_snapshot() -> Optional[Dict[str, Any]]:
     """The DSP HQPlayer here plays with, as a DSP change names it (the filter
     and the shaper by name: a restart may come back in another mode, whose
-    list numbers them otherwise): HQPlayer asked now, or — when it does not
-    answer — what the HQPlayer backend read of it last (its held State and
-    lists). None when neither is to be had."""
+    list numbers them otherwise) and, under `names`, as a read-back judges
+    it (_named): HQPlayer asked now, or — when it does not answer — what the
+    HQPlayer backend read of it last (its held State and the lists of that
+    State's own mode). None when neither is to be had."""
     address = here()
     if address is None:
         return None
@@ -432,12 +471,10 @@ def dsp_snapshot() -> Optional[Dict[str, Any]]:
     from playback import hqp_link
     try:
         with hqp_link.link_for(*address).asking() as c:
-            state = c.get_state()
-            if state is not None:
-                reads = (state, {"filters": c.get_filters(), "shapers": c.get_shapers()})
+            reads = _lists(c)
     except (ConnectionError, OSError) as e:
         logger.debug("HQPlayer's DSP not read before its restart: %s", e)
-    if reads is None or None in reads[1].values():
+    if reads is None:
         from playback.manager import manager
         active = manager.active
         held = getattr(active, "_rate_reads", None) if active is not None and active.id == "hqplayer" else None
@@ -445,16 +482,81 @@ def dsp_snapshot() -> Optional[Dict[str, Any]]:
             return None
         reads = held
     state, lists = reads
-
-    def name(rows, index):
-        return next((r["name"] for r in rows or () if r["index"] == index), None)
-
+    names = _named(state, lists)
     return {"mode": state.get("mode"), "rate": state.get("rate"),
-            "filter": name(lists.get("filters"), state.get("filterNx")),
-            "filter1x": name(lists.get("filters"), state.get("filter1x")) if state.get("slots_reported") else None,
-            "shaper": name(lists.get("shapers"), state.get("shaper")),
+            "filter": names["filter"], "filter1x": names["filter1x"], "shaper": names["shaper"],
             "matrix_profile": state.get("matrix_profile") or None,
-            "convolution": state.get("convolution")}
+            "convolution": state.get("convolution"), "names": names}
+
+
+def read_back() -> Optional[Dict[str, Any]]:
+    """What HQPlayer here plays with now, by name (_named), asked of it —
+    never the node's own reads; None when it did not answer."""
+    address = here()
+    if address is None:
+        return None
+    from playback import hqp_link
+    with hqp_link.link_for(*address).asking() as c:
+        reads = _lists(c)
+    return None if reads is None else _named(*reads)
+
+
+class NotRead(Exception):
+    """HQPlayer's start settings cannot be read off it now: the words say why."""
+
+
+# The <defaults> keys of a mode's selection, by GetModes' value (0 PCM, 1 SDM): (Nx, 1x, shaper, rate)
+_START_KEYS = {0: ("start-filter", "start-filter1x", "start-dither", "start-samplerate"),
+               1: ("start-oversampling", "start-oversampling1x", "start-modulator", "start-bitrate")}
+
+
+def start_settings() -> Dict[str, str]:
+    """What HQPlayer here plays with now, as its start settings (B-305 item 1): settings.xml's <defaults> keys of
+    the mode and of that mode's selection, each the `value` HQPlayer's own lists give the item State points to — the
+    file keeps values, not places (H1, proved on the lab: HQP-HERE-2 § 2.2). The other mode's keys stay as the file
+    holds them; an Auto rate leaves the file's rate (its limit). [source] is refused: which mode's lists its State
+    points into is not proved (the shapers of PCM and the modulators of SDM differ), and a guess written is a start
+    with another selection."""
+    address = here()
+    if address is None:
+        raise NotRead("HQPlayer is not on this computer")
+    from playback.manager import OutputHeld, manager
+    # a run lent the output plays its own test selection: never one to start with
+    if manager.held is not None:
+        raise NotRead(str(OutputHeld(manager.held)))
+    from playback import hqp_link
+    try:
+        with hqp_link.link_for(*address).asking() as c:
+            reads = _lists(c)
+    except (ConnectionError, OSError) as e:
+        raise NotRead(f"HQPlayer did not answer ({e}): what it plays with is read off it") from e
+    if reads is None:
+        raise NotRead("HQPlayer did not answer: what it plays with is read off it")
+    state, lists = reads
+
+    def item(rows, index):
+        return next((r for r in rows if r["index"] == index), None)
+
+    mode = item(lists["modes"], state["mode"])
+    if mode is None:
+        raise NotRead("HQPlayer's mode is not one of its own list")
+    if mode["value"] not in _START_KEYS:
+        raise NotRead("HQPlayer is on [source], which keeps a selection per mode: choose PCM or SDM first")
+    nx, x1, shaper, rate = _START_KEYS[mode["value"]]
+    picked = {nx: item(lists["filters"], state["filterNx"]), shaper: item(lists["shapers"], state["shaper"])}
+    if None in picked.values():
+        raise NotRead("HQPlayer's filter or shaper is not in its own lists")
+    # the 1x slot only where HQPlayer reports it set: HQPlayer 5 has none (its exit would drop the key), and an
+    # unset one leaves the file's
+    if state["slots_reported"] and state["filter1x"] >= 0:
+        picked[x1] = item(lists["filters"], state["filter1x"])
+        if picked[x1] is None:
+            raise NotRead("HQPlayer's 1x filter is not in its own lists")
+    settings = {"start-mode": str(mode["value"]), **{k: str(v["value"]) for k, v in picked.items()}}
+    hz = (item(lists["rates"], state["rate"]) or {}).get("rate")
+    if hz:
+        settings[rate] = str(hz)
+    return settings
 
 
 def answered_on_the_host() -> None:
@@ -509,12 +611,29 @@ def after_restart(outcome: str, view: Optional[Dict[str, Any]]) -> None:
         logger.info("HQPlayer restarted; the node does not play to it, so its DSP stays as it started")
         return
     from playback import hqp_backend
+    wanted = dsp.pop("names")
+    # the rate by what it is, not by its place: a setting that restarts HQPlayer (48k DSD, the SDM pack, the
+    # device) moves its rate list with no mode moved
+    dsp["rate"], dsp["rate_in_hz"] = wanted["rate"], wanted["rate"] is not None
     try:
-        said = hqp_backend.change_dsp(dsp)
+        said = hqp_backend.change_dsp(dsp, whole=True)
+        back = read_back()
     except (ConnectionError, OSError) as e:
-        logger.warning("HQPlayer restarted; its DSP was not put back: %s", e)
+        logger.warning("HQPlayer restarted; its DSP was not put back (%s): %s", _words(wanted), e)
         return
-    logger.info("HQPlayer restarted; its DSP put back: %s", said)
+    # Judged by what HQPlayer reads back, never by its Set*'s acceptance:
+    # five put-backs on the master each accepted, and the filters stayed
+    # HQPlayer's start defaults (B-305)
+    if back is None:
+        logger.warning("HQPlayer restarted; its DSP was sent back (%s) and HQPlayer did not answer what it "
+                       "took (%s)", _words(wanted), said.get("failed") or "nothing refused")
+        return
+    missed = {k: (v, back.get(k)) for k, v in wanted.items() if v is not None and back.get(k) != v}
+    if missed:
+        logger.warning("HQPlayer restarted; its DSP put back did not hold: asked %s, it reads %s (%s)",
+                       _words(wanted), _words(back), said.get("failed") or "nothing refused")
+    else:
+        logger.info("HQPlayer restarted; its DSP put back: %s", _words(back))
 
 
 def restarted_by_node() -> Optional[str]:
@@ -578,6 +697,6 @@ def summary(asked: bool = False) -> Dict[str, Any]:
     view = host_view() if host_channel.available() else None
     address = here()
     return {"agent": host_channel.available(), "here": address is not None,
-            "host": view, "controllable": controllable(view),
+            "host": view, "controllable": controllable(view), "rows": host_channel.HQP_ROWS,
             "dac": dac_state(), "answer": look() if asked and address is not None else None,
             "restarted_by_node": restarted_by_node(), "plays": plays()}

@@ -523,9 +523,20 @@ matcher skipped the same way.
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has
 re-sealed, and the coverage report is green. Seed v5 is built once the master
-runs 0.3.6: on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
+runs the release after 0.3.6, which carries CARRY-BY-ID-1 (B-310, decided
+2026-12-08: a seed pick's tracklist is MusicBrainz's, written whole, and the
+tag rows are gone): on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
 a track no provider streams, and the owner waived them in the manifest
 (`analysis_waiver`), which the master reads from its own release's tree.
+Four more are waived since 2026-12-08 for another reason: Songs in the Key
+of Life, Discovery, The Dark Side of the Moon and Music for 18 Musicians are
+owned on the master, and a few of their files are bound to recordings that
+MusicBrainz's slots for the pick do not name, so those slots carry none of
+the master's analysis. The waiver is temporary, until the identity slice
+binds an album's files coherently (B-301). On the master's data of
+2026-11-30 the report then read 51/52: The Dark Side of the Moon was held by
+two of the master's own bindings still unsealed, which its notary seals; the
+report is green before the build, as step 1 says.
 
 **The build** is the owner's alone. No agent builds or publishes a bundle.
 
@@ -537,7 +548,7 @@ a track no provider streams, and the owner waived them in the manifest
    The first command prints the coverage, the second writes
    `data/seed/seed_v<N>.json.gz` and its digest `data/seed/bundle.json`. Both
    exit 1 while a pick is excluded, and only a bundle whose export ended 0 is
-   published. An unsealed slot or track binding of the master's own means its
+   published. An unsealed track binding of the master's own means its
    notary is behind: wait for it and run them again.
 2. Copy those two files off the master. Then publish from the checkout that
    will commit, on `main`:

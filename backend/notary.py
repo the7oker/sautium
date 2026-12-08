@@ -88,7 +88,6 @@ class _Notary:
         self._thread: Optional[threading.Thread] = None
         self._conn = None
         self._reasons: list = []
-        self._full = False
         self._stamp_at: Optional[float] = None    # a scheduled stamp attempt
         self._earliest = 0.0                      # the pace: no stamp before this
         self._backstop: Optional[float] = None    # from then on witness rows may stamp alone
@@ -131,16 +130,12 @@ class _Notary:
         self._drop_conn()
         self._set(running=False)
 
-    def wake(self, reason: str, full: bool = False) -> None:
-        """Something signable was committed (any thread). `full` asks for the
-        album layer rescanned end to end — a canon pass shed seals, a
-        reconcile minted tracklists under already-signed tracks — instead of
-        scoped to the tracks whose analysis just landed."""
+    def wake(self, reason: str) -> None:
+        """Something signable was committed (any thread)."""
         if not (self._thread and self._thread.is_alive()):
             return
         with self._lock:
             self._reasons.append(reason)
-            self._full = self._full or full
         self._wake_ev.set()
 
     def status(self) -> dict:
@@ -175,10 +170,9 @@ class _Notary:
             with self._lock:
                 self._wake_ev.clear()
                 reasons, self._reasons = self._reasons, []
-                full, self._full = self._full, False
             try:
                 if woke:
-                    self._sign(reasons, full)
+                    self._sign(reasons)
                 self._stamp_if_due()
             except Exception as e:
                 # A DB hiccup (restart, dropped connection): let the
@@ -190,18 +184,18 @@ class _Notary:
                 self._defer_stamp(self._backoff())
                 self._set(last_error=str(e)[:200])
 
-    def _sign(self, reasons: list, full: bool) -> None:
+    def _sign(self, reasons: list) -> None:
         import sign_audio
         conn = self._connect()
         # A wake for sightings alone signs them alone: a probe of a new peer
         # must not cost the catalogue scans an analysis wake runs.
-        if not full and all(r == WITNESS for r in reasons):
+        if all(r == WITNESS for r in reasons):
             def step(c):
                 n = sign_audio.sign_witness(c)
                 return sign_audio.SignResult(n, n)
         else:
             def step(c):
-                return sign_audio.sign(c, full=full)
+                return sign_audio.sign(c)
         from desktop.p2p import load_meter
         total = 0
         while True:

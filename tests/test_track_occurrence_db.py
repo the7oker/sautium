@@ -10,7 +10,7 @@ bound to), the phantom mint, the slots minted or imported before, and every
 rule that recomputes an id from a row.
 
 On a real PostgreSQL — the module's scratch database, the pool and the
-SQLAlchemy sessions pointed at it (test_tracklist_source's fixtures).
+SQLAlchemy sessions pointed at it (test_copy_removal_db's fixtures).
 """
 
 import sys
@@ -29,7 +29,7 @@ pytest.importorskip("sqlalchemy")
 
 import scanner  # noqa: E402
 from canon import occurrence  # noqa: E402
-from tests.test_tracklist_source import cur, library  # noqa: E402,F401
+from tests.test_copy_removal_db import cur, library  # noqa: E402,F401
 from uuid_utils import track_uuid  # noqa: E402
 
 REICH = "Steve Reich"
@@ -110,10 +110,9 @@ def test_one_position_in_two_formats_is_one_track_and_two_untitled_apart_by_04s_
 
 def test_the_release_splits_the_tracks_minted_before_the_rule(cur, library, scratch_dsn):
     """track_occurrences_v1 on a database the old rule minted: both "Pulses"
-    files on one track, a listen made from the closing one, the tag slots
-    as the materialiser wrote them; once split, a second run moves nothing."""
+    files on one track, a listen made from the closing one; once split, a
+    second run moves nothing."""
     import db_migrate
-    import sign_audio
     _import(_disc4(library))
     plain, second = str(track_uuid("Pulses", REICH)), str(track_uuid("Pulses", REICH, 2))
     last = _on(cur, 14)
@@ -122,7 +121,6 @@ def test_the_release_splits_the_tracks_minted_before_the_rule(cur, library, scra
     cur.execute("DELETE FROM tracks WHERE id = %s", (second,))
     cur.execute("""INSERT INTO listening_history (track_id, media_file_id, started_at, completed)
                    VALUES (%s, %s, now(), TRUE)""", (plain, last["id"]))
-    sign_audio._materialize_owned_tracklists(cur)
     # the old track's one binding, stamped on both files, and the copy the
     # positional pass bound
     rec = str(uuid.uuid4())
@@ -151,10 +149,6 @@ def test_the_release_splits_the_tracks_minted_before_the_rule(cur, library, scra
         assert db_migrate._split_occurrences(conn)["copies"]["moved"] == 0
     finally:
         conn.close()
-    sign_audio._materialize_owned_tracklists(cur)
-    cur.execute("""SELECT at.position, at.track_id::text AS t FROM album_tracks at
-                    WHERE at.position IN (1, 14) ORDER BY at.position""")
-    assert [(r["position"], r["t"]) for r in cur.fetchall()] == [(1, plain), (14, second)]
 
 
 def test_the_slices_of_a_cue_image_take_their_own_places(cur, library):
@@ -351,8 +345,8 @@ def _slot_album(cur, title, slots):
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING", (track, t))
         cur.execute("""INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')
                        ON CONFLICT DO NOTHING""", (track, artist))
-        cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position, source)
-                       VALUES (%s, %s, 1, %s, 'mb')""", (album, track, position))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position)
+                       VALUES (%s, %s, 1, %s)""", (album, track, position))
     return album
 
 
@@ -406,8 +400,7 @@ def test_the_mint_gives_each_slot_of_a_title_its_place(cur, library, monkeypatch
 
 def test_a_seed_made_before_the_rule_lands_split(cur, library, scratch_dsn):
     """insert_structural (the seed's and a share's import) takes the mint's
-    rule: an older bundle's two slots of one title on one track are split,
-    the moved slot's seal shed (it no longer says what its author signed)."""
+    rule: an older bundle's two slots of one title on one track are split."""
     import seed_import
     artist, album = str(uuid.uuid4()), str(uuid.uuid4())
     allegro = str(track_uuid("I. Allegro", "Il Giardino"))
@@ -415,8 +408,8 @@ def test_a_seed_made_before_the_rule_lands_split(cur, library, scratch_dsn):
         "artists": [{"id": artist, "name": "Il Giardino"}],
         "albums": [{"id": album, "title": "Concerti"}],
         "tracks": [{"id": allegro, "title": "I. Allegro"}],
-        "album_tracks": [{"album_id": album, "track_id": allegro, "disc": 1, "position": p,
-                          "author_pubkey": "ab" * 32, "signature": "cd" * 64} for p in (1, 4)],
+        "album_tracks": [{"album_id": album, "track_id": allegro, "disc": 1, "position": p}
+                         for p in (1, 4)],
         "track_artists": [{"track_id": allegro, "artist_id": artist, "role": "primary"}],
     }
     conn = psycopg2.connect(scratch_dsn)
@@ -424,7 +417,7 @@ def test_a_seed_made_before_the_rule_lands_split(cur, library, scratch_dsn):
         seed_import.insert_structural(conn, structural)
     finally:
         conn.close()
-    cur.execute("SELECT position, track_id::text AS t, signature FROM album_tracks "
+    cur.execute("SELECT position, track_id::text AS t FROM album_tracks "
                 "WHERE album_id = %s ORDER BY position", (album,))
-    assert [(r["position"], r["t"], r["signature"]) for r in cur.fetchall()] == [
-        (1, allegro, "cd" * 64), (4, str(track_uuid("I. Allegro", "Il Giardino", 2)), None)]
+    assert [(r["position"], r["t"]) for r in cur.fetchall()] == [
+        (1, allegro), (4, str(track_uuid("I. Allegro", "Il Giardino", 2)))]

@@ -58,18 +58,17 @@ from typing import Optional
 #   derived from the segments a node holds and are no record at all, and the
 #   instruments are a record of their own.
 #   instruments v1 (2026-11-10): the instrument tagger's raw score per label.
-#   enrichment v2: unchanged since the v2 re-sign — no material hash in it.
 #   track_mbid v3 (2026-11-18, CANON-CLASSICAL): the matcher's methodology
 #   that made the binding (matcher_version) is inside the signed bytes, so a
-#   binding of a newer matcher replaces an imported one of an older; album
-#   and album_track stay enrichment v2.
+#   binding of a newer matcher replaces an imported one of an older.
+#   album and album_track (enrichment v2) were sealed until 2026-12-08 and
+#   are no kinds since (CARRY-BY-ID-1): no node verified them, and their one
+#   reader, the carry's album condition, is gone.
 SEGMENT_RECORD_VERSION = 3
 FEATURES_RECORD_VERSION = 4
 INSTRUMENTS_RECORD_VERSION = 1
-ENRICHMENT_RECORD_VERSION = 2
 TRACK_MBID_RECORD_VERSION = 3
-_ENRICHMENT_VERSION = {"album": ENRICHMENT_RECORD_VERSION, "album_track": ENRICHMENT_RECORD_VERSION,
-                       "track_mbid": TRACK_MBID_RECORD_VERSION}
+_ENRICHMENT_VERSION = {"track_mbid": TRACK_MBID_RECORD_VERSION}
 
 # The newest analysis methodology of each per-track record kind this release
 # computes — audio_analysis.ANALYSIS_VERSION and ensemble_instruments.
@@ -252,8 +251,8 @@ def canonical_instruments_blob(instruments: dict) -> bytes:
 
 # -- Enrichment records --------------------------------------------------------
 #
-# The sealed canon layer around pushed analysis (carry v3/v4): an album, a
-# tracklist row, a track↔recording binding. These say something DIFFERENT from
+# The sealed canon layer around pushed analysis (carry v4): the
+# track↔recording binding. It says something DIFFERENT from
 # the audio records above, and the difference is the whole design. A segment
 # signature is a derivation claim: "I computed this vector from this exact
 # PCM", and a verifier with the same file can redo it. Nobody derives a canon
@@ -261,8 +260,8 @@ def canonical_instruments_blob(instruments: dict) -> bytes:
 # instant, my canon held this".
 #
 # So the payload binds three things and no material hash: WHO relayed it, WHAT
-# they relayed (content hash), and WHEN (fetched_at — created_at for these
-# kinds). fetched_at lives INSIDE the signed bytes rather than beside them,
+# they relayed (content hash), and WHEN (fetched_at — created_at for this
+# kind). fetched_at lives INSIDE the signed bytes rather than beside them,
 # because freshness is the entire basis on which one copy beats another — a
 # timestamp an importer could edit would decide precedence while the
 # signature went on looking valid.
@@ -279,7 +278,7 @@ def canonical_instruments_blob(instruments: dict) -> bytes:
 # seal columns at all (migration 019). The grammar is unchanged — the
 # remaining kinds verify exactly as before.
 
-ENRICHMENT_KINDS = ("album", "album_track", "track_mbid")
+ENRICHMENT_KINDS = ("track_mbid",)
 
 
 def _fmt_fetched_at(fetched_at) -> str:
@@ -314,9 +313,9 @@ def enrichment_payload(
 ) -> bytes:
     """The bytes an author signs for one enrichment row.
 
-    `entity_uuid` is the album/track the row hangs off; `source` is the
-    provider name as stored — "" for every remaining kind, kept in the bytes
-    so the v2 grammar stays what it was."""
+    `entity_uuid` is the track the row hangs off; `source` is the provider
+    name as stored — "" for the one remaining kind, kept in the bytes so the
+    v2 grammar stays what it was."""
     if kind not in ENRICHMENT_KINDS:
         raise ValueError(f"unknown enrichment kind: {kind}")
     return ":".join([
@@ -332,19 +331,10 @@ def enrichment_payload(
 # Field names are the WIRE names, not the column names, and deliberately so:
 # a peer verifies what it received.
 ENRICHMENT_ORDER = {
-    # entity: album → album_uuid; album_track / track_mbid → track_uuid.
-    # `source` is "" and fetched_at = created_at for all three. album/
-    # album_track seals feed the pusher's full-snapshot gate; track_mbid
-    # also travels (v4). confidence is inside the signed bytes — an
-    # unsigned tier could be inflated in transit, and so is matcher_version
-    # (track_mbid v3): a stale binding must not pass for a newer one.
-    # cover_url travels but is NOT sealed: a CAA front-image URL is a
-    # deterministic derivative of rg_mbid (re-derivable by anyone), and an
-    # owned album's cover lives in its files anyway — sealing it would
-    # forbid the importer from filling the blank with the CAA form.
-    "album":             ["rg_mbid", "title", "release_year", "confidence"],
-    "album_track":       ["album_uuid", "disc", "position", "length_ms",
-                          "recording_mbid"],
+    # entity: track_uuid. `source` is "" and fetched_at = created_at. It
+    # travels (v4). confidence is inside the signed bytes — an unsigned tier
+    # could be inflated in transit, and so is matcher_version (track_mbid
+    # v3): a stale binding must not pass for a newer one.
     "track_mbid":        ["recording_mbid", "confidence", "matcher_version"],
 }
 

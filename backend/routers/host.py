@@ -23,8 +23,9 @@
 - HQPlayer on this machine (HQP-SERVICE-1): POST /api/host/hqplayer (a look),
   /hqplayer-start, /hqplayer-stop, /hqplayer-restart — the one unit the host
   recorded, never one a request names — and POST /api/host/hqplayer-set
-  with the settings (each an `hqplayer-set.<key>.<value>` name, the agent's
-  allowlist the bound); GET /api/host/hqplayer — the HQPlayer screen's
+  with the settings (one `hqplayer-set.<key>.<value>[.<key>.<value>…]` name
+  a batch, the agent's allowlist the bound); POST /api/host/hqplayer-start-settings
+  — what HQPlayer plays with, read off it, as its start settings; GET /api/host/hqplayer — the HQPlayer screen's
   block (hqp_here.summary), `?look=1` asking HQPlayer itself once. Every
   answer of theirs carries what the host sees, and wakes the screen by
   name (the Library's word `hqplayer_here`).
@@ -241,15 +242,34 @@ class HqpSettings(BaseModel):
 async def hqplayer_set(body: HqpSettings) -> dict:
     import hqp_here
     try:
-        names = host_channel.settings_names(body.settings)
+        name = host_channel.settings_name(body.settings)
         await asyncio.to_thread(hqp_here.remember_dsp)
-        host_channel.ask_settings(names)
+        host_channel.ask_settings(name)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     _asked("hqplayer-set")
     return {"asked": "hqplayer-set"}
+
+
+@router.post("/hqplayer-start-settings")
+async def hqplayer_start_settings() -> dict:
+    """B-305 item 1: what HQPlayer plays with now made its start settings — read off HQPlayer's own lists here
+    (hqp_here.start_settings), written by hqplayer-set's file road (HQPlayer restarted to take them)."""
+    import hqp_here
+    try:
+        settings = await asyncio.to_thread(hqp_here.start_settings)
+        name = host_channel.settings_name(settings, start=True)
+        await asyncio.to_thread(hqp_here.remember_dsp)
+        host_channel.ask_settings(name)
+    except (hqp_here.NotRead, host_channel.NoChannel) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except ValueError as e:
+        # a value of HQPlayer's own lists outside the form the agent takes: said, never written
+        raise HTTPException(status_code=409, detail=f"HQPlayer's selection cannot be its start settings: {e}") from e
+    _asked("hqplayer-set")
+    return {"asked": "hqplayer-set", "settings": settings}
 
 
 @router.post("/{verb}")

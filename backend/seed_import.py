@@ -50,6 +50,7 @@ import sqlalchemy.exc
 
 from canon.occurrence import settle_slots
 from config import settings
+from credits import CREDITS_LOCK_KEY
 from desktop import tls_trust
 from desktop.p2p import record_sig as rs
 from uuid_utils import IDENTITY_RULE
@@ -73,9 +74,10 @@ _ANALYSIS_CATEGORIES = tuple(RECORD_VERSIONS)
 # Every bundle before v5 predates track_mbid v3 (CANON-CLASSICAL, 2026-11-19).
 _UNSTATED_RECORDS = {"segments": 3, "audio_features": 4, "instruments": 1, "track_mbids": 2}
 
-# (bundle section, INSERT statement, VALUES template, columns) in FK order.
-# Sealed rows are inserted whole with imported=TRUE — the seal-guard
-# triggers fire on UPDATE only, and honest provenance is the point.
+# (bundle section, INSERT statement, VALUES template, columns) in FK order,
+# with imported=TRUE — honest provenance. No structural row carries a seal
+# (CARRY-BY-ID-1): a bundle of before, seed v4 the published one, gives its
+# albums and slots seal columns, which are not read.
 _STRUCTURAL_INSERTS = [
     ("artists",
      "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, is_vocalist) VALUES %s ON CONFLICT DO NOTHING",
@@ -83,13 +85,11 @@ _STRUCTURAL_INSERTS = [
      ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "is_vocalist")),
     ("albums",
      """INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number,
-                            total_tracks, musicbrainz_id, mb_match_confidence, cover_url,
-                            author_pubkey, signature, batch_root, merkle_proof, imported)
+                            total_tracks, musicbrainz_id, mb_match_confidence, cover_url, imported)
         VALUES %s ON CONFLICT DO NOTHING""",
-     "(%s::uuid, %s, %s, %s, %s, %s, %s, %s::uuid, %s::mb_match_confidence, %s, %s, %s, %s, %s, TRUE)",
+     "(%s::uuid, %s, %s, %s, %s, %s, %s, %s::uuid, %s::mb_match_confidence, %s, TRUE)",
      ("id", "title", "title_latin", "release_year", "label", "catalog_number",
-      "total_tracks", "musicbrainz_id", "mb_match_confidence", "cover_url",
-      "author_pubkey", "signature", "batch_root", "merkle_proof")),
+      "total_tracks", "musicbrainz_id", "mb_match_confidence", "cover_url")),
     # a bundle made before tracks.occurrence carries none: every track a first
     ("tracks",
      "INSERT INTO tracks (id, title, title_latin, occurrence) VALUES %s ON CONFLICT DO NOTHING",
@@ -97,12 +97,10 @@ _STRUCTURAL_INSERTS = [
      ("id", "title", "title_latin", "occurrence")),
     ("album_tracks",
      """INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid,
-                                  length_ms, author_pubkey, signature, batch_root,
-                                  merkle_proof, imported)
+                                  length_ms, imported)
         VALUES %s ON CONFLICT DO NOTHING""",
-     "(%s::uuid, %s::uuid, %s, %s, %s::uuid, %s, %s, %s, %s, %s, TRUE)",
-     ("album_id", "track_id", "disc", "position", "recording_mbid", "length_ms",
-      "author_pubkey", "signature", "batch_root", "merkle_proof")),
+     "(%s::uuid, %s::uuid, %s, %s, %s::uuid, %s, TRUE)",
+     ("album_id", "track_id", "disc", "position", "recording_mbid", "length_ms")),
     ("track_artists",
      "INSERT INTO track_artists (track_id, artist_id, role) VALUES %s ON CONFLICT DO NOTHING",
      "(%s::uuid, %s::uuid, %s::credit_role)",
@@ -132,9 +130,6 @@ _STRUCTURAL_INSERTS = [
      "(%s::uuid, %s, %s)",
      ("album_id", "tier", "rank")),
 ]
-
-_JSON_COLUMNS = {"merkle_proof"}
-
 
 def bundle_info() -> dict | None:
     """The tracked description of the current bundle — version, url, sha256,
@@ -210,7 +205,7 @@ def phantom_layer_off(conn) -> bool:
 # The node's own phantom mint (not imported, no copy) of a release group an
 # imported phantom row holds alone — no row of the group has a copy (editions
 # are the folder rule's), and no second imported row stands beside it (two
-# sealed rows: neither moves without shedding a seal). `:ids` narrows to the
+# authors' rows: which one is the group's is not this node's to say). `:ids` narrows to the
 # imported rows given, NULL is every one.
 _MINT_PAIRS_SQL = """
     SELECT m.id::text AS mint, i.id::text AS imported
@@ -232,8 +227,8 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
     album merge (`_update_album_uuid`: what the imported row lacks moves, the
     mint's row goes), then the mint's tracks nothing refers to any more
     (ORPHAN_TRACK_SQL: a heard, analysed or queued one stays). The imported
-    row keeps because its author's seals bind its uuid; the mint is this
-    node's own derivation, made again and signed again by its notary. The
+    row keeps: it is its author's, and the records that came with it name
+    its tracks; the mint is this node's own derivation, made again. The
     result is the state of a node whose seed landed before its first mint:
     where the imported row holds a tracklist the mint's slots are dropped,
     not moved — the mint may have picked another release of the group, and
@@ -266,9 +261,9 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
 
 
 # The slots a fold before B-267 (a) moved into an imported phantom row, by the
-# fold's own rule: this node's own MusicBrainz slots ('mb', not imported)
-# beside its author's imported ones, on an album with no copy (a copy's files
-# make 'tag' slots), where the author's tracklist stands whole — every disc
+# fold's own rule: this node's own MusicBrainz slots (not imported)
+# beside its author's imported ones, on an album with no copy, where the
+# author's tracklist stands whole — every disc
 # from the first, every position of each from the first (or a pregap's 0),
 # imported: the fold
 # moved the mint's slots only into the places the author's release lacks. A
@@ -278,7 +273,7 @@ def fold_phantom_mints(db, album_ids=None) -> dict:
 # author's whole tracklist is dropped alike: the author's tracklist wins.
 _FOLDED_MINT_SLOTS_SQL = """
     DELETE FROM album_tracks m USING albums al
-     WHERE al.id = m.album_id AND al.imported AND NOT m.imported AND m.source = 'mb'
+     WHERE al.id = m.album_id AND al.imported AND NOT m.imported
        AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
        AND (SELECT count(DISTINCT i.disc) = max(i.disc) FROM album_tracks i
              WHERE i.album_id = al.id AND i.imported)
@@ -308,9 +303,12 @@ def drop_folded_mint_slots(db) -> dict:
     return st
 
 
-def insert_structural(conn, structural: dict, fold: bool = True) -> None:
-    """Structural rows in FK order, batches first; every statement is
-    ON CONFLICT DO NOTHING (a node that holds a row keeps its own). Shared
+def insert_structural(conn, structural: dict, fold: bool = True,
+                      whole_picks: bool = False) -> list:
+    """Structural rows in FK order; every statement is
+    ON CONFLICT DO NOTHING (a node that holds a row keeps its own — a slot
+    whose place holds another track of its recording is judged after,
+    _take_places). Shared
     with the share import (backend/share.py), which feeds it one section
     chunk at a time — from a CLI's process, so the rows are said to the
     pages with their commit (NOTIFY sautium_library: the streaming
@@ -319,8 +317,7 @@ def insert_structural(conn, structural: dict, fold: bool = True) -> None:
 
     The tracklists it lands take the mint's rule (canon.occurrence): a
     bundle made before it carries the slots of one release titled alike on
-    one track, and those are split as the node's own were — the slot's seal
-    shed, for it no longer says what its author signed.
+    one track, and those are split as the node's own were.
 
     Before the slots are settled, this node's own mint of a group whose
     imported row's tracklist lands here is folded into that row
@@ -328,48 +325,207 @@ def insert_structural(conn, structural: dict, fold: bool = True) -> None:
     slots hold their positions. A caller that gives the rows in pieces (the
     share import: a section at a time, a section in lines of 500 rows, one
     album's slots across two) passes `fold=False` and folds once after the
-    last (land_tracklists)."""
+    last (land_tracklists), handing it what each call returned: the
+    incoming slots whose place this node holds for another track, which
+    that fold judges (_take_places).
+
+    `whole_picks` (the seed's import, which gives every row at once): a
+    pick's tracklist is the bundle's, written whole (_clear_pick_places)."""
+    from canon.identity import ORPHAN_TRACK_SQL
     slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
-    from desktop.sync_client import SyncClient
     with conn.cursor() as cur:
-        batches = structural.get("batches") or {}
-        SyncClient._insert_batches(cur, batches, set(batches))
+        # The derives' lock before the first row, the order every writer of
+        # slots keeps (credits.lock_credits): the canon's settles move slots
+        # under it, and one would wait on a slot written here uncommitted
+        # while this transaction waited for the lock to take a place
+        # (_take_places) — a deadlock
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
+        cleared = _clear_pick_places(cur, structural) if whole_picks else []
         for section, sql, template, columns in _STRUCTURAL_INSERTS:
-            rows = [
-                tuple(
-                    psycopg2.extras.Json(item.get(col))
-                    if col in _JSON_COLUMNS and item.get(col) is not None
-                    else item.get(col)
-                    for col in columns
-                )
-                for item in structural.get(section) or []
-            ]
+            rows = [tuple(item.get(col) for col in columns)
+                    for item in structural.get(section) or []]
             if rows:
                 psycopg2.extras.execute_values(cur, sql, rows, template=template,
                                                page_size=500)
+        if cleared:
+            cur.execute(f"DELETE FROM tracks t WHERE t.id = ANY(%s::uuid[]) "
+                        f"AND {ORPHAN_TRACK_SQL.format(t='t')}", [cleared])
         cur.execute("NOTIFY sautium_library")
+        held = _held_places(cur, structural.get("album_tracks") or [])
     if fold:
-        land_tracklists(conn, slotted)
-    else:
-        settle_slots(conn, slotted)
-        conn.commit()
+        land_tracklists(conn, slotted, held)
+        return []
+    settle_slots(conn, slotted)
+    conn.commit()
+    return held
 
 
-def land_tracklists(conn, album_ids) -> None:
-    """The imported tracklists of `album_ids` landed: this node's own mint of
+def _clear_pick_places(cur, structural: dict) -> list:
+    """A seed pick's tracklist is MusicBrainz's, written whole
+    (CARRY-BY-ID-1), and the bundle's is: of each pick whose tracklist it
+    carries, the rows here that are not one of its places as it states
+    them — (disc, position, recording, length) — go before it lands,
+    whatever wrote them (an earlier seed's, this node's own mint of another
+    release, a copy's tags of before 2026-12-08). A row that agrees stays
+    on the track it holds: a copy's own (slots_onto_copies put it there),
+    or this node's mint, whose place the incoming row takes (_take_places).
+    Returns the tracks of the rows that went, for the orphans among them to
+    go after the insert."""
+    picks = {p["album_id"] for p in structural.get("seed_picks") or []}
+    rows = [r for r in structural.get("album_tracks") or [] if r["album_id"] in picks]
+    if not rows:
+        return []
+    cur.execute("""
+        DELETE FROM album_tracks e
+         WHERE e.album_id = ANY(%(albums)s::uuid[])
+           AND NOT EXISTS (
+               SELECT 1 FROM unnest(%(al)s::uuid[], %(d)s::int[], %(p)s::int[], %(r)s::uuid[],
+                                    %(l)s::int[]) AS i(album_id, disc, position, rec, len)
+                WHERE i.album_id = e.album_id AND i.disc = e.disc AND i.position = e.position
+                  AND i.rec IS NOT DISTINCT FROM e.recording_mbid
+                  AND i.len IS NOT DISTINCT FROM e.length_ms)
+        RETURNING e.track_id::text""",
+                {"albums": sorted({r["album_id"] for r in rows}),
+                 "al": [r["album_id"] for r in rows], "d": [r.get("disc") or 1 for r in rows],
+                 "p": [r["position"] for r in rows], "r": [r.get("recording_mbid") for r in rows],
+                 "l": [r.get("length_ms") for r in rows]})
+    gone = sorted({t for (t,) in cur.fetchall()})
+    if gone:
+        logger.info("seed picks' rows that are not their tracklist's places, gone before it lands: %d",
+                    cur.rowcount)
+    return gone
+
+
+def _held_places(cur, rows: list) -> list:
+    """Of the incoming slots `rows`, the ones whose place this node's row
+    holds for another track (their insert did nothing), each with that
+    track as `held`."""
+    if not rows:
+        return []
+    cur.execute("""
+        SELECT i.n, e.track_id::text AS held
+          FROM unnest(%(al)s::uuid[], %(d)s::int[], %(p)s::int[], %(t)s::uuid[])
+               WITH ORDINALITY AS i(album_id, disc, position, track_id, n)
+          JOIN album_tracks e ON e.album_id = i.album_id AND e.disc = i.disc
+                             AND e.position = i.position AND e.track_id <> i.track_id
+         ORDER BY i.n""",
+                {"al": [r["album_id"] for r in rows], "d": [r["disc"] for r in rows],
+                 "p": [r["position"] for r in rows], "t": [r["track_id"] for r in rows]})
+    return [{**rows[n - 1], "held": held} for n, held in cur.fetchall()]
+
+
+def land_tracklists(conn, album_ids, held=()) -> None:
+    """The imported tracklists of `album_ids` landed, under the derives'
+    lock taken first: the places `held`
+    (insert_structural's) judged (_take_places), this node's own mint of
     each one's group folded in (fold_phantom_mints, through a Session over
     `conn`), the slots settled, and `conn` committed — what the caller's
     cursors wrote in the same transaction."""
+    from credits import lock_credits
     from database import session_on
     db = session_on(conn)
     try:
-        if fold_phantom_mints(db, album_ids)["pairs"]:
+        lock_credits(db)
+        took = _take_places(conn, db, held)
+        if fold_phantom_mints(db, album_ids)["pairs"] or took:
             with conn.cursor() as cur:
                 cur.execute("NOTIFY sautium_library")
         settle_slots(conn, album_ids)
         conn.commit()
     finally:
         db.close()
+
+
+# Of the places an incoming slot found held by another track (`held`), the
+# ones its author's row takes: the track there is of the same recording,
+# on an album with no copy here — an imported row (a seed of before, a
+# peer's) or this node's own mint alike: B-262's rule, the
+# author's tracklist over the node's own derivation, at the same album id.
+# Where a copy is here, its own slots_onto_copies governs. A slot with no
+# recording is not the same one.
+_TAKES_PLACE_SQL = """
+    SELECT i.n,
+           e.recording_mbid IS NOT NULL AND i.rec IS NOT NULL
+             AND (e.recording_mbid = i.rec OR NOT {same_not}) AS same,
+           NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = e.album_id) AS yields
+      FROM unnest(%(al)s::uuid[], %(d)s::int[], %(p)s::int[], %(h)s::uuid[], %(r)s::uuid[])
+           WITH ORDINALITY AS i(album_id, disc, position, held, rec, n)
+      JOIN album_tracks e ON e.album_id = i.album_id AND e.disc = i.disc
+                         AND e.position = i.position AND e.track_id = i.held
+     ORDER BY i.n"""
+
+
+def _take_places(conn, db, held: list) -> int:
+    """The incoming slots of `held` whose author's row takes its place
+    (_TAKES_PLACE_SQL) land there whole, and the
+    track this node held there goes into the incoming one where nothing
+    else holds it (`_update_track_uuid`: its listens, analysis — an
+    imported record's seal shed, so the incoming sealed one replaces it —
+    bindings and spent demo play go along; the incoming track's own primary
+    credit stays the one). The seed of before a slot changed its track
+    (COPY-SLOTS-1) thus converges on the new one; an import of the same
+    bundle again finds no place held. A place another recording holds keeps
+    its row (counted, said). On `conn`'s transaction, under the derives'
+    lock its caller took first (a merge carries credits). Returns how many
+    places were taken."""
+    if not held:
+        return 0
+    from canon.identity import ORPHAN_TRACK_SQL, _update_track_uuid
+    from canon.occurrence import _SAME_RECORDING_NOT
+    section = next(x for x in _STRUCTURAL_INSERTS if x[0] == "album_tracks")
+    _, insert_sql, template, columns = section
+    with conn.cursor() as cur:
+        cur.execute(_TAKES_PLACE_SQL.format(
+            same_not=_SAME_RECORDING_NOT.format(a="e.recording_mbid", b="i.rec")),
+                    {"al": [h["album_id"] for h in held], "d": [h["disc"] for h in held],
+                     "p": [h["position"] for h in held], "h": [h["held"] for h in held],
+                     "r": [h.get("recording_mbid") for h in held]})
+        judged = cur.fetchall()
+        taking, other = [], 0
+        for n, same, yields in judged:
+            h = held[n - 1]
+            if not same:
+                other += 1
+                logger.debug("seed slot %s %s/%s: the place holds another recording's track %s",
+                             h["album_id"], h["disc"], h["position"], h["held"])
+            elif yields:
+                taking.append(h)
+        if other:
+            logger.info("seed slots at a place this node holds for another recording, kept: %d", other)
+        if not taking:
+            return 0
+        for h in taking:
+            cur.execute("DELETE FROM album_tracks WHERE album_id = %s::uuid AND disc = %s "
+                        "AND position = %s AND track_id = %s::uuid",
+                        [h["album_id"], h["disc"], h["position"], h["held"]])
+        psycopg2.extras.execute_values(
+            cur, insert_sql, [tuple(h.get(c) for c in columns) for h in taking],
+            template=template, page_size=500)
+        into: dict = {}
+        for h in taking:
+            into.setdefault(h["held"], set()).add(h["track_id"])
+        merged = 0
+        for old in sorted(into):
+            cur.execute("""SELECT (SELECT count(*) FROM album_tracks WHERE track_id = %(t)s::uuid)
+                                + (SELECT count(*) FROM media_files WHERE track_id = %(t)s::uuid)
+                                + (SELECT count(*) FROM hqp_library_files WHERE track_id = %(t)s::uuid)""",
+                        {"t": old})
+            if len(into[old]) != 1 or cur.fetchone()[0]:
+                continue
+            new = next(iter(into[old]))
+            cur.execute("SELECT array_agg(artist_id::text) FROM track_artists "
+                        "WHERE track_id = %s::uuid AND role = 'primary'", [new])
+            heads = cur.fetchone()[0]
+            _update_track_uuid(db, old, new)
+            if heads:
+                cur.execute("DELETE FROM track_artists WHERE track_id = %s::uuid AND role = 'primary' "
+                            "AND NOT artist_id = ANY(%s::uuid[])", [new, heads])
+            merged += 1
+        cur.execute(f"DELETE FROM tracks t WHERE t.id = ANY(%s::uuid[]) AND {ORPHAN_TRACK_SQL.format(t='t')}",
+                    [sorted(into)])
+        logger.info("seed slots that took the place of this node's track of their recording: %d "
+                    "(%d tracks merged in, %d removed)", len(taking), merged, cur.rowcount)
+    return len(taking)
 
 
 def _count_present(conn, sql: str, ids: list[str]) -> int:
@@ -483,7 +639,7 @@ def apply_seed(conn, db_dsn: str, info: dict) -> dict:
 
     out: dict = {"complete": False}
     try:
-        insert_structural(conn, bundle["structural"])
+        insert_structural(conn, bundle["structural"], whole_picks=True)
     except (psycopg2.Error, sqlalchemy.exc.DBAPIError) as e:
         conn.rollback()
         logger.error("seed: structural import failed, will retry next start: %s", e)

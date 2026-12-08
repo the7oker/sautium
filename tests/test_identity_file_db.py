@@ -48,7 +48,8 @@ def test_the_last_p2p_run_s_key_names_it_where_none_is_on_record(conn, scratch_d
 
 def test_the_node_s_own_seals_name_their_author(conn, scratch_dsn):
     with conn.cursor() as cur:
-        cur.execute("INSERT INTO albums (id, title, author_pubkey, signature, imported) "
-                    "VALUES (gen_random_uuid(), 'a', %s, %s, false)", (THEIRS, "5e" * 64))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), 't') RETURNING id")
+        cur.execute("INSERT INTO track_mbids (recording_mbid, track_id, author_pubkey, signature, imported) "
+                    "VALUES (gen_random_uuid(), %s, %s, %s, false)", (cur.fetchone()[0], THEIRS, "5e" * 64))
     assert node_identity.another_identity_at(scratch_dsn, MINE) is True
     assert node_identity.another_identity_at(scratch_dsn, THEIRS) is False

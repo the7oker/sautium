@@ -53,6 +53,7 @@ import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_
 from psycopg2.extras import execute_values
 
 from db_pool import db_execute, db_query, db_query_one, get_conn
+from desktop.p2p import master_node
 from mb_dump_load import MB_LOAD_LOCK_KEY
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
@@ -255,7 +256,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                           artist_mbid: str, shelf: list) -> tuple[Optional[str], bool]:
     """Persist one missing release-group as a phantom album + artist link.
     Returns ``(album_id, inserted)``; album_id is None when the UUID
-    collided with an owned row, with a row another author sealed (its group
+    collided with an owned row, with a row another author gave (its group
     is its author's word, never rebound here), or with a phantom bound to
     another group of `shelf` (the reconcile's missing groups — the guard
     suppressed the upsert).
@@ -270,9 +271,10 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     Two groups of one shelf can share the name-keyed UUID (an album and an
     EP both titled after the artist). The row stays the group's that holds
     it: rebound to the other on every reconcile and back, it changed its
-    signed group and year twice in one pass, shed its seal each time and
-    was signed again over the same content — the batch root it was once
-    stamped under, which stopped the master's notary (2026-11-16). A row
+    group and year twice in one pass (while the album layer was sealed, its
+    seal shed each time and signed again over the same content — the batch
+    root it was once stamped under, which stopped the master's notary,
+    2026-11-16). A row
     bound to a group the shelf no longer lists is free to be rebound. Not
     one bound to a group of the shelf with no tracklist yet: every upsert
     of a pass runs before its tracklists, so the second group would take
@@ -281,9 +283,9 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     review). Which group the row's first mint takes is the caller's: one
     that cannot be given a tracklist never gets there.
     """
-    from canon.identity import SEALED_ELSEWHERE
+    from canon.identity import AUTHORED_ELSEWHERE
     # The group's row with a copy first, then an imported one (a seed's, a
-    # share's — sealed by its author), then by id: with several rows the
+    # share's), then by id: with several rows the
     # same one every time (B-262).
     existing = db_query_one("""
         SELECT al.id::text FROM albums al
@@ -300,14 +302,14 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
         # Refresh phantom metadata that arrived after the row was minted —
         # e.g. release years appear only once a dump reload fills
         # mb_release_country. Owned rows stay untouched (same guard), and a
-        # row another author sealed keeps its year as signed.
+        # row another author gave keeps its year as given.
         db_execute(f"""
             UPDATE albums SET
                 release_year = COALESCE(%(year)s, release_year),
                 updated_at = now()
             WHERE id = %(al)s::uuid
               AND COALESCE(%(year)s, release_year) IS DISTINCT FROM release_year
-              AND NOT {SEALED_ELSEWHERE.format(a="albums")}
+              AND NOT {AUTHORED_ELSEWHERE.format(a="albums")}
               AND NOT EXISTS (SELECT 1 FROM album_variants av
                               WHERE av.album_id = albums.id)
         """, {"al": existing["id"], "year": rg.get("first_year")})
@@ -327,7 +329,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                 WHERE NOT EXISTS (
                     SELECT 1 FROM album_variants av WHERE av.album_id = albums.id
                 )
-                  AND NOT {SEALED_ELSEWHERE.format(a="albums")}
+                  AND NOT {AUTHORED_ELSEWHERE.format(a="albums")}
                   AND (albums.musicbrainz_id IS NULL
                        OR NOT (albums.musicbrainz_id::text = ANY(%(shelf)s)))
             RETURNING id, (xmax = 0) AS inserted
@@ -406,7 +408,8 @@ def _unnamed_tracks(release: dict) -> int:
                if (t["title"] or "").strip().lower() in ("", "[untitled]"))
 
 
-def _pick_canonical_release(releases: List[dict]) -> Optional[dict]:
+def _pick_canonical_release(releases: List[dict],
+                            covering: frozenset = frozenset()) -> Optional[dict]:
     """The release whose tracklist represents the phantom album.
 
     Official releases only when there are any. Among them the tracklist
@@ -446,16 +449,26 @@ def _pick_canonical_release(releases: List[dict]) -> Optional[dict]:
     the winning tracklist shape a fully timed release outranks every other
     tie-break; an album whose modal shape has no fully timed edition is not
     minted at all (see _fully_timed).
+
+    `covering` (a seed pick with a copy here): the recordings of the copy's
+    files — the release holding most of them comes first (_pick_order).
     """
-    order = _pick_order(releases)
+    order = _pick_order(releases, covering)
     return order[0] if order and _fully_timed(order[0]) else None
 
 
-def _pick_order(releases: List[dict]) -> List[dict]:
+def _pick_order(releases: List[dict], covering: frozenset = frozenset()) -> List[dict]:
     """The releases of a group in _pick_canonical_release's order: official
     ones only when there are any, the modal tracklist shape first, then the
     pick's tie-breaks — the order a node without the dump asks MusicBrainz to
-    confirm them in (_confirmed_release)."""
+    confirm them in (_confirmed_release).
+
+    With `covering`, the recordings of a seed pick's copy here, a fully timed
+    release first, then the one holding most of them, before the shape: the
+    pick's tracklist is then the edition whose audio the node analysed, its
+    slots the copy's recordings, which slots_onto_copies puts on the files'
+    tracks (CARRY-BY-ID-1: the modal edition left a remaster's copy with no
+    slot of its own, its analysis off the seed)."""
     pool = [r for r in releases if r.get("tracks")]
     if not pool:
         return []
@@ -463,7 +476,13 @@ def _pick_order(releases: List[dict]) -> List[dict]:
     pool = official or pool
     votes = Counter(len(r["tracks"]) for r in pool)
     top = max(votes.values())
-    return sorted(pool, key=lambda r: (votes[len(r["tracks"])] != top,
+
+    def held(r: dict) -> tuple:
+        if not covering:
+            return ()
+        return (not _fully_timed(r),
+                -len(covering.intersection(t["recording_mbid"] for t in r["tracks"])))
+    return sorted(pool, key=lambda r: (*held(r), votes[len(r["tracks"])] != top,
                                        not _fully_timed(r),
                                        r.get("language") != _MB_LANGUAGE_ENGLISH,
                                        _script_tier(r), _unnamed_tracks(r),
@@ -488,16 +507,17 @@ def _answer_track(t: dict) -> dict:
                              for c in credit]}
 
 
-def _confirmed_release(rg_mbid: str, asks) -> object:
+def _confirmed_release(rg_mbid: str, asks, covering: frozenset = frozenset()) -> object:
     """A phantom album's tracklist on a node without the dump: the slice's
-    candidates in the pick's order, each asked of MusicBrainz in turn, and the
+    candidates in the pick's order (`covering` as _pick_order's), each asked
+    of MusicBrainz in turn, and the
     first that MusicBrainz files under this group (or under the group a merge
     made of it) with every slot timed is the one taken — its tracklist as
     MusicBrainz answers it, never the slice's. A slice that steers the pick to
     another real release of the group steers it to a real edition. None when no
     candidate holds; WAIT while an answer is missing (noted in `asks`)."""
     from canon import confirm
-    for rel in _pick_order(mb.fetch_release_tracklists(rg_mbid))[:_CONFIRM_CANDIDATES]:
+    for rel in _pick_order(mb.fetch_release_tracklists(rg_mbid), covering)[:_CONFIRM_CANDIDATES]:
         ans = confirm.release(rel["release_mbid"], asks)
         if ans is confirm.WAIT:
             return confirm.WAIT
@@ -546,6 +566,18 @@ def _carry_rekeyed_slots(album_id: str, slot_rows: list, slot_artists: dict,
     moves = [(current[(d, pos)], tid, title)
              for (_, tid, d, pos, _, _), title in slot_rows
              if (d, pos) in current and current[(d, pos)] != tid]
+    if not moves:
+        return 0
+    # A copy's file's track is file_identity's, never the mint's to rename (a
+    # seed pick's tracklist written over its copy): its slot re-points to the
+    # mint's track below, and slots_onto_copies brings it back onto the file's.
+    on_copy = {r["track_id"] for r in db_query("""
+        SELECT DISTINCT f.track_id::text AS track_id
+          FROM owned_files f JOIN album_variants av ON av.id = f.album_variant_id
+         WHERE av.album_id = %(al)s::uuid
+           AND f.track_id = ANY(CAST(%(olds)s AS uuid[]))""",
+        {"al": album_id, "olds": sorted({old for old, _, _ in moves})})}
+    moves = [m for m in moves if m[0] not in on_copy]
     if not moves:
         return 0
     # Only a row this album holds ALONE is this album's to rename.
@@ -690,8 +722,9 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
     return out
 
 
-def _persist_phantom_tracklist(album_id: str, artist_id: str,
-                               artist_name: str, rg_mbid: str, asks=None) -> Optional[int]:
+def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, rg_mbid: str,
+                               asks=None, keep_agreeing: bool = False,
+                               covering: frozenset = frozenset()) -> Optional[int]:
     """Persist the canonical MB tracklist of one phantom album as
     tracks + track_artists + album_tracks rows — deliberately NO files
     (owned_files is the owned/phantom discriminator; a later rip, or a
@@ -713,6 +746,11 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
     release the slice's pick nominates (_confirmed_release): its titles, its
     lengths, its credits. None while that answer is missing — queued in
     `asks`, or in this call's own when the caller keeps none.
+
+    `keep_agreeing` (a seed pick's rule, sync_artist_discography): nothing
+    is written where the album's slots already are the release's places
+    (_agrees) — 0; the write takes the derives' lock first. `covering`, the
+    recordings of its copy here, picks the release (_pick_order).
     """
     from transliterate import latinize
     from canon import confirm
@@ -720,7 +758,7 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
         own = asks is None
         if own:
             asks = mb_answers.Asks("discography", artist_id, mb_answers.PRIORITY_DISCOVERY)
-        best = _confirmed_release(rg_mbid, asks)
+        best = _confirmed_release(rg_mbid, asks, covering)
         if own:
             asks.flush()
         if best is confirm.WAIT:
@@ -731,7 +769,7 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
             return 0
     else:
         releases = mb.fetch_release_tracklists(rg_mbid)
-        best = _pick_canonical_release(releases)
+        best = _pick_canonical_release(releases, covering)
         if not best:
             if releases:
                 logger.info("phantom %s (%s): no fully timed release of the album's "
@@ -754,10 +792,18 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
                            k["recording_mbid"], k["length_ms"]), k["title"]))
     if not slot_rows:
         return 0
+    if keep_agreeing and _agrees(album_id, slot_rows):
+        return 0
     _carry_rekeyed_slots(album_id, slot_rows, slot_artists, {r[0]: r[3] for r in track_rows})
 
     with get_conn() as conn:
         with conn.cursor() as cur:
+            if keep_agreeing:
+                # A pick may hold a copy, whose slots the settles move under
+                # the derives' lock: taken first, as every writer of those
+                # slots takes it (credits.lock_credits).
+                from credits import CREDITS_LOCK_KEY
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
             if credit_rows:
                 execute_values(cur, """
                     INSERT INTO artists (id, name, name_latin) VALUES %s
@@ -785,9 +831,6 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
             """, {"tids": [r[0] for r in track_rows],
                   "ftids": [t for t, _ in featured_rows],
                   "fids": [a for _, a in featured_rows]})
-            # A slot MusicBrainz confirms is MusicBrainz's from then on: one
-            # a removed copy's tags had left (album_tracks.source) is no
-            # longer the files' to take along.
             execute_values(cur, """
                 INSERT INTO album_tracks
                     (album_id, track_id, disc, position, recording_mbid, length_ms)
@@ -796,7 +839,6 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
                 DO UPDATE SET track_id = EXCLUDED.track_id,
                               recording_mbid = EXCLUDED.recording_mbid,
                               length_ms = EXCLUDED.length_ms,
-                              source = 'mb',
                               updated_at = now()
             """, [row for row, _ in slot_rows],
                 template="(%s::uuid, %s::uuid, %s, %s, %s::uuid, %s)")
@@ -811,6 +853,19 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str,
                   "positions": [row[3] for row, _ in slot_rows]})
         conn.commit()
     return len(slot_rows)
+
+
+def _agrees(album_id: str, slot_rows: list) -> bool:
+    """The album's slots are the release's places already: the same
+    (disc, position, recording, length) each, and none beside. Never their
+    tracks — on an album with a copy slots_onto_copies puts a slot on its
+    file's track, so the mint's track ids never agree there, and a rule
+    that compared them would write the tracklist again on every pass, for
+    slots_onto_copies to move back."""
+    held = {(r["disc"], r["position"], r["rec"], r["length_ms"]) for r in db_query("""
+        SELECT disc, position, recording_mbid::text AS rec, length_ms
+          FROM album_tracks WHERE album_id = %(al)s::uuid""", {"al": album_id})}
+    return held == {(row[2], row[3], row[4], row[5]) for row, _ in slot_rows}
 
 
 def held_slot_keys(album_id: str, db=None) -> Optional[Dict[Tuple[int, int], dict]]:
@@ -911,7 +966,7 @@ def restate_slot_names(db) -> Dict[str, int]:
     """The phantom slots minted before the mint took its recording's name
     (minted_title, CANON-SYNC-1C L-c) put on their keys — every album with no
     copy one slot of which a held name re-titles (an imported one's slots
-    too: their seals shed, as settle_slots sheds them). Each such slot, and
+    too). Each such slot, and
     each slot of its album whose place among its title's it changes (a slot
     titled as the old or the new name), is keyed by the mint's own rule off
     the release it was minted from among the rows the node holds
@@ -1055,16 +1110,21 @@ def _credit_slot_track(db, key: dict, featured: bool = True) -> None:
     """A track a slot's key names, credited as the mint credits it: the
     credit's head its one primary (a row of its own name made where none
     is), the others featured — and, where `featured`, no featured credit
-    the key does not name."""
+    the key does not name. A key read off a track that stands
+    (canon.occurrence.slots_onto_copies: a copy's file's) names all its
+    primaries, and keeps them: a co-credit is the file's, not the slot's."""
     from sqlalchemy import text
     from transliterate import latinize
     for aid, name in [(key["head_id"], key["head"])] + key["featured"]:
         db.execute(text("INSERT INTO artists (id, name, name_latin) VALUES (:id, :n, :nl) "
                         "ON CONFLICT (id) DO NOTHING"), {"id": aid, "n": name, "nl": latinize(name)})
-    db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'primary' AND artist_id <> :a"),
-               {"t": key["track_id"], "a": key["head_id"]})
-    db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'primary', :a) "
-                    "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": key["head_id"]})
+    primaries = key.get("primaries") or [key["head_id"]]
+    db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'primary' "
+                    "AND NOT artist_id = ANY(CAST(:a AS uuid[]))"),
+               {"t": key["track_id"], "a": primaries})
+    for aid in primaries:
+        db.execute(text("INSERT INTO track_artists (track_id, role, artist_id) VALUES (:t, 'primary', :a) "
+                        "ON CONFLICT DO NOTHING"), {"t": key["track_id"], "a": aid})
     if featured:
         db.execute(text("DELETE FROM track_artists WHERE track_id = :t AND role = 'featured' "
                         "AND NOT artist_id = ANY(CAST(:f AS uuid[]))"),
@@ -1396,7 +1456,8 @@ def sync_artist_discography(artist_id, artist_name: str,
     the phantom rows. Canonized artists only; idempotent; stamps
     `last_album_sync`.
 
-    Returns a stats dict: ``{status, found, new, skipped_owned}``.
+    Returns a stats dict: ``{status, found, new, skipped_owned, tracks,
+    picks}`` — `picks` the seed picks whose tracklist this run wrote.
     `status` is success / not_canonized (no `artist_mbids` row — gate, not
     stamped) / mb_loading (dump reload in flight — skipped, not stamped) /
     no_source (no MB facts for this artist here yet: a slice replica before
@@ -1408,7 +1469,7 @@ def sync_artist_discography(artist_id, artist_name: str,
     from canon import confirm
     artist_id = str(artist_id)
     stats = {"status": "success", "found": 0, "new": 0, "skipped_owned": 0,
-             "tracks": 0}
+             "tracks": 0, "picks": 0}
 
     from routers.settings import _read as _read_setting
     if not bool(_read_setting("discovery.phantom_layer")):
@@ -1512,6 +1573,18 @@ def sync_artist_discography(artist_id, artist_name: str,
             stats["skipped_owned"] += 1
 
     stats["found"] = len(missing)
+    # The seed's picks among the artist's groups, owned or not, on the master
+    # alone: a pick's tracklist is MusicBrainz's as the master derives it. A
+    # receiver takes it whole from the seed (seed_import._clear_pick_places)
+    # and never re-mints it — its own derivation (its copy's edition, its dump)
+    # would differ, re-key the author's tracks and shed the seals of their
+    # imported analysis (B-262; review rounds 1–3: an `imported` mark on the
+    # rows is not enough, a 0.3.6 settle having cleared it on a copy's).
+    picks = {r["album_id"]: r["rg_mbid"] for r in db_query("""
+        SELECT sp.album_id::text AS album_id, al.musicbrainz_id::text AS rg_mbid
+          FROM seed_picks sp JOIN albums al ON al.id = sp.album_id
+         WHERE al.musicbrainz_id = ANY(CAST(%(rgs)s AS uuid[]))""",
+        {"rgs": sorted(candidates)})} if candidates and master_node.is_master() else {}
     phantoms: List[tuple] = []  # (album_id, rg_mbid)
     for rg, mbid in missing.values():
         if not _has_tracklist(rg["rg_mbid"]):
@@ -1541,7 +1614,7 @@ def sync_artist_discography(artist_id, artist_name: str,
             WHERE album_id = ANY(%(ids)s::uuid[])
         """, {"ids": [a for a, _ in phantoms]})}
         for album_id, rg_mbid in phantoms:
-            if album_id not in have:
+            if album_id not in have and album_id not in picks:
                 stats["tracks"] += _persist_phantom_tracklist(
                     album_id, artist_id, artist_name, rg_mbid, asks) or 0
         # Genres for the freshly-minted shelf (release_group_tag) — so a new
@@ -1549,6 +1622,41 @@ def sync_artist_discography(artist_id, artist_name: str,
         # reload runs the full refresh_album_mb_genres sweep.
         from canon.genres import materialize_album_genres
         materialize_album_genres([a for a, _ in phantoms])
+
+    # A seed pick's tracklist is MusicBrainz's, written whole (CARRY-BY-ID-1),
+    # over the rows this node wrote — its own mint of another release, the
+    # tags of a copy of before: what the seed gives every node, and on a pick
+    # with a copy here MusicBrainz's places for slots_onto_copies to put on
+    # the copy's tracks (the owned page stays its files'). Every pass of the
+    # artist's, so a later release pick, a copy's arrival or its files'
+    # bindings (the edition: `covering`) are followed at the artist's next
+    # run — no event of theirs wakes it; nothing is written where the rows
+    # agree, and a pick whose answer is still asked for keeps the rows it
+    # has until the answer wakes this run.
+    copies: Dict[str, set] = defaultdict(set)
+    for r in db_query("""
+        SELECT av.album_id::text AS album_id, f.recording_mbid::text AS rec
+          FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+         WHERE av.album_id = ANY(CAST(%(al)s AS uuid[])) AND f.recording_mbid IS NOT NULL""",
+            {"al": sorted(picks)}) if picks else []:
+        copies[r["album_id"]].add(r["rec"])
+    written = []
+    for album_id, rg_mbid in sorted(picks.items()):
+        n = _persist_phantom_tracklist(album_id, artist_id, artist_name, rg_mbid, asks,
+                                       keep_agreeing=True, covering=frozenset(copies[album_id]))
+        if n:
+            stats["tracks"] += n
+            written.append(album_id)
+    stats["picks"] = len(written)
+    if written:
+        from canon.occurrence import slots_onto_copies
+        from database import SessionLocal
+        db = SessionLocal()
+        try:
+            slots_onto_copies(db, written)
+            db.commit()
+        finally:
+            db.close()
 
     # The missing set is the complete answer, groups whose tracklist still
     # waits included: their links stay while their answers come. On a node
@@ -1693,10 +1801,14 @@ def stale_canonized_artists(limit: Optional[int] = None,
               AND lh.started_at > now() - interval '{_LISTENED_MONTHS} months'
         ),
         seeded AS (
-            SELECT DISTINCT ta.artist_id
+            SELECT ta.artist_id
             FROM seed_picks sp
             JOIN album_tracks at ON at.album_id = sp.album_id
             JOIN track_artists ta ON ta.track_id = at.track_id
+            UNION
+            SELECT aa.artist_id
+            FROM seed_picks sp
+            JOIN album_artists aa ON aa.album_id = sp.album_id
         ),
         similar_of_listened AS (
             SELECT sa.similar_artist_id AS artist_id
@@ -1820,6 +1932,11 @@ if __name__ == "__main__":
                         help="with --remint-tracklists: only albums of this album "
                              "artist, e.g. 'Various Artists'")
     args = parser.parse_args()
+    from config import settings
+    from p2p_identity import master_refusal
+    refusal = master_refusal(settings)  # this process's role, as a start decides it
+    if refusal:
+        raise SystemExit(refusal)
     if args.remint_tracklists:
         print(remint_tracklists(artist_name=args.artist, limit=args.limit))
     elif args.tracklists:

@@ -1262,7 +1262,7 @@ def _after_binding(minted: bool, newest) -> None:
     notify_library_subscribers()
     if minted:
         import notary
-        notary.wake("scrobble canon", full=True)
+        notary.wake("scrobble canon")
 
 
 # --------------------------------------------------------------------------

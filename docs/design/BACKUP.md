@@ -312,7 +312,9 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   age. Each row in the launcher has a "Folder" button.
 - **Import = the gate.** Structural sections through
   `seed_import.insert_structural` (ON CONFLICT DO NOTHING — a node keeps
-  its own rows), envelopes through `SyncClient._import_items` (seal
+  its own rows; since 2026-12-07 a tracklist slot takes the place of this
+  node's track of its recording on an album with no copy here,
+  `_take_places`), envelopes through `SyncClient._import_items` (seal
   verification, first-hand precedence — a receiving node's own records
   are never overwritten). Provenance is what the seals say: `imported`
   rows under the author's pubkey. The artists' `gender` and `is_vocalist`

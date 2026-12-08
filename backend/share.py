@@ -14,7 +14,7 @@ whole in memory on both ends. Lines, in order:
 
     {"format": "sautium-export", "version": 1, "identity_rule": N,
      "exporter": {"pubkey", "username", "created_at", "app"}, "scope": {…}}
-    {"section": "<structural table>", "rows": [...]}     FK order, batches first
+    {"section": "<structural table>", "rows": [...]}     FK order
     {"envelope": "<category>", "data": {…}}
     {"summary": {"albums", "tracks", "artists", "analysed_tracks", "items"}}
     {"end": true, "sha256": "<every byte above>", "signature": "<hex>"}
@@ -117,9 +117,6 @@ class ExportWriter:
         self.lines += 1
 
     def section(self, name: str, rows) -> None:
-        if isinstance(rows, dict):                      # the batches map
-            self._write({"section": name, "rows": rows})
-            return
         for i in range(0, len(rows), ROWS_PER_LINE):
             self._write({"section": name, "rows": rows[i:i + ROWS_PER_LINE]})
         if not rows:
@@ -236,14 +233,19 @@ _ENGAGED_ALBUMS = """
                     WHERE at2.album_id = al.id AND lh.completed AND NOT lh.skipped)"""
 
 # Every album with at least one track that carries sealed audio analysis
-# here — own, seeded or synced. A streaming-only node owns nothing and may
-# have listened to nothing, yet holds the seed's picks and whatever the
-# network gave it; that is its enrichment, and this is the scope that
-# exports it. Bounded by what has analysis, never the minted catalog.
+# here — own, seeded or synced —, on its tracklist or a file of its copy (an
+# owned album's tracks are its files', with or without MusicBrainz's places).
+# A streaming-only node owns nothing and may have listened to nothing, yet
+# holds the seed's picks and whatever the network gave it; that is its
+# enrichment, and this is the scope that exports it. Bounded by what has
+# analysis, never the minted catalog.
 _ANALYSED_ALBUMS = """
-    SELECT DISTINCT at2.album_id::text AS id
-      FROM album_tracks at2
-     WHERE at2.track_id IN (
+    SELECT DISTINCT x.album_id::text AS id
+      FROM (SELECT at2.album_id, at2.track_id FROM album_tracks at2
+            UNION ALL
+            SELECT av.album_id, mf.track_id
+              FROM album_variants av JOIN owned_files mf ON mf.album_variant_id = av.id) x
+     WHERE x.track_id IN (
                SELECT e.track_id FROM embeddings e
                  JOIN embedding_segments es ON es.embedding_id = e.id
                 WHERE es.signature IS NOT NULL
@@ -304,6 +306,11 @@ def scope_albums(conn, kind: str, *, artists: Optional[List[str]] = None,
                 SELECT at2.album_id FROM album_tracks at2
                   JOIN track_artists ta ON ta.track_id = at2.track_id
                  WHERE ta.artist_id = ANY(%(a)s::uuid[])
+                UNION
+                SELECT av.album_id FROM album_variants av
+                  JOIN owned_files mf ON mf.album_variant_id = av.id
+                  JOIN track_artists ta ON ta.track_id = mf.track_id
+                 WHERE ta.artist_id = ANY(%(a)s::uuid[])
             ) u ORDER BY 1""", {"a": ids})
         return [r["id"] for r in rows], {"kind": "artists",
                                           "artists": sorted({a["name"] for a in found})}
@@ -357,7 +364,7 @@ def export_file(conn, out_dir: Path, *, kind: str, exporter: dict,
     album_ids, scope = scope_albums(conn, kind, artists=artists, albums=albums)
     if not album_ids:
         raise ShareError("nothing to export: the scope holds no albums")
-    track_ids, artist_ids = seed_export.collect_ids(conn, album_ids)
+    track_ids, artist_ids = seed_export.collect_ids(conn, album_ids, copies=True)
     progress("scope", albums=len(album_ids), tracks=len(track_ids), artists=len(artist_ids))
     check_cancel()
 
@@ -508,6 +515,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         done = 0
         slotted: set = set()
         landed: set = set()
+        held: list = []
         for obj in read_export(path):
             if cancel.is_set():
                 raise ShareError("import cancelled")
@@ -517,7 +525,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     continue
                 if existing_only and section in _ROW_REFS:
                     rows = keep_existing(_ROW_REFS[section], rows, have)
-                seed_import.insert_structural(conn, {section: rows}, fold=False)
+                held += seed_import.insert_structural(conn, {section: rows}, fold=False)
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
             elif "envelope" in obj:
@@ -525,8 +533,9 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                 # tracklists land before the long analysis import, which a
                 # cancel or a failure may cut short
                 if slotted - landed:
-                    seed_import.land_tracklists(conn, slotted - landed)
+                    seed_import.land_tracklists(conn, slotted - landed, held)
                     landed |= slotted
+                    held = []
                 category, data = obj["envelope"], obj["data"]
                 if existing_only:
                     data = {**data, "items": keep_existing(_ITEM_REFS[category], data["items"], have)}
@@ -542,7 +551,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
         # album is (a line of 500 rows can end inside one: B-262) — at the
         # first envelope, or here for a file that carries none
         if slotted - landed:
-            seed_import.land_tracklists(conn, slotted - landed)
+            seed_import.land_tracklists(conn, slotted - landed, held)
     finally:
         client._close_conn()
         conn.close()

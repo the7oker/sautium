@@ -44,10 +44,18 @@ BEGIN
 END $$;
 
 -- The batches only those seals referenced are orphans now; a batch that
--- also covers audio or canon leaves stays for them.
-DELETE FROM signing_batches WHERE batch_root NOT IN (
-    SELECT batch_root FROM embedding_segments WHERE batch_root IS NOT NULL
-    UNION SELECT batch_root FROM audio_features WHERE batch_root IS NOT NULL
-    UNION SELECT batch_root FROM albums         WHERE batch_root IS NOT NULL
-    UNION SELECT batch_root FROM album_tracks   WHERE batch_root IS NOT NULL
-    UNION SELECT batch_root FROM track_mbids    WHERE batch_root IS NOT NULL);
+-- also covers audio or canon leaves stays for them. Only while the album
+-- layer is sealed: since delta 093 (CARRY-BY-ID-1) a fresh node's 001 has no
+-- such columns, and nothing to clear.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'albums'
+                  AND column_name = 'batch_root') THEN
+        DELETE FROM signing_batches WHERE batch_root NOT IN (
+            SELECT batch_root FROM embedding_segments WHERE batch_root IS NOT NULL
+            UNION SELECT batch_root FROM audio_features WHERE batch_root IS NOT NULL
+            UNION SELECT batch_root FROM albums         WHERE batch_root IS NOT NULL
+            UNION SELECT batch_root FROM album_tracks   WHERE batch_root IS NOT NULL
+            UNION SELECT batch_root FROM track_mbids    WHERE batch_root IS NOT NULL);
+    END IF;
+END $$;

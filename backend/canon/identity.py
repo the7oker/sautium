@@ -129,12 +129,15 @@ def elect_analysis_source(db: Session, track_id) -> None:
 
 _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL"
 
-# An album row another author sealed (a seed's, a share's): its payload
-# columns (seal_guard_albums: the group, its confidence, the title, the year)
-# stay as signed — no derivation of this node's writes one, or the guard sheds
-# the author's seal over a value the author never gave (B-267 (b)). Formatted
-# with the row's alias.
-SEALED_ELSEWHERE = "({a}.imported AND {a}.signature IS NOT NULL)"
+# An album row another author gave with its group (a seed's pick, a share's
+# album): the group, its confidence, the title and the year stay as given; no
+# derivation of this node's writes one (B-267 (b)). One the author gave with
+# no group — a share's owned album that MusicBrainz gave no places — leaves
+# that blank to this node: its mint, its cascade, its regroup. Until
+# 2026-12-08 (CARRY-BY-ID-1) the test was the author's seal on the row, and
+# only an album with a group was ever sealed (sign_audio): the same rows.
+# Formatted with the row's alias.
+AUTHORED_ELSEWHERE = "({a}.imported AND {a}.musicbrainz_id IS NOT NULL)"
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:
@@ -154,8 +157,8 @@ def _shed_track_seals(db: Session, track_id: str, kinds=ANALYSIS_KINDS) -> None:
     Every seal payload binds the track uuid (segment_payload /
     features_payload / instruments_payload), so after the uuid changed the
     stored signatures verify against a uuid the row no longer carries — the
-    album_tracks / track_mbids guards shed theirs on the cascaded track_id
-    change, these tables have no track_id in their guard. sign_audio
+    track_mbids guard sheds its own on the cascaded track_id change, these
+    tables have no track_id in their guard. sign_audio
     re-seals on its next pass; nothing travels unsigned in between."""
     if "embeddings" in kinds:
         db.execute(text(f"""
@@ -285,7 +288,7 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
 
     Merge moves EVERYTHING the old row holds that the target lacks — files,
     listens, play stats, tracklist slots, recording bindings, stats, lyrics,
-    text embeddings, session rows — and, per analysis kind, the
+    text embeddings, session rows, a spent demo play — and, per analysis kind, the
     better-provenance analysis of the two (a phantom's sealed lossless-stream
     analysis merging into an owned track that was never analyzed moves
     rather than dies: GPU work nobody re-derives without the audio). Seals
@@ -335,8 +338,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
         _merge_analysis(db, old_str, new_str)
         # Structure. Slots: the (album, disc, position) PK can't collide —
         # two tracks never share a slot. Recording bindings: keyed by the
-        # recording itself, so they simply follow. Both guards shed the seal
-        # on the track_id change.
+        # recording itself, so they simply follow. The binding's guard sheds
+        # its seal on the track_id change.
         db.execute(text("UPDATE album_tracks SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("UPDATE track_mbids SET track_id = :new WHERE track_id = :old"), p)
         db.execute(text("""
@@ -375,8 +378,24 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
                                WHERE x.track_id = :new AND x.model_id = le.model_id
                                  AND x.chunk_index = le.chunk_index)"""), p)
         db.execute(text("UPDATE session_tracks SET track_id = :new WHERE track_id = :old"), p)
+        # an A/B sitting's passage, and the gate's word on a peer's seal of
+        # the old track (a re-offer is read under the new one)
+        db.execute(text("UPDATE hqp_ab_sittings SET track_id = :new WHERE track_id = :old"), p)
+        db.execute(text("""
+            INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason, refused_at)
+            SELECT :new, seal_digest, gate_rev, reason, refused_at FROM sync_refusals WHERE track_id = :old
+            ON CONFLICT (track_id, seal_digest) DO NOTHING"""), p)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
+        # The demo channel's ledger: one full stream per track, ever
+        # (streaming.demo). The survivor keeps the earlier full play of the
+        # two, as life_merge does: a fold never opens a second one.
+        db.execute(text("""
+            INSERT INTO demo_plays (track_id, provider, played_at)
+            SELECT :new, provider, played_at FROM demo_plays WHERE track_id = :old
+            ON CONFLICT (track_id) DO UPDATE
+                    SET played_at = EXCLUDED.played_at, provider = EXCLUDED.provider
+                  WHERE EXCLUDED.played_at < demo_plays.played_at"""), p)
         # Per-user data. Drop the moving files' analysis-source flag first —
         # the target keeps its own single source, so the repoint can't trip
         # uq_media_files_analysis_source with two TRUE rows on one track_id
@@ -580,17 +599,13 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
             text("UPDATE albums SET id = :new_id WHERE id = :old_id"),
             {"new_id": new_str, "old_id": old_str},
         )
-        # The album seal's entity is the uuid; the tracklist rows shed theirs
-        # on the cascaded album_id change (guard), this one has no guard for id.
-        db.execute(text(f"UPDATE albums SET {_SEAL_NULL} "
-                        "WHERE id = :id AND signature IS NOT NULL"), {"id": new_str})
     else:
         # Merge: move album variants to target (folding same-directory
         # siblings), then everything else the target lacks — tracklist slots
         # (a slot the target already fills is the target's), artist links,
         # genres, descriptions, streaming mints, session origins and slots;
         # fill blank canon fields from the old row — none of a target another
-        # author sealed (SEALED_ELSEWHERE) — then delete old.
+        # author gave (AUTHORED_ELSEWHERE) — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -620,7 +635,7 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                         "WHERE origin_album_id = :old"), p)
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
-        sealed = SEALED_ELSEWHERE.format(a="n")
+        sealed = AUTHORED_ELSEWHERE.format(a="n")
         db.execute(text(f"""
             UPDATE albums n SET
                 musicbrainz_id = CASE WHEN {sealed} THEN n.musicbrainz_id

@@ -315,3 +315,20 @@ def test_a_page_of_the_shelf_reads_a_page_of_its_index(cur, monkeypatch):
         assert "Index Scan using idx_album_variants_entered_desc on album_variants av" in plan, plan
         assert "Seq Scan on album_variants" not in plan, plan
     assert "Index Cond: (ROW(" in plans[1], plans[1]
+
+
+def test_an_owned_pick_heard_by_its_files_leaves_the_seed_rotation(cur):
+    """A seed pick held as a copy has no tracklist row (CARRY-BY-ID-1): a
+    completed listen of its files' tracks takes it out of the rotation."""
+    _round(NOW, _album("Heard Pick"), _album("Fresh Pick"))
+    cur.execute("SELECT al.id, al.title FROM albums al ORDER BY al.title")
+    albums = dict((title, aid) for aid, title in cur.fetchall())
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1), (%s, 1, 2)",
+                (albums["Heard Pick"], albums["Fresh Pick"]))
+    cur.execute("""INSERT INTO listening_history (track_id, started_at, completed)
+                   SELECT mf.track_id, now(), TRUE FROM media_files mf
+                     JOIN album_variants av ON av.id = mf.album_variant_id WHERE av.album_id = %s""",
+                (albums["Heard Pick"],))
+    cur.execute("SELECT count(*) FROM album_tracks")
+    assert cur.fetchone() == (0,)
+    assert [a["title"] for a in home._seed_fill(10, set())] == ["Fresh Pick"]
