@@ -61,11 +61,11 @@ def _bundle() -> dict:
               "title": odd * (i % 3), "flags": [True, False, None, 0, -0.0, 1e300]}
              for i in range(23)]
     return {
-        "format": "sautium-seed", "version": 4, "identity_rule": 2,
+        "format": "sautium-seed", "version": 4, "identity_rule": 2, "ratio": 1.5e-3, "size": -2.25E+12,
         "manifest": [{"rank": 1, "title": odd}],
         "structural": {"albums": [{"id": "a", "title": odd}], "tracks": [], "seed_picks": [{"album_id": "a"}]},
         "analysis": {
-            "segments": {"category": "segments", "batches": {"r": {"note": odd}}, "items": items},
+            "segments": {"category": "segments", "batches": {"r": {"note": odd}}, "items": items, "weight": 2.5e1},
             "audio_features": {"category": "audio_features", "batches": {}, "items": items[:5]},
             "instruments": {"category": "instruments", "batches": {}, "items": []},
         },

@@ -259,6 +259,48 @@ def test_a_kill_leaves_it_open_and_the_next_start_does_not_run_into_it(bundle, f
     assert _row(conn)["attempts"] == 1
 
 
+def test_a_kill_mid_chunks_keeps_what_landed_and_the_attempt_open(bundle, fresh, monkeypatch):
+    """Killed inside the real import, at the gate's third segments chunk:
+    the chunks before it stay landed, the attempt stays open."""
+    monkeypatch.setattr(seed_import, "CHUNK_TRACKS", 2)
+    real = sync_client.SyncClient._import_items
+    seen = []
+
+    def gate(self, category, result):
+        seen.append(category)
+        if seen.count("segments") == 3:
+            raise _Killed()
+        return real(self, category, result)
+    monkeypatch.setattr(sync_client.SyncClient, "_import_items", gate)
+    dsn, conn = fresh("killed_mid")
+    with pytest.raises(_Killed):
+        seed_import.apply_seed(conn, dsn, INFO)
+    conn.rollback()
+    assert _row(conn)["ended_at"] is None and not _marked(conn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(DISTINCT embedding_id) FROM embedding_segments")
+        assert cur.fetchone()[0] == 4
+
+
+def test_an_error_closes_it_incomplete_and_the_next_start_runs_it(bundle, fresh, monkeypatch, caplog):
+    """Not a kill: an error out of the import is the import's own — said at
+    ERROR, the attempt closed incomplete (no notice of a cut-off), and the
+    next start runs it again as before."""
+    dsn, conn = fresh("error")
+    real = seed_import._check_completeness
+    monkeypatch.setattr(seed_import, "_check_completeness",
+                        lambda *a: (_ for _ in ()).throw(KeyError("disc")))
+    with caplog.at_level(logging.ERROR, logger="seed_import"):
+        out = seed_import.apply_seed(conn, dsn, INFO)
+    assert out == {"complete": False, "error": "KeyError: 'disc'"}
+    assert "the import of seed v5 failed" in caplog.text and "KeyError" in caplog.text
+    row = _row(conn)
+    assert (row["outcome"], row["attempts"]) == ("incomplete", 1) and not _marked(conn)
+    monkeypatch.setattr(seed_import, "_check_completeness", real)
+    assert seed_import.apply_seed(conn, dsn, INFO)["complete"]
+    assert (_row(conn)["outcome"], _row(conn)["attempts"]) == ("complete", 2)
+
+
 def test_another_release_runs_an_open_attempt_once(bundle, fresh, monkeypatch, caplog):
     """Begun under an earlier release: the first start under this one runs
     it, on record under this release; killed again, the next start under
@@ -297,6 +339,15 @@ def test_the_owners_load_again_runs_it_now(bundle, fresh, on):
         with pytest.raises(HTTPException) as refused:
             settings_router.post_phantom_seed()
         assert refused.value.status_code == 409
+    # before the records' cutover, as at a start: nothing
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM _schema_migrations WHERE filename = 'analysis_records_v4'")
+    conn.commit()
+    assert settings_router.post_phantom_seed() == {"complete": False, "skipped": "records_cutover"}
+    assert bundle == [] and _row(conn)["attempts"] == 1
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO _schema_migrations (filename) VALUES ('analysis_records_v4')")
+    conn.commit()
     out = settings_router.post_phantom_seed()
     assert out["complete"] and out["counts"]["segments"] == TRACKS
     row = _row(conn)

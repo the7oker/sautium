@@ -15282,11 +15282,17 @@
                       text: '', key });
       return;
     }
-    notices.toast({ kind: 'warning', title: 'The curated albums did not all load',
-                    text: res.skipped === 'phantom_layer_off'
-                      ? 'Discover new is off: turn it on to load them.'
-                      : 'Some of the curated albums\' analysis did not pass the check. ' +
-                        'Sautium tries again at its next start.', key });
+    const why = {
+      phantom_layer_off: 'Discover new is off: turn it on to load them.',
+      bundle_unavailable: 'They could not be downloaded. Check the connection and try again.',
+      records_cutover: 'Sautium is still updating its sound analysis. Try again after its next start.',
+      identity_rule_mismatch: 'They were made for another version of Sautium. Its next update brings ' +
+                              'ones that fit.',
+    }[res.skipped] || (res.error
+      ? 'Loading them stopped on an error. Sautium tries again at its next start.'
+      : 'Some of the curated albums\' analysis did not pass the check. Sautium tries again at its ' +
+        'next start.');
+    notices.toast({ kind: 'warning', title: 'The curated albums did not all load', text: why, key });
   }
   function checkProviderAgain(id) {
     notices.toast({ kind: 'info', title: 'Checking the provider…', text: '',

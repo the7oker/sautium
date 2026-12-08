@@ -32,8 +32,8 @@ same verify-and-import gate a P2P pull uses, so seals are checked and
 first-hand rows are protected identically.
 
 A failure here never gates the service: the node without the seed is a
-fully functional pre-seed node, so errors are logged loudly and retried
-next boot instead of failing startup.
+fully functional pre-seed node, so errors are logged loudly, the attempt
+closed incomplete, and retried next boot instead of failing startup.
 
 The bundle is never held whole (SEED-MEM-1, 2026-12-08: seed v4's import
 took a 1 GB board's backend past its memory and the kill ran again at every
@@ -276,8 +276,11 @@ class _Reader:
         it ends where the text read so far does (a number cut in two
         decodes), or fails where more text could mend it: in a string not
         closed yet, or within _MENDABLE characters of the text's end (an
-        escape, a literal, a number's exponent cut short). Any other failure,
-        or one at the bundle's end, is the bundle's."""
+        escape, a literal, a number's exponent cut short). A number is read
+        again too when it ends within _MENDABLE characters of the text's end:
+        raw_decode takes the longest number it can, so `1.5e` cut from `3`
+        decodes as 1.5. Any other failure, or one at the bundle's end, is the
+        bundle's."""
         self.peek()
         while True:
             try:
@@ -287,7 +290,9 @@ class _Reader:
                                 and not e.msg.startswith("Unterminated string")):
                     raise BundleError(f"{e.msg.removesuffix(' at')} at byte {self.byte(e.pos)}") from None
             else:
-                if end < len(self.buf) or self.eof:
+                cut = (end + _MENDABLE > len(self.buf) if isinstance(value, (int, float))
+                       and not isinstance(value, bool) else end == len(self.buf))
+                if self.eof or not cut:
                     self.pos = end
                     return value
             self._more()
@@ -973,14 +978,25 @@ def apply_seed(conn, db_dsn: str, info: dict, by_owner: bool = False) -> dict:
         return {"complete": False, "skipped": "bundle_unavailable"}
 
     _open_attempt(conn, info["version"], by_owner)
-    out = _import_bundle(conn, db_dsn, path)
+    # An error is the import's to close, as incomplete; a kill never runs
+    # this, and an attempt left open is what says it
+    try:
+        out = _import_bundle(conn, db_dsn, path)
+    except Exception as e:
+        logger.exception("seed: the import of seed v%s failed", info["version"])
+        conn.rollback()
+        out = {"complete": False, "error": f"{type(e).__name__}: {e}"[:500]}
     _close_attempt(conn, info["version"], out["complete"])
     return out
 
 
 def marked(conn, version: int) -> bool:
+    return _has_marker(conn, f"seed_v{version}")
+
+
+def _has_marker(conn, name: str) -> bool:
     with conn.cursor() as cur:
-        cur.execute(f"SELECT 1 FROM {db_init.MIGRATIONS_TABLE} WHERE filename = %s", (f"seed_v{version}",))
+        cur.execute(f"SELECT 1 FROM {db_init.MIGRATIONS_TABLE} WHERE filename = %s", (name,))
         return cur.fetchone() is not None
 
 
@@ -995,6 +1011,10 @@ def load_again() -> dict | None:
         try:
             if marked(conn, info["version"]):
                 return {"complete": True, "skipped": "imported"}
+            # as the start (db_migrate.apply_pending): a seed landed before
+            # the records' cutover would be deleted by it
+            if not _has_marker(conn, "analysis_records_v4"):
+                return {"complete": False, "skipped": "records_cutover"}
             return apply_seed(conn, settings.database_url, info, by_owner=True)
         finally:
             conn.close()
