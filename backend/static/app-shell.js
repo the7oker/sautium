@@ -961,8 +961,8 @@
      A named word (`onEvent`) carries its payload — `guidance`, the trail;
      `load`, the node's load; `claude`, `codex` and `canonization`, the AI
      screen's words; `hqplayer_here`, `outputs`; `stream`, a connection's
-     name at its connect — and is no wake: only who asked for it by name
-     hears it.
+     name at its connect; `folder`, the checkout the host agent said — and
+     is no wake: only who asked for it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -1065,6 +1065,9 @@
         if (data.asks_zone) this._sayZone();
       }
       if (event === 'models') this.models = data;
+      // The checkout the host agent said: every console command is said
+      // with it (Sautium.consoleCommand, B-303)
+      if (event === 'folder') window.Sautium.folder = data.folder;
       const subs = this.named.get(event);
       if (!subs || !subs.size) return;
       subs.forEach(f => f(data));
@@ -11353,10 +11356,8 @@
   // ("HQPlayer on this computer", the screen's last block) and `settings`
   // ("HQPlayer's own settings", right after Filter; '' until the host has
   // read HQPlayer's files) — his order of 2026-12-08, HQP-ORDER-1.
-  // `refused`: a request the node did not take, { act, set }.
-  // Where and as whom (B-305 item 2, B-303's class): the node's folder,
-  // `cd ~/sautium` as the console setup makes it
-  const HQP_HERE_SETUP = 'cd ~/sautium &amp;&amp; ./sautium hqplayer';
+  // `refused`: a request the node did not take, { act, set }. Where and as
+  // whom (B-305 item 2): the command with the node's folder (B-303).
   function hqpHereHtml(said, refused) {
     if (!said || !said.agent || !said.here) return { here: '', settings: '' };
     const req = said.requests || {};
@@ -11367,8 +11368,7 @@
       return { settings: '', here: `
         <section class="hqp-section">
           <div class="hqp-section-label">HQPlayer on this computer</div>
-          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
-            copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
+          <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: ${consoleCommandHtml('hqplayer')}</p>
         </section>` };
     }
     const state = hqpHereState(said);
@@ -14747,6 +14747,14 @@
   function copyButtonHtml(attr, label) {
     return `<button class="btn-link" type="button" ${attr}>${escapeHtml(label)}</button>`;
   }
+  // A console command as a page shows it (Sautium.consoleCommand, B-303):
+  // the line to type, where to run it where the node does not know its
+  // folder, and its Copy
+  function consoleCommandHtml(args) {
+    const c = window.Sautium.consoleCommand(args);
+    return `<code>${escapeHtml(c.line)}</code>${c.where ? ` ${escapeHtml(c.where)}` : ''} ${
+      copyButtonHtml(`data-copy-text="${escapeHtml(c.line)}"`, 'Copy')}`;
+  }
   function readAsShown(el) {
     const closed = [...el.querySelectorAll('details:not([open])')];
     closed.forEach(d => { d.open = true; });
@@ -15885,8 +15893,10 @@
   // host vouches, by the code a page opened from it carries (auth.js;
   // routers/auth.vouch_identity) — the one change a paired browser does not
   // make on its token alone (STEP-UP-PIN-1 §7).
-  const STEP_UP_HOST_NOTE = 'This node has no password, so the computer that runs Sautium vouches for this: ' +
-    'open this page from there (on a Docker node, the link ./sautium pair or python -m pairing prints), ' +
+  // Its words are the node's refusal's (routers/auth.host_code_needed)
+  const stepUpHostNote = () => 'This node has no password, so the computer that runs Sautium vouches for this: ' +
+    'open this page from there (on a Docker node, the link printed by ' +
+    `${window.Sautium.consoleCommand('pair').said}, or by python -m pairing in its container), ` +
     'or scan its QR code, and do it within a few minutes.';
 
   /* Email verification — two-step Worker-mediated flow.
@@ -17851,7 +17861,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            This install was set up without Claude Code. On the machine, run <b>./sautium setup --assistant claude</b> (or rebuild the Sautium image, which bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
+            This install was set up without Claude Code. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>, or run this on the machine: ${consoleCommandHtml('setup --assistant claude')}
           </div>
         </div>`;
     }
@@ -17978,7 +17988,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            This install was set up without Codex. On the machine, run <b>./sautium setup --assistant codex</b> (or rebuild the Sautium image, which bakes the CLI in), or use the <b>Sautium Desktop Launcher</b>.
+            This install was set up without Codex. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>, or run this on the machine: ${consoleCommandHtml('setup --assistant codex')}
           </div>
         </div>`;
     }
@@ -18612,7 +18622,8 @@
           ? 'This node has no password: the other device signs in with a pairing code from the computer '
             + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
           : 'This node has no password: the other device signs in with a pairing code from the machine that '
-            + 'runs it — run ./sautium pair (or python -m pairing in its container) and scan its QR code.')
+            + 'runs it — run this there and scan its QR code (or python -m pairing in its container): '
+            + consoleCommandHtml('pair'))
           + p(PAIRED_DEVICE);
         return;
       }
@@ -18765,7 +18776,7 @@
             : "This node's key was not finished: it stopped before the key was made. Type the account's password " +
               'to make it now — it takes some minutes, and Sautium plays and scans meanwhile.'}</p>
           ${noPassword ? `
-          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">${STEP_UP_HOST_NOTE}</p>` : `
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">${escapeHtml(stepUpHostNote())}</p>` : `
           <label style="display:flex;flex-direction:column;gap:calc(4*var(--px));">
             <span style="color:var(--color-text-muted);font-size:calc(12*var(--px));">The account's password</span>
             ${window.Sautium.auth.passwordField('', '', 'current-password', 'data-key-pass')}
@@ -20141,9 +20152,10 @@
         : hw.birth_preset === 'nano'
           ? 'Off — this node was set up as Nano, without the AI models: sound features arrive from other '
             + 'Sautium nodes, and nothing is missing from your library. To analyse music on this machine '
-            + 'instead, run on it: ./sautium setup --preset full (it downloads about 10 GB, and needs '
-            + '25 GB of free disk and 8 GB of memory to work well).'
-          : 'Off — this install was set up without the models. On the machine, run: ./sautium setup --preset full';
+            + `instead, run on it: ${window.Sautium.consoleCommand('setup --preset full').said} (it downloads about `
+            + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
+          : 'Off — this install was set up without the models. On the machine, run: '
+            + window.Sautium.consoleCommand('setup --preset full').said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
         <div class="row-stack-sub">${escapeProfileHtml(why)}</div>${dumps}</div>`;
     }
@@ -20234,7 +20246,7 @@
     const what = sw.version || build || '—';
     let control = '', sub = '';
     if (hw.restartable && !host.available) {
-      sub = 'Updates: on the machine, run ./sautium update';
+      sub = `Updates: on the machine, run ${window.Sautium.consoleCommand('update').said}`;
     } else if (host.available) {
       const check = host.requests.check || {};
       const update = host.requests.update || {};
@@ -20722,7 +20734,7 @@
         <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added and nothing streams; what is here stays until you remove it.</div></div>
         <div class="form-row"><span class="form-label">Radio plays tracks you don't own</span>${_radioStreamedToggleHTML(ph)}</div>
         <div class="form-row stacked"><div class="row-stack-sub" data-radio-streamed-line>${_radioStreamedLine(!!ph.enabled)}</div></div>
-        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">This install was set up without the full-length channel's runtime: tracks stream as 30-second excerpts. On the machine, run ./sautium setup --preset full</div></div>` : ''}
+        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">This install was set up without the full-length channel's runtime: tracks stream as 30-second excerpts. On the machine, run ${consoleCommandHtml('setup --preset full')}</div></div>` : ''}
       </div>
       ${noticeState('providers')}
       <div data-phantom-actions>${actions}</div>`;
@@ -21162,8 +21174,8 @@
                row: format || 'an unknown format', sub: reads };
     }
     if (d.format === 'NTFS' && d.driver === 'ntfs3') {
-      const how = 'On the machine, run ./sautium setup: it shows how to add NTFS support. '
-        + 'Then plug the disk in again.';
+      const how = `On the machine, run ${escapeHtml(window.Sautium.consoleCommand('setup').said)}: it shows how `
+        + 'to add NTFS support. Then plug the disk in again.';
       return { title, text: `${name} is an NTFS disk this machine could not open. ${how}`,
                row: 'NTFS, could not be read', sub: how };
     }

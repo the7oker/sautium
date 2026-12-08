@@ -1026,7 +1026,7 @@ def machine_state(conn) -> dict:
         has_requests, has_endpoints = cur.fetchone()
         requests: list = []
         if has_requests:
-            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at "
+            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at, root "
                         "FROM host_requests")
             requests = cur.fetchall()
         hqp: list = []
@@ -1100,7 +1100,8 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
             cur.execute("DELETE FROM host_requests")
             for row in (held or {}).get("host_requests") or []:
                 cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, detail, release, report, "
-                            "answered_at) VALUES (%s::host_verb, %s, %s::host_outcome, %s, %s, %s, %s)", row)
+                            "answered_at, root) VALUES (%s::host_verb, %s, %s::host_outcome, %s, %s, %s, %s, %s)",
+                            row)
             mine = [list(r) for r in (held or {}).get("hqp_here") or []]
             same = " AND ".join(f"e.{c} IS NOT DISTINCT FROM m.{c}" for c in _HQP_SAME)
             cur.execute(f"""UPDATE hqp_endpoints SET host = NULL, port = NULL

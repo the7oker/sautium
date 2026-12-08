@@ -992,12 +992,19 @@ def test_the_gate_and_the_sign_out_sheet_name_one_place_for_the_hosts_code():
     """Where a node with no password shows its pairing code is one sentence
     (auth.js pairingPlace), the gate's and the Sign out sheet's: the
     launcher's window, or the console's ./sautium pair with the container's
-    own command beside it."""
-    out = _page("return [window.Sautium.auth.pairingPlace(true), window.Sautium.auth.pairingPlace(false)]",
-                store=dict(_SIGNED_IN))
-    launcher, console = out["result"]
-    assert "“Open Web UI”" in launcher and "./sautium pair" not in launcher
-    assert "./sautium pair" in console and "docker compose exec backend python -m pairing" in console
+    own command beside it — said with the node's folder where the page
+    heard it (a paired page's Sign out), else with where to run it (the
+    gate, before any pairing; B-303)."""
+    out = _page("const said = [window.Sautium.auth.pairingPlace(true), window.Sautium.auth.pairingPlace(false)];"
+                " window.Sautium.folder = '/home/u/sautium'; said.push(window.Sautium.auth.pairingPlace(false));"
+                " return said;", store=dict(_SIGNED_IN))
+    launcher, console, known = out["result"]
+    assert "“Open Web UI”" in launcher and "./sautium" not in launcher
+    assert console == ("On the machine that runs Sautium, run ./sautium pair in the folder Sautium was installed "
+                       "in (or docker compose exec backend python -m pairing): it shows a QR code to scan and the "
+                       "link to open.")
+    assert known == ("On the machine that runs Sautium, run cd /home/u/sautium && ./sautium pair (or docker "
+                     "compose exec backend python -m pairing): it shows a QR code to scan and the link to open.")
     js = (ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
     assert '"This node has no account password. " + pairingPlace(launcherHost)' in js
 
@@ -1862,7 +1869,12 @@ def test_the_new_password_field_says_which_identity_it_makes():
     assert 'sayAgain(what, field.value ? w.password_makes || "" : randomSays, field.value ? "" : randomMore);' in js
     docker = setup_words.page_words(launcher=False)
     assert docker["random_key"][0] == setup_words.RANDOM_KEY
-    assert "./sautium pair, or python -m pairing in its container" in docker["random_key"][1]
+    # said before any browser is paired: where to run it, never the node's folder (B-303)
+    assert docker["random_key"][1] == (
+        "It lives on this node and in the identity file its console exports (on Linux, ./sautium identity export "
+        "in the folder Sautium was installed in; elsewhere python -m desktop.identity_file export in its "
+        "container). Other browsers sign in with the pairing code its console shows (./sautium pair in the "
+        "folder Sautium was installed in, or python -m pairing in its container).")
     launcher = setup_words.page_words(launcher=True)
     assert "in the identity file you export there" in launcher["random_key"][1]
     assert launcher["password_makes"] == setup_words.PASSWORD_MAKES
