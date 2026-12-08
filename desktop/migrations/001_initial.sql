@@ -905,7 +905,7 @@ CREATE TABLE IF NOT EXISTS hqp_ab_duels (
     -- AB-3), a round whose pauses came out uneven
     counted BOOLEAN NOT NULL DEFAULT TRUE,
     swapped BOOLEAN,                        -- the chain: the answer made it champion (FALSE: kept theirs)
-    silence_s NUMERIC(5,2),                 -- the P its second fragment was played at; NULL: before AB-2 (2026-11-23)
+    silence_s NUMERIC(5,2),                 -- the P its fragments were played at; NULL: before AB-2 (2026-11-23)
     -- Since AB-3 (2026-12-08): how often each side was played again on demand
     -- ("Both again" counts on both), and the silence each was heard after at
     -- its first play, as the sitting read it (its P is silence_s); NULL before

@@ -1517,6 +1517,9 @@ def _measure(ep: dict, kind: str, gave: Callable[[str], bool],
                 grid = entry_grid(entry, filters=filters, shapers=shapers, rates=rates,
                                   current=st, covered=hqp_load.covered(ctx),
                                   keeps_up=hqp_load.keeps_up(ctx))
+            # A run that plans the owner's setting alone says so when nothing
+            # played (A3-17) — never an entry the owner asked for
+            stats["only_own"] = entry is None and all(p.own for p in grid.points)
             _progress(point=0, total=grid.asks(), point_label="Preparing the test signals…",
                       eta_s=None)
             used = {p.source for p in grid.points}
@@ -1699,19 +1702,22 @@ def _points(link: _Link, grid: Plan, slots: Dict[str, int], uris: Dict[str, str]
     applied: Dict[str, Any] = {}
     failures: Dict[str, int] = {}
     stopped: Dict[str, str] = {}        # a source whose points ended → why
-    control_src = points[0].source
+    # The source whose three misses in a row end the run: the owner's
+    # setting's — the 44.1 kHz signal's when that plays from the 48 kHz one
+    # (AB-3), which carries no other point to miss
+    control_src = "pcm44" if points[0].source == "pcm48" else points[0].source
     asked = 0
     # The first point this run saw start, and how long its start took: the
     # control a point that never starts is checked against
     control: Optional[Tuple[Point, float]] = None
     t_run = time.monotonic()
     imply(grid.rungs)
-    stats["only_own"] = all(q.own for q in points)
     i = 0
     while i < len(points):
         if replan is not None and i == grid.probes and grid.probes:
             # Auto's rates known: the rest planned as the owner's rate there
             grid = replan()
+            stats["only_own"] = stats["only_own"] and all(q.own for q in grid.points)
             known.update(grid.known)
             points[i:] = [*(q for q in grid.points[1:-1] if q.key not in passed), grid.points[-1]]
             imply(grid.rungs)

@@ -1058,7 +1058,8 @@ def test_priors_this_builds_twin_then_earlier_builds_newest_first_never_another_
     """AB-3 (B-319, Q17): for a 48 kHz track at 12.288 MHz with no mark of
     6.2.4 there — this build's mark at the 44.1 kHz twin (11.2896 MHz)
     first, then an earlier build of 6.x at the track's own key, then at its
-    twin, newest first; a dropout admits nothing, 5.x nothing."""
+    twin, newest first; the first key that knows a filter decides it, a
+    dropout there included (review round 1); 5.x admits nothing."""
     twin = dict(src_rate=44100, rate_out=11289600)
     own = dict(src_rate=48000, rate_out=12288000)
     marks = {"6.2.4": [("A", 3.0, twin)],
@@ -1071,13 +1072,13 @@ def test_priors_this_builds_twin_then_earlier_builds_newest_first_never_another_
             hqp_load.write(_sample(db, speed, filter=name, source="benchmark", settled=True,
                                    dropout=name == "D" and engine == "6.2.3", **at))
     _engine(db, "6.2.4")
-    got = hqp_load.priors(_ctx(db, engine="6.2.4"), filter="A", shaper="ASDM7ECv3", src_channels=2,
+    got = hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
                           **own)
-    assert {n: (p["speed"], p["engine"], p["src"]) for n, p in got.items()} == {
-        "A": (3.0, None, 44100), "B": (1.4, "6.2.3", None), "C": (2.0, "6.2.2", 44100),
-        "D": (1.9, "6.2.2", None)}
+    assert {n: (p["speed"], p["engine"], p["src"], p["dropout"]) for n, p in got.items()} == {
+        "A": (3.0, None, 44100, False), "B": (1.4, "6.2.3", None, False),
+        "C": (2.0, "6.2.2", 44100, False), "D": (1.1, "6.2.3", None, True)}
     assert got["A"]["k"] == pytest.approx(48000 / 44100) and got["B"]["k"] == 1.0
     assert got["A"]["out"] == 11289600
     # a 44.1 kHz track has no twin: only the earlier builds at its own key
-    assert hqp_load.priors(_ctx(db, engine="6.2.4"), filter="A", shaper="ASDM7ECv3", src_channels=2,
+    assert hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
                            **twin).keys() == {"C"}

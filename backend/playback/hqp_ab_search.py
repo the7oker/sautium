@@ -109,9 +109,9 @@ class Filter:
     # Never asked, a neighbour on its ladder answering for it: that rate (Hz)
     implied_from: Optional[int] = None
     # No mark at the track's key (klass None): its prior's (hqp_load.priors:
-    # the twin key's, an earlier build's) — the speed there, and 'ok' when
-    # that keeps up with the load's ratio to spare, 'slow' when not; a choice
-    # of what to play, never shown
+    # the twin key's, an earlier build's) — the speed it predicts here (the
+    # twin's by the load's ratio), and 'ok' when that keeps up, 'slow' when
+    # not or it dropped out there; a choice of what to play, never shown
     prior_speed: Optional[float] = None
     prior: Optional[str] = None
 

@@ -609,30 +609,6 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
 TWINS = {48000: 44100, 88200: 96000}
 
 
-def _speeds_at(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
-               src_rate: int, src_channels: int) -> Dict[str, float]:
-    """Each filter's speed at one key: the one measured there when it did
-    not drop out — and for a rung a neighbour on its ladder answered "keeps
-    up" for, that neighbour's own (a speed falls as the rate rises: the rung
-    runs at least as fast). A filter with neither is absent."""
-    hr = headroom(ctx, rate_out=rate_out, filter=filter, shaper=shaper,
-                  src_rate=src_rate, src_channels=src_channels)
-    by = {name: (m["implied_from"] if m["speed"] is None else rate_out)
-          for name, m in hr["filters"].items() if m["speed"] is not None or m["class"] == "ok"}
-    if not by:
-        return {}
-    rows = db_query(f"""
-        SELECT filter, rate_out, speed_p10, coalesce(dropout, FALSE) AS dropout
-          FROM hqp_dsp_speed
-         WHERE {_KEY}
-           AND shaper = %(shaper)s AND src_rate = %(src_rate)s AND src_channels = %(src_channels)s
-           AND filter = ANY(%(names)s) AND rate_out = ANY(%(rates)s)
-    """, {**ctx, "shaper": shaper, "src_rate": src_rate, "src_channels": src_channels,
-          "names": list(by), "rates": sorted(set(by.values()))})
-    return {r["filter"]: round(r["speed_p10"], 2) for r in rows
-            if by[r["filter"]] == r["rate_out"] and not r["dropout"]}
-
-
 def _earlier_builds(ctx: Dict[str, Any]) -> List[str]:
     """The engine builds before this one, of its major, that left marks in
     this context — newest first. A major is never crossed (hqp_atlas's
@@ -649,34 +625,48 @@ def _earlier_builds(ctx: Dict[str, Any]) -> List[str]:
     return [e for b, e in sorted(found, reverse=True) if b and here and b[0] == here[0] and b < here]
 
 
-def priors(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str, src_rate: int,
+def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
            src_channels: int) -> Dict[str, Dict[str, Any]]:
     """What a comparison by ear may admit a filter on where the track's own
     key has no mark here (AB-3: B-319 the twin, Q17 an earlier build) — to
     choose what to play, never to show: its speed is read before it plays.
-    In this order, the first that knows a filter: this build at the twin's
-    key (TWINS: the other family's source at the same multiple), an earlier
-    build of the same major at the track's key, then at the twin's — each
-    build newest first. Per filter: `speed` there, `k` the load's ratio of
-    the track's key to it (the margin `ok · k`), the `engine` (None: this
+    In this order, the first key that knows a filter decides it: this build
+    at the twin's key (TWINS: the other family's source at the same
+    multiple), then each earlier build of the same major, newest first, at
+    the track's key and then at the twin's. A key that knows it as dropped
+    out decides it too (`dropout`): no later key admits what the newer one
+    saw fall behind. A rung only a ladder's neighbour answered for is no
+    prior. Per filter: `speed` there, `k` the load's ratio of the track's
+    key to it (the margin `ok · k`), `dropout`, the `engine` (None: this
     build) and the twin's `src`/`out` (None: the track's own key)."""
     twin_src = TWINS.get(src_rate)
-    keys: List[Tuple[Optional[str], Optional[int], Optional[int]]] = []
-    if twin_src is not None:
-        keys.append((None, twin_src, rate_out * twin_src // src_rate))
+    twin_out = rate_out * twin_src // src_rate if twin_src is not None else None
     earlier = _earlier_builds(ctx)
-    keys += [(e, None, None) for e in earlier]
-    if twin_src is not None:
-        keys += [(e, twin_src, rate_out * twin_src // src_rate) for e in earlier]
-    out: Dict[str, Dict[str, Any]] = {}
-    for engine, src, out_rate in keys:
-        at = _speeds_at({**ctx, "engine": engine or ctx["engine"]}, rate_out=out_rate or rate_out,
-                        filter=filter, shaper=shaper, src_rate=src or src_rate,
-                        src_channels=src_channels)
-        for name, speed in at.items():
-            out.setdefault(name, {"speed": speed, "k": src_rate / (src or src_rate), "engine": engine,
-                                  "src": src, "out": out_rate})
-    return out
+    if twin_src is None and not earlier:
+        return {}
+    rows = db_query("""
+        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed_p10,
+               coalesce(dropout, FALSE) AS dropout
+          FROM hqp_dsp_speed
+         WHERE hqp_endpoint_id = %(endpoint_id)s AND cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda
+           AND mode = %(mode)s AND matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+           AND convolution = %(convolution)s
+           AND shaper = %(shaper)s AND src_channels = %(src_channels)s
+           AND ((src_rate = %(src)s AND rate_out = %(out)s AND hqp_engine = ANY(%(earlier)s))
+                OR (src_rate = %(tsrc)s AND rate_out = %(tout)s
+                    AND (hqp_engine = %(engine)s OR hqp_engine = ANY(%(earlier)s))))
+         ORDER BY filter,
+                  CASE WHEN hqp_engine = %(engine)s THEN 0
+                       ELSE 2 * array_position(%(earlier)s::text[], hqp_engine)
+                            - (src_rate = %(src)s)::int END
+    """, {**ctx, "shaper": shaper, "src_channels": src_channels, "src": src_rate, "out": rate_out,
+          "tsrc": twin_src, "tout": twin_out, "earlier": earlier})
+    return {r["filter"]: {"speed": round(r["speed_p10"], 2), "k": src_rate / r["src_rate"],
+                          "dropout": r["dropout"],
+                          "engine": None if r["hqp_engine"] == ctx["engine"] else r["hqp_engine"],
+                          "src": None if r["src_rate"] == src_rate else r["src_rate"],
+                          "out": None if r["src_rate"] == src_rate else r["rate_out"]}
+            for r in rows}
 
 
 # Every key measured in a context, classed at its thresholds, and every

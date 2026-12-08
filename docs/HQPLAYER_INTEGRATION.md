@@ -1394,7 +1394,8 @@ the owner's design.
   the meter's first frame (the build's end). The onset and the end are a
   frame's own time in its read plus Status's `output_delay` for the
   filter — to σ 12–23 ms in PCM, ~0.1 s in SDM; a read the reader came to
-  late reads late (a check long, a replay), and each slip in the record
+  late reads late (a check long: since AB-3 a pair round uncounted, nothing
+  in the chain), and each slip in the record
   (`hqp_ab_slips`) says what read it.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   before the sheet — plays every filter the sitting may play once and
@@ -2854,7 +2855,8 @@ cooling — so Sautium measures it instead of predicting it
   to 38 GB on a 32 GB laptop, swapping); its ladder steps down from it.
   Three points of one source in a row that do not play end that source's
   points, said in the run's note; the run goes on with the others and ends
-  only when its control's source — the owner's setting's — goes, or none is
+  only when its control's source — the owner's setting's, the 44.1 kHz
+  signal's when that plays from the 48 kHz one (since 2026-12-08) — goes, or none is
   left (since 2026-11-22; before, any three ended the run).
   Kept for good, that mark waits for a control: the first setting the run
   saw start is played again, and only if it starts (within three times its

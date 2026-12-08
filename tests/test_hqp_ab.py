@@ -41,6 +41,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 np = pytest.importorskip("numpy")
 
 from config import settings  # noqa: E402
+from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_ab, hqp_meter  # noqa: E402
 from playback import hqp_ab_search as S  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
@@ -1357,6 +1358,34 @@ def test_a_sitting_the_process_died_in_is_put_back_at_the_next_answer(ab):
     assert fake.FILTERS[fake.slots["x1"]] == "hires" and fake.volume == -10.0
 
 
+def test_a_sitting_that_died_in_a_speed_play_stops_its_signal_before_the_volume_comes_back(
+        ab, monkeypatch, tmp_path):
+    """Review round 1, M1 (AB-3): a speed play cut short leaves the
+    benchmark's 120 s signal playing at the warm-up's level — the put-back
+    stops it before the owner's volume comes back."""
+    from playback import hqp_benchmark
+    monkeypatch.setattr(hqp_benchmark, "_SIGNAL_DIR", tmp_path)
+    fake = ab.fake
+    with ab.conn.cursor() as cur:
+        cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
+                                                    from_s, length_s, tolerance_s, before_filter_nx,
+                                                    before_filter_1x, before_volume, muted_to, champion)
+                       VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
+                               -10, -60, 'hires')""", (ab.endpoint_id,))
+    uri = hqp_benchmark._signal_uri(hqp_benchmark.ensure_signal(48000))
+    with fake._lock:
+        fake.playlist = [uri]
+        fake.track = 1
+        fake.state = int(PlaybackState.PLAYING)
+    fake.volume = -60.0
+    fake.commands.clear()
+    hqp_ab.recover(ab.endpoint_id, hl.selected())
+    assert _wait(lambda: ab.q("SELECT ended::text FROM hqp_ab_sittings")[0][0] == "failed", 10)
+    sent = [c for c, _ in fake.commands]
+    assert "Stop" in sent and sent.index("Stop") < sent.index("Volume"), sent
+    assert fake.state == int(PlaybackState.STOPPED) and fake.volume == -10.0
+
+
 def test_a_put_back_hqplayer_refuses_twice_is_left_to_the_person_and_said_once(ab):
     # AB-1-DESIGN §17: the same refusal twice closes the row as left — no
     # third SetFilter, nothing owed — and one report names what to set:
@@ -1897,6 +1926,15 @@ def test_a_48k_tracks_filters_are_admitted_by_their_twin_and_read_before_they_pl
     _twin_room(ab, monkeypatch, tmp_path, out_rate=768000)
     ab.fake.params["sinc-M"].speed = 0.8
     ab.fake.params["long-lp"].speed = 2.5
+    # the meter closed for every reading: a DSP sample is never written while it is open
+    metered = []
+    real = hqp_ab.Sitting._speed
+
+    def speed(self, name, uri, token):
+        v = real(self, name, uri, token)
+        metered.append(hqp_meter.meter.metering())
+        return v
+    monkeypatch.setattr(hqp_ab.Sitting, "_speed", speed)
     for name, speed in (("sinc-M", 3.0), ("long-lp", 3.0), ("ext2", 1.2)):
         _mark(ab, name, speed, rate_out=705600, src_rate=44100)
     v = hqp_ab.open_sitting("pair")
@@ -1922,6 +1960,7 @@ def test_a_48k_tracks_filters_are_admitted_by_their_twin_and_read_before_they_pl
     assert ab.q("SELECT filter FROM hqp_dsp_speed WHERE src_rate = 48000 AND bench_at IS NOT NULL "
                 "ORDER BY filter") == sorted([(s.yours,), ("sinc-M",), ("long-lp",)])
     assert {f["name"]: f["speed"] for f in hqp_ab.view()["seconds"]["list"]}["long-lp"] == 2.5
+    assert metered == [False, False, False] and hqp_meter.meter.metering()
     t0 = _run_pair(ab, ("1",))
     gaps = _silences(ab, t0)
     assert gaps and all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
@@ -1978,3 +2017,35 @@ def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_
                 "GROUP BY filter")
     assert {f for f, _, _ in read} == set(s.timings) and len(read) >= 3
     assert all(n == 1 and e == "6.3.3" for _, n, e in read), read
+
+
+def test_a_speed_play_that_reads_nothing_leaves_the_filter_and_a_stop_in_one_puts_back(
+        ab, monkeypatch, tmp_path):
+    """Review round 1 (AB-3): a reading with no speed, or with no status that
+    named its source, leaves the filter as unread (A3-13); a Stop during a
+    speed play stops HQPlayer, gives the volume back and ends the sitting."""
+    _twin_room(ab, monkeypatch, tmp_path, out_rate=768000)
+    for name in ("sinc-M", "long-lp"):
+        _mark(ab, name, 3.0, rate_out=705600, src_rate=44100)
+    real = hqp_ab.Sitting._speed
+
+    def speed(self, name, uri, token):
+        v = real(self, name, uri, token)
+        return {**v, "status": None} if name == "sinc-M" else v
+    monkeypatch.setattr(hqp_ab.Sitting, "_speed", speed)
+    hqp_ab.open_sitting("pair")
+    ab.wait_phase("ready")
+    hqp_ab.command("form", form="pair", second="sinc-M")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line") == hqp_ab.WORDS["unread"]
+                   and hqp_ab.view()["phase"] == "ready", 120), hqp_ab.view()
+    assert ab.q("SELECT count(*) FROM hqp_dsp_samples WHERE source = 'sitting' AND filter = 'sinc-M'") == [(0,)]
+    before = hqp_ab._sitting.volume
+
+    def stopped_in(self, name, uri, token):
+        hqp_ab.command("stop")
+        return real(self, name, uri, token)
+    monkeypatch.setattr(hqp_ab.Sitting, "_speed", stopped_in)
+    hqp_ab.command("form", form="pair", second="long-lp")
+    ab.wait_phase("ended", "result")
+    assert ab.wait(lambda: ab.fake.state == int(PlaybackState.STOPPED) and ab.fake.volume == before, 30), \
+        (ab.fake.state, ab.fake.volume, before)
