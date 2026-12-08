@@ -15,7 +15,9 @@
   signer. The answer is kept per verb, the page woken (a Library wake's
   pattern) and whoever waits on this process woken (host_channel.answered:
   the support worker); an update that failed or was taken back is recorded
-  for support as `update.failed`, the launcher's kind.
+  for support as `update.failed`, the launcher's kind. Every answer says the
+  checkout the agent runs from (`root`, B-303); one that says another is
+  told to the pages (the Library's word `folder`).
 - GET /api/host — whether this node has an agent, and every verb's last
   request and answer.
 - GET /api/host/diagnostics/report — the last report as text for the page,
@@ -58,6 +60,8 @@ class Answer(BaseModel):
     report: Optional[str] = Field(None, max_length=host_channel.REPORT_MAX)
     # An earlier run's answer the node missed, said again (scripts/host_agent.py)
     replayed: bool = False
+    # The checkout the agent runs from (B-303): absolute, one line
+    root: Optional[str] = Field(None, max_length=4096, pattern=r"^/[^\x00-\x1f\x7f-\x9f" "\u2028\u2029" r"]*$")
 
 
 @router.get("")
@@ -71,6 +75,17 @@ async def host_state() -> dict:
             "requests": {row.pop("verb"): row for row in rows},
             # The release a check offered while this node still runs an older one
             "offered": (offered_release() or {}).get("release")}
+
+
+def host_folder() -> Optional[str]:
+    """The checkout the host agent said with its newest answer: the folder
+    the page's words say a console command in (desktop/console_command.py,
+    B-303). None with no agent, or before an answer of one that says it."""
+    if not host_channel.available():
+        return None
+    row = db_query("SELECT root FROM host_requests WHERE root IS NOT NULL AND answered_at IS NOT NULL "
+                   "ORDER BY answered_at DESC LIMIT 1")
+    return row[0]["root"] if row else None
 
 
 def offered_release() -> Optional[dict]:
@@ -167,11 +182,12 @@ async def answer(body: Answer, request: Request) -> dict:
         raise HTTPException(status_code=403, detail="the host agent's own")
     if body.outcome not in host_channel.OUTCOMES.get(body.verb, ()):
         raise HTTPException(status_code=422, detail=f"no outcome {body.outcome!r} for {body.verb!r}")
+    folder_before = host_folder()
     db_execute(
-        "INSERT INTO host_requests (verb, outcome, detail, release, report, answered_at) "
-        "VALUES (%(verb)s, %(outcome)s, %(detail)s, %(release)s, %(report)s, now()) "
+        "INSERT INTO host_requests (verb, outcome, detail, release, report, answered_at, root) "
+        "VALUES (%(verb)s, %(outcome)s, %(detail)s, %(release)s, %(report)s, now(), %(root)s) "
         "ON CONFLICT (verb) DO UPDATE SET outcome = EXCLUDED.outcome, detail = EXCLUDED.detail, "
-        "release = EXCLUDED.release, answered_at = EXCLUDED.answered_at, "
+        "release = EXCLUDED.release, answered_at = EXCLUDED.answered_at, root = EXCLUDED.root, "
         # An answer the agent sends again after the node missed it carries no
         # report: the one kept stays
         "report = CASE WHEN EXCLUDED.verb = 'diagnostics' AND EXCLUDED.outcome = 'done' "
@@ -199,11 +215,13 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
-    from routers.settings import _tell_library_streams, notify_library_subscribers
+    from routers.settings import _tell_library_streams, notify_library_subscribers, tell_folder
     notify_library_subscribers()
     # This machine reads the host's side at this word, not at every wake (a
     # scan's progress wakes several times a second)
     _tell_library_streams("host")
+    if body.root is not None and body.root != folder_before:
+        tell_folder(body.root)
     if body.verb in host_channel.HQP_VERBS:
         import hqp_here
         view = host_channel.read_hqplayer(body.report)

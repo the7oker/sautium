@@ -210,6 +210,7 @@ const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null 
 const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';
 const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () => '';
 const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
+const consoleCommandHtml = (args) => `<code>./sautium ${args}</code>`;
 const refreshAiAvailability = () => {}, render = () => {}, _hearAiWords = () => {};
 const guide = { paint() {} };
 const pickedOptions = [];

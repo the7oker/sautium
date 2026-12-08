@@ -41,6 +41,7 @@ import psycopg2.pool  # noqa: E402
 
 import hardware_profile  # noqa: E402
 import host_channel  # noqa: E402
+from tests.test_console_command import console_command_js  # noqa: E402
 
 NODE = shutil.which("node")
 SOURCE = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
@@ -309,6 +310,9 @@ DRIVER = r"""
 const PROFILE_DISPLAY_NAMES = { full: 'Curator', standard: 'Standard', lite: 'Lite' };
 const escapeProfileHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const fmtRelative = iso => '2 h ago';
+const window = { Sautium: {} };
+%(console)s
+window.Sautium.consoleCommand = consoleCommand;
 %(fns)s
 const text = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const out = { names: [], models: {}, software: {} };
@@ -378,7 +382,7 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                                     "nano": True, "dumps_held": True},
     }
     driver = DRIVER % {"fns": fns, "profiles": json.dumps(profiles), "models": json.dumps(models),
-                       "cases": json.dumps(CASES)}
+                       "cases": json.dumps(CASES), "console": console_command_js()}
     proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -388,26 +392,29 @@ def test_the_blocks_rows_say_each_state_in_its_words():
         "off": "AI models Off on this machine Turn on",
         "turned on, not restarted": "AI models Off on this machine Turn off On from the next start of Sautium.",
         "absent in an image": ("AI models Off — this install was set up without the models. "
-                               "On the machine, run: ./sautium setup --preset full"),
+                               "On the machine, run: ./sautium setup --preset full in the folder Sautium was "
+                               "installed in"),
         # PI-NODE-2C §18.4: what the node is and why nothing is missing, then how
         "absent on a node born Nano": (
             "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "
             "from other Sautium nodes, and nothing is missing from your library. To analyse music on this "
-            "machine instead, run on it: ./sautium setup --preset full (it downloads about 10 GB, and needs "
+            "machine instead, run on it: ./sautium setup --preset full in the folder Sautium was installed in "
+            "(it downloads about 10 GB, and needs "
             "25 GB of free disk and 8 GB of memory to work well)."),
         "absent on a machine": "AI models Not available: no AI models exist for this machine.",
         "off on a Nano node": f"AI models Off on this machine Turn on {FULL_NODE}",
         "absent on a Nano node": (
             "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "
             "from other Sautium nodes, and nothing is missing from your library. To analyse music on this "
-            "machine instead, run on it: ./sautium setup --preset full (it downloads about 10 GB, and needs "
+            "machine instead, run on it: ./sautium setup --preset full in the folder Sautium was installed in "
+            "(it downloads about 10 GB, and needs "
             f"25 GB of free disk and 8 GB of memory to work well). {FULL_NODE}"),
         "a Nano node holding one": "AI models Off on this machine Turn on",
     }
     said = {name: case["text"] for name, case in out["software"].items()}
     head = "Sautium 0.3.0"
     assert said == {
-        "no agent": f"{head} Updates: on the machine, run ./sautium update",
+        "no agent": f"{head} Updates: on the machine, run ./sautium update in the folder Sautium was installed in",
         "a launcher's": head,
         "never checked": f"{head} Check for updates",
         "checking": f"{head} Checking…",

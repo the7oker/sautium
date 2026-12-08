@@ -1412,8 +1412,11 @@ def apply_pending() -> dict:
 
         # Cold-start seed: after the identity pass, so the bundle's rule
         # check compares against a fully renormalized database. The marker
-        # lands only on a COMPLETE import — a skip (no bundle yet, phantom
-        # layer off) or a shortfall re-evaluates on the next start. The
+        # lands only on a COMPLETE import (apply_seed writes it, closing its
+        # attempt on record) — a skip (no bundle yet, phantom layer off) or a
+        # shortfall re-evaluates on the next start, and an attempt a killed
+        # process left open waits for the owner or another release
+        # (seed_import._held_back): a start never runs into the same kill. The
         # marker follows the bundle version in backend/seed/bundle.json, so a
         # new bundle is a new import with no code change: seed_v2
         # (2026-09-18) carries the audio records under payload v3, and a node
@@ -1428,8 +1431,6 @@ def apply_pending() -> dict:
         if (info is not None and _marked(conn, "analysis_records_v4")
                 and not _marked(conn, f"seed_v{info['version']}")):
             out["seed"] = seed_import.apply_seed(conn, settings.database_url, info)
-            if out["seed"].get("complete"):
-                _mark(conn, f"seed_v{info['version']}")
     finally:
         conn.close()
     logger.info("db_migrate: %s", out)

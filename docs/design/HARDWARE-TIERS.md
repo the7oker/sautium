@@ -324,7 +324,13 @@ query: sound features and artist recognition arrive from other nodes, and
 Sound, Bio and Lyrics search are not offered. Its identity comes from a
 verified email, never a mined proof. Measured at rest on a 16 GB Raspberry
 Pi 5: 445 MiB (the backend 255, PostgreSQL 190). Smaller boards are not
-measured yet. Since 2026-11-30 a node's image is the one its release names
+measured yet. The seed's import, which runs at the start after the owner
+switches the streaming library on, was killed for memory in a 1 GB board's
+container budget (460 MiB for the backend and PostgreSQL, no swap; SITE-PI-1,
+2026-12-07). Since 2026-12-08 (SEED-MEM-1) it reads the bundle a chunk at a
+time and completes there (the backend's anonymous memory at most 190 MiB
+during it, against 347 before), and an import cut off is never run again by
+a start under the same release (`docs/RELEASING.md` § "The seed bundle"). Since 2026-11-30 a node's image is the one its release names
 by digest, pulled (`desktop/release_images.json`); building it on the
 machine — its Python compiled there, about 1 GB at its peak (1.6–1.75 GB
 until 2026-11-30, when the link was partitioned) — is what a machine does where

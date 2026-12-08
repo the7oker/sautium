@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.test_console_command import console_command_js
 
 NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
@@ -159,6 +160,9 @@ DISKS = r"""
 const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
   .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const fmtBytes = n => n + ' B', fmtPathForDisplay = p => p;
+const window = { Sautium: { folder: '/home/<user>/sautium' } };
+%(console)s
+window.Sautium.consoleCommand = consoleCommand;
 %(safe)s
 %(copy)s
 %(row)s
@@ -180,7 +184,7 @@ def _disks(volumes=(), places=(), crumbs=()):
     start = SOURCE.index("\n  const SAFE_TO_PULL = ") + 1
     script = DISKS % {"safe": SOURCE[start:SOURCE.index(";\n", start) + 1],
                       "copy": _function("unreadDiskCopy(d)"), "row": _function("_folderPlaceRow(p)"),
-                      "crumb": _function("_folderCrumb(at, disk)"),
+                      "crumb": _function("_folderCrumb(at, disk)"), "console": console_command_js(),
                       "volumes": json.dumps(list(volumes)), "places": json.dumps(list(places)),
                       "crumbs": json.dumps(list(crumbs))}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
@@ -200,9 +204,11 @@ def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text(
     assert copies[0]["text"] == ("Elements &lt;img src=x onerror=alert(1)&gt; is formatted as exFAT, which this "
                                  "machine could not open. It is not in your library.")
     assert copies[0]["row"] == "exFAT, could not be read"
-    # NTFS the kernel's driver refused: the machine has no ntfs-3g, and the setup shows how to add it
+    # NTFS the kernel's driver refused: the machine has no ntfs-3g, and the setup shows how to add it —
+    # in the node's folder (B-303), a text the page escapes
     assert copies[1]["text"] == ("Win is an NTFS disk this machine could not open. On the machine, run "
-                                 "./sautium setup: it shows how to add NTFS support. Then plug the disk in again.")
+                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium setup: it shows how "
+                                 "to add NTFS support. Then plug the disk in again.")
     # ...and one ntfs-3g itself refused is said as any failed mount
     assert copies[4]["text"] == ("Win is formatted as NTFS, which this machine could not open. "
                                  "It is not in your library.")

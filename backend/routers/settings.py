@@ -93,6 +93,10 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     agent's answer to an HQPlayer verb, its request left, its DAC heard
 #     leaving or coming back. Payload-free; the HQPlayer screen and the
 #     Output picker read GET /api/host/hqplayer again (HQP-SERVICE-1).
+#   `folder` — the checkout the host agent said last, {"folder"} (None
+#     where no agent said one; routers/host.host_folder): at connect, and
+#     when an answer says another. The page says a console command with it
+#     (`Sautium.consoleCommand`, B-303); only a paired page hears it.
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -162,6 +166,20 @@ def _tell_library_streams(kind: str) -> None:
             # Loop closed; the stream leaves the list in its generator's
             # finally block.
             continue
+
+# The folder the last `folder` word said (tell_folder): a connect reads the
+# database itself, so this is only what changed after a stream was there
+_folder_said: Optional[str] = None
+
+
+def tell_folder(folder: Optional[str]) -> None:
+    """An answer of the host agent said another checkout: every page is told
+    the folder its console commands are said in (`folder`)."""
+    global _folder_said
+    with _library_sse_lock:
+        _folder_said = folder
+    _tell_library_streams("folder")
+
 
 # Past this many ids `albums` says "every one": a dump job's or a first
 # sweep's round would send every page the whole library's ids.
@@ -2416,6 +2434,13 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "since": updated["since"], "until": None,
                       "data": {"outcome": updated["outcome"], "release": updated["release"],
                                "running": _software()["version"]}})
+    # The seed's import cut off before its end (killed for memory, a power
+    # cut), which no start runs again under the same release: Load again on
+    # the Streaming library screen (seed_import)
+    import seed_import
+    seed = seed_import.notice()
+    if seed is not None:
+        items.append(seed)
     # A Raspberry Pi's supply dropped under its voltage since this start
     # (power_watch): a report, dropped once seen
     import power_watch
@@ -2562,9 +2587,12 @@ def _guidance_word(stream: _LibraryStream) -> Optional[Tuple[str, Any]]:
 async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
     """What a connection is told at its start: a wake (it may have missed
     some), its name — and, while the node knows no zone for the person's
-    hours, that it asks the page's (put_quiet_zone) —, the trail."""
+    hours, that it asks the page's (put_quiet_zone) —, the folder its console
+    commands are said in, the trail."""
+    from routers.host import host_folder
     words: List[Tuple[str, Any]] = [("wake", None),
-                                    ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False})]
+                                    ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False}),
+                                    ("folder", {"folder": await asyncio.to_thread(host_folder)})]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -2605,6 +2633,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         stream.albums_owed = set()
         words.append(("albums", {"all": True} if "*" in owed_ids or len(owed_ids) > _ALBUMS_WORD_MAX
                       else {"ids": sorted(owed_ids)}))
+    if "folder" in owed:
+        words.append(("folder", {"folder": _folder_said}))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))
@@ -4157,6 +4187,20 @@ def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
         from canon import scrobbles
         scrobbles.wake()
     return _phantom_section()
+
+
+@router.post("/phantoms/seed")
+def post_phantom_seed() -> Dict[str, Any]:
+    """The owner's Load again: the curated albums' import, cut off at an
+    earlier attempt, run now as his (seed_import.load_again) — the
+    answer is its outcome; 409 while one runs."""
+    import seed_import
+    if seed_import.bundle_info() is None:
+        raise HTTPException(status_code=404, detail="This release carries no seed")
+    out = seed_import.load_again()
+    if out is None:
+        raise HTTPException(status_code=409, detail="The curated albums are loading already")
+    return out
 
 
 @router.post("/phantoms/prune")

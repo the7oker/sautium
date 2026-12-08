@@ -395,12 +395,16 @@ def test_the_unit_is_the_hosts_record_checked_against_systemd(checkout, hqp, tmp
     with pytest.raises(ha.Refusal, match="no longer runs"):
         ha.verb_hqplayer_stop({}, 100.0, checkout)
     hqp["unit"]["LoadState"] = "not-found"
-    with pytest.raises(ha.Refusal, match="not there any more"):
+    with pytest.raises(ha.Refusal, match="not there any more") as gone:
         ha.verb_hqplayer_restart({}, 100.0, checkout)
     assert hqp["calls"] == []
     (checkout / "host" / "hqplayer.json").unlink()
-    with pytest.raises(ha.Refusal, match="./sautium hqplayer"):
+    with pytest.raises(ha.Refusal) as unknown:
         ha.verb_hqplayer_start({}, 100.0, checkout)
+    # B-303: what to run is said whole, in this checkout (the HQPlayer screen shows it)
+    assert gone.value.detail.endswith(f": run cd {checkout} && ./sautium hqplayer again")
+    assert unknown.value.detail == ("Sautium does not know how HQPlayer runs here: "
+                                    f"run cd {checkout} && ./sautium hqplayer")
 
 
 @pytest.mark.parametrize("record", [

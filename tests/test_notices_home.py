@@ -40,7 +40,8 @@ def test_every_notice_names_its_domain_where_it_is_derived():
     without one would land on no screen, and the page keeps no list of keys."""
     found = []
     for path, names in ((BACKEND / "routers" / "settings.py", {"_notice_items", "_failures_notice"}),
-                        (BACKEND / "power_watch.py", {"notice"})):
+                        (BACKEND / "power_watch.py", {"notice"}),
+                        (BACKEND / "seed_import.py", {"notice"})):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for fn, node, fields in _dict_literals(tree, names):
             assert "domain" in fields, (path.name, fn, ast.unparse(node)[:120])
@@ -50,7 +51,7 @@ def test_every_notice_names_its_domain_where_it_is_derived():
             else:
                 assert ast.unparse(dom) == "_COOLDOWN_DOMAIN.get(row['source'], 'enrichment')"
             found.append(fn)
-    assert found.count("_notice_items") >= 22 and "notice" in found and "_failures_notice" in found
+    assert found.count("_notice_items") >= 22 and found.count("notice") >= 2 and "_failures_notice" in found
 
 
 def test_musicbrainz_alone_of_the_cooldowns_is_the_networks():
@@ -80,6 +81,8 @@ ONE_OF_EACH = [
      "data": {"provider": "yt", "name": "Demo channel", "reason": "timeout"}},
     {"key": "streaming.aside.byo", "domain": "streaming", "kind": "warning", "since": "a",
      "data": {"provider": "byo", "name": "BYO", "title": "BYO stepped aside", "text": "Its key <expired>"}},
+    {"key": "seed.interrupted", "domain": "streaming", "kind": "warning", "since": "a",
+     "data": {"attempts": 1, "memory_mib": 993}},
     {"key": "hqplayer.run_unchecked", "domain": "hqplayer", "kind": "info", "since": "a",
      "data": {"mode": "PCM", "run": 7, "refused": True}},
     {"key": "claude_code.signed_out", "domain": "assistant", "kind": "error", "since": "a"},
@@ -169,9 +172,10 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.keys(NOTICE_STATES
 def test_each_state_shows_on_its_own_screen():
     """The states that had no screen of their own: an unread disk beside the
     Library's folders, the media tools under Analyse library, the stream
-    providers on the Streaming library with their Check again, a benchmark
-    mark on HQPlayer's Benchmark with its Leave — each drawn from the channel,
-    and nothing where the channel holds none."""
+    providers on the Streaming library with their Check again, the curated
+    albums' import cut off there with its Load again, a benchmark mark on
+    HQPlayer's Benchmark with its Leave — each drawn from the channel, and
+    nothing where the channel holds none."""
     src = SHELL.read_text(encoding="utf-8")
     states = src[src.index("  const NOTICE_STATES = {"):src.index("  function noticeState(name)")]
     js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup", "_renderNoticeRows")
@@ -184,6 +188,7 @@ def test_each_state_shows_on_its_own_screen():
     assert "BYO stepped aside" in text["providers"] and "Its key &lt;expired&gt;" in out["providers"]
     assert 'data-action="provider-check" data-provider="byo"' in out["providers"]
     assert 'data-action="bench-leave" data-run="7"' in out["benchmark-marks"]
+    assert 'data-action="seed-load-again"' in out["seed"] and "Load again" in text["seed"]
     empty = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % ("[]", states)],
                                       capture_output=True, text=True, check=True).stdout)
     assert empty == {k: "" for k in out}
