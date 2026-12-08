@@ -520,6 +520,27 @@ releases 0.3.0 to 0.3.4 verify v3 too but dropped them as "seal invalid".
 A bundle stating a matcher above its release's has the bindings of that
 matcher skipped the same way.
 
+**The import's memory and its record** (since 2026-12-08, SEED-MEM-1,
+B-306). The importer never holds the bundle whole: it walks the file twice as
+a stream (`seed_import._walk`, the standard library's JSON decoder a value at
+a time) — first the head, the structural half and each category's batches,
+the whole file parsed before any row lands, so a broken one is refused whole
+and the byte named; then each analysis category into the import gate,
+`CHUNK_TRACKS` (50) items at a time. Measured on seed v4 in a 1 GB board's
+container budget (460 MiB for the backend and PostgreSQL together, no swap;
+v0.3.5's Nano image with this tree, `docs/private/seed-mem-1-lab/`): complete
+in 9 s, the import's process 36 MiB over its start at its peak, where the
+whole-file read took about 200 MiB and was killed there. A seed with more
+analysed tracks adds chunks, not memory; a pick adds about 61 KB to the
+structural half, which is held whole. Each import is an attempt on record
+(`seed_attempts`, one row per bundle version): written open before the
+bundle is read, closed at its end, with the marker when complete. One a
+start finds open — its process killed in it — is not run again under the
+same release, so a node never restarts into the same kill: the log, the
+support event `migration.waiting` and the owner's notice on the Streaming
+library say it, and it runs on his Load again or once at the first start
+under another release.
+
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has
 re-sealed, and the coverage report is green. Seed v5 is built once the master
