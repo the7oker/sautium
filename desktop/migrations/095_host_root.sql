@@ -1,4 +1,4 @@
--- 094 — SAUTIUM-WHERE-1 (2026-12-08, B-303): the same DDL as 001_initial.sql's
+-- 095 — SAUTIUM-WHERE-1 (2026-12-08, B-303): the same DDL as 001_initial.sql's
 -- host_requests block, for nodes that ran the earlier files. Idempotent: a
 -- no-op on the schema 001 just created.
 --
