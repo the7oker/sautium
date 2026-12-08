@@ -61,7 +61,7 @@ class Answer(BaseModel):
     # An earlier run's answer the node missed, said again (scripts/host_agent.py)
     replayed: bool = False
     # The checkout the agent runs from (B-303): absolute, one line
-    root: Optional[str] = Field(None, max_length=4096, pattern=r"^/[^\x00-\x1f\x7f]*$")
+    root: Optional[str] = Field(None, max_length=4096, pattern=r"^/[^\x00-\x1f\x7f-\x9f" "\u2028\u2029" r"]*$")
 
 
 @router.get("")

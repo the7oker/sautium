@@ -345,6 +345,23 @@ def test_a_verbs_failure_is_an_answer_not_a_failed_start(checkout, node, monkeyp
     assert ha.load_state(checkout)["failed_since_installed"] is True
 
 
+def test_the_agents_log_keeps_the_checkout_out_and_its_answer_says_it(checkout, node, monkeypatch, capfd):
+    """B-303: a refusal says the command in this checkout, to the page; the
+    agent's log, which a support bundle carries, names no folder."""
+    handler, api = node
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "check").write_text("")
+
+    def refused(state, now, root):
+        raise ha.Refusal("refused", f"x: run {ha.console_command('hqplayer', root)} again")
+
+    assert ha.run(checkout, api, now=10.0, verbs={"check": refused}, start_probe=lambda: None) == 0
+    assert json.loads(handler.seen[0][2])["detail"] == f"x: run cd {checkout} && ./sautium hqplayer again"
+    logged = capfd.readouterr().err
+    assert "check: refused — x: run cd <checkout> && ./sautium hqplayer again" in logged
+    assert str(checkout) not in logged
+
+
 def test_a_run_not_started_by_a_starter_is_refused(checkout, monkeypatch):
     monkeypatch.delenv("SAUTIUM_HOST_STARTER_API", raising=False)
     (checkout / "run" / "requests" / "check").write_text("")

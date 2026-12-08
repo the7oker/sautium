@@ -293,7 +293,8 @@ def test_the_agents_checkout_is_kept_and_a_new_one_told_to_the_pages(node, monke
     assert host_router.host_folder() is None
 
 
-@pytest.mark.parametrize("root", ["sautium", "~/sautium", "/home/u/sau\ntium", "/home/u/\x1b[31m", "/" + "a" * 4096])
+@pytest.mark.parametrize("root", ["sautium", "~/sautium", "/home/u/sau\ntium", "/home/u/\x1b[31m", "/home/u/\x85x",
+                                  "/home/u/\u2028x", "/" + "a" * 4096])
 def test_a_checkout_not_an_absolute_line_is_refused(node, root):
     client, _, conn, _ = node
     response = _signed(client, host_channel.ANSWER_PATH,
@@ -311,6 +312,7 @@ def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
     client, _, _, _ = node
     from routers import settings as settings_router
     monkeypatch.setattr(settings_router._guidance, "said", {"tasks": []})     # the trail is not this test's
+    monkeypatch.setattr(settings_router, "_folder_said", None)
     loop = asyncio.new_event_loop()
     stream = settings_router.open_library_stream(loop)
     try:

@@ -2209,7 +2209,9 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             # HQPlayer verb fails for HQPlayer's reasons — a node can make one
             # fail at will — never for the body's
             failed = failed or (outcome == "failed" and not verb.startswith("hqplayer"))
-            log(f"{verb}: {outcome} — {detail}")
+            # A support bundle carries this log (diagnostics' "log: the host
+            # agent"): the checkout a refusal says the command in stays out
+            log(f"{verb}: {outcome} — {detail.replace(str(root), '<checkout>')}")
             unsent = state.setdefault("unsent", {})
             if answer(verb, outcome, detail, release, report, key, api, replayed, root):
                 unsent.pop(verb, None)
