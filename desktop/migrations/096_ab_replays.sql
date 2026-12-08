@@ -1,4 +1,4 @@
--- 097 — AB-3 (2026-12-08, B-319): the same DDL as 001_initial.sql's, for nodes
+-- 096 — AB-3 (2026-12-08, B-319): the same DDL as 001_initial.sql's, for nodes
 -- that ran the earlier files. Idempotent: a no-op on the schema 001 just
 -- created.
 --

@@ -38,7 +38,7 @@ MIGRATIONS = [Path(__file__).resolve().parent.parent / "desktop" / "migrations" 
                            "041_hqp_run_return_point.sql",
                            "042_hqp_run_point_onset.sql",
                            "043_hqp_run_point_onset_backfill.sql", "071_hqp_bench_63.sql",
-                           "077_hqp_build_end.sql", "097_ab_replays.sql")]
+                           "077_hqp_build_end.sql", "096_ab_replays.sql")]
 
 
 def _status(**kw) -> TrackStatus:
@@ -222,7 +222,7 @@ def _ctx(conn, **kw):
 
 
 def _schema(conn):
-    """What 033 to 043, 071, 077 and 097 touch, as the catalogue describes it."""
+    """What 033 to 043, 071, 077 and 096 touch, as the catalogue describes it."""
     tables = ("hqp_endpoints", "hqp_benchmark_runs", "hqp_dsp_samples", "hqp_dsp_speed",
               "hqp_benchmark_points")
     return (
@@ -241,7 +241,7 @@ def _schema(conn):
     )
 
 
-def test_033_to_043_071_077_and_097_re_apply_and_build_what_001_declares():
+def test_033_to_043_071_077_and_096_re_apply_and_build_what_001_declares():
     name = "sautium_hqp_load_mig_test"
     admin, nb = _make_db(name)
     try:
@@ -311,7 +311,7 @@ def test_033_to_043_071_077_and_097_re_apply_and_build_what_001_declares():
                            DROP TYPE hqp_build_end""")
             cur.execute(MIGRATIONS[-2].read_text())
         assert _schema(conn) == declared
-        with conn.cursor() as cur:                 # a node that ran 077 before 097 existed
+        with conn.cursor() as cur:                 # a node that ran 077 before 096 existed
             cur.execute("""ALTER TABLE hqp_dsp_samples DROP CONSTRAINT chk_hqp_dsp_samples_benchmark;
                            ALTER TABLE hqp_dsp_samples ADD CONSTRAINT chk_hqp_dsp_samples_benchmark
                              CHECK (source = 'benchmark' OR (run_id IS NULL AND dropout IS NULL))""")
