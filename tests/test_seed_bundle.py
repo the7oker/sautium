@@ -27,7 +27,7 @@ def test_download_checks_the_digest_and_lands_under_seed_dir(tmp_path, monkeypat
 
     assert landed == tmp_path / "seed" / "seed_v9.json.gz"
     assert landed.read_bytes() == src.read_bytes()
-    assert seed_import._load_bundle(info)["version"] == 9
+    assert seed_import._read_head(landed)["version"] == 9
     monkeypatch.setattr(seed_import.urllib.request, "urlopen",
                         lambda *a, **k: pytest.fail("a present bundle was fetched again"))
     assert seed_import.ensure_bundle(info) == landed

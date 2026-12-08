@@ -2412,6 +2412,13 @@ def _notice_items() -> List[Dict[str, Any]]:
                       "since": updated["since"], "until": None,
                       "data": {"outcome": updated["outcome"], "release": updated["release"],
                                "running": _software()["version"]}})
+    # The seed's import cut off before its end (killed for memory, a power
+    # cut), which no start runs again under the same release: Load again on
+    # the Streaming library screen (seed_import)
+    import seed_import
+    seed = seed_import.notice()
+    if seed is not None:
+        items.append(seed)
     # A Raspberry Pi's supply dropped under its voltage since this start
     # (power_watch): a report, dropped once seen
     import power_watch
@@ -4149,6 +4156,20 @@ def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
         from canon import scrobbles
         scrobbles.wake()
     return _phantom_section()
+
+
+@router.post("/phantoms/seed")
+def post_phantom_seed() -> Dict[str, Any]:
+    """The owner's Load again: the curated albums' import, cut off at an
+    earlier attempt, run now as his (seed_import.load_again) — the
+    answer is its outcome; 409 while one runs."""
+    import seed_import
+    if seed_import.bundle_info() is None:
+        raise HTTPException(status_code=404, detail="This release carries no seed")
+    out = seed_import.load_again()
+    if out is None:
+        raise HTTPException(status_code=409, detail="The curated albums are loading already")
+    return out
 
 
 @router.post("/phantoms/prune")
