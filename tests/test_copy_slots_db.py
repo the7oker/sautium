@@ -247,11 +247,12 @@ def test_a_recording_at_two_places_under_a_merged_mbid_leaves_both_slots_where_t
             (1, "Harbour Song"), (2, "Low Tide"), (3, "Ferry"), (4, "Gulls")]
 
 
-def test_a_seed_slot_the_settle_moves_is_this_node_s_own(node):
+def test_a_seed_slot_the_settle_moves_stays_the_seed_s(node):
     """On a node whose phantom came from the seed the slots are the
-    master's. The one moved onto the copy's file's track is this node's own
-    from then on; the slots it did not move stay the master's (review round
-    3, L6)."""
+    master's. The one moved onto the copy's file's track stays the master's
+    too: its place and recording are its author's, its track the file's
+    (CARRY-BY-ID-1 review round 2: the seed pick's skip reads `imported`;
+    before, the move made it this node's own)."""
     with _cur(node) as cur:
         album, recs = _lanterns(cur)
         cur.execute("UPDATE album_tracks SET imported = true WHERE album_id = %s", (album,))
@@ -259,7 +260,7 @@ def test_a_seed_slot_the_settle_moves_is_this_node_s_own(node):
         assert _settle()["slots_onto_copies"] == 1
         cur.execute("SELECT position, imported FROM album_tracks WHERE album_id = %s ORDER BY 1", (album,))
         assert [(r["position"], r["imported"]) for r in cur.fetchall()] == [
-            (1, False), (2, True), (3, True), (4, True)]
+            (1, True), (2, True), (3, True), (4, True)]
 
 
 def test_a_copy_s_co_credited_track_keeps_both_primaries_when_its_slot_folds_in(node):

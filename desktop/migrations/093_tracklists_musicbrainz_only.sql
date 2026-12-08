@@ -10,10 +10,11 @@
 -- pass's materialiser since 2026-09-03) go where the album holds a copy: an
 -- owned album's page is its files, so they were on no page. Where they go on
 -- an album the seed picked, its artists are due for their discography run
--- again, which writes a pick's tracklist as MusicBrainz's, whole — every pick
--- with a copy here is, for the rule is new to them all. A pick whose copy was
--- removed keeps the rows the removal spared, ordinary rows from here until
--- that rule replaces them. Then `source` and its type go, being one value.
+-- again, which writes a pick's tracklist as MusicBrainz's, whole, where the
+-- pick holds no row the seed gave (that one is its author's, and the next
+-- seed's import writes it whole). A pick whose copy was removed keeps the
+-- rows the removal spared, ordinary rows from here until that rule replaces
+-- them. Then `source` and its type go, being one value.
 --
 -- The album layer's seals go too (albums, album_tracks: the columns, their
 -- guards, their indexes): no node verified them, and that condition was

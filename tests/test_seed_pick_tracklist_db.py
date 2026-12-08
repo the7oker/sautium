@@ -139,10 +139,10 @@ def test_a_pick_holding_the_seeds_rows_is_left_as_its_author_wrote_it(node):
 
 
 def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node):
-    """Two editions of two tracks and one of three: with no copy the pick is
-    the two (the most releases' shape); a copy of the three — its files'
-    recordings all on that edition — makes it the three, on the files' own
-    tracks."""
+    """Two editions of two tracks and one of three: with its copy's files not
+    bound yet the pick is the two (the most releases' shape); once they are
+    — their recordings all on the three — the next run makes it the three,
+    on the files' own tracks."""
     from discography import sync_artist_discography
     from mb_fakes import Slice as S
     with node.cursor() as cur:
@@ -160,13 +160,20 @@ def test_a_copied_picks_tracklist_is_the_edition_its_files_hold(node):
                                                  ("Bonus Demo", 100.0)])
         cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (RG, album))
         _pick(cur, album)
+        cur.execute("SELECT mf.track_id::text, t.title FROM media_files mf JOIN tracks t ON t.id = mf.track_id")
+        files = {title: tid for tid, title in cur.fetchall()}
+
+    # the files not bound yet: the most releases' shape
+    run = sync_artist_discography(lib.id, ARTIST)
+    assert (run["status"], run["picks"]) == ("success", 1)
+    with node.cursor() as cur:
+        assert _slots(cur, album) == MUSICBRAINZ
         cur.execute("""UPDATE media_files mf SET recording_mbid = v.rec::uuid
                          FROM tracks t, (VALUES ('Get the Devil Out', %s), ('Other Side', %s),
                                                 ('Bonus Demo', %s)) v(title, rec)
                         WHERE t.id = mf.track_id AND t.title = v.title""", (REC1, REC2, REC3))
-        cur.execute("SELECT mf.track_id::text, t.title FROM media_files mf JOIN tracks t ON t.id = mf.track_id")
-        files = {title: tid for tid, title in cur.fetchall()}
 
+    # bound: the edition they hold, at the artist's next run
     run = sync_artist_discography(lib.id, ARTIST)
     assert (run["status"], run["picks"]) == ("success", 1)
     with node.cursor() as cur:
@@ -305,3 +312,56 @@ def test_a_shared_owned_album_with_no_slots_takes_musicbrainzs_tracklist_on_the_
                          JOIN embeddings e ON e.id = es.embedding_id WHERE e.track_id = %s""", (tracks[0],))
         n, sealed = cur.fetchone()
         assert n == sealed > 0
+
+
+def test_a_seed_pick_held_as_a_copy_stays_the_seeds_after_its_slots_move_onto_the_files(node):
+    """A receiver that holds a copy of a pick: the seed's places land, and
+    slots_onto_copies moves them onto the files' tracks (another edition's
+    words). They stay the author's (`imported`), so the discography run —
+    whose own choice here would be the copy's edition of three — writes
+    nothing over them."""
+    import seed_import
+    from canon.occurrence import slots_onto_copies
+    from database import SessionLocal
+    from discography import sync_artist_discography
+    from mb_fakes import Slice as S
+    from uuid_utils import track_uuid
+    with node.cursor() as cur:
+        cur.execute("SELECT release_group, artist_credit FROM mb_release WHERE gid = %s", (R,))
+        group, credit = cur.fetchone()
+        S(cur).release(R3, "Out of My Province", group, credit,
+                       [("Get the Devil Out", 200000, REC1), ("Other Side", 180000, REC2),
+                        ("Bonus Demo", 100000, REC3)])
+        lib = Library(cur, ARTIST)
+        _bound(cur, lib.id)
+        album = lib.album("Out of My Province (Deluxe)", [("Get the Devil Out (2020 Mix)", 200.0),
+                                                          ("Other Side (2020 Mix)", 180.0),
+                                                          ("Bonus Demo", 100.0)])
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (RG, album))
+        cur.execute("""UPDATE media_files mf SET recording_mbid = v.rec::uuid
+                         FROM tracks t, (VALUES ('Get the Devil Out (2020 Mix)', %s),
+                                                ('Other Side (2020 Mix)', %s), ('Bonus Demo', %s)) v(title, rec)
+                        WHERE t.id = mf.track_id AND t.title = v.title""", (REC1, REC2, REC3))
+        cur.execute("SELECT mf.track_id::text FROM media_files mf JOIN tracks t ON t.id = mf.track_id "
+                    "ORDER BY mf.track_number")
+        files = [r[0] for r in cur.fetchall()]
+    tracks = [str(track_uuid(title, ARTIST)) for _, title, _, _ in MUSICBRAINZ]
+    seed_import.insert_structural(node, _bundle(album, tracks, False), whole_picks=True)
+    db = SessionLocal()
+    try:
+        assert slots_onto_copies(db, [album])["slots"] == 2
+        db.commit()
+    finally:
+        db.close()
+    with node.cursor() as cur:
+        cur.execute("SELECT position, track_id::text, imported FROM album_tracks WHERE album_id = %s "
+                    "ORDER BY position", (album,))
+        moved = cur.fetchall()
+        assert moved == [(1, files[0], True), (2, files[1], True)]
+
+    run = sync_artist_discography(lib.id, ARTIST)
+    assert (run["status"], run["picks"]) == ("success", 0)
+    with node.cursor() as cur:
+        cur.execute("SELECT position, track_id::text, imported FROM album_tracks WHERE album_id = %s "
+                    "ORDER BY position", (album,))
+        assert cur.fetchall() == moved

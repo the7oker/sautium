@@ -1051,13 +1051,14 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     is no one's to say here; a merged MBID is the same recording), leaves
     its slots where they are (`ambiguous`). The file's track keeps its
     credits (its primaries are the file's). A moved slot another node
-    gave is this node's own after (`made_own`). The mirror of
+    gave stays `imported`: its place and recording are its author's, its
+    track the file's (a seed pick's skip reads it, D1). The mirror of
     `slots_off_owned`, and a state as it is: idempotent, a slot on its
     file's track is not one."""
     from credits import lock_credits
     from discography import move_slots
     if albums is not None and not albums:
-        return {**move_slots(db, []), "ambiguous": 0, "made_own": 0}
+        return {**move_slots(db, []), "ambiguous": 0}
     lock_credits(db)
     rows = db.execute(text(_ONTO_COPIES_SQL.format(
         scope="AND s.album_id = ANY(CAST(:albums AS uuid[]))" if albums is not None else "",
@@ -1085,18 +1086,6 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
                        "head_id": pt["head"]["id"], "head": pt["head"]["name"],
                        "primaries": pt["primaries"], "featured": pt["featured"]}))
     st = {**move_slots(db, moves), "ambiguous": ambiguous}
-    # A slot another node gave (the seed's, a peer's) that this one moved onto
-    # its copy's track is this node's own from here: the place and the
-    # recording stay MusicBrainz's; the track is its file's.
-    st["made_own"] = db.execute(text("""
-        UPDATE album_tracks a SET imported = false
-          FROM unnest(CAST(:al AS uuid[]), CAST(:d AS int[]), CAST(:p AS int[]), CAST(:t AS uuid[]))
-               AS m(album_id, disc, position, track_id)
-         WHERE a.imported AND a.track_id = m.track_id
-           AND a.album_id = m.album_id AND a.disc = m.disc AND a.position = m.position"""),
-        {"al": [m[1] for m in moves], "d": [m[2] for m in moves], "p": [m[3] for m in moves],
-         "t": [m[4]["track_id"] for m in moves]}).rowcount \
-        if moves else 0
     if st["slots"]:
         logger.info("MusicBrainz's slots onto their copies' tracks: %s", st)
     return st

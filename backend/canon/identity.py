@@ -129,19 +129,15 @@ def elect_analysis_source(db: Session, track_id) -> None:
 
 _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_proof = NULL"
 
-# An album row another author gave with its tracklist (a seed's pick, a
-# share's album with MusicBrainz's places): its group — or its having none —,
-# its confidence, its title and its year stay as given; no derivation of this
-# node's writes one (B-267 (b)). Until 2026-12-08 (CARRY-BY-ID-1) the test was
-# the author's seal on the row, which a write would shed; the album layer is
-# unsealed since. An imported row with no imported slot — a share's owned
-# album that MusicBrainz gave no places, its copy's tags no longer a
-# tracklist — has no structure of its author's to keep: this node's
-# discography writes MusicBrainz's tracklist into it, and the shared tracks'
-# analysis stands on the slots that name their ids. Formatted with the row's
-# alias.
-AUTHORED_ELSEWHERE = ("({a}.imported AND EXISTS (SELECT 1 FROM album_tracks ats"
-                      " WHERE ats.album_id = {a}.id AND ats.imported))")
+# An album row another author gave (a seed's, a share's): its group — or its
+# having none —, its confidence, its title and its year stay as given; no
+# derivation of this node's writes one (B-267 (b)) — but for the one blank a
+# phantom's mint fills (discography._upsert_phantom_album: a share's owned
+# album that MusicBrainz gave no places arrives with none, and the mint gives
+# it its group). Until 2026-12-08 (CARRY-BY-ID-1) the test was the author's
+# seal on the row, which a write would shed; the album layer is unsealed
+# since. Formatted with the row's alias.
+AUTHORED_ELSEWHERE = "{a}.imported"
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:

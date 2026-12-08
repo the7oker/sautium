@@ -2737,13 +2737,17 @@ first-hand tracks, 1 671 of which pass the track-level conditions.
   seals. An owned album's tracks are its files': its page, the stream
   substitute (`_copy_track_queries`), the share's scopes, the gear advisor
   and the artist-photo evidence read them.
-- **A seed pick's tracklist is MusicBrainz's, written whole**, by the
-  discography run (owned or not; nothing written where the places agree —
-  never compared by track, or `slots_onto_copies` would loop) and by the
-  seed's import. Seed v4 still imports (its seal columns are not read);
+- **A seed pick's tracklist is MusicBrainz's as the master derives it**:
+  the master's discography run writes it (owned or not, the edition its
+  copy holds first; nothing written where the places agree — never
+  compared by track, or `slots_onto_copies` would loop); a receiver takes
+  it whole from the seed's import and never re-mints it (a pick holding a
+  row the seed gave is skipped; a moved slot keeps `imported`). Seed v4 still imports (its seal columns are not read);
   seed v5 waits for the master to run the release that carries this.
 - **An imported album is its author's word** (`AUTHORED_ELSEWHERE`, B-267
-  (b)): `imported` alone now, the seal it was read by being gone.
+  (b)): `imported`, the seal it was read by being gone — but a share's
+  owned album that arrives with no group and no slot takes its group from
+  this node's mint, then MusicBrainz's tracklist on the shared tracks.
 - **The print** is tamper-evidence and the public statement of the audio
   analysed, never a match against the receiver's audio
   (P2P-SYNC-INTEGRITY.md). Open: one id over two recordings (B-301); the

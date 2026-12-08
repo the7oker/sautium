@@ -284,8 +284,9 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   (`ambiguous`), and so does a recording the tracklist holds at two places
   (two positions are two tracks; a merged MBID is the same recording). Within
   the album only; nothing reads a title. A slot another node gave (the
-  seed's, a peer's) that this node moves is this node's own from then on
-  (`imported = false`, `made_own`). The file's track keeps its primaries: a
+  seed's, a peer's) that this node moves keeps `imported`: its place and
+  recording are its author's, its track the file's (since 2026-12-08: the
+  seed pick's skip reads it). The file's track keeps its primaries: a
   co-credit is the file's. A file no slot's recording binds keeps its track
   and has no slot (a bonus, a take MusicBrainz lacks): nothing places it.
 - **The cascade's apply writes only its own group** (`apply_artist`,
@@ -295,8 +296,8 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   finds none is a copy that matched nothing, no evidence against the group).
   The mint's (no confidence: the album holds its tracklist), the positional
   tier's, the AI canon's, the person's and one another node gave
-  (`identity.AUTHORED_ELSEWHERE`: `imported` with an imported slot, B-267
-  (b) — until 2026-12-08 the author's seal on the row) stay; a group kept against the plan's other
+  (`identity.AUTHORED_ELSEWHERE`: `imported`, B-267 (b) — until 2026-12-08
+  the author's seal on the row) stay; a group kept against the plan's other
   or none is counted (`held_groups_kept`). The resolve reads the copy against
   the group the album holds (`_HELD_GROUP_SQL` → the re-pick's `_agroup`). A
   minted group an apply of before cleared comes back at the start of the
@@ -326,11 +327,12 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   file's track (`_carry_rekeyed_slots`). An owned album's page stays its
   files': a pick's tracklist adds nothing to it (B-312, the owner's word).
 - **A share's owned album arrives with MusicBrainz's places or none**
-  (CARRY-BY-ID-1): an imported album with no imported slot is open to this
-  node's discography, which writes MusicBrainz's tracklist into it; the
-  shared tracks' analysis stands on the slots that name their ids (a file's
-  track id is its title and artist by MusicBrainz, `file_identity`, as the
-  mint's is).
+  (CARRY-BY-ID-1): one that came with no group and no slot takes its group
+  from this node's mint (`_upsert_phantom_album`, the one blank an
+  author's row opens), then MusicBrainz's tracklist; the shared tracks'
+  analysis stands on the slots that name their ids (a file's track id is
+  its title and artist by MusicBrainz, `file_identity`, as the mint's is).
+  A grouped one keeps its group and takes the tracklist alike.
 - **A seed's or a share's slot takes the place of this node's track of its
   recording** (`seed_import._take_places`): where an incoming row finds its
   place held for another track of the same recording by an imported row or

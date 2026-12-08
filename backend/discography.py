@@ -328,7 +328,14 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                 WHERE NOT EXISTS (
                     SELECT 1 FROM album_variants av WHERE av.album_id = albums.id
                 )
-                  AND NOT {AUTHORED_ELSEWHERE.format(a="albums")}
+                  -- a row another author gave, but one that came with no
+                  -- group and no tracklist: a share's owned album MusicBrainz
+                  -- gave no places, which the mint gives its group (the
+                  -- tracklist follows, on the shared tracks its ids name)
+                  AND (NOT {AUTHORED_ELSEWHERE.format(a="albums")}
+                       OR (albums.musicbrainz_id IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM album_tracks ats
+                                            WHERE ats.album_id = albums.id)))
                   AND (albums.musicbrainz_id IS NULL
                        OR NOT (albums.musicbrainz_id::text = ANY(%(shelf)s)))
             RETURNING id, (xmax = 0) AS inserted
@@ -1577,7 +1584,9 @@ def sync_artist_discography(artist_id, artist_name: str,
     # that holds a row another node gave: that tracklist is its author's,
     # written whole by the seed's import (seed_import._clear_pick_places), and
     # a re-mint here would re-key the author's tracks and shed the seals of
-    # their imported analysis (B-262; review round 1).
+    # their imported analysis (B-262; review round 1). A seed's slot keeps
+    # `imported` when slots_onto_copies moves it onto a copy's track: the
+    # place is still its author's.
     picks = {r["album_id"]: r["rg_mbid"] for r in db_query("""
         SELECT sp.album_id::text AS album_id, al.musicbrainz_id::text AS rg_mbid
           FROM seed_picks sp JOIN albums al ON al.id = sp.album_id
@@ -1627,10 +1636,12 @@ def sync_artist_discography(artist_id, artist_name: str,
     # over the rows this node wrote — its own mint of another release, the
     # tags of a copy of before: what the seed gives every node, and on a pick
     # with a copy here MusicBrainz's places for slots_onto_copies to put on
-    # the copy's tracks (the owned page stays its files'). Every pass, so a
-    # later release pick or a copy's arrival is followed; nothing is written
-    # where the rows agree, and a pick whose answer is still asked for keeps
-    # the rows it has until the answer wakes this run.
+    # the copy's tracks (the owned page stays its files'). Every pass of the
+    # artist's, so a later release pick, a copy's arrival or its files'
+    # bindings (the edition: `covering`) are followed at the artist's next
+    # run — no event of theirs wakes it; nothing is written where the rows
+    # agree, and a pick whose answer is still asked for keeps the rows it
+    # has until the answer wakes this run.
     copies: Dict[str, set] = defaultdict(set)
     for r in db_query("""
         SELECT av.album_id::text AS album_id, f.recording_mbid::text AS rec
