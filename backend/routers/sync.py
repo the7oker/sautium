@@ -274,6 +274,9 @@ if carry_queries is not None:
     # The holdings filter lives in the same shared module — same reason:
     # the two surfaces must agree on what "held" means.
     SYNC_CAPABILITIES.append("holdings")
+if carry_importer is not None and carry_queries is not None:
+    # What its answer to an offer would name, published (CARRY-OFFER-1)
+    SYNC_CAPABILITIES.append("carry-filters")
 
 
 def _carry_budget() -> int:
@@ -308,6 +311,34 @@ async def carry_offer(req: CarryOffer, request: Request) -> Response:
             return carry_queries.wanted_tracks(conn, req.recordings, _carry_budget())
 
     return await _answer(request, lambda: {"wanted": _run()})
+
+
+@router.get("/carry-filters")
+async def get_carry_filters(request: Request, known: Optional[str] = None,
+                            held: Optional[str] = None) -> Response:
+    """The carry filters — what this node's answer to an offer would name,
+    compressed, so a pusher leaves out before it cuts its rarest what would
+    never be named. `known` / `held` = the versions the caller already
+    holds; an unchanged part is a stub. Answered from the last build, made
+    off the peer lane on its own connection (get_conn, outside any lane);
+    a 503 until the first is made. Logic in
+    desktop/p2p/sync_queries.carry_filters_answer, shared with the launcher
+    surface."""
+    _require_sharing()
+    if carry_queries is None or carry_importer is None:
+        raise HTTPException(status_code=404, detail="carry unavailable")
+    from serving import owed_bytes
+    if owed_bytes() > OWED_MAX:
+        return JSONResponse({"detail": "busy"}, status_code=503, headers={"Retry-After": "30"})
+    gzip_ok = "gzip" in request.headers.get("accept-encoding", "")
+    try:
+        body, encoding = await in_peer_lane(carry_queries.carry_filters_answer,
+                                            get_conn, known, held, gzip_ok)
+    except carry_queries.CarryFiltersPending:
+        return JSONResponse({"detail": "carry filters being built"}, status_code=503,
+                            headers={"Retry-After": "120"})
+    return Response(body, media_type="application/json",
+                    headers={"Content-Encoding": encoding} if encoding else None)
 
 
 def _carried(cert: dict, author: str, via: str) -> None:
@@ -359,6 +390,7 @@ async def carry_push(category: str, request: Request) -> dict:
         raise HTTPException(status_code=400, detail="items must be a bounded list")
     if imported:
         logger.info(f"Carrying {imported} {category} record(s) pushed by a peer")
+        carry_queries.carry_filters_moved(get_conn)
     return {"imported": imported}
 
 

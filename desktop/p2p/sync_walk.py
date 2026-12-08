@@ -53,6 +53,7 @@ import logging
 import selectors
 import socket
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -65,10 +66,21 @@ import psycopg2.extensions
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
-from desktop.sync_client import (SEGMENT_PULL_BATCH, SyncClient, batch_roots, holdings_filters,
-                                 holdings_key, seal_authors)
+from desktop.sync_client import (HOLDINGS_MAX_AGE_S, SEGMENT_PULL_BATCH, SyncClient, batch_roots,
+                                 holdings_filters, holdings_key, seal_authors)
 
 logger = logging.getLogger(__name__)
+
+# What is kept of the carriers' carry filters between runs: the last met,
+# while their bits fit — a broad carrier's known part is megabytes (3.8M pairs
+# ≈ 4.5 MB of bits), and a reply may be 16 MiB (api_client._PEER_BOUNDS).
+CARRY_FILTERS_KEPT_BYTES = 48 * 1024 * 1024
+
+
+def _kept_bytes(filters: dict) -> int:
+    known = filters["known"]["filter"]
+    return (len(known.bits if known is not None else b"")
+            + sum(len(f.bits) for f in filters["held"]["filters"].values()))
 
 # How many residual artists get a targeted per-artist DHT lookup after node
 # discovery has been drained. Each lookup costs a get_peers timeout, and only
@@ -560,6 +572,7 @@ class SyncWalk:
         self._on_enriched_count = on_enriched_count
         self.dead = DeadAddresses()                            # shared with the slice finders
         self._holdings_cache: dict = {}                        # peer pubkey -> published holdings filters
+        self._carry_filters: OrderedDict = OrderedDict()        # carriers' published carry filters, the last few
         self._run_cache: dict = {}                             # the run's reads of what this node holds
         self._empty_peers: dict[str, _EmptyNote] = {}          # addr -> what it had nothing new at
         # Reachable peers met in the current run, (pubkey, host, port): the
@@ -1189,7 +1202,7 @@ class SyncWalk:
         if "carry" in capabilities and self._passing_on():
             try:
                 await asyncio.get_event_loop().run_in_executor(
-                    None, partial(self._push_to_carrier, peer_api, _progress))
+                    None, partial(self._push_to_carrier, peer_api, capabilities, _progress))
             except Exception as e:
                 logger.debug(f"Carry offer to {peer_addr} failed: {e}")
         return stats
@@ -1251,7 +1264,34 @@ class SyncWalk:
                 peer_api.session_deadline += waited
             self._run_deadline += waited
 
-    def _push_to_carrier(self, peer_api, _progress) -> int:
+    def _carrier_filters(self, peer_api) -> Optional[dict]:
+        """A carrier's carry filters as the offer reads them ({"known",
+        "held"}, sync_queries.read_carry_filters): what is kept of them while
+        fresh, else asked again with the versions kept (an unchanged part is a
+        stub). None when it gave no word, or a part that does not read.
+        Blocking."""
+        key = holdings_key(peer_api)
+        kept = self._carry_filters.get(key)
+        if kept is not None and all(time.time() - kept[part]["fetched_at"] < HOLDINGS_MAX_AGE_S
+                                    for part in ("known", "held")):
+            self._carry_filters.move_to_end(key)
+            return kept
+        answer = peer_api.carry_filters(*(kept[part]["version"] if kept else None
+                                          for part in ("known", "held")))
+        try:
+            fresh = sync_queries.read_carry_filters(answer, kept)
+        except (ValueError, KeyError, TypeError):
+            return None
+        for part in fresh.values():
+            part["fetched_at"] = time.time()
+        self._carry_filters[key] = fresh
+        self._carry_filters.move_to_end(key)
+        while (len(self._carry_filters) > 1
+               and sum(map(_kept_bytes, self._carry_filters.values())) > CARRY_FILTERS_KEPT_BYTES):
+            self._carry_filters.popitem(last=False)
+        return fresh
+
+    def _push_to_carrier(self, peer_api, capabilities: set, _progress) -> int:
         """Offer our first-hand canon audio analysis to a reachable peer and
         push whatever it asks for. Blocking — runs in the executor.
 
@@ -1260,16 +1300,36 @@ class SyncWalk:
         catalogue acts as the taste filter and nothing is minted remotely.
         We serve only the wanted uuids we also hold (the pull handlers do
         that naturally), which is exactly the set where the seals'
-        track-uuid binding survives re-serve."""
+        track-uuid binding survives re-serve.
+
+        The offer leaves out what the carrier's published carry filters say
+        its answer would not name — a track it knows by none of the
+        recordings offered, or holds everything of that this node can give —,
+        then takes the rarest
+        (CARRY-OFFER-1): the carrier's own state, never a memory of what was
+        offered it — rebuilt by the carrier when a push lands there, so the
+        next round reaches past what it took in the last.
+        Read only when this node may have more to offer than one offer takes
+        (offer_is_cut). A carrier that speaks no `carry-filters` is offered
+        the rarest as they stand; one that gives no readable word on them is
+        offered nothing this round."""
         conn = _connect(self.db_dsn)
         try:
+            filters = None
+            if ("carry-filters" in capabilities and self._passing_on()
+                    and sync_queries.offer_is_cut(conn)):
+                filters = self._carrier_filters(peer_api)
+                if filters is None:
+                    _progress(f"  {peer_api.base_url} gave no readable word on its carry "
+                              f"filters — nothing offered it, offered next run")
+                    return 0
             candidates = sync_queries.get_pushable_tracks(
-                conn, sync_queries.CARRY_MAX_TRACKS)
-            recordings = sorted({
-                mbid
-                for c in candidates
-                for mbid in (c.get("recordings") or [])
-            })
+                conn, sync_queries.CARRY_MAX_TRACKS,
+                filters and {"known": filters["known"]["filter"],
+                             "held": filters["held"]["filters"]})
+            # rarest first, as the candidates come: an older carrier still
+            # reads no further than its cut
+            recordings = list(dict.fromkeys(r for c in candidates for r in c["recordings"]))
             if not recordings or not self._passing_on():
                 return 0
             answer = peer_api.carry_offer(recordings) or {}
@@ -1330,6 +1390,9 @@ class SyncWalk:
 
             if pushed:
                 logger.info("Push-seeded %d record(s) to a carrier", pushed)
+                if filters is not None:
+                    # what it holds moved: the next offer asks for that part again
+                    filters["held"]["fetched_at"] = 0.0
             return pushed
         finally:
             conn.close()
