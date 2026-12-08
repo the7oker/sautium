@@ -4467,11 +4467,14 @@ a.am-kind { text-decoration: none; }
 .hqp-error { color: var(--color-negative, #C46552); }
 
 .hqp-section {
-  margin: 0 calc(16 * var(--px)) calc(16 * var(--px));
+  margin: 0 calc(16 * var(--px));
   background: var(--color-surface);
   border-radius: calc(10 * var(--px));
   overflow: hidden;
 }
+/* In the comparison sheet a section is followed by its notes, not by a
+   group of the settings stack: it keeps the gap it had under it */
+.ab-body .hqp-section { margin-bottom: calc(16 * var(--px)); }
 .hqp-section-label {
   padding: calc(16 * var(--px)) calc(16 * var(--px)) calc(6 * var(--px));
   font-family: var(--font-mono);
@@ -5076,7 +5079,7 @@ a.am-kind { text-decoration: none; }
 .hqp-facts-twin { color: var(--color-text-muted); }
 /* Under the screen's Filter row the facts stand right, under the name. */
 .hqp-row-facts .hqp-facts { justify-content: flex-end; }
-.hqp-row-facts .hqp-facts-caption { display: block; }
+.hqp-row-facts .hqp-facts-caption { display: block; margin-top: calc(6 * var(--px)); }
 
 /* The atlas's head lines, above the list: the engine, the chips' context,
    where an SDM list's properties come from. */
@@ -5935,12 +5938,6 @@ a.am-kind { text-decoration: none; }
   border-radius: var(--radius-md);
   overflow: hidden;
 }
-/* Sections are spaced by the leading padding of .profile-group-label, so a
-   group that continues the previous one without a label of its own (Audio
-   output: Exclusive mode under the device list and its Rescan button) has
-   to carry that gap. */
-.form-group + .form-group,
-.btn-row + .form-group { margin-top: calc(22 * var(--px)); }
 .form-row {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -7369,6 +7366,26 @@ html { -webkit-tap-highlight-color: transparent; }
    screen's own did before it had one (a .screen is a flex column). */
 .section-body { display: contents; }
 
+/* The settings stack (MORE-IA-2 § 5.3, the owner's Q9: 24): a settings
+   screen is a stack of groups (app-shell.js settingsGroup), one gap
+   between groups whatever wraps them. The gap is the stack's, never a
+   neighbour's margin: an element between two groups — a standing state,
+   a holder a block is drawn into — is no box (display: contents), so it
+   neither breaks the gap nor adds one while it is empty. Inside a group
+   the reference's own steps: label → card 10 (the label's padding), card →
+   line 6 (.helper-line), card or line → buttons 14 (.btn-row). */
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  row-gap: var(--space-5);
+  padding-top: calc(22 * var(--px));
+}
+.settings-stack > [data-notice-state],
+.settings-group > [data-notice-state],
+.stack-holder { display: contents; }
+.settings-group { display: flex; flex-direction: column; }
+.settings-group > .profile-group-label { padding-top: 0; }
+
 /* Stacked-row modifier: label row on top, value/CTA row below. */
 .form-row.stacked {
   display: block;
@@ -7683,6 +7700,8 @@ html { -webkit-tap-highlight-color: transparent; }
    reason, smaller. A pick the name guard refused stays visible with the
    target struck through, since a rejection is the interesting event. */
 .form-group.canon-log { margin-top: calc(10 * var(--px)); }
+/* A second card of one group (the music folders' unread disks): the card's own step, inside the group */
+.form-group.disks-unread { margin-top: calc(10 * var(--px)); }
 .canon-log-row {
   display: flex;
   flex-direction: column;

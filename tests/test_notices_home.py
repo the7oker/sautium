@@ -172,7 +172,7 @@ def test_each_state_shows_on_its_own_screen():
     and nothing where the channel holds none."""
     src = SHELL.read_text(encoding="utf-8")
     states = src[src.index("  const NOTICE_STATES = {"):src.index("  function noticeState(name)")]
-    js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy")
+    js = _functions("escapeHtml", "unreadDiskCopy", "asideNoticeCopy", "settingsGroup")
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _STATES % (json.dumps(ONE_OF_EACH), states)],
                                     capture_output=True, text=True, check=True).stdout)
     text = {k: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v)).strip() for k, v in out.items()}

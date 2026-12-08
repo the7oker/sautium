@@ -10734,8 +10734,9 @@
       : '';
     const src = (d.log_source && d.log_source.kind) || 'none';
     return `
-      <section class="hqp-section" data-hqp-diag>
-        <div class="hqp-section-label">Diagnostics</div>
+      <section class="settings-group" data-hqp-diag>
+        <div class="profile-group-label">Diagnostics</div>
+        <section class="hqp-section">
         ${rows || `<p class="hqp-row-hint is-left hqp-diag-empty">${none}</p>`}
         ${all}
         <button class="hqp-row hqp-row-tap" type="button" data-action="hqp-log">
@@ -10743,7 +10744,7 @@
           <span class="hqp-row-value">${escapeHtml(HQP_LOG_SOURCES[src] || '')}</span>
           ${HQP_CHEVRON}
         </button>
-      </section>`;
+      </section></section>`;
   }
 
   // How a setting runs on this HQPlayer, measured (playback.hqp_load): a dot
@@ -11010,8 +11011,9 @@
          ${(b.other_modes || []).map(m => `<button type="button" class="hqp-chip-btn" data-action="bench-other" data-mode="${escapeHtml(m)}"><span>Measure ${escapeHtml(m.toUpperCase())}</span></button>`).join('')}
          ${run ? '<button type="button" class="hqp-chip-btn" data-action="bench-results"><span>Results</span></button>' : ''}`;
     return `
-      <section class="hqp-section" data-hqp-bench>
-        <div class="hqp-section-label">Benchmark</div>
+      <section class="settings-group" data-hqp-bench>
+        <div class="profile-group-label">Benchmark</div>
+        <section class="hqp-section">
         <div class="hqp-row"><span class="hqp-row-label">Last run</span>
           <span class="hqp-row-value mono">${lastRun}</span></div>
         ${lastRunFacts ? `<p class="hqp-row-hint">${lastRunFacts}</p>` : ''}
@@ -11021,7 +11023,7 @@
         ${chips.trim() ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
         <p class="hqp-row-hint is-left" data-hqp-bench-hint>${hint}</p>
         ${noticeState('benchmark-marks')}
-      </section>`;
+      </section></section>`;
   }
 
   // `entry`: one picker entry measured alone ({kind, name, src_rate,
@@ -11369,11 +11371,12 @@
       // nothing is known to say
       if (!said.host && hqpHereWaits(req.hqplayer)) return { here: '', settings: '' };
       return { settings: '', here: `
-        <section class="hqp-section">
-          <div class="hqp-section-label">HQPlayer on this computer</div>
+        <section class="settings-group">
+          <div class="profile-group-label">HQPlayer on this computer</div>
+          <section class="hqp-section">
           <p class="hqp-row-hint is-left hqp-here-intro">Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start settings among them — once it knows how HQPlayer runs. Run this once on this computer, as the user Sautium runs as: <code>${HQP_HERE_SETUP}</code> ${
             copyButtonHtml(`data-copy-text="${HQP_HERE_SETUP}"`, 'Copy')}</p>
-        </section>` };
+        </section></section>` };
     }
     const state = hqpHereState(said);
     const waits = [...HQP_HERE_ACTS, 'hqplayer-set'].some(v => hqpHereWaits(req[v]));
@@ -11424,16 +11427,18 @@
             <button type="button" class="hqp-chip-btn" data-here-start${off}><span>Use what it plays with now</span></button></div>
           <p class="hqp-row-hint is-left">HQPlayer starts with these after a restart or a reboot of this computer.</p>` : '';
       settings = `
-        <section class="hqp-section">
-          <div class="hqp-section-label">HQPlayer's own settings</div>
+        <section class="settings-group">
+          <div class="profile-group-label">HQPlayer's own settings</div>
+          <section class="hqp-section">
           ${startRow}${outputRow}${rows}
           <p class="hqp-row-hint is-left">HQPlayer restarts to take it.</p>
           ${setFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(setFailure)}</p>` : ''}
-        </section>`;
+        </section></section>`;
     }
     return { settings, here: `
-      <section class="hqp-section">
-        <div class="hqp-section-label">HQPlayer on this computer</div>
+      <section class="settings-group">
+        <div class="profile-group-label">HQPlayer on this computer</div>
+        <section class="hqp-section">
         <div class="hqp-row"><span class="hqp-row-label">State</span>
           <span class="hqp-row-value">${state ? HQP_HERE_WORDS[state] : '—'}</span></div>
         ${state === 'not_answering' ? '<p class="hqp-row-hint is-left">It stopped responding. Restart brings it back.</p>' : ''}
@@ -11441,7 +11446,7 @@
         ${noticeState('hqplayer-dac')}
         ${chips ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
         ${actFailure ? `<p class="hqp-row-hint is-left">${escapeHtml(actFailure)}</p>` : ''}
-      </section>` };
+      </section></section>` };
   }
 
   // A toast's "HQPlayer settings" (hqpSettingsAction): the HQPlayer screen
@@ -11483,7 +11488,7 @@
           </svg>
         </button>
       </header>
-      <div class="hqp-body" id="hqpBody"></div>
+      <div class="hqp-body settings-stack" id="hqpBody"></div>
     `;
     screen.querySelector('[data-action="back"]').addEventListener('click', () => {
       goBack('home');
@@ -11940,8 +11945,9 @@
              <button type="button" class="hqp-chip-btn" data-action="forget-library"><span>Forget this library</span></button>`
           : `<button type="button" class="hqp-chip-btn" data-action="sync-library" data-guide="hqp_library" data-guide-scroll>${HQP_SYNC_ICON}<span>Import library</span></button>`;
       const libraryBlock = lib.own_library ? `
-        <section class="hqp-section">
-          <div class="hqp-section-label">Library</div>
+        <section class="settings-group">
+          <div class="profile-group-label">Library</div>
+          <section class="hqp-section">
           <div class="hqp-row">
             <span class="hqp-row-label">${lib.synced ? 'Held here' : 'Its library'}</span>
             <span class="hqp-row-value" data-hqp-lib-value>${escapeHtml(libValue)}</span>
@@ -11951,20 +11957,22 @@
             libRunning ? (libCancelling ? 'Finishing the current file…' : libProgress) : _hqpLibHint(lib.synced))}</p>
           ${!libRunning && libProgress ? `<p class="hqp-row-hint is-left" style="font-family:var(--font-mono);letter-spacing:0.02em;">${escapeProfileHtml(libProgress)}</p>` : ''}
           ${lib.synced && !libRunning ? `<p class="hqp-row-hint is-left" data-hqp-lib-scan>${escapeHtml(_hqpLibScanHint(s.embedded))}</p>` : ''}
-        </section>` : '';
+        </section></section>` : '';
 
       hereShown = hqpHereHtml(here, hereRefused);
       body.innerHTML = `
-        <section class="hqp-section">
-          <div class="hqp-section-label">Connection</div>
+        <section class="settings-group">
+          <div class="profile-group-label">Connection</div>
+          <section class="hqp-section">
           ${connBlock}
           ${hqpProfileRow(s.connected && window.currentStatus)}
           <p class="hqp-row-hint is-left" data-hqp-build-note${buildNote ? '' : ' hidden'}>${escapeHtml(buildNote)}</p>
           ${missingNote ? `<p class="hqp-row-hint is-left">${escapeHtml(missingNote)}</p>` : ''}
-        </section>
+        </section></section>
 
-        <section class="hqp-section">
-          <div class="hqp-section-label">Output</div>
+        <section class="settings-group">
+          <div class="profile-group-label">Output</div>
+          <section class="hqp-section">
           <div class="hqp-row">
             <label class="hqp-row-label" for="hqpMode">Mode</label>
             ${knobTrigger('mode', 'hqpMode')}
@@ -11991,10 +11999,11 @@
             <span class="hqp-row-label">DSP</span>
             <span class="hqp-row-value mono">${processSpeed.toFixed(1)}×</span>
           </div>` : ''}
-        </section>
+        </section></section>
 
-        <section class="hqp-section">
-          <div class="hqp-section-label">Filter</div>
+        <section class="settings-group">
+          <div class="profile-group-label">Filter</div>
+          <section class="hqp-section">
           ${filterRows}
           ${rateLine('filter')}
           ${abDoor}
@@ -12003,24 +12012,25 @@
             ${knobTrigger('shaper', 'hqpShaper')}
           </div>
           ${rateLine('modulator')}
-        </section>
+        </section></section>
 
-        <div data-hqp-here-settings>${hereShown.settings}</div>
+        <div class="stack-holder" data-hqp-here-settings>${hereShown.settings}</div>
 
         ${profiles.length ? `
-        <section class="hqp-section">
-          <div class="hqp-section-label">Matrix profile</div>
+        <section class="settings-group">
+          <div class="profile-group-label">Matrix profile</div>
+          <section class="hqp-section">
           <div class="hqp-row">
             <label class="hqp-row-label" for="hqpMatrix">Active</label>
             ${knobTrigger('matrix_profile', 'hqpMatrix')}
           </div>
-        </section>
+        </section></section>
         ` : ''}
         ${hqpBenchmarkBlock({ ...s, building })}
         ${hqpDiagnosticsBlock(s.diagnostics)}
         ${libraryBlock}
 
-        <div data-hqp-here>${hereShown.here}</div>
+        <div class="stack-holder" data-hqp-here>${hereShown.here}</div>
       `;
 
       body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')
@@ -15740,7 +15750,7 @@
         <div class="row-stack-sub">${c.sub}</div>
       </div>`;
       }).join('');
-      return rows ? `<div class="form-group" style="margin-top:calc(10*var(--px));">${rows}</div>` : '';
+      return rows ? `<div class="form-group disks-unread">${rows}</div>` : '';
     },
     // Settings › Library, under Analyse library: why no analysis runs here
     tools: () => {
@@ -15792,7 +15802,7 @@
             <div class="row-stack-sub">Streamed tracks fall back to another provider or wait${d.reason ? ` (${escapeHtml(d.reason)})` : ''}.</div>
           </div>`;
       }).join('');
-      return rows ? `<div class="profile-group-label">Providers</div><div class="form-group">${rows}</div>` : '';
+      return settingsGroup({ label: 'Providers', rows });
     },
   };
   function noticeState(name) {
@@ -17591,7 +17601,7 @@
     const unsureMed = (c.not_sure || {}).med || 0;
     _aiCanonShown = (job.items || []).slice(0, 30);
     const log = _aiCanonShown.map(canonRowHtml).join('');
-    return `
+    return `<section class="settings-group">
       <div class="profile-group-label">AI canonization</div>
       <div class="form-group">
         <div class="form-row">
@@ -17628,7 +17638,7 @@
         ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${c.enabled ? `${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${job.stopped ? `<div class="action-progress failed">${escapeProfileHtml('Stopped: ' + job.stopped)}</div>` : ''}`}
       ${log ? `<div class="form-group canon-log">${log}</div>` : ''}
-    `;
+    </section>`;
   }
 
   // Both CLI agents sign in headless (desktop/agent_login.py): the state
@@ -18861,9 +18871,8 @@
       return;
     }
     paintBody(body, `
-        <div data-output-content>${_renderOutputs(data)}</div>
-        <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide')}</div>`);
+        <div class="stack-holder" data-output-content>${_renderOutputs(data)}</div>
+        ${settingsGroup({ label: 'Learn more', rows: linkRow('Phones, DLNA and HQPlayer as outputs', siteLink(SITE_PATHS.outputs), 'Guide') })}`);
     _wireOutputActions(root);
     _refreshOutputHqpDot(root);
     if (root.querySelector('[data-hqp-here-line]')) {
@@ -19301,6 +19310,7 @@
       </div>`;
 
     return `
+      <section class="settings-group">
       <div class="profile-group-label">Output device</div>
       <div class="form-group">
         ${hqpRow}
@@ -19310,9 +19320,9 @@
         ${addRow}
       </div>
       ${rescanRow}
-      ${exclusiveGroup}
-      <div class="profile-group-label">Output quality · DLNA / This device</div>
-      ${qualityGroup}`;
+      </section>
+      ${settingsGroup({ card: exclusiveGroup })}
+      ${settingsGroup({ label: 'Output quality · DLNA / This device', card: qualityGroup })}`;
   }
 
   // A job's progress text that ends it — the Library and HQPlayer screens
@@ -19638,6 +19648,23 @@
       <span></span>
     </div>`;
 
+  /* A settings screen is a stack of groups (MORE-IA-2 § 5.3): a group is one
+     topic — its label, its card, a line, a button row — and the stack puts
+     one gap between groups whatever wraps them (style.css § "The settings
+     stack"), so a screen never places a loose card or button and no gap
+     hangs on which element happens to sit before which. `rows` are drawn
+     in a card (`cardAttrs` on it); `card` is a card's markup whole; `line`
+     and `buttons` are markup (a `.helper-line`, a `.btn-row`), and `extra`
+     anything the group holds after them (a standing state, a progress
+     line). A group with nothing to show is no group. */
+  function settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', attrs = '', cardAttrs = '' } = {}) {
+    const box = rows ? `<div class="form-group"${cardAttrs ? ' ' + cardAttrs : ''}>${rows}</div>` : card;
+    if (!box && !line && !buttons && !extra.trim()) return '';
+    return `<section class="settings-group"${attrs ? ' ' + attrs : ''}>`
+      + (label ? `<div class="profile-group-label">${label}</div>` : '')
+      + box + line + buttons + extra + '</section>';
+  }
+
   /* A section draws its header — the title and the way back — at its mount,
      and its body when its data comes (B-223): a window is never a scrim over
      an empty card while a first read is on its way, no "Loading…" stands in
@@ -19654,7 +19681,7 @@
     const shown = root.children.length === 1 ? root.firstElementChild : null;
     if (shown && shown.dataset.frame === frame) return shown.querySelector(':scope > .section-body');
     root.innerHTML = `<section class="screen ${cls}" data-frame="${escapeHtml(frame)}">`
-      + `${head === null ? _settingsHeader(title) : head}<div class="section-body"></div></section>`;
+      + `${head === null ? _settingsHeader(title) : head}<div class="section-body settings-stack"></div></section>`;
     root.querySelector('[data-back]').addEventListener('click', () => goBack(back));
     return root.firstElementChild.querySelector(':scope > .section-body');
   }
@@ -19797,7 +19824,7 @@
   }
 
   function _dumpWindowHTML(w) {
-    return `
+    return `<section class="settings-group">
       <div class="profile-group-label">Automatic update window</div>
       <div class="form-group">
         <div class="form-row">
@@ -19816,7 +19843,7 @@
         </div>
         <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMP_WINDOW_NOTE)}</div></div>
         ${w.inside_quiet ? `<div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(DUMP_WINDOW_INSIDE_QUIET)}</div></div>` : ''}
-      </div>`;
+      </div></section>`;
   }
 
   // A family's "Nightly check" row: when the node looks next, and when it
@@ -19850,7 +19877,7 @@
         <button class="btn ${d.loaded && !incomplete ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
         ${d.loaded ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
       </div>`;
-    return `
+    return `<section class="settings-group">
       <div class="profile-group-label">${copy.label}</div>
       <div class="form-group">
         <div class="mb-pitch">${copy.pitch(d)}</div>
@@ -19861,7 +19888,7 @@
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div data-${family}-check data-drawn="${escapeProfileHtml(_dumpCheckHTML(d, w))}">${_dumpCheckHTML(d, w)}</div>
       </div>
-      <div data-${family}-actions>${actions}</div>`;
+      <div class="stack-holder" data-${family}-actions>${actions}</div></section>`;
   }
 
   function _wireDump(root, family) {
@@ -19976,8 +20003,8 @@
       return;
     }
     paintBody(body, `
-        ${families.map(f => `<div data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key], data.window)}</div>`).join('')}
-        <div data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>`);
+        ${families.map(f => `<div class="stack-holder" data-${f}-block>${_dumpBlockHTML(f, data[DUMP_FAMILIES[f].key], data.window)}</div>`).join('')}
+        <div class="stack-holder" data-dump-window data-drawn="${escapeProfileHtml(_dumpWindowHTML(data.window))}">${_dumpWindowHTML(data.window)}</div>`);
     families.forEach(f => _wireDump(root, f));
     _wireDumpWindow(root, data.window);
     _subscribeDumpStream(root);
@@ -20626,6 +20653,7 @@
       ${empty ? '' : `<div class="btn-row single"><button class="btn btn-secondary" data-action="phantom-prune">Remove streaming library</button></div>`}`;
 
     const stats = empty ? '' : `
+      <section class="settings-group">
       <div class="profile-group-label">Library</div>
       <div class="form-group">
         <div class="stats-grid">
@@ -20635,7 +20663,9 @@
           ${_statCell('Genres',  fmtNum(ph.genres))}
         </div>
       </div>
+      </section>
 
+      <section class="settings-group">
       <div class="profile-group-label">Enrichment</div>
       <div class="form-group">
         <div class="stats-grid">
@@ -20645,10 +20675,12 @@
           ${_statCell('Lyrics',     fmtNum(enr.lyrics))}
         </div>
         <div class="form-row stacked"><div class="row-stack-sub">Counts, not coverage. A track here has no file, so audio analysis can only arrive from peers who own it; bios and lyrics are fetched for what discovery actually reached. There is no total to complete.</div></div>
-      </div>`;
+      </div>
+      </section>`;
 
     return `
       ${stats}
+      <section class="settings-group">
       <div class="profile-group-label">Footprint</div>
       <div class="form-group">
         <div class="form-row stacked"><div class="row-stack-sub">Albums and tracks you don't have — MusicBrainz discographies and Last.fm neighbours — browsable and streamable next to your library. Grows with what you listen to; never removed on its own.</div></div>
@@ -20659,8 +20691,9 @@
         <div class="form-row stacked"><div class="row-stack-sub" data-radio-streamed-line>${_radioStreamedLine(!!ph.enabled)}</div></div>
         ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">This install was set up without the full-length channel's runtime: tracks stream as 30-second excerpts. On the machine, run ./sautium setup --preset full</div></div>` : ''}
       </div>
-      ${noticeState('providers')}
-      <div data-phantom-actions>${actions}</div>`;
+      <div class="stack-holder" data-phantom-actions>${actions}</div>
+      </section>
+      ${noticeState('providers')}`;
   }
 
   /* "Radio plays tracks you don't own" (radio.streamed, QUEUE-STREAM Q12):
@@ -20765,9 +20798,8 @@
     }
     _phantomsLast = ph;
     paintBody(body, `
-        <div data-phantom-block>${_phantomBlockHTML(ph)}</div>
-        <div class="profile-group-label">Learn more</div>
-        <div class="form-group">${linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide')}</div>`);
+        <div class="stack-holder" data-phantom-block>${_phantomBlockHTML(ph)}</div>
+        ${settingsGroup({ label: 'Learn more', rows: linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide') })}`);
     _wirePhantoms(root);
     _subscribePhantomStream(root);
   }
@@ -21021,12 +21053,12 @@
       ? `<button class="manage-tokens-row" type="button" data-action="add-folder" data-guide="music_folder"><span class="add-folder">${PROFILE_ICONS.plus}Add a folder</span><span class="chev">›</span></button>`
       : `<div class="helper-line">${escapeProfileHtml(FOLDERS_ADDED_ELSEWHERE[lib.music_folder] || '')}</div>`;
     return `
-      <div data-library-folders data-library-drawn="${_libraryDrawn(lib)}">
-        <div class="profile-group-label" style="margin-top:calc(14*var(--px));">Music folders</div>
+      <section class="settings-group" data-library-folders data-library-drawn="${_libraryDrawn(lib)}">
+        <div class="profile-group-label">Music folders</div>
         ${rows ? `<div class="form-group">${rows}</div>` : ''}
         ${noticeState('unread-disks')}
         ${add}
-      </div>`;
+      </section>`;
   }
   // Scan for new and Rescan wait while no folder of the library answers —
   // the node refuses a scan then; the Away row's Remove while every copy
@@ -21317,7 +21349,7 @@
     // until they come back or the owner removes them — here, or at the
     // Rescan's question for a copy whose album another copy holds.
     const away = lib.away || {};
-    const awayRow = !away.copies ? '' : `
+    const awayRow = !away.copies ? '' : `<section class="settings-group">
       <div class="form-group">
         <div class="form-row stacked">
           <div class="row-stack">
@@ -21332,7 +21364,7 @@
         <button class="btn btn-secondary" data-action="remove-away">Remove albums that are away</button>
       </div>
       <div class="helper-line" data-away-why hidden></div>`}
-    `;
+    </section>`;
 
     // No ML runtime → no button: the run would be a no-op there (analysis
     // arrives over P2P) and the backend refuses it. Every profile with it
@@ -21355,6 +21387,7 @@
     `;
 
     const libraryStats = isEmpty ? '' : `
+      <section class="settings-group">
       <div class="profile-group-label">Library</div>
       <div class="form-group">
         <div class="stats-grid">
@@ -21362,8 +21395,10 @@
         </div>
       </div>
       ${scanActions}
+      </section>
       ${awayRow}
 
+      <section class="settings-group">
       <div class="profile-group-label">Enrichment</div>
       <div class="form-group">
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
@@ -21377,19 +21412,20 @@
           : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm, lyrics and the text embeddings are handled on their own by Background enrichment (Sync &amp; P2P).</div></div>
       </div>
       ${enrichActions}
+      </section>
     `;
 
     // The switch governs the tagging of streams as well as the run, so it
     // stands wherever the node has the ML stack — a node with no files of
     // its own included, below the empty library's message.
-    const instrumentsRow = !instruments ? '' : `
+    const instrumentsRow = !instruments ? '' : `<section class="settings-group">
       <div class="form-group">
         <div class="form-row">
           <span class="form-label">Recognise instruments</span>
           <button class="toggle ${instruments.enabled ? 'on' : ''}" data-action="toggle-instruments" aria-pressed="${instruments.enabled ? 'true' : 'false'}"><span class="knob"></span></button>
         </div>
         <div class="form-row stacked"><div class="row-stack-sub" data-instruments-line>${escapeProfileHtml(_instrumentsLine(instruments, lib.total_tracks))}</div></div>
-      </div>`;
+      </div></section>`;
 
     // A scan that runs over an empty library — the first one, started by a
     // tap, by the folder's choice or by the folder watcher — shows under
@@ -21413,7 +21449,7 @@
             : 'No tracks indexed yet. Run the first scan to discover your library — it usually takes a few minutes per 10k tracks.'}
         </p>
         ${scanRunning ? '' : `<button class="empty-cta" data-action="scan">${SETTINGS_ICONS.refresh}Run first scan</button>`}
-      </div>`) + (scanRunning ? scanActions : '');
+      </div>`) + (scanRunning ? settingsGroup({ extra: scanActions }) : '');
 
     // Action button rows now live inside libraryStats — under their
     // respective sections (scan under Library, enrich under
@@ -21430,8 +21466,8 @@
     paintBody(body, `
         ${_foldersBlock(lib)}
 
-        ${isEmpty ? '' : `
-          <div class="form-group" style="margin-top:calc(14*var(--px));">
+        ${isEmpty ? '' : `<section class="settings-group">
+          <div class="form-group">
             <div class="form-row">
               <span class="form-label">Storage</span>
               <span class="form-value mono" data-library-size>${escapeProfileHtml(fmtBytes(lib.total_size_bytes))}</span>
@@ -21445,7 +21481,7 @@
                 ? `<div class="row-stack-sub" data-library-last-scan-at style="font-family:var(--font-mono);letter-spacing:0.02em;">${escapeProfileHtml(fmtAbs(lib.last_scan_at))}</div>`
                 : ''}
             </div>
-          </div>`}
+          </div></section>`}
 
         ${libraryStats}
         ${emptyState}
@@ -21836,10 +21872,9 @@
     _signinOutcome('codex', 'Codex', codexState, cx => `${_codexVia(cx)}.`);
 
     paintBody(body, `
-        <div style="margin-top:calc(14*var(--px));">${_renderAi(ai, claudeState, codexState)}</div>
-        ${researchNeedsClaude && claudeState ? `
-          <div class="profile-group-label">Claude Code · gear research</div>
-          <div class="form-group">${_renderClaudeCodeBlock(claudeState)}</div>` : ''}
+        ${settingsGroup({ card: _renderAi(ai, claudeState, codexState) })}
+        ${researchNeedsClaude && claudeState
+          ? settingsGroup({ label: 'Claude Code · gear research', rows: _renderClaudeCodeBlock(claudeState) }) : ''}
         ${_renderAiCanon(ai, dumpsOffered(hw))}`);
 
     const onAction = (sel, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click', fn));

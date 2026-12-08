@@ -296,21 +296,23 @@ def test_the_settings_follow_filter_and_hqplayer_on_this_computer_is_last():
     body = _renderer_part("\n      hereShown = hqpHereHtml(here, hereRefused);\n      body.innerHTML = `",
                           "\n      `;\n")
     at = [body.index(mark) for mark in (
-        '<div class="hqp-section-label">Connection</div>',
-        '<div class="hqp-section-label">Output</div>',
-        '<div class="hqp-section-label">Filter</div>',
-        '<div data-hqp-here-settings>${hereShown.settings}</div>',
-        '<div class="hqp-section-label">Matrix profile</div>',
+        '<div class="profile-group-label">Connection</div>',
+        '<div class="profile-group-label">Output</div>',
+        '<div class="profile-group-label">Filter</div>',
+        '<div class="stack-holder" data-hqp-here-settings>${hereShown.settings}</div>',
+        '<div class="profile-group-label">Matrix profile</div>',
         "${hqpBenchmarkBlock(",
         "${hqpDiagnosticsBlock(",
         "${libraryBlock}",
-        '<div data-hqp-here>${hereShown.here}</div>')]
+        '<div class="stack-holder" data-hqp-here>${hereShown.here}</div>')]
     assert at == sorted(at)
     filter_to_settings = body[at[2]:at[3]]
-    assert filter_to_settings.count("</section>") == 1 and "<section" not in filter_to_settings
-    assert body.rstrip().removesuffix("`;").rstrip().endswith('<div data-hqp-here>${hereShown.here}</div>')
+    # from its label the Filter group holds its card alone, and closes (the card, then the group) before the
+    # settings' holder: nothing else opens between them
+    assert filter_to_settings.count("</section>") == 2 and filter_to_settings.count("<section") == 1
+    assert body.rstrip().removesuffix("`;").rstrip().endswith('<div class="stack-holder" data-hqp-here>${hereShown.here}</div>')
     assert body.count("data-hqp-here") == 2
-    after = SOURCE.index("<div data-hqp-here>${hereShown.here}</div>")
+    after = SOURCE.index('<div class="stack-holder" data-hqp-here>${hereShown.here}</div>')
     listen = SOURCE[after:SOURCE.index("onHereClick));\n", after)]
     assert "body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')" in listen
     # an empty holder is a bare block: no rule gives it a margin or a padding

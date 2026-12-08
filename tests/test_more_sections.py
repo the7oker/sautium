@@ -95,3 +95,27 @@ def test_no_assistant_button_on_more_sections():
                    "more/hqplayer": {"shown": False, "noFab": True},
                    "more/artist/abc": {"shown": True, "noFab": False},
                    "friends": {"shown": False, "noFab": True}, "discovery": {"shown": True, "noFab": False}}
+
+
+def test_a_settings_screen_is_a_stack_of_groups_one_gap_apart():
+    """MORE-IA-2 § 5.3 (the owner's Q9: 24): the gap between groups is the
+    stack's row-gap, never a neighbour's margin — the adjacency rules are
+    gone, a standing state or a holder between two groups is no box, a
+    group's label has no gap of its own above it, and every section's body
+    and HQPlayer's are such stacks."""
+    css = _css()
+    stack = _rule(css, ".settings-stack")
+    assert (stack["display"], stack["flex-direction"], stack["row-gap"]) == ("flex", "column", "var(--space-5)")
+    assert re.search(r"--space-5:\s*calc\(24 \* var\(--px\)\)", (STATIC / "tokens.css").read_text(encoding="utf-8"))
+    assert ".form-group + .form-group" not in css and ".btn-row + .form-group" not in css
+    holders = re.search(r"\.settings-stack > \[data-notice-state\],\s*\.settings-group > \[data-notice-state\],\s*"
+                        r"\.stack-holder \{([^}]*)\}", css)
+    assert holders and "display: contents" in holders.group(1)
+    assert _rule(css, ".settings-group > .profile-group-label")["padding-top"] == "0"
+    assert "margin-bottom" not in _rule(css, ".hqp-section")
+    src = _shell()
+    assert '<div class="section-body settings-stack"></div>' in src
+    assert '<div class="hqp-body settings-stack" id="hqpBody"></div>' in src
+    # no group's place is set inline any more: a label or a card spaced by its own style is a patch of the rule
+    assert not re.search(r'class="(profile-group-label|form-group)" style="margin-top', src)
+    assert "<div style=\"margin-top:calc(14*var(--px));\">" not in src
