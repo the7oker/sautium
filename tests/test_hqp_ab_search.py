@@ -293,6 +293,25 @@ def test_long_start_is_a_reason_between_the_benchmarks_slow_start_and_a_refusal(
     assert S.START_MAX_S == 10.0
 
 
+def test_the_silence_two_filters_need_is_the_longer_order_of_their_form():
+    """AB-3 § 0.19: what a candidate is held to beside theirs. The pair: P
+    of a round playing both, whichever plays first; the chain: the end
+    before shown, the next one's start and output delay (no lead, no
+    pause)."""
+    theirs = S.Timing(d=1.0, start=0.3, r=1.2, tail=0.8, rate=705600)
+    long_d = S.Timing(d=36.7, start=0.3, r=36.4, tail=37.6, rate=705600)
+    assert S.need(theirs, long_d, "pair", 0.5) == pytest.approx(37.6 + (0.3 + 0.5 + 36.4) + 0.5)
+    assert S.need(theirs, long_d, "pair", 0.5) == S.need(long_d, theirs, "pair", 0.5)
+    assert S.need(theirs, long_d, "chain", 0.0) == pytest.approx(max(0.8 + 0.3 + 36.7, 37.6 + 0.3 + 1.0))
+    assert S.need(theirs, theirs, "pair", 0.5) == pytest.approx(S.silence([theirs, theirs], 0.5))
+    assert S.need(theirs, theirs, "chain", 0.0) == pytest.approx(0.8 + 0.3 + 1.0)
+
+
+def test_long_pause_is_a_reason_and_its_bound_ten_seconds():
+    assert "long_pause" in S.REASONS
+    assert S.SILENCE_MAX_S == 10.0
+
+
 # -- the assistant's door (§7.1, §14.3) ----------------------------------------------------------
 
 def test_an_hqp_ab_block_carries_one_filter_name():

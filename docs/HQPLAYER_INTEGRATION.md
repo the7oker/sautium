@@ -1405,10 +1405,22 @@ the owner's design.
   steps and read 0.0 at every pause of the lab run. The resume waits for
   the meter's first frame (the build's end). The onset and the end are a
   frame's own time in its read plus Status's `output_delay` for the
-  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM; a read the reader came to
+  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM (but see below: Status's
+  `output_delay` is not always the real one); a read the reader came to
   late reads late (a check long: since AB-3 a pair round uncounted), and
   each slip in the record
   (`hqp_ab_slips`) says what read it.
+- **Status's `output_delay` can be short** (AB-3's lab evening of
+  2026-12-08, HQPlayer 6.3.1, engine 6.4.2, through the capture stand): in
+  SDM (DSD256, ASDM7ECv3) sinc-L's was 8.43 s and the capture's about
+  11.3 s, so the chain's shown silences around it were off by about 3 s
+  (−2.6 s before it, +3.2 s after, four of each). Every other filter in
+  SDM and every filter in PCM 16x read within 0.3 s; the meter's run of
+  zero frames is no second source (it does not track the delay). Only
+  sinc-L in SDM was seen; whether the long sinc family is short there too,
+  and whether Status's figure converges through a play, is open (B-319).
+  On the development machine SDM sinc-L's start (12.6 s) leaves it out of
+  a sitting anyway.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   before the sheet — plays every filter the sitting may play once and
   measures its delay, its start, its resume's way to the output and how
@@ -1422,7 +1434,15 @@ the owner's design.
   over 10 s is left out ("Takes too long to start here to compare it");
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
-  rate families), and the sheet says its pauses are long. The lead is
+  rate families), and the sheet says its pauses are long. A candidate
+  whose silence beside the person's filter, read from the warm-up, is over
+  10 s is left out too, in either form (since 2026-12-09, AB-3: a listener
+  forgets across a long silence; at PCM 1x sinc-M's output delay of 36.7 s
+  made the pair's silence 40–77 s, and the chain, which waits on the same
+  delay, would need about 39 s): "Its delay here makes the pause {n} s:
+  too long to compare by ear". The person's own filter over it is kept,
+  and the sheet says up front that every pause is at least that long; each
+  candidate is then held to the bound by its own need. The lead is
   0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
   HQPlayer 6.3.1, engine 6.4.2, through the capture stand: 72 of 72
   pauses held at its start in PCM 1x, PCM 16x and SDM, every mark read,

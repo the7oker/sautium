@@ -12724,11 +12724,14 @@
     return [said, ab.line].filter(Boolean).map(l => `<p class="ab-say">${escapeHtml(l)}</p>`).join('');
   }
 
-  // Their filter starts slowly here (B-131): the sitting keeps it and says
-  // its pauses are long (C3)
+  // Their filter starts slowly here (B-131), or its own silence passes the
+  // sitting's bound (AB-3 § 0.19): the sitting keeps it and says its pauses
+  // are long (C3)
   function abOwnSlow(v) {
-    return v.own_slow != null
-      ? `<p class="ab-warn">Your filter takes ${abNum(`${v.own_slow} s`)} to start here, so the pause before it is long.</p>` : '';
+    return (v.own_slow != null
+      ? `<p class="ab-warn">Your filter takes ${abNum(`${v.own_slow} s`)} to start here, so the pause before it is long.</p>` : '')
+      + (v.own_long != null
+      ? `<p class="ab-warn">Your filter's delay here makes every pause at least ${abNum(`${v.own_long} s`)}, so small differences are harder to hear.</p>` : '');
   }
 
   // `own`: their filter is in the step — played, or what it is compared with

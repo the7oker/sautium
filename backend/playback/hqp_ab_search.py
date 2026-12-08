@@ -92,6 +92,12 @@ LONG_SILENCE_S = 5.0              # §14's W20 from here
 # build within a rate family in the development machine's HQPlayer log
 # (1 399 of 1 407 ≤ 1 s, all ≤ 10 s); the person's own filter is excepted — it defines the sitting
 START_MAX_S = 10.0
+# A candidate whose silence beside the person's filter, read from the
+# warm-up (`need`), is longer leaves the sitting, either form (the design
+# session's word of 2026-12-09, AB-3 § 0.19, from the owner's own: a
+# listener forgets across a long silence): at PCM 1x sinc-M's output delay
+# of 36.7 s made the pair's P 40–77 s. Their own is excepted, as above
+SILENCE_MAX_S = 10.0
 
 
 # -- who is compared ----------------------------------------------------------------
@@ -127,7 +133,7 @@ class Filter:
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
 REASONS = ("not_measured_here", "too_slow", "prior_slow", "warm_slow", "rate", "not_in_atlas", "too_heavy",
-           "slow_start", "long_start", "refused", "unstarted", "unread", "identical", "other_rate", "late",
+           "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 
 
@@ -672,3 +678,14 @@ def silence(plays: Sequence[Timing], lead_s: float, ref: Optional[Timing] = None
     needs = list(plays) + ([ref] if ref is not None else [])
     return (max([t.tail for t in plays[:-1]], default=0.0)
             + max(t.start + t.grown + lead_s + t.r for t in needs) + MARGIN_S)
+
+
+def need(a: Timing, b: Timing, form: str, lead_s: float) -> float:
+    """The silence two filters' warm-ups say they need between them, the
+    longer order: the pair's P of a round playing both (`silence`); the
+    chain's own — the end before it shown, its start and its output delay
+    (no lead, no pause; HQPlayer's zeros before the source, ~0.2 s in the
+    lab, are not in a timing)."""
+    if form == "chain":
+        return max(a.tail + b.start + b.grown + b.d, b.tail + a.start + a.grown + a.d)
+    return max(silence([a, b], lead_s), silence([b, a], lead_s))

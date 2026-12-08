@@ -941,6 +941,57 @@ def test_their_own_filter_over_the_cap_keeps_the_sitting_and_says_its_pauses_are
     assert all(abs(g - at) <= 0.15 for g, at in gaps), _said(gaps)
 
 
+def _needs(s, name):
+    return search_need(s, s.timings[s.yours], s.timings[name])
+
+
+def search_need(s, a, b):
+    return S.need(a, b, s.form, s.lead_s)
+
+
+def test_a_candidate_whose_pause_beside_theirs_passes_the_bound_leaves_with_its_reason(ab, monkeypatch):
+    """AB-3 § 0.19 (the design session, 2026-12-09): a candidate whose
+    silence with their filter, read from the warm-up, is over SILENCE_MAX_S
+    leaves the sitting, with the pause in its reason; the rest goes on."""
+    monkeypatch.setattr(S, "SILENCE_MAX_S", 2.5)
+    ab.fake.params["hires"] = Params(d=2.5)
+    hqp_ab.open_sitting("chain")
+    v = ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    assert "hires" not in s.pool and "hires" not in s.search.pool and "hires" not in s.timings
+    why = {r["name"]: r["why"] for r in v["chain"]["left_out"]}
+    assert why["hires"].startswith("Its delay here makes the pause "), why
+    assert why["hires"].endswith(" s: too long to compare by ear"), why
+    assert float(why["hires"].split("pause ")[1].split(" s")[0]) > 2.5, why
+    assert s.pool and all(_needs(s, n) <= 2.5 for n in s.pool), {n: _needs(s, n) for n in s.pool}
+    assert v["own_long"] is None
+
+
+def test_the_pairs_second_over_the_pause_bound_is_cleared_with_its_reason(ab, monkeypatch):
+    monkeypatch.setattr(S, "SILENCE_MAX_S", 3.0)
+    ab.fake.params["sinc-M"] = Params(d=2.5)
+    hqp_ab.open_sitting("pair", "sinc-M")
+    v = ab.wait_phase("ready")
+    assert v["second"] is None and v["say"]["line"].startswith("Its delay here makes the pause "), v["say"]
+    assert "sinc-M" in {r["name"] for r in v["seconds"]["left_out"]}
+
+
+def test_their_own_filter_over_the_pause_bound_keeps_the_sitting_and_says_so(ab, monkeypatch):
+    """Their filter's own need over the bound: the sitting goes on and says
+    so up front (`own_long`); a candidate is then held to the bound by its
+    own need alone — beside theirs every one would pass it."""
+    monkeypatch.setattr(S, "SILENCE_MAX_S", 2.5)
+    ab.fake.params["xla"] = Params(d=2.5)          # theirs: slot 0
+    ab.fake.params["hires"] = Params(d=2.5)
+    hqp_ab.open_sitting("chain")
+    v = ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    assert v["ended"] is None
+    assert v["own_long"] is not None and v["own_long"] > 2.5
+    assert "hires" not in s.pool
+    assert s.pool and all(search_need(s, s.timings[n], s.timings[n]) <= 2.5 for n in s.pool)
+
+
 def test_their_filters_slow_first_play_is_measured_again_after_another(ab, monkeypatch):
     """§3.2, Q2: the warm-up's first play follows whatever HQPlayer held —
     a build across rate families no fragment pays. Over the cap, their

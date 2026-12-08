@@ -62,8 +62,10 @@ and keeps the person's answers.
   showed (`tail`). A candidate whose start is over 10 s (START_MAX_S) is
   left out; their own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
-  rate families), and its long pauses said. The lead is LEAD_MIN_S, one
-  for the sitting. A step's P is its slowest end, start and resume plus
+  rate families), and its long pauses said. So is one whose silence beside
+  theirs, read from the warm-up, is over 10 s (SILENCE_MAX_S, search.need;
+  AB-3 § 0.19) — their own over it is kept and said, each candidate then
+  held to its own need. The lead is LEAD_MIN_S, one for the sitting. A step's P is its slowest end, start and resume plus
   0.5 s (search.silence) — measured from where the sound before left the
   output, its last sounding frame plus its `d`, or from the person's tap
   when that came later.
@@ -199,6 +201,7 @@ WORDS = {
     "warm_slow": "Too slow here, measured just now: {speed}×",                        # A3-12
     "unread": "Its speed could not be read here just now",                          # A3-13
     "long_start": "Takes too long to start here to compare it",                      # C2: the owner's (B-131)
+    "long_pause": "Its delay here makes the pause {pause} s: too long to compare by ear",  # AB-3 § 0.19, draft
     "not_measured_here": "Speed not tested on this computer · The Benchmark tests them",   # W16
     "too_slow": "Too slow here: {speed}×",
     "too_slow_implied": "Too slow here: slower than at {from_rate}",
@@ -231,6 +234,7 @@ EMPTY = {
     "identical": "Every other filter gives the same output as yours here.",
     "other_rate": "Every other filter plays at another rate here, and your DAC's display would show it.",
     "long_start": "Every other filter takes too long to start here to compare it.",
+    "long_pause": "Every other filter's delay here makes the pause too long to compare by ear.",
     "late": "HQPlayer's timing missed every other filter here, so none is left to compare.",
     "listed": "HQPlayer lists no other filter now.",
 }
@@ -471,6 +475,7 @@ class Sitting:
         self._answers = 0         # duels answered: A3-9 says they stand
         self._slip_n = 0
         self.left_rates: Dict[str, int] = {}
+        self.left_pauses: Dict[str, float] = {}
         # A replay playing: the next is taken once it is over (ask)
         self._replaying = False
         # The speed plays under way (the warm-up's line, A3-10), and the
@@ -983,6 +988,7 @@ class Sitting:
                             names.append(self.yours)
                 self.warmed = (i, len(names))
                 self._publish()
+            self._bound_pauses([n for n in names if n != self.yours])
             done = True
         except _Left:
             left = True             # what plays is another controller's: never stopped
@@ -994,6 +1000,27 @@ class Sitting:
             self._unmute()
             self.ahead = False
             self.phase = phase if phase != "warming" else "ready"
+
+    def _bound_pauses(self, names: List[str]) -> None:
+        """A candidate whose silence beside their filter passes
+        SILENCE_MAX_S leaves (AB-3 § 0.19) — read once the warm-up is over,
+        their start measured again by then. Their own over the bound is kept
+        and said (`own_long`): beside it every candidate would pass, so each
+        is held to its own need alone."""
+        own = self.timings[self.yours]
+        own_long = self._need(own, own) > search.SILENCE_MAX_S
+        for name in names:
+            if name not in self.timings:
+                continue
+            t = self.timings[name]
+            pause = self._need(t, t) if own_long else self._need(own, t)
+            if pause > search.SILENCE_MAX_S:
+                del self.timings[name]
+                self.left_pauses[name] = pause
+                self._leave("long_pause", name, pause=pause)
+
+    def _need(self, a: search.Timing, b: search.Timing) -> float:
+        return search.need(a, b, self.form, self.lead_s)
 
     # -- the speed plays (AB-3) ---------------------------------------------------------
 
@@ -1820,10 +1847,12 @@ class Sitting:
                                     out=rate_name(self.ctx["rate_out"]),
                                     other=other or "another one",
                                     rate=rate_name(kw.get("rate") or self.ctx["rate_out"]),
+                                    pause=f"{kw.get('pause') or 0:.0f}",
                                     from_rate=rate_name(f.implied_from) if f and f.implied_from else "")
 
     def _left_out(self, screened: search.Screened) -> List[Dict[str, str]]:
-        return [{"name": n, "why": self._reason_words(r, n, rate=self.left_rates.get(n))}
+        return [{"name": n, "why": self._reason_words(r, n, rate=self.left_rates.get(n),
+                                                     pause=self.left_pauses.get(n))}
                 for r, names in list(screened.left_out.items()) for n in list(names)]
 
     def view(self) -> Dict[str, Any]:
@@ -1843,6 +1872,8 @@ class Sitting:
                                  or any(g > search.LONG_SILENCE_S for g in self.gaps)),
             # Their filter over the cap: kept, and its pauses said long (B-131)
             "own_slow": self._own_slow(),
+            # Their filter's own silence over SILENCE_MAX_S: kept, and said up front (AB-3 § 0.19)
+            "own_long": self._own_long(),
             "sdm": self.ctx["mode"] == "sdm",
             "warm": {"done": self.warmed[0], "of": self.warmed[1]},
             # Filters warmed between two steps of the test (Q15): its screen stays
@@ -1872,6 +1903,13 @@ class Sitting:
             "fixed": self.vr is None or not self.vr["enabled"],
         }
         return out
+
+    def _own_long(self) -> Optional[float]:
+        t = self.timings.get(self.yours)
+        if t is None:
+            return None
+        pause = self._need(t, t)
+        return round(pause) if pause > search.SILENCE_MAX_S else None
 
     def _own_slow(self) -> Optional[float]:
         t = self.timings.get(self.yours)
