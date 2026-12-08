@@ -263,7 +263,7 @@ def test_the_settings_block_draws_the_nodes_one_list():
     # a level the row changes says its cost where it is changed (the manual: "may cause overloads")
     assert ('data-here-set="dsd-6db" aria-pressed="false"><span class="knob"></span></button></div>'
             '<p class="hqp-row-hint is-left">Plays DSD files 6 dB louder') in html
-    # the author's three FIFO lengths, in the words a listener chooses by (the owner's mapping, 2026-12-08)
+    # the author's three FIFO lengths, in the words a listener chooses by (grayed = half: HQPlayer 6's tooltip)
     assert ('data-here-set="short-buffer">Half</button></div>'
             '<p class="hqp-row-hint is-left">Half makes volume changes respond sooner; Minimal is for video or live '
             'sound. A shorter buffer can cause dropouts — Off is best for music.</p>') in html
