@@ -265,12 +265,13 @@ def test_an_answer_that_hqplayer_answers_closes_the_nodes_breaker(node, monkeypa
 def test_the_agents_checkout_is_kept_and_a_new_one_told_to_the_pages(node, monkeypatch):
     """Every answer says the checkout the agent runs from: the newest one
     said is the folder the pages say a console command in, and an answer
-    that says another tells them (the Library's `folder`) — the same one
-    again tells nobody."""
+    that says another tells them (the Library's `console`, the agent's
+    node with that folder) — the same one again tells nobody."""
     client, _, conn, _ = node
     from routers import host as host_router, settings as settings_router
     told = []
-    monkeypatch.setattr(settings_router, "tell_folder", told.append)
+    monkeypatch.setattr(settings_router, "tell_console", lambda place: told.append(place.folder)
+                        if place.kind == "agent" else pytest.fail(f"told {place}"))
     assert host_router.host_folder() is None
 
     def answer(verb, root):
@@ -299,6 +300,35 @@ def test_the_agents_checkout_is_kept_and_a_new_one_told_to_the_pages(node, monke
     assert host_router.host_folder() is None
 
 
+def test_what_the_node_is_is_read_of_what_it_knows_of_itself(node, monkeypatch, tmp_path):
+    """B-318: the console's steps are said by what the node is, decided in
+    one place (routers/host.console_place) from facts the node holds — its
+    container, the agent's channel and folder, the host's network (the
+    Linux file's alone), a packaged copy's build stamp — never per call
+    site."""
+    import claude_code_runner
+    from config import settings
+    from desktop import updater
+    from routers import host as host_router
+    client, _, _, _ = node
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
+    monkeypatch.setattr(settings, "sautium_host_network", True)
+    assert host_router.console_place() == ("agent", None)          # the agent before its first answer
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "check", "outcome": "current", "detail": "x",
+                                                      "root": "/home/<user>/sautium"},
+                   KEY.encode()).status_code == 200
+    assert host_router.console_place() == ("agent", "/home/<user>/sautium")
+    monkeypatch.setattr(host_channel, "_KEY", None)                # no agent: its folder is never said
+    assert host_router.console_place() == ("linux", None)
+    monkeypatch.setattr(settings, "sautium_host_network", False)
+    assert host_router.console_place() == ("by_hand", None)
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    monkeypatch.setattr(updater, "get_project_root", lambda: tmp_path)
+    assert host_router.console_place() == ("launcher", None)
+    (tmp_path / ".sautium_build").write_text("0.3.7-win-x64\n")
+    assert host_router.console_place() == ("launcher_copy", None)
+
+
 @pytest.mark.parametrize("root", ["sautium", "~/sautium", "/home/u/sau\ntium", "/home/u/\x1b[31m", "/home/u/\x85x",
                                   "/home/u/\u2028x", "/" + "a" * 4096])
 def test_a_checkout_not_an_absolute_line_is_refused(node, root):
@@ -312,26 +342,30 @@ def test_a_checkout_not_an_absolute_line_is_refused(node, root):
 
 
 def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
-    """The folder rides the page's one stream: said at connect (a database
-    read), and after it when an answer says another."""
+    """The folder rides the page's one stream with what the node is
+    (`console`): said at connect (a database read), and after it when an
+    answer says another."""
     import asyncio
     client, _, _, _ = node
     from routers import settings as settings_router
     monkeypatch.setattr(settings_router._guidance, "said", {"tasks": []})     # the trail is not this test's
-    monkeypatch.setattr(settings_router, "_folder_said", None)
+    monkeypatch.setattr(settings_router, "_console_said", None)
+    import claude_code_runner
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", True)
     loop = asyncio.new_event_loop()
     stream = settings_router.open_library_stream(loop)
     try:
         words = dict(loop.run_until_complete(settings_router.library_connect_words(stream)))
-        assert words["folder"] == {"folder": None}
+        assert words["console"] == {"kind": "agent", "folder": None}
         settings_router.library_owed_words(stream)
         assert _signed(client, host_channel.ANSWER_PATH, {"verb": "check", "outcome": "current", "detail": "x",
                                                           "root": "/home/<user>/sautium"},
                        KEY.encode()).status_code == 200
         loop.run_until_complete(asyncio.sleep(0))
-        assert ("folder", {"folder": "/home/<user>/sautium"}) in settings_router.library_owed_words(stream)
+        said = {"kind": "agent", "folder": "/home/<user>/sautium"}
+        assert ("console", said) in settings_router.library_owed_words(stream)
         words = dict(loop.run_until_complete(settings_router.library_connect_words(stream)))
-        assert words["folder"] == {"folder": "/home/<user>/sautium"}
+        assert words["console"] == said
     finally:
         settings_router.close_library_stream(stream)
         loop.close()

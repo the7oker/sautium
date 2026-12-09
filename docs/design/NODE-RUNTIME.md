@@ -199,11 +199,20 @@ middleware admits it on `/api/host/answer` alone), never `.api_secret`.
 Since 2026-12-08 (SAUTIUM-WHERE-1, B-303) every answer says the checkout
 the agent runs from (`root`, kept per verb in `host_requests`): the newest
 is the folder the Web UI says a console command in, `cd <folder> &&
-./sautium pair`, told to a paired page among the Library's words
-(`folder`), never to a log line, the peer surface or a support bundle —
-one helper a side, `desktop/console_command.py` and auth.js
-`consoleCommand`; with no agent the words say "in the folder Sautium was
-installed in".
+./sautium pair`, never to a log line, the peer surface or a support
+bundle — one helper a side, `desktop/console_command.py` and auth.js
+`consoleCommand`. Since 2026-12-09 (SETUP-WORDS-1, B-318) the steps are
+said by what the node is (`routers/host.console_place`, told to a paired
+page with the folder as the Library's word `console`, `{kind, folder}`;
+before pairing no kind is told): the agent's node as above ("in the folder
+Sautium was installed in" before its first answer); the Linux file's node
+without the agent the same words, and its update is the agent `./sautium`
+installs; a Docker node set up by hand elsewhere (Windows, macOS, the
+Linux GPU file) has no `./sautium` — it pairs by `docker exec
+sautium-backend python -m pairing` and updates to a signed release as
+`docs/DOCKER.md` › Updating a node set up by hand says, never by a pull of
+main; a launcher's node by its own Check for Updates, a packaged copy
+(`updater.installed_build`) by a newer installer.
 User units (a path unit, a one-shot service, the probe and the restore
 units); a starter in `./host/bin/` that runs the checkout's body, updated
 by the body only under PI5-PLAN's four conditions with `OnFailure=` as the

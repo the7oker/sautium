@@ -411,6 +411,10 @@ DRIVER = r"""
 const PROFILE_DISPLAY_NAMES = { full: 'Curator', standard: 'Standard', lite: 'Lite' };
 const escapeProfileHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const fmtRelative = iso => '2 h ago';
+const escapeHtml = escapeProfileHtml;
+const SITE_URL = 'https://sautium.net';
+const SITE_PATHS = { download: '/download/' };
+const location = { origin: 'http://192.0.2.7:8800' };
 const window = { Sautium: {} };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
@@ -420,6 +424,7 @@ const out = { names: [], models: {}, software: {} };
 for (const hw of %(profiles)s) out.names.push(hwProfileName(hw));
 for (const [name, hw] of Object.entries(%(models)s)) out.models[name] = text(hwModelsRow(hw));
 for (const [name, c] of Object.entries(%(cases)s)) {
+  window.Sautium.console = c.place;
   const html = hwSoftwareRow(c.hw, c.host);
   out.software[name] = { text: text(html), raw: html };
 }
@@ -435,9 +440,16 @@ def _host(check=None, update=None, offered=None, available=True) -> dict:
             "requests": {k: v for k, v in (("check", check), ("update", update)) if v}}
 
 
+AGENT = {"kind": "agent", "folder": "/home/u/sautium"}
 CASES = {
-    "no agent": {"hw": HW, "host": _host(available=False)},
-    "a launcher's": {"hw": {**HW, "restartable": False}, "host": _host(available=False)},
+    # B-318: a node with no agent says how it updates by what it is (the word `console`)
+    "the Linux file, no agent": {"hw": HW, "host": _host(available=False), "place": {"kind": "linux", "folder": None}},
+    "set up by hand": {"hw": HW, "host": _host(available=False), "place": {"kind": "by_hand", "folder": None}},
+    "a launcher's": {"hw": {**HW, "restartable": False}, "host": _host(available=False),
+                     "place": {"kind": "launcher", "folder": None}},
+    "a launcher's copy": {"hw": {**HW, "restartable": False}, "host": _host(available=False),
+                          "place": {"kind": "launcher_copy", "folder": None}},
+    "not said yet": {"hw": HW, "host": _host(available=False), "place": None},
     "never checked": {"hw": HW, "host": _host()},
     "checking": {"hw": HW, "host": _host(check={"asked_at": T1})},
     "current": {"hw": HW, "host": _host(check={"asked_at": T0, "answered_at": T1, "outcome": "current"})},
@@ -464,7 +476,9 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     fns = "\n".join([_block("const DUMPS_ON_A_FULL_NODE = ", ";\n"), "let _hardware = null;",
                      *(_block(head) for head in (
                          "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
-                         "function hwModelsRow(hw) {", "function hwSoftwareRow(hw, host) {"))])
+                         "function hwModelsRow(hw) {", "function siteLink(path) {",
+                         "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
+                         "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {"))])
     profiles = [{"nano": True, "profile": "lite"}, {"nano": False, "profile": "lite"},
                 {"nano": False, "profile": "full"}]
     models = {
@@ -515,8 +529,16 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     said = {name: case["text"] for name, case in out["software"].items()}
     head = "Sautium 0.3.0"
     assert said == {
-        "no agent": f"{head} Updates: on the machine, run ./sautium update in the folder Sautium was installed in",
-        "a launcher's": head,
+        "the Linux file, no agent": (f"{head} Updates come from the host agent; install it: ./sautium in the folder "
+                                     "Sautium was installed in Copy"),
+        "set up by hand": (f"{head} This node was set up by hand: update it to a signed release as "
+                           "docs/DOCKER.md › Updating a node set up by hand says."),
+        "a launcher's": (f"{head} Updates: the launcher looks for a new release each time it starts, and its "
+                         "Check for Updates button looks now."),
+        "a launcher's copy": (f"{head} Updates: this copy was installed while the newest release could not be "
+                              "fetched, and it does not update itself. A newer installer from sautium.net brings "
+                              "it to the newest signed release."),
+        "not said yet": head,
         "never checked": f"{head} Check for updates",
         "checking": f"{head} Checking…",
         "current": f"{head} Check for updates Up to date · checked 2 h ago",
@@ -532,6 +554,12 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     }
     # The host's own sentence never becomes markup, and no button is offered mid-update
     assert "<b>local</b>" not in out["software"]["update refused"]["raw"]
+    # What to copy is the command alone; the site is linked as every site link is, with the node's origin
+    assert 'data-copy-text="./sautium"' in out["software"]["the Linux file, no agent"]["raw"]
+    assert ('href="https://sautium.net/download/#node=http%3A%2F%2F192.0.2.7%3A8800" rel="noreferrer"'
+            in out["software"]["a launcher's copy"]["raw"])
+    # Never a pull of main: a node set up by hand is pointed at the signed-release steps, and they exist
+    assert "## Updating a node set up by hand" in (REPO / "docs" / "DOCKER.md").read_text(encoding="utf-8")
     assert "<button" not in out["software"]["updating"]["raw"]
     assert 'data-action="host-check" disabled' in out["software"]["checking"]["raw"]
     # The version is what a person reads; the commit is support's and rides in the value's title

@@ -96,8 +96,10 @@ itself ("Is a directory"). The Web UI says every one of them whole, `cd
 /home/<user>/sautium && ./sautium pair`, with the folder the host agent
 reports with its answers (since 2026-12-08, B-303), and "in the folder
 Sautium was installed in" where no agent runs. On a Docker
-host `./sautium` does not serve, `docker compose exec backend python -m pairing` prints the
-pairing code's QR and its link.
+host `./sautium` does not serve (Windows, macOS, the GPU file on Linux),
+`docker exec sautium-backend python -m pairing` prints the pairing code's QR
+and its link, from any shell on that machine; such a node is updated as
+[Updating a node set up by hand](#updating-a-node-set-up-by-hand) says.
 
 The CPU image (`backend/Dockerfile.mac`) takes three build arguments, read
 from `.env` by `docker-compose.pi.yml` and by the host agent's update:
@@ -173,6 +175,85 @@ are not served: they load their scripts from a CDN.)
 
 The backend is also reachable from phones/tablets on the same Wi-Fi at
 `http://<host-LAN-IP>:8800/` — list that address in `SAUTIUM_HOST_IPS`.
+
+## Updating a node set up by hand
+
+A node made with the steps above moves only when you move it: no launcher
+and no host agent does it for you. (With `docker-compose.pi.yml` on Linux the
+host agent does all of this itself; `./sautium` installs it.) Move it to a
+**signed release** — a tag `v<major>.<minor>.<patch>` signed by a Sautium
+release key — and never to the tip of `main`: a push to `main` is not a
+release, and reaches no installed node.
+
+Run each line in the folder the clone made, in the shell your `docker
+compose` runs from: on Windows, PowerShell for `docker-compose.yml`, or the
+WSL shell for `docker-compose.wsl.yml`; a terminal on macOS and Linux. The
+lines are the same in all of them.
+
+**1. Fetch the releases, and name the newest:**
+
+```
+git fetch --tags origin
+git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*'
+```
+
+The second line prints the newest release, `v0.3.7` here: put yours where
+the lines below say `v0.3.7`.
+
+**2. Check that the release holds what your checkout runs:**
+
+```
+git log --oneline v0.3.7..HEAD
+```
+
+It prints nothing when the release holds everything your checkout has. Any
+line it prints is a commit your checkout has and the release does not — a
+clone of `main` made after that release, or a change of your own: stay
+where you are until a newer release. An older tree must not run on a
+database that newer code has already changed.
+
+**3. Check the release's signature against the keys your checkout trusts:**
+
+```
+cp desktop/release_signers .git/release_signers
+git -c gpg.ssh.allowedSignersFile=.git/release_signers verify-tag v0.3.7
+```
+
+The first line keeps your checkout's list of release keys as it is now,
+before the release you take brings its own; inside `.git` it stays out of
+the tree. The answer to trust reads `Good "git" signature for release with
+ED25519-SK key SHA256:…` (`for recovery` names the recovery key, on the same list).
+Anything else is a no: `Good "git" signature with … No principal matched`
+is a valid signature by a key that is not on your list, and `cannot verify a
+non-tag object` is a tag nobody signed. Then go no further.
+
+What this checks, and what it does not: one tag, against the keys your
+checkout already holds. The launcher and the host agent do more: they walk
+the chain of releases, each one checked against the key list of the one
+before it. That walk follows a change of keys, and this check does not.
+After such a change a genuine release is refused here; the release notes on
+GitHub say which release changed the keys. Take that release first, by these
+same steps, then the newer one: each is then checked against the list the
+release before it brought. Where a Python 3 with the `cryptography` package
+runs, `python3 scripts/release.py verify 0.3.7` walks that chain as the
+launcher does. Without a starting point recorded in this checkout, it takes
+the chain's root from the first key list in `main`'s history as `origin`
+serves it, and says so.
+
+**4. Move to it, and start it:**
+
+```
+git checkout v0.3.7
+docker compose -f docker-compose.yml up -d --build
+```
+
+Name your own compose file in the second line: `docker-compose.yml`
+(Windows from PowerShell, or Linux with an NVIDIA card),
+`docker-compose.wsl.yml` (Windows from a WSL shell), `docker-compose.mac.yml`
+(macOS) or `docker-compose.pi.yml` (Linux without an NVIDIA card). The node
+rebuilds its image from the release's tree and brings its database's schema
+up to the release at its start. Later releases are taken the same way: the
+checkout stays on the release's tag until you move it again.
 
 ## Troubleshooting
 

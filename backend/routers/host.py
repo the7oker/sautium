@@ -17,7 +17,8 @@
   the support worker); an update that failed or was taken back is recorded
   for support as `update.failed`, the launcher's kind. Every answer says the
   checkout the agent runs from (`root`, B-303); one that says another is
-  told to the pages (the Library's word `folder`).
+  told to the pages (the Library's word `console`, with what the node is:
+  console_place, B-318).
 - GET /api/host — whether this node has an agent, and every verb's last
   request and answer.
 - GET /api/host/diagnostics/report — the last report as text for the page,
@@ -44,6 +45,7 @@ from pydantic import BaseModel, Field
 
 import host_channel
 from db_pool import db_execute, db_query
+from desktop.console_command import AGENT, BY_HAND, LAUNCHER, LAUNCHER_COPY, LINUX, Place
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,25 @@ def host_folder() -> Optional[str]:
     row = db_query("SELECT root FROM host_requests WHERE root IS NOT NULL AND answered_at IS NOT NULL "
                    "ORDER BY answered_at DESC LIMIT 1")
     return row[0]["root"] if row else None
+
+
+def console_place() -> Place:
+    """What this node is, as its console steps are said
+    (desktop/console_command.py, B-318), from what it knows of itself: no
+    container — a launcher's node, a packaged copy where its tree carries
+    the build stamp (updater.installed_build: no code update reaches it but
+    the next installer); a container — the host agent's node with the folder
+    it said, else the Linux file's node (the host's network, which only
+    that file gives) or one set up by hand elsewhere. Told to a paired page
+    as the Library's word `console`, never before pairing."""
+    from claude_code_runner import IN_DOCKER
+    if not IN_DOCKER:
+        from desktop import updater
+        return Place(LAUNCHER_COPY if updater.installed_build() else LAUNCHER)
+    if host_channel.available():
+        return Place(AGENT, host_folder())
+    from config import settings
+    return Place(LINUX if settings.sautium_host_network else BY_HAND)
 
 
 def offered_release() -> Optional[dict]:
@@ -248,13 +269,13 @@ async def answer(body: Answer, request: Request) -> dict:
         if view is not None:
             hardware_profile.note_supply_read(view["max_current_ma"], usb_high=view["usb_high"],
                                               read_at=datetime.now(timezone.utc))
-    from routers.settings import _tell_library_streams, notify_library_subscribers, tell_folder
+    from routers.settings import _tell_library_streams, notify_library_subscribers, tell_console
     notify_library_subscribers()
     # This machine reads the host's side at this word, not at every wake (a
     # scan's progress wakes several times a second)
     _tell_library_streams("host")
     if body.root is not None and body.root != folder_before:
-        tell_folder(body.root)
+        tell_console(Place(AGENT, body.root))
     if body.verb in host_channel.HQP_VERBS:
         import hqp_here
         view = host_channel.read_hqplayer(body.report)

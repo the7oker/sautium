@@ -22,6 +22,7 @@
     outputs: '/guides/phone-as-speaker/',
     streaming: '/guides/streaming-library/',
     guides: '/guides/',
+    download: '/download/',
   };
 
   function siteLink(path) {
@@ -967,8 +968,9 @@
      `load`, the node's load; `claude`, `codex` and `canonization`, the AI
      screen's words; `hqplayer_here`, `outputs`; `quiet`, the quiet hours'
      edge; `host`, a request to the host agent asked or answered; `stream`,
-     a connection's name at its connect; `folder`, the checkout the host
-     agent said — and is no wake: only who asked for it by name hears it.
+     a connection's name at its connect; `console`, what the node is and
+     the checkout the host agent said — and is no wake: only who asked for
+     it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -1071,9 +1073,9 @@
         if (data.asks_zone) this._sayZone();
       }
       if (event === 'models') this.models = data;
-      // The checkout the host agent said: every console command is said
-      // with it (Sautium.consoleCommand, B-303)
-      if (event === 'folder') window.Sautium.folder = data.folder;
+      // What the node is and the checkout the host agent said: every
+      // console step is said by them (Sautium.consoleCommand, B-303, B-318)
+      if (event === 'console') window.Sautium.console = data;
       const subs = this.named.get(event);
       if (!subs || !subs.size) return;
       subs.forEach(f => f(data));
@@ -14969,6 +14971,18 @@
     return `<code>${escapeHtml(c.line)}</code>${c.where ? ` ${escapeHtml(c.where)}` : ''} ${
       copyButtonHtml(`data-copy-text="${escapeHtml(c.line)}"`, 'Copy')}`;
   }
+  // The demo channel's runtime (deno) missing: an image built without it
+  // gets it back from the console's full preset; a node with no console
+  // step for it is a launcher's (B-318: the images of a node set up by hand
+  // all carry it), which fetches it at every start it finds it gone
+  // (desktop/db_init.ensure_media_tools)
+  function demoRuntimeMissingHtml() {
+    return window.Sautium.consoleCommand('setup --preset full')
+      ? 'This install was set up without the full-length channel\'s runtime: tracks stream as 30-second '
+        + `excerpts. On the machine, run ${consoleCommandHtml('setup --preset full')}`
+      : 'The full-length channel\'s runtime is missing here: tracks stream as 30-second excerpts. The launcher '
+        + 'fetches it again the next time it starts Sautium.';
+  }
   function readAsShown(el) {
     const closed = [...el.querySelectorAll('details:not([open])')];
     closed.forEach(d => { d.open = true; });
@@ -16112,11 +16126,18 @@
   // host vouches, by the code a page opened from it carries (auth.js;
   // routers/auth.vouch_identity) — the one change a paired browser does not
   // make on its token alone (STEP-UP-PIN-1 §7).
-  // Its words are the node's refusal's (routers/auth.host_code_needed)
-  const stepUpHostNote = () => 'This node has no password, so the computer that runs Sautium vouches for this: ' +
-    'open this page from there (on a Docker node, the link printed by ' +
-    `${window.Sautium.consoleCommand('pair').said}, or by python -m pairing in its container), ` +
-    'or scan its QR code, and do it within a few minutes.';
+  // Its words are the node's refusal's (routers/auth.host_code_needed), by
+  // what the node is (B-318): a command said whole is the one to run, one
+  // said with where to run it keeps the container's way beside it, and a
+  // launcher's window shows its own code
+  const stepUpHostNote = () => {
+    const pair = window.Sautium.consoleCommand('pair');
+    const where = !pair ? ''
+      : pair.where ? ` (on a Docker node, the link printed by ${pair.said}, or by python -m pairing in its container)`
+        : ` (the link printed by ${pair.said})`;
+    return 'This node has no password, so the computer that runs Sautium vouches for this: ' +
+      `open this page from there${where}, or scan its QR code, and do it within a few minutes.`;
+  };
 
   /* Email verification — two-step Worker-mediated flow.
      POST /api/p2p/email/send-code sends a 6-char code to the
@@ -18786,12 +18807,15 @@
       const tailnet = links.filter(l => l.kind === 'tailnet');
       if (noPassword && !data.pair_seconds) {
         // No password to sign in with, and no code this page holds that
-        // still pairs: the other device takes the host's own
-        shown.innerHTML = p(st.launcher
+        // still pairs: the other device takes the host's own. A command
+        // said whole is the one to run (B-318); one said with where to run
+        // it keeps the container's way beside it
+        const pair = window.Sautium.consoleCommand('pair');
+        shown.innerHTML = p(st.launcher || !pair
           ? 'This node has no password: the other device signs in with a pairing code from the computer '
             + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
           : 'This node has no password: the other device signs in with a pairing code from the machine that '
-            + 'runs it — run this there and scan its QR code (or python -m pairing in its container): '
+            + `runs it — run this there and scan its QR code${pair.where ? ' (or python -m pairing in its container)' : ''}: `
             + consoleCommandHtml('pair'))
           + p(PAIRED_DEVICE);
         return;
@@ -20451,9 +20475,38 @@
       ${q.on ? picker('quiet-start', 'Starts at', starts) + picker('quiet-end', 'Ends at', ends) : ''}`;
   }
 
+  // How a node with no host agent updates, by what it is (the Library's
+  // word `console`, routers/host.console_place; B-318): a launcher's clone
+  // by its own Check for Updates; a launcher's packaged copy by the next
+  // installer (its code takes no update); the Linux file's node by the host
+  // agent, which `./sautium` installs; a node set up by hand elsewhere as
+  // docs/DOCKER.md says — to a signed release, never main. Nothing before
+  // the word.
+  function updateWordsHtml() {
+    const place = window.Sautium.console;
+    switch (place && place.kind) {
+      case 'launcher':
+        return 'Updates: the launcher looks for a new release each time it starts, and its Check for Updates '
+          + 'button looks now.';
+      case 'launcher_copy':
+        return 'Updates: this copy was installed while the newest release could not be fetched, and it does not '
+          + 'update itself. A newer installer from '
+          + `<a class="form-value-link" href="${escapeHtml(siteLink(SITE_PATHS.download))}" rel="noreferrer">sautium.net</a>`
+          + ' brings it to the newest signed release.';
+      case 'linux':
+        return `Updates come from the host agent; install it: ${consoleCommandHtml('')}`;
+      case 'by_hand':
+        return 'This node was set up by hand: update it to a signed release as <code>docs/DOCKER.md</code> › '
+          + 'Updating a node set up by hand says.';
+      default:
+        return '';
+    }
+  }
+
   // The "Sautium" row: what runs here, and the one control the host agent's
-  // last answers leave (backend/routers/host.py). Its sentences for a
-  // refusal are the agent's own, shown as text.
+  // last answers leave (backend/routers/host.py), or how the node updates
+  // where it has no agent. Its sentences for a refusal are the agent's own,
+  // shown as text.
   function hwSoftwareRow(hw, host) {
     const sw = hw.software || {};
     // The release's version is what a person reads. The commit is support's
@@ -20461,10 +20514,10 @@
     // in the row only where the tree states no version.
     const build = sw.commit || sw.build || '';
     const what = sw.version || build || '—';
-    let control = '', sub = '';
-    if (hw.restartable && !host.available) {
-      sub = `Updates: on the machine, run ${window.Sautium.consoleCommand('update').said}`;
-    } else if (host.available) {
+    let control = '', sub = '', subHtml = '';
+    if (!host.available) {
+      subHtml = updateWordsHtml();
+    } else {
       const check = host.requests.check || {};
       const update = host.requests.update || {};
       const waits = r => r.asked_at && (!r.answered_at || r.answered_at < r.asked_at);
@@ -20497,7 +20550,7 @@
             <span class="row-stack-value mono"${sw.version && build ? ` title="${escapeProfileHtml(build)}"` : ''}>${escapeProfileHtml(what)}</span>
           </div>
           ${control}
-        </div>${sub ? `<div class="row-stack-sub">${escapeProfileHtml(sub)}</div>` : ''}</div>`;
+        </div>${subHtml || sub ? `<div class="row-stack-sub">${subHtml || escapeProfileHtml(sub)}</div>` : ''}</div>`;
   }
 
   /* ====== This machine — #more/machine (MORE-IA-2 § 3.2, MORE-IA-1 § 5) ======
@@ -20693,6 +20746,9 @@
       libraryWake.onEvent('quiet', live(readHw)),
       libraryWake.onEvent('load', live(said => _paintSyncLoad(body, said))),
       libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
+      // What the node is, and the agent's folder: the Sautium row's update
+      // words and the commands it says (nothing is read again)
+      libraryWake.onEvent('console', live(draw)),
       hqpHere.watch(live(said => { here = said; draw(); })),
     ].forEach(sub => subs.add(sub));
     // A dip of the voltage this start (power_watch raises the notice): the
@@ -21092,7 +21148,7 @@
         <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added and nothing streams; what is here stays until you remove it.</div></div>
         <div class="form-row"><span class="form-label">Radio plays tracks you don't own</span>${_radioStreamedToggleHTML(ph)}</div>
         <div class="form-row stacked"><div class="row-stack-sub" data-radio-streamed-line>${_radioStreamedLine(!!ph.enabled)}</div></div>
-        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">This install was set up without the full-length channel's runtime: tracks stream as 30-second excerpts. On the machine, run ${consoleCommandHtml('setup --preset full')}</div></div>` : ''}
+        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">${demoRuntimeMissingHtml()}</div></div>` : ''}
       </div>
       <div class="stack-holder" data-phantom-actions>${actions}</div>
       </section>
