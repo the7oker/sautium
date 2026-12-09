@@ -10928,6 +10928,96 @@ def test_one_refused_file_with_the_mirror_lost_costs_one_handover_not_a_loop(fak
     assert [t.get("gap") for t in mgr.playlist()["tracks"]] == [None, hb.REFUSED_HERE, None]
 
 
+@pytest.mark.parametrize("kept", [False, True], ids=["back empty", "its playlist kept"])
+@pytest.mark.parametrize("slot", [1, 3])
+def test_a_restart_of_hqplayer_under_a_listen_is_no_skip_and_no_end_of_the_queue(fake, output, listens,
+                                                                                  monkeypatch, slot, kept):
+    """B-286: HQPlayer restarted under the listen — the person's Restart on
+    its screen, the node's of a wedged HQPlayer, a crash — was said
+    `stopped`, and every reader took it as the person's Stop: the listen
+    written as a skip at its second, and under the last slot the session
+    archived as the queue's end. Its statuses are marked `restarted` until
+    it holds the queue again: the listen is held, and the archive takes no
+    end. The person's Play after it plays the queue from its top (the
+    hand-over kept no spot): the listen's own track goes on with it — one
+    listen — and another track ends it at its seconds, no skip."""
+    from playback import manager as manager_mod
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    if slot != 1:
+        with fake._lock:
+            fake.track, fake.position = slot, 41.0
+        assert _wait(lambda: mgr._latest_status.get("track_index") == slot
+                     and mgr._latest_status.get("state") == "playing")
+    writes, _ = listens
+    assert tracker.written(10)
+    del writes[:]                       # slot 3: the listen of slot 1 that moving there ended
+    archived = []
+    monkeypatch.setattr(manager_mod.sessions, "close_active_session",
+                        lambda q, ended=None: archived.append(len(q)))
+    started = tracker._play_session.started_at
+    fake.restart(playlist_kept=kept)
+    assert _poked(b, lambda: mgr._latest_status.get("state") == "stopped")
+    _settled(fake)
+    assert tracker.written(10) and writes == [] and archived == []
+    assert tracker._play_session.track_id == f"track-{slot}"           # held
+    _quick(player_router.play)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("position", 0) > 0)
+    _settled(fake)
+    assert mgr._latest_status["track_index"] == 1 and tracker._play_session.track_id == "track-1"
+    assert tracker.written(10) and archived == []
+    if slot == 1:
+        assert writes == [] and tracker._play_session.started_at == started
+    else:
+        assert [(p["tid"], p["dur"], p["comp"], p["skip"]) for _, p in writes] == [
+            ("track-3", 42.0, False, False)]
+
+
+@pytest.mark.parametrize("back", ["playing on", "stopped, its playlist gone"])
+def test_hqplayer_away_past_the_threshold_mid_track_writes_no_skip_and_a_play_that_sounded_on_is_one_listen(
+        fake, output, listens, monkeypatch, back):
+    """HQPlayer away under the listen past the poller's failure threshold
+    (said `disconnected`, which never reaches the play tracker): the listen
+    stays open through the outage, and HQPlayer's return judges it, marked
+    `restarted` (its refused connections moved the losses). Back playing the
+    same track on — a blip its audio rode through — it is the same listen,
+    its seconds HQPlayer's position, never the outage's wall time. Back
+    stopped, its playlist gone, the listen is held, and the person's Play
+    from the top goes on with it: no skip either way — a listen ends as a
+    skip only by the person's act (B-286)."""
+    mgr, b = output
+    _quick_polls(monkeypatch)
+    writes, _ = listens
+    player_router = _routes_on(monkeypatch, mgr)
+    states = _seen(mgr, "state")
+    started = tracker._play_session.started_at
+    playlist = list(fake.playlist)
+    fake.close()                                     # away: the port refuses
+    assert _wait(lambda: "disconnected" in states, timeout=15)
+    assert tracker.written(10) and writes == [] and tracker._play_session.started_at == started
+    if back == "playing on":
+        with fake._lock:
+            fake.playlist = playlist
+            fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), 1, 90.0
+    fake.come_back()
+    if back == "playing on":
+        assert _poked(b, lambda: mgr._latest_status.get("state") == "playing"
+                      and mgr._latest_status.get("position", 0) >= 90)
+    else:
+        assert _poked(b, lambda: states[-1] == "stopped")
+        _settled(fake)
+        assert tracker.written(10) and writes == [] and tracker._play_session.track_id == "track-1"
+        _quick(player_router.play)
+        assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                     and mgr._latest_status.get("position", 0) > 0)
+    _settled(fake)
+    assert tracker.written(10) and writes == []
+    assert tracker._play_session.track_id == "track-1" and tracker._play_session.started_at == started
+    # Its seconds: the furthest position HQPlayer said, whatever the wall did
+    assert tracker._play_session.max_position == max(42.0, mgr._latest_status["position"])
+
+
 def test_a_question_that_times_out_is_no_return_of_hqplayer(fake, output):
     """A reconnect of our own after a question went unanswered is no
     return of HQPlayer — an edit made in its own window stays as it was,

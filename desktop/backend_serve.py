@@ -61,9 +61,11 @@ def main() -> None:
     served()
     # The app's logging from the start — main.py's import sets none: a stop
     # the server hears during the import is said too. Open requests get two
-    # of the ten seconds the launcher waits (service_manager), as in Docker
-    # (entrypoint.py): the event streams end as the stop begins, and the
-    # lifespan's longest wait — a benchmark putting HQPlayer back — is six.
+    # seconds, as in Docker (entrypoint.py): the event streams end as the
+    # stop begins; the lifespan then waits for a benchmark putting HQPlayer
+    # back (six at most) and for a pass inside a model at its seam
+    # (main._join_passes), within the launcher's wait (service_manager,
+    # desktop/node_stop.py).
     # proxy_headers off, as in Docker: uvicorn otherwise takes X-Forwarded-For
     # from any process of this machine as the client's address. Nothing on
     # this port authenticates by address (CLAUDE.md rule 5), and a TLS front

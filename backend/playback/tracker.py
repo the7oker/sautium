@@ -96,6 +96,10 @@ class _PlaySession:
         # it: the listen follows that very item when its track's uuid is
         # rewritten under it (follow)
         self.item = None
+        # The output restarted under it (HQPlayer's own restart, a crash):
+        # held as a switch's carried listen, and ended by no one's judgment —
+        # never a skip (B-286). A play of its track again goes on with it.
+        self.cut = False
 
     @property
     def percent_listened(self) -> float:
@@ -306,7 +310,7 @@ def _save_play_session(s: "_PlaySession") -> None:
     exactly like owned (media_file_id is NULL for phantoms)."""
     try:
         completed = s.completed
-        skipped = not s.scrobble_ready
+        skipped = not s.scrobble_ready and not s.cut
         # Both ends from the one clock the start came from: an end stamped by
         # PostgreSQL's now() landed up to ~2 s before its own start on the master.
         _write_listen({"mf": s.media_file_id, "tid": s.track_id, "start": s.started_at,
@@ -383,7 +387,7 @@ def _write_listen(p: dict) -> None:
 
 def track_play_event(state_name: str, position: float, length: float,
                      item, *, external: bool = False, holds: bool = False,
-                     corrected: bool = False, taken: bool = False) -> None:
+                     corrected: bool = False, taken: bool = False, restart: bool = False) -> None:
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
@@ -419,13 +423,19 @@ def track_play_event(state_name: str, position: float, length: float,
     it was, none of the other controller's seconds counted; taken back at its
     spot the same listen goes on — one history row, one scrobble at the
     usual line, no second now-playing — and another track started instead
-    ends it at its own seconds. The playing item's track rewritten under the
+    ends it at its own seconds. `restart`: the output restarted under the
+    listen (HQPlayer's own restart, a crash), its statuses so marked until it
+    holds the queue again — no judgment of the track (B-286). The listen is
+    held as a switch's carried one and is a skip no more: its track played
+    again — from where it was or from the top — goes on with it, and
+    whatever else ends it, as a carried listen ends, at its own seconds. The
+    playing item's track rewritten under the
     listen (follow) is the same listen: the tick reads the item's uuid and
     the session's under one lock with that re-key. A listen the tick ends is
     handed over under it (_saving)."""
     with _lock:
         ended = _track_play_event(state_name, position, length, item, external=external,
-                                  holds=holds, corrected=corrected, taken=taken)
+                                  holds=holds, corrected=corrected, taken=taken, restart=restart)
         if ended is None:
             return
         ended.ended_at = datetime.now(timezone.utc)
@@ -493,11 +503,15 @@ def stop(timeout: float) -> None:
 
 
 def _track_play_event(state_name: str, position: float, length: float, item, *,
-                      external: bool, holds: bool, corrected: bool, taken: bool) -> "Optional[_PlaySession]":
+                      external: bool, holds: bool, corrected: bool, taken: bool,
+                      restart: bool) -> "Optional[_PlaySession]":
     """The tick's step under the lock; returns the listen it ended, to be
     written."""
     global _play_session, _carried, _last_heard
 
+    if restart and _play_session is not None:
+        # Whatever ends the listen from here, the restart did: no skip
+        _play_session.cut = True
     if taken and _play_session is not None and (external or state_name != "playing"):
         return None
     if external:
@@ -514,6 +528,11 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
     if corrected and _play_session is not None and (same_track or ident is None):
         # A tick with no identity (mid-mutation) is still this listen's
         _play_session.corrected_to(position)
+    if restart and _play_session is not None and state_name != "playing":
+        # Held as a switch's carried listen: until its track plays again, or
+        # another word ends it (carry_listen)
+        _carried = True
+        return None
     if state_name != "playing":
         if _play_session is not None and (
                 state_name == "paused"
@@ -551,6 +570,11 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
             _play_session.update_position(position)
         return None
 
+    if same_track and _play_session.cut:
+        # Its track again after the output's restart: the same listen, its
+        # timeline going on from here — a start from the top is no replay
+        _play_session.cut = False
+        _play_session.corrected_to(position)
     ended = None
     restarted = (same_track and position < 5.0
                  and _play_session.reached > 30.0)

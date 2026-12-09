@@ -13,6 +13,7 @@ import gzip
 import json
 import logging
 import sys
+import threading
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -144,6 +145,14 @@ def _row(conn) -> dict | None:
 
 def _marked(conn) -> bool:
     return seed_import.marked(conn, VERSION)
+
+
+def _cut_over(conn) -> None:
+    """The records' cutover taken, as on every node that serves."""
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO _schema_migrations (filename) VALUES ('analysis_records_v4') "
+                    "ON CONFLICT DO NOTHING")
+    conn.commit()
 
 
 def _open(conn, release, attempts=1) -> None:
@@ -334,7 +343,7 @@ def test_the_owners_load_again_runs_it_now(bundle, fresh, on):
     dsn, conn = fresh("owner")
     _open(conn, seed_import._release())
     on(dsn)
-    with seed_import._owner_run:
+    with seed_import._running:
         assert seed_import.notice() is None
         with pytest.raises(HTTPException) as refused:
             settings_router.post_phantom_seed()
@@ -355,6 +364,75 @@ def test_the_owners_load_again_runs_it_now(bundle, fresh, on):
     assert _marked(conn) and seed_import.notice() is None
     assert settings_router.post_phantom_seed() == {"complete": True, "skipped": "imported"}
     assert len(bundle) == 1
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """The streaming library's switch (PUT /api/settings/phantoms) with the
+    streaming subsystem and the scrobbles' wake left out; each import its
+    event starts, recorded as it ends."""
+    from canon import scrobbles
+    from routers import settings as settings_router
+    from streaming import service
+    monkeypatch.setattr(service, "follow_switch", lambda conf: None)
+    monkeypatch.setattr(scrobbles, "wake", lambda: None)
+    monkeypatch.setattr(settings_router, "_phantom_section", lambda: {})
+    ran = []
+    ended = threading.Semaphore(0)
+    load_again = seed_import.load_again
+
+    def worker(**kw):
+        try:
+            ran.append(load_again(**kw))
+        finally:
+            ended.release()
+    monkeypatch.setattr(seed_import, "load_again", worker)
+
+    def turn(enabled: bool) -> None:
+        settings_router.put_phantom_prefs(settings_router.PhantomPrefs(enabled=enabled))
+    return turn, ran, ended
+
+
+def test_turning_the_streaming_library_on_imports_what_the_start_skipped(bundle, fresh, on, switch):
+    """B-317: a start that found the streaming library off imported nothing;
+    the owner turns it on, and the switch's own event runs the start's import
+    now, in the Load again's worker — as the start's (by_owner false). A tab
+    re-sending "on" moves no value and starts nothing."""
+    turn, ran, ended = switch
+    dsn, conn = fresh("switched_on")
+    _cut_over(conn)
+    on(dsn)
+    turn(False)
+    assert seed_import.apply_seed(conn, dsn, INFO) == {"complete": False, "skipped": "phantom_layer_off"}
+    assert bundle == [] and _row(conn) is None
+    turn(True)
+    assert ended.acquire(timeout=30)
+    assert ran[0]["complete"] and ran[0]["counts"]["segments"] == TRACKS
+    row = _row(conn)
+    assert (row["outcome"], row["attempts"], row["by_owner"]) == ("complete", 1, False)
+    assert _marked(conn) and seed_import.notice() is None and len(bundle) == 1
+    turn(True)                                      # a tab re-sending "on"
+    for t in [t for t in threading.enumerate() if t.name == "seed-import"]:
+        t.join(30)                                  # one it started has said so before it ends
+    assert not ended.acquire(blocking=False) and len(ran) == 1 and len(bundle) == 1
+
+
+def test_an_attempt_cut_off_under_this_release_stays_behind_its_notice_when_switched_on(
+        bundle, fresh, on, switch):
+    """The switch runs the start's rule: an attempt a kill left open under
+    this release is not run into again — it waits for the owner's Load again
+    (or another release), its notice up."""
+    turn, ran, ended = switch
+    dsn, conn = fresh("switched_on_held")
+    _cut_over(conn)
+    on(dsn)
+    turn(False)
+    _open(conn, seed_import._release())
+    turn(True)
+    assert ended.acquire(timeout=30)
+    assert ran == [{"complete": False, "skipped": "interrupted"}]
+    assert bundle == [] and _row(conn)["attempts"] == 1 and not _marked(conn)
+    assert seed_import.notice()["key"] == "seed.interrupted"
 
 
 def test_a_complete_import_is_a_no_op_at_the_next_start(bundle, fresh, on, monkeypatch):

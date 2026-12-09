@@ -1386,6 +1386,11 @@ class HqpBackend(PlayerBackend):
         # poller last had an answer: one more since is HQPlayer back — a
         # restart drops the connection — never a reconnect of our own
         self._losses = 0
+        # HQPlayer restarted: every status says so (`restarted`) until one is
+        # said with HQPlayer sounding or holding a track, or stopped with the
+        # queue handed back — no one's stop of the listen, and no end of the
+        # queue's (B-286)
+        self._restarted = False
         # What HQPlayer's playlist is to the canonical queue:
         #   "step"  its mirror;
         #   "tail"  its mirror from the entry it reads to its end, the part
@@ -3281,6 +3286,7 @@ class HqpBackend(PlayerBackend):
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
                             self._before = self._listen = self._take_by_node = None
+                            self._restarted = True
                         self._losses = hqp.losses
                         self._asked_now(status, read_at, att)
                         if came_back:
@@ -3541,6 +3547,11 @@ class HqpBackend(PlayerBackend):
                             taken=self._listen_held(status, playing))
                         self._let_go(passed)
                         self._say(self._last_tick)
+                        if self._restarted and (status.state != PlaybackState.STOPPED
+                                                or self._mirror != "lost"):
+                            # Said marked: HQPlayer sounds or holds a track
+                            # again, or holds the queue — the restart is over
+                            self._restarted = False
                         if (self._reconverge_due or self._reconverge_press) and link.owed is None:
                             # Once per loss: HQPlayer answers again — the add it
                             # owed among it — and gets the queue back. Only after
@@ -4686,6 +4697,8 @@ class HqpBackend(PlayerBackend):
             extra["source"] = "external"
         if taken:
             extra["taken"] = True
+        if self._restarted:
+            extra["restarted"] = True
         if status.state == PlaybackState.PLAYING:
             # HQPlayer itself sounds, whatever the status presents — another
             # controller's track while the node's spot stands is "stopped"

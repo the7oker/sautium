@@ -67,6 +67,7 @@ the same code) is skipped.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -723,8 +724,10 @@ def _run_db_steps() -> Dict[str, Any]:
         summary["retry_soon"] = True
     else:
         from canon import algo_canon
-        with algo_canon() as _ok:   # priority over AI; holds the dump lock for the run
-            if _ok:
+        # priority over AI; holds the dump lock for the run. Another canon run
+        # holding it is waited for until the loop's stop, never past it
+        with algo_canon(stop=_cancel_flag) as _ok:
+            if _ok and not _cancel_flag():
                 _set(current_step="canonize")
                 summary["canonize"] = _step_canonize(_CANONIZE_PER_BATCH)
                 _bump("canonize", summary["canonize"].get("canonized", 0))
@@ -931,8 +934,8 @@ def start() -> bool:
 
 def stop() -> bool:
     """Request loop shutdown. Returns immediately; the thread exits at its
-    next seam — at once from the interval's wait or a hold on the music.
-    No-op if not running."""
+    next seam — at once from the interval's wait, a hold on the music or a
+    wait for another canon run's lock. No-op if not running."""
     with _state_lock:
         if not _state["running"]:
             return False
@@ -940,8 +943,26 @@ def stop() -> bool:
     from desktop.p2p import load_meter
     _pass_wake.set()
     load_meter.listening.interrupt()
+    canon = sys.modules.get("canon")
+    if canon is not None:           # no canon imported: no wait for its lock
+        canon.wake_waiters()
     logger.info("Background enrichment stop requested")
     return True
+
+
+def join() -> None:
+    """The node's stop, after stop(): wait for the loop's thread to end at
+    its seam — a batch inside a model runs to its end, minutes on a CPU node
+    — with no timeout: a thread still inside torch when the interpreter
+    finalizes aborts the process (B-293). Said first, with the step it is on,
+    when one is under way."""
+    thread = _thread
+    if thread is None or not thread.is_alive():
+        return
+    step = _state["current_step"]
+    if step not in ("", "idle"):
+        logger.info("Stopping: waiting for the background enrichment to finish its batch (%s)", step)
+    thread.join()
 
 
 def is_running() -> bool:

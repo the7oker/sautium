@@ -86,6 +86,9 @@ def _load(name: str, path: Path):
 
 agent = _load("sautium_host_agent", ROOT / "scripts" / "host_agent.py")
 machine_tier = _load("sautium_machine_tier", ROOT / "desktop" / "machine_tier.py")
+# The backend's stop waits for a pass inside a model to finish what it is on
+# (B-293): its words, and how long a stop of it is waited for
+node_stop = _load("sautium_node_stop", ROOT / "desktop" / "node_stop.py")
 
 
 class Stop(Exception):
@@ -1327,7 +1330,8 @@ def start() -> None:
         # clients to leave: made again under a running backend it would wait
         # its whole grace out and be killed. The backend goes first, as at
         # the host agent's update, and `up` starts it again.
-        stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=120)
+        say(node_stop.STOP_WAIT_WORDS)
+        stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=node_stop.COMPOSE_STOP_TIMEOUT_S)
         if stopped.returncode != 0:
             said = stopped.stderr.decode("utf-8", "replace").strip().splitlines()
             say("  the node could not be stopped before its database is made again: "
@@ -2502,7 +2506,8 @@ def cmd_setup(args) -> int:
     if agent.install(ROOT) != 0:
         raise Stop("the host agent could not be installed (its own lines above say why)")
     if not by_line and automount_renewed(state) and node_running():
-        run(agent.compose_cmd(ROOT) + ["restart", "backend"], timeout=600)
+        say(node_stop.STOP_WAIT_WORDS)
+        run(agent.compose_cmd(ROOT) + ["restart", "backend"], timeout=node_stop.COMPOSE_STOP_TIMEOUT_S)
     start()
     state["done"] = True
     save_state(state)
@@ -2579,6 +2584,7 @@ def cmd_update(args) -> int:
         os.close(fd)
     say("Asked for the newest signed release; the host agent is working (an update takes minutes — longer when "
         "the release's image is downloaded, most of an hour where a small board has to build it) …")
+    say("  " + node_stop.STOP_WAIT_WORDS)
     log = agent.host_dir(ROOT) / "agent.log"
     before = log.stat().st_size if log.exists() else 0
     # The agent's own unit, waited for: it takes the request just left
@@ -2774,7 +2780,8 @@ def cmd_remove(args) -> int:
         return result.returncode == 0
 
     # The node stopped first: its own stop removes its port mapping at the router
-    if compose("stop the node", "stop", timeout=300):
+    say(node_stop.STOP_WAIT_WORDS)
+    if compose("stop the node", "stop", timeout=node_stop.COMPOSE_STOP_TIMEOUT_S):
         done.append("the node stopped")
     down = ["down", "--remove-orphans", "--rmi", "local"] + (["--volumes"] if args.data else [])
     if compose("remove the containers", *down, timeout=600):
@@ -3045,7 +3052,8 @@ def identity_import(args) -> int:
     say("Opened. The node stops while the identity is placed, and starts again on it." if ran
         else "Opened. The node is not running, and stays so.")
     if ran:
-        stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=180)
+        say(node_stop.STOP_WAIT_WORDS)
+        stopped = run(agent.compose_cmd(ROOT) + ["stop", "backend"], timeout=node_stop.COMPOSE_STOP_TIMEOUT_S)
         if stopped.returncode != 0:
             raise finish("the node could not be stopped: nothing was changed")
     child.stdin.write(b"place\n")

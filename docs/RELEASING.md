@@ -540,7 +540,11 @@ start finds open — its process killed in it — is not run again under the
 same release, so a node never restarts into the same kill: the log, the
 support event `migration.waiting` and the owner's notice on the Streaming
 library say it, and it runs on his Load again or once at the first start
-under another release.
+under another release. A start that finds the streaming library off imports
+nothing; since 2026-12-09 (NODE-FIXES-4, B-317) turning it on runs the
+start's import at once, in the Load again's worker (one at a time) under the
+start's rule — an attempt cut off under this release still waits for his
+Load again.
 
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has

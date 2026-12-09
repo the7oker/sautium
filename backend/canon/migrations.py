@@ -22,6 +22,7 @@ from canon.identity import (
     delete_orphan_tracks, recanonicalize_artist, repoint_credits,
 )
 from canon.split import detect_compound_type, normalize_compound_artist
+from credits import lock_credits
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,10 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
     Removes placeholders (VARIOUS), trailing separators, double spaces.
     """
     logger.info("=== Pre-step: cleaning artist names ===")
+    if not dry_run:
+        # It merges artists: the derives' lock first, before any row it
+        # writes (recanonicalize_artist, B-292)
+        lock_credits(db)
 
     all_artists = db.execute(text("""
         SELECT id::text, name FROM artists
@@ -292,6 +297,9 @@ def unsplit_pass2_compounds(db: Session, dry_run: bool = False) -> Dict:
             f"up to {len(member_ids)} member artists GC'd"
         )
         return stats
+    # It sweeps the members it leaves: the derives' lock first, before any
+    # row it writes (recanonicalize_artist, B-292)
+    lock_credits(db)
 
     def _reset_assoc(table: str, entity_col: str, entity_id: str, artist_id: str):
         db.execute(text(f"DELETE FROM {table} WHERE {entity_col} = :e"), {"e": entity_id})

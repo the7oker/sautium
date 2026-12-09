@@ -87,6 +87,25 @@ def test_a_backend_that_stops_in_time_has_what_it_left_running_stopped(caplog):
 
 
 @posix
+def test_the_backend_is_given_the_ceiling_its_seam_may_take_before_the_kill(monkeypatch):
+    """Its stop waits for a pass inside a model to finish the track or
+    batch it is on (B-293): the launcher's wait before the kill is the one
+    ceiling every stop path shares (desktop/node_stop.py), far past the ten
+    seconds it had."""
+    from desktop import node_stop
+    given = []
+    wait_procs = psutil.wait_procs
+    monkeypatch.setattr(service_manager.psutil, "wait_procs",
+                        lambda procs, timeout=None, **kw: given.append(timeout) or wait_procs(procs, timeout, **kw))
+    proc, child = _backend("stops")
+    try:
+        ServiceManager({})._stop_process(proc, "Backend")
+        assert given[0] == node_stop.STOP_CEILING_S == 600
+    finally:
+        _cleanup(proc.pid, child)
+
+
+@posix
 def test_a_backend_that_ignores_its_stop_is_killed_and_reaped(monkeypatch, caplog):
     monkeypatch.setattr(service_manager, "_STOP_SECONDS", 0.5)
     proc, child = _backend("ignores")

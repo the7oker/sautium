@@ -218,6 +218,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |
 | `desktop/console_command.py` + `backend/static/auth.js` | every `./sautium …` a sentence says, by what the node is (routers/host.console_place) and with its folder or where to run it (auth.js: consoleCommand) | NODE-RUNTIME |
+| `desktop/node_stop.py` | the backend's stop ceiling every stop path shares (compose grace, console, host agent, launcher) and the words said while it waits for a pass's seam | PROGRESS |
 | `desktop/agent_login.py` | headless sign-in of the agent CLIs; their pinned install | NODE-RUNTIME |
 | `backend/agent_install.py` | Claude Code fetched on demand, checked against the lockfile | NODE-RUNTIME |
 | `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |

@@ -403,6 +403,8 @@ def test_the_switchs_route_moves_streaming(db, monkeypatch):
     monkeypatch.setattr(settings_router, "_phantom_section", lambda: {})
     from canon import scrobbles
     monkeypatch.setattr(scrobbles, "wake", lambda: None)
+    import seed_import
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)         # a tree that ships no seed
     settings_router.put_phantom_prefs(settings_router.PhantomPrefs(enabled=False))
     settings_router.put_phantom_prefs(settings_router.PhantomPrefs(enabled=True))
     assert seen == [False, True]              # asked after the write, with the new value

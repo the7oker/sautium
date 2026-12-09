@@ -85,10 +85,11 @@ def main() -> int:
     # process, and the lifespan's shutdown — a benchmark run putting the
     # owner's HQPlayer back — never runs (exit 137, 2026-10-03: the Web UI's
     # event streams, which serving.Server ends as its stop begins since
-    # 2026-10-25; the reload path's own server does not). The compose files
-    # give the stop 15 s (stop_grace_period); these 2 are the open requests'
-    # share, after the peer surface's 1 (main._PEER_GRACE_S: SIGTERM reaches
-    # it first).
+    # 2026-10-25; the reload path's own server does not). These 2 are the
+    # open requests' share, after the peer surface's 1 (main._PEER_GRACE_S:
+    # SIGTERM reaches it first); the lifespan then waits for a pass inside a
+    # model at its seam (main._join_passes), within the compose files'
+    # stop_grace_period (desktop/node_stop.py).
     if RELOAD:
         # The development path: the reload supervisor runs the server in a
         # process of its own

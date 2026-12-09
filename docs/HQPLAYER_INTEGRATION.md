@@ -625,7 +625,16 @@ comes after the control port answers again — so neither can end the wait.
   the same 35 s bound for a command not yet acknowledged) — ends no build
   and is no `unfinished`: HQPlayer went away, the poller asks again, and its
   return is read as any other (its playlist checked; one that restarted has
-  lost the mirror, and gets the queue back — below).
+  lost the mirror, and gets the queue back — below). Its statuses say so
+  (`restarted`, since 2026-12-09, B-286) until it sounds or holds a track
+  again, or holds the queue: the restart is no one's Stop — the play tracker
+  holds the listen as a switch's carried one (its track played again, from
+  the top or where it was, goes on with it; anything else ends it, never as
+  a skip) and the end-of-queue archive takes no end there. An outage past
+  the poller's failure threshold (`disconnected`, which the tracker never
+  hears) is judged the same at the return: the listen open through it, its
+  seconds HQPlayer's position — a play that sounded on is one listen. A
+  listen ends as a skip only by the person's act.
 - **People are refused, background work waits.** A command someone is
   waiting for — a play intent, a transport button, a queue edit, the radio
   start, a DSP change, the volume — is refused with 409 in the link's own
