@@ -545,7 +545,7 @@ under another release.
 **When.** Build a new bundle once the master runs a release whose records or
 catalogue it should carry: a record version moved, the master's notary has
 re-sealed, and the coverage report is green. Seed v5 is built once the master
-runs the release after 0.3.6, which carries CARRY-BY-ID-1 (B-310, decided
+runs 0.3.7, the release that carries CARRY-BY-ID-1 (B-310, decided
 2026-12-08: a seed pick's tracklist is MusicBrainz's, written whole, and the
 tag rows are gone): on 0.3.5 (2026-12-06) its report said 46/52, five picks out for
 a track no provider streams, and the owner waived them in the manifest
