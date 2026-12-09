@@ -109,17 +109,147 @@ def test_better_moves_the_champion_and_closes_the_side_it_left():
     assert q.axis == "ringing" and s.place["champ"]["ringing"] < s.place[q.name]["ringing"]
 
 
-def test_the_log_replayed_gives_the_next_sitting_its_brackets():
+def _duel(axis, first, second, answer, counted=True):
+    return {"axis": axis, "first_name": first, "second_name": second, "answer": answer,
+            "check_step": False, "counted": counted}
+
+
+def test_earlier_answers_order_the_search_and_never_close_an_axis():
+    """AB-4 item 1 (the owner, 2026-12-09: an earlier "no difference" is no
+    reason to block testing): every axis heard as no difference before stays
+    open — it goes last; one an earlier answer moved goes first, its first
+    probe on the side left open; the sitting's own brackets start open."""
+    s = S.hint(S.Search(FIELD, CHAMP), [_duel("phase", "champ", "min-long", "same"),
+                                        _duel("cutoff", "champ", "lin-low", "first"),
+                                        _duel("ringing", "champ", "lin-ring", "same", counted=False)])
+    assert not any(b.closed or b.probed for b in s.brackets.values())
+    assert s.rank == {"phase": S.SAME_BEFORE, "cutoff": S.POINTED, "ringing": S.UNASKED}
+    p = s.next_probe()
+    # the cut first, between yours and the one heard as worse there
+    assert p.axis == "cutoff" and p.name == "lin-mid"
+    every = S.hint(S.Search(FIELD, CHAMP), [_duel(a, "champ", n, "same") for a, n in
+                                            (("phase", "min-long"), ("cutoff", "lin-low"), ("ringing", "lin-ring"))])
+    assert every.next_probe() is not None and S.pool(every)
+
+
+def test_within_one_sitting_no_difference_still_closes_its_axis():
     s = S.Search(FIELD, CHAMP)
-    S.replay(s, [{"axis": "phase", "first_name": "champ", "second_name": "min-long",
-                  "answer": "same", "check_step": False, "counted": True},
-                 {"axis": "cutoff", "first_name": "champ", "second_name": "lin-low",
-                  "answer": "first", "check_step": False, "counted": True},
-                 {"axis": "ringing", "first_name": "champ", "second_name": "lin-ring",
-                  "answer": "same", "check_step": False, "counted": False}])   # set aside
-    assert s.brackets["phase"].closed and not s.brackets["ringing"].closed
-    assert s.brackets["cutoff"].lo == s.place["lin-low"]["cutoff"]
-    assert s.champion == "champ" and not s.heard
+    p = s.next_probe()
+    s.record(p.axis, "champ", p.name, "same", champion="champ")
+    assert s.brackets[p.axis].closed and s.next_probe().axis != p.axis
+
+
+def test_a_filter_picked_better_in_an_earlier_build_is_heard_first_as_a_hint():
+    """AB-4 item 3: a winner carried across HQPlayer builds is the first
+    candidate, on the axis it differs most on; never the champion, never
+    one no longer hearable; heard once."""
+    s = S.hint(S.Search(FIELD, CHAMP), [], winners=["champ", "gone", "lin-ring2", "int-a"])
+    assert s.first == ["gone", "lin-ring2", "int-a"]
+    p = s.next_probe()
+    assert (p.name, p.axis) == ("lin-ring2", "ringing")
+    assert S.pool(s)[0] == "lin-ring2"
+    s.record(p.axis, "champ", p.name, "worse", champion="champ")
+    assert s.next_probe().name == "int-a"
+
+
+def test_the_12_09_sitting_on_the_shipped_atlas_reaches_sinc_mg_first():
+    """The diagnosis (AB-4): on HQPlayer 6.4.2, 48 kHz → 768 kHz, from
+    poly-sinc-aclean-ext2, three "no difference" closed every axis after
+    three of six steps (gauss-hires-mp, xtr-mp, minringFIR-mp, each the
+    faster), and the next sitting had nothing left. Now the next sitting
+    opens, and sinc-MG — his pick on 6.4.0 — is heard first."""
+    import hqp_atlas
+    atlas = hqp_atlas.read(hqp_atlas.SHIPPED, None)
+    engine = atlas.engine_for("6.4.2", "filter")
+    fs = []
+    for i, entry in enumerate(sorted(atlas._engines[engine][hqp_atlas.KINDS["filter"]].values(),
+                                     key=lambda e: e["name"])):
+        found = atlas.lookup("filter", entry["name"], engine, "pcm")
+        if found.state in ("measured", "pcm-measurement"):
+            ident = atlas.identical(found)
+            fs.append(S.Filter(entry["name"], i, 10.0, "ok", group=ident[0]["id"] if ident else None,
+                               at=S.axes_of(entry["contexts"].get("1x-48k-768k"), 48000)))
+    own = next(f for f in fs if f.name == "poly-sinc-aclean-ext2")
+    sc = S.screen(fs, own, atlas=True)
+    assert "sinc-MG" in [f.name for f in sc.candidates]
+    # "no difference" keeps the faster each time, as he heard it
+    chain = S.Chain(S.Search(sc.candidates, own), own)
+    chain.speed = lambda name: 1.0 if name == chain.champion else 100.0
+    heard = []
+    while (step := chain.step()) is not None:
+        heard.append((step.probe.axis, step.probe.name))
+        chain.answer("same")
+    assert heard == [("phase", "poly-sinc-gauss-hires-mp"), ("cutoff", "poly-sinc-xtr-mp"),
+                     ("ringing", "minringFIR-mp")]
+    assert chain.ended == "done" and chain.steps_left == 3 and chain.only_same() and chain.can_more()
+    duels = [_duel(d.axis, d.first, d.second, d.answer) for d in chain.duels]
+    nxt = S.hint(S.Search(sc.candidates, own), duels, winners=["sinc-MG"])
+    assert nxt.next_probe().name == "sinc-MG"
+    nxt.first.clear()
+    assert nxt.next_probe() is not None
+
+
+def test_keep_listening_opens_the_axes_again_for_a_full_round():
+    c = _chain()
+    _play(c, "same", "same", "same")
+    assert c.step() is None and c.ended == "done" and c.steps_left == S.CHAIN_STEPS - 3
+    heard = {d.second for d in c.duels}
+    assert c.more() and c.ended is None and c.steps_left == S.CHAIN_STEPS
+    # its steps counted on from the first round's (review round 1)
+    assert c.budget == 3 + S.CHAIN_STEPS
+    step = c.step()
+    assert step is not None and step.probe.name not in heard
+    c = _chain([F("only", 1, phase=1.0)])
+    _play(c, "same")
+    assert c.step() is None and c.ended == "done" and not c.can_more() and not c.more()
+
+
+def test_a_better_swap_a_failed_check_set_aside_is_no_pick():
+    """Review round 2 (AB-4 item 4): a swap on "same", a check passed, a
+    swap on "better", then a failed check — the champion back on the "same"
+    swap while a flag still said "picked better": the break kept the
+    lighter one unasked. Read off the duels still counted, it is "no
+    difference" alone, and the sitting leaves him on his own."""
+    field = [F(f.name, f.order, speed=10.0, phase=f.at["phase"], cutoff=f.at["cutoff"],
+               ringing=f.at["ringing"]) for f in FIELD]
+    c = S.Chain(S.Search(field, CHAMP), CHAMP)
+    for a in ("same", "worse", "better", "better", "worse", "same"):
+        if c.step() is None:
+            break
+        c.answer(a)
+        if c.deciding is not None:
+            c.decide(True)
+    assert c.ended == "break" and c.champion != c.start
+    assert c.only_same() and c.kept() == c.start
+    c.lighter = True
+    assert c.kept() == c.champion
+
+
+def test_a_chain_that_spent_its_steps_is_not_offered_more():
+    """Review round 1: "Keep listening" is for every axis closed before the
+    steps ran out — never after a sitting took all of them."""
+    field = [F(f"f{i}", i, phase=i / 20, cutoff=(i * 7 % 20) / 20, ringing=float(i * 13 % 20))
+             for i in range(1, 20)]
+    c = _chain(field)
+    while c.step() is not None:
+        c.answer("better")
+    assert c.ended == "done" and c.out_of == "steps" and c.steps_left == 0
+    assert not c.can_more() and not c.more()
+
+
+def test_his_filter_replaced_by_no_difference_alone_is_asked_back_at_the_end():
+    """AB-4 item 4: "no difference" still moves the champion to the faster
+    one within the sitting (Q13); at the end, a sitting whose every swap was
+    on "no difference" asks — his own the default; one swap on "better"
+    ends as before."""
+    c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
+    _play(c, "same", "same")
+    assert c.champion == "fast2" and c.only_same()
+    c.keep_start()
+    assert c.champion == "champ"
+    c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
+    _play(c, "better", "same")
+    assert c.champion == "fast2" and not c.only_same()
 
 
 def test_the_pool_is_the_answer_trees_first_probes_and_bounded():
@@ -346,19 +476,34 @@ def test_a_filter_asked_and_answered_without_a_speed_is_left_out_as_its_answer()
 
 # -- AB-3 ---------------------------------------------------------------------------------------
 
-def test_a_filter_a_prior_admits_is_a_candidate_and_one_its_prior_finds_slow_is_left_out():
-    """B-319, Q17: with no mark at the track's key, a prior decides (its
-    twin's, an earlier build's) — a candidate with no speed shown, or
-    `prior_slow`; a mark at the key wins."""
+def test_no_filter_is_left_out_on_a_guess_the_speed_play_decides():
+    """AB-4 item 2: with no mark of this build at the track's key, a filter a
+    speed play can read is a candidate whatever its prior says — the play
+    decides; where none can, a prior that keeps up admits it; a mark at the
+    key wins, a dropout there said as one."""
     champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
-    admitted = S.Filter("t", 1, None, None, at={"phase": 1.0, "cutoff": 0.9, "ringing": 300.0},
-                        prior_speed=1.6, prior="ok")
-    slow = S.Filter("s", 2, None, None, prior_speed=1.2, prior="slow")
-    marked = S.Filter("m", 3, 0.8, "no", prior_speed=3.0, prior="ok")      # the key's own mark wins
-    out = S.screen([champion, admitted, slow, marked], champion, atlas=True)
-    assert [f.name for f in out.candidates] == ["t"] and out.candidates[0].speed is None
-    assert out.left_out == {"prior_slow": ["s"], "too_slow": ["m"]}
-    assert [f.name for f in S.seconds([champion, admitted, slow], champion, atlas=False).candidates] == ["t"]
+    at = {"phase": 1.0, "cutoff": 0.9, "ringing": 300.0}
+    owed = S.Filter("o", 1, None, None, at=at, prior_speed=1.2, prior="slow", owed=True)
+    admitted = S.Filter("t", 2, None, None, at=at, prior_speed=1.6, prior="ok")
+    unread = S.Filter("u", 3, None, None, at=at)
+    marked = S.Filter("m", 4, 0.8, "no", prior_speed=3.0, prior="ok")      # the key's own mark wins
+    dropped = S.Filter("d", 5, 1.3, "no", dropout=True)
+    out = S.screen([champion, owed, admitted, unread, marked, dropped], champion, atlas=True)
+    assert [f.name for f in out.candidates] == ["o", "t"]
+    assert out.left_out == {"not_measured_here": ["u"], "too_slow": ["m"], "drops_out": ["d"]}
+    assert {"not_measured_here", "too_slow", "drops_out"} <= S.TRYABLE
+    assert not {"refused", "rate", "not_in_atlas", "identical"} & S.TRYABLE
+
+
+def test_a_filter_the_picker_shows_keeping_up_is_never_left_out_as_slow():
+    """One verdict (the design session, 2026-12-09): a mark of this build at
+    the key in class ok or tight — the picker's green or amber — is a
+    candidate."""
+    champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
+    at = {"phase": 1.0, "cutoff": 0.9, "ringing": 300.0}
+    fs = [champion, S.Filter("g", 1, 5.05, "ok", at=at, prior="slow"),
+          S.Filter("a", 2, 1.1, "tight", at=at)]
+    assert [f.name for f in S.screen(fs, champion, atlas=True).candidates] == ["g", "a"]
 
 
 def test_an_identical_group_keeps_a_member_measured_here_before_one_a_prior_admits():

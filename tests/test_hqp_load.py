@@ -1129,7 +1129,45 @@ def test_priors_a_ladder_rung_knows_a_filter_by_its_neighbour(db):
     _engine(db, "6.2.4")
     got = hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
                           src_rate=48000, rate_out=6144000)
-    assert {n: (p["speed"], p["engine"], p["src"], p["out"], p["dropout"]) for n, p in got.items()} == {
+    assert {n: (p["speed"], p["engine"], p["src"], p["out"], p["dropout"]) for n, p in got.items()
+            if not p["heavy"]} == {
         "G": (2.0, None, 44100, 5644800, False), "M": (2.2, None, 44100, 5644800, False),
         "R": (3.0, "6.2.3", None, None, False), "T": (3.0, "6.2.3", None, None, False),
         "U": (3.0, "6.2.3", None, None, False)}
+    # the heavy ones named with their answer (AB-4: a comparison says it, never "slow")
+    assert {n: (p["heavy"], p["engine"], p["speed"]) for n, p in got.items() if p["heavy"]} == {
+        "S": ("slow_start", None, None), "Q": ("too_heavy", "6.2.3", None)}
+
+
+def test_a_prior_is_measured_as_a_mark_is_a_benchmark_point_or_three_listens(db):
+    """AB-4 (Q-B): where no speed play can read a filter, a prior admits it
+    only when measured as covered() counts a key — a benchmark point, or
+    PASSIVE_COVER listens; two listens are a hint."""
+    _engine(db, "6.2.3")
+    for name, n in (("L2", 2), ("L3", 3)):
+        for _ in range(n):
+            hqp_load.write(_sample(db, 3.0, filter=name, src_rate=48000, rate_out=6144000))
+    hqp_load.write(_sample(db, 3.0, filter="B", source="benchmark", settled=True,
+                           src_rate=48000, rate_out=6144000))
+    _engine(db, "6.2.4")
+    got = hqp_load.priors(_ctx(db, engine="6.2.4"), shaper="ASDM7ECv3", src_channels=2,
+                          src_rate=48000, rate_out=6144000)
+    assert {n: p["measured"] for n, p in got.items()} == {"L2": False, "L3": True, "B": True}
+
+
+def test_a_key_that_dropped_out_is_not_green_in_the_picker(db):
+    """One verdict (the design session, 2026-12-09): a key whose benchmark
+    point dropped out is class 'no' wherever it is shown, its speed
+    notwithstanding, and its mark says it dropped out."""
+    hqp_load.write(_sample(db, 1.3, filter="D", source="benchmark", settled=True, dropout=True))
+    for _ in range(5):              # listens since, faster: the p10 alone would read green
+        hqp_load.write(_sample(db, 3.0, filter="D"))
+    hqp_load.write(_sample(db, 3.0, filter="K", source="benchmark", settled=True, dropout=False))
+    ctx = _ctx(db)
+    assert _q(db, "SELECT speed_p10 > %s FROM hqp_dsp_speed WHERE filter = 'D'",
+              hqp_load.thresholds(ctx)["ok"]) == [(True,)]
+    hr = hqp_load.headroom(ctx, rate_out=_sample(db, 1.0).rate_out, filter="D",
+                           shaper=_sample(db, 1.0).shaper, src_rate=_sample(db, 1.0).src_rate, src_channels=2)
+    assert (hr["filters"]["D"]["class"], hr["filters"]["D"]["dropout"]) == ("no", True)
+    assert (hr["filters"]["K"]["class"], hr["filters"]["K"]["dropout"]) == ("ok", False)
+    assert {r["filter"]: r["class"] for r in hqp_load.results(ctx)} == {"D": "no", "K": "ok"}

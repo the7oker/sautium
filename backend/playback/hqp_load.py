@@ -434,7 +434,12 @@ def thresholds(ctx: Dict[str, Any]) -> Dict[str, Any]:
             "dropout_speed": dropout}
 
 
-_CLASS = "CASE WHEN speed_p10 < %(no)s THEN 'no' WHEN speed_p10 < %(ok)s THEN 'tight' ELSE 'ok' END"
+# A key whose newest benchmark point dropped out does not keep up, whatever
+# its speed (AB-4, the design session 2026-12-09: a dropout is audible) — one
+# verdict for the pickers, the benchmark's ladders (keeps_up) and a
+# comparison by ear; a dropout is recorded only under DROPOUT_CEILING
+_CLASS = ("CASE WHEN coalesce(dropout, FALSE) OR speed_p10 < %(no)s THEN 'no' "
+          "WHEN speed_p10 < %(ok)s THEN 'tight' ELSE 'ok' END")
 
 
 # An implied row (`p`, of run `r`) stands while the neighbour that answered
@@ -505,7 +510,7 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
     th = thresholds(ctx)
     rows = db_query(f"""
         SELECT filter, shaper, rate_out, n, speed_p10, bench_settled, bench_lo, bench_hi,
-               {_CLASS} AS class
+               coalesce(dropout, FALSE) AS dropout, {_CLASS} AS class
           FROM hqp_dsp_speed
          WHERE {_KEY}
            AND src_rate = %(src_rate)s AND src_channels = %(src_channels)s
@@ -517,7 +522,7 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
                            "source": {"rate": src_rate, "channels": src_channels}}
     for r in rows:
         entry = {"class": r["class"], "speed": round(r["speed_p10"], 2), "n": r["n"],
-                 "settled": r["bench_settled"] is not False,
+                 "dropout": r["dropout"], "settled": r["bench_settled"] is not False,
                  "lo": None if r["bench_lo"] is None else round(r["bench_lo"], 2),
                  "hi": None if r["bench_hi"] is None else round(r["bench_hi"], 2)}
         if r["rate_out"] == rate_out and r["shaper"] == shaper:
@@ -643,15 +648,19 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
     keys is passed over (another build may run it; another key says nothing
     of this one — this build's own at the track's key is the sitting's,
     _screen). A start slower than the build limit, or one that ended
-    HQPlayer, at any of them keeps a filter out whatever another key says:
-    a speed play is not worth a build that big (a Pi's memory, PI-HQP-1).
+    HQPlayer, at any of them keeps a filter out whatever another key says
+    (`heavy`, that answer): a speed play is not worth a build that big (a
+    Pi's memory, PI-HQP-1).
     Of any age, as a mark is here: an earlier build is never measured
     again, and nothing admitted plays before its speed is read. A mark that
     dropped out decides too (`dropout`): no later key admits what a key
     before it saw fall behind. Per filter: `speed` there, `k` the load's
-    ratio of the track's key to it (the margin `ok · k`), `dropout`, the
-    `engine` (None: this build) and the twin's `src`/`out` (None: the
-    track's own key)."""
+    ratio of the track's key to it (the margin `ok · k`), `dropout`,
+    `measured` — a benchmark point or PASSIVE_COVER listens, as covered()
+    counts a key (what alone admits where no speed play can read it, AB-4) —
+    the `engine` (None: this build) and the twin's `src`/`out` (None: the
+    track's own key). Since AB-4 a comparison where a speed play can read a
+    filter plays it whatever its prior says: the play decides."""
     twin_src = TWINS.get(src_rate)
     twin_out = rate_out * twin_src // src_rate if twin_src is not None else None
     earlier = _earlier_builds(ctx)
@@ -665,6 +674,7 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
         WITH answers AS (
             SELECT a.filter, a.hqp_engine, a.src_rate, a.rate_out, a.result,
                    CASE WHEN a.implied_ok THEN n.speed_p10 END AS speed,
+                   n.bench_at IS NOT NULL OR n.n >= %(cover)s AS measured,
                    a.implied_ok = (n.speed_p10 >= %(ok)s AND NOT coalesce(n.dropout, FALSE)) AS holds
               FROM (SELECT DISTINCT ON (r.hqp_engine, p.src_rate, p.rate_hz, p.filter)
                            r.hqp_engine, p.src_rate, p.rate_hz AS rate_out, p.filter,
@@ -687,7 +697,8 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
                AND n.src_channels = %(src_channels)s AND n.rate_out = a.implied_from
         ), known AS (
             SELECT k.filter, k.hqp_engine, k.src_rate, k.rate_out, k.speed_p10 AS speed,
-                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked
+                   coalesce(k.dropout, FALSE) AS dropout, 0 AS asked,
+                   k.bench_at IS NOT NULL OR k.n >= %(cover)s AS measured, NULL::text AS heavy
               FROM hqp_dsp_speed k
              WHERE k.hqp_endpoint_id = %(endpoint_id)s
                AND k.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND k.mode = %(mode)s
@@ -696,25 +707,29 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
                AND k.shaper = %(shaper)s AND k.src_channels = %(src_channels)s
                AND {at_keys("k.hqp_engine", "k.src_rate", "k.rate_out")}
             UNION ALL
-            SELECT filter, hqp_engine, src_rate, rate_out, speed, FALSE, 1
-              FROM answers WHERE result = 'implied' AND holds)
-        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout
+            SELECT filter, hqp_engine, src_rate, rate_out, speed, FALSE, 1, measured, NULL
+              FROM answers WHERE result = 'implied' AND holds
+            UNION ALL
+            SELECT filter, hqp_engine, src_rate, rate_out, NULL, FALSE, 2, FALSE, result
+              FROM answers WHERE result IN ('slow_start', 'too_heavy'))
+        SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout, measured,
+               heavy
           FROM known
-         WHERE filter NOT IN (SELECT filter FROM answers WHERE result IN ('slow_start', 'too_heavy'))
-         ORDER BY filter,
+         ORDER BY filter, heavy IS NULL,
                   CASE WHEN hqp_engine = %(engine)s THEN 0
                        WHEN src_rate = %(src)s THEN array_position(%(earlier)s::text[], hqp_engine)
                        ELSE %(tier)s + array_position(%(earlier)s::text[], hqp_engine) END,
                   asked
     """, {**ctx, **thresholds(ctx), "shaper": shaper, "src_channels": src_channels,
           "src": src_rate, "out": rate_out, "tsrc": twin_src, "tout": twin_out,
-          "earlier": earlier, "tier": len(earlier)})
-    return {r["filter"]: {"speed": round(r["speed"], 2), "k": src_rate / r["src_rate"],
-                          "dropout": r["dropout"],
+          "earlier": earlier, "tier": len(earlier), "cover": PASSIVE_COVER})
+    return {r["filter"]: {"speed": None if r["heavy"] else round(r["speed"], 2),
+                          "k": src_rate / r["src_rate"], "heavy": r["heavy"],
+                          "dropout": r["dropout"], "measured": bool(r["measured"]),
                           "engine": None if r["hqp_engine"] == ctx["engine"] else r["hqp_engine"],
                           "src": None if r["src_rate"] == src_rate else r["src_rate"],
                           "out": None if r["src_rate"] == src_rate else r["rate_out"]}
-            for r in rows if r["speed"] is not None}
+            for r in rows if r["heavy"] or r["speed"] is not None}
 
 
 # Every key measured in a context, classed at its thresholds, and every
