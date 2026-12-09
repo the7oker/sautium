@@ -451,8 +451,10 @@ set form of `ARTIST_OWNED`) and the not-owned ones a person asked for by
 opening their page (`artist_kin_seeds.asked`).
 
 - **A ranked row** (`score`, `position`, `side`) is a neighbour on one of two
-  sides. `library`: among the owned artists with three analysed tracks, by
-  five signals — the votes of the tracks' nearest neighbours by CLAP mean
+  sides. `library`: among the owned artists with three analysed tracks (a
+  seed needs one; every analysed track of an owned artist counts, on a file
+  or not — an artist owned through a guest spot is often known only by a
+  stream once heard), by five signals — the votes of the tracks' nearest neighbours by CLAP mean
   (weight 0.7), MusicBrainz's release-group tags (1.0), release language
   (0.6), era (0.4), the zero-shot moods (0.3); each a z-score over the seed's
   candidates, the score their weighted mean over the signals the pair has;
@@ -465,23 +467,26 @@ opening their page (`artist_kin_seeds.asked`).
   artist — bound to one of MusicBrainz's special-purpose MBIDs, or holding
   the id of one of their names (a compilation's "Various Artists") — is
   nobody's neighbour and nobody's link. `reason` is the
-  signal of the largest weighted z that has something true to name, `detail`
-  what its line names: genres MusicBrainz lists as genres, a language where
-  both artists sing (`artists.is_vocalist`), a decade where the two are
+  signal of the largest weighted z that has something true to name ("similar
+  in sound" only of a pair nearer in sound than the seed's average
+  candidate; a pair with nothing to name keeps its strongest signal and an
+  empty `detail`, and its tile no line), `detail` what its line names: genres MusicBrainz lists as genres, a language where
+  both artists sing (`artists.is_vocalist`), the pair's decade where the two are
   within five years, a mood, the instruments both show on a third of their
   tracks (never theremin or accordion). The instruments are stored as a line
   and a re-rank whose weight is 0 (`INSTRUMENT_RERANK_BETA`).
 - **A link row** (`score` NULL) is a stated fact of its own, never a term of
   a score (a track two artists are primarily by casts no sound vote between
   them): `recorded_with` (a MusicBrainz credit naming both, its joint uses
-  at least five and more than its "/" and "vs." ones; a guest on an owned
-  file; a compound credit's parts; an owned album's credit),
+  at least five and more than its "/" and "vs." ones; two performers of one
+  owned track; a compound credit's parts; an owned album's credit),
   `member` / `member_of` (MusicBrainz's answers where the node holds them:
   none on a dump node, whose dump load does not take artist relations),
   `plays_songs_by` / `songs_played_by` (a track's composer who performs
   himself), `played_together` (the owner's own completed listens, outside
-  radio and mixes, met in two sittings and more often than their counts
-  give). Its `position` is its place among the seed's links of that reason,
+  radio and mixes, in sittings of at most sixty artists split where
+  thirty minutes pass between a listen's end and the next's start, met in
+  two of them and more often than their counts give). Its `position` is its place among the seed's links of that reason,
   the most attested first; fifty of a reason are kept.
 - **The pass** (`artist_kin.ArtistKin`) is event-driven: the database's word
   (`sautium_sync_done`, `sautium_scan_done`, `sautium_files_removed`,
@@ -495,9 +500,15 @@ opening their page (`artist_kin_seeds.asked`).
   z-score over the pool — in chunks of 200, each written as a diff with its
   mark; the links are read again when their own mark moved (a listen moves
   that one alone). The scored digest holds the library's inputs: an analysis
-  of a track nobody owns (a stream's, a peer's) moves nothing, and whether
+  of a track by an artist nobody owns (a stream's, a peer's) moves nothing,
+  one of an owned artist's track is that artist's sound and brings a round,
+  and whether
   an artist not owned sings — a line's matter — is left to the next round
-  another input brings. A round with nothing due is the two digests, about
+  another input brings; MusicBrainz's genre vocabulary (`mb_genre`, asked
+  after a load, in no dump's version) is in it. The rows are read in one
+  snapshot and the arithmetic done after its end. A round does not start
+  while the background loop is in a pass (`_settled`): the pass's end is
+  its event. A round with nothing due is the two digests, about
   a second. Every write takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
   after its reads, so no artist is merged or deleted under it and the CLI's
   round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
@@ -505,9 +516,10 @@ opening their page (`artist_kin_seeds.asked`).
   chunks; on a CPU node it runs in the background's share; a node's stop
   does not wait for a round under way (each write is a transaction of its
   own). Measured 2026-12-09 on a copy of the master's database (39.7 k
-  analysed tracks of 3.5 k owned artists, 34 k artists with MusicBrainz rows,
-  the dump) in a container held to four CPUs and 4 GB, the round on two of
-  them at nice 19: 62 s for all 5 710 seeds, about 350 MB of its own memory
+  analysed tracks of 3.5 k owned artists; 34 k artists with MusicBrainz
+  rows; the dump) in a container held to four CPUs and 4 GB, the
+  round on two of them at nice 19: 63 s for all 5 710 seeds (the snapshot
+  open for 23 of them), about 330 MB of its own memory
   at the peak (the track means, held once, are 2 KB a track).
 - **A merge or a delete** takes the rows with the artist (`ON DELETE
   CASCADE` on both columns), and the next round — the merge's own word wakes
@@ -521,7 +533,7 @@ opening their page (`artist_kin_seeds.asked`).
   then those not in the library, each with its line; Last.fm's list only on
   a page ours has no ranked row for. A not-owned artist's list is computed
   when its page is first opened (`artist_kin.ask_page`: the ask is the
-  seed's committed fact, the list a thread's, one at a time — 6–8 s and
+  seed's committed fact, the list a thread's, one at a time — 6–10 s and
   ~90 MB on the master's size — and its end is said on the artists' stream;
   one that fails is the rounds' to compute, never asked for again by the
   page). A name several owned namesakes share has a profile mixed of them:

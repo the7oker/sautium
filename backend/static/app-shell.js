@@ -6002,12 +6002,15 @@
     };
     const kinReasonText = s => {
       const names = (s.detail || []).join(', ');
+      // a ranked neighbour whose strongest signal has nothing true to name
+      // comes with no detail and gets no line
+      const named = text => names ? text : '';
       switch (s.reason) {
         case 'sound': return 'similar in sound';
         case 'genres': case 'instruments': return names;
-        case 'language': return 'sung in ' + names;
-        case 'era': return 'same era: the ' + names;
-        case 'mood': return 'same mood: ' + (KIN_MOODS[names] || names);
+        case 'language': return named('sung in ' + names);
+        case 'era': return named('same era: the ' + names);
+        case 'mood': return named('same mood: ' + (KIN_MOODS[names] || names));
         case 'recorded_with': return 'recorded with ' + d.name;
         case 'member': return 'member of ' + d.name;
         case 'member_of': return d.name + ' is a member';

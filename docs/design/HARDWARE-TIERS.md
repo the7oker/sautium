@@ -772,7 +772,7 @@ accelerator's lane, `device.step_out`, so a stream's analysis is never
 held behind it), the canon trigger, AI canon, the gear research
 drain, the dump jobs, the walk, the rounds of our own similar artists
 (`artist_kin`, since 2026-12-09: before a round and between its chunks of
-200 seeds; 62 s a whole round on the master's size in a four-CPU
+200 seeds; 63 s a whole round on the master's size in a four-CPU
 container's share, DATABASE_ARCHITECTURE § "Our own similar artists are
 computed on the node"). Not held by them: a stream's analysis (a
 person is listening; it runs in the share), the CLI's analysis (a command

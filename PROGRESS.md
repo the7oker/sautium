@@ -600,12 +600,12 @@ implementation details live in the code, DB and git history.
   is read to make it and no weight was fitted on one. Whole-pool rounds,
   not per-seed updates: every score is a z-score over the seed's candidates,
   so one new artist moves every list, and a round is cheap enough to be
-  whole (62 s in a four-CPU container's share on the master's size) — what
+  whole (63 s in a four-CPU container's share on the master's size) — what
   is current is decided by a digest of the inputs, and a row that stayed is
   not rewritten. The stated links (recorded with, plays songs by, played
   together) are rows of their own, never a term of a score. On a copy of
   the master's database the arm grows from Last.fm's ~20 artists a seed to
-  ~55, past `KIN_ARM_CAP` for every seed probed (Sade: 799 → 2 123 analysed
+  ~55, past `KIN_ARM_CAP` for ten of the eleven seeds probed (Sade: 799 → 2 233 analysed
   tracks, the nearest 1 200 taken); a station's first 30 tracks stayed the
   same and 192 of its first 200 (the arm is recall, the ranking is the
   chamfer's). Phantom growth, the discovery graph and the slice asks still

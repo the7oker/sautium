@@ -867,6 +867,9 @@ def _loop() -> None:
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)
         _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
+        # a round artist_kin sat out while a pass ran is not left waiting for a pass that will not end
+        import artist_kin
+        artist_kin.kin.wake()
         logger.info("Background enrichment loop stopped")
 
 

@@ -242,7 +242,8 @@ as a GIN-index retrieve branch only). A much higher score (0.3+) = high-confiden
 
 **artist_kin** (artist_id UUID, kin_artist_id UUID, reason, side, score, position, detail TEXT[]) - \
 one list a seed artist (read it by `artist_id`). A ranked row has `score` and `position` (1 = nearest) on a \
-`side`: 'library' = among the OWNED artists, 'outward' = among those NOT owned; `reason` is what the pair \
+`side`: 'library' = among the OWNED artists, 'outward' = for an owned seed among those NOT owned \
+(for a not-owned seed among all: check ownership as elsewhere); `reason` is what the pair \
 shares most ('sound', 'genres', 'language', 'era', 'mood', 'instruments'), `detail` names it. A row with \
 score NULL is a stated link ('recorded_with', 'member', 'member_of', 'plays_songs_by', 'songs_played_by', \
 'played_together'), `position` its place among the seed's links of that reason. Prefer it to \

@@ -2311,7 +2311,8 @@ CREATE TABLE IF NOT EXISTS lastfm_calls (
 -- (score and position set) is one of the seed's ranked neighbours on a side:
 -- 'library' among the owned artists (sound, MusicBrainz release-group tags,
 -- release language, era, mood), 'outward' among the artists this node has a
--- row for and does not own (MusicBrainz genres, era, language); its reason is
+-- row for (MusicBrainz genres, era, language) — those it does not own for an
+-- owned seed, all of them for a seed asked for by its page; its reason is
 -- the signal the pair shares most, its detail the words that line names (tags,
 -- a language, a decade, instruments). An EDGE row (score NULL) is a stated
 -- link of its own, never a score term and of no side: a shared MusicBrainz
