@@ -523,8 +523,14 @@ class _Files(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = type(self).files.get(self.path)
+        if isinstance(body, list):
+            body = body.pop(0)
+        claimed = len(body or b"")
+        if isinstance(body, tuple):                    # (its first bytes, the length the server claims)
+            body, claimed = body
+            self.close_connection = True
         self.send_response(200 if body is not None else 404)
-        self.send_header("Content-Length", str(len(body or b"")))
+        self.send_header("Content-Length", str(claimed))
         self.end_headers()
         self.wfile.write(body or b"")
 
@@ -545,15 +551,48 @@ def test_the_bundled_sources_are_fetched_once_each_and_checked_against_their_dig
                "file": "libsndfile-1.2.2.tar.xz"},
               {"url": f"{served}/LICENSE", "sha256": hashlib.sha256(text).hexdigest(),
                "file": "licences/libpng-LICENSE"}]
-    sources.bundled_sources(wanted, tmp_path / "sources", tmp_path / "listing")
+    sources.bundled_sources(wanted, tmp_path / "sources", tmp_path / "listing", tmp_path / "cache")
     assert (tmp_path / "sources" / "libsndfile-1.2.2.tar.xz").read_bytes() == tarball
     assert (tmp_path / "sources" / "licences" / "libpng-LICENSE").read_bytes() == text
     assert json.loads((tmp_path / "listing" / "fetched.json").read_text()) == sorted(wanted, key=lambda w: w["file"])
+    # a rerun takes them from the cache: the server no longer has them
+    _Files.files = {}
+    sources.bundled_sources(wanted, tmp_path / "rerun", tmp_path / "rerun-listing", tmp_path / "cache")
+    assert (tmp_path / "rerun" / "libsndfile-1.2.2.tar.xz").read_bytes() == tarball
+    assert ((tmp_path / "rerun-listing" / "fetched.json").read_bytes()
+            == (tmp_path / "listing" / "fetched.json").read_bytes())
     _Files.files["/libsndfile-1.2.2.tar.xz"] = b"other bytes"
     with pytest.raises(SystemExit, match="other bytes than its digest names"):
-        sources.bundled_sources(wanted[:1], tmp_path / "again", tmp_path / "again-listing")
+        sources.bundled_sources(wanted[:1], tmp_path / "again", tmp_path / "again-listing", tmp_path / "empty")
     assert not (tmp_path / "again" / "libsndfile-1.2.2.tar.xz").exists()
     assert not (tmp_path / "again-listing").exists()
+    assert not list((tmp_path / "empty").rglob("*"))
+
+
+def test_a_body_the_server_closes_short_of_its_length_is_a_failed_request_and_asked_again(tmp_path, served, clock,
+                                                                                         capsys):
+    """http.client reads a connection closed early as a plain end: the
+    length the answer claimed is what tells it from other bytes."""
+    tarball = b"the source of libsndfile"
+    _Files.files = {"/libsndfile-1.2.2.tar.xz": [(tarball[:10], len(tarball)), tarball]}
+    wanted = [{"url": f"{served}/libsndfile-1.2.2.tar.xz", "sha256": hashlib.sha256(tarball).hexdigest(),
+               "file": "libsndfile-1.2.2.tar.xz"}]
+    sources.bundled_sources(wanted, tmp_path / "sources", tmp_path / "listing", tmp_path / "cache")
+    assert (tmp_path / "sources" / "libsndfile-1.2.2.tar.xz").read_bytes() == tarball
+    assert clock.slept == [5]
+    assert "libsndfile-1.2.2.tar.xz: 127.0.0.1:" in capsys.readouterr().out
+
+
+def test_a_digest_that_is_no_sha256_is_never_a_path_into_the_cache(tmp_path, web, cache):
+    answers, files, librarian = _superseded("dbus")
+    listing = f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true"
+    named = json.loads(answers[listing])
+    named[0]["sha256"] = "../../outside"
+    answers[listing] = json.dumps(named).encode()
+    fake = web(answers)
+    with pytest.raises(SystemExit, match=r"dbus_1.0-1ubuntu1.dsc: '../../outside' is no SHA-256"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert not [url for url in fake.asked if "+sourcefiles" in url]
 
 
 # -- a superseded Ubuntu source package: Launchpad's librarian, else Ubuntu's snapshot ----------
@@ -565,13 +604,38 @@ DSC = ("Format: 3.0 (quilt)\nSource: {source}\nChecksums-Sha256:\n"
 PUBLICATIONS = "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub"
 
 
+class _Clock:
+    """The script's clock, with no waiting: a sleep moves it on and is
+    kept; a request that times out costs HTTP_TIMEOUT_S of it."""
+
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class _Body(io.BytesIO):
+    """An answer's body, with what http.client's response says is left of
+    the length it was answered with."""
+
+    @property
+    def length(self):
+        return len(self.getvalue()) - self.tell()
+
+
 class _Web:
     """The services as urllib meets them, with no network: each URL answers
-    with its bytes, an HTTP status or an exception; a list is one answer per
-    asking. Every URL asked is kept, in order."""
+    with its bytes, an HTTP status, an exception or a function making a
+    response; a list is one answer per asking. Every URL asked is kept, in
+    order."""
 
-    def __init__(self, answers):
-        self.answers, self.asked = answers, []
+    def __init__(self, answers, clock):
+        self.answers, self.asked, self.clock = answers, [], clock
 
     def __call__(self, request, timeout=None):
         url = request if isinstance(request, str) else request.full_url
@@ -579,15 +643,19 @@ class _Web:
         answer = self.answers.get(url, 404)
         if isinstance(answer, list):
             answer = answer.pop(0)
+        if callable(answer):
+            answer = answer()
+        if isinstance(answer, TimeoutError):
+            self.clock.now += timeout
         if isinstance(answer, BaseException):
             raise answer
         if isinstance(answer, int):
             raise urllib.error.HTTPError(url, answer, {404: "Not Found", 502: "Bad Gateway",
                                                        503: "Service Unavailable"}.get(answer, ""), {}, None)
-        return io.BytesIO(answer) if isinstance(answer, bytes) else answer
+        return _Body(answer) if isinstance(answer, bytes) else answer
 
 
-class _CutShort(io.BytesIO):
+class _CutShort(_Body):
     """An answer whose body stops after its first bytes: the socket's
     timeout mid-read, after the file was opened and written to."""
 
@@ -625,86 +693,246 @@ def _superseded(source, component="main", version="1.0-1ubuntu1"):
 
 
 SNAPSHOT_DBUS = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/d/dbus"
+LIBRARIAN_ORIG = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dbus/1.0-1ubuntu1/dbus_1.0.orig.tar.gz"
 
 
 @pytest.fixture
-def web(monkeypatch):
+def clock(monkeypatch):
+    fake = _Clock()
+    monkeypatch.setattr(sources, "time", fake)
+    return fake
+
+
+@pytest.fixture
+def cache(tmp_path_factory):
+    return tmp_path_factory.mktemp("cache")
+
+
+@pytest.fixture
+def web(monkeypatch, clock):
     def install(answers):
-        fake = _Web(answers)
+        fake = _Web(answers, clock)
         monkeypatch.setattr(sources.urllib.request, "urlopen", fake)
         return fake
     return install
 
 
-def test_a_superseded_version_comes_from_launchpads_librarian(tmp_path, web):
+def _held(cache):
+    """What the cache holds: its entries, by digest."""
+    return {p.name: p.read_bytes() for p in cache.rglob("*") if p.is_file() and not p.name.endswith(".url")}
+
+
+def _named(cache):
+    """The URL each entry of the cache first came from, by digest."""
+    return {p.name.removesuffix(".url"): p.read_text() for p in cache.rglob("*.url")}
+
+
+def test_a_superseded_version_comes_from_launchpads_librarian(tmp_path, web, cache, clock):
     answers, files, librarian = _superseded("dbus")
     fake = web(answers)
-    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert came_from == {name: f"{librarian}/{name}" for name in files}
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == files
     assert not [url for url in fake.asked if "snapshot" in url]
+    assert clock.slept == [] and cached == []
+    assert _held(cache) == {hashlib.sha256(body).hexdigest(): body for body in files.values()}
+    assert _named(cache) == {hashlib.sha256(body).hexdigest(): f"{librarian}/{name}" for name, body in files.items()}
 
 
 def test_what_the_librarian_fails_to_serve_comes_from_the_snapshot_at_the_last_moment_it_was_published(
-        tmp_path, web):
+        tmp_path, web, cache):
     answers, files, librarian = _superseded("dbus")
     answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = TimeoutError("timed out")
     answers[f"{librarian}/dbus_1.0-1ubuntu1.debian.tar.xz"] = 503
     answers[f"{librarian}/dbus_1.0-1ubuntu1.dsc"] = urllib.error.URLError(ConnectionRefusedError("refused"))
     answers.update({f"{SNAPSHOT_DBUS}/{name}": body for name, body in files.items()})
     web(answers)
-    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     # the updates pocket's record, superseded last: its moment, its component
     assert came_from == {name: f"{SNAPSHOT_DBUS}/{name}" for name in files}
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == files
 
 
-def test_the_snapshot_is_asked_once_more_and_never_a_third_time(tmp_path, web):
+def test_a_rerun_takes_every_file_it_holds_from_the_cache_and_asks_the_web_for_none(tmp_path, web, cache):
     answers, files, librarian = _superseded("dbus")
-    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 502
-    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [503, ORIG]
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = ORIG
+    web(answers)
+    (tmp_path / "first").mkdir()
+    first, _ = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "first", cache)
+    # the next run: the librarian and the snapshot down, Launchpad's record still read
+    answers, _, _ = _superseded("dbus")
+    for name in files:
+        answers[f"{librarian}/{name}"] = 503
+        answers[f"{SNAPSHOT_DBUS}/{name}"] = 503
     fake = web(answers)
-    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
-    assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 2
-    assert (tmp_path / "dbus_1.0.orig.tar.gz").read_bytes() == ORIG
+    (tmp_path / "rerun").mkdir()
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "rerun", cache)
+    # each named by the URL it first came from, the snapshot's for the one the librarian failed
+    assert came_from == first and first["dbus_1.0.orig.tar.gz"] == f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"
+    assert cached == sorted(files)
+    assert all(url.startswith("https://api.launchpad.net/") for url in fake.asked)
+    # the same bytes as a fresh fetch, file for file
+    assert ({p.name: p.read_bytes() for p in (tmp_path / "rerun").iterdir()}
+            == {p.name: p.read_bytes() for p in (tmp_path / "first").iterdir()} == files)
 
 
-def test_a_file_neither_serves_stops_the_step_naming_both(tmp_path, web):
+def test_a_cache_entry_that_holds_other_bytes_is_fetched_again(tmp_path, web, cache, capsys):
     answers, files, librarian = _superseded("dbus")
-    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = TimeoutError("timed out")
+    web(answers)
+    (tmp_path / "first").mkdir()
+    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "first", cache)
+    entry = cache / "sha256" / hashlib.sha256(ORIG).hexdigest()
+    entry.write_bytes(b"the upstream tarbalL")
+    fake = web(_superseded("dbus")[0])
+    (tmp_path / "rerun").mkdir()
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "rerun", cache)
+    assert came_from == {name: f"{librarian}/{name}" for name in files}
+    assert cached == sorted(name for name in files if name != "dbus_1.0.orig.tar.gz")
+    assert [url for url in fake.asked if "+sourcefiles" in url] == [LIBRARIAN_ORIG]
+    assert (tmp_path / "rerun" / "dbus_1.0.orig.tar.gz").read_bytes() == ORIG
+    assert entry.read_bytes() == ORIG
+    assert "dbus_1.0.orig.tar.gz: the cache holds other bytes than its digest names" in capsys.readouterr().out
+
+
+class _Watched(_Body):
+    """An answer that, while it is read, finds the cache holding nothing of
+    it: what is mid-fetch is never an entry."""
+
+    def __init__(self, body, cache):
+        super().__init__(body)
+        self.cache = cache
+
+    def read(self, size=-1):
+        digest = hashlib.sha256(ORIG).hexdigest()
+        assert not [p for p in self.cache.rglob("*") if p.name.startswith(".") or p.name.startswith(digest)]
+        return super().read(size)
+
+
+def test_the_cache_is_written_only_with_bytes_checked_whole(tmp_path, web, cache):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [b"other bytes", _CutShort(ORIG)]
+    web(answers)
+    with pytest.raises(SystemExit, match="other bytes than its digest names"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert hashlib.sha256(ORIG).hexdigest() not in _held(cache)
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = lambda: _CutShort(ORIG)
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = lambda: _CutShort(ORIG)
+    (tmp_path / "cut").mkdir()
+    web(answers)
+    with pytest.raises(SystemExit, match="neither"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "cut", cache)
+    assert hashlib.sha256(ORIG).hexdigest() not in _held(cache)
+    assert not [p for p in cache.rglob("*") if p.name.startswith(".")]      # no partial left beside the entries
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = _Watched(ORIG, cache)
+    web(answers)
+    (tmp_path / "whole").mkdir()
+    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path / "whole", cache)
+    assert _held(cache)[hashlib.sha256(ORIG).hexdigest()] == ORIG
+
+
+def test_the_librarian_and_the_snapshot_are_asked_in_turn_with_waits_between_rounds(tmp_path, web, cache, clock,
+                                                                                   capsys):
+    answers, files, librarian = _superseded("dbus")
+    answers[LIBRARIAN_ORIG] = [502, TimeoutError("The read operation timed out"), 502]
     answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [503, 503, ORIG]
     fake = web(answers)
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert came_from["dbus_1.0.orig.tar.gz"] == f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"
+    assert [url for url in fake.asked if url.endswith("orig.tar.gz")] == [
+        LIBRARIAN_ORIG, f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] * 3
+    assert clock.slept == [5, 15]
+    said = [line for line in capsys.readouterr().out.splitlines() if "orig.tar.gz" in line]
+    assert said == [
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (HTTP 502 Bad Gateway), "
+        "attempt 1 of at most 8; Ubuntu's snapshot next",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot failed (HTTP 503 Service Unavailable), "
+        "attempt 2 of at most 8; Launchpad's librarian next, in 5 s",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (The read operation timed out), "
+        "attempt 3 of at most 8; Ubuntu's snapshot next",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot failed (HTTP 503 Service Unavailable), "
+        "attempt 4 of at most 8; Launchpad's librarian next, in 15 s",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (HTTP 502 Bad Gateway), "
+        "attempt 5 of at most 8; Ubuntu's snapshot next",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot served it, attempt 6"]
+
+
+def test_a_file_neither_serves_on_the_whole_schedule_stops_the_step_naming_both(tmp_path, web, cache, clock):
+    answers, files, librarian = _superseded("dbus")
+    answers[LIBRARIAN_ORIG] = 502
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = 503
+    fake = web(answers)
     with pytest.raises(SystemExit) as stopped:
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
-    said = str(stopped.value)
-    assert "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz" in said
-    assert "Launchpad's librarian (timed out)" in said
-    assert f"Ubuntu's snapshot ({SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz: HTTP 503 Service Unavailable)" in said
-    assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 2
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert str(stopped.value) == (
+        f"dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: neither Launchpad's librarian ({LIBRARIAN_ORIG}: HTTP 502 Bad "
+        f"Gateway) nor Ubuntu's snapshot ({SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz: HTTP 503 Service Unavailable) "
+        "served it, 8 attempts over 65 s")
+    assert [url for url in fake.asked if url.endswith("orig.tar.gz")] == [
+        LIBRARIAN_ORIG, f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] * 4
+    assert clock.slept == [5, 15, 45]
     assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
 
 
-def test_a_file_the_snapshot_does_not_hold_stops_the_step_naming_both(tmp_path, web):
+def test_the_patience_with_a_file_is_bounded(tmp_path, web, cache, clock, capsys):
+    """Each attempt timing out costs HTTP_TIMEOUT_S: the third round ends
+    past the patience less the last wait, so no fourth starts."""
     answers, files, librarian = _superseded("dbus")
-    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
+    answers[LIBRARIAN_ORIG] = TimeoutError("The read operation timed out")
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = TimeoutError("The read operation timed out")
     fake = web(answers)
-    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(HTTP 503 Service Unavailable\) nor "
-                                         r"Ubuntu's snapshot \(.*: HTTP 404 Not Found\)"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    with pytest.raises(SystemExit, match=r"served it, 6 attempts over 200 s$"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert len([url for url in fake.asked if url.endswith("orig.tar.gz")]) == 6
+    assert clock.slept == [5, 15]
+    said = [line for line in capsys.readouterr().out.splitlines() if "orig.tar.gz" in line]
+    assert said[-1].endswith("Ubuntu's snapshot failed (The read operation timed out), attempt 6 of at most 8; "
+                             "giving up")
+
+
+def test_a_file_the_snapshot_does_not_hold_leaves_the_librarian_alone_in_the_rounds(tmp_path, web, cache, clock,
+                                                                                     capsys):
+    answers, files, librarian = _superseded("dbus")
+    answers[LIBRARIAN_ORIG] = [503, 503, ORIG]
+    fake = web(answers)
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert came_from["dbus_1.0.orig.tar.gz"] == LIBRARIAN_ORIG
+    assert [url for url in fake.asked if url.endswith("orig.tar.gz")] == [
+        LIBRARIAN_ORIG, f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz", LIBRARIAN_ORIG, LIBRARIAN_ORIG]
+    assert clock.slept == [5, 15]
+    assert ("dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot answered (HTTP 404 Not Found), asked no "
+            "more, attempt 2 of at most 8; Launchpad's librarian next, in 5 s") in capsys.readouterr().out
+
+
+def test_a_file_the_snapshot_does_not_hold_and_the_librarian_never_serves_stops_the_step_naming_both(
+        tmp_path, web, cache, clock):
+    answers, files, librarian = _superseded("dbus")
+    answers[LIBRARIAN_ORIG] = 503
+    fake = web(answers)
+    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(.*: HTTP 503 Service Unavailable\) nor "
+                                         r"Ubuntu's snapshot \(.*: HTTP 404 Not Found\) served it, 5 attempts "
+                                         r"over 65 s$"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 1
+    assert fake.asked.count(LIBRARIAN_ORIG) == 4
+    assert clock.slept == [5, 15, 45]
 
 
-def test_other_bytes_from_the_snapshot_stop_the_step(tmp_path, web):
+def test_other_bytes_from_the_snapshot_stop_the_step(tmp_path, web, cache):
     answers, files, librarian = _superseded("dbus")
     answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
     answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = b"other bytes"
-    web(answers)
+    fake = web(answers)
     with pytest.raises(SystemExit, match="other bytes than its digest names"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
+    assert fake.asked.count(LIBRARIAN_ORIG) == 1
 
 
-def test_a_dsc_from_the_snapshot_is_held_to_launchpads_digest(tmp_path, web):
+def test_a_dsc_from_the_snapshot_is_held_to_launchpads_digest(tmp_path, web, cache):
     """The .dsc is what the other files are checked against: it is checked
     itself, against the digest Launchpad's record states."""
     answers, files, librarian = _superseded("dbus")
@@ -713,42 +941,42 @@ def test_a_dsc_from_the_snapshot_is_held_to_launchpads_digest(tmp_path, web):
         DSC.format(source="dbus", upstream="1.0", version="1.0-1ubuntu1").encode() + b"Extra: 1\n")
     web(answers)
     with pytest.raises(SystemExit, match="dbus_1.0-1ubuntu1.dsc: other bytes than its digest names"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
 
 
-def test_a_body_cut_short_comes_whole_from_the_snapshot(tmp_path, web):
+def test_a_body_cut_short_comes_whole_from_the_snapshot(tmp_path, web, cache):
     answers, files, librarian = _superseded("dbus")
     answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = _CutShort(ORIG)
     answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = ORIG
     web(answers)
-    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    came_from, cached = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert came_from["dbus_1.0.orig.tar.gz"] == f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"
     assert (tmp_path / "dbus_1.0.orig.tar.gz").read_bytes() == ORIG
 
 
-def test_a_body_cut_short_by_both_leaves_no_file(tmp_path, web):
+def test_a_body_cut_short_by_both_leaves_no_file(tmp_path, web, cache):
     answers, files, librarian = _superseded("dbus")
-    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = _CutShort(ORIG)
-    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [_CutShort(ORIG), _CutShort(ORIG)]
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = lambda: _CutShort(ORIG)
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = lambda: _CutShort(ORIG)
     web(answers)
-    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(The read operation timed out\) nor "
+    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(.*: The read operation timed out\) nor "
                                          r"Ubuntu's snapshot \(.*: The read operation timed out\)"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
 
 
-def test_a_local_failure_is_no_reason_to_ask_the_snapshot(tmp_path, web, monkeypatch):
+def test_a_local_failure_is_no_reason_to_ask_the_snapshot(tmp_path, web, cache, monkeypatch):
     """A file that cannot be written fails as itself, never as the services."""
     answers, files, librarian = _superseded("dbus")
     fake = web(answers)
     monkeypatch.setattr(sources, "open", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")),
                         raising=False)
     with pytest.raises(OSError, match="No space left on device"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert not [url for url in fake.asked if "snapshot" in url]
 
 
-def test_a_debian_versions_file_names_are_kept_and_quoted_for_the_snapshot(tmp_path, web):
+def test_a_debian_versions_file_names_are_kept_and_quoted_for_the_snapshot(tmp_path, web, cache):
     version = "6.2.1+dfsg-3ubuntu1~22.04.1"
     answers, files, librarian = _superseded("gmp", version=version)
     assert "%2Bdfsg" in librarian and "~22.04.1" in librarian       # Launchpad's own quoting
@@ -757,37 +985,84 @@ def test_a_debian_versions_file_names_are_kept_and_quoted_for_the_snapshot(tmp_p
     snapshot = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/g/gmp"
     answers.update({f"{snapshot}/{urllib.parse.quote(name)}": body for name, body in files.items()})
     web(answers)
-    came_from = sources.from_launchpad("gmp", version, tmp_path)
+    came_from, cached = sources.from_launchpad("gmp", version, tmp_path, cache)
     assert came_from[f"gmp_{version}.dsc"] == f"{snapshot}/gmp_6.2.1%2Bdfsg-3ubuntu1~22.04.1.dsc"
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(files)
     assert "gmp_6.2.1+dfsg.orig.tar.gz" in files
 
 
-def test_a_file_the_librarian_says_is_not_there_stops_the_step_without_the_snapshot(tmp_path, web):
+def test_a_file_the_librarian_says_is_not_there_stops_the_step_without_the_snapshot(tmp_path, web, cache, clock):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = [503, 404]
+    fake = web(answers)
+    with pytest.raises(SystemExit, match="dbus_1.0.orig.tar.gz: neither Launchpad's librarian .*HTTP 404"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     answers, files, librarian = _superseded("dbus")
     answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 404
     fake = web(answers)
     with pytest.raises(SystemExit, match="dbus_1.0.orig.tar.gz: Launchpad's librarian answered HTTP 404"):
-        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert not [url for url in fake.asked if "snapshot" in url]
+    assert fake.asked.count(LIBRARIAN_ORIG) == 1
 
 
-def test_launchpads_api_is_asked_once_more_when_it_fails(tmp_path, web):
+def test_launchpads_api_is_asked_on_the_same_schedule(tmp_path, web, cache, clock, capsys):
     answers, files, librarian = _superseded("dbus")
     listing = f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true"
-    answers[listing] = [502, answers[listing]]
+    answers[listing] = [502, TimeoutError("The read operation timed out"), answers[listing]]
     fake = web(answers)
-    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
-    assert fake.asked.count(listing) == 2
+    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert fake.asked.count(listing) == 3
+    assert clock.slept == [5, 15]
+    assert (f"{listing}: api.launchpad.net failed (HTTP 502 Bad Gateway), attempt 1 of at most 4; "
+            "api.launchpad.net next, in 5 s") in capsys.readouterr().out
 
 
-def test_a_lib_packages_snapshot_is_under_its_four_letter_prefix(tmp_path, web):
+def test_launchpads_api_gives_up_loudly_and_a_4xx_stops_it_at_once(tmp_path, web, cache, clock):
+    answers, files, librarian = _superseded("dbus")
+    listing = f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true"
+    answers[listing] = 502
+    web(answers)
+    with pytest.raises(SystemExit, match=re.escape(f"{listing}: api.launchpad.net ({listing}: HTTP 502 Bad Gateway) "
+                                                   "did not serve it, 4 attempts over 65 s")):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    answers[listing] = 404
+    clock.slept.clear()
+    fake = web(answers)
+    with pytest.raises(SystemExit, match=re.escape(f"{listing}: api.launchpad.net answered HTTP 404 Not Found")):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert fake.asked.count(listing) == 1 and clock.slept == []
+
+
+def test_the_sources_list_names_a_cached_file_by_the_url_it_first_came_from(tmp_path, web, cache, monkeypatch):
+    answers, files, librarian = _superseded("dbus")
+    answers[LIBRARIAN_ORIG] = 503
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = ORIG
+    web(answers)
+    monkeypatch.setattr(sources, "enable_sources", lambda apt: None)
+    monkeypatch.setattr(sources.subprocess, "run", lambda command, **kw: type(
+        "Done", (), {"returncode": 100 if command[1] == "source" else 0, "stderr": "E: Can not find version"})())
+    wanted = [{"source": "dbus", "source_version": "1.0-1ubuntu1"}]
+    sources.ubuntu_sources(wanted, tmp_path / "apt", tmp_path / "first", cache)
+    first = json.loads((tmp_path / "first" / "fetched.json").read_text())
+    assert first == [{"source": "dbus", "version": "1.0-1ubuntu1", "from": "launchpad",
+                      "urls": {**{name: f"{librarian}/{name}" for name in files},
+                               "dbus_1.0.orig.tar.gz": f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"},
+                      "files": sorted(files)}]
+    web(_superseded("dbus")[0])
+    sources.ubuntu_sources(wanted, tmp_path / "apt", tmp_path / "rerun", cache)
+    rerun = json.loads((tmp_path / "rerun" / "fetched.json").read_text())
+    assert rerun == [{**first[0], "cached": sorted(files)}]
+    assert sorted(p.name for p in (tmp_path / "rerun" / "dbus_1.0-1ubuntu1").iterdir()) == sorted(files)
+
+
+def test_a_lib_packages_snapshot_is_under_its_four_letter_prefix(tmp_path, web, cache):
     answers, files, librarian = _superseded("libxml2")
     answers[f"{librarian}/libxml2_1.0.orig.tar.gz"] = 503
     snapshot = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/libx/libxml2"
     answers[f"{snapshot}/libxml2_1.0.orig.tar.gz"] = ORIG
     web(answers)
-    came_from = sources.from_launchpad("libxml2", "1.0-1ubuntu1", tmp_path)
+    came_from, cached = sources.from_launchpad("libxml2", "1.0-1ubuntu1", tmp_path, cache)
     assert came_from["libxml2_1.0.orig.tar.gz"] == f"{snapshot}/libxml2_1.0.orig.tar.gz"
 
 
