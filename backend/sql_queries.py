@@ -512,6 +512,18 @@ ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
     + NEGATIVE_CACHE_WINDOW + ")"
 
+# Whether an artist (aliased `a`) of whom only the bio was fetched — the
+# `info` row a passive show leaves (lastfm.enrich_artist, LASTFM-LAZY-1) —
+# still owes the full set: unless Last.fm's verdict on the full fetch is an
+# error within its window, which the row would otherwise re-ask every pass.
+ARTIST_FULL_OWED = """EXISTS (SELECT 1 FROM external_metadata em
+                 WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                   AND em.source = 'lastfm' AND em.metadata_type = 'info')
+     AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                      WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                        AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                        AND em.fetch_status = 'error'""" + NEGATIVE_CACHE_WINDOW + ")"
+
 # An artist nothing credits — no track, no album, no credit, no album credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists
 # carries (track_credits.artist_id RESTRICTs, so one without it fails).

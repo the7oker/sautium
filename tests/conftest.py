@@ -117,6 +117,8 @@ def pytest_configure(config):
                             "background's share (hardware_profile.into_the_share), in a process of its own")
     config.addinivalue_line("markers", "hqp_watch: the test holds the watch of HQPlayer here "
                                        "(hqp_here.follow) itself")
+    config.addinivalue_line("markers", "lastfm_asks: the test lets a shown page or track ask "
+                                       "Last.fm (lastfm._ask, ask_for_tracks), its network faked")
 
 
 @pytest.fixture(autouse=True)
@@ -198,6 +200,27 @@ def _nothing_plays_here(monkeypatch):
     at each call, so a fresh switch is every reader's."""
     from desktop.p2p import load_meter
     monkeypatch.setattr(load_meter, "listening", load_meter.Listening())
+
+
+@pytest.fixture(autouse=True)
+def _lastfm_asks_nothing(request, monkeypatch):
+    """An opened artist or genre page, Now Playing and the queue's next item
+    ask Last.fm for what they show (LASTFM-LAZY-1) — off the caller's
+    thread, with the key that ships in source: a test that opens a page or
+    plays a queue would send real requests from a thread that outlives it,
+    spend the network's monthly quota, and write into a scratch database
+    already dropped. A test runs with nothing asked; the tests of the asks
+    (`pytest.mark.lastfm_asks`) fake Last.fm and let them through."""
+    if request.node.get_closest_marker("lastfm_asks") is not None:
+        return
+    lastfm = sys.modules.get("lastfm")
+    if lastfm is None:
+        try:
+            import lastfm
+        except ImportError:
+            return                  # a test with no backend on its path asks nothing
+    monkeypatch.setattr(lastfm, "_ask", lambda *a, **kw: None)
+    monkeypatch.setattr(lastfm, "ask_for_tracks", lambda track_ids: None)
 
 
 @pytest.fixture(autouse=True)

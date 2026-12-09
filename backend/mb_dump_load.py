@@ -689,11 +689,17 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
         refresh_album_mb_genres(progress_cb)
     except Exception as e:
         logger.warning("album mb-genre refresh failed (kept previous): %s", e)
+    # The type and gender MusicBrainz states for every bound artist, under
+    # the rows just loaded (apply_mb_artist_facts, LASTFM-LAZY-1)
+    hold()
+    from db_pool import db_execute
+    changed = db_execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id "
+                         "FROM artist_mbids)) AS n")["n"]
+    logger.info("MB dump %s: type or gender of %d artist(s) set from it", version, changed)
     # Fresh MB data invalidates missing-album discovery: un-stamp so the
     # background reconcile re-derives every canonized artist's phantom
     # shelf against the new dump (incl. release years once
     # mb_release_country is populated).
-    from db_pool import db_execute
     db_execute("UPDATE artists SET last_album_sync = NULL")
     # Blobs cut from an earlier dump, and every blob this node did not build
     # (no match key: one it took as a replica before the load): a dump node

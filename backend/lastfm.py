@@ -22,7 +22,7 @@ from decimal import Decimal
 from config import settings
 from desktop import tls_trust
 from photo_fetch import TransientFetchError
-from sql_queries import ARTIST_BIO_DUE, GENRE_TEXT_DUE, LASTFM_TOP_SET
+from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, GENRE_TEXT_DUE, LASTFM_TOP_SET
 from models import (
     ExternalMetadata, Artist, SimilarArtist, Genre, GenreDescription,
     ArtistBio, Tag, ArtistTag, Album, TrackArtist
@@ -621,14 +621,15 @@ class LastFmService:
         else:
             gender = 'unknown'
 
-        # MusicBrainz's word on a person's gender wins (mb_artist_gender,
-        # LASTFM-LAZY-1): the bio's is read only where MB gives none — a
-        # group, a person MB states no gender for, a name with no MBID
+        # The bio's reading is kept apart (bio_gender); the gender shown is
+        # MusicBrainz's word for a Person where it gives one, else this one
+        # (apply_mb_artist_facts, LASTFM-LAZY-1)
         db.execute(
-            text("UPDATE artists SET gender = :gender, updated_at = NOW() "
-                 "WHERE id = :id AND mb_artist_gender(id) IS NULL"),
+            text("UPDATE artists SET bio_gender = CAST(:gender AS artist_gender) WHERE id = :id"),
             {"gender": gender, "id": artist_id},
         )
+        db.execute(text("SELECT apply_mb_artist_facts(ARRAY[CAST(:id AS uuid)])"),
+                   {"id": str(artist_id)})
 
     # Strong: unambiguous vocal/singer terms (each occurrence is a high-confidence signal).
     _VOCAL_STRONG_PATTERNS = (
@@ -993,6 +994,7 @@ class LastFmService:
             db.rollback()
             return {
                 "status": "unavailable",
+                "budget_spent": isinstance(e, BudgetSpent),
                 "artist_id": artist_id,
                 "artist_name": artist_name,
                 "error": str(e),
@@ -1140,6 +1142,7 @@ class LastFmService:
             db.rollback()
             return {
                 "status": "unavailable",
+                "budget_spent": isinstance(e, BudgetSpent),
                 "genre_id": genre_id,
                 "genre_name": genre_name,
                 "error": str(e),
@@ -1227,30 +1230,55 @@ class LastFmService:
 #   - Now Playing and the queue's next item: getInfo alone, the bio, where
 #     it is due — a show the person did not ask for;
 #   - an opened genre page: its one tag.getInfo, where its text is due.
-# Each at most once per process whatever came of it (a failure that leaves no
-# marker would otherwise ask again at every re-read of the page), and
-# one at a time per entity.
+# Each at most once per process (a failure that leaves no marker would
+# otherwise ask again at every re-read of the page), unless the month's
+# budget refused it: then the page's re-read asks again within what is left,
+# or says the month is spent.
+#
+# One fetch at a time per ENTITY, whoever asks: a page, playback or the
+# background's top-set steps (`claim`/`release`). Two fetches of one artist
+# would store his rows from two sessions at once and pay twice; one that
+# finds him in flight waits for its end — a page says "pending", and the
+# end's wake has it re-read and ask for what it still lacks (a page opened
+# during a bio-only fetch takes the full set then).
 _ask_lock = threading.Lock()
-_asking: set = set()
-_asked: set = set()
+_asking: set = set()          # entities in flight: ("artist" | "genre", id)
+_asked: set = set()           # (kind, id) asked this process
+
+
+def claim(entity: tuple) -> bool:
+    """Take `entity` for a fetch; False when one is in flight."""
+    with _ask_lock:
+        if entity in _asking:
+            return False
+        _asking.add(entity)
+        return True
+
+
+def release(entity: tuple) -> None:
+    """The fetch of `entity` ended: every open page re-reads."""
+    with _ask_lock:
+        _asking.discard(entity)
+    from routers.artists import wake_artist_clients
+    wake_artist_clients()
+
 
 _ARTIST_FULL_DUE = f"""SELECT 1 AS x FROM artists a WHERE a.id = %(id)s::uuid
-    AND ({ARTIST_BIO_DUE}
-         OR EXISTS (SELECT 1 FROM external_metadata em
-                     WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
-                       AND em.source = 'lastfm' AND em.metadata_type = 'info'))"""
+    AND ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})"""
 _ARTIST_BIO_DUE = f"SELECT 1 AS x FROM artists a WHERE a.id = %(id)s::uuid AND {ARTIST_BIO_DUE}"
 _GENRE_DUE = f"SELECT 1 AS x FROM genres g WHERE g.id = %(id)s::uuid AND {GENRE_TEXT_DUE}"
 
 
 def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[], str], what: str) -> Optional[str]:
-    """Start `fetch` for one shown entity: "pending" while it is on its way,
-    "next_month" when it is due and the month's budget is spent (nothing
-    asked, nothing marked), None when there is nothing to ask."""
+    """Start `fetch` for one shown entity: "pending" while it (or another
+    fetch of the entity) is on its way, "next_month" when it is due and the
+    month's budget is spent (nothing asked, nothing marked), None when there
+    is nothing to ask."""
     from api_cooldown import cooling_down
     from db_pool import db_query_one
+    entity = (key[0] if key[0] == "genre" else "artist", entity_id)
     with _ask_lock:
-        if key in _asking:
+        if entity in _asking:
             return "pending"
         if key in _asked:
             return None
@@ -1261,32 +1289,39 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[], str], wha
     if budget_left(PERSON) < 1:
         return "next_month"
     with _ask_lock:
-        if key in _asking:
+        if entity in _asking:
             return "pending"
         if key in _asked:
             return None
         _asked.add(key)
-        _asking.add(key)
+        _asking.add(entity)
 
     def run() -> None:
         try:
-            logger.info("%s: Last.fm %s", what, fetch())
+            status = fetch()
+            logger.info("%s: Last.fm %s", what, status)
+            if status == "budget_spent":
+                # The budget, not the source, refused it: the page's re-read
+                # asks within what is left, or says the month is spent
+                with _ask_lock:
+                    _asked.discard(key)
         except Exception:
             logger.error("%s: the Last.fm fetch failed", what, exc_info=True)
         finally:
-            with _ask_lock:
-                _asking.discard(key)
-            from routers.artists import wake_artist_clients
-            wake_artist_clients()
+            release(entity)
 
     threading.Thread(target=run, daemon=True, name="lastfm-ask").start()
     return "pending"
 
 
+def _status(result: Dict[str, Any]) -> str:
+    return "budget_spent" if result.get("budget_spent") else result["status"]
+
+
 def _enrich(artist_id: str, name: str, full: bool) -> str:
     from database import get_db_context
     with get_db_context() as db:
-        return LastFmService(PERSON).enrich_artist(db, artist_id, name, full)["status"]
+        return _status(LastFmService(PERSON).enrich_artist(db, artist_id, name, full))
 
 
 def ask_page(artist_id: str, name: str) -> Optional[str]:
@@ -1309,7 +1344,7 @@ def ask_genre(genre_id: str, name: str) -> Optional[str]:
     def fetch() -> str:
         from database import get_db_context
         with get_db_context() as db:
-            return LastFmService(PERSON).enrich_genre(db, genre_id, name)["status"]
+            return _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
     return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {name!r}")
 
 
@@ -1369,6 +1404,9 @@ def backfill_similar(limit: Optional[int] = None,
     for row in rows:
         if cancel_flag and cancel_flag():
             break
+        entity = ("artist", str(row.id))
+        if not claim(entity):
+            continue            # a page's fetch of him is on its way
         try:
             with get_db_context() as db:
                 r = svc.fetch_and_store_similar(db, row.id, row.name)
@@ -1385,5 +1423,7 @@ def backfill_similar(limit: Optional[int] = None,
             stats["stored"] += r["stored"]
             if r["status"] == "not_found":
                 stats["not_found"] += 1
+        finally:
+            release(entity)
         stats["processed"] += 1
     return stats

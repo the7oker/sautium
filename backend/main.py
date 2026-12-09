@@ -1892,7 +1892,12 @@ async def get_stats() -> Dict[str, Any]:
                  WHERE EXISTS (SELECT 1 FROM owned_files f
                                 JOIN album_variants av ON av.id = f.album_variant_id
                                 WHERE f.track_id = t.id AND av.absent_since IS NULL)
-            )
+            ),
+            -- The artists the background asks Last.fm about ahead
+            -- (LASTFM-LAZY-1): every other artist is asked when shown, so a
+            -- figure over them would never fill. Numerator and denominator
+            -- must name the SAME population or the ratio is meaningless.
+            top AS ({LASTFM_TOP_SET})
             SELECT
                 (SELECT COUNT(*) FROM present) as present_tracks,
                 (SELECT COUNT(*) FROM present p
@@ -1903,14 +1908,8 @@ async def get_stats() -> Dict[str, Any]:
                 (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
                 (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
                 (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
-                -- The top set only: the artists the background asks Last.fm
-                -- about ahead (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1);
-                -- every other artist is asked when shown, so a figure over
-                -- them would never fill. Numerator and denominator must name
-                -- the SAME population or the ratio is meaningless.
-                (SELECT COUNT(*) FROM ({LASTFM_TOP_SET}) top
-                ) as library_artists,
-                (SELECT COUNT(*) FROM ({LASTFM_TOP_SET}) top
+                (SELECT COUNT(*) FROM top) as library_artists,
+                (SELECT COUNT(*) FROM top
                   WHERE EXISTS (SELECT 1 FROM artist_bios ab
                                  WHERE ab.artist_id = top.artist_id AND ab.source = 'lastfm')
                 ) as artists_with_lastfm,

@@ -201,7 +201,8 @@ CREATE TABLE IF NOT EXISTS artists (
     id UUID PRIMARY KEY,
     name VARCHAR(500) NOT NULL UNIQUE,
     artist_type artist_type DEFAULT 'unknown',
-    gender artist_gender DEFAULT 'unknown',
+    gender artist_gender DEFAULT 'unknown',  -- MusicBrainz's word for a Person, else bio_gender's (apply_mb_artist_facts)
+    bio_gender artist_gender,               -- read off the Last.fm bio (LastFmService._update_artist_gender); NULL: not read
     is_vocalist artist_vocalist DEFAULT 'unknown',
     verification_status verification_status DEFAULT 'unverified',
     raw_name VARCHAR(500),
@@ -3735,19 +3736,20 @@ CREATE TABLE IF NOT EXISTS mb_artist (
 );
 
 -- An artist's type and gender as MusicBrainz states them (LASTFM-LAZY-1): read
--- through every MBID the artist holds, a value only where they all agree — a
--- name conflating namesakes takes none. Gender only for a Person, and only
--- male or female: MusicBrainz's other values have no honest place in
--- artist_gender, and a group's gender is the bio's word. On a dump-less node
--- mb_artist holds the rows the MB slices brought. Before LASTFM-LAZY-1 the
--- gender was read off the Last.fm bio alone, which an artist outside the top
--- set may never have; the bio is still read where MusicBrainz gives none
--- (lastfm.LastFmService._update_artist_gender).
+-- through every MBID the artist holds, a value only where each of them has a
+-- row here and they all agree — a name conflating namesakes takes none, nor
+-- does one whose other MBID this node holds no row for. Gender only for a
+-- Person, and only male or female: MusicBrainz's other values have no
+-- honest place in artist_gender, and a group's gender is the bio's word. On
+-- a dump-less node mb_artist holds the rows the MB slices brought. Before
+-- LASTFM-LAZY-1 the gender was read off the Last.fm bio alone, which an
+-- artist outside the top set may never have.
 CREATE OR REPLACE FUNCTION mb_artist_gender(_artist uuid) RETURNS artist_gender
 LANGUAGE sql STABLE AS $$
-    SELECT CASE WHEN bool_and(m.type = 1 AND m.gender IN (1, 2)) AND count(DISTINCT m.gender) = 1
+    SELECT CASE WHEN bool_and(coalesce(m.type = 1 AND m.gender IN (1, 2), FALSE))
+                     AND count(DISTINCT m.gender) = 1
                 THEN CASE min(m.gender) WHEN 1 THEN 'male' ELSE 'female' END::artist_gender END
-      FROM artist_mbids am JOIN mb_artist m ON m.gid = am.mbid
+      FROM artist_mbids am LEFT JOIN mb_artist m ON m.gid = am.mbid
      WHERE am.artist_id = _artist
 $$;
 
@@ -3756,29 +3758,57 @@ LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN bool_and(m.type IS NOT NULL) AND count(DISTINCT m.type) = 1
                 THEN CASE min(m.type) WHEN 1 THEN 'solo' WHEN 2 THEN 'band' WHEN 5 THEN 'orchestra'
                                       ELSE 'other' END::artist_type END
-      FROM artist_mbids am JOIN mb_artist m ON m.gid = am.mbid
+      FROM artist_mbids am LEFT JOIN mb_artist m ON m.gid = am.mbid
      WHERE am.artist_id = _artist
 $$;
 
--- Written where an MBID is bound — every canon tier inserts there, so no
--- insert site can forget it. A collaboration (canon.split) keeps its type.
-CREATE OR REPLACE FUNCTION apply_mb_artist_facts() RETURNS TRIGGER AS $$
+-- `artist_type` and `gender` of `_artists`, derived again from their inputs
+-- alone — MusicBrainz's word (above), the bio's (`bio_gender`) — never from
+-- the value they hold, so a word MusicBrainz withdraws (a namesake bound
+-- later, a binding removed, a dump that says otherwise) goes with it. A
+-- collaboration (canon.split) keeps its type and the bio's gender: a
+-- member's MBID is not the act's. Called where the inputs change: a binding
+-- (the trigger below), a dump load (mb_dump_load._full_load), a slice's
+-- mb_artist rows (mb_slice_client), the bio's reading
+-- (lastfm.LastFmService._update_artist_gender). Returns the rows changed.
+CREATE OR REPLACE FUNCTION apply_mb_artist_facts(_artists uuid[]) RETURNS integer
+LANGUAGE sql AS $$
+    WITH f AS (
+        SELECT x.id,
+               CASE WHEN x.artist_type = 'collaboration' THEN x.artist_type
+                    ELSE coalesce(mb_artist_type(x.id), 'unknown') END AS artist_type,
+               CASE WHEN x.artist_type = 'collaboration' THEN coalesce(x.bio_gender, 'unknown')
+                    ELSE coalesce(mb_artist_gender(x.id), x.bio_gender, 'unknown') END AS gender
+          FROM artists x
+         WHERE x.id = ANY(_artists)
+    ), changed AS (
+        UPDATE artists a
+           SET artist_type = f.artist_type, gender = f.gender, updated_at = now()
+          FROM f
+         WHERE a.id = f.id
+           AND (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender)
+        RETURNING 1
+    )
+    SELECT count(*)::int FROM changed
+$$;
+
+-- Every canon tier binds an MBID here, so no insert site can forget it.
+CREATE OR REPLACE FUNCTION artist_mbids_apply_facts() RETURNS TRIGGER AS $$
 BEGIN
-    UPDATE artists a
-       SET artist_type = f.artist_type, gender = f.gender, updated_at = now()
-      FROM (SELECT CASE WHEN x.artist_type = 'collaboration' THEN x.artist_type
-                        ELSE coalesce(mb_artist_type(x.id), x.artist_type) END AS artist_type,
-                   coalesce(mb_artist_gender(x.id), x.gender) AS gender
-              FROM artists x WHERE x.id = NEW.artist_id) f
-     WHERE a.id = NEW.artist_id
-       AND (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender);
+    IF TG_OP = 'INSERT' THEN
+        PERFORM apply_mb_artist_facts(ARRAY[NEW.artist_id]);
+    ELSIF TG_OP = 'DELETE' THEN
+        PERFORM apply_mb_artist_facts(ARRAY[OLD.artist_id]);
+    ELSE
+        PERFORM apply_mb_artist_facts(ARRAY[OLD.artist_id, NEW.artist_id]);
+    END IF;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
 
 DO $$ BEGIN CREATE TRIGGER apply_mb_artist_facts_trg
-    AFTER INSERT OR UPDATE OF mbid, artist_id ON artist_mbids
-    FOR EACH ROW EXECUTE FUNCTION apply_mb_artist_facts();
+    AFTER INSERT OR UPDATE OF mbid, artist_id OR DELETE ON artist_mbids
+    FOR EACH ROW EXECUTE FUNCTION artist_mbids_apply_facts();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS mb_artist_credit (

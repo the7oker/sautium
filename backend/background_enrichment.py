@@ -81,7 +81,7 @@ from sqlalchemy import text
 
 from api_cooldown import cooling_down
 from database import get_db_context
-from sql_queries import ARTIST_BIO_DUE, LASTFM_TOP_SET
+from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, LASTFM_TOP_SET
 
 logger = logging.getLogger(__name__)
 
@@ -264,8 +264,8 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     share of the month spent, ends the batch with the row unmarked, for the
     next pass.
     """
-    from lastfm import (BACKGROUND, LastFmService, budget_left, internal_failures,
-                        note_internal_failure)
+    from lastfm import (BACKGROUND, LastFmService, budget_left, claim, internal_failures,
+                        note_internal_failure, release)
 
     stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
     lastfm = LastFmService(BACKGROUND)
@@ -274,10 +274,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
         SELECT a.id, a.name
         FROM ({LASTFM_TOP_SET}) top
         JOIN artists a ON a.id = top.artist_id
-        WHERE ({ARTIST_BIO_DUE}
-               OR EXISTS (SELECT 1 FROM external_metadata em
-                           WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
-                             AND em.source = 'lastfm' AND em.metadata_type = 'info'))
+        WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})
         AND a.id <> ALL(CAST(:skip AS uuid[]))
         ORDER BY top.rank
         LIMIT :batch
@@ -298,6 +295,9 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
             if budget_left(BACKGROUND) < 3:
                 stats["unavailable"] = True
                 break
+            entity = ("artist", str(row.id))
+            if not claim(entity):
+                continue        # a page or playback is fetching him
             try:
                 result = lastfm.enrich_artist(db, row.id, row.name, full=True)
             except Exception as e:
@@ -305,7 +305,10 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
                 db.rollback()
                 note_internal_failure("artist", row.id)
                 stats["errors"] += 1
-            else:
+                result = None
+            finally:
+                release(entity)
+            if result is not None:
                 if result["status"] == "unavailable":
                     logger.info("Background artists: Last.fm unavailable — ending batch")
                     stats["unavailable"] = True

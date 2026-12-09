@@ -837,12 +837,21 @@ genre page asks its text, which nothing fetches ahead any more. The
 fetch's end fires the payload-free `artist` event, on which the open page
 re-reads; it says the text is on its way (`bio_pending`, `text_pending`)
 without a loading slot. The history import no longer pulls the bio step: a
-scrobbled artist enters the top set only by his recent listening. An
-artist's gender and type come from MusicBrainz where it states them
-(`mb_artist_gender`, `mb_artist_type`, applied where an MBID is bound): a
-Person's male or female wins over the bio's pronouns; a group, a Person MB
-states no gender for, and a name with no MBID keep the bio's word, as
-`is_vocalist` stays the bio's. An artist Last.fm does not know is asked
+scrobbled artist enters the top set only by his recent listening. One fetch
+of an entity runs at a time, whoever asks — a page, playback or the
+background's steps (`lastfm.claim`/`release`); one that finds it in flight
+waits for its end's wake and asks for what is still missing. An artist's
+gender and type come from MusicBrainz where it states them
+(`mb_artist_gender`, `mb_artist_type`: every MBID of the name has a row here
+and they agree). `apply_mb_artist_facts` derives `artists.artist_type` and
+`gender` again from their inputs alone — MusicBrainz's word, the bio's
+reading kept apart in `bio_gender` — where either changes: an MBID bound or
+unbound (a trigger on `artist_mbids`), a dump load, a slice's `mb_artist`
+rows, a bio read. So a word MusicBrainz withdraws goes with it. A Person's
+male or female wins over the bio's pronouns. A group, a Person MB states
+no gender for, a collaboration and a name with no MBID keep the bio's word,
+as `is_vocalist` stays the bio's. The seed carries the bio's reading; each
+node applies its own MusicBrainz rows. An artist Last.fm does not know is asked
 once in 90 days: the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and

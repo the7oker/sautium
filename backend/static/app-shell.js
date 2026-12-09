@@ -5975,19 +5975,25 @@
     // (routers/artists.py composed), in the page's album sort.
     const composedHtml = (d.composed || []).map(ownedAlbumTileHtml).join('');
 
-    const similarHtml = (d.similar_artists || []).map(s => {
-      const sph = avatarPlaceholder(s.name || '?');
-      const initialsBlock = `<div class="similar-avatar-fallback"
-              style="--cover-bg-1: ${sph.bg}; --cover-bg-2: var(--color-foundation);">${
-                escapeHtml(sph.initials)}</div>`;
-      const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
-      const sphantom = s.is_owned === false ? ' is-phantom' : '';
-      return `
-        <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
-          <div class="similar-avatar">${inner}</div>
-          <div class="similar-name">${escapeHtml(s.name || '')}</div>
-        </button>`;
-    }).join('');
+    const similarSectionHtml = list => {
+      const row = (list || []).map(s => {
+        const sph = avatarPlaceholder(s.name || '?');
+        const initialsBlock = `<div class="similar-avatar-fallback"
+                style="--cover-bg-1: ${sph.bg}; --cover-bg-2: var(--color-foundation);">${
+                  escapeHtml(sph.initials)}</div>`;
+        const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
+        const sphantom = s.is_owned === false ? ' is-phantom' : '';
+        return `
+          <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
+            <div class="similar-avatar">${inner}</div>
+            <div class="similar-name">${escapeHtml(s.name || '')}</div>
+          </button>`;
+      }).join('');
+      return row ? `
+        <div class="section-sep"></div>
+        <div class="section-head"><h3>Similar artists</h3></div>
+        <div class="similar-row">${row}</div>` : '';
+    };
 
     // New albums the user doesn't own — phantom albums from the MB-dump
     // discography (canonized artists only; covers hotlink Cover Art
@@ -6068,11 +6074,7 @@
         <div class="h-scroll" data-new-albums-scroll>${newAlbumsHtml}</div>
       </div>
       <div data-popular-section>${popularSectionHtml(d)}</div>
-      ${similarHtml ? `
-        <div class="section-sep"></div>
-        <div class="section-head"><h3>Similar artists</h3></div>
-        <div class="similar-row">${similarHtml}</div>
-      ` : ''}`;
+      <div data-similar-section>${similarSectionHtml(d.similar_artists)}</div>`;
 
     if (isLean) {
       // Lesser-known namesake — lean page. No artist photo exists (and an album
@@ -6146,9 +6148,16 @@
         if (!about) return;
         const summary = trimLastFmTail(stripHtml(fresh.bio_summary || ''));
         const full = trimLastFmTail(stripHtml(fresh.bio || ''));
-        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags), proseBlockHtml(summary, full));
+        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags), proseBlockHtml(summary, full)
+          || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
         wireProseBlock(about, summary, full);
         wireDetailHandlers(about);
+        // an opened page's fetch brings his similars too (lastfm.ask_page)
+        const similar = screen.querySelector('[data-similar-section]');
+        if (similar) {
+          similar.innerHTML = similarSectionHtml(fresh.similar_artists);
+          wireDetailHandlers(similar);
+        }
         // the Last.fm credit goes wherever its data is shown (clause 2.7)
         const credit = screen.querySelector('[data-source-credit]');
         if (credit) credit.innerHTML = sourceCreditHtml(
@@ -8697,8 +8706,8 @@
     // Last.fm" tail and HTML; trimLastFmTail + stripHtml are reused
     // from the artist page for consistency.
     const cleanDesc = trimLastFmTail(stripHtml(desc));
-    const genreAboutHtml = text => text ? `<p class="bio">${escapeHtml(text)}</p>`
-      : (d.text_next_month ? nextMonthNoteHtml() : '');
+    const genreAboutHtml = (text, nextMonth) => text ? `<p class="bio">${escapeHtml(text)}</p>`
+      : (nextMonth ? nextMonthNoteHtml() : '');
 
     const artistsHtml = (d.artists || []).map(a => {
       const ph = avatarPlaceholder(a.name || '?');
@@ -8732,7 +8741,7 @@
       </div>
       <div style="height: calc(14 * var(--px));"></div>
       ${stats ? `<div class="genre-stats">${escapeHtml(stats)}</div>` : ''}
-      <div data-genre-about>${genreAboutHtml(cleanDesc)}</div>
+      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_next_month)}</div>
       ${tracksHtml ? `
         <div class="section-sep"></div>
         <div class="section-head"><h3>Popular tracks</h3></div>
@@ -8767,7 +8776,8 @@
         if (!fresh || !document.contains(screen) || fresh.text_pending) return;
         detach();
         const about = screen.querySelector('[data-genre-about]');
-        if (about) about.innerHTML = genreAboutHtml(trimLastFmTail(stripHtml((fresh.description || '').trim())));
+        if (about) about.innerHTML = genreAboutHtml(
+          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_next_month);
         const credit = screen.querySelector('[data-source-credit]');
         if (credit) credit.innerHTML = sourceCreditHtml(
           { lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });

@@ -30,6 +30,8 @@ import background_enrichment  # noqa: E402
 import database  # noqa: E402
 import lastfm  # noqa: E402
 
+pytestmark = pytest.mark.lastfm_asks
+
 _EMPTY = {"artist.getTopTags": '<lfm status="ok"><toptags artist="x">'
                                '<tag><name>shoegaze</name><count>100</count></tag></toptags></lfm>',
           "artist.getSimilar": '<lfm status="ok"><similarartists artist="x"></similarartists></lfm>'}
@@ -352,6 +354,68 @@ def test_a_page_with_two_requests_left_takes_the_bio_and_the_rest_waits(cur, sen
     assert sent.log == [("artist.getInfo", "Almost Spent")] and _info_marker(cur, artist)
 
 
+def test_one_fetch_of_an_artist_at_a_time_whoever_asks(cur, sent, woken):
+    """A page opened while playback's or the background's fetch of him is
+    in flight waits for its end, then asks for what it still lacks; the
+    background passes over an artist a page is fetching."""
+    artist = _artist(cur, "In Flight", listened_secs=3000)
+    sent.answers["In Flight"] = _info("In Flight")
+    entity = ("artist", artist)
+
+    assert lastfm.claim(entity)
+    assert lastfm.ask_page(artist, "In Flight") == "pending"
+    assert background_enrichment._step_missing_artists(30)["processed"] == 0
+    assert sent.log == []
+    lastfm.release(entity)
+    assert woken()
+
+    assert lastfm.ask_page(artist, "In Flight") == "pending"
+    assert woken()
+    assert len(sent.log) == 3 and not _info_marker(cur, artist)
+
+
+def test_a_fetch_the_budget_cut_short_is_asked_again_within_what_is_left(cur, sent, woken, monkeypatch):
+    """Three left when the page asked; a request elsewhere took one before
+    its getTopTags: nothing of it is stored, and the page's re-read finds
+    the month spent rather than a fetch marked done."""
+    artist = _stub(cur, "Cut Short")
+    sent.answers["Cut Short"] = _info("Cut Short")
+    _spend(cur, "person", lastfm.MONTHLY_BUDGET - 3)
+    download = pylast._Request._download_response
+
+    def elsewhere_too(request):
+        body = download(request)
+        if request.params.get("method") == "artist.getInfo":
+            _spend(cur, "person", lastfm.MONTHLY_BUDGET)
+        return body
+    monkeypatch.setattr(pylast._Request, "_download_response", elsewhere_too)
+
+    assert lastfm.ask_page(artist, "Cut Short") == "pending"
+    assert woken()
+
+    assert ("page", artist) not in lastfm._asked
+    assert lastfm.ask_page(artist, "Cut Short") == "next_month"
+
+
+def test_an_error_verdict_holds_a_bio_only_artist_for_its_window(cur, sent):
+    """The `info` row owes the full set, but not past Last.fm's own verdict
+    on it: an error waits its 7 days, as a bio does."""
+    artist = _artist(cur, "Erring", listened_secs=3000)
+    cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
+                "VALUES (%s, 'lastfm', 'A duo.', 'A duo from Turku.', 8)", (artist,))
+    for kind, status, days in (("info", "success", 3), ("bio", "error", 2)):
+        cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
+                    "data, fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', %s, '{}', %s, "
+                    "now() - make_interval(days => %s))", (artist, kind, status, days))
+
+    assert background_enrichment._step_missing_artists(30)["processed"] == 0
+    assert lastfm.ask_page(artist, "Erring") is None
+    cur.execute("UPDATE external_metadata SET updated_at = now() - interval '8 days' "
+                "WHERE entity_id = %s AND metadata_type = 'bio'", (artist,))
+    sent.answers["Erring"] = _info("Erring")
+    assert background_enrichment._step_missing_artists(30)["success"] == 1
+
+
 def test_an_opened_genre_page_asks_its_text_once(cur, sent, woken):
     genre = str(uuid.uuid4())
     cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'shoegaze')", (genre,))
@@ -390,10 +454,20 @@ _PERSON, _GROUP = 1, 2
 _MALE, _FEMALE, _NON_BINARY = 1, 2, 5
 
 
+def _mb_row(cur, gid: str, type_, gender=None) -> list:
+    """An mb_artist row as a slice carries it (SLICE_TABLES' columns)."""
+    from desktop.p2p.mb_slice_queries import SLICE_TABLES
+    cur.execute("SELECT coalesce(max(id), 0) + 1 FROM mb_artist")
+    row = dict.fromkeys(SLICE_TABLES["mb_artist"])
+    row.update(id=cur.fetchone()[0], gid=gid, name="x", sort_name="x", type=type_, gender=gender)
+    return [row[c] for c in SLICE_TABLES["mb_artist"]]
+
+
 def _mb(cur, gid: str, type_, gender=None) -> None:
-    cur.execute("INSERT INTO mb_artist (id, gid, name, type, gender) VALUES "
-                "((SELECT coalesce(max(id), 0) + 1 FROM mb_artist), %s, 'x', %s, %s)",
-                (gid, type_, gender))
+    from desktop.p2p.mb_slice_queries import SLICE_TABLES
+    cols = SLICE_TABLES["mb_artist"]
+    cur.execute(f"INSERT INTO mb_artist ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
+                _mb_row(cur, gid, type_, gender))
 
 
 def _bind(cur, artist: str, gid: str) -> None:
@@ -406,10 +480,15 @@ def _facts(cur, artist: str) -> tuple:
     return cur.fetchone()
 
 
+def _bio_says(cur, artist: str, gender: str) -> None:
+    cur.execute("UPDATE artists SET bio_gender = %s, gender = %s WHERE id = %s",
+                (gender, gender, artist))
+
+
 def test_a_bound_mbid_gives_a_person_her_gender_and_a_group_keeps_the_bios(cur):
     singer, band, other = _stub(cur, "Adele"), _stub(cur, "ABBA"), _stub(cur, "Someone")
-    cur.execute("UPDATE artists SET gender = 'mixed' WHERE id = %s", (band,))
-    cur.execute("UPDATE artists SET gender = 'male' WHERE id = %s", (other,))
+    _bio_says(cur, band, "mixed")
+    _bio_says(cur, other, "male")
     for artist, type_, gender in ((singer, _PERSON, _FEMALE), (band, _GROUP, None),
                                   (other, _PERSON, _NON_BINARY)):
         gid = str(uuid.uuid4())
@@ -421,26 +500,57 @@ def test_a_bound_mbid_gives_a_person_her_gender_and_a_group_keeps_the_bios(cur):
     assert _facts(cur, other) == ("solo", "male")     # no honest place: the bio's word stays
 
 
-def test_namesakes_that_disagree_take_no_word_and_a_collaboration_keeps_its_type(cur):
+def test_a_word_musicbrainz_withdraws_goes_with_it(cur):
+    """A namesake bound later, or one this node has no row for, leaves the
+    name no word of MusicBrainz's; a binding removed gives the word back."""
     name = _stub(cur, "Basil")
-    cur.execute("UPDATE artists SET gender = 'unknown' WHERE id = %s", (name,))
-    he, she = str(uuid.uuid4()), str(uuid.uuid4())
+    he, she, unseen = (str(uuid.uuid4()) for _ in range(3))
     _mb(cur, he, _PERSON, _MALE)
     _mb(cur, she, _PERSON, _FEMALE)
-    # one statement: each row's trigger reads both
-    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES "
-                "(%s, %s, 'name_exact'), (%s, %s, 'name_exact')", (he, name, she, name))
+
+    _bind(cur, name, he)
+    assert _facts(cur, name) == ("solo", "male")
+    _bind(cur, name, she)
+    assert _facts(cur, name) == ("solo", "unknown")
+    cur.execute("DELETE FROM artist_mbids WHERE mbid = %s", (she,))
+    assert _facts(cur, name) == ("solo", "male")
+    _bind(cur, name, unseen)
+    assert _facts(cur, name) == ("unknown", "unknown")
+
+
+def test_rows_that_arrive_after_the_binding_give_their_word(cur, scratch_dsn):
+    """A dump-less node binds an MBID before the slice brings its row
+    (the seed's bindings, a canon tier's): the slice's insert applies it."""
+    import psycopg2
+    from desktop import mb_slice_client
+    late = _stub(cur, "Late Row")
+    gid = str(uuid.uuid4())
+    _bind(cur, late, gid)
+    assert _facts(cur, late) == ("unknown", "unknown")
+
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        received, inserted, clashes = mb_slice_client.insert_rows(
+            conn, "late row", {"mb_artist": [_mb_row(cur, gid, _PERSON, _FEMALE)]})
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert (inserted, clashes) == (1, [])
+    assert _facts(cur, late) == ("solo", "female")
+
+
+def test_a_collaboration_keeps_its_type_and_the_bios_gender(cur):
     duo = _stub(cur, "Basil & Rosemary")
     cur.execute("UPDATE artists SET artist_type = 'collaboration' WHERE id = %s", (duo,))
+    _bio_says(cur, duo, "mixed")
     gid = str(uuid.uuid4())
     _mb(cur, gid, _PERSON, _MALE)
     _bind(cur, duo, gid)
-
-    assert _facts(cur, name) == ("solo", "unknown")
-    assert _facts(cur, duo) == ("collaboration", "male")
+    assert _facts(cur, duo) == ("collaboration", "mixed")
 
 
-def test_the_bios_pronouns_never_overrule_musicbrainz(cur):
+def test_the_bios_pronouns_never_overrule_musicbrainz_and_are_kept_apart(cur):
     from database import get_db_context
     singer, nameless = _stub(cur, "Sade Adu"), _stub(cur, "No MBID")
     gid = str(uuid.uuid4())
@@ -454,3 +564,7 @@ def test_the_bios_pronouns_never_overrule_musicbrainz(cur):
         db.commit()
 
     assert _facts(cur, singer)[1] == "female" and _facts(cur, nameless)[1] == "male"
+    cur.execute("SELECT bio_gender::text FROM artists WHERE id = %s", (singer,))
+    assert cur.fetchone() == ("male",)
+    cur.execute("DELETE FROM artist_mbids WHERE artist_id = %s", (singer,))
+    assert _facts(cur, singer)[1] == "male"

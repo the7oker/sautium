@@ -250,6 +250,14 @@ def insert_rows(conn, nk: str, tables: Dict[str, list]) -> Tuple[int, int, List[
                      f"ON CONFLICT DO NOTHING RETURNING 1",
                 rows, page_size=1000, fetch=True)
             inserted += len(done)
+        artists = tables.get("mb_artist") or []
+        if artists:
+            # MusicBrainz's word on the type and gender of the artists bound
+            # to them, which the binding may have found no row for
+            # (apply_mb_artist_facts, LASTFM-LAZY-1)
+            g = SLICE_TABLES["mb_artist"].index("gid")
+            cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT artist_id FROM artist_mbids "
+                        "WHERE mbid = ANY(%s::uuid[])))", ([r[g] for r in artists],))
     return received, inserted, []
 
 

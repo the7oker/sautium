@@ -240,6 +240,7 @@ def test_bach_finds_a_file_credited_only_as_composer(cur, library, templates):
 
 # -- T2: a composer engages nothing ---------------------------------------------
 
+@pytest.mark.lastfm_asks
 def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
         cur, library, templates, scratch_dsn, monkeypatch):
     _clean(cur)
@@ -965,6 +966,7 @@ def test_a_composer_who_heads_the_album_has_it_on_his_composed_shelf(cur, librar
     assert page["discography_pending"] is False       # no slice is ever asked for a composer
 
 
+@pytest.mark.lastfm_asks
 def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, templates, monkeypatch):
     import lastfm
     from routers import artists as artists_router
@@ -989,6 +991,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     assert calls == [BACH]
 
 
+@pytest.mark.lastfm_asks
 def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cur, library, templates,
                                                                               monkeypatch):
     """B-271 (c): a Last.fm row of the page and counts with no text (the stub
