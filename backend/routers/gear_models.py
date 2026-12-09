@@ -110,6 +110,9 @@ def get_gear_model(model_id: str) -> Dict[str, Any]:
     )
     if not head:
         raise HTTPException(status_code=404, detail="gear model not found")
+    # A model still queued: why the research drain waits, while it does
+    from gear_research_worker import held
+    head["research_waits"] = held() if head["research_state"] == "queued" else None
 
     # Specs as a list of {key, label, unit, value_type, value} so the
     # UI can render the catalog metadata (label, unit) without a
@@ -241,14 +244,17 @@ _state_sse_clients: list = []  # (asyncio.Event, loop)
 _state_sse_lock = threading.Lock()
 
 
-def _wake_state_clients():
+def wake_research_pages():
+    """Every page's `research` word: a row's transition (its NOTIFY, below),
+    or the drain's hold beginning, changing its reason or ending — said in
+    this process, where the drain runs (gear_research_worker._said)."""
     with _state_sse_lock:
         for evt, loop in _state_sse_clients:
             loop.call_soon_threadsafe(evt.set)
 
 
 _state_listener = Listener("gear-state-sse", ("sautium_gear_state",),
-                           lambda notifies: _wake_state_clients())
+                           lambda notifies: wake_research_pages())
 
 
 def start_gear_state_listener():

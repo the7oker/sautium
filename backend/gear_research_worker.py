@@ -690,13 +690,37 @@ def _park() -> None:
         db_execute("NOTIFY sautium_notices")
 
 
+_held: Optional[Dict[str, str]] = None
+
+
+def held() -> Optional[Dict[str, str]]:
+    """Why the drain waits before its next claim, or None: `line`, the
+    hold's own words (the music's, or the quiet hours' with their end), and
+    `for`, which of the two ("music" | "quiet") — what the gear chip has
+    room for. A model still queued says it in place of "Awaiting research"
+    (B-296)."""
+    return _held
+
+
+def _said(line: Optional[str]) -> None:
+    """The drain's hold began, changed its reason or ended: the gear pages
+    hear it as they hear a row's transition."""
+    global _held
+    from desktop.p2p import load_meter
+    from routers.gear_models import wake_research_pages
+    _held = None if line is None else {
+        "for": "music" if line == load_meter.LISTENING_WAIT else "quiet", "line": line}
+    wake_research_pages()
+
+
 def _drain_queue() -> None:
     # Models first (they feed specs/sentiment), then pair-synergy jobs.
     from desktop.p2p import load_meter
     while _worker_running:
         # Before the claim: held while HQPlayer plays here or the quiet hours
         # are on (LISTEN-YIELD-1, QUIET-PI-1)
-        load_meter.listening.hold(stop=lambda: not _worker_running, quiet=True)
+        load_meter.listening.hold(stop=lambda: not _worker_running, quiet=True, on_line=_said,
+                                  on_wait=lambda held: None if held else _said(None))
         if not _worker_running:
             return
         if waits_for_claude():
