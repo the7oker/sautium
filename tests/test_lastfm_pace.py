@@ -169,8 +169,9 @@ def test_a_verdict_does_not_clear_it(monkeypatch):
 # function's own imports, through re-exports, along dotted chains, and from
 # `self.x` to the enclosing class's x. An import is no edge (what a module's
 # top level merely names, an app's lifespan, runs in whoever is handed it):
-# instead no module's top level names an asker at all, so an import never
-# asks. Every desktop function counts as an entry, though desktop/p2p and
+# instead no module's top level names an asker itself (a function it calls
+# at import is not followed: that would read every name a function holds as
+# run). Every desktop function counts as an entry, though desktop/p2p and
 # tls_trust also run inside the backend: that fails closed — a backend path to
 # Last.fm through desktop/ would be reported.
 
@@ -280,10 +281,11 @@ def _call_graph():
                     if rest:
                         reached.add(f"{module}.{head}.{rest.split('.')[0]}")
                 elif head in aliases:
-                    full = aliases[head] + ("." + rest if rest else "")
-                    parts = full.split(".")
-                    for cut in range(1, len(parts) + 1):
-                        reached.add(resolve(".".join(parts[:cut])))
+                    at = resolve(aliases[head])
+                    reached.add(at)
+                    for part in rest.split(".") if rest else ():
+                        at = resolve(f"{at}.{part}")
+                        reached.add(at)
             defs[name] = reached
         if rel in _THE_BACKEND:
             continue
