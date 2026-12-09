@@ -10,7 +10,9 @@ can.
 
 play_count / total_listen_time / avg_percent_listened / last_played_at
 describe COMPLETED listens (the scrobble rule — a play that reached its end);
-skip_count is every other row.
+skip_count the listens the person cut short (`skipped`). A listen the output's
+restart ended is neither (B-286, since 2026-12-09: completed false, skipped
+false); every row written before it that was not completed was a skip.
 
 The module also owns the repair of listen starts written before 2026-09-24
 (`repaired_start`): the history's own facts, read by the startup migration and
@@ -102,7 +104,7 @@ PLAY_STATS_SQL = """
                                   avg_percent_listened, last_played_at, updated_at)
     SELECT track_id,
            count(*) FILTER (WHERE completed),
-           count(*) FILTER (WHERE NOT completed),
+           count(*) FILTER (WHERE NOT completed AND skipped),
            COALESCE(sum(duration_listened) FILTER (WHERE completed), 0),
            COALESCE(avg(percent_listened) FILTER (WHERE completed), 0),
            max(COALESCE(ended_at, started_at)) FILTER (WHERE completed),

@@ -1031,6 +1031,48 @@ def test_a_listen_goes_on_when_its_slot_becomes_the_track_itself(node, lastfm):
     assert [m for m, _kw in lastfm] == ["update_now_playing", "scrobble"]
 
 
+def test_hqplayers_restart_under_a_listen_writes_no_skip_and_moves_no_count(node, lastfm, monkeypatch):
+    """B-286: HQPlayer restarted under the listen of the queue's last slot
+    — its statuses marked `restarted` until it holds the queue again. The
+    listen is held through the restart and the hand-over (stopped, no slot
+    read), and no end of the queue is archived; the person's Play from the
+    top ends it at its seconds: not completed, and no skip — the track's
+    skip_count is the history's skips (play_stats). A listen the person cut
+    short before, written as every such listen was (not completed, skipped),
+    keeps its count, beside the new one the person cuts short."""
+    from playback import manager as manager_mod
+    from playback import tracker
+    from playback.base import PlaybackStatus
+    cur = node["cur"]
+    first, last = _queue(node)
+    archived = []
+    monkeypatch.setattr(manager_mod.sessions, "close_active_session",
+                        lambda q, ended=None: archived.append(len(q)))
+
+    def said(state: str, position: float, slot: int, **extra) -> None:
+        node["mgr"]._on_backend_status(node["out"], PlaybackStatus(
+            state=state, position=position, length=200.0, queue_index=slot, extra=extra))
+
+    cur.execute("""INSERT INTO listening_history (track_id, media_file_id, started_at, ended_at, duration_listened,
+                                                  percent_listened, completed, skipped, source)
+                   VALUES (%s, %s, now() - interval '1 day', now() - interval '1 day' + interval '20 seconds',
+                           20, 10, false, true, 'sautium')""", (first.track_id, first.media_file_id))
+    said("playing", 2.0, 2)
+    said("playing", 40.0, 2)
+    said("stopped", 0.0, 0, restarted=True)            # HQPlayer back, stopped, its playlist gone
+    said("stopped", 0.0, 0)                            # the queue handed back, no spot kept
+    assert tracker._play_session.track_id == last.track_id and archived == []
+    said("playing", 2.0, 1)                            # the person's Play: the queue from its top
+    said("playing", 10.0, 1)
+    said("stopped", 10.0, 1)                           # … and its Stop, short of the line
+    assert archived == []
+    rows = [(t, d, c, s) for t, _at, d, c, s, _mf in _listens(node)]
+    assert sorted(rows) == sorted([(first.track_id, 20.0, False, True), (last.track_id, 40.0, False, False),
+                                   (first.track_id, 10.0, False, True)])
+    cur.execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats ORDER BY skip_count")
+    assert cur.fetchall() == [(last.track_id, 0, 0), (first.track_id, 0, 2)]
+
+
 def _ranked(node, track: int, hqp_id, gone: list) -> list:
     from db_pool import db_query
     from sql_queries import TRACK_FILES, best_rip_order, owned_rank
