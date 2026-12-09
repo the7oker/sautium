@@ -300,6 +300,40 @@ const fetch = async () => ({ ok: true, json: async () => ({ restarting: true }) 
     assert "(hw.stop_wait ? `Music stops. ${escapeHtml(hw.stop_wait)}` : 'Music stops for about a minute.')" in SOURCE
 
 
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_updates_question_says_the_stops_wait_where_the_answer_carries_one():
+    """The Web UI's Update stops the backend through the host agent, not
+    the restart route: its question says the wait the hardware answer
+    carries too (review L6), and nothing more with none."""
+    start = SOURCE.index("      'host-update': async el => {")
+    action = SOURCE[start:SOURCE.index("\n      },\n", start) + len("\n      },\n")]
+    driver = r"""
+'use strict';
+const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const escapeProfileHtml = escapeHtml;
+const asked = [];
+const confirmDestructive = async q => { asked.push(q.message); return false; };
+let hw = null;
+const ACTIONS = {
+%(action)s
+};
+(async () => {
+  for (const wait of ['If an analysis is running, it first finishes the track it is on: this can take a few '
+                      + 'minutes on this machine.', null]) {
+    hw = { stop_wait: wait };
+    await ACTIONS['host-update']({ dataset: { release: 'v0.3.8' } });
+  }
+  process.stdout.write(JSON.stringify(asked));
+})();
+"""
+    proc = subprocess.run([NODE, "-e", driver % {"action": action}], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    wait = "If an analysis is running, it first finishes the track it is on: this can take a few minutes on this machine."
+    assert json.loads(proc.stdout) == [
+        f"Sautium stops for a few minutes and restarts on v0.3.8. Music stops. {wait}",
+        "Sautium stops for a few minutes and restarts on v0.3.8. Music stops."]
+
+
 def test_a_restart_ends_the_process_only_after_its_answer_and_only_in_the_image(monkeypatch):
     settings_router = pytest.importorskip("routers.settings")
     import claude_code_runner

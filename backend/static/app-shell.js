@@ -20782,7 +20782,8 @@
         const release = el.dataset.release;
         const ok = await confirmDestructive({
           title: `Update to ${release}?`,
-          message: `Sautium stops for a few minutes and restarts on ${escapeProfileHtml(release)}. Music stops.`,
+          message: `Sautium stops for a few minutes and restarts on ${escapeProfileHtml(release)}. Music stops.`
+                 + (hw.stop_wait ? ` ${escapeHtml(hw.stop_wait)}` : ''),
           confirmText: 'Update', confirmKind: 'primary',
         });
         if (!ok) return;
