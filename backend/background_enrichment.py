@@ -857,19 +857,12 @@ def _loop() -> None:
 
             _end_the_drain()
             _set(current_step="idle")
-            # What the drain wrote (bindings, canon re-keys) is whole now:
-            # artist_kin, which sat it out, computes on it
-            import artist_kin
-            artist_kin.kin.wake()
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)
         _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
-        # a round artist_kin sat out while a pass ran is not left waiting for a pass that will not end
-        import artist_kin
-        artist_kin.kin.wake()
         logger.info("Background enrichment loop stopped")
 
 

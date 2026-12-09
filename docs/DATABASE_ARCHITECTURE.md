@@ -491,8 +491,9 @@ opening their page (`artist_kin_seeds.asked`).
 - **The pass** (`artist_kin.ArtistKin`) is event-driven: the database's word
   (`sautium_sync_done`, `sautium_scan_done`, `sautium_files_removed`,
   `sautium_mb_dump`, and its listener's every connect), the accelerator
-  falling idle (`device.on_idle`: an analysis run ended), the background
-  loop's drain ending, a canon run's end, album credits derived again. A
+  falling idle (`device.on_idle`: an analysis run ended), the last
+  algorithmic canon run letting go (`canon.on_algo_released`), album credits
+  derived again, MusicBrainz's genre list stored. A
   round reads two digests of everything the rows are a function of (the
   formula's constants among it: `artist_kin._formula`, `RULES` for a rule
   the constants do not show) and computes the seeds whose mark is not the
@@ -507,9 +508,11 @@ opening their page (`artist_kin_seeds.asked`).
   another input brings; MusicBrainz's genre vocabulary (`mb_genre`, asked
   after a load, in no dump's version) is in it. The rows are read in one
   snapshot and the arithmetic done after its end. A round does not start
-  while the background loop is in a pass (`_settled`): the pass's end is
-  its event. A round with nothing due is the two digests, about
-  a second. Every write takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
+  while a heavy pass holds the accelerator or an algorithmic canon run binds
+  and merges (`_settled`): the end of each is its event. It does not wait
+  out the background loop's drain, whose other steps write nothing the
+  lists read. A round with nothing due is the two digests, about
+  a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
   after its reads, so no artist is merged or deleted under it and the CLI's
   round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
   HQPlayer plays here and in the quiet hours, before a round and between
@@ -529,12 +532,14 @@ opening their page (`artist_kin_seeds.asked`).
   ranked neighbours of each side and its first 30 links of each reason;
   Last.fm's `similar_artists` rows only for a seed with no ranked row of
   ours (`LASTFM_FILLS`, set in advance). The artist page shows ours the same
-  way (`routers/artists._KIN_TILES_SQL`): the links, the owned neighbours,
-  then those not in the library, each with its line; Last.fm's list only on
+  way (`routers/artists._KIN_TILES_SQL`): the owned first — the links to
+  them, then the neighbours — then those not in the library the same way,
+  each with its line; Last.fm's list only on
   a page ours has no ranked row for. A not-owned artist's list is computed
   when its page is first opened (`artist_kin.ask_page`: the ask is the
   seed's committed fact, the list a thread's, one at a time — 6–10 s and
-  ~90 MB on the master's size — and its end is said on the artists' stream;
+  ~90 MB on the master's size, nothing loaded for a bare name — and its end
+  is said on the artists' stream;
   one that fails is the rounds' to compute, never asked for again by the
   page). A name several owned namesakes share has a profile mixed of them:
   its pages show none of ours. The assistant

@@ -668,7 +668,8 @@ Support, the DHT's key re-announce.
 **The share** (since 2026-12-07, QUIET-PI-1, B-291): on a node whose models
 run on the processor (`HardwareProfile.models_on_cpu`), on Linux, each
 thread whose work no person waits on — the background loop, the analysis
-run, the CLI's analysis, a stream's analysis — first moves itself into the
+run, the CLI's analysis, a stream's analysis, the similar artists' rounds
+(the worker's and the CLI's, since 2026-12-09) — first moves itself into the
 background's share (`hardware_profile.into_the_share`): the last half, at
 least one, of the CPUs the node may use (`machine_tier.background_cpus`:
 the affinity cut to the CFS quota), at nice 19. Linux copies both into

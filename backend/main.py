@@ -925,6 +925,9 @@ async def lifespan(app: FastAPI):
     # listener's connect
     import artist_kin
     artist_kin.kin.start()
+    # ... and on a canon run's end, which binds MBIDs and merges artists
+    from canon import on_algo_released
+    on_algo_released("artist_kin", artist_kin.kin.wake)
     _start_slice_rebuilder()
     _start_slice_checker()
 
@@ -2934,9 +2937,6 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
                 if phantom:
                     canon["phantom"] = canonize_phantom_similars(dry_run=False, artist_ids=phantom)
         logger.info(f"Triggered canon: {canon}")
-        # A canon run binds MBIDs and merges artists: what artist_kin reads
-        import artist_kin
-        artist_kin.kin.wake()
         # Freshly canonized artists have discographies to reconcile, and
         # that reconcile is what mints the phantom albums the P2P sync then
         # fills — run the DB steps now, not at the interval.

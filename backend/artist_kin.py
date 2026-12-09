@@ -1030,7 +1030,8 @@ _SYNC_SEEDS_SQL = (
 
 
 def _alone(cur) -> None:
-    """The rest of this transaction writes the table alone, and no artist
+    """The rest of this transaction writes the rows alone (a page's ask
+    claims its seed in one statement of its own, outside it), and no artist
     is merged or deleted under it: the derives' lock (credits.lock_credits),
     which every merge and every sweep of artists holds. A write here
     deletes a seed's rows and inserts others, whose foreign keys wait for a
@@ -1437,16 +1438,21 @@ def _answer_page(artist_id: str) -> None:
             # owned since its page was read: a library seed, the rounds' to compute whole
             kin.wake()
             return
-        out = build_outward(*load_outward(cur))
         rows = []
-        i = {a: k for k, a in enumerate(out.ids)}.get(artist_id)
-        if i is not None:
+        # a page of a bare name (no MusicBrainz row) has no outward list: nothing to load for it
+        cur.execute("SELECT 1 FROM kin_mb WHERE artist_id = %(a)s::uuid LIMIT 1", {"a": artist_id})
+        if cur.fetchone():
+            out = build_outward(*load_outward(cur))
+            i = out.ids.index(artist_id)
             short, jaccard = outward_shortlist(out, i)
             give_facts(out, load_facts(cur, [artist_id, *(out.ids[int(k)] for k in short)]))
             rows = [(artist_id, out.ids[k], reason, "outward", round(score, 3), position, detail)
                     for position, (k, score, reason, detail)
                     in enumerate(outward_list(out, i, short, jaccard), start=1)]
-    _write_scored([artist_id], rows, ["outward"], scored)
+    # both sides: a seed owned until lately still holds its library rows (its
+    # files went, the next round has not run), and a neighbour of both lists
+    # is one ranked row (uq_artist_kin_scored)
+    _write_scored([artist_id], rows, _SIDES, scored)
     with transaction(RealDictCursor) as cur:
         edges = _mark(cur, _EDGES_MARK_SQL)
         _spaces(cur)
@@ -1467,14 +1473,16 @@ _CHANNELS = ("sautium_sync_done", "sautium_scan_done", "sautium_files_removed", 
 def _settled() -> bool:
     """No writer of this pass's inputs is mid-way: no heavy pass holds the
     accelerator or waits for it (an analysis run holds it for its whole
-    audio half), and the background loop is between its passes — a pass's
-    text half leaves the accelerator before its canon steps bind and merge,
-    and a drain runs pass after pass. The end of each is an event of this
-    worker's, so a round asked for meanwhile starts then, once, on what
-    they wrote."""
-    import background_enrichment
+    audio half), and no algorithmic canon run — a scan's, a load's, the
+    background loop's step — binds and merges (each merge says "files
+    removed", which would start a round on half of them). The end of each
+    is an event of this worker's, so a round asked for meanwhile starts
+    then, once, on what they wrote. The background loop's other steps write
+    nothing the lists read: a round does not wait out its drain, which on a
+    new library is hours."""
+    import canon
     import device
-    return device.idle() and background_enrichment.status()["current_step"] in ("", "idle")
+    return device.idle() and not canon.ai_should_yield()
 
 
 class ArtistKin:
@@ -1482,9 +1490,9 @@ class ArtistKin:
     and runs a round when something the table is a function of changed —
     the database's word (_CHANNELS, and every (re)connect of its listener:
     what was said while nobody listened, the first round after the delta),
-    the accelerator falling idle (an analysis run ended), the background
-    loop's drain ending, a canon run's end, album credits derived again.
-    Nothing polls. A round with every seed's mark current is the seeds'
+    the accelerator falling idle (an analysis run ended), the last
+    algorithmic canon run letting go (canon.on_algo_released), album
+    credits derived again, MusicBrainz's genre list stored. Nothing polls. A round with every seed's mark current is the seeds'
     sync and the two digests, about a second.
     Background work (HARDWARE-TIERS § 7): in the share on a CPU node, held
     while HQPlayer plays here and in the quiet hours — before a round and

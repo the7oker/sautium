@@ -529,14 +529,20 @@ def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_n
     assert not ran.acquire(timeout=0.5)
 
 
-def test_a_round_waits_for_a_background_pass_under_way_to_end(monkeypatch):
+def test_a_round_waits_for_an_analysis_run_and_a_canon_run_and_for_no_drain(monkeypatch):
     import artist_kin
     import background_enrichment
+    import canon
     import device
     monkeypatch.setattr(device, "_lane", device._Lane())
-    for step, settled in (("", True), ("idle", True), ("canonize", False), ("starting", False)):
-        monkeypatch.setitem(background_enrichment._state, "current_step", step)
-        assert artist_kin._settled() is settled
+    # the background loop's network steps write nothing the lists read
+    monkeypatch.setitem(background_enrichment._state, "current_step", "lyrics")
+    assert artist_kin._settled() is True
+    monkeypatch.setattr(canon, "_algo_wants", 1)
+    assert artist_kin._settled() is False
+    monkeypatch.setattr(canon, "_algo_wants", 0)
+    monkeypatch.setattr(device._lane, "holder", "analysis")
+    assert artist_kin._settled() is False
 
 
 # ─── the outward side ────────────────────────────────────────────────────
@@ -898,6 +904,46 @@ def test_a_first_open_that_fails_is_asked_once_and_left_to_the_rounds(lib, monke
     monkeypatch.setattr(artist_kin, "outward_list", whole)
     assert _round().seeds == 1
     assert len(lib.ranked(far, "outward")) == 9
+
+
+@pytest.mark.kin_asks
+def test_a_seed_whose_files_went_has_its_library_rows_replaced_by_its_first_open(lib, monkeypatch):
+    from routers import artists
+    scenes = lib.scenes()
+    gone = scenes["dub"][0]
+    _round()
+    assert lib.ranked(gone, "library")
+    lib.cur.execute("DELETE FROM media_files WHERE track_id IN "
+                    "(SELECT track_id FROM track_artists WHERE artist_id = %s)", (gone,))
+    told = threading.Event()
+    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    # no round since: its library rows name the very artists its outward list will
+    assert _page(gone)["kin_pending"] is True and told.wait(30)
+    for t in threading.enumerate():
+        if t.name == "artist-kin-ask":
+            t.join(30)
+    assert lib.ranked(gone, "library") == []
+    assert set(lib.ranked(gone, "outward")) == set(scenes["dub"][1:])
+    lib.cur.execute("SELECT scored_mark IS NOT NULL FROM artist_kin_seeds WHERE artist_id = %s", (gone,))
+    assert lib.cur.fetchone() == (True,)
+
+
+@pytest.mark.kin_asks
+def test_a_bare_names_first_open_loads_nothing_and_is_answered(lib, monkeypatch):
+    import artist_kin
+    from routers import artists
+    lib.scenes()
+    bare = lib.artist("Bare Name", "dub", owned=False, bound=False)
+    _round()
+    told = threading.Event()
+    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artist_kin, "load_outward", lambda cur: pytest.fail("loaded for a bare name"))
+    assert _page(bare)["kin_pending"] is True and told.wait(30)
+    for t in threading.enumerate():
+        if t.name == "artist-kin-ask":
+            t.join(30)
+    lib.cur.execute("SELECT scored_mark IS NOT NULL FROM artist_kin_seeds WHERE artist_id = %s", (bare,))
+    assert lib.cur.fetchone() == (True,) and lib.rows(bare) == []
 
 
 # ─── the schema ──────────────────────────────────────────────────────────
