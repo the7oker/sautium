@@ -12691,7 +12691,7 @@
   function abPrune(ab, v) {
     const L = ab.local;
     const choosing = v.phase === 'ready' || v.phase === 'learning';
-    for (const k of ['learn', 'begin', 'answered', 'decided', 'stop']) {
+    for (const k of ['learn', 'begin', 'answered', 'replay', 'decided', 'stop']) {
       if (L[k] != null && v.seq > L[k]) delete L[k];
     }
     if (L.passage && (!choosing || (Math.abs(v.passage.from_s - L.passage.from_s) < 0.01
@@ -12741,8 +12741,6 @@
       return;
     }
     ab.sound = null;
-    // A slip plays the step again from its start
-    if (v.say && v.say.slip) ab.heard = [];
   }
 
   function abDraw(ab) {
@@ -12764,21 +12762,37 @@
     if (line) line.innerHTML = abStateLine(ab, started);
   }
 
-  // Silence · N s → Yours → The next one → Your answer; in the pair (and
-  // while the passage is learned) silence → 1 → 2 → your answer
+  // What the sitting does between two steps (Q15): the filters the answers
+  // reach next made ready, their speed first where it is read (A3-10)
+  function abReadying(v) {
+    const m = v.measuring, w = v.warm || {};
+    if (m && m.of) {
+      return `Measuring how fast each runs here · ${abNum(Math.min(m.done + 1, m.of))} of ${abNum(m.of)} — ${
+        escapeHtml(fmtAbout((m.of - m.done) * (m.each_s || 0)))}`;
+    }
+    return w.of ? `Getting ${abNum(w.of)} filters ready · ${abNum(w.done)} of ${abNum(w.of)}` : 'Getting filters ready';
+  }
+
+  // The words of what a fragment is, by the label the step gives it (A3-5)
+  const AB_FRAG = { yours: 'Yours', next: 'The next one', before: 'The one before' };
+
+  // Silence → The one before → The next one → Your answer (the chain's
+  // silences are said as heard, abGaps); in the pair (and while the passage
+  // is learned) silence → 1 → 2 → your answer. A side played again shows as
+  // it plays; between steps, what is made ready
   function abStateLine(ab, started) {
     const v = ab.view, s = ab.sound;
     const short = v.form === 'pair' || v.phase === 'learning';
     const st = v.step;
-    if (v.phase === 'testing' && st && st.answerable && ab.local.answered == null) {
+    if (v.ahead) return abReadying(v);
+    if (v.phase === 'testing' && st && st.answerable && st.replay && ab.local.answered == null) {
       return short ? 'your answer' : '<strong>Your answer</strong>';
     }
     if (s && started) {
-      const word = { yours: st && st.kind === 'check' ? 'Yours again' : 'Yours', next: 'The next one' }[s.which];
+      const word = s.which === 'yours' && st && st.kind === 'check' ? 'Yours again' : AB_FRAG[s.which];
       return `<strong>${escapeHtml(word || s.which)}</strong>`;
     }
-    if (short) return 'silence';
-    return v.silence_s != null ? `Silence · ${abNum(`${v.silence_s} s`)}` : 'Silence';
+    return short ? 'silence' : 'Silence';
   }
 
   function abLoop(ab) {
@@ -12836,11 +12850,14 @@
     return [said, ab.line].filter(Boolean).map(l => `<p class="ab-say">${escapeHtml(l)}</p>`).join('');
   }
 
-  // Their filter starts slowly here (B-131): the sitting keeps it and says
-  // its pauses are long (C3)
+  // Their filter starts slowly here (B-131), or its own silence passes the
+  // sitting's bound (AB-3 § 0.19): the sitting keeps it and says its pauses
+  // are long (C3)
   function abOwnSlow(v) {
-    return v.own_slow != null
-      ? `<p class="ab-warn">Your filter takes ${abNum(`${v.own_slow} s`)} to start here, so the pause before it is long.</p>` : '';
+    return (v.own_slow != null
+      ? `<p class="ab-warn">Your filter takes ${abNum(`${v.own_slow} s`)} to start here, so the pause before it is long.</p>` : '')
+      + (v.own_long != null
+      ? `<p class="ab-warn">Your filter's delay here makes the pauses around it about ${abNum(`${v.own_long} s`)}, so small differences are harder to hear.</p>` : '');
   }
 
   // `own`: their filter is in the step — played, or what it is compared with
@@ -12852,10 +12869,31 @@
       + (v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : '');
   }
 
+  // The silence before the step's fragments: the chain plays each as soon
+  // as HQPlayer can (the owner, 2026-12-08), so each is said as it was heard
+  function abGaps(v) {
+    const gaps = v.gaps || [];
+    if (!gaps.length) return '';
+    return `<p class="ab-warn">Silence before each: ${gaps.map(g => abNum(`${g} s`)).join(' and ')
+      } · fragment ${abNum(`${v.passage.length_s} s`)}</p>`;
+  }
+
+  // Either side, or both, played again while the answer waits (A3-1/2/3/6)
+  function abReplays(ab, side) {
+    const st = ab.view.step || {};
+    const labels = st.labels || [];
+    if (labels.length !== 2) return '';
+    const can = st.replay && ab.local.answered == null && ab.local.replay == null && ab.local.stop == null;
+    const word = (l) => escapeHtml(AB_FRAG[l] || l);
+    return `<div class="ab-replays">${[['first', `▶ ${word(labels[0])}`], ['second', `▶ ${word(labels[1])}`],
+      ['both', '▶ Both again']].map(([s, label]) => `<button class="hqp-chip-btn" type="button" data-ab="replay"
+      data-side="${s}"${can ? '' : ' disabled'}>${label}</button>`).join('')}</div>`;
+  }
+
   function abAnswers(ab, picks) {
     const st = ab.view.step || {};
     const cost = ab.view.say && ab.view.say.cost;
-    const can = st.answerable && ab.local.answered == null && !cost && ab.local.stop == null;
+    const can = st.answerable && ab.local.answered == null && !cost && ab.local.stop == null && !ab.view.ahead;
     return `<div class="ab-answers">${picks.map(([answer, label]) => `<button class="hqp-chip-btn" type="button" data-ab="answer"
       data-answer="${answer}"${can ? '' : ' disabled'}>${label}</button>`).join('')}</div>`;
   }
@@ -12887,10 +12925,8 @@
       <div class="ab-foot"><button class="btn-primary" type="button" data-ab="close">Done</button></div>`,
 
     warming: (ab) => {
-      const v = ab.view, w = v.warm || {};
-      const count = w.of
-        ? `Getting ${abNum(w.of)} filters ready · ${abNum(w.done)} of ${abNum(w.of)}`
-        : 'Getting filters ready';
+      const v = ab.view, w = v.measuring || v.warm || {};
+      const count = abReadying(v);
       return `${abBar('Compare by ear')}
         <div class="ab-body"><div class="ab-pad is-top">
           <div class="ab-state">${count}</div>
@@ -12991,7 +13027,7 @@
       const dots = Array.from({ length: st.of || 0 }, (_, k) =>
         `<i class="${k < st.n - 1 ? 'is-on' : k === st.n - 1 ? 'is-now' : ''}"></i>`).join('');
       const q = st.kind === 'check' ? 'Yours again, against the one before:'
-        : st.kind === 'first' ? 'The next one, against yours:' : 'The next one, against what you just heard:';
+        : st.kind === 'first' ? 'The next one, against yours:' : 'The next one, against the one before:';
       return `${abBar('Find my filter', AB_STOP)}
         <div class="ab-body is-test">
           <div class="ab-pad ab-dots-pad"><div class="ab-dots" aria-label="Step ${st.n || 0} of ${st.of || 0}">${dots}</div></div>
@@ -13000,11 +13036,11 @@
             <div class="ab-frag" data-ab-frag=""><i></i></div>
             <div class="ab-q">${q}</div>
             ${abAnswers(ab, [['better', 'Better'], ['same', 'No difference'], ['worse', 'Worse']])}
+            ${abReplays(ab)}
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
-            ${v.silence_s != null ? `<p class="ab-warn">Silence before ${st.kind === 'first' ? 'each' : 'this one'}: ${
-              abNum(`${v.silence_s} s`)} · fragment ${abNum(`${v.passage.length_s} s`)}</p>` : ''}
+            ${abGaps(v)}
             ${abWarnings(v, !!st.yours)}
           </div>
         </div>`;
@@ -13020,6 +13056,7 @@
               <span>2</span><div class="ab-frag" data-ab-frag="2"><i></i></div></div>
             <div class="ab-q">Which did you prefer?</div>
             ${abAnswers(ab, [['1', '1'], ['same', 'No difference'], ['2', '2']])}
+            ${abReplays(ab)}
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
@@ -13051,7 +13088,8 @@
         <div class="ab-body">
           <div class="ab-pad ab-res-head"><h3>${escapeHtml(r.head)}</h3><p>${escapeHtml(r.verdict)}</p></div>
           <section class="hqp-section"><div class="hqp-section-label">The two</div>${rows}</section>
-          <div class="ab-pad"><p class="ab-warn">${note}</p>${abSay(ab)}</div>
+          <div class="ab-pad"><p class="ab-warn">${note}</p>${
+            r.uneven ? `<p class="ab-warn">${escapeHtml(r.uneven)}</p>` : ''}${abSay(ab)}</div>
         </div>
         <div class="ab-foot">${r.make ? `<button class="btn-primary" type="button" data-ab="adopt">Make ${escapeHtml(v.second)} my filter</button>` : ''}
           <button class="hqp-chip-btn ab-foot-chip" type="button" data-ab="close">Done</button></div>`;
@@ -13095,7 +13133,9 @@
       const rows = list.map(f => `<button class="ab-pick-row${f.name === second ? ' is-on' : ''}" type="button" data-ab="second"
           data-name="${escapeHtml(f.name)}"><span class="ab-pick-name">${escapeHtml(f.name)}${
           f.tight ? '<span class="ab-badge">tight</span>' : ''}${
-          f.picks > 0 ? `<span class="ab-badge">your pick · ${f.picks}</span>` : ''}</span><span class="ab-spd">${abSpeed(f.speed)}</span></button>`).join('');
+          f.picks > 0 ? `<span class="ab-badge">your pick · ${f.picks}</span>` : ''}</span>${
+          f.prior ? '<span class="ab-small">speed read when you choose it</span>'
+          : `<span class="ab-spd">${abSpeed(f.speed)}</span>`}</button>`).join('');
       return `<div class="ab-overlay" data-ab-scrim><div class="ab-sheet2 is-list" role="dialog" aria-label="Against yours">
         <h4>Against yours</h4>
         <p class="ab-small">Filters this computer keeps up with, A–Z. The speed is how much faster than real time HQPlayer runs each here.</p>
@@ -13168,6 +13208,7 @@
       case 'learn': abAsk(ab, { name: 'learn' }, { learn: seq }); break;
       case 'begin': abAsk(ab, { name: 'begin' }, { begin: seq }); break;
       case 'answer': abAsk(ab, { name: 'answer', answer: t.dataset.answer }, { answered: seq }); break;
+      case 'replay': abAsk(ab, { name: 'replay', side: t.dataset.side }, { replay: seq }); break;
       case 'decide': abAsk(ab, { name: 'decide', make: t.dataset.make === '1' }, { decided: seq }); break;
       case 'adopt': onceInFlight(t, () => abAdopt(ab)); break;
       case 'nudge': abPassage(ab, p.from_s + Number(t.dataset.by), p.length_s); break;

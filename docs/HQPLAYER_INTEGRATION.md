@@ -1331,7 +1331,9 @@ meter off and on again while it connects gets it: the stop ends that
 connect and the newest wish connects again, and a stop's wake-up the newest
 wish undid is spent as the session opens, never read as the stream's end
 (since 2026-10-13). While the socket is open
-no DSP sample is written (`hqp_load`): metering costs HQPlayer work.
+no DSP sample is written (`hqp_load`): metering costs HQPlayer work — so
+a comparison's speed play (since 2026-12-08, AB-3) closes the sitting's
+tap for its reading and opens it again after.
 
 ### Comparing by ear (since 2026-11-17)
 
@@ -1370,9 +1372,21 @@ the owner's design.
   capture stand) found Play's own start unstable — Play to the sound at the output moved by up to 0.94 s in PCM
   (once 3.77 s) and 1.4 s in SDM, its median with the filter — and a resume
   from a pause stable (69 ms of spread in PCM, 154 ms in SDM). So each
-  fragment is played into its lead, paused at once (nothing is heard), and
-  resumed so its sound leaves the output its step's silence after the
-  sound before it, or after the person's tap.
+  fragment of the blind pair is played into its lead, paused at once
+  (nothing is heard), and resumed so its sound leaves the output its
+  round's silence after the sound before it, or after the person's tap.
+  **The chain is not aligned** (since 2026-12-08, the owner's word): each
+  of its fragments — its warm-up's and replays' too — is played as soon as
+  HQPlayer can once the sound before it is out, from a cut with no lead
+  (the 20 ms fade-in kept) and no pause, so its silence is its own need
+  (the filter set and the cut added, the build, Play's start, HQPlayer's
+  zeros before the source, the output delay), measured from the tap or the
+  sound before it out and kept on the duel, never a slip. A pause resumed
+  at once would need the lead back (it holds only in a lead), which costs
+  more than the zeros it skips. A switch of form cuts the passage again and
+  reads every timing anew. A real silence over 5 s says "Long pauses make
+  small differences harder to hear". What follows of the lead, the pause,
+  P and the check is the pair's.
 - **The pause holds at the lead's start** (since 2026-11-24, a finding of
   the benchmark's runs): the Pause goes out at Play's answer, not at the meter's
   first frame, and HQPlayer 6.3.3 carries it out before the source reaches
@@ -1391,30 +1405,82 @@ the owner's design.
   steps and read 0.0 at every pause of the lab run. The resume waits for
   the meter's first frame (the build's end). The onset and the end are a
   frame's own time in its read plus Status's `output_delay` for the
-  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM; a read the reader came to
-  late reads late (a check long, a replay), and each slip in the record
+  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM (but see below: Status's
+  `output_delay` is not always the real one); a read the reader came to
+  late reads late (a check long: since AB-3 a pair round uncounted), and
+  each slip in the record
   (`hqp_ab_slips`) says what read it.
+- **Status's `output_delay` can be short** (AB-3's lab evening of
+  2026-12-08, HQPlayer 6.3.1, engine 6.4.2, through the capture stand): in
+  SDM (DSD256, ASDM7ECv3) sinc-L's was 8.43 s and the capture's about
+  11.3 s, so the chain's shown silences around it were off by about 3 s
+  (−2.6 s before it, +3.2 s after, four of each). Every other filter in
+  SDM and every filter in PCM 16x read within 0.3 s; the meter's run of
+  zero frames is no second source (it does not track the delay). Only
+  sinc-L in SDM was seen; whether the long sinc family is short there too,
+  and whether Status's figure converges through a play, is open (B-319).
+  On the development machine SDM sinc-L's start (12.6 s) leaves it out of
+  a sitting anyway.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   before the sheet — plays every filter the sitting may play once and
   measures its delay, its start, its resume's way to the output and how
   long after its sound its end shows (HQPlayer
   sends all-zero frames through its output delay after an entry's end, and
-  sinc-M's ran 2 s longer in PCM). The silence is per step (since
-  2026-11-23): what plays between two taps — a pair's round,
-  the chain's first step, or one fragment with the one heard before it —
-  waits for its own slowest end, start and resume plus 0.5 s, so a slow
-  filter lengthens only the steps it is in (in the chain, whose sides are
-  named, that says the next one starts slowly; the owner's price). A
+  sinc-M's ran 2 s longer in PCM). The pair's silence is per round (since
+  2026-11-23): what plays between two taps waits for its own slowest end,
+  start and resume plus 0.5 s; in the chain (unaligned since 2026-12-08)
+  a slow filter lengthens only the silence before it. A
   candidate whose start — Play to its first frame, the build in it — is
   over 10 s is left out ("Takes too long to start here to compare it");
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
-  rate families), and the sheet says its pauses are long. The lead is
-  1 s, one a sitting. Every silence
+  rate families), and the sheet says its pauses are long. A candidate
+  whose silence beside the person's filter, read from the warm-up, is over
+  10 s is left out too, in either form (since 2026-12-09, AB-3: a listener
+  forgets across a long silence; at PCM 1x sinc-M's output delay of 36.7 s
+  made the pair's silence 40–77 s, and the chain, which waits on the same
+  delay, would need about 39 s): "Its delay here makes the pause {n} s:
+  too long to compare by ear". The pair's round plays two resumes and an
+  end, the chain's step one of each, so one over it in the pair alone
+  leaves only the pair's list. The person's own filter over it is kept,
+  and the sheet says up front that the pauses around it are about that
+  long; each candidate is then held to the bound by its own need. Two
+  candidates are not held to it beside each other (a chain's step between
+  two of them may be longer). The lead is
+  0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
+  HQPlayer 6.3.1, engine 6.4.2, through the capture stand: 72 of 72
+  pauses held at its start in PCM 1x, PCM 16x and SDM, every mark read,
+  P about 0.45 s shorter; a Stop sent once the last sound has left the
+  output was tried there and dropped — HQPlayer's end showed ~1.9 s after
+  the sound left either way). Every silence of the pair
   played is checked from the same events (0.15 s in PCM, 0.3 s in SDM); a
-  step that missed is played again, the timings of the filters it played
-  grown, never stored as an answer; each duel keeps the silence it was
-  played at.
+  fragment whose silence missed plays on (since 2026-12-08, AB-3: until then
+  the step was played again), the timings of the filters it played grown
+  for the later steps, and each duel keeps the silence it was played at
+  (none in the chain) and each side's own (`gap_first_s`, `gap_second_s`);
+  the pair's round with a
+  miss is answered and kept uncounted, its order heard again first. A pause
+  that took hold inside the lead (`mark`) or let the music through
+  (`music`) ends the sitting, its answers kept.
+- **Since 2026-12-08 (AB-3, B-319).** *Replays*: while a step waits for
+  its answer either side or both play again on a tap — the pair's at the
+  round's silence at least, the chain's unaligned as its steps; an answer tapped meanwhile is taken once the replay is
+  over (`hqp_ab_duels.replays_first`, `replays_second`). *The chain plays
+  two fragments every step* — the one before, then the next (the check:
+  the one before, then theirs) — and the filters its answers can reach
+  next are warmed between two steps, never inside one, its screen saying
+  so. *Priors*: where the track's key has no mark of this engine build and
+  the conversion stays within its rate family, a filter is admitted on its
+  mark at the twin key (a 48 kHz track by the 44.1 kHz signal's speed at
+  the same multiple, 88.2 kHz by 96 kHz's, its margin the load's ratio) or
+  on an earlier build's of the same major (an HQPlayer update leaves every
+  mark an earlier build's); the first key that knows a filter decides it
+  (this build's twin, then the earlier builds at the track's key, then at
+  their twin), a ladder rung a neighbour answered for known by that answer
+  (`hqp_load.priors`) — never shown: before it plays, the warm-up reads
+  its speed with the benchmark's signal, the meter closed, and writes it as
+  a `sitting` sample, read wherever a benchmark point is; one too slow
+  there, or unread, leaves the sitting.
 - **The hold.** A sitting holds the output as the benchmark does
   (`PlaybackManager.hold`, label "Comparing filters"): nothing else drives
   HQPlayer, no surface names the filter, no listen is recorded. It drives
@@ -1423,7 +1489,9 @@ the owner's design.
   once. At the end the champion (the chain) or their filter (the pair) and
   their volume are put back; a sitting cut short (the process died, the
   connection went) is put back at HQPlayer's next answer (`hqp_ab.recover`,
-  one put-back of a row at a time, whatever HQPlayer then plays); a DSP
+  one put-back of a row at a time; a speed play's signal still playing at
+  the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
+  HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends
   it as left, nothing put back; a put-back HQPlayer refuses twice alike is
   left to the person, the filter and the volume named in a notice.
@@ -2723,7 +2791,13 @@ cooling — so Sautium measures it instead of predicting it
   one that keeps up — is never measured, during a run or by a later one. A
   refusal says nothing about speed and stops no climb: HQPlayer refuses the
   AHM modulators from 64× to 512× and runs them at 1024×. The owner's own
-  setting goes first and last (the thermal drift check); between them the
+  setting goes first and last (the thermal drift check) — since 2026-12-08
+  (AB-3) from the 48 kHz signal at a fixed rate of the 48 kHz family, a
+  conversion within the family (from the 44.1 kHz one some filters refuse
+  768 kHz, and a run then had no control; its 44.1 kHz point there is one of
+  the points across rate families), from the 44.1 kHz one at that family's
+  rates or Auto; a run that measured nothing opens its note with the first
+  setting that did not play and HQPlayer's reason; between them the
   ladders' starts with every point of a single rate, then the steps by their
   distance from the start, down before up, each shuffled — the dropout
   boundary shows where the ladders stop. Until 2026-10-03 every modulator was measured at every rate,
@@ -2826,7 +2900,8 @@ cooling — so Sautium measures it instead of predicting it
   to 38 GB on a 32 GB laptop, swapping); its ladder steps down from it.
   Three points of one source in a row that do not play end that source's
   points, said in the run's note; the run goes on with the others and ends
-  only when its control's source — the owner's setting's — goes, or none is
+  only when its control's source — the owner's setting's, the 44.1 kHz
+  signal's when that plays from the 48 kHz one (since 2026-12-08) — goes, or none is
   left (since 2026-11-22; before, any three ended the run).
   Kept for good, that mark waits for a control: the first setting the run
   saw start is played again, and only if it starts (within three times its

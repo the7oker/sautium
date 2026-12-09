@@ -5536,6 +5536,13 @@ a.am-kind { text-decoration: none; }
   font-size: calc(13 * var(--px));
   border-radius: calc(20 * var(--px));
 }
+/* Either side, or both, again while the answer waits (AB-3): the passage's
+   own chips, under the answers */
+.ab-replays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6 * var(--px));
+}
 .ab-after { margin-top: var(--space-3); gap: var(--space-2); }
 .ab-say {
   margin: 0;

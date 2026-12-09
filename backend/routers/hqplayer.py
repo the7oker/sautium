@@ -950,12 +950,13 @@ class AbOpen(BaseModel):
 
 
 class AbAsk(BaseModel):
-    name: Literal["learn", "passage", "form", "begin", "answer", "decide", "stop"]
+    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop"]
     from_s: Optional[float] = None
     length_s: Optional[float] = Field(default=None, gt=0, le=60.0)   # the sitting clamps it to the view's `lengths`
     form: Optional[Literal["chain", "pair"]] = None
     second: Optional[str] = None
     answer: Optional[Literal["better", "worse", "same", "1", "2"]] = None
+    side: Optional[Literal["first", "second", "both"]] = None
     make: Optional[bool] = None
     sitting: Optional[str] = Field(default=None, max_length=64)    # the view's `key`: the sheet's own
 
@@ -996,7 +997,7 @@ def ask_ab(req: AbAsk) -> Dict[str, Any]:
     args = req.model_dump(exclude_none=True)
     name = args.pop("name")
     need = {"passage": ("from_s", "length_s"), "form": ("form",), "answer": ("answer",),
-            "decide": ("make",)}.get(name, ())
+            "replay": ("side",), "decide": ("make",)}.get(name, ())
     if any(k not in args for k in need):
         raise HTTPException(status_code=400, detail=f"{name} needs {', '.join(need)}")
     try:
