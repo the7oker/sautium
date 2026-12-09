@@ -61,12 +61,18 @@ def said():
 
 @pytest.fixture
 def node(monkeypatch):
-    """A fresh accelerator lane; the background's share and the release
-    check left out (they act on the process and the host)."""
+    """A fresh accelerator lane and loop state — the stop's cancel and wake
+    are the loop's process state, left set for no later test; the
+    background's share and the release check left out (they act on the
+    process and the host)."""
+    import background_enrichment as be
     import device
     import hardware_profile
     from routers import host as host_router
     monkeypatch.setattr(device, "_lane", device._Lane())
+    monkeypatch.setattr(be, "_state", {**be._state, "running": False, "cancel": False,
+                                       "total": dict(be._state["total"])})
+    monkeypatch.setattr(be, "_pass_wake", threading.Event())
     monkeypatch.setattr(hardware_profile, "into_the_share", lambda: None)
     monkeypatch.setattr(hardware_profile, "reshare", lambda: None)
     monkeypatch.setattr(host_router, "check_if_due", lambda: False)
@@ -166,6 +172,64 @@ def test_the_stop_waits_for_the_analysis_run_to_finish_the_track_it_is_on(node, 
     assert not joining.is_alive() and not run.is_alive()
     assert tracks == [1] and main._enrich_state["running"] is False
     assert main._enrich_state["result"]["statistics"]["gpu"]["sonic"]["success"] == 1
+
+
+class _CanonLock:
+    """The canon's lock, held by the test as another canon run holds it (a
+    scan's, a slice import's whole pass): `tried` is set when a thread of the
+    loop first asks for it."""
+
+    def __init__(self):
+        self.lock, self.tried = threading.Lock(), threading.Event()
+        self.holder = threading.current_thread()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if threading.current_thread() is not self.holder:
+            self.tried.set()
+        return self.lock.acquire(blocking, timeout)
+
+    def release(self):
+        self.lock.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def test_the_stop_ends_the_loops_wait_for_another_canon_run(node, monkeypatch):
+    """The loop's DB steps wait for the canon's lock while another canon run
+    holds it — a whole pass, minutes on a big library. The stop ends that
+    wait: the loop takes no step after it, and the node's stop never waits
+    out a run that is not the loop's."""
+    device, hardware_profile, main = node
+    import background_enrichment as be
+    import canon
+    from routers import settings as settings_router
+    lock = _CanonLock()
+    monkeypatch.setattr(canon, "_mutate_lock", lock)
+    canonized = []
+    monkeypatch.setattr(be, "_step_canonize", lambda n: canonized.append(n) or {})
+    monkeypatch.setattr(be, "_LOCAL_MODEL_STEPS", ())
+    monkeypatch.setattr(be, "_NETWORK_STEPS", ())
+    monkeypatch.setattr(settings_router, "mb_load_active", lambda: False)
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(ml_available=True, name="lite"))
+    monkeypatch.setattr(be, "_thread", None)
+    assert lock.acquire()
+    try:
+        assert be.start()
+        assert lock.tried.wait(30)
+        loop = be._thread
+        be.stop()
+        joining = threading.Thread(target=main._join_passes, name="the-stop")
+        joining.start()
+        joining.join(10)                # the bound of the test, never of the stop
+        assert not joining.is_alive() and not loop.is_alive() and canonized == []
+    finally:
+        lock.release()
+        be._thread.join(30)
 
 
 def test_the_lifespan_asks_the_stop_first_and_joins_before_the_models_and_the_pool_go(monkeypatch):

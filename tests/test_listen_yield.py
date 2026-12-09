@@ -221,7 +221,7 @@ def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
     entered = []
 
     @contextmanager
-    def algo_canon():
+    def algo_canon(stop=None):
         entered.append(time.monotonic())
         yield True
 

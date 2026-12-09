@@ -398,7 +398,6 @@ def test_turning_the_streaming_library_on_imports_what_the_start_skipped(bundle,
     the owner turns it on, and the switch's own event runs the start's import
     now, in the Load again's worker — as the start's (by_owner false). A tab
     re-sending "on" moves no value and starts nothing."""
-    from routers import settings as settings_router
     turn, ran, ended = switch
     dsn, conn = fresh("switched_on")
     _cut_over(conn)
@@ -412,7 +411,10 @@ def test_turning_the_streaming_library_on_imports_what_the_start_skipped(bundle,
     row = _row(conn)
     assert (row["outcome"], row["attempts"], row["by_owner"]) == ("complete", 1, False)
     assert _marked(conn) and seed_import.notice() is None and len(bundle) == 1
-    assert settings_router._write("discovery.phantom_layer", True) is False
+    turn(True)                                      # a tab re-sending "on"
+    for t in [t for t in threading.enumerate() if t.name == "seed-import"]:
+        t.join(30)                                  # one it started has said so before it ends
+    assert not ended.acquire(blocking=False) and len(ran) == 1 and len(bundle) == 1
 
 
 def test_an_attempt_cut_off_under_this_release_stays_behind_its_notice_when_switched_on(

@@ -2867,7 +2867,11 @@ groups one gap (24) apart.
   backend one ceiling, 600 s (`desktop/node_stop.py`; the compose files'
   grace, the console's and the host agent's waits on compose, the
   launcher's), and the console and the agent's log say why it waits.
-  Windows' launcher stop is still a terminate, which runs no lifespan.
+  The loop's wait for the canon's lock while another canon run holds it (a
+  scan's, a slice import's whole pass) ends at its stop too
+  (`algo_canon(stop=…)`, `canon.wake_waiters`): the stop never waits out a
+  run that is not the loop's. Windows' launcher stop is still a terminate,
+  which runs no lifespan.
 - **A signal is said before the end** (2026-10-21). The launcher had no
   handler at all, so SIGTERM and SIGHUP ended it at Python's default —
   nothing in launcher.log, the backend and PostgreSQL left running — and
