@@ -779,9 +779,24 @@ it, and so does a set of the wall clock (an NTP step at the boot of a Pi
 whose clock came from a file; on Linux the kernel's word, a timerfd armed
 with `TFD_TIMER_CANCEL_ON_SET`, `load_meter.on_clock_step`, passed on for
 a set of a second or more — WSL2's time sync sets the clock every ~34 s by
-milliseconds —; the dumps' night hears it too). A pass's start inside the hours is honoured at the
-pass's own seam: a batch of the instrument pass on a Pi's CPU may run on
-into them (B-295). A launcher's process keeps the hours its backend says (`quiet.kept`,
+milliseconds —; the dumps' night hears it too). The hours, the music and a
+Stop hold the analysis run at its next track (since 2026-12-09, QUIET-WORDS-1,
+B-295; before it, at its next batch — on a Pi's CPU up to an hour of
+instruments): each pass asks before every track of a batch
+(`end_batch`, the run's `_ends_batch`, never waiting) whether a reason its seam
+holds for or ends on has come — those, a pass waiting for the lane, the node
+stopping — and the batch ends there, what it made committed; the rest goes
+first after the seam, decoded again (a couple of seconds a track on a Pi; held
+through the wait, its audio would keep the batch's budget for a night), and
+the sonic pass saves the rest's features at the cut, those tracks going again
+for CLAP alone. A cut batch records no pace. The text half's passes take four
+rows a batch on a CPU (`device.text_batch_rows`; 16 elsewhere), their forwards
+as large as before, so their seam comes after a minute or two. Each heavy
+hold's line is said where its work is shown (B-296): AI canon's under its
+"Canonizing" strip (`job.held`), the gear research drain's on a queued model's
+chip and sheet in place of "Awaiting research" (`research_waits`, woken
+through the gear pages' `research` word), the canon trigger's in the node's
+log. A launcher's process keeps the hours its backend says (`quiet.kept`,
 `NOTIFY sautium_quiet`; its walk holds for them). Settings › Profile ›
 "Quiet hours": whether they are kept is the machine's (`quiet.enabled`; by
 default where the models run on the processor), the hours the person's

@@ -1587,3 +1587,47 @@ def test_a_merge_that_commits_while_the_batch_is_written_is_waited_for_and_skipp
     assert (stats["success"], stats["failed"]) == (9, 0), stats
     assert _embedded(db, "track metadata") == set(range(10)) - {1}
     assert not _lines(caplog, "track metadata", logging.ERROR)
+
+
+@pytest.mark.parametrize("kind", PASSES)
+def test_on_a_cpu_a_batch_takes_four_rows_and_the_music_holds_the_pass_after_them(db, kind):
+    """B-295 (T1): on a CPU a text pass's batch is four rows, the encoder's
+    forwards as large as its batch size says — so music that begins during a
+    batch holds the pass after four rows, not sixteen (a batch of 16 ran
+    5-15 min at a Pi's 20-30 s a bio)."""
+    from desktop.p2p import load_meter
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    gen = type(PASSES[kind][1](db))(batch_size=16, device="cpu")
+
+    class TheMusicBegins(Encoder):
+        def encode(self, texts, batch_size, show_progress_bar, normalize_embeddings):
+            out = super().encode(texts, batch_size, show_progress_bar, normalize_embeddings)
+            load_meter.listening.set(True)
+            return out
+    encoder, at_the_wait = TheMusicBegins(), []
+
+    def the_music(held):
+        if held:
+            at_the_wait.append(list(encoder.calls))
+            load_meter.listening.set(False)
+
+    def seam():
+        load_meter.listening.hold(on_wait=the_music)
+        return False
+    import text_embedder
+    text_embedder._cache[(gen.model_name, gen.device)] = encoder
+    try:
+        stats = gen.generate_all(db, cancel_flag=seam)
+    finally:
+        text_embedder._cache.pop((gen.model_name, gen.device), None)
+        load_meter.listening.set(False)
+    assert at_the_wait == [[(4, 16)], [(4, 16), (4, 16)]]
+    assert encoder.calls == [(4, 16), (4, 16), (2, 16)]
+    assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
+
+
+def test_a_text_batch_is_four_rows_on_a_cpu_alone():
+    from device import text_batch_rows
+    assert [text_batch_rows("cpu", 16), text_batch_rows("cpu", 2)] == [4, 2]
+    assert [text_batch_rows("cuda", 16), text_batch_rows("mps", 16)] == [16, 16]

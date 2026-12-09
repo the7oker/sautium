@@ -342,7 +342,7 @@ HOLD_SITES = {
     # The loop's network steps: a night does not hold them (§ 0.4); its heavy
     # halves end at _heavy_seam in the hours, and their end wakes the loop
     ("backend/background_enrichment.py", "_seam", "hold"): {"music"},
-    ("backend/canon/ai_canon.py", "ai_canonize_stream", "hold"): {"quiet"},
+    ("backend/canon/ai_canon.py", "ai_canonize_stream._hold", "hold"): {"quiet"},
     ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
     ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},
     ("backend/dump_job.py", "DumpJob.run", "hold"): {"quiet"},
@@ -370,6 +370,8 @@ HOLD_SITES = {
     ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "quiet"},
     ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"quiet"},
     ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"quiet"},
+    # Before each track of a pass's batch (B-295): asks, never waits
+    ("backend/track_enrichment.py", "run_parallel_enrichment._ends_batch", "holds"): {"quiet"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "active"): {"music"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "hold_async"): {"music"},
     ("desktop/p2p/lb_slice_cycle.py", "LbSliceCycle.run", "hold_async"): {"music"},
@@ -701,3 +703,151 @@ def test_a_launchers_process_keeps_the_hours_its_backend_said(scratch_dsn):
         assert P2PManager._kept_quiet_hours(me) is None                 # off
     finally:
         conn.close()
+
+
+# ── the waits said where they are shown (B-296) ──────────────────────────────
+
+def test_the_gear_drain_says_why_it_waits_and_wakes_the_gear_pages_at_each_change(monkeypatch):
+    """The drain's hold before its next claim says its line (the hours',
+    the music's when it comes) as `held()`, and every change — its start,
+    its reason, its end — wakes the gear pages' `research` word, as a row's
+    transition does. Nothing is read on a timer."""
+    import gear_research_worker as gear
+    from routers import gear_models
+    woke = []
+    monkeypatch.setattr(gear_models, "wake_research_pages", lambda: woke.append(gear.held()))
+    monkeypatch.setattr(gear, "_worker_running", True)
+    monkeypatch.setattr(gear, "waits_for_claude", lambda look=True: False)
+    monkeypatch.setattr(gear, "_claim_next", lambda: None)
+    monkeypatch.setattr(gear, "_claim_next_pair", lambda: None)
+    switch = load_meter.listening
+    switch.set_quiet("08:00")
+    drain = threading.Thread(target=gear._drain_queue, daemon=True)
+    drain.start()
+    assert _until(lambda: len(woke) == 1)
+    assert gear.held() == {"for": "quiet", "line": QUIET_LINE}
+    switch.set(True)
+    assert _until(lambda: len(woke) == 2)
+    assert gear.held() == {"for": "music", "line": load_meter.LISTENING_WAIT}
+    switch.set(False)
+    assert _until(lambda: len(woke) == 3)
+    switch.set_quiet(None)
+    drain.join(WAIT)
+    assert not drain.is_alive() and gear.held() is None
+    assert woke == [{"for": "quiet", "line": QUIET_LINE},
+                    {"for": "music", "line": load_meter.LISTENING_WAIT},
+                    {"for": "quiet", "line": QUIET_LINE}, None]
+
+
+def test_a_queued_model_carries_the_drains_wait_and_no_other_row_does(scratch_dsn, monkeypatch):
+    """The gear list and the sheet read the wait on a model still queued;
+    one researched, being researched or failed says its own state."""
+    import uuid
+    import db_pool
+    import psycopg2
+    import psycopg2.pool
+    import gear_research_worker as gear
+    from routers import gear_models, profile
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    models = {}
+    try:
+        with conn.cursor() as cur:
+            brand = str(uuid.uuid4())
+            cur.execute("INSERT INTO gear_brands (id, name) VALUES (%s, 'Meze')", (brand,))
+            for state in ("queued", "researching", "cached", "failed"):
+                models[state] = str(uuid.uuid4())
+                cur.execute("""INSERT INTO gear_models (id, brand_id, model, category, research_state)
+                               VALUES (%s, %s, %s, 'headphones', %s::gear_research_state)""",
+                            (models[state], brand, f"ARTA {state}", state))
+                cur.execute("INSERT INTO user_gear (gear_model_id) VALUES (%s)", (models[state],))
+        waits = {"for": "quiet", "line": QUIET_LINE}
+        monkeypatch.setattr(gear, "_held", waits)
+        listed = {r["gear_model_id"]: r["research_waits"] for r in profile._load_gear_rows()}
+        assert listed == {models["queued"]: waits, models["researching"]: None,
+                          models["cached"]: None, models["failed"]: None}
+        assert gear_models.get_gear_model(models["queued"])["research_waits"] == waits
+        assert gear_models.get_gear_model(models["cached"])["research_waits"] is None
+        monkeypatch.setattr(gear, "_held", None)
+        assert gear_models.get_gear_model(models["queued"])["research_waits"] is None
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM gear_models")
+            cur.execute("DELETE FROM gear_brands")
+        conn.close()
+        pool.closeall()
+
+
+def test_the_canon_triggers_wait_is_said_in_the_log(monkeypatch, caplog):
+    """No page shows the trigger: the log says why it waits, at the wait's
+    start and at each change of its reason."""
+    import logging
+    monkeypatch.chdir(BACKEND)
+    import main
+    runs = []
+    monkeypatch.setattr(main, "_canon_run", lambda full, owned, phantom: runs.append(owned))
+    wanted = {k: (set(v) if isinstance(v, set) else v) for k, v in main._canon_wanted.items()}
+    switch = load_meter.listening
+    switch.set_quiet("08:00")
+    try:
+        with caplog.at_level(logging.INFO, logger=main.logger.name):
+            main._start_canon_trigger(owned=["artist-a"])
+            assert _until(lambda: "Canonicalize trigger: " + QUIET_LINE in caplog.text)
+            switch.set(True)
+            assert _until(lambda: "Canonicalize trigger: " + load_meter.LISTENING_WAIT in caplog.text)
+            switch.set(False)
+            switch.set_quiet(None)
+            assert _until(lambda: runs and not main._canon_trigger_running)
+        assert runs == [["artist-a"]]
+    finally:
+        main._canon_wanted.clear()
+        main._canon_wanted.update(wanted)
+
+
+_SHELL = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
+
+
+def _js(head: str, end: str = "\n  }\n") -> str:
+    start = _SHELL.index(f"\n  {head}") + 1
+    return _SHELL[start:_SHELL.index(end, start) + len(end)]
+
+
+_WAITS_DRIVER = r"""
+'use strict';
+let _aiCanonShown = [];
+const canonRowHtml = () => '';
+const escapeProfileHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const notices = { get: () => null };
+const CATEGORY_SIGNATURE_SPEC = {}, humanizeSpecValue = v => v;
+%(fns)s
+const text = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+const ai = job => ({ canonization: { available: true, enabled: true, free: true, mb_dump: true,
+                                      job: { running: true, total: 9, processed: 3, ...job } } });
+const held = html => (html.match(/<div class="action-progress" data-canon-held>(.*?)<\/div>/) || [])[1] || null;
+console.log(JSON.stringify({
+  canonHeld: held(_renderAiCanon(ai({ held: 'Waits for the quiet hours to end at 08:00' }), true)),
+  canonGoes: held(_renderAiCanon(ai({ held: null }), true)),
+  chipQuiet: text(researchChipHTML({ research_state: 'queued', research_waits: { for: 'quiet', line: 'x' } })),
+  chipMusic: text(researchChipHTML({ research_state: 'queued', research_waits: { for: 'music', line: 'x' } })),
+  chipQueued: text(researchChipHTML({ research_state: 'queued', research_waits: null })),
+}));
+"""
+
+
+@pytest.mark.skipif(__import__("shutil").which("node") is None, reason="node not installed")
+def test_the_strip_and_the_gear_chip_say_the_wait_while_it_lasts():
+    """The AI canonization's strip says the hold's line under its bar while
+    the run waits; a queued model's chip says what it waits for in its room,
+    "Awaiting research" again once the drain goes on."""
+    fns = "\n".join([_js("function _renderAiCanon(ai, offered) {"), _js("function researchChipHTML(gear) {"),
+                     _js("const RESEARCH_WAITS = ", "};\n")])
+    out = subprocess.run(["node", "-e", _WAITS_DRIVER % {"fns": fns}], capture_output=True, text=True,
+                         timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {
+        "canonHeld": "Waits for the quiet hours to end at 08:00", "canonGoes": None,
+        "chipQuiet": "Waits for the quiet hours", "chipMusic": "Waits while HQPlayer plays",
+        "chipQueued": "Awaiting research",
+    }

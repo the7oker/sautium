@@ -206,6 +206,15 @@ def run_parallel_enrichment(
     def _halted():
         return bool(left_the_lane) or cancel_flag()
 
+    def _ends_batch():
+        """Before each track of a pass's batch, never waiting: a reason the
+        seam holds for or ends on has come — a Stop, the music or the quiet
+        hours, a pass waiting for the lane or the node stopping. True ends
+        the batch there and the seam is asked at once: the run holds at its
+        next track (B-295; a Pi's batch of instruments runs up to an hour)."""
+        from device import heavy_pass_wanted
+        return cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_pass_wanted()
+
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
     def _run_gpu_pipeline():
         logger.info("Pipeline A (GPU): starting the sonic and instrument passes")
@@ -289,7 +298,7 @@ def run_parallel_enrichment(
                 _update_progress()
                 _counted(combined, "sonic", AudioEmbeddingGenerator().sonic_pass(
                     **gpu_kwargs, cancel_flag=_seam, force=force_sonic, since_file_id=since,
-                    on_batch=_progress("Sonic analysis")))
+                    on_batch=_progress("Sonic analysis"), end_batch=_ends_batch))
                 pipeline_progress["gpu"] = (f"GPU: {combined['sonic'].get('success', 0)} sonic"
                                             + refused_said(combined["sonic"]))
                 _update_progress()
@@ -322,7 +331,7 @@ def run_parallel_enrichment(
             _update_progress()
             _counted(combined, "instruments", AudioAnalyzer().instrument_pass(
                 force=force_instruments, cancel_flag=_instrument_seam, attempted=taken,
-                on_batch=_progress("Instruments"), **gpu_kwargs))
+                on_batch=_progress("Instruments"), end_batch=_ends_batch, **gpu_kwargs))
             pipeline_progress["gpu"] = (f"GPU: {combined.get('sonic', {}).get('success', 0)} sonic"
                                         f"{refused_said(combined.get('sonic', {}))}, "
                                         f"{combined['instruments'].get('success', 0)} instruments")

@@ -2845,8 +2845,10 @@ def _canon_trigger_worker():
     while True:
         # Held while HQPlayer plays here or the quiet hours are on, before
         # the run takes what was asked: what is asked meanwhile joins it
-        # (LISTEN-YIELD-1, QUIET-PI-1)
-        load_meter.listening.hold(quiet=True)
+        # (LISTEN-YIELD-1, QUIET-PI-1). No page shows the trigger: the log
+        # says why it waits, as it says its runs (B-296)
+        load_meter.listening.hold(quiet=True, on_line=lambda line: logger.info(
+            "Canonicalize trigger: %s", line))
         with _canon_trigger_lock:
             full = _canon_wanted["full"]
             owned, phantom = sorted(_canon_wanted["owned"]), sorted(_canon_wanted["phantom"])

@@ -84,8 +84,9 @@ class TextEmbeddingGenerator:
         self.batch_size = batch_size or settings.text_embedding_batch_size
         self.dimension = settings.text_embedding_dimension
 
-        from device import get_device
+        from device import get_device, text_batch_rows
         self.device = device or get_device()
+        self.rows = text_batch_rows(self.device, self.batch_size)
 
     # Read from the module's cache at each use, never kept here: that cache
     # is the encoder's one owner, which model_cache's give-back empties
@@ -319,7 +320,7 @@ class TextEmbeddingGenerator:
         from text_embedder import OutOfMemory
         stopped = None
         # Process in batches
-        batch_size = self.batch_size
+        batch_size = self.rows
         for batch_start in tqdm(
             range(0, len(pending_track_ids), batch_size),
             desc="Generating text embeddings",
