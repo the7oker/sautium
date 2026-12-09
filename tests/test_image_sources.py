@@ -523,8 +523,14 @@ class _Files(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = type(self).files.get(self.path)
+        if isinstance(body, list):
+            body = body.pop(0)
+        claimed = len(body or b"")
+        if isinstance(body, tuple):                    # (its first bytes, the length the server claims)
+            body, claimed = body
+            self.close_connection = True
         self.send_response(200 if body is not None else 404)
-        self.send_header("Content-Length", str(len(body or b"")))
+        self.send_header("Content-Length", str(claimed))
         self.end_headers()
         self.wfile.write(body or b"")
 
@@ -563,6 +569,32 @@ def test_the_bundled_sources_are_fetched_once_each_and_checked_against_their_dig
     assert not list((tmp_path / "empty").rglob("*"))
 
 
+def test_a_body_the_server_closes_short_of_its_length_is_a_failed_request_and_asked_again(tmp_path, served, clock,
+                                                                                         capsys):
+    """http.client reads a connection closed early as a plain end: the
+    length the answer claimed is what tells it from other bytes."""
+    tarball = b"the source of libsndfile"
+    _Files.files = {"/libsndfile-1.2.2.tar.xz": [(tarball[:10], len(tarball)), tarball]}
+    wanted = [{"url": f"{served}/libsndfile-1.2.2.tar.xz", "sha256": hashlib.sha256(tarball).hexdigest(),
+               "file": "libsndfile-1.2.2.tar.xz"}]
+    sources.bundled_sources(wanted, tmp_path / "sources", tmp_path / "listing", tmp_path / "cache")
+    assert (tmp_path / "sources" / "libsndfile-1.2.2.tar.xz").read_bytes() == tarball
+    assert clock.slept == [5]
+    assert "libsndfile-1.2.2.tar.xz: 127.0.0.1:" in capsys.readouterr().out
+
+
+def test_a_digest_that_is_no_sha256_is_never_a_path_into_the_cache(tmp_path, web, cache):
+    answers, files, librarian = _superseded("dbus")
+    listing = f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true"
+    named = json.loads(answers[listing])
+    named[0]["sha256"] = "../../outside"
+    answers[listing] = json.dumps(named).encode()
+    fake = web(answers)
+    with pytest.raises(SystemExit, match=r"dbus_1.0-1ubuntu1.dsc: '../../outside' is no SHA-256"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
+    assert not [url for url in fake.asked if "+sourcefiles" in url]
+
+
 # -- a superseded Ubuntu source package: Launchpad's librarian, else Ubuntu's snapshot ----------
 
 ORIG, DEBIAN = b"the upstream tarball", b"the packaging"
@@ -585,6 +617,15 @@ class _Clock:
     def sleep(self, seconds):
         self.slept.append(seconds)
         self.now += seconds
+
+
+class _Body(io.BytesIO):
+    """An answer's body, with what http.client's response says is left of
+    the length it was answered with."""
+
+    @property
+    def length(self):
+        return len(self.getvalue()) - self.tell()
 
 
 class _Web:
@@ -611,10 +652,10 @@ class _Web:
         if isinstance(answer, int):
             raise urllib.error.HTTPError(url, answer, {404: "Not Found", 502: "Bad Gateway",
                                                        503: "Service Unavailable"}.get(answer, ""), {}, None)
-        return io.BytesIO(answer) if isinstance(answer, bytes) else answer
+        return _Body(answer) if isinstance(answer, bytes) else answer
 
 
-class _CutShort(io.BytesIO):
+class _CutShort(_Body):
     """An answer whose body stops after its first bytes: the socket's
     timeout mid-read, after the file was opened and written to."""
 
@@ -746,7 +787,7 @@ def test_a_cache_entry_that_holds_other_bytes_is_fetched_again(tmp_path, web, ca
     assert "dbus_1.0.orig.tar.gz: the cache holds other bytes than its digest names" in capsys.readouterr().out
 
 
-class _Watched(io.BytesIO):
+class _Watched(_Body):
     """An answer that, while it is read, finds the cache holding nothing of
     it: what is mid-fetch is never an entry."""
 
@@ -798,16 +839,16 @@ def test_the_librarian_and_the_snapshot_are_asked_in_turn_with_waits_between_rou
     said = [line for line in capsys.readouterr().out.splitlines() if "orig.tar.gz" in line]
     assert said == [
         "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (HTTP 502 Bad Gateway), "
-        "attempt 1 of 8; Ubuntu's snapshot next",
+        "attempt 1 of at most 8; Ubuntu's snapshot next",
         "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot failed (HTTP 503 Service Unavailable), "
-        "attempt 2 of 8; Launchpad's librarian next, in 5 s",
+        "attempt 2 of at most 8; Launchpad's librarian next, in 5 s",
         "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (The read operation timed out), "
-        "attempt 3 of 8; Ubuntu's snapshot next",
+        "attempt 3 of at most 8; Ubuntu's snapshot next",
         "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot failed (HTTP 503 Service Unavailable), "
-        "attempt 4 of 8; Launchpad's librarian next, in 15 s",
+        "attempt 4 of at most 8; Launchpad's librarian next, in 15 s",
         "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Launchpad's librarian failed (HTTP 502 Bad Gateway), "
-        "attempt 5 of 8; Ubuntu's snapshot next",
-        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot served it, attempt 6 of 8"]
+        "attempt 5 of at most 8; Ubuntu's snapshot next",
+        "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz: Ubuntu's snapshot served it, attempt 6"]
 
 
 def test_a_file_neither_serves_on_the_whole_schedule_stops_the_step_naming_both(tmp_path, web, cache, clock):
@@ -827,7 +868,7 @@ def test_a_file_neither_serves_on_the_whole_schedule_stops_the_step_naming_both(
     assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
 
 
-def test_the_patience_with_a_file_is_bounded_in_total(tmp_path, web, cache, clock):
+def test_the_patience_with_a_file_is_bounded(tmp_path, web, cache, clock, capsys):
     """Each attempt timing out costs HTTP_TIMEOUT_S: the third round ends
     past the patience less the last wait, so no fourth starts."""
     answers, files, librarian = _superseded("dbus")
@@ -838,6 +879,9 @@ def test_the_patience_with_a_file_is_bounded_in_total(tmp_path, web, cache, cloc
         sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert len([url for url in fake.asked if url.endswith("orig.tar.gz")]) == 6
     assert clock.slept == [5, 15]
+    said = [line for line in capsys.readouterr().out.splitlines() if "orig.tar.gz" in line]
+    assert said[-1].endswith("Ubuntu's snapshot failed (The read operation timed out), attempt 6 of at most 8; "
+                             "giving up")
 
 
 def test_a_file_the_snapshot_does_not_hold_stops_the_step_at_once_naming_both(tmp_path, web, cache, clock):
@@ -845,7 +889,9 @@ def test_a_file_the_snapshot_does_not_hold_stops_the_step_at_once_naming_both(tm
     answers[LIBRARIAN_ORIG] = 503
     fake = web(answers)
     with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(.*: HTTP 503 Service Unavailable\) nor "
-                                         r"Ubuntu's snapshot \(.*: HTTP 404 Not Found\) served it, 2 attempts"):
+                                         r"Ubuntu's snapshot \(.*: HTTP 404 Not Found\) served it, 2 attempts "
+                                         r"over 0 s \(stopped at once: Ubuntu's snapshot answered HTTP 404 "
+                                         r"Not Found\)$"):
         sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 1
     assert fake.asked.count(LIBRARIAN_ORIG) == 1
@@ -945,8 +991,8 @@ def test_launchpads_api_is_asked_on_the_same_schedule(tmp_path, web, cache, cloc
     sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path, cache)
     assert fake.asked.count(listing) == 3
     assert clock.slept == [5, 15]
-    assert f"{listing}: api.launchpad.net failed (HTTP 502 Bad Gateway), attempt 1 of 4; api.launchpad.net next, " \
-           "in 5 s" in capsys.readouterr().out
+    assert (f"{listing}: api.launchpad.net failed (HTTP 502 Bad Gateway), attempt 1 of at most 4; "
+            "api.launchpad.net next, in 5 s") in capsys.readouterr().out
 
 
 def test_launchpads_api_gives_up_loudly_and_a_4xx_stops_it_at_once(tmp_path, web, cache, clock):

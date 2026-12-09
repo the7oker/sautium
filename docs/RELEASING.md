@@ -381,7 +381,9 @@ from the tree, and the setup and the host agent say so.
   (`id=sautium-sources-sha256`) once checked, and a rerun takes it from there,
   checked again: a build a failing server stopped resumes where it stopped,
   and the artifact holds the same bytes either way (`fetched.json` says
-  `cache` for such a file instead of a URL). A server that fails as an
+  `cache` for such a file instead of a URL). What `apt-get source` fetches
+  from the archive is not kept, and Launchpad's API is asked again for the
+  digests. A server that fails as an
   unwell one does — a timeout, a dropped connection, a 5xx — is asked again
   on a schedule bounded in total (`ROUND_WAITS_S`, `PATIENCE_S`: four rounds
   5, 15 and 45 s apart, the librarian and the snapshot in turn, no attempt

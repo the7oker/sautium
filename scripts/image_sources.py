@@ -461,10 +461,11 @@ def inventory(table: Path, out: Path) -> None:
 # timeout or reset or TLS failure mid-body, a body cut short. Not a local
 # OSError — a full disk is no reason to ask another server
 _FAILED = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
-# Patience with an unwell service, bounded in total: a round asks each source
-# in turn, the next round after its wait, and no attempt starts once
-# PATIENCE_S has passed since the first. What a run gave up on, a rerun asks
-# for again — every file it fetched and checked is in the cache (_fetch)
+# Patience with an unwell service, bounded: a round asks each source in turn,
+# the next round after its wait, and no attempt starts once PATIENCE_S has
+# passed since the first (one under way runs on, each read bounded by
+# HTTP_TIMEOUT_S). What a run gave up on, a rerun asks for again — every file
+# it fetched and checked is in the cache (_fetch)
 ROUND_WAITS_S = (0, 5, 15, 45)
 PATIENCE_S = 180
 _T = TypeVar("_T")
@@ -507,24 +508,28 @@ def _patiently(what: str, asked: List[Tuple[str, str]], attempt: Callable[[str],
         try:
             got = attempt(url)
         except _FAILED as e:
-            failed[name] = (url, e)
+            failed[name], last = (url, e), name
             if not _transient(e):
                 break
             following = plan[attempts] if attempts < len(plan) else None
-            then = "" if following is None else f"; {following[1]} next" + (
-                f", in {following[0]} s" if following[0] else "")
-            print(f"{what}: {name} failed ({_said(e)}), attempt {attempts} of {len(plan)}{then}", flush=True)
+            if following is None or time.monotonic() - started + following[0] > PATIENCE_S:
+                then = "; giving up"
+            else:
+                then = f"; {following[1]} next" + (f", in {following[0]} s" if following[0] else "")
+            print(f"{what}: {name} failed ({_said(e)}), attempt {attempts} of at most {len(plan)}{then}",
+                  flush=True)
             continue
         if failed:
-            print(f"{what}: {name} served it, attempt {attempts} of {len(plan)}", flush=True)
+            print(f"{what}: {name} served it, attempt {attempts}", flush=True)
         return got, url
     spent = f"{attempts} attempts over {time.monotonic() - started:.0f} s"
     each = [f"{name} ({url}: {_said(e)})" for name, (url, e) in failed.items()]
+    refused = None if _transient(failed[last][1]) else f"{last} answered {_said(failed[last][1])}"
     if len(each) > 1:
-        raise SystemExit(f"{what}: neither {' nor '.join(each)} served it, {spent}")
-    (name, (url, last)), = failed.items()
-    if not _transient(last):
-        raise SystemExit(f"{what}: {name} answered {_said(last)}")
+        raise SystemExit(f"{what}: neither {' nor '.join(each)} served it, {spent}"
+                         + (f" (stopped at once: {refused})" if refused else ""))
+    if refused:
+        raise SystemExit(f"{what}: {refused}")
     raise SystemExit(f"{what}: {each[0]} did not serve it, {spent}")
 
 
@@ -549,6 +554,11 @@ def _download(url: str, target: Path, sha256: str) -> None:
             for chunk in iter(lambda: response.read(1 << 20), b""):
                 digest.update(chunk)
                 out.write(chunk)
+            # A body the server closed short of its Content-Length reads as
+            # a plain end (http.client raises nothing): a failed request, not
+            # other bytes
+            if response.length:
+                raise http.client.IncompleteRead(b"", response.length)
     except BaseException:
         target.unlink(missing_ok=True)
         raise
@@ -561,10 +571,12 @@ def _from_cache(what: str, entry: Path, target: Path, sha256: str) -> bool:
     """`target` from the cache's entry of its digest, if the entry holds
     those bytes; an entry that holds others is taken out, and no file
     left."""
-    if not entry.is_file():
-        return False
     digest = hashlib.sha256()
-    with open(entry, "rb") as held, open(target, "wb") as out:
+    try:
+        held = open(entry, "rb")
+    except FileNotFoundError:
+        return False
+    with held, open(target, "wb") as out:
         for chunk in iter(lambda: held.read(1 << 20), b""):
             digest.update(chunk)
             out.write(chunk)
@@ -583,6 +595,8 @@ def _fetch(what: str, asked: List[Tuple[str, str]], target: Path, sha256: str, c
     beside its entry and renamed, so an entry is only ever bytes checked
     whole. What `target` holds is the same bytes either way. Where it came
     from: a URL, or "cache"."""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise SystemExit(f"{what}: {sha256!r} is no SHA-256")
     entry = cache / "sha256" / sha256
     if _from_cache(what, entry, target, sha256):
         return "cache"
