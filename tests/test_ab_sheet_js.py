@@ -129,3 +129,58 @@ def test_the_chains_silences_are_said_as_each_was_heard():
     assert heard["gaps"] == ('<p class="ab-warn">Silence before each: <span class="ab-num">2.1 s</span> and '
                              '<span class="ab-num">3.4 s</span> · fragment <span class="ab-num">8 s</span></p>')
     assert silent["state"] == "Silence"
+
+
+# -- AB-4: the screens' new lines, drawn whole -----------------------------------------------
+
+_RUN_AB4 = r"""
+const fs = require('node:fs');
+const shell = fs.readFileSync(process.argv[process.argv.length - 2], 'utf8');
+const cut = (from, to) => {
+  const a = shell.indexOf(from), b = shell.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error('marker not found: ' + (a < 0 ? from : to));
+  return shell.slice(a, b);
+};
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+eval(cut('  function fmtDuration(', '  function fmtDurationLong') + cut('  function fmtRateLabel(', '\n  }\n') + '\n  }\n'
+     + cut('  function hqpHeadroomMark', '  // A swing') + cut('  function hqpSpeedRange', '\n  }\n') + '\n  }\n'
+     + cut('  const AB_X = ', '  // A tap on the sheet') + ';globalThis.AB_SCREENS = AB_SCREENS;');
+const cases = JSON.parse(process.argv[process.argv.length - 1]);
+console.log(JSON.stringify(cases.map(c => c.mark ? hqpHeadroomMark(c.mark)
+  : c.overlay ? abOverlay({ view: c.view, local: {}, overlay: c.overlay, screen: 'open' })
+  : AB_SCREENS[c.screen]({ view: c.view || null, refusal: c.refusal || null, local: c.local || {},
+                           chainRefused: null, line: '', waitPlay: !!c.waitPlay }))));
+"""
+
+
+def _ab4(*cases):
+    out = subprocess.run([NODE, "-e", _RUN_AB4, str(REPO_ROOT / "backend" / "static" / "app-shell.js"),
+                          json.dumps(cases)], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def _ready(**kw):
+    v = {"phase": "ready", "seq": 3, "form": "pair", "second": None, "learned": 0,
+         "passage": {"from_s": 30, "length_s": 10, "was_s": 30}, "track": {"title": "T", "artist": "A", "length": 200},
+         "yours": {"name": "sinc-MG"}, "chain": {"to_hear": 6, "left_out": [], "history": []},
+         "seconds": {"list": [{"name": "xtr-mp"}], "left_out": [], "empty": None},
+         "context": {"words": "PCM 1x · 44.1 kHz → 705.6 kHz"}, "say": None, "sdm": False}
+    v.update(kw)
+    return v
+
+
+def _text(html):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).replace(" .", ".").replace(" ,", ",").strip()
+
+
+def test_earlier_answers_show_as_lines_with_start_again():
+    v = _ready(form="chain", chain={"to_hear": 6, "left_out": [], "history": [
+        "9 Dec: phase — no difference heard; where it cuts — no difference heard"]})
+    html, = _ab4({"screen": "open", "view": v})
+    assert "9 Dec: phase — no difference heard; where it cuts — no difference heard" in html
+    assert ('Earlier answers only set the order here. <button class="ab-link" type="button" data-ab="fresh">'
+            'Start again ›</button>') in html
+    plain, = _ab4({"screen": "open", "view": _ready(form="chain")})
+    assert 'data-ab="fresh"' not in plain
+
+

@@ -1347,8 +1347,11 @@ the owner's design.
   the champion replayed after "worse" as a focus check, six steps a
   sitting; candidates are probed contrast first on three axes the atlas
   measures (the phase type, the −3 dB point over Nyquist, the ringing in
-  source samples), a bracket per axis narrowed by the answers and resumed
-  from the log at the next sitting; it waits for the atlas. *Two filters,
+  source samples), a bracket per axis narrowed by the answers; it waits
+  for the atlas. Since 2026-12-09 (AB-4) an earlier sitting's answers only
+  order the next one — an axis heard as no difference goes last, never
+  closed; a filter picked as better in any build is heard first — and show
+  as the history's lines with "Start again", which forgets them. *Two filters,
   blind*: their filter against one they choose from what this computer keeps
   up with, "1 / 2" in blocks of two rounds (each side first once a block),
   stopped by two "no difference", a clear pick (a flat Beta prior,

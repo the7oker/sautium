@@ -109,17 +109,49 @@ def test_better_moves_the_champion_and_closes_the_side_it_left():
     assert q.axis == "ringing" and s.place["champ"]["ringing"] < s.place[q.name]["ringing"]
 
 
-def test_the_log_replayed_gives_the_next_sitting_its_brackets():
+def _duel(axis, first, second, answer, counted=True):
+    return {"axis": axis, "first_name": first, "second_name": second, "answer": answer,
+            "check_step": False, "counted": counted}
+
+
+def test_earlier_answers_order_the_search_and_never_close_an_axis():
+    """AB-4 item 1 (the owner, 2026-12-09: an earlier "no difference" is no
+    reason to block testing): every axis heard as no difference before stays
+    open — it goes last; one an earlier answer moved goes first, its first
+    probe on the side left open; the sitting's own brackets start open."""
+    s = S.hint(S.Search(FIELD, CHAMP), [_duel("phase", "champ", "min-long", "same"),
+                                        _duel("cutoff", "champ", "lin-low", "first"),
+                                        _duel("ringing", "champ", "lin-ring", "same", counted=False)])
+    assert not any(b.closed or b.probed for b in s.brackets.values())
+    assert s.rank == {"phase": S.SAME_BEFORE, "cutoff": S.POINTED, "ringing": S.UNASKED}
+    p = s.next_probe()
+    # the cut first, between yours and the one heard as worse there
+    assert p.axis == "cutoff" and p.name == "lin-mid"
+    every = S.hint(S.Search(FIELD, CHAMP), [_duel(a, "champ", n, "same") for a, n in
+                                            (("phase", "min-long"), ("cutoff", "lin-low"), ("ringing", "lin-ring"))])
+    assert every.next_probe() is not None and S.pool(every)
+
+
+def test_within_one_sitting_no_difference_still_closes_its_axis():
     s = S.Search(FIELD, CHAMP)
-    S.replay(s, [{"axis": "phase", "first_name": "champ", "second_name": "min-long",
-                  "answer": "same", "check_step": False, "counted": True},
-                 {"axis": "cutoff", "first_name": "champ", "second_name": "lin-low",
-                  "answer": "first", "check_step": False, "counted": True},
-                 {"axis": "ringing", "first_name": "champ", "second_name": "lin-ring",
-                  "answer": "same", "check_step": False, "counted": False}])   # set aside
-    assert s.brackets["phase"].closed and not s.brackets["ringing"].closed
-    assert s.brackets["cutoff"].lo == s.place["lin-low"]["cutoff"]
-    assert s.champion == "champ" and not s.heard
+    p = s.next_probe()
+    s.record(p.axis, "champ", p.name, "same", champion="champ")
+    assert s.brackets[p.axis].closed and s.next_probe().axis != p.axis
+
+
+def test_a_filter_picked_better_in_an_earlier_build_is_heard_first_as_a_hint():
+    """AB-4 item 3: a winner carried across HQPlayer builds is the first
+    candidate, on the axis it differs most on; never the champion, never
+    one no longer hearable; heard once."""
+    s = S.hint(S.Search(FIELD, CHAMP), [], winners=["champ", "gone", "lin-ring2", "int-a"])
+    assert s.first == ["gone", "lin-ring2", "int-a"]
+    p = s.next_probe()
+    assert (p.name, p.axis) == ("lin-ring2", "ringing")
+    assert S.pool(s)[0] == "lin-ring2"
+    s.record(p.axis, "champ", p.name, "worse", champion="champ")
+    assert s.next_probe().name == "int-a"
+
+
 
 
 def test_the_pool_is_the_answer_trees_first_probes_and_bounded():

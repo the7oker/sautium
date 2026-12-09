@@ -270,18 +270,35 @@ class Probe:
     axis: str
 
 
-class Search:
-    """The brackets of one context over a pool of candidates, and the
-    champion they are read around."""
+# An axis's place in the order its earlier answers give it (AB-4, hints):
+# one they moved comes first, one never asked next, one heard as no
+# difference last — never closed by them
+POINTED, UNASKED, SAME_BEFORE = 0, 1, 2
 
-    def __init__(self, candidates: Sequence[Filter], champion: Filter):
-        self.by_name = {f.name: f for f in (*candidates, champion)}
+
+class Search:
+    """The brackets of one sitting over a pool of candidates, and the
+    champion they are read around. `universe`: every filter the places are
+    read over (the candidates and the champion when None) — a filter tried
+    later (AB-4, "Try it") joins the pool without moving anyone's place."""
+
+    def __init__(self, candidates: Sequence[Filter], champion: Filter,
+                 universe: Optional[Sequence[Filter]] = None):
+        self.by_name = {f.name: f for f in (*(universe or ()), *candidates, champion)}
         self.pool = [f.name for f in candidates]
         self.place = normalised(self.by_name.values())
         self.champion = champion.name
         self.brackets = {a: Bracket() for a in AXES}
         self.axis: Optional[str] = None
         self.heard: set = set()
+        # What the context's earlier answers say (hint): each axis's order,
+        # and the side of it they left open — where its first probe is sought
+        self.rank: Dict[str, int] = {a: UNASKED for a in AXES}
+        self.within: Dict[str, Tuple[float, float]] = {}
+        # Heard first, before the axes' order (AB-4, item 3): a filter picked
+        # as better in an earlier sitting of the context, the newest first,
+        # and one the person asked to try
+        self.first: List[str] = []
 
     def copy(self, pool: Optional[Sequence[str]] = None) -> "Search":
         s = Search.__new__(Search)
@@ -289,17 +306,21 @@ class Search:
         s.pool = list(self.pool if pool is None else pool)
         s.brackets = {a: replace(b) for a, b in self.brackets.items()}
         s.heard = set(self.heard)
+        s.rank, s.within, s.first = self.rank, self.within, list(self.first)
         return s
+
+    def _hearable(self, n: str) -> bool:
+        champ_group = self.by_name[self.champion].group
+        return (n in self.pool and n not in self.heard and n != self.champion and n in self.place
+                and (champ_group is None or self.by_name[n].group != champ_group))
 
     def _open(self, axis: str) -> List[str]:
         b = self.brackets[axis]
         here = self.place.get(self.champion)
         if b.closed or here is None:
             return []
-        champ_group = self.by_name[self.champion].group
         return [n for n in self.pool
-                if n not in self.heard and n != self.champion and n in self.place
-                and (champ_group is None or self.by_name[n].group != champ_group)
+                if self._hearable(n)
                 and b.lo < self.place[n][axis] < b.hi and self.place[n][axis] != here[axis]]
 
     def _others(self, name: str, axis: str) -> float:
@@ -317,6 +338,9 @@ class Search:
         here = self.place[self.champion][axis]
         order = {n: self.by_name[n].order for n in open_}
         if not self.brackets[axis].probed:
+            # The side the earlier answers left open first, when it holds one
+            lo, hi = self.within.get(axis, (-math.inf, math.inf))
+            open_ = [n for n in open_ if lo < self.place[n][axis] < hi] or open_
             return max(open_, key=lambda n: (abs(self.place[n][axis] - here)
                                              - OTHERS_WEIGHT * self._others(n, axis), -order[n]))
         # Half the way to the farthest one still open, on its side
@@ -327,18 +351,37 @@ class Search:
         return min(same_side, key=lambda n: (abs(abs(self.place[n][axis] - here) - want)
                                              + OTHERS_WEIGHT * self._others(n, axis), order[n]))
 
+    def _first(self) -> Optional[Probe]:
+        """A filter heard first (`first`), probing the open axis it is
+        farthest from the champion on; one heard, or no longer hearable,
+        leaves the list."""
+        here = self.place[self.champion]
+        while self.first:
+            n = self.first[0]
+            if self._hearable(n):
+                axes = [a for a in AXES if not self.brackets[a].closed
+                        and self.place[n][a] != here[a]]
+                if axes:
+                    return Probe(n, max(axes, key=lambda a: (abs(self.place[n][a] - here[a]),
+                                                             -AXES.index(a))))
+            self.first.pop(0)
+        return None
+
     def next_probe(self) -> Optional[Probe]:
         """The next candidate to hear and the axis it probes; None when no
         axis has one open."""
         if self.champion not in self.place:
             return None
+        first = self._first()
+        if first is not None:
+            return first
         if self.axis is not None and not self.brackets[self.axis].closed:
             name = self._pick(self.axis)
             if name is not None:
                 return Probe(name, self.axis)
             self.brackets[self.axis].closed = True
         ranked = sorted((a for a in AXES if self._open(a)),
-                        key=lambda a: (-self._contrast(a), AXES.index(a)))
+                        key=lambda a: (self.rank[a], -self._contrast(a), AXES.index(a)))
         if not ranked:
             return None
         self.axis = ranked[0]
@@ -368,20 +411,27 @@ class Search:
         self.champion = champion
 
 
-def replay(search: Search, duels: Iterable[Mapping[str, Any]]) -> Search:
-    """The context's earlier sittings, their counted duels with an axis in
-    the order they were answered: the brackets they left. The champion is
-    HQPlayer's own now, so it is kept; a name no longer a candidate moves
-    nothing."""
-    champion = search.champion
+def hint(search: Search, duels: Iterable[Mapping[str, Any]],
+         winners: Sequence[str] = ()) -> Search:
+    """The context's earlier sittings inform, never block (AB-4, the owner
+    2026-12-09: "an earlier 'no difference' is no reason to block testing"):
+    their counted duels with an axis, replayed in the order they were
+    answered, ORDER this sitting's search — an axis they moved first, its
+    first probe sought on the side they left open; an axis heard as no
+    difference last, open all the same — and `winners`, the filters picked
+    as better there (newest first, an earlier build's included: a hint,
+    never a duel of this one), are heard first. The sitting's own brackets
+    start open. A name no longer a candidate moves nothing."""
+    past = search.copy()
     for d in duels:
         if d.get("axis") is None or d.get("check_step") or not d.get("counted", True):
             continue
         outcome = {"second": "better", "first": "worse", "same": "same"}[d["answer"]]
-        search.record(d["axis"], d["first_name"], d["second_name"], outcome, champion=champion)
-    search.heard.clear()
-    search.champion = champion
-    search.axis = None
+        past.record(d["axis"], d["first_name"], d["second_name"], outcome, champion=search.champion)
+    search.rank = {a: (SAME_BEFORE if b.closed else POINTED if b.probed else UNASKED)
+                   for a, b in past.brackets.items()}
+    search.within = {a: (b.lo, b.hi) for a, b in past.brackets.items() if b.probed and not b.closed}
+    search.first = [n for n in dict.fromkeys(winners) if n != search.champion]
     return search
 
 

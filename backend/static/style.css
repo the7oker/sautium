@@ -5658,6 +5658,7 @@ a.am-kind { text-decoration: none; }
   color: var(--color-text-muted);
 }
 .ab-reasons b { color: var(--color-text); font-weight: 500; overflow-wrap: anywhere; }
+.ab-cap.ab-hist { color: var(--color-text-muted); }
 .ab-pick-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

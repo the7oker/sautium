@@ -1893,14 +1893,48 @@ def test_every_other_filter_too_slow_here_is_said_as_that(ab, monkeypatch):
     assert (str(e.value), e.value.way) == ("Every other filter is too slow here at 705.6 kHz.", None)
 
 
-def test_the_answers_emptying_the_pool_keep_their_own_words(ab, monkeypatch):
-    """Only when candidates exist and the answers left none is it the
-    answers' sentence."""
-    monkeypatch.setattr(S, "pool", lambda search, **kw: [])
-    with pytest.raises(hqp_ab.Refused) as e:
-        hqp_ab.open_sitting("chain")
-    assert str(e.value).startswith("Nothing left to compare yours with here: every kind of difference "
-                                   "was heard as none") and e.value.way is None
+def _earlier_sitting(ab, engine, duels, *, fresh=False, at="2026-12-09 12:00+00"):
+    """A chain sitting of the context before this one, with its duels."""
+    sid = ab.q("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
+                                               from_s, length_s, tolerance_s, started_at, ended_at, ended,
+                                               fresh)
+                  VALUES (%s, %s, 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, %s, %s, 'done', %s)
+                  RETURNING id""", ab.endpoint_id, engine, at, at, fresh)[0][0]
+    for n, (axis, first, second, answer, swapped) in enumerate(duels, 1):
+        ab.q("""INSERT INTO hqp_ab_duels (sitting_id, n, first_name, second_name, answer, axis, swapped)
+                VALUES (%s, %s, %s, %s, %s::hqp_ab_answer, %s::hqp_ab_axis, %s) RETURNING n""",
+             sid, n, first, second, answer, axis, swapped)
+    return sid
+
+
+def test_earlier_answers_never_block_and_start_again_forgets_them(ab):
+    """AB-4 item 1 (the owner, 2026-12-09: "an earlier 'no difference' is
+    no reason to block testing"): a context whose every axis was heard as no
+    difference opened on "Nothing left to compare yours with". Now it opens,
+    its history said as lines; a winner of an earlier build is heard first;
+    "Start again" forgets them, as hints too, from this sitting on."""
+    yours = "xla"                  # the fake's 1x slot
+    _earlier_sitting(ab, "6.3.2", [("cutoff", yours, "sinc-M", "second", True)], at="2026-12-08 12:00+00")
+    _earlier_sitting(ab, "6.3.3", [("phase", yours, "ext2", "same", True), ("cutoff", "ext2", "hires", "same", True),
+                                   ("ringing", "hires", "ringy", "same", True)])
+    v = hqp_ab.open_sitting("chain")
+    assert v["chain"]["history"] == [
+        "9 Dec: phase — no difference heard; where it cuts — no difference heard; how long it rings — "
+        "no difference heard",
+        "8 Dec, HQPlayer 6.3.2: where it cuts — you picked the new one"]
+    s = hqp_ab._sitting
+    assert s.search.first == ["sinc-M"] and s.pool[0] == "sinc-M"
+    assert s.search.rank == {"phase": S.SAME_BEFORE, "cutoff": S.SAME_BEFORE, "ringing": S.SAME_BEFORE}
+    ab.wait_phase("ready")
+    hqp_ab.command("fresh")
+    ab.wait(lambda: hqp_ab.view()["phase"] == "ready" and hqp_ab.view()["chain"]["history"] == [], 60)
+    assert s.search.first == [] and set(s.search.rank.values()) == {S.UNASKED}
+    assert ab.q("SELECT fresh FROM hqp_ab_sittings WHERE id = %s", s.row) == [(True,)]
+    hqp_ab.close()
+    hqp_ab.open_sitting("chain")
+    assert hqp_ab.view()["chain"]["history"] == [] and hqp_ab._sitting.search.first == []
+
+
 
 
 def test_a_filter_over_10_minutes_to_start_is_left_out_with_its_reason(ab, monkeypatch):

@@ -950,7 +950,8 @@ class AbOpen(BaseModel):
 
 
 class AbAsk(BaseModel):
-    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop"]
+    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop",
+                  "try", "fresh", "end"]
     from_s: Optional[float] = None
     length_s: Optional[float] = Field(default=None, gt=0, le=60.0)   # the sitting clamps it to the view's `lengths`
     form: Optional[Literal["chain", "pair"]] = None

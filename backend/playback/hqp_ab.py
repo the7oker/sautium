@@ -376,6 +376,8 @@ def command(name: str, sitting: Optional[str] = None, **args) -> Dict[str, Any]:
     if name == "answer" and args.get("answer") not in (("1", "2", "same") if s.form == "pair"
                                                       else ("better", "worse", "same")):
         raise Refused("That answer is not one of this form's")
+    if name in ("try", "fresh") and s.phase != "ready":
+        raise Refused("Not now: the comparison is not waiting for that")
     if name == "replay" and args.get("side") not in ("first", "second", "both"):
         raise Refused("Play again which one?")
     if not s.ask(name, args):
@@ -487,6 +489,7 @@ class Sitting:
         # Every filter a reason took out of this sitting since it opened
         self._gone: set = set()
         # Where a speed play can verify a prior (_priors), and each prior read
+        self.earlier: List[dict] = []
         self.verifies = False
         self.priors: Dict[str, Dict[str, Any]] = {}
 
@@ -582,7 +585,10 @@ class Sitting:
             s._choose_second(second)
         return s
 
-    def _chain_pool(self) -> None:
+    def _chain_pool(self, fresh: bool = False) -> None:
+        """The chain's search and the pool warmed up front. The context's
+        earlier answers order it and its earlier winners are heard first
+        (AB-4) — none of it once the person started again (`fresh`)."""
         if self.atlas is None:
             raise Refused("Find my filter comes with Sautium's measurements of HQPlayer's "
                           "filters.", code="chain")                                             # W15
@@ -593,12 +599,16 @@ class Sitting:
             # Nothing to compare with before any answer: why, never the answers
             words, way = self._empty(self.screened)
             raise Refused(words, code="chain", way=way)
-        s = search.Search(self.screened.candidates, self.champion)
-        search.replay(s, _logged(self.ep["id"], self.engine, self.ctx))
+        s = search.Search(self.screened.candidates, self.champion,
+                          universe=[f for f in self.all_filters if f.at is not None])
+        self.earlier = [] if fresh else _earlier(self.ep["id"], self.ctx)
+        mine = [d for d in self.earlier if d["engine"] == self.engine]
+        search.hint(s, mine, winners=[d["second_name"] for d in reversed(self.earlier)
+                                      if d["answer"] == "second" and d["swapped"]])
         pool = search.pool(s)
         if not pool:
-            raise Refused("Nothing left to compare yours with here: every kind of difference "
-                          "was heard as none, or none is left to try.", code="chain")
+            # Every candidate reads as yours on all three axes here
+            raise Refused(EMPTY["identical"], code="chain")
         # What the first answers reach is warmed up front; the search runs on
         # every candidate, the rest warmed as the answers reach it (Q15)
         self.pool, self.search = pool, s
@@ -823,7 +833,7 @@ class Sitting:
         self.phase = "ready"
         self._publish()
         while True:
-            name, args = self._take(("learn", "passage", "form", "begin"))
+            name, args = self._take(("learn", "passage", "form", "begin", "try", "fresh"))
             self.say = None
             if name == "passage":
                 self._passage(float(args["from_s"]), float(args["length_s"]))
@@ -836,6 +846,8 @@ class Sitting:
                     self.say = {"line": str(e)}
             elif name == "learn" and self.form == "pair" and self.second is None:
                 self.say = {"line": "Choose the filter to compare yours with"}
+            elif name == "fresh":
+                self._fresh()
             elif name == "learn":
                 self._learn()
             elif self.form == "pair" and self.second is None:
@@ -903,6 +915,17 @@ class Sitting:
                 else:
                     setattr(self, key, value)
             raise
+
+    def _fresh(self) -> None:
+        """"Start again" (AB-4, item 1): this context's earlier answers are
+        forgotten — as hints too — from this sitting on; the chain's search
+        starts with none, its new pool warmed."""
+        self._note_row(fresh=True)
+        self.earlier = []
+        if "pool" in self.__dict__:
+            self._chain_pool(fresh=True)
+            if self.form == "chain":
+                self._warm([n for n in self.pool if n not in self.timings])
 
     # -- the warm-up --------------------------------------------------------------------
 
@@ -1775,7 +1798,8 @@ class Sitting:
 
     _COLUMNS = {"form": "%s::hqp_ab_form", "from_s": "%s", "length_s": "%s", "lead_s": "%s",
                 "silence_s": "%s", "slipped": "%s", "learn_plays": "%s", "champion": "%s",
-                "picked": "%s", "last_set": "%s"}
+                "picked": "%s", "last_set": "%s", "fresh": "%s", "set_rate": "%s",
+                "before_rate": "%s"}
 
     def _note_row(self, **cols) -> None:
         if self.row is None:
@@ -1899,7 +1923,10 @@ class Sitting:
                         "default_s": LENGTH_DEFAULT_S},
             "yours": {"name": self.yours, "speed": speeds.get(self.yours)},
             "chain": ({"to_hear": min(search.CHAIN_STEPS, len(self.search.pool)),
-                       "left_out": self._left_out(self.screened)}
+                       "left_out": self._left_out(self.screened),
+                       # the context's earlier sittings as lines (AB-4): they order
+                       # the search, never close it; "Start again" forgets them
+                       "history": _history(self.earlier, self.engine)}
                       if hasattr(self, "pool") else None),
             "second": self.second,
             # `prior`: admitted by a prior, its speed read once chosen (A3-14)
@@ -2107,18 +2134,46 @@ def _priors(s: Sitting, ctx: Dict[str, Any], shaper: str) -> Dict[str, Dict[str,
                            src_channels=channels)
 
 
-def _logged(endpoint_id: int, engine: str, ctx: Dict[str, Any]) -> List[dict]:
-    """The context's counted duels of earlier sittings, oldest first: the
-    brackets the search resumes from (search.replay)."""
+def _earlier(endpoint_id: int, ctx: Dict[str, Any]) -> List[dict]:
+    """The context's counted duels of earlier chain sittings, every HQPlayer
+    build's, oldest first — since the last "Start again" there (its sitting
+    `fresh`): this build's order the search, every build's winners are heard
+    first (search.hint), and each sitting is a line of the page's history."""
     return db_query("""
-        SELECT d.first_name, d.second_name, d.answer::text AS answer, d.axis::text AS axis,
-               d.check_step, d.counted
+        SELECT s.id AS sitting, s.engine, s.started_at, d.first_name, d.second_name,
+               d.answer::text AS answer, d.axis::text AS axis, d.check_step, d.counted,
+               coalesce(d.swapped, FALSE) AS swapped
           FROM hqp_ab_duels d JOIN hqp_ab_sittings s ON s.id = d.sitting_id
-         WHERE s.hqp_endpoint_id = %(e)s AND s.engine = %(g)s AND s.mode = %(m)s::hqp_ab_mode
+         WHERE s.hqp_endpoint_id = %(e)s AND s.mode = %(m)s::hqp_ab_mode
            AND s.slot = %(s)s::hqp_ab_slot AND s.fractional = %(f)s AND s.form = 'chain'
-           AND d.counted AND d.axis IS NOT NULL
+           AND d.counted AND d.axis IS NOT NULL AND NOT d.check_step
+           AND s.started_at >= coalesce(
+               (SELECT max(f.started_at) FROM hqp_ab_sittings f
+                 WHERE f.hqp_endpoint_id = %(e)s AND f.mode = %(m)s::hqp_ab_mode
+                   AND f.slot = %(s)s::hqp_ab_slot AND f.fractional = %(f)s AND f.fresh), '-infinity')
          ORDER BY s.started_at, d.n
-    """, {"e": endpoint_id, "g": engine, "m": ctx["mode"], "s": ctx["slot"], "f": ctx["fractional"]})
+    """, {"e": endpoint_id, "m": ctx["mode"], "s": ctx["slot"], "f": ctx["fractional"]})
+
+
+# How the page says an earlier answer (AB-4, item 1: the history as a line)
+HEARD = {"same": "no difference heard", "second": "you picked the new one",
+         "first": "you kept the one before"}
+AXIS_WORDS = {"phase": "phase", "cutoff": "where it cuts", "ringing": "how long it rings"}
+
+
+def _history(earlier: List[dict], engine: str, most: int = 3) -> List[str]:
+    """Each earlier sitting as a line, the newest first: "9 Dec: phase — no
+    difference heard; …", its HQPlayer build named when another one's."""
+    by: Dict[int, List[dict]] = {}
+    for d in earlier:
+        by.setdefault(d["sitting"], []).append(d)
+    lines = []
+    for duels in sorted(by.values(), key=lambda ds: ds[0]["started_at"], reverse=True)[:most]:
+        at = duels[0]["started_at"].astimezone()
+        build = f", HQPlayer {duels[0]['engine']}" if duels[0]["engine"] != engine else ""
+        lines.append(f"{at.day} {at:%b}{build}: " + "; ".join(
+            f"{AXIS_WORDS[d['axis']]} — {HEARD[d['answer']]}" for d in duels))
+    return lines
 
 
 # -- a sitting cut short ----------------------------------------------------------------

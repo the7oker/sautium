@@ -12693,7 +12693,7 @@
   function abPrune(ab, v) {
     const L = ab.local;
     const choosing = v.phase === 'ready' || v.phase === 'learning';
-    for (const k of ['learn', 'begin', 'answered', 'replay', 'decided', 'stop']) {
+    for (const k of ['learn', 'begin', 'answered', 'replay', 'decided', 'stop', 'tried', 'fresh', 'ended']) {
       if (L[k] != null && v.seq > L[k]) delete L[k];
     }
     if (L.passage && (!choosing || (Math.abs(v.passage.from_s - L.passage.from_s) < 0.01
@@ -12911,6 +12911,16 @@
     return `<div class="ab-reasons">${list.map(r => `<div><b>${escapeHtml(r.name)}</b><br>${escapeHtml(r.why)}</div>`).join('')}</div>`;
   }
 
+  // What this context was heard as before (AB-4): it orders the search,
+  // never closes it; "Start again" forgets it
+  function abHistory(ab, chain) {
+    const lines = (chain && chain.history) || [];
+    if (!lines.length) return '';
+    return `${lines.map(l => `<span class="ab-cap ab-hist">${escapeHtml(l)}</span>`).join('')}
+      <span class="ab-cap">Earlier answers only set the order here. <button class="ab-link" type="button" data-ab="fresh"${
+        ab.local.fresh != null ? ' disabled' : ''}>Start again ›</button></span>`;
+  }
+
   function abHeardRow(name, badge, pick, speed, sub = '') {
     return `<div class="ab-heard"><span class="ab-heard-name">${escapeHtml(name)}${sub}</span>
       <span class="ab-badge${pick ? ' is-pick' : ''}">${escapeHtml(badge)}</span><span class="ab-spd">${abSpeed(speed)}</span></div>`;
@@ -13009,7 +13019,7 @@
           </div>
           <section class="hqp-section ab-how">
             <div class="hqp-section-label">How</div>
-            ${opt('chain', 'Find my filter', chainCap, !!ab.chainRefused)}
+            ${opt('chain', 'Find my filter', chainCap + (ab.chainRefused ? '' : abHistory(ab, chain)), !!ab.chainRefused)}
             ${opt('pair', 'Two filters, blind', pairCap, false)}
           </section>
           <div class="ab-pad">
@@ -13208,6 +13218,7 @@
       case 'stop': abAsk(ab, { name: 'stop' }, { stop: seq }); break;
       case 'go-on': onceInFlight(t, async () => abTake(ab, await abStart(ab.wish, true))); break;
       case 'learn': abAsk(ab, { name: 'learn' }, { learn: seq }); break;
+      case 'fresh': abAsk(ab, { name: 'fresh' }, { fresh: seq }); break;
       case 'begin': abAsk(ab, { name: 'begin' }, { begin: seq }); break;
       case 'answer': abAsk(ab, { name: 'answer', answer: t.dataset.answer }, { answered: seq }); break;
       case 'replay': abAsk(ab, { name: 'replay', side: t.dataset.side }, { replay: seq }); break;
