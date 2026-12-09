@@ -992,19 +992,25 @@ def test_the_gate_and_the_sign_out_sheet_name_one_place_for_the_hosts_code():
     """Where a node with no password shows its pairing code is one sentence
     (auth.js pairingPlace), the gate's and the Sign out sheet's: the
     launcher's window, or the console's ./sautium pair with the container's
-    own command beside it — said with the node's folder where the page
-    heard it (a paired page's Sign out), else with where to run it (the
-    gate, before any pairing; B-303)."""
+    own command beside it — said whole by what the node is where the page
+    heard it (a paired page's Sign out; B-318), else with where to run it
+    (the gate, before any pairing; B-303)."""
     out = _page("const said = [window.Sautium.auth.pairingPlace(true), window.Sautium.auth.pairingPlace(false)];"
-                " window.Sautium.folder = '/home/u/sautium'; said.push(window.Sautium.auth.pairingPlace(false));"
+                " for (const place of [{ kind: 'agent', folder: '/home/u/sautium' }, { kind: 'by_hand', folder: null },"
+                " { kind: 'launcher', folder: null }, { kind: 'linux', folder: null }]) {"
+                " window.Sautium.console = place; said.push(window.Sautium.auth.pairingPlace(false)); }"
                 " return said;", store=dict(_SIGNED_IN))
-    launcher, console, known = out["result"]
+    launcher, console, known, by_hand, launchers, linux = out["result"]
     assert "“Open Web UI”" in launcher and "./sautium" not in launcher
     assert console == ("On the machine that runs Sautium, run ./sautium pair in the folder Sautium was installed "
-                       "in (or docker compose exec backend python -m pairing): it shows a QR code to scan and the "
+                       "in (or docker exec sautium-backend python -m pairing): it shows a QR code to scan and the "
                        "link to open.")
-    assert known == ("On the machine that runs Sautium, run cd /home/u/sautium && ./sautium pair (or docker "
-                     "compose exec backend python -m pairing): it shows a QR code to scan and the link to open.")
+    # a command said whole is the one to run: no other way beside it
+    assert known == ("On the machine that runs Sautium, run cd /home/u/sautium && ./sautium pair: it shows a QR "
+                     "code to scan and the link to open.")
+    assert by_hand == ("On the machine that runs Sautium, run docker exec sautium-backend python -m pairing: it "
+                       "shows a QR code to scan and the link to open.")
+    assert launchers == launcher and linux == console
     js = (ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
     assert '"This node has no account password. " + pairingPlace(launcherHost)' in js
 

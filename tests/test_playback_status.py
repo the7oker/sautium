@@ -263,9 +263,9 @@ def test_the_status_a_connection_opens_with_carries_the_floor_of_its_events(monk
         slots = json.loads((await stream.__anext__())[6:])
         assert slots["t"] == "slots" and slots["d"] == {"version": mgr.queue.version, "slots": []}
         assert json.loads((await stream.__anext__())[6:])["t"] == "reach"
-        # the Library's words at connect: a wake, the connection's name, the folder, the trail
+        # the Library's words at connect: a wake, the connection's name, what the node is (B-318), the trail
         assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(4)] == [
-            "wake", "stream", "folder", "guidance"]
+            "wake", "stream", "console", "guidance"]
         assert json.loads((await stream.__anext__())[6:])["t"] == "notice"
         assert json.loads((await stream.__anext__())[6:])["t"] == "identity"
         mgr._push_status({"state": "stopped", "output": {}, "output_event": {"id": new_id(), "kind": "refused"}})

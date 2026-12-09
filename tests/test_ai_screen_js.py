@@ -210,7 +210,8 @@ const _fetchCodexState = async () => ({ state: 'host_unsupported', signin: null 
 const _signinOutcome = () => {}, _claudeAccount = () => '', _codexVia = () => '';
 const _renderClaudeCodeBlock = () => '<claude-block>', _signinFailureLine = () => '';
 const _renderCodexSigninPanel = () => '', _cliSigninProse = '';
-const consoleCommandHtml = (args) => `<code>./sautium ${args}</code>`;
+let consoleStep = true;
+const consoleCommandHtml = (args) => consoleStep ? `<code>./sautium ${args}</code>` : null;
 const refreshAiAvailability = () => {}, render = () => {}, _hearAiWords = () => {};
 const guide = { paint() {} };
 const pickedOptions = [];
@@ -261,6 +262,12 @@ function screen() {
   root = screen();
   await renderAI(root, { look: false });
   out.restored = root.html;
+  // on a node with no console step (one set up by hand, B-318): the rebuild alone
+  consoleStep = false;
+  root = screen();
+  await renderAI(root, { look: false });
+  out.restoredByHand = root.html;
+  consoleStep = true;
   state = { provider: 'claude_code', providers: carried, model: 'sonnet', auth_state: 'oauth_signed_in', canonization: {} };
   root = screen();
   await renderAI(root, { look: false });
@@ -323,7 +330,36 @@ def test_a_pick_this_install_does_not_carry_stays_and_says_why():
     assert "OpenAI Codex (subscription)" in out["restored"]
     assert "Not in this install" in out["restored"]
     assert "set up without Codex" in out["restored"]
+    assert "or run this on the machine: <code>./sautium setup --assistant codex</code>" in out["restored"]
+    by_hand = " ".join(out["restoredByHand"].split())
+    assert ("set up without Codex. Rebuild the Sautium image, which bakes the CLI in, or use the "
+            "<b>Sautium Desktop Launcher</b>.") in by_hand and "run this on the machine" not in by_hand
     assert "Not in this install" not in out["carried"]
+
+
+def test_an_image_without_claude_code_says_the_console_step_only_where_the_node_has_one():
+    """The Setup row of an image without Claude Code: the rebuild, the
+    launcher, and the console's step where the node has one — a node set up
+    by hand has none (B-318)."""
+    driver = "\n".join([
+        "'use strict';",
+        "let consoleStep = true;",
+        "const consoleCommandHtml = (args) => consoleStep ? `<code>./sautium ${args}</code>` : null;",
+        "const _cliSigninProse = '';",
+        _function("_renderClaudeCodeBlock(cc)"),
+        "const say = () => _renderClaudeCodeBlock({ state: 'host_unsupported' }).split(/\\s+/).join(' ');",
+        "const out = { step: say() };",
+        "consoleStep = false;",
+        "out.byHand = say();",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    head = ("This install was set up without Claude Code. Rebuild the Sautium image, which bakes the CLI in, or "
+            "use the <b>Sautium Desktop Launcher</b>")
+    assert f"{head}, or run this on the machine: <code>./sautium setup --assistant claude</code>" in out["step"]
+    assert f"{head}." in out["byHand"] and "run this on the machine" not in out["byHand"]
 
 
 def test_the_endpoint_the_environment_configures_is_offered_by_its_name_and_shows_what_is_the_installs():

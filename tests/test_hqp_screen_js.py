@@ -210,7 +210,7 @@ window.Sautium.consoleCommand = consoleCommand;
 %(here)s
 const said = { agent: true, here: true, controllable: false, host: {}, requests: {} };
 const out = { unknown: hqpHereHtml(said, {}), none: hqpHereHtml({ agent: false, here: true }, {}) };
-window.Sautium.folder = '/home/u/sautium';
+window.Sautium.console = { kind: 'agent', folder: '/home/u/sautium' };
 out.known = hqpHereHtml(said, {});
 process.stdout.write(JSON.stringify(out));
 """
